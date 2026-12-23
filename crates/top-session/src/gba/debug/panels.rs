@@ -4,7 +4,7 @@
 use alloc::{collections::VecDeque, vec::Vec};
 
 use top_core::gba::{
-    GbaCut, GbaEvent, GbaWriter, Sound,
+    GbaCut, GbaDebugExt, GbaEvent, GbaWriter, Sound,
     debug::PeripheralEdge,
     sound::{MonitorPwm, SoundMonitor},
 };

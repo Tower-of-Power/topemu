@@ -13,22 +13,28 @@
 //! | Game Gear board | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::GgIo, audio}` | Assembly and scheduled bus only |
 //! | SG-1000, SG-1000 II and SC-3000 boards | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::ScIo, audio}`, `top_vdp::ti` | Assembly and scheduled bus only |
 //! | Onboard SMS/GG boot ROM | `top_sms::bios::SmsBios` | No |
-//! | Cartridge and cartridge slot, Sega Card and card slot | `top_cart::sms`; native slot decode in `bus` | Media no; scheduled slot decode yes |
+//! | Cartridge and cartridge slot, Sega Card and card slot | `top_cart::sms`; slot arbitration in `top_sms::decode`, dispatched by `bus` | Media and arbitration no; scheduled dispatch yes |
 //! | Card Catcher and Dahjee RAM adaptors | `top_cart::sms` models linear card media and Dahjee A/B RAM geometry | No |
 //! | Controller ports, captive SG/GG controls and two-button pad | `top_sms::io`; pad pins in `top_io` | No |
 //! | Light Phaser, Paddle Control and Sports Pad | `top_sms::io::{PeripheralState, Device}` | No |
-//! | `SegaScope` 3-D glasses and card-slot adaptor / built-in shutter jack | `top_sms::io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
+//! | `SegaScope` 3-D glasses and card-slot adaptor / built-in shutter jack | `top_io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
 //! | SC-3000 keyboard, 8255A, cassette and printer pins | `top_sms::io::{ScIo, ScContact}` models the keyboard and unconnected pins | No |
-//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `bus`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
+//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `top_sms::decode`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
 //! | Enhanced PSG (optional software model) | `top_sms::enhanced_psg` | No |
-//! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::audio`, `top_audio::sms`, `bus`; external FM Sound Unit documented only | Audio/FM device no; scheduled decode yes |
+//! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::{audio, decode}`, `top_audio::sms`; external FM Sound Unit documented only | No |
 //! | Game Gear EXT ports and Gear-to-Gear cable | `top_sms::{io::GgIo, link}`, `bus::LinkPort` | Cable and endpoint no; scheduled dispatch yes |
 //! | Two Game Gears connected by Gear-to-Gear | `pair::GgPair` plus pair file wiring in `file` | Yes |
+//! | Address and I/O port decode of every board | `top_sms::decode` | No |
+//! | VDP fitted on the board (Sega or discrete TI) | `top_sms::board::BoardVideo` over `top_vdp::{sms, ti}` | No |
 //! | Power Base Converter and its slot | `crate::md::pbc` uses the SMS memory strobe and Pause helpers | MD assembly yes; SMS helpers no |
+//!
+//! What stays here needs the kernel: `SmsMachine`, its `Composition` and state wiring (this file), the scheduled bus (`bus`), the state-file image (`file`), the Game Gear pair (`pair`) and the `System<Sms>` methods (`system`). Host capture of video and PCM is `top_sms::output`.
+//!
+//! Edges with other families: `md::pbc` takes `bus::store_and_strobe` and `io::set_pause_level`, and the NES 3-D shutter takes `top_io::ShutterEye` through this module's re-export. This family imports no other family's module.
 //!
 //! # Overview
 //!
-//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-core/src/sms/bus.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-sms/src/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-sms/src/bios.rs`; PSG/FM sound integration in `crates/top-sms/src/audio.rs`; linked GG cable/UART revision 1 in `crates/top-sms/src/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
+//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-sms/src/decode.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-sms/src/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-sms/src/bios.rs`; PSG/FM sound integration in `crates/top-sms/src/audio.rs`; linked GG cable/UART revision 1 in `crates/top-sms/src/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
 //!
 //! # Register / port map
 //!
@@ -40,9 +46,9 @@
 //! $0000–$03FF on a GG with BIOS | BIOS when enabled, otherwise cartridge. $0400–$BFFF stays on cartridge in both cases. | \[1] §4, lines 294–300 (single-source)
 //! ```
 //!
-//! Memory control ($3E, write): a zero enables each implemented function. Bits 7–2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in `MacDonald`'s tests. The cold latch is unresolved in [U-0441] (single-source for revision-specific observations). Effective bits by model are in `crates/top-core/src/sms/bus.rs`.
+//! Memory control ($3E, write): a zero enables each implemented function. Bits 7–2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in `MacDonald`'s tests. The cold latch is unresolved in [U-0441] (single-source for revision-specific observations). Effective bits by model are in `crates/top-sms/src/decode.rs`.
 //!
-//! Shared port quadrants (low eight address bits): $40–$7F writes PSG, even reads live V and odd reads latched H; $80–$BF even reads/writes VDP data, odd reads status and writes control. Per-model decode is in `crates/top-core/src/sms/bus.rs`.
+//! Shared port quadrants (low eight address bits): $40–$7F writes PSG, even reads live V and odd reads latched H; $80–$BF even reads/writes VDP data, odd reads status and writes control. Per-model decode is in `crates/top-sms/src/decode.rs`.
 //!
 //! # Behaviour and quirks
 //!
@@ -168,7 +174,7 @@
 //! [U-0458]: archived source
 //! [U-0459]: archived source
 //!
-//! SG-1000, SG-1000 II and SC-3000 (S-SG-SYS). I/O decode detail is in `crates/top-core/src/sms/bus.rs`, pads/PPI/keyboard/tape in `crates/top-sms/src/io.rs`, program media and headerless resolution in `crates/top-cart/src/sms/mod.rs`, discrete sound in `crates/top-sms/src/audio.rs`, and the discrete TI VDP in `crates/top-vdp/src/ti.rs`. Citations refer to the numbered references at the end of this section.
+//! SG-1000, SG-1000 II and SC-3000 (S-SG-SYS). I/O decode detail is in `crates/top-sms/src/decode.rs`, pads/PPI/keyboard/tape in `crates/top-sms/src/io.rs`, program media and headerless resolution in `crates/top-cart/src/sms/mod.rs`, discrete sound in `crates/top-sms/src/audio.rs`, and the discrete TI VDP in `crates/top-vdp/src/ti.rs`. Citations refer to the numbered references at the end of this section.
 //!
 //! ## Boards, clocks and address space
 //!
@@ -226,6 +232,7 @@ pub use top_sms::bios::SmsBios;
 pub(crate) use top_sms::io;
 pub use top_vdp::sms::Revision as SmsVdpRevision;
 mod pair;
+mod system;
 pub use pair::{
     GgPair, GgPairBoard, GgPairMachine, GgPairManifest, GgPairSeatIdentity, GgPairSessionIdentity,
     GgSeat,
@@ -239,45 +246,35 @@ mod sg_tests;
 mod tests;
 
 use alloc::{boxed::Box, vec::Vec};
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
-use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
-use top_bus::{Filter, Receiving, RecordPhase, Transaction};
-use top_bus::{Master, Observer};
+use top_bus::{Filter, Master, Receiving, RecordPhase, Transaction};
 use top_cart::sms::{self as cart, BatterySave, Cartridge, Latches, PayloadIdentity};
-use top_state::{
-    Get, MachineIdentity, MemBlock, MemClass, MemId, PageImportError, Pod, Put, Slot, StateError,
-    Stateful, Synced, pod_struct,
-};
+use top_state::{Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, pod_struct};
 use top_time::{DomainId, DomainTimebase, Epoch, Time};
-use top_vdp::sms::{self as video, Vdp, VideoSample, VideoSignal};
+use top_vdp::sms::{self as video, Vdp, VideoSample};
 use top_vdp::ti::{self, TiPart, TiVdp};
 use top_vdp::{HackId, VideoHacks};
 use top_z80::{Registers, Z80, Z80State};
 
-use crate::{
-    Composition, Exec, Execution, Resource, ResourceTable, Rewind, RunOutcome, SubmitError, System,
-    TableKind,
-};
-
-use crate::exec::{
-    DebugHistory, Hit, IssuedAccess, MAX_MASTERS, MasterActivity, Pass, RunMark, flatten,
-    match_announced, site_order, take_ties,
-};
+#[cfg(test)]
+use crate::System;
+use crate::{Composition, Exec, Execution, Resource, ResourceTable, SubmitError, TableKind};
 
 use self::bus::{SmsBus, Target};
 use top_audio::sms::Fm;
 use top_sms::audio::{Audio, AudioScalars};
-use top_sms::board::CPU;
 #[cfg(test)]
 use top_sms::board::Z;
+use top_sms::board::{BoardVideo, CPU};
 pub use top_sms::board::{DOT_PERIOD, FIELD_TICKS, LINE_TICKS, PsgBoot, SmsBoard, VideoBoot};
 use top_sms::enhanced_psg::EnhancedPsg;
 pub use top_sms::io::{
     Device as SmsDevice, ScContact, ShutterEye, SmsInput, SmsPort, SmsPortInput,
 };
 use top_sms::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
+pub use top_sms::output::{SmsOutput, pixel_code};
 
 const HOST_CAPACITY: u16 = 64;
 const HOST_SLOTS: usize = HOST_CAPACITY as usize;
@@ -325,145 +322,6 @@ static TABLE: ResourceTable =
 const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 
 pub struct Sms;
-
-/// Retained native VDP output workspace. Samples are borrowed by the sink
-/// during the run, then the allocation is reused at the next cut.
-pub struct SmsOutput {
-    samples: Vec<VideoSample>,
-    pcm: Vec<[i16; 2]>,
-    first: Option<(u16, u16, u64)>,
-}
-
-impl Default for SmsOutput {
-    /// Reserve capture for one native field.
-    fn default() -> Self {
-        Self::for_board(SmsBoard::Sms2ExportNtsc)
-    }
-}
-
-impl SmsOutput {
-    #[must_use]
-    pub fn for_board(board: SmsBoard) -> Self {
-        Self {
-            samples: Vec::with_capacity(
-                usize::from(board.lines_per_field())
-                    * usize::from(if board.is_discrete_ti() {
-                        ti::PICTURE_DOTS
-                    } else {
-                        SOURCE_WIDTH
-                    }),
-            ),
-            // One ordinary field at 48 kHz occupies fewer than 1,000 frames.
-            pcm: Vec::with_capacity(1_000),
-            first: None,
-        }
-    }
-
-    /// Physical raster row, source column and tick of the first sample.
-    #[must_use]
-    pub const fn first(&self) -> Option<(u16, u16, u64)> {
-        self.first
-    }
-    fn start_capture(&mut self, board: &mut SmsMachine) {
-        board.video_output = Some(core::mem::take(&mut self.samples));
-        board.audio.output = Some(core::mem::take(&mut self.pcm));
-    }
-
-    fn finish_video(
-        &mut self,
-        video: &mut impl FrameSink,
-        (start, end, origin): (u64, u64, u64),
-        period: u32,
-    ) {
-        let first = self
-            .samples
-            .partition_point(|sample| origin + sample.tick < start);
-        let last = self
-            .samples
-            .partition_point(|sample| origin + sample.tick < end);
-        let captured = &self.samples[first..last];
-        self.first = captured
-            .first()
-            .map(|sample| (sample.line, sample.x, origin + sample.tick));
-        let mut codes = [PixelCode(0); ti::PICTURE_DOTS as usize];
-        for line in captured.chunk_by(|a, b| a.line == b.line && a.x + 1 == b.x) {
-            for (dst, sample) in codes.iter_mut().zip(line) {
-                *dst = pixel_code(sample.signal);
-            }
-            video.span(
-                Span {
-                    raster: line[0].line,
-                    start: origin + line[0].tick,
-                    period: u64::from(period),
-                },
-                &codes[..line.len()],
-            );
-        }
-        self.samples.clear();
-    }
-}
-
-fn publish_sms_pcm(pcm: &mut Vec<[i16; 2]>, audio: &mut impl AudioSink, first: u64, end: u64) {
-    // Restore clears discarded provisional output before retained replay.
-    let elapsed = end.saturating_sub(first);
-    let count = usize::try_from(elapsed)
-        .unwrap_or(usize::MAX)
-        .min(pcm.len());
-    if count != 0 {
-        audio.push(PcmBatch {
-            first,
-            rate: top_audio::RATE,
-            frames: &pcm[..count],
-        });
-    }
-    pcm.clear();
-}
-
-/// Preserve each VDP's native source code on the family video interface.
-#[must_use]
-pub fn pixel_code(signal: VideoSignal) -> PixelCode {
-    use top_vdp::ti::TiOutput;
-    let ti = |output, index| {
-        let part = match output {
-            TiOutput::Composite => PixelCode::TI_COMPOSITE,
-            TiOutput::Component => PixelCode::TI_COMPONENT,
-        };
-        part | u32::from(index)
-    };
-    // Preserve border and sync observations in the family source flags.
-    PixelCode(match signal {
-        VideoSignal::Active(colour) => u32::from(colour),
-        VideoSignal::Border(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveRgb444(colour) => u32::from(colour),
-        VideoSignal::BorderRgb444(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveTi(output, index) => ti(output, index),
-        VideoSignal::BorderTi(output, index) => (1 << 19) | ti(output, index),
-        VideoSignal::Blank => 1 << 18,
-        VideoSignal::Sync => (1 << 18) | (1 << 20),
-    })
-}
-
-#[allow(clippy::large_enum_variant)] // Keep each chip inline with its existing RAM ownership.
-enum BoardVideo {
-    Sega(Vdp),
-    Ti(TiVdp),
-}
-
-impl BoardVideo {
-    fn sega(&self) -> Option<&Vdp> {
-        match self {
-            Self::Sega(vdp) => Some(vdp),
-            Self::Ti(_) => None,
-        }
-    }
-
-    fn sega_mut(&mut self) -> &mut Vdp {
-        match self {
-            Self::Sega(vdp) => vdp,
-            Self::Ti(_) => unreachable!("a Sega-only operation reached the TI VDP"),
-        }
-    }
-}
 
 type BoardConfig = (SmsBoard, cart::Board, bool, Option<ti::Config>);
 
@@ -800,6 +658,7 @@ impl Stateful for SmsMachine {
 
 impl Composition for Sms {
     type Machine = SmsMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn reference_bounds(m: &SmsMachine, from: Time, target: Time) -> Option<(u64, u64)> {
         (from.domain == DomainId::Md
@@ -1320,630 +1179,6 @@ fn z80_continuation_digest() -> u64 {
     })
 }
 
-impl System<Sms> {
-    /// Direct boot a raw cartridge using the demo's default board.
-    ///
-    /// # Errors
-    /// Returns an error if the cartridge or machine layout cannot be built.
-    pub fn sms_direct_boot(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_cartridge(board, payload, None, None, instance)
-    }
-
-    /// Direct boot an extracted cartridge with optional explicit wiring and
-    /// matching physical battery SRAM.
-    ///
-    /// # Errors
-    /// Returns an error if the save or machine layout does not match.
-    ///
-    pub fn sms_boot_cartridge(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_with_firmware(board, payload, wiring, save, None, instance)
-    }
-
-    /// Boot with the selected board's optional firmware.
-    ///
-    /// # Errors
-    /// Rejects incompatible firmware, battery SRAM or machine layout.
-    pub fn sms_boot_with_firmware(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        bios: Option<SmsBios>,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        Self::sms_boot_configured(board, payload, wiring, save, bios, false, instance)
-    }
-
-    /// Boot with the selected board, firmware and Enhanced PSG setting.
-    ///
-    /// # Errors
-    /// Rejects incompatible firmware, battery SRAM or machine layout.
-    pub fn sms_boot_configured(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        bios: Option<SmsBios>,
-        enhanced_psg: bool,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        let machine = SmsMachine::power_on(
-            board,
-            payload,
-            wiring,
-            save,
-            bios,
-            enhanced_psg,
-            STANDALONE_PATHS,
-        )?;
-        Self::sync_board(machine, instance)
-    }
-
-    /// Construct a discrete SG/SC profile with explicitly selected hypotheses.
-    /// The ordinary direct-boot entry point selects the registered defaults.
-    ///
-    /// # Errors
-    /// Rejects Sega VDP boards and incompatible cartridge wiring or battery saves.
-    pub fn sg_boot_configured(
-        board: SmsBoard,
-        payload: Box<[u8]>,
-        wiring: Option<cart::Board>,
-        save: Option<BatterySave<'_>>,
-        hacks: VideoHacks,
-        instance: NonZeroU64,
-    ) -> Result<Self, StateError> {
-        if !board.is_discrete_ti() {
-            return Err(StateError::Identity);
-        }
-        let machine = SmsMachine::power_on_with_hacks(
-            board,
-            payload,
-            wiring,
-            save,
-            None,
-            false,
-            STANDALONE_PATHS,
-            hacks,
-        )?;
-        Self::sync_board(machine, instance)
-    }
-
-    fn sync_board(machine: SmsMachine, instance: NonZeroU64) -> Result<Self, StateError> {
-        let board = machine.config.0;
-        let enhanced_psg = machine.config.2;
-        let identity = machine.cartridge.identity();
-        let wiring = machine.config.1;
-        let mut digest = Sha256::new();
-        if let Some(ti) = machine.config.3 {
-            digest.update(SG_COLD_PRESET);
-            digest.update([board as u8, board.psg_config().variant as u8, ti.part as u8]);
-            digest.update(board.ticks_per_second().to_le_bytes());
-            digest.update(ti.input_ticks.get().to_le_bytes());
-            digest.update(board.cpu_config().period.get().to_le_bytes());
-            digest.update(ti.hacks.bits().to_le_bytes());
-        } else {
-            digest.update(b"SMS/GG VDP / SESSION1");
-            digest.update([
-                board as u8,
-                board.psg_config().variant as u8,
-                board.vdp_revision() as u8,
-            ]);
-        }
-        if board.is_pal() {
-            digest.update(board.ticks_per_second().to_le_bytes());
-            digest.update(board.field_ticks().to_le_bytes());
-        }
-        if board.has_fm() {
-            digest.update(b"YM2413 FM Sound Unit v1");
-        }
-        digest.update(wiring.identity_bytes());
-        digest.update(identity.bytes.to_le_bytes());
-        digest.update(identity.sha256);
-        if let Some(bios) = &machine.bios {
-            digest.update(bios.sha256());
-        }
-        if enhanced_psg {
-            digest.update(enhanced_psg::IDENTITY);
-        }
-        let mut fingerprint = [0; 16];
-        fingerprint.copy_from_slice(&digest.finalize()[..16]);
-
-        Synced::new(
-            machine,
-            instance,
-            &MachineIdentity {
-                fingerprint,
-                behaviour_epoch: if board.is_discrete_ti() {
-                    SG_BEHAVIOUR_EPOCH
-                } else if enhanced_psg {
-                    ENHANCED_PSG_EPOCH
-                } else {
-                    BEHAVIOUR_EPOCH
-                },
-                tables: TABLE.fingerprint(),
-                continuations: &[z80_continuation_digest()],
-                host_event_capacity: HOST_CAPACITY,
-            },
-        )
-        .map(Self::new)
-    }
-
-    /// Effective cold-boot enhancement identity and ordinary compatibility fields.
-    #[must_use]
-    pub const fn sms_session_identity(&self) -> SmsSessionIdentity {
-        let machine = &self.machine.sys;
-        SmsSessionIdentity {
-            discrete: if let Some(ti) = machine.config.3 {
-                Some(SgSessionIdentity {
-                    board: machine.config.0,
-                    payload: machine.cartridge.identity(),
-                    wiring: machine.config.1,
-                    silicon: ti.part,
-                    tick_rate: machine.config.0.ticks_per_second(),
-                    vdp_input_ticks: ti.input_ticks,
-                    cpu_psg_input_ticks: machine.config.0.cpu_config().period,
-                    cold_preset: SG_COLD_PRESET,
-                    hacks: ti.hacks,
-                })
-            } else {
-                None
-            },
-            enhanced_psg: if self.machine.sys.config.2 {
-                Some(enhanced_psg::REVISION)
-            } else {
-                None
-            },
-            fingerprint: self.machine.identity_fingerprint(),
-            behaviour_epoch: self.machine.behaviour_epoch(),
-            schema: self.machine.schema_digest(),
-        }
-    }
-
-    /// SHA-256 of the firmware selected at load, if booting with firmware.
-    #[must_use]
-    pub fn sms_bios_hash(&self) -> Option<[u8; 32]> {
-        self.machine.sys.bios.as_ref().map(SmsBios::sha256)
-    }
-
-    /// Raster origin for the next run. A reset already accepted at the
-    /// current cut starts a new field there.
-    #[must_use]
-    pub fn sms_field_origin(&self) -> u64 {
-        let bus = &self.machine.sys.bus;
-        let at = self.cut().edge;
-        if bus
-            .host
-            .iter()
-            .flatten()
-            .take_while(|change| change.at == at)
-            .any(|change| matches!(change.kind, InputKind::WarmReset))
-        {
-            at
-        } else {
-            bus.reset_at
-        }
-    }
-
-    #[must_use]
-    pub const fn sms_board(&self) -> SmsBoard {
-        self.machine.sys.config.0
-    }
-
-    /// Native Game Gear LCD region in source pixels for presentation.
-    #[must_use]
-    pub fn sms_lcd_aperture(&self) -> Option<video::VideoAperture> {
-        self.machine.sys.vdp.sega().and_then(Vdp::lcd_aperture)
-    }
-
-    #[must_use]
-    pub const fn sms_cpu(&self) -> &Z80State {
-        self.machine.sys.cpu.state()
-    }
-
-    #[must_use]
-    pub fn sms_wram(&self) -> &[u8] {
-        self.machine.sys.wram.bytes()
-    }
-
-    /// Import one physical work RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut or an invalid page or page length.
-    pub fn sms_import_wram(&mut self, page: usize, bytes: &[u8]) -> Result<bool, PageImportError> {
-        self.machine
-            .import_page(self.machine.sys.wram.id(), page, bytes)
-    }
-
-    /// Install the session's enabled cheat patches on the cartridge
-    /// ROM read path. Session state only.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
-        self.machine.sys.cartridge.set_cheats(patches.clone());
-        top_cheats::Support::FULL
-    }
-
-    /// Apply one field of cheat RAM writes at the current cut. Z80
-    /// addresses `0xC000..0x10000` reach work RAM (mirrored in its
-    /// physical size); writes elsewhere change nothing. Returns true
-    /// when a page changed.
-    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        struct Region<'a> {
-            bytes: &'a mut [u8],
-        }
-        impl top_cheats::Memory for Region<'_> {
-            fn write_byte(&mut self, address: u32, value: u8) {
-                if (0xC000..=0xFFFF).contains(&address) && !self.bytes.is_empty() {
-                    let index = (address - 0xC000) as usize % self.bytes.len();
-                    self.bytes[index] = value;
-                }
-            }
-
-            fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
-                // Whole word or nothing: a word at 0xFFFF must not
-                // wrap its second byte to the start of work RAM. The
-                // high byte stays in the mirrored window only when
-                // both bytes are below 0x10000.
-                if !(0xC000..0xFFFF).contains(&address) || self.bytes.len() < 2 {
-                    return;
-                }
-                self.write_byte(address, bytes[0]);
-                self.write_byte(address + 1, bytes[1]);
-            }
-        }
-        if patches.ram_is_empty() {
-            return false;
-        }
-        let current = self.sms_wram();
-        let mut copy = current.to_vec();
-        top_cheats::apply_ram(
-            top_cheats::System::MasterSystem,
-            patches,
-            &mut Region { bytes: &mut copy },
-        );
-        let pages: alloc::vec::Vec<(usize, alloc::vec::Vec<u8>)> = copy
-            .chunks(top_state::PAGE)
-            .zip(current.chunks(top_state::PAGE))
-            .enumerate()
-            .filter(|(_, (new, old))| new != old)
-            .map(|(page, (new, _))| (page, new.to_vec()))
-            .collect();
-        let mut changed = false;
-        for (page, bytes) in pages {
-            changed |= self.sms_import_wram(page, &bytes).unwrap_or(false);
-        }
-        changed
-    }
-
-    /// Import one physical battery RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, missing SRAM, or an invalid page or page length.
-    pub fn sms_import_sram(&mut self, page: usize, bytes: &[u8]) -> Result<bool, PageImportError> {
-        if self.sms_battery_save().is_none() {
-            return Err(PageImportError::MissingBlock);
-        }
-        self.sms_import_cart_ram(page, bytes)
-    }
-
-    /// Import a physical cartridge RAM page at the current cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut, missing RAM, or an invalid page or page length.
-    pub fn sms_import_cart_ram(
-        &mut self,
-        page: usize,
-        bytes: &[u8],
-    ) -> Result<bool, PageImportError> {
-        let sram = self
-            .machine
-            .sys
-            .cartridge
-            .sram()
-            .ok_or(PageImportError::MissingBlock)?;
-        self.machine.import_page(sram.id(), page, bytes)
-    }
-
-    /// Attached peripheral after all changes already admitted at this cut.
-    #[must_use]
-    pub fn sms_port_device(&self, port: SmsPort) -> SmsDevice {
-        let bus = &self.machine.sys.bus;
-        bus.host
-            .iter()
-            .flatten()
-            .take_while(|event| event.at <= self.cut().edge)
-            .filter_map(|event| event.kind.peripheral())
-            .filter_map(|(index, device)| (index == port as usize).then_some(device))
-            .last()
-            .unwrap_or_else(|| bus.io.port_device(port))
-    }
-
-    /// Current knob position, centered if a paddle has yet to send input.
-    #[must_use]
-    pub fn sms_paddle_position(&self, port: SmsPort) -> u8 {
-        self.machine.sys.bus.io.paddle_position(port)
-    }
-
-    /// Most recent `SegaScope` shutter selection, if the program has written one.
-    #[must_use]
-    pub const fn sms_shutter_eye(&self) -> Option<ShutterEye> {
-        self.machine.sys.bus.io.shutter
-    }
-
-    /// Shutter selection at the first pixel of the last started field.
-    #[must_use]
-    pub const fn sms_picture_eye(&self) -> Option<ShutterEye> {
-        self.machine.sys.bus.io.picture_eye
-    }
-
-    #[must_use]
-    pub fn sms_video_aperture(&self) -> Option<VideoAperture> {
-        if self.sms_board().is_gg() {
-            self.sms_lcd_aperture()
-        } else {
-            Some(VideoAperture {
-                x: 0,
-                y: 0,
-                width: if self.sms_board().is_discrete_ti() {
-                    ti::PICTURE_DOTS
-                } else {
-                    SOURCE_WIDTH
-                },
-                height: self
-                    .machine
-                    .sys
-                    .vdp
-                    .sega()
-                    .map_or(ti::ACTIVE_LINES, Vdp::height),
-            })
-        }
-    }
-
-    #[must_use]
-    pub fn sms_save_bytes(&self) -> &[u8] {
-        self.sms_battery_save().map_or(&[], |save| save.bytes)
-    }
-
-    /// Current physical battery bytes and the key used to reopen them.
-    #[must_use]
-    pub fn sms_battery_save(&self) -> Option<BatterySave<'_>> {
-        self.machine.sys.cartridge.battery_save()
-    }
-
-    /// Physical cartridge RAM, including volatile BASIC/expansion memory.
-    #[must_use]
-    pub fn sms_cart_ram(&self) -> &[u8] {
-        self.machine
-            .sys
-            .cartridge
-            .sram()
-            .map_or(&[], MemBlock::bytes)
-    }
-
-    #[must_use]
-    pub fn sms_fired_hacks(&self) -> VideoHacks {
-        let fired = self.machine.sys.sc.is_some_and(|io| io.bus_read_fired);
-        VideoHacks::STRICT.with(HackId::ScBusRead, fired)
-    }
-
-    #[must_use]
-    pub const fn sms_memory_control(&self) -> u8 {
-        self.machine.sys.bus.io.memory_control
-    }
-
-    /// Index of the first PCM frame at or after the machine cut.
-    #[must_use]
-    pub const fn sms_audio_position(&self) -> u64 {
-        self.machine.sys.audio.mixer.index()
-    }
-
-    /// Current unmasked mono PSG level, in thousandths of one channel's
-    /// full-scale level. GG's built-in speaker uses this mix. This is an
-    /// instantaneous reading. The 48 kHz host stream carries the headphone pair.
-    #[must_use]
-    pub fn sms_psg_mono_level(&self) -> i32 {
-        self.machine.sys.audio.mono_level()
-    }
-
-    /// Run an exclusive interval and publish its canonical PCM on the
-    /// power-on anchored 48 kHz grid. Native GG delivers the headphone pair.
-    pub fn run_with_audio<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
-    where
-        X::Obs: Rewind,
-    {
-        self.capture_pcm(&mut Vec::new(), audio, |system| {
-            system.run_until(exec, target, recovery)
-        })
-    }
-
-    /// Capture the native VDP and PCM streams from the retained part of an
-    /// exclusive interval. The reusable output workspace never enters state.
-    pub fn run_with_sms_output<X: Exec>(
-        &mut self,
-        exec: &mut X,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        output: &mut SmsOutput,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
-    where
-        X::Obs: Rewind,
-    {
-        self.capture_sms_output(output, video, audio, |system| {
-            system.run_until(exec, target, recovery)
-        })
-    }
-
-    fn capture_sms_output<R>(
-        &mut self,
-        output: &mut SmsOutput,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-        run: impl FnOnce(&mut Self) -> RunOutcome<R>,
-    ) -> RunOutcome<R> {
-        let start = self.cut().edge;
-        let origin = self.sms_field_origin();
-        self.machine.sys.video_output = Some(core::mem::take(&mut output.samples));
-        let outcome = self.capture_pcm(&mut output.pcm, audio, run);
-        output.samples = self.machine.sys.video_output.take().unwrap_or_default();
-        let end = self.cut().edge;
-        output.finish_video(video, (start, end, origin), self.sms_board().dot_period());
-        outcome
-    }
-
-    fn capture_pcm<R>(
-        &mut self,
-        pcm: &mut Vec<[i16; 2]>,
-        audio: &mut impl AudioSink,
-        run: impl FnOnce(&mut Self) -> RunOutcome<R>,
-    ) -> RunOutcome<R> {
-        let first = self.sms_audio_position();
-        self.machine.sys.audio.output = Some(core::mem::take(pcm));
-        let outcome = run(self);
-        *pcm = self.machine.sys.audio.output.take().unwrap_or_default();
-        publish_sms_pcm(pcm, audio, first, self.sms_audio_position());
-        outcome
-    }
-
-    /// Diff a frame-boundary keyboard sample against the admitted SC levels.
-    /// The queue stores physical edges in contact ID order, followed by RESET.
-    ///
-    /// # Errors
-    /// Rejects other boards, unwired contacts or insufficient queue space.
-    pub fn sample_sc_keyboard(&mut self, rows: [u16; 7], reset: bool) -> Result<(), SubmitError> {
-        let at = self.cut();
-        let sys = &self.machine.sys;
-        let mut io = sys.sc.ok_or(SubmitError::Invalid)?;
-        if rows
-            .iter()
-            .zip(ScContact::WIRED)
-            .any(|(&held, wired)| held & !wired != 0)
-        {
-            return Err(SubmitError::Invalid);
-        }
-
-        // Include edges already queued at this cut, for instance during a
-        // controller change or immediately after restoring a saved queue.
-        // SC RESET drives the NMI input shared with the consoles' Pause
-        // switch. The separate CPU reset latch belongs to SMS1.
-        let mut was_reset = sys.bus.io.pause.level != 0;
-        for change in sys
-            .bus
-            .host
-            .iter()
-            .map_while(Option::as_ref)
-            .take_while(|c| c.at == at.edge)
-        {
-            match change.kind {
-                InputKind::ScContact => io.set_contact(change.value.to_le_bytes()[0]),
-                InputKind::Reset => was_reset = change.value != 0,
-                InputKind::WarmReset => {
-                    io = ScIo::COLD;
-                    was_reset = false;
-                }
-                _ => {}
-            }
-        }
-        let changed = core::array::from_fn::<_, 7, _>(|row| io.contacts[row] ^ rows[row]);
-        let count = changed
-            .iter()
-            .map(|mask| mask.count_ones() as usize)
-            .sum::<usize>()
-            + usize::from(was_reset != reset);
-        if count > self.sms_input_slots_remaining() {
-            return Err(SubmitError::Full);
-        }
-        for (row, mask) in (0u8..).zip(changed) {
-            for bit in 0..12 {
-                if mask & (1 << bit) != 0
-                    && let Some(contact) = ScContact::new(row, bit)
-                {
-                    self.submit_input(
-                        at,
-                        SmsInput::ScContact {
-                            contact,
-                            pressed: rows[usize::from(row)] & (1 << bit) != 0,
-                        },
-                    )?;
-                }
-            }
-        }
-        if was_reset != reset {
-            self.submit_input(at, SmsInput::Reset(reset))?;
-        }
-        Ok(())
-    }
-
-    /// Number of timestamped host changes that can be admitted immediately.
-    #[must_use]
-    pub fn sms_input_slots_remaining(&self) -> usize {
-        self.machine.sys.bus.input_slots_remaining()
-    }
-
-    /// Queue a change in MD reference ticks. Same-tick changes apply in
-    /// acceptance order before the CPU samples its inputs.
-    ///
-    /// # Errors
-    /// Rejects a past tick, an unsupported input/time, or a full queue.
-    pub fn submit_input(&mut self, at: Time, input: SmsInput) -> Result<(), SubmitError> {
-        let change = if let SmsInput::DebugColour { index, word } = input {
-            let gg = self.sms_board().is_gg();
-            if index >= 32 || word > if gg { 0xfff } else { 0x3f } {
-                return Err(SubmitError::Invalid);
-            }
-            let (kind, value) = if gg {
-                let kind = if index < 16 {
-                    InputKind::DebugColourGg
-                } else {
-                    InputKind::DebugColourGgUpper
-                };
-                (kind, u16::from(index & 15) << 12 | word)
-            } else {
-                (InputKind::DebugColourSms, u16::from(index) << 6 | word)
-            };
-            HostChange {
-                at: at.edge,
-                kind,
-                value: u32::from(value),
-            }
-        } else {
-            HostChange::new(at.edge, input)
-        };
-        let (board, cut) = (self.sms_board(), self.cut());
-        self.machine.sys.bus.submit(board, at, cut, change)?;
-        if matches!(input, SmsInput::WarmReset) {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        // An NMI transition admitted at the cut can suppress a pending
-        // instruction start. A later input or a CRAM edit cannot replace it.
-        if at == self.cut()
-            && !self.sms_board().is_gg()
-            && (matches!(
-                change.kind,
-                InputKind::Pause | InputKind::PadAWithConsole | InputKind::PadAWithReset
-            ) || board.is_sc() && matches!(change.kind, InputKind::Reset))
-        {
-            self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum SmsDebugMemory {
     Rom,
@@ -1951,255 +1186,4 @@ pub enum SmsDebugMemory {
     Vram,
     Cram,
     Sram,
-}
-
-impl System<Sms> {
-    #[must_use]
-    pub fn sms_debug_memory(&self, storage: SmsDebugMemory) -> &[u8] {
-        let m = &self.machine.sys;
-        match storage {
-            SmsDebugMemory::Rom => m.cartridge.payload(),
-            SmsDebugMemory::Wram => m.wram.bytes(),
-            SmsDebugMemory::Vram => match &m.vdp {
-                BoardVideo::Sega(vdp) => vdp.vram(),
-                BoardVideo::Ti(vdp) => vdp.vram(),
-            },
-            SmsDebugMemory::Cram => m.vdp.sega().map_or(&[], Vdp::cram),
-            SmsDebugMemory::Sram => self.sms_cart_ram(),
-        }
-    }
-
-    #[must_use]
-    pub fn sms_debug_byte(&self, address: u16) -> u8 {
-        let m = &self.machine.sys;
-        if address >= 0xc000 && !m.wram.is_empty() && m.bus.io.memory_control & 0x10 == 0 {
-            m.wram.bytes()[usize::from(address) & (m.wram.len() - 1)]
-        } else {
-            bus::read_media(
-                m.config.0,
-                m.bios.as_ref(),
-                &m.cartridge,
-                &m.bus.io,
-                address,
-            )
-        }
-    }
-
-    #[must_use]
-    pub fn sms_debug_registers(&self) -> top_z80::Registers {
-        self.machine.sys.cpu.state().regs
-    }
-
-    #[must_use]
-    pub fn sms_debug_pc(&self) -> Option<u16> {
-        let owed = self.receipts.epoch == self.debug_epoch && self.receipts.boundaries[0].is_some();
-        self.machine.sys.cpu.debug_location(owed)
-    }
-
-    /// # Panics
-    /// The Sega debugger is only available on the Sega VDP boards.
-    #[must_use]
-    pub fn sms_debug_vdp(&self) -> video::Debug<'_> {
-        self.machine
-            .sys
-            .vdp
-            .sega()
-            .expect("Sega VDP debugger")
-            .debug()
-    }
-
-    pub fn sms_discard_debug_edits(&mut self) {
-        let host = &mut self.machine.sys.bus.host;
-        let mut count = 0;
-        for i in 0..host.len() {
-            if let Some(change) = host[i].take()
-                && !matches!(
-                    change.kind,
-                    InputKind::DebugColourSms
-                        | InputKind::DebugColourGg
-                        | InputKind::DebugColourGgUpper
-                )
-            {
-                host[count] = Some(change);
-                count += 1;
-            }
-        }
-    }
-
-    /// Run to a debugger cut and publish only its retained AV interval.
-    #[allow(clippy::too_many_arguments)] // AV and both recovery workspaces are lent for the call.
-    pub fn run_sms_stoppable<O, R>(
-        &mut self,
-        exec: &mut crate::Inspect<O>,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        ceiling: &mut top_state::Slot<SmsMachine>,
-        output: &mut SmsOutput,
-        video: &mut impl FrameSink,
-        audio: &mut impl AudioSink,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<crate::RuleMatch<R>>> + Rewind,
-    {
-        if self.sms_board().is_discrete_ti() {
-            return RunOutcome::InvalidPolicy;
-        }
-        self.capture_sms_output(output, video, audio, |system| {
-            system.sms_stop(exec, target, recovery, ceiling)
-        })
-    }
-
-    #[allow(clippy::too_many_lines)] // Keep the anchor, pass decision and journal commit in one transaction.
-    fn sms_stop<O, R>(
-        &mut self,
-        exec: &mut crate::Inspect<O>,
-        target: Time,
-        recovery: &mut top_state::Slot<SmsMachine>,
-        ceiling: &mut top_state::Slot<SmsMachine>,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<crate::RuleMatch<R>>> + Rewind,
-    {
-        let from = self.cut();
-        if Sms::reference_bounds(&self.machine.sys, from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if !exec.stopping {
-            return RunOutcome::InvalidPolicy;
-        }
-        if let Err(error) = self
-            .machine
-            .canonical()
-            .and_then(|()| ceiling.check(&self.machine))
-            .and_then(|()| self.save(recovery))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if target == from {
-            return RunOutcome::Reached(from);
-        }
-        if let Some(history) = exec.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                exec.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                exec.resume.clear();
-            }
-        }
-        self.validate_receipts();
-        let entry = RunMark::take(exec);
-        let mut announced = match_announced(exec, &self.receipts.boundaries, target.edge, &entry);
-        let horizon = announced
-            .iter()
-            .map(|hit| hit.cut.edge)
-            .fold(target.edge, u64::min);
-        self.machine.begin_provisional();
-        let mut run = Execution::new(exec, horizon, &TABLE);
-        run.pass = Pass::Armed;
-        run.from = from.edge;
-        run.irq_at = self.receipts.irq_at;
-        run.with_matches();
-        Sms::run(&mut self.machine.sys, &mut run, from.edge);
-        let cut = Time::md(run.stop_at);
-        let mut ties = Vec::new();
-        take_ties(&mut announced, cut.edge, &mut ties);
-        take_ties(&mut run.requests, cut.edge, &mut ties);
-        let (boundaries, irq) = if run.through.is_some_and(|edge| edge >= cut.edge) {
-            entry.restore(run.exec);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
-                return RunOutcome::StateError(error);
-            }
-            self.machine.begin_provisional();
-            let mut retained = Execution::new(run.exec, cut.edge, &TABLE);
-            retained.pass = Pass::Retain;
-            retained.from = from.edge;
-            retained.irq_at = self.receipts.irq_at;
-            retained.with_matches();
-            Sms::run(&mut self.machine.sys, &mut retained, from.edge);
-            take_ties(&mut retained.requests, cut.edge, &mut ties);
-            (retained.boundaries, retained.irq_at)
-        } else {
-            (run.boundaries, run.irq_at)
-        };
-        let exec = run.exec;
-        self.machine.set_cut(cut);
-        if let Err(error) = self.sms_equal_cut(exec, ceiling, cut, irq, &mut ties) {
-            entry.restore(exec);
-            return match top_state::load(&mut self.machine, recovery) {
-                Ok(()) => RunOutcome::StateError(error),
-                Err(error) => RunOutcome::StateError(error),
-            };
-        }
-        self.receipts.retain(&boundaries, irq, cut);
-        exec.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            exec.resume.clear();
-        }
-        let tx = &self.machine.sys.bus.transaction;
-        let mut stops = flatten(ties, |hit| {
-            if hit.at.edge.checked_add(1) != Some(cut.edge) {
-                return None;
-            }
-            let req = tx.req();
-            let access =
-                (tx.phase() != RecordPhase::Idle && req.request == hit.at).then(|| IssuedAccess {
-                    address: req.addr,
-                    kind: req.kind,
-                    pending: tx.pending_effect().is_some(),
-                });
-            Some(MasterActivity {
-                access,
-                address_registers: Vec::new(),
-                exception_vector: None,
-                interrupt_accepted: irq[0] == Some(hit.at),
-            })
-        });
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
-    }
-    fn sms_equal_cut<O, R>(
-        &mut self,
-        exec: &mut crate::Inspect<O>,
-        ceiling: &mut Slot<SmsMachine>,
-        cut: Time,
-        irq: [Option<Time>; MAX_MASTERS],
-        ties: &mut Vec<Hit<Vec<crate::RuleMatch<R>>>>,
-    ) -> Result<(), StateError>
-    where
-        O: Observer<Reason = Vec<crate::RuleMatch<R>>> + Rewind,
-    {
-        if self.machine.sys.cpu.now() != cut.edge || cut.edge == u64::MAX {
-            return Ok(());
-        }
-        // Check the exclusive endpoint without appending provisional AV.
-        self.save(ceiling)?;
-        let video = self.machine.sys.video_output.take();
-        let audio = self.machine.sys.audio.output.take();
-        let mark = RunMark::take(exec);
-        self.machine.begin_provisional();
-        let mut instant = Execution::new(exec, cut.edge + 1, &TABLE);
-        instant.pass = Pass::Ties;
-        instant.from = cut.edge;
-        instant.irq_at = irq;
-        instant.with_matches();
-        Sms::run(&mut self.machine.sys, &mut instant, cut.edge);
-        take_ties(&mut instant.requests, cut.edge, ties);
-        mark.restore(instant.exec);
-        let result = top_state::load(&mut self.machine, ceiling);
-        self.machine.sys.video_output = video;
-        self.machine.sys.audio.output = audio;
-        result
-    }
 }

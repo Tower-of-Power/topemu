@@ -32,8 +32,8 @@ use core::fmt::Write as _;
 
 use sha2::{Digest, Sha256 as Hasher};
 use top_core::gba::{
-    BiosImage, CartInput, GbaBoot, GbaConfig, GbaContent, GbaInput, MediaId, STOCK_BIOS_SHA256,
-    SaveHardware, Sha256,
+    BiosImage, CartInput, GbaBoot, GbaConfig, GbaContent, GbaExt, GbaInput, MediaId,
+    STOCK_BIOS_SHA256, SaveHardware, Sha256,
     cart::{GpioReadback, RtcSeed},
 };
 use top_host_api::{CoreSession, EnhancementClass, IntegrityReport};

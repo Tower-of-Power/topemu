@@ -9,8 +9,8 @@ use top_state::{Slot, Stateful};
 use crate::{Composition, Execution, Inspect, Rewind, RuleMatch, RunFault, StopRequest, Time};
 
 pub use crate::exec::{
-    Hit, MAX_MASTERS, Pass, PassReport, Reason, Receipt, ReceiptUpdate, Receipts, RunMark, flatten,
-    run_stoppable, site_order, take_ties, take_ties_by,
+    DeviceStop, Hit, MAX_MASTERS, Pass, PassReport, Reason, Receipt, ReceiptUpdate, Receipts,
+    RunMark, flatten, run_stoppable, site_order, take_ties, take_ties_by,
 };
 
 /// Recovery storage for a stoppable run. Both slots must belong to the machine.

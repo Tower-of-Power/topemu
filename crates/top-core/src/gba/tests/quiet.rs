@@ -5,8 +5,8 @@ use alloc::{vec, vec::Vec};
 
 use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 
-use super::{cut, rom_cpu};
-use crate::gba::{Gba, GbaCut, System};
+use super::{cut, rom_cpu, setup};
+use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, System};
 
 #[derive(Default, PartialEq, Eq)]
 struct Output {
@@ -150,14 +150,17 @@ fn state(system: &mut System<Gba>) -> Vec<u8> {
 
 /// Every edge through the full same-edge order.
 fn step_to(system: &mut System<Gba>, to: GbaCut, out: &mut Output) {
+    let mut access = system.access(&OWNER);
+    let mut pass = access.begin_pass();
+    let machine = pass.machine_mut();
     loop {
-        let edge = system.machine.sys.next();
+        let edge = machine.next();
         if edge >= to.edge() {
             break;
         }
-        system.machine.sys.step(edge, out, None);
+        machine.step(edge, out, None);
     }
-    system.machine.set_cut(to.into());
+    pass.commit(to.into());
 }
 
 #[test]
@@ -167,7 +170,9 @@ fn quiet_stretches_match_single_steps() {
         let mounted = || {
             let mut system = rom_cpu(&program, false, seed & 1 != 0);
             // The IRQ vector returns at once: SUBS PC, LR, #4.
-            system.machine.sys.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+            setup(&mut system, |m| {
+                m.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+            });
             system
         };
         let (mut quiet, mut single) = (mounted(), mounted());

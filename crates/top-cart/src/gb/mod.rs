@@ -355,9 +355,20 @@
 //! 7. MAME 0.289 software lists (`gameboy.xml`, `gbcolor.xml`, CC0-1.0) and
 //!    `c-sp/gameboy-test-roms v7.0` (`corpus/testroms/gb.sha1`).
 
+pub mod camera;
 mod facts;
 mod header;
+pub mod huc;
+pub mod mbc1;
+pub mod mbc2;
+pub mod mbc3;
+pub mod mbc5;
+pub mod mbc6;
+pub mod mbc7;
+pub mod mmm01;
 mod save;
+pub mod tama5;
+pub mod unlicensed;
 
 #[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]
 mod tests;
