@@ -1358,18 +1358,7 @@ impl Registers {
                     && self.prg.iter().all(|&bank| bank <= 63)
                     && self.chr[..2].iter().all(|bank| bank & 1 == 0)
             }
-            552 => {
-                simple
-                    && self.prg.iter().all(|&bank| bank <= 63)
-                    && self.chr[..2].iter().all(|bank| bank & 1 == 0)
-                    && self.chr[6..] == [0; 2]
-                    && self.select == 0
-                    && self.outer == 0
-                    && self.mode <= 1
-                    && self.ram_control <= 7
-                    && (self.mirroring == Mirroring::Horizontal as u8
-                        || self.mirroring == Mirroring::Vertical as u8)
-            }
+            552 => self.valid_x1_017(),
             87 => simple && bank == 0 && self.chr[0] <= 3,
             88 | 154 => {
                 simple

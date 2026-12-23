@@ -142,10 +142,27 @@
 //! one-line bank expression from an emulator author. It was not used: the bank
 //! order comes from the pin tables in \[1] and \[2].
 
-use super::{Tier2Board, hv, paired_chr_bank};
+use super::{Mirroring, Registers, Tier2Board, hv, paired_chr_bank};
 
 /// First CPU address after the internal RAM.
 pub(super) const RAM_END: u16 = 0x7400;
+
+impl Registers {
+    /// Values that the `X1-017` can reach. Every unused field stays cold.
+    pub(super) fn valid_x1_017(self) -> bool {
+        self.prg.iter().all(|&bank| bank <= 63)
+            && self.chr[..2].iter().all(|bank| bank & 1 == 0)
+            && self.chr[6..] == [0; 2]
+            && self.select == 0
+            && self.outer == 0
+            && self.mode <= 1
+            && self.ram_control <= 7
+            && self.nametables == [0; 2]
+            && self.rom_timer == 0
+            && (self.mirroring == Mirroring::Horizontal as u8
+                || self.mirroring == Mirroring::Vertical as u8)
+    }
+}
 
 impl Tier2Board {
     pub(super) fn write_x1_017(&mut self, addr: u16, value: u8) {
