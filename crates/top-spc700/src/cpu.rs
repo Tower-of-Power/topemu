@@ -13,7 +13,7 @@ pub(crate) const P: u8 = 0x20;
 pub(crate) const V: u8 = 0x40;
 pub(crate) const N: u8 = 0x80;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Registers {
     pub pc: u16,
     pub a: u8,
@@ -21,6 +21,26 @@ pub struct Registers {
     pub y: u8,
     pub sp: u8,
     pub psw: u8,
+}
+
+/// All zero, the base of a partial register file.
+impl Default for Registers {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl Registers {
+    /// A, X, Y and PSW hold zero at power-on (register map §1). PC and SP are
+    /// placeholders: [`crate::Smp`] loads the reset vector and `$FF`.
+    pub const ZERO: Self = Self {
+        pc: 0,
+        a: 0,
+        x: 0,
+        y: 0,
+        sp: 0,
+        psw: 0,
+    };
 }
 
 /// The pending bus cycle before the board supplies its read byte.

@@ -154,9 +154,13 @@ impl System<MdCd> {
     /// The whole range is validated first. Only RAM that the CPU can reach now
     /// is admitted: work RAM, sound RAM, PRG RAM and Word RAM. The packed-pixel
     /// Word RAM view, backup RAM, ROM and device ports are refused. The PRG RAM
-    /// write protection does not apply. A 68000 resting on a changed word that
-    /// it has already prefetched gets the new word. Returns whether a byte
-    /// changed.
+    /// write protection does not apply. Returns whether a byte changed.
+    ///
+    /// A 68000 that rests between two instructions gets the new word even if it
+    /// has prefetched the old one. An instruction that has already started runs
+    /// to its end as it was fetched. This includes a stop at an instruction
+    /// whose [`crate::StopRequest::pending`] is false: the previous one ended
+    /// with a bus cycle on the same edge, so the cut falls after the start.
     ///
     /// # Errors
     /// Returns the refusal; nothing is applied on error.
@@ -584,9 +588,13 @@ mod tests {
         fn rewind(&mut self, (): &()) {}
     }
 
-    /// Sub program: two NOPs and a branch back to the first.
+    /// Sub program: MULU D0,D0, a NOP and a branch back.
+    ///
+    /// MULU ends on internal clocks, so a stop at the NOP falls before it and
+    /// is pending. The branch ends on its last fetch, on the edge where MULU
+    /// starts, so a stop there falls just after the start.
     fn machine(id: u64) -> System<MdCd> {
-        let mut system = build(&[0x4e, 0x71, 0x4e, 0x71, 0x60, 0xfa], true, false, id);
+        let mut system = build(&[0xc0, 0xc0, 0x4e, 0x71, 0x60, 0xfa], true, false, id);
         let target = Time::md(400_000);
         assert_eq!(
             system.run_until(&mut Play, target, &mut system.slot()),
@@ -711,18 +719,43 @@ mod tests {
     fn a_write_under_the_program_counter_replaces_the_prefetched_word() {
         let mut system = machine(1);
         let mut exec = armed(Stops {
+            at: Some((SUB, LOOP + 2)),
+            step: None,
+        });
+        let horizon = Time::md(system.cut().edge + 100_000);
+        let (_, stops) = run(&mut system, &mut exec, horizon);
+        assert!(stops[0].pending);
+        // MOVEQ #5,D3 in place of the NOP.
+        assert_eq!(
+            system.debug_write_ram(Some(SUB), LOOP + 2, &[0x76, 0x05]),
+            Ok(true)
+        );
+        exec.obs.at = Some((SUB, LOOP + 4));
+        run(&mut system, &mut exec, horizon);
+        assert_eq!(system.debug_68k(true).0.d[3], 5);
+    }
+
+    #[test]
+    fn a_write_under_a_started_instruction_acts_the_next_time() {
+        let mut system = machine(1);
+        let mut exec = armed(Stops {
             at: Some((SUB, LOOP)),
             step: None,
         });
         let horizon = Time::md(system.cut().edge + 100_000);
-        let (_, _) = run(&mut system, &mut exec, horizon);
-        // MOVEQ #5,D3 in place of the first NOP.
+        let (_, stops) = run(&mut system, &mut exec, horizon);
+        assert!(!stops[0].pending);
+        assert_eq!(system.debug_68k(true).1, Some(LOOP));
+        // MOVEQ #5,D3 in place of the MULU.
         assert_eq!(
             system.debug_write_ram(Some(SUB), LOOP, &[0x76, 0x05]),
             Ok(true)
         );
-        exec.obs.at = Some((SUB, LOOP + 2));
-        run(&mut system, &mut exec, horizon);
-        assert_eq!(system.debug_68k(true).0.d[3], 5);
+        for expected in [0, 5] {
+            exec.obs.at = Some((SUB, LOOP + 2));
+            let (_, stops) = run(&mut system, &mut exec, horizon);
+            assert_eq!(system.debug_68k(true).0.d[3], expected);
+            system.replace_debug_resume(&mut exec.resume, &stops);
+        }
     }
 }

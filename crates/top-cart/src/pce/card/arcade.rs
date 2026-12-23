@@ -42,7 +42,7 @@ const COMMIT_HIGH: u8 = 2;
 const COMMIT_MANUAL: u8 = 3;
 
 /// Registers of one indirect port.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct PceArcadePort {
     /// 24-bit base address.
     #[id(1)]
@@ -57,6 +57,15 @@ pub struct PceArcadePort {
 }
 
 impl PceArcadePort {
+    /// Reset clears the port latches (board note 16), so an access reaches DRAM
+    /// offset 0 with no offset or increment.
+    const RESET: Self = Self {
+        base: 0,
+        offset: 0,
+        increment: 0,
+        control: 0,
+    };
+
     /// The DRAM offset the next data access reaches.
     #[must_use]
     pub fn address(&self) -> u32 {
@@ -138,7 +147,7 @@ impl PceArcadePort {
 
 /// Port and arithmetic registers of an installed card. A board without one
 /// holds the default value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct PceArcadeView {
     #[id(1)]
     fitted: bool,
@@ -155,7 +164,22 @@ pub struct PceArcadeView {
     pub rotate: u8,
 }
 
+impl Default for PceArcadeView {
+    fn default() -> Self {
+        Self::ABSENT
+    }
+}
+
 impl PceArcadeView {
+    /// The canonical state of a board without the card.
+    const ABSENT: Self = Self {
+        fitted: false,
+        ports: [PceArcadePort::RESET; 4],
+        alu: 0,
+        shift: 0,
+        rotate: 0,
+    };
+
     pub const fn present(self) -> bool {
         self.fitted
     }
@@ -172,10 +196,11 @@ impl PceArcadeView {
         }
     }
 
+    /// Reset clears the ports and the arithmetic registers (board note 16).
     pub fn power_on() -> Self {
         Self {
             fitted: true,
-            ports: [PceArcadePort::default(); 4],
+            ports: [PceArcadePort::RESET; 4],
             alu: 0,
             shift: 0,
             rotate: 0,

@@ -662,7 +662,7 @@ impl NativeSession<S32xCd> {
                     .staging
                     .debugger
                     .as_ref()
-                    .is_some_and(MarsDebugger::armed)
+                    .is_some_and(MarsDebugger::active)
         {
             self.stage_live_pcb_battery();
         }
@@ -675,7 +675,7 @@ impl NativeSession<S32xCd> {
         );
         let debug = self.staging.debugger.as_mut().expect("Exact debugger");
         let layers = ctl.video.then_some(&mut self.staging.layers);
-        let (mut reason, complete) = if debug.armed() {
+        let (mut reason, complete) = if debug.active() {
             debug
                 .exec
                 .obs
