@@ -91,6 +91,7 @@ impl A8SessionExt for System<A8> {
             machine.ports = machine.controllers.devices();
             machine.publish_triggers();
             machine.drive_pots();
+            machine.schedule_guns(0);
             Ok(())
         })
     }
@@ -158,7 +159,8 @@ impl A8SessionExt for System<A8> {
             ControllerDevice::Empty => ControllerKind::Empty,
             ControllerDevice::Joystick(_) => ControllerKind::Joystick,
             ControllerDevice::Paddles(_) => ControllerKind::Paddles,
-            ControllerDevice::Trackball(_) | ControllerDevice::Xg1(_) => return None,
+            ControllerDevice::Xg1(_) => ControllerKind::LightGun,
+            ControllerDevice::Trackball(_) => return None,
         })
     }
 
