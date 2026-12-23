@@ -435,6 +435,9 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   stretches ARM60 cycles.
 - *Bound:* a program that does not sleep stops when it has used the issue
   ticks of one frame. The next restart then follows Exact's overrun rule.
+- *Without restarts:* with `AUDLOCK = 0` and `DSPPRLD = 0` there is no frame.
+  At each turn boundary (P3), issue the instructions Exact would have
+  issued up to that tick.
 
 **P3. Devices are serviced on a fixed grid.**
 
@@ -443,8 +446,10 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
 - *Reference:* the CPU runs one instruction at a time and devices are
   serviced once 32 ARM clocks have accumulated. One service runs at most one
   audio sample and one scanline. [R3]
-- *Play:* divide time into turns of 64 ticks (32 ARM clocks) anchored to
-  power-on. ARM60 runs alone inside a turn. At the boundary, service what
+- *Play:* divide time into turns of 64 ticks anchored to power-on. That is 32
+  ARM clocks at stock speed. The turn stays 64 ticks with an admitted ARM
+  multiplier, and ARM60 fits more clocks into it. A field edge also ends a
+  turn, at its own tick, and the grid continues unchanged after it. ARM60 runs alone inside a turn. At the boundary, service what
   fell due during the turn, in the six-step order. Every due sample, dot,
   timer slot, sector and DMA beat is still counted, and each keeps its own
   timestamp.
@@ -478,8 +483,9 @@ not change.
   the running machine. **Every 3DO state saved before this profile exists is
   an Exact state, so Play refuses it.** NVRAM files hold guest data and stay
   shared.
-- A public cut rounds up to the next turn boundary. A state is only taken
-  there, and splitting a run must not change its result.
+- A public cut rounds up to the next turn boundary. Field edges are turn
+  boundaries, so a field is still delivered exactly at its edge. A state is
+  only taken at a boundary, and splitting a run must not change its result.
 - Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
   one of them is requested on a Play machine, the session refuses it with a
   message that names the Play profile, and does not touch the running machine.
