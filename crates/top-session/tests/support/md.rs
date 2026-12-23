@@ -1299,6 +1299,16 @@ fn pbc_pad_swaps_live_and_a_port_movie_replays_the_swap() {
     }
     assert!(replay.pbc_uses_md_pad());
     assert_eq!(replay.settings().value(crate::PbcLaunch::PAD), Some("md3"));
+
+    // A state holds its pad: loading it into a machine launched with the
+    // other pad plugs the saved one, and the option names it.
+    session.begin_port_movie().unwrap();
+    let saved = session.finish_port_movie().unwrap();
+    let mut loaded = pbc_battery();
+    assert_eq!(loaded.settings().value(crate::PbcLaunch::PAD), Some("sms"));
+    saved.restore_start(&mut loaded).unwrap();
+    assert!(loaded.pbc_uses_md_pad());
+    assert_eq!(loaded.settings().value(crate::PbcLaunch::PAD), Some("md3"));
 }
 
 fn run_battery_field(

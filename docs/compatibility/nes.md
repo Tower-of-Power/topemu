@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 58 tier-2 mapper IDs. Together with the
+The staged loader and core implement 63 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-82 cartridge mapper IDs.
+87 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -142,3 +142,4 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
 | Waixing 43-393 and FS308 (MMC3 clones with CHR-RAM) | 74.0, 192.0 |
 | TXC 01-22017-000, Kasheng SFC-02B and scrambled MMC3 clones | 189.0, 115.0, 114.0/1 |
+| Latch boards with work RAM and address-latch multicarts | 177.0, 240.0, 241.0, 227.0, 242.0 |

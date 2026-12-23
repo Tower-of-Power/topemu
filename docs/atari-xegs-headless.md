@@ -63,3 +63,8 @@ For MCP, call `session.load_rom` with `system: "a8"`, `path` set to the
 cartridge file or `"-"`, and an optional `a8` object with the same options.
 Omit `frames` to open at the boot cut and advance with `run.step_frames`, which
 reports the last retained field’s video and audio digests.
+
+The MCP breakpoint, step, register and disassembly tools work on an open
+session. To stop in one bank only, pass `breakpoint.create` a `condition`: the
+address `0xA000` with `bank == 3`, or `0xC000` with `in_os`. See
+[Atari XEGS expressions](debug-expressions.md#atari-xegs).

@@ -35,3 +35,7 @@ debug-sms-fault-spacing-text = En la línea { $line } de la imagen, el Z80 volvi
 debug-sms-fault-palette = Paleta cambiada dentro de la imagen
 # Context: Master System Guest faults panel, description (also in the copied prompt): $line and $column are the position in the picture. Room: a paragraph.
 debug-sms-fault-palette-text = En la línea { $line } de la imagen, cerca del píxel { $column }, el Z80 escribió en la memoria de color. El manual de Game Gear de Sega dice que escribir en la paleta mientras se dibuja la imagen produce parpadeo. El color se guarda. Escribe en la paleta durante el borrado vertical u horizontal.
+# Context: Master System Guest faults panel, title: the game read an I/O port that no device on this console answers. Room: ~48 characters.
+debug-sms-fault-port = Lectura de un puerto sin respuesta
+# Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
+debug-sms-fault-port-text = El Z80 leyó el puerto de E/S { $port }, al que ningún dispositivo responde en esta consola. El valor depende del modelo de consola, así que el juego puede comportarse de otra forma en hardware real. Lee los mandos en $DC y $DD.
