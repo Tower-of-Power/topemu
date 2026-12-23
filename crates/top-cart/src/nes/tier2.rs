@@ -16,7 +16,7 @@
 //!
 //! This specification extends the tier-1 board contract in
 //! `crates/top-cart/src/nes/mod.rs` (`S-NES-BOARD`, `#513`) \[10] to the next
-//! tier of NES / Famicom cartridge hardware (`31` iNES / NES 2.0 mapper IDs).
+//! tier of NES / Famicom cartridge hardware (`32` iNES / NES 2.0 mapper IDs).
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -58,6 +58,10 @@
 //!    public `NESdev` hardware documentation \[3]\[4]\[5]\[6]\[7], following
 //!    the clean-room baseline policy in `docs/process/CLEAN-ROOM.md` \[8].
 //!
+//! Mapper `148` joined the set later (issue `#2131`): a released game on the
+//! Tengen `800008` board was refused at load. Its specification uses public
+//! hardware documentation only \[15]\[16].
+//!
 //! ## Clocking, reset, and power-on contract (`TopEmu policy` \[1]\[10]\[12])
 //!
 //! - **Clock source:** Synchronous to CPU `M2` (`tick_m2`) for cycle-counted
@@ -73,12 +77,12 @@
 //!   cartridge edges carry no `/RESET` pin (only `M2` pauses during reset).
 //!   Cartridge bank latches, mirroring bits, and EEPROM/SRAM contents survive
 //!   soft console reset unless a board includes explicit `M2`-loss reset
-//!   circuitry; none of the 31 boards specified here reset latches on soft
+//!   circuitry; none of the 32 boards specified here reset latches on soft
 //!   reset (`consensus` \[1]\[2]\[10]).
 //!
 //! # Register / port map
 //!
-//! ## Summary matrix of all 31 tier-2 mappers
+//! ## Summary matrix of all 32 tier-2 mappers
 //!
 //! ```text
 //! Mapper  Board / ASIC          Submappers     CPU register decode      PRG / CHR layout               IRQ / Mirroring / RAM
@@ -114,6 +118,8 @@
 //! 75      Konami VRC1           0              $8000-$FFFF (&$F000)     8K*3 + 8K fix / 2x 4K CHR      None / V,H (or 4-scr) / no PRG-RAM
 //! 79      AVE NINA-03 / NINA-06 0              $4100-$5FFF (&$E100)     32K / 8K CHR                   None / H or V pad / no PRG-RAM
 //! 113     HES NINA-06 multicart 0              $4100-$5FFF (&$E100)     32K (3-bit) / 8K CHR (4-bit)   None / bit 7 -> H/V / no PRG-RAM
+//! 148     Tengen 800008 /       0              $8000-$FFFF (BC)         32K (1-bit) / 8K CHR (3-bit)   None / H or V pad / no PRG-RAM
+//!         Sachen SA-008-A
 //! 80      Taito X1-005          0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF6.0 H,V / 128 B int RAM
 //! 207     Taito X1-005A         0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF0/$7EF1.7 NT / 128 B RAM
 //! 87      Jaleco JF-05..10      0              $6000-$7FFF              16K/32K fix / 8K CHR (swapped) None / H or V pad / no PRG-RAM
@@ -802,6 +808,31 @@
 //!         `$C000–$FFFF = (outer << 2) | 3` (fixed last 16 KiB of active 64 KiB
 //!         block; power-on `outer = 0, inner = 0` -> banks `0` and `3`).
 //!
+//! 16. **Mapper 148 — Tengen `800008` and Sachen `SA-008-A` (two independent documents \[15]\[16], except where noted; `U-3455`).**
+//!     - **Circuit:** one `74LS161` latch on the CPU data bus and no other
+//!       register \[16]. No PRG-RAM, no IRQ, no expansion sound: neither
+//!       document describes any.
+//!     - **Decode:** any CPU write to `$8000–$FFFF` loads the latch \[15]\[16].
+//!     - **Data:** bit `3` selects the 32 KiB PRG-ROM bank at `$8000–$FFFF`
+//!       (`0..1`, max `64 KiB`); bits `2..0` select the 8 KiB CHR-ROM bank at
+//!       PPU `$0000–$1FFF` (`0..7`, max `64 KiB`); bits `7..4` are not
+//!       connected \[15]\[16]. The bit layout is that of Mapper `79`; only the
+//!       address of the latch differs \[15].
+//!     - **Bus conflicts:** the PRG-ROM is not disabled during the write, so
+//!       the latch receives the CPU value `AND` the ROM byte under the PRG bank
+//!       that was selected before the write \[15]\[16]. `S-NES-BOARD` defines
+//!       the `AND` rule. For `SA-008-A` only \[15] states the conflict.
+//!     - **Mirroring:** solder pads select horizontal or vertical on `800008`
+//!       (`single-source` \[16]). The latch has no mirroring bit, so the header
+//!       decides on both boards.
+//!     - **Bank wrap:** a bank number above the populated ROM wraps. *Tetris*
+//!       has 32 KiB PRG-ROM, so its bit `3` has no effect \[16].
+//!     - **`SA-008-A` address mask:** \[15] gives this board the mask `$E000`
+//!       in place of `$8000` (`single-source`). Neither the header nor the ROM
+//!       sizes tell the boards apart, so both use the wide decode (`U-3455`).
+//!     - **Power-on latch:** not documented. The common cold policy applies
+//!       (`0`).
+//!
 //! ## 4. `loader.rs` geometry, submapper, and UNIF validation rules (`TopEmu policy` \[10])
 //!
 //! Stage 2 implementation (`#848`) extends `crates/top-cart/src/nes/loader.rs`
@@ -832,6 +863,7 @@
 //! 75      0           32 / 8 / 2048           4 / 128 / false            none                     MapperControlled / false
 //! 79      0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / false
 //! 113     0           32 / 32 / 256           8 / 128 / true             none                     MapperControlled / false
+//! 148     0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / true
 //! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 207     0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
@@ -893,7 +925,7 @@
 //!   `irq_asserted`) plus keyed `8 KiB` PRG-RAM (`118` if present) or `8 KiB`
 //!   CHR-RAM (`119`) `MemBlock`.
 //! - **Simple discrete latches (`70`, `78`, `79`, `87`, `93`, `94`, `113`,
-//!   `140`, `152`, `180`, `184`, `232`):** Latched `prg_bank: u8`,
+//!   `140`, `148`, `152`, `180`, `184`, `232`):** Latched `prg_bank: u8`,
 //!   `prg_outer: u8` (`232`), `chr_bank: u8` (or `[u8; 2]` for `184`),
 //!   `chr_ram_enabled: bool` (`93`), `mirroring: u8` (`78`, `113`, `152`), plus
 //!   keyed `8 KiB` CHR-RAM `MemBlock` when present.
@@ -962,6 +994,7 @@
 //! - `U-1149` (`docs/unknowns/U-1149-nes-taito-tc0690-and-rambo1-irq-timing.md`): Taito `TC0690` (`48`) exact `M2` IRQ delay (`6` vs `22`), `$C000` `+1`/ack revisions, and Tengen `RAMBO-1` (`64`) `$C001` reload/prescaler quirk, mode-switch clock, and `K=0` `R0`/`R1` bit-0 masking.
 //! - `U-1180` (`docs/unknowns/U-1180-nes-ss88006-and-h3001-irq-and-wram-edges.md`): Jaleco `SS 88006` (`18`) IRQ wrap vs reload and `$9002` WRAM gating, plus Irem `H3001` (`65`) `$9000` PRG mode, `$9001` bit-6 mirroring, and counter stop semantics.
 //! - `U-1181` (`docs/unknowns/U-1181-nes-namco-taito-sunsoft-tier2-divergences.md`): `Namco 340` (`210.2`) `$E000` mirroring codes `2`/`3`, `Namco 175` (`210.1`) `$C000` RAM disable, `Sunsoft-4` (`68`) NTB timer duration, `X1-005` (`80`/`207`) bit-0 masking, `Sunsoft-1` (`184`) `H|4` vs `|0x80`, `Sunsoft-2` (`93`) bus conflicts, `Action 53` (`28`) power-on outer bank, and `TxSROM` (`118`) live `$8000.7` mirroring switch.
+//! - `U-3455` (`docs/unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md`): Sachen `SA-008-A` (`148`) latch address decode, `$E000` mask against the whole `$8000–$FFFF` range.
 //!
 //! # References
 //!
@@ -995,6 +1028,8 @@
 //! 12. **`TopEmu` ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:295-360` (closed-enum board seam, staged loader, `NESC` savestate chunk, confirmed-only durable saves).
 //! 13. **`TopEmu` Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-467` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
 //! 14. **Xicor 1990 Data Book**, <https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf>, `X24C01` and `X24C02` data sheets (MSB-first serial protocol, 4-byte page writes, 5 ms typical write cycle).
+//! 15. **`NESdev` Wiki — iNES Mapper 148**, <https://www.nesdev.org/wiki/INES_Mapper_148> (revision `24534`; boards, capacity, latch bits, address masks, bus conflicts).
+//! 16. **Kevin Horton — Tengen `800008` board study**, <http://kevtris.org/mappers/tengen/800008.html> (`74LS161` latch, capacity, bus conflicts, mirroring pads, only known cartridge).
 //!
 //! # Provenance
 //!
@@ -1007,6 +1042,8 @@
 //!   (`gemini-4-neon`) must not implement Stage 2 (`I-NES-BOARD2`, `#848`);
 //!   an independent Stage 2 implementer works strictly from this specification
 //!   and tests without opening reference emulator source.
+//! - **Mapper `148` (issue `#2131`):** Written from references 15 and 16 only.
+//!   No emulator source was opened for this board.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
 
@@ -1151,7 +1188,7 @@ impl Registers {
             }
             70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
             75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
-            79 => simple && bank <= 1 && self.chr[0] <= 7,
+            79 | 148 => simple && bank <= 1 && self.chr[0] <= 7,
             80 | 207 => {
                 self.rom_timer == 0
                     && self
@@ -1510,7 +1547,7 @@ impl Tier2Board {
                     [false, false, true, true]
                 }
             }
-            79 | 113 | 140 => [false, false, false, false],
+            79 | 113 | 140 | 148 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
             118 | 119 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;

@@ -1437,7 +1437,7 @@ impl MdSettings {
     }
 
     /// Power on a Mode 1 (cartridge + Mega CD) machine under the
-    /// non-strict playable profile `msu-md-physical-nonstrict-v14`, with the
+    /// non-strict playable profile `msu-md-physical-nonstrict-v15`, with the
     /// imported disc and validated regional BIOS bound at construction.
     ///
     /// # Errors
