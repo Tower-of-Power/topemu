@@ -61,6 +61,8 @@ impl PceSave {
 pub struct ShellStatus<'a> {
     pub loose_cartridge: bool,
     pub no_disc: bool,
+    /// The running game started from a patched ROM the host still holds.
+    pub patched_rom: bool,
     pub can_link_gg: bool,
     pub mars_view: Option<top_host_api::S32xView>,
     pub linked_gg: Option<super::GgPresentation>,
