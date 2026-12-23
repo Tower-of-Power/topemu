@@ -4096,6 +4096,12 @@ fn the_player_view_hides_the_developer_commands_and_their_keys() {
             .is_none()
     );
     tools.node(Role::MenuItem, "ROM hacks…");
+    // Only a patched game has a patched ROM to export.
+    let export = "Export patched ROM…";
+    assert!(tools.find(Role::MenuItem, export).is_none());
+    let mut patched = model;
+    patched.status.patched_rom = true;
+    menu_of(patched, "Tools", |_| {}).node(Role::MenuItem, export);
     // One Screenshot item, in Game (UX-A2, M8).
     assert!(tools.find(Role::MenuItem, "Screenshot").is_none());
 

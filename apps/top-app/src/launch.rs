@@ -2095,6 +2095,10 @@ fn stage_pbc(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Stage one 8-bit Sega cartridge in order."
+)]
 fn stage_sms(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -2674,7 +2678,8 @@ impl Staged {
     }
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
-    /// catalogue identity of a PC Engine disc.
+    /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
+    /// normalized 68000 program.
     pub fn rom_sha1(&self) -> String {
         if let Some(sha1) = self.pce_disc_sha1() {
             return sha1.into();
@@ -2685,6 +2690,7 @@ impl Staged {
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
+            Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
             Launch::Jag(jag) => jag
                 .launch
                 .cartridge
@@ -2693,6 +2699,11 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
+    pub(crate) fn names_one_game(&self) -> bool {
+        !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
     }
 
     pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {
@@ -2796,6 +2807,7 @@ impl Staged {
     /// deferred (`Neo Geo` cartridges per ADR-0022 §4 / `#960`).
     ///
     /// Must be called before [`Self::take_patch_bytes`], which moves `self.bytes`.
+    #[expect(clippy::too_many_lines, reason = "One arm per system.")]
     pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
         use top_host_api::achievements::AchievementConsole;
         let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
@@ -2904,11 +2916,23 @@ impl Staged {
         }
     }
 
-    /// Keep a patched cartridge available to Tools while the session is running.
+    /// Mark this launch as the patched `image`. A family that hands its
+    /// cartridge over at staging kept no bytes here, so the image fills them.
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>) {
+        self.patch_title = Some(title);
+        if self.bytes.is_empty() {
+            self.bytes = image;
+        }
+    }
+
+    /// Keep a patched cartridge available to Tools while the session is
+    /// running. A titled disc has no such image.
     pub fn take_patch_bytes(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
         self.patch_title
             .as_ref()
-            .map(|_| std::sync::Arc::new(std::mem::take(&mut self.bytes)))
+            .map(|_| std::mem::take(&mut self.bytes))
+            .filter(|bytes| !bytes.is_empty())
+            .map(std::sync::Arc::new)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -4065,6 +4089,34 @@ pub(crate) mod tests {
             assert_eq!(enhanced_psg(&config, &other), second);
             assert_eq!(config.game_options[&key][ENHANCED_PSG_KEY], "on");
         }
+    }
+
+    #[test]
+    fn a_patched_launch_keeps_its_image_and_a_titled_disc_keeps_none() {
+        let scratch = Scratch::new("patch-image");
+        let cart = scratch.0.join("game.sms");
+        let image = vec![0; 0x8000];
+        fs::write(&cart, &image).unwrap();
+        let folders = crate::folders::Folders::legacy(scratch.0.join("data"));
+        let stage = || {
+            let source = Source::file(&cart);
+            stage_bytes(&Config::default(), &folders, source, image.clone(), None).unwrap()
+        };
+
+        let mut patched = stage();
+        patched.set_patch("Patch".into(), image.clone());
+        assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
+        // Jaguar staging hands the cartridge over and keeps no bytes.
+        let mut handed_over = stage();
+        handed_over.bytes.clear();
+        handed_over.set_patch("Patch".into(), image.clone());
+        assert_eq!(handed_over.take_patch_bytes().as_deref(), Some(&image));
+        // A LaserDisc title is named the same way and has no image.
+        let mut disc = stage();
+        disc.bytes.clear();
+        disc.patch_title = Some("Disc".into());
+        assert_eq!(disc.take_patch_bytes(), None);
+        assert_eq!(stage().take_patch_bytes(), None);
     }
 
     #[test]

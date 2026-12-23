@@ -26,7 +26,7 @@ use top_host_api::{
 use crate::{
     Capture, MdSettings, NativeSession, S32X_VIDEO_VIEW_KEY, S32xLayers, S32xView, Surface,
     mars_debug::MarsDebugger,
-    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     persistence::{CdBramSave, PcbBatterySave, SaveRam},
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::{SessionSystem, cd_outcome, stopped},
@@ -920,14 +920,15 @@ impl CoreSession for NativeSession<S32xCd> {
             262
         };
         let panes = u32::try_from(self.staging.view.panes()).unwrap();
+        let aspect = self.surface.aspect();
         AvInfo {
             width: self.surface.width() * panes,
             height: self.surface.height(),
             max_width: 3 * u32::from(crate::system::LINE_TICKS / 6),
             max_height: u32::from(RASTER_ROWS) * 2,
             aspect: Ratio {
-                numerator: ASPECT.numerator * u64::from(panes),
-                ..ASPECT
+                numerator: aspect.numerator * u64::from(panes),
+                ..aspect
             },
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,

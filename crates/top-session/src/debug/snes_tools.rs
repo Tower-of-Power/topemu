@@ -42,6 +42,22 @@ pub(super) struct SnesTools {
     next_freeze: u64,
 }
 
+impl SnesTools {
+    /// Remove every tool. Epochs still advance, so a stale view is told apart.
+    pub(super) fn disarm(&mut self) {
+        if let Some(trace) = self.trace.take() {
+            self.trace_seq = trace.ring.next_seq();
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        }
+        if self.profiler.take().is_some() {
+            self.profile_epoch = self.profile_epoch.wrapping_add(1);
+        }
+        self.search = None;
+        self.writers = None;
+        self.freezes.clear();
+    }
+}
+
 #[must_use]
 pub(super) const fn physical_writer_space(space: AddressSpace) -> bool {
     matches!(space, WRAM | SRAM | ARAM | PPU_PORTS)
@@ -99,7 +115,8 @@ impl SnesDebugSession {
         Ok(id)
     }
 
-    pub(super) fn apply_freezes(&mut self) -> Result<(), DebugError> {
+    /// The merged memory image of every registered freeze.
+    fn freeze_writes(&self) -> Result<Vec<SnesMemoryWrite>, DebugError> {
         // Keep a single final image per byte. Later registrations take
         // precedence, and each byte appears only once in the undo batch.
         let mut image = BTreeMap::new();
@@ -126,6 +143,25 @@ impl SnesDebugSession {
                 });
             }
         }
+        Ok(writes)
+    }
+
+    /// Reassert the freezes where a played field opens. A prediction is thrown
+    /// away afterwards, so it writes the same bytes without a log entry.
+    pub(crate) fn freeze_field(&mut self, retained: bool) {
+        if self.tools.freezes.is_empty() {
+            return;
+        }
+        // The registration already checked every range against this machine.
+        if retained {
+            let _ = self.apply_freezes();
+        } else if let Ok(writes) = self.freeze_writes() {
+            let _ = self.system.snes_debug_write_memory(&writes);
+        }
+    }
+
+    pub(super) fn apply_freezes(&mut self) -> Result<(), DebugError> {
+        let writes = self.freeze_writes()?;
         let step = self.step;
         let _ = self.apply_memory_writes(&writes, MutationOrigin::Freeze, EntryKind::Normal)?;
         // A scheduled lock is independent of the user's armed step.
