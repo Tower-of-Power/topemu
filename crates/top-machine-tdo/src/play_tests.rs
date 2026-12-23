@@ -18,6 +18,7 @@ use top_time::Time;
 
 use super::{
     Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFirmware, TdoProfile, TdoVideoArena,
+    audio_tests::ROM_END_TO_END_AUDIO,
     debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step},
     machine::play,
     prelude::*,
@@ -403,6 +404,59 @@ fn cel_waits_for_arm60_as_long_as_under_exact() {
 }
 
 #[test]
+fn a_dspp_program_run_whole_moves_the_same_words_and_samples() {
+    let boot = |execution| {
+        let config = TdoConfig::stock(TdoProfile::Fz1Usa).with_execution(execution);
+        let firmware = TdoFirmware::synthetic(build_rom(ROM_END_TO_END_AUDIO), None).unwrap();
+        System::<Tdo>::tdo_power_on(config, firmware, INSTANCE).unwrap()
+    };
+    let [mut exact, mut play, mut split] = [
+        TdoExecutionProfile::Exact,
+        TdoExecutionProfile::Play,
+        TdoExecutionProfile::Play,
+    ]
+    .map(boot);
+    let frame = u64::from(exact.tdo_timebase().cdda_pair());
+    // After the program of frame 21 sleeps, so both stand at the same place.
+    let end = 22 * frame - frame / 4;
+    let [mut exact_out, mut play_out, mut split_out] = [(); 3].map(|()| Output::default());
+    exact_out.run(&mut exact, end);
+    play_out.run(&mut play, end);
+
+    assert!(exact_out.pcm.frames.iter().any(|&[left, _]| left > 0x3000));
+    assert_eq!(play_out.pcm.frames, exact_out.pcm.frames);
+    assert_eq!(
+        play.tdo_dram()[0x600..0x60C],
+        exact.tdo_dram()[0x600..0x60C]
+    );
+    for register in [0x400, 0x404, 0x500, 0x504] {
+        assert_eq!(
+            play.tdo_madam().peek_word(register),
+            exact.tdo_madam().peek_word(register),
+            "DMA register {register:#x}"
+        );
+    }
+    assert_eq!(
+        play.tdo_clio().int0_pending_effective(),
+        exact.tdo_clio().int0_pending_effective()
+    );
+
+    // The DSPP stands ahead of some of these cuts. States there load.
+    let (mut edge, mut ahead) = (0, 0);
+    while edge < end {
+        edge = (edge + frame / 5 + 11).min(end);
+        split_out.run(&mut split, edge);
+        ahead += u32::from(split.machine().bus.audio.dspp_next_tick > edge + 1_000);
+        let mut tools = split.tdo_file_tools().unwrap();
+        let state = file_bytes(&split);
+        split.tdo_load_file(&state, &mut tools).unwrap();
+    }
+    assert!(ahead > 0, "no cut inside a program");
+    assert_eq!(split_out.pcm.frames, play_out.pcm.frames);
+    assert_eq!(digest(&split), digest(&play));
+}
+
+#[test]
 fn unchanged_input_at_a_cut_changes_nothing() {
     let pad = Some(TdoController::Pad { buttons: 0 });
     let make = || {
@@ -463,7 +517,7 @@ fn play_and_exact_refuse_each_others_states() {
         .map(|execution| boot(false, execution));
     run_to(&mut exact, edge);
     run_to(&mut play, edge);
-    assert_eq!(play.tdo_state_identity().1, 1000);
+    assert_eq!(play.tdo_state_identity().1, 1001);
     assert_ne!(exact.tdo_state_identity().0, play.tdo_state_identity().0);
     assert_eq!(exact.tdo_state_identity().2, play.tdo_state_identity().2);
 

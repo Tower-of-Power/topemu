@@ -384,9 +384,9 @@ separate from that analog transfer. [DSPP] §4, [CLIO] §5, [ADR-0005] §§4, 6.
 
 ### Opt-in Play execution profile
 
-Status: accepted 2026-12-23. P3 is implemented as schedule version 1. P1 and
-P2 are not implemented: CEL and the DSPP still advance beat by beat and
-instruction by instruction, at the services of P3.
+Status: accepted 2026-12-23. P3 is implemented since schedule version 1 and P2 since
+schedule version 2. P1 is not implemented: CEL still advances beat by beat, at
+the services of P3.
 
 The profile takes its synchronisation granularity from the [reference
 emulator]. Select it at power-on. Exact remains the default and does not
@@ -440,8 +440,15 @@ a DSPP frame at 44.1 kHz is about 567 ticks and an NTSC line is about 1,586.
   sample rate and the number of samples do not change.
 - *Guest-visible difference:* an EI or N-mem write during a frame takes effect
   on the next frame. EO, semaphore and FIFO status values settle at the
-  start of the frame, up to 567 ticks early. Audio DMA no longer
-  stretches ARM60 cycles.
+  start of the frame, up to 567 ticks early. *Superseded 2026-12-24:* audio
+  DMA no longer stretches ARM60 cycles.
+- *Amended 2026-12-24:* the program still uses its own clocks, so the DSPP
+  stands ahead of the other devices until the raster and the buses reach the
+  tick where it slept. The noise word and the frame counter that ARM60 reads
+  are those of that tick. The bus time of the words moved is charged to ARM60
+  by the [bus-stealing](#bus-stealing) rule, but does not delay CEL. FIFO
+  requests outside a program run, such as the first fill after ARM60 enables a
+  channel, still use the bus as under P3.
 - *Bound:* a program that does not sleep stops when it has used the issue
   ticks of one frame. The next restart then follows Exact's overrun rule.
 - *Without restarts:* with `AUDLOCK = 0` and `DSPPRLD = 0` there is no frame.

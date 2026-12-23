@@ -26,7 +26,16 @@
 //!    so a run gives the same result however it is split. Eligible DMA is
 //!    always granted by the event or access that made it eligible, so no
 //!    scheduler cursor has to be saved.
-//! 7. The dots of the current line are produced at the end of the line, at a
+//! 7. A DSPP program runs from its restart to its sleep in one go, within the
+//!    clocks of its frame. Its FIFOs are served from RAM as it is at that
+//!    service, with the addresses, reloads and interrupts of the audio DMA
+//!    channels, and the bus time of the words is charged to ARM60. The noise
+//!    and the frame counter keep to the clocks the program used, so ARM60 can
+//!    read them, the output, the FIFO status and the semaphore up to a frame
+//!    early. Its writes to the DSPP take effect in the next frame. FIFO
+//!    requests at any other time use the bus. Without a restart source the
+//!    program issues clock by clock.
+//! 8. The dots of the current line are produced at the end of the line, at a
 //!    field edge or before an access outside memory. Nothing else can see
 //!    them.
 //!
@@ -35,9 +44,10 @@
 //! Rule 4 uses averages of the Exact schedule, not of hardware (U-1023).
 
 use super::{
-    CelPhase, Exec, Execution, FULL_LINE, Hooks, PixelCode, Stage, TURN, Tap, TdoArmBus,
-    TdoMachine, VideoOut, XBUS_DMA_MASTER_ID,
+    CelPhase, EO_CRC_BASE, Exec, Execution, FULL_LINE, Hooks, PixelCode, Stage, TURN, Tap,
+    TdoArmBus, TdoMachine, VideoOut, XBUS_DMA_MASTER_ID,
 };
+use crate::faults;
 use top_bus::{Limit, Master};
 use top_time::TdoTimebase;
 
@@ -47,10 +57,13 @@ pub(crate) const TURN_TICKS: u64 = 64;
 const ARM_CYCLE_TICKS: u64 = 3;
 /// One CEL pause in this many finds ARM60 off the bus (U-1023).
 const ARM_IDLE_SLOT: u32 = 5;
-/// First behaviour epoch of the range reserved for Play.
-pub(crate) const BEHAVIOUR_EPOCH: u32 = 1000;
+/// Most DSPP clocks that a program runs ahead in one go. A 44.1 kHz frame has
+/// 567. A longer frame goes on from the next service.
+const MAX_PROGRAM_TICKS: u64 = 4096;
+/// Behaviour epoch, in the range from 1000 that is reserved for Play.
+pub(crate) const BEHAVIOUR_EPOCH: u32 = 1001;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
-pub(crate) const POLICY: &[u8] = b"tdo/play-1000/schedule-1/turn-64";
+pub(crate) const POLICY: &[u8] = b"tdo/play-1001/schedule-2/turn-64";
 
 const fn turn_period(timebase: TdoTimebase) -> u64 {
     #[allow(clippy::cast_lossless, reason = "const integer widening")]
@@ -67,6 +80,13 @@ pub(crate) const fn turn_start(cut: u64, timebase: TdoTimebase) -> u64 {
 /// covers at most a turn, and its last beat can end after it.
 pub(crate) const fn max_hold(timebase: TdoTimebase) -> u64 {
     2 * turn_period(timebase)
+}
+
+/// Longest time that the DSPP can stand ahead of a cut.
+pub(crate) const fn max_dspp_lead(timebase: TdoTimebase) -> u64 {
+    #[allow(clippy::cast_lossless, reason = "const integer widening")]
+    let tick = timebase.dspp() as u64;
+    tick * MAX_PROGRAM_TICKS
 }
 
 impl TdoMachine {
@@ -207,6 +227,7 @@ impl TdoMachine {
         let mut cursor = turn_start(limit - 1, self.bus.timebase);
         let mut taken = 0;
         loop {
+            taken += self.run_dspp_program(run, debug);
             let deferred = self.defers_line();
             let timers = self.bus.clio.timers_enabled();
             let mut end = self.next_device_tick::<true>(cursor, limit, timers, false);
@@ -264,6 +285,121 @@ impl TdoMachine {
         if board.reset_pending_arm && board.reset_since < arm_at {
             board.reset_since = arm_at;
             board.reset_released = Some(release);
+        }
+    }
+
+    /// Runs an awake DSPP program to its sleep, at most to the end of its
+    /// frame, and serves its FIFOs from RAM as it goes. The DSPP then stands
+    /// ahead of the other devices, at `dspp_next_tick`. Returns the bus time of
+    /// the words moved.
+    ///
+    /// Without a frame to end (no restart source) it does nothing, and the
+    /// program issues in the windows between device deadlines.
+    #[inline]
+    fn run_dspp_program<X: Exec, D: Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) -> u64 {
+        if self.dspp_is_quiescent() {
+            return 0;
+        }
+        let start = self.bus.audio.dspp_next_tick;
+        let period = self.bus.dspp_period;
+        let dspp = &self.bus.dspp;
+        let frame_ticks = if dspp.audlock() {
+            if !self.bus.clio.audout_enabled() {
+                return 0;
+            }
+            // The clocks before the restart edge, which takes its own.
+            let left = self.bus.audio.next_dac_tick.saturating_sub(start);
+            left.div_ceil(period)
+        } else if dspp.peek_eo(0x3EF) != 0 {
+            u64::from(dspp.peek_counter())
+        } else {
+            return 0;
+        };
+        let mut ticks = frame_ticks.min(MAX_PROGRAM_TICKS);
+        if ticks == 0 {
+            return 0;
+        }
+
+        let hooks = run.exec.hooks();
+        let _dspp = hooks.scope(Stage::TdoDspp);
+        let madam = self.bus.madam.state();
+        if madam.audio_beats_left() != 0 {
+            // A granted beat has moved nothing yet. The program's own service
+            // takes its word.
+            let gap = madam.audio_gap_until();
+            self.bus.madam.finish_audio_burst(gap);
+        }
+        let errors = self.bus.dspp.fifo_errors();
+        let mut words = self.serve_dspp_fifos(run, debug, start);
+        while ticks != 0 {
+            let result = self.bus.dspp.run_to_sleep(ticks);
+            hooks.work(Stage::TdoDspp, result.ticks);
+            ticks -= result.ticks;
+            let next = &mut self.bus.audio.dspp_next_tick;
+            *next = next.saturating_add(result.ticks.saturating_mul(period));
+            let Some(events) = result.event else {
+                break;
+            };
+            let restarted = events.frame.is_some();
+            self.apply_dspp_events(events);
+            words += self.serve_dspp_fifos(run, debug, start);
+            if restarted {
+                // The program shortened its own frame.
+                break;
+            }
+        }
+        if D::FAULTS {
+            let rising = self.bus.dspp.fifo_errors() & !errors;
+            faults::fifo_faults(debug, start, rising);
+        }
+        self.bus.sync_dspp_to_clio();
+        words * 2 * self.bus.bus_period
+    }
+
+    /// Moves audio words between RAM and every enabled FIFO that asks for a
+    /// burst, in channel order, until none does. Returns the words moved.
+    fn serve_dspp_fifos<X: Exec, D: Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+        at: u64,
+    ) -> u64 {
+        let mut words = 0;
+        let mut refused = 0;
+        loop {
+            let enabled = self.bus.clio.audio_dma_enables() & !refused;
+            let eligible = self.bus.dspp.enabled_fifo_dma_requests(enabled);
+            if eligible == 0 {
+                return words;
+            }
+            let bit = eligible.trailing_zeros();
+            let crc = u8::try_from(bit).unwrap_or(0);
+            let burst = self.audio_burst_words(crc);
+            if burst == 0 {
+                refused |= 1 << bit;
+            }
+            for _ in 0..burst {
+                let Some(beat) = self.bus.madam.take_audio_word(crc) else {
+                    let output = crc >= EO_CRC_BASE;
+                    self.bus.clio.latch_badbits_nfw(crc, output);
+                    if output {
+                        let channel = usize::from(crc - EO_CRC_BASE);
+                        self.bus.dspp.clear_eo_flush(channel);
+                    }
+                    refused |= 1 << bit;
+                    break;
+                };
+                let data = self.bus.apply_audio_dma_beat(beat);
+                self.report_audio_beat(run, debug, beat, data, at);
+                words += 1;
+                if beat.eod {
+                    break;
+                }
+            }
         }
     }
 

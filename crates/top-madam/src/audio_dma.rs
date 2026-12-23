@@ -246,9 +246,34 @@ impl Madam {
             return None;
         }
         let crc = self.state.audio_channel;
-        let base = dma_base_index(crc);
         self.state.audio_effect = None;
+        let mut beat = self.advance_audio_channel(crc);
 
+        self.state.audio_beats_left -= 1;
+        let burst_complete = self.state.audio_beats_left == 0 || beat.eod;
+        if burst_complete {
+            self.state.audio_channel = AUDIO_DMA_IDLE;
+            self.state.audio_beats_left = 0;
+            let gap = AUDIO_INTER_BURST_B_TICKS.saturating_mul(bus_period);
+            self.state.audio_gap_until = at.saturating_add(gap).min(u64::MAX - 1);
+        }
+        beat.burst_complete = burst_complete;
+        Some(beat)
+    }
+
+    /// Takes the next word of channel `crc` without a bus cycle, for a
+    /// schedule that serves the FIFOs while the DSPP program runs. `None` if
+    /// the channel's length is negative.
+    #[must_use]
+    pub fn take_audio_word(&mut self, crc: u8) -> Option<AudioDmaBeat> {
+        (is_audio_crc(crc) && !self.state.audio_cur_len_negative(crc))
+            .then(|| self.advance_audio_channel(crc))
+    }
+
+    /// Moves channel `crc` on by one word: address and length, and the reload
+    /// from the next buffer at the end of this one.
+    fn advance_audio_channel(&mut self, crc: u8) -> AudioDmaBeat {
+        let base = dma_base_index(crc);
         let cur_addr = self.state.dma_stack[base];
         let cur_len = self.state.dma_stack[base + 1];
         let next_addr = self.state.dma_stack[base + 2];
@@ -270,28 +295,19 @@ impl Madam {
             self.state.dma_stack[base + 1] = cur_len.wrapping_sub(4);
         }
 
-        self.state.audio_beats_left -= 1;
-        let burst_complete = self.state.audio_beats_left == 0 || eod;
-        if burst_complete {
-            self.state.audio_channel = AUDIO_DMA_IDLE;
-            self.state.audio_beats_left = 0;
-            let gap = AUDIO_INTER_BURST_B_TICKS.saturating_mul(bus_period);
-            self.state.audio_gap_until = at.saturating_add(gap).min(u64::MAX - 1);
-        }
-
         let (direction, channel) = if crc >= EO_CRC_BASE {
             (AudioDmaDirection::DsppToRam, crc - EO_CRC_BASE)
         } else {
             (AudioDmaDirection::RamToDspp, crc)
         };
-        Some(AudioDmaBeat {
+        AudioDmaBeat {
             crc,
             channel,
             direction,
             address: cur_addr,
             eol,
             eod,
-            burst_complete,
-        })
+            burst_complete: true,
+        }
     }
 }

@@ -17,7 +17,7 @@ use top_bus::{
 use top_clio::{Clio, VdlpDot};
 use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
-    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
+    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaBeat, AudioDmaDirection, CEL_BURST_MAX,
     CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
     CelPixelCommit, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, SAM_PAGE_WORDS,
     SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlFetchRecord,
@@ -747,58 +747,7 @@ impl TdoMachine {
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
             let data = self.bus.apply_audio_dma_beat(beat);
-            if matches!(beat.direction, AudioDmaDirection::DsppToRam) {
-                report_ram_write(
-                    debug,
-                    &self.bus,
-                    RamWriter::AudioDma,
-                    beat.address & !3,
-                    (data.to_be_bytes(), 0xf),
-                    at,
-                );
-            }
-            if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.address).is_some() {
-                let kind = match beat.direction {
-                    AudioDmaDirection::RamToDspp => CycleKind::Read,
-                    AudioDmaDirection::DsppToRam => CycleKind::Write,
-                };
-                debug_transfer(
-                    run,
-                    raster_stamp(&self.bus.clio, at),
-                    TdoTransferSource::Audio,
-                    kind,
-                    beat.address,
-                    data,
-                );
-            }
-            if B::OBSERVED && self.bus.ram_target(beat.address).is_some() {
-                let (class, written, sampled, kind) = match beat.direction {
-                    AudioDmaDirection::RamToDspp => (Class::Sample, 0, data, CycleKind::Read),
-                    AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
-                };
-                run.apply(
-                    Resource::Board as u16,
-                    &Apply {
-                        source: SourceId::Master(AUDIO_DMA_MASTER_ID),
-                        class,
-                        at: Time::tdo(at),
-                        order: 4,
-                        addr: beat.address,
-                        written,
-                        sampled,
-                        status: CycleStatus::Ok,
-                    },
-                );
-                run.probe(&ProbeEvent::After {
-                    master: AUDIO_DMA_MASTER_ID,
-                    addr: beat.address,
-                    size: Size::Long,
-                    pc: None,
-                    data,
-                    kind,
-                    at,
-                });
-            }
+            self.report_audio_beat(run, debug, beat, data, at);
         } else {
             self.commit_cel_beat(run, at, debug);
             if PLAY {
@@ -807,6 +756,69 @@ impl TdoMachine {
         }
         self.service_cel_internal(run, at);
         self.arbitrate_dma::<B, PLAY>(run, at);
+    }
+
+    /// Tells the observers about one audio DMA beat.
+    fn report_audio_beat<B: Exec, D: Tap>(
+        &self,
+        run: &mut Execution<'_, B>,
+        debug: &mut D,
+        beat: AudioDmaBeat,
+        data: u32,
+        at: u64,
+    ) {
+        if matches!(beat.direction, AudioDmaDirection::DsppToRam) {
+            report_ram_write(
+                debug,
+                &self.bus,
+                RamWriter::AudioDma,
+                beat.address & !3,
+                (data.to_be_bytes(), 0xf),
+                at,
+            );
+        }
+        if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.address).is_some() {
+            let kind = match beat.direction {
+                AudioDmaDirection::RamToDspp => CycleKind::Read,
+                AudioDmaDirection::DsppToRam => CycleKind::Write,
+            };
+            debug_transfer(
+                run,
+                raster_stamp(&self.bus.clio, at),
+                TdoTransferSource::Audio,
+                kind,
+                beat.address,
+                data,
+            );
+        }
+        if B::OBSERVED && self.bus.ram_target(beat.address).is_some() {
+            let (class, written, sampled, kind) = match beat.direction {
+                AudioDmaDirection::RamToDspp => (Class::Sample, 0, data, CycleKind::Read),
+                AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
+            };
+            run.apply(
+                Resource::Board as u16,
+                &Apply {
+                    source: SourceId::Master(AUDIO_DMA_MASTER_ID),
+                    class,
+                    at: Time::tdo(at),
+                    order: 4,
+                    addr: beat.address,
+                    written,
+                    sampled,
+                    status: CycleStatus::Ok,
+                },
+            );
+            run.probe(&ProbeEvent::After {
+                master: AUDIO_DMA_MASTER_ID,
+                addr: beat.address,
+                size: Size::Long,
+                pc: None,
+                data,
+                kind,
+                at,
+            });
+        }
     }
 
     fn arbitrate_dma<B: Exec, const PLAY: bool>(&mut self, run: &mut Execution<'_, B>, at: u64) {

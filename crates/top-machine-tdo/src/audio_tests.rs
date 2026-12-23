@@ -45,7 +45,7 @@ pub(super) const DSPP_CONST_DAC: &[u16] = &[0x9BFE, 0xE200, 0x9BFF, 0xFE00, 0x83
 // Uploads a 13-word DSPP program plus sleep padding (14 words total) (assembled via `tools/dspp_asm.py`) to DSPPN32,
 // primes DRAM 0x0400 with 12 PCM samples, arms looping EI0 + EOD EO0 DMA, enables
 // 44.1 kHz AUDOUT (0xC005_0F0F), and starts DSPP via DSPPGW.
-const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
+pub(super) const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
     (0x0000, 0xE59F_F018), // reset: ldr pc, [pc, #24]
     (0x0004, 0xEAFF_FFFE),
     (0x0008, 0xEAFF_FFFE),

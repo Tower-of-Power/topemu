@@ -243,7 +243,18 @@ impl Dspp {
 
     /// Runs up to `ticks` X25M edges without an external AUDWS edge.
     /// Stops after the first frame or FIFO/interrupt event for board service.
-    pub fn run_ticks(&mut self, mut ticks: u64) -> TickRun {
+    pub fn run_ticks(&mut self, ticks: u64) -> TickRun {
+        self.run_edges::<false>(ticks)
+    }
+
+    /// As [`Self::run_ticks`], but also stops at the edge where the program
+    /// sleeps and its last write is done.
+    pub fn run_to_sleep(&mut self, ticks: u64) -> TickRun {
+        self.run_edges::<true>(ticks)
+    }
+
+    #[inline]
+    fn run_edges<const TO_SLEEP: bool>(&mut self, mut ticks: u64) -> TickRun {
         let total = ticks;
         let mut issued = false;
         while ticks != 0 {
@@ -255,6 +266,9 @@ impl Dspp {
                         && pipeline.cruncher.left == 0
                         && !pipeline.writeback_pending()))
             {
+                if TO_SLEEP {
+                    break;
+                }
                 let skip = if self.state.audlock || self.state.reload == 0 {
                     ticks
                 } else {
@@ -286,7 +300,7 @@ impl Dspp {
             }
         }
         TickRun {
-            ticks: total,
+            ticks: total - ticks,
             issued,
             event: None,
         }

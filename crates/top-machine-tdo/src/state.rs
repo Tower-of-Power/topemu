@@ -368,7 +368,12 @@ impl Stateful for TdoMachine {
         s.board.validate_cut(cut.edge, held)?;
         s.pbus
             .validate_cut(serviced, cut.edge, u64::from(timebase.dspp()))?;
-        s.audio.validate_cut(serviced, cut.edge, timebase)
+        let ahead = if exact {
+            0
+        } else {
+            play::max_dspp_lead(timebase)
+        };
+        s.audio.validate_cut(serviced, cut.edge, ahead, timebase)
     }
 
     top_state::ordered_blocks!(

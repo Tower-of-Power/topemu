@@ -164,7 +164,8 @@ impl TdoAudioState {
 
     /// Validates resampler and DSPP clock frontiers against `cut` on `timebase`.
     /// `serviced` is the oldest tick the devices may still wait at. It equals
-    /// `cut` unless the machine services devices in turns.
+    /// `cut` unless the machine services devices in turns. `ahead` is how far a
+    /// DSPP program may have run past the cut, beyond its next clock.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if any frontier falls outside the live
@@ -173,6 +174,7 @@ impl TdoAudioState {
         &self,
         serviced: u64,
         cut: u64,
+        ahead: u64,
         timebase: TdoTimebase,
     ) -> Result<(), StateError> {
         self.validate()?;
@@ -194,7 +196,9 @@ impl TdoAudioState {
             return Err(StateError::InvalidScalar);
         }
         let dspp_period = u64::from(timebase.dspp());
-        if self.dspp_next_tick < serviced || self.dspp_next_tick.saturating_sub(cut) > dspp_period {
+        if self.dspp_next_tick < serviced
+            || self.dspp_next_tick.saturating_sub(cut) > dspp_period + ahead
+        {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
