@@ -4,14 +4,14 @@ component: "5A22 auto-joypad"
 question: "Does auto-joypad `OUT0` strobe always lead `$4212.0` by 128 master clocks (256-clock pulse) across `5A22` rev 1 and rev 2, and how do exact mid-poll `$4200.0`/`$4016` overlaps behave?"
 impact: medium
 impact_note: "cycle-accurate controller polling tests and mixed manual/auto-read software."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1588 — Auto-joypad OUT0 strobe lead and manual-conflict edges across 5A22 revisions
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651
 
 ## Question
 

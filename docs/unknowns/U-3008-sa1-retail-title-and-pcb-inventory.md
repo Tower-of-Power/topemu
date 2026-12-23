@@ -4,14 +4,14 @@ component: "SA-1 retail PCB inventory"
 question: "Which exact PCB and battery wiring does *Pachi-Slot Monogatari - PAL Kougyou Special* use, and do all 34 deduplicated retail titles match verified PCB specimens?"
 impact: low
 impact_note: "verified board catalogue recipes and MAME `snes.xml` misclassification cleanup"
-filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-snes/src/chips/sa1.rs) (issue #904) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3008 — SA-1 PCB revision survey and MAME snes.xml misclassification reconciliation
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — SA-1 coprocessor specification (`crates/top-core/src/snes/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
+- Source keys and contract — SA-1 coprocessor specification (`crates/top-snes/src/chips/sa1.rs`), S-SNES-SA1 #904, M-SNES epic #651
 
 ## Question
 
@@ -31,4 +31,4 @@ Verify PCB photographs and canonical PRG SHA-256 digests for all 34 deduplicated
 
 ## Current implementation choice
 
-Record 34 deduplicated retail SA-1 titles (excluding *PGA Tour Golf* and including *Pachi-Slot Monogatari - PAL Kougyou Special* with battery-backed I-RAM) in the SA-1 spec (`crates/top-core/src/snes/chips/sa1.rs`, Used in) and require reviewed TopEmu board recipes rather than blind MAME slot import.
+Record 34 deduplicated retail SA-1 titles (excluding *PGA Tour Golf* and including *Pachi-Slot Monogatari - PAL Kougyou Special* with battery-backed I-RAM) in the SA-1 spec (`crates/top-snes/src/chips/sa1.rs`, Used in) and require reviewed TopEmu board recipes rather than blind MAME slot import.

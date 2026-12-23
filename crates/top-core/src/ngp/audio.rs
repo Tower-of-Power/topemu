@@ -13,16 +13,30 @@
 //! A word store to `$A2` is two byte beats, so the two holds change on two ticks.
 //! Every run cut ends in `advance(cut)`. A pair deadline at the cut stays pending
 //! and `[0, T)` holds `ceil(T / 256)` pairs. Pairs reach the host through
-//! `System::run_ngp_with_audio`.
+//! `NgpExt::run_ngp_with_audio`.
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 use top_audio::ngp::{Brackets, NgpMixer};
+use top_bus::av::{AudioSink, PcmBatch};
 use top_psg::t6w28::{Port, T6w28};
 
 /// Indexed pairs captured for one retained run.
 pub(super) struct Capture {
     pub first: u64,
     pub frames: Vec<[i16; 2]>,
+}
+
+impl Capture {
+    /// Hand the pairs to the host. An empty capture publishes nothing.
+    pub(super) fn publish(&self, audio: &mut dyn AudioSink) {
+        if !self.frames.is_empty() {
+            audio.push(PcmBatch {
+                first: self.first,
+                rate: top_audio::RATE,
+                frames: &self.frames,
+            });
+        }
+    }
 }
 
 pub(super) struct Audio {
@@ -64,6 +78,14 @@ impl Audio {
             mixer: NgpMixer::power_on(),
             output: None,
         }
+    }
+
+    /// Start collecting indexed pairs into a side buffer outside the machine state.
+    pub(super) fn arm(&mut self) {
+        self.output = Some(Capture {
+            first: self.mixer.index(),
+            frames: Vec::new(),
+        });
     }
 
     /// Complete all work in `[frontier, until)`.

@@ -520,7 +520,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
+            let cached_sms_rows = self.page.rows.split_off(page_slots().count());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
@@ -842,6 +842,11 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
+/// Slots listed on the BIOS page, in row order.
+fn page_slots() -> impl Iterator<Item = Slot> {
+    Slot::ALL.into_iter().filter(|slot| !slot.is_a8())
+}
+
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
@@ -856,8 +861,7 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = Slot::ALL
-        .into_iter()
+    let mut rows: Vec<_> = page_slots()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = if slot == Slot::A5200Stock {

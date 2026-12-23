@@ -3416,6 +3416,7 @@ dependencies = [
  "top-sh7604",
  "top-sm83",
  "top-sms",
+ "top-snes",
  "top-sound-rig",
  "top-spc700",
  "top-sppu",
@@ -4128,6 +4129,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-snes"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-arm",
+ "top-audio",
+ "top-bus",
+ "top-cart",
+ "top-cheats",
+ "top-gsu",
+ "top-hg51b",
+ "top-sppu",
+ "top-state",
+ "top-time",
+ "top-upd77c25",
+ "top-w65c816",
+]
+
+[[package]]
 name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
@@ -4318,6 +4339,14 @@ name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-workbench"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-time",
 ]
 
 [[package]]
