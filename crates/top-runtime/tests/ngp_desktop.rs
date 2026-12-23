@@ -8,7 +8,7 @@ use sha1::{Digest, Sha1};
 use std::{thread, time::Duration};
 use top_host_api::{
     AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
-    MemoryMap, PcmBatch, RunControl, RunOutcome, VideoOut,
+    MemoryMap, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
 };
 use top_runtime::{
     ConsoleOff, NgpDesktop, NgpLaunch, RuntimeSession,
@@ -141,19 +141,22 @@ fn a_hold_waits_for_the_confirmed_images_and_the_game_keeps_running() {
 
 /// A cartridge that stores `$A5` at `$4000`, feeds the watchdog and calls the
 /// BIOS shutdown (`SWI 1`, call 0) when `$6F85` asks for it, after clearing
-/// `$4000`, so that the next launch starts without the mark.
+/// `$4000`, so that the next launch starts without the mark. B clears it too.
 fn cooperative_cart() -> Vec<u8> {
     let program = [
         0xf1, 0x6f, 0x00, 0x00, 0x4e, // LD (006Fh),4Eh
         0x06, 0x00, // EI 0
         0xf1, 0x00, 0x40, 0x00, 0xa5, // LD (4000h),A5h
         0xf1, 0x6f, 0x00, 0x00, 0x4e, // loop: LD (006Fh),4Eh
+        0xc1, 0x82, 0x6f, 0x3f, 0x20, // CP (6F82h),20h: only B is down
+        0x6e, 0x05, // JR NZ,+5
+        0xf1, 0x00, 0x40, 0x00, 0x00, // LD (4000h),0
         0xc1, 0x85, 0x6f, 0x3f, 0x00, // CP (6F85h),0
         0x66, 0x0a, // JR Z,+10
         0xf1, 0x00, 0x40, 0x00, 0x00, // LD (4000h),0
         0xc7, 0x31, 0x03, 0x00, // LD RW3,0
         0xf9, // SWI 1
-        0x68, 0xe8, // JR loop
+        0x68, 0xdc, // JR loop
     ];
     let mut image = cart(0);
     image[64..64 + program.len()].copy_from_slice(&program);
@@ -162,6 +165,8 @@ fn cooperative_cart() -> Vec<u8> {
 
 /// The default RetroPad A bit, which the Pocket reads as its A button.
 const PAD_A: u16 = 1 << 8;
+/// The same for B.
+const PAD_B: u16 = 1;
 
 fn pad(desktop: &mut NgpDesktop, buttons: u16) {
     desktop
@@ -225,6 +230,24 @@ fn stock_launch(model: top_content::firmware::ngp::Role, sha1: &str) {
     assert_eq!(work_ram_first_byte(&again), 0);
     let direct = fields_to_cartridge(&mut again, false, 1_200);
     assert!(direct.is_some(), "the setup is not asked for again");
+
+    // Nor after the host's reset.
+    pad(&mut again, PAD_B);
+    for _ in 0..4 {
+        field(&mut again);
+    }
+    pad(&mut again, 0);
+    assert_eq!(work_ram_first_byte(&again), 0);
+    again
+        .core()
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        })
+        .unwrap();
+    let reset = fields_to_cartridge(&mut again, false, 1_200);
+    assert!(reset.is_some(), "a reset keeps the setup");
+    println!("{sha1}: fields to the cartridge: {setup:?}, {direct:?}, {reset:?}");
 }
 
 #[test]

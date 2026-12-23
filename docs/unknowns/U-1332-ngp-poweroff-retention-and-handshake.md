@@ -27,6 +27,13 @@ Fill work and sound RAM with distinguishable sentinels. Save, power-cycle, swap 
 
 Keep an opaque console profile with main and sound RAM plus RTC. Let firmware own the resume decision and persist after guest shutdown has reached its wait state.
 
+A launch with retained RAM starts in BIOS system call 0 when `$6C7A` is
+nonzero (#2175). The reset vector of both World images sets the clock to 1998
+and bit 4 of `$6F83`, which asks for the setup. With the RAM retained past
+that point, both images skip the setup and start the cartridge on Power. The
+state of the CPU and I/O registers in a console that is switched off is not
+measured. System call 0 replaces it.
+
 See also [U-1316](U-1316-ngp-standby.md) and [U-1322](U-1322-ngp-rtc-alarm.md).
 
 **RTC1 update (2026-12-17).** Version 1 of the board's off-path tracker

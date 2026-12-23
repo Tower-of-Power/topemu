@@ -321,7 +321,10 @@
 //!    On a host relaunch with retained RAM, ares starts with stack $6C00
 //!    and enters vector 0 when $6C7A is nonzero, to let the BIOS perform
 //!    shutdown cleanup. MAME instead jumps to $FF1800 with NVRAM loaded.
-//!    These are relaunch conventions. A continuous guest power cycle preserves
+//!    These are relaunch conventions. TopEmu enters vector 0 in that case,
+//!    for a launch with a retained profile and for a host reset, because the
+//!    reset target of every image in item 11 sets the clock to a fixed 1998
+//!    date and requests the first-boot setup. A continuous guest power cycle preserves
 //!    its actual BIOS wait state and wakes on the appropriate input. The
 //!    monitored cold boot entered a wait with $A5 at $6C7A. It wrote $5A
 //!    transiently on wake, then $A5 again. Release/B6 handling and the exact
@@ -921,6 +924,27 @@ impl Config {
     }
 }
 
+/// The CPU of a console that starts with this RAM (spec item 9, U-1332).
+///
+/// The reset vector is the battery insertion path: a stock BIOS sets its clock
+/// to a fixed date there and asks for the setup again. A console that was
+/// only switched off never takes it. When `$6C7A` says the BIOS has run on
+/// this RAM, start in system call 0, which ends in the switched-off wait.
+fn start_cpu(config: &Config, memory: &Memory, release: u64) -> Cpu {
+    const BIOS: u32 = 0xff_0000;
+    const SHUTDOWN_VECTOR: usize = 0xfe00;
+    const RAN: usize = 0x6c7a - 0x4000;
+    let ran = memory.work.bytes()[RAN..RAN + 2] != [0, 0];
+    let mut vector = [0; 4];
+    vector.copy_from_slice(&config.bios[SHUTDOWN_VECTOR..SHUTDOWN_VECTOR + 4]);
+    let entry = u32::from_le_bytes(vector);
+    if ran && !config.hle && (BIOS..BIOS + 0xfe00).contains(&entry) {
+        Cpu::power_on_at(release, 4, entry, 0x6c00)
+    } else {
+        Cpu::power_on(release, 4)
+    }
+}
+
 mod owner {
     /// Capability for changing a Pocket machine outside its scheduler.
     pub struct Key(());
@@ -1083,6 +1107,7 @@ impl Ngp {
                 }
             }
         }
+        let cpu = start_cpu(&config, &memory, RESET_HOLD);
         // A latched alarm of the retained profile holds INT0 high at power-on.
         let mut mcu = Mcu::default();
         mcu.pin(Source::Int0, started.rtc.line());
@@ -1094,7 +1119,7 @@ impl Ngp {
             flash: Flash::default(),
             memory,
             config,
-            cpu: Cpu::power_on(RESET_HOLD, 4),
+            cpu,
             mcu,
             sound: sound::fresh(0),
             audio: Audio::new(),
@@ -1769,6 +1794,7 @@ impl Machine {
         );
         let zdata = self.sample_sound(at);
         let mut reset = false;
+        let mut host_reset = false;
         while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
             self.board.events.rotate_left(1);
             self.board.events[CAPACITY - 1] = None;
@@ -1781,7 +1807,7 @@ impl Machine {
                         self.off.press(at);
                     }
                 }
-                Input::Reset => reset = true,
+                Input::Reset => host_reset = true,
             }
         }
         if self.board.kge.next == at {
@@ -1802,8 +1828,8 @@ impl Machine {
             self.memory
                 .settle_flash(&mut self.flash, &self.config.profile, at);
         }
-        if reset {
-            self.reset(at);
+        if reset || host_reset {
+            self.reset(at, host_reset);
         }
         let mut port = MainPort {
             tracing: PhantomData::<P>,
@@ -1873,13 +1899,21 @@ impl Machine {
         board::pins(&self.board.kge, &mut self.mcu);
     }
 
-    fn reset(&mut self, at: u64) {
+    /// Reset the board. The watchdog takes the reset vector. The host's reset,
+    /// which no Pocket button gives, switches the console off and keeps its
+    /// settings.
+    fn reset(&mut self, at: u64, host: bool) {
         let b = &mut self.board;
         let end = b.beat.as_mut().map_or(at, |beat| {
             beat.abandoned = true;
             beat.end
         });
-        self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
+        let release = end.max(at.saturating_add(RESET_HOLD));
+        self.cpu = if host {
+            start_cpu(&self.config, &self.memory, release)
+        } else {
+            Cpu::power_on(release, 4)
+        };
         self.mcu = Mcu::reset_at(at);
         self.mcu.power_pin(b.power, false);
         // The battery domain keeps its alarm, so a held line stays high across reset.
