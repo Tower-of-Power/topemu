@@ -183,6 +183,59 @@ fn turns_match_retirement_across_a_rewritten_branch_loop() {
 }
 
 #[test]
+fn a_turn_yields_to_irq_after_consuming_the_old_register_bank() {
+    for chip in [Variant::Gpu, Variant::Dsp] {
+        let base = chip.sram_base();
+        let mut cpu = cpu(chip, &[ins(47, 1, 2), ins(35, 7, 5), ins(35, 9, 6), NOP]);
+        cpu.set_register(0, 1, chip.control_base());
+        cpu.set_register(0, 2, 0x4010); // Select bank 1 and enable IRQ0.
+        cpu.set_register(0, 31, base + 0x804);
+        cpu.assert_irq(0);
+        cpu.play_step(&mut Memory);
+        assert_eq!(cpu.pc(), base + 2);
+
+        cpu.play_run(64, &mut PlayCache::default(), &mut Memory);
+        assert_eq!(cpu.pc(), base + 4);
+        assert_eq!(cpu.registers(0)[5], 7);
+        assert_eq!(cpu.registers(1)[5], 0);
+        assert_eq!(cpu.registers(0)[6], 0);
+        assert_eq!(cpu.registers(1)[6], 0);
+        assert_play_irq_entry(&mut cpu, base + 2);
+    }
+}
+
+#[test]
+fn a_turn_yields_to_irq_when_the_mac_chain_ends() {
+    for chip in [Variant::Gpu, Variant::Dsp] {
+        let base = chip.sram_base();
+        let mut cpu = cpu(
+            chip,
+            &[ins(18, 1, 2), ins(20, 1, 2), ins(19, 0, 3), ins(35, 9, 6)],
+        );
+        assert!(cpu.write_local(chip.control_base(), 0x10)); // Enable IRQ0.
+        cpu.set_register(0, 31, base + 0x804);
+        cpu.play_step(&mut Memory); // IMULTN opens the MAC chain.
+        cpu.assert_irq(0);
+
+        cpu.play_run(64, &mut PlayCache::default(), &mut Memory);
+        assert_eq!(cpu.pc(), base + 6); // IMACN and RESMAC retire, MOVEQ does not.
+        assert_eq!(cpu.registers(0)[6], 0);
+        assert_play_irq_entry(&mut cpu, base + 4);
+    }
+}
+
+fn assert_play_irq_entry(cpu: &mut Cpu, stacked_pc: u32) {
+    let base = cpu.variant().sram_base();
+    assert!(matches!(
+        cpu.play_step(&mut Memory),
+        PlayStep::Retired { .. }
+    ));
+    assert_eq!(cpu.pc(), base);
+    assert_ne!(cpu.flags() & 8, 0);
+    assert_eq!(cpu.read_local(base + 0x800), Some(stacked_pc));
+}
+
+#[test]
 fn a_turn_stops_before_gpu_device_io() {
     let mut gpu = cpu(Variant::Gpu, &[ins(35, 13, 2), ins(47, 1, 2), NOP]);
     gpu.set_register(0, 1, 0xf0_2238);
