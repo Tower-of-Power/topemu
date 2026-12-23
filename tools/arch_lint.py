@@ -379,9 +379,9 @@ DYN_ALLOWLIST: dict[str, str] = {
 DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
     "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
+    "crates/top-bus/src/telemetry.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
     "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
-    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
     "crates/top-disc/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
@@ -404,11 +404,11 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-core/src/x32/pro/m92.rs": {"Host": "M92 board behind a cartridge window"},
     "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
+    "crates/top-x32/src/m92.rs": {"Host": "M92 board behind a cartridge window"},
 }
 
 # `Inspect` observers shipped beside `Mux`, one per family debugger, and the
@@ -442,6 +442,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-a7800/src/audio.rs": {"Mixer"},
+    "crates/top-a7800/src/decode.rs": {"Control"},
+    "crates/top-a7800/src/gun.rs": {"Gun"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
@@ -455,10 +459,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
     "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
     "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
-    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
-    "crates/top-core/src/a7800/decode.rs": {"Control"},
-    "crates/top-core/src/a7800/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
     "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
