@@ -11,7 +11,7 @@ impact_note: "headphone-jack channel routing only; no known gameplay dependency"
 - System — `tdo`
 - Component — Control Port audio passthrough
 - Impact — **low** — headphone-jack channel routing only; no known gameplay dependency
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
 
 ## Question
 

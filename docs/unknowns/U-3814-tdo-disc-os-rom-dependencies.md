@@ -10,7 +10,7 @@ impact_note: "decides which discs a boot-only ROM cannot run"
 
 - System — `tdo`
 - Impact — high
-- Source and contract — [3DO board specification](../../crates/top-core/src/tdo/board.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
+- Source and contract — [3DO board specification](../../crates/top-machine-tdo/src/board.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
 
 ## Question
 

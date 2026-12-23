@@ -11,7 +11,7 @@ impact_note: "governs aiming accuracy, PAL light-gun support, and reload detecti
 - System — `tdo`
 - Component — Light Gun (`0x4D` GameGun / ALG)
 - Impact — **medium** — governs aiming accuracy, PAL light-gun support, and off-screen reload detection
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422; compare Mega Drive [`U-0014`](U-0014-md-light-gun-latch-timing.md)
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422; compare Mega Drive [`U-0014`](U-0014-md-light-gun-latch-timing.md)
 
 ## Question
 
@@ -33,4 +33,4 @@ Run a self-displaying calibration disc on NTSC and PAL consoles with an original
 
 ## Current implementation choice
 
-Follow Opera (`crates/top-core/src/tdo/pbus.rs` §6) for NTSC synthesis and `counter = 0, LinePulseCount = 0` retail off-screen reload, while supporting the SDK PAL constants when a PAL video profile is active.
+Follow Opera (`crates/top-machine-tdo/src/pbus.rs` §6) for NTSC synthesis and `counter = 0, LinePulseCount = 0` retail off-screen reload, while supporting the SDK PAL constants when a PAL video profile is active.

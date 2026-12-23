@@ -902,6 +902,12 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     let mut prefix = None;
     let mut suffix = None;
     let mut target_picture = None;
+    let shown = |s: &NativeSession| {
+        let field = s.sealed_video().unwrap();
+        let mut surface = crate::Surface::md();
+        let frame = field.resolve(&mut surface);
+        (field.info, frame.width, frame.height, frame.pixels.to_vec())
+    };
     for field in 0..6 {
         digests.push(step(&mut s, RUN.phase));
         states.push(save(&mut s, StateContext::SameInstance));
@@ -915,7 +921,7 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
             assert!(s.accept_rewind(capture.compress().unwrap()));
         }
         if field == 2 {
-            target_picture = s.sealed_video();
+            target_picture = Some((shown(&s), s.sealed_video().unwrap()));
         }
     }
 
@@ -931,9 +937,12 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     assert_eq!(s.rewind_available(), 3);
     // The field index and the matching picture return with the machine.
     assert_eq!(s.next_index, 3);
-    assert!(alloc::sync::Arc::ptr_eq(
+    let (picture, field) = target_picture.unwrap();
+    assert!(shown(&s) == picture);
+    // The worker had packed this one, so it comes back as another allocation.
+    assert!(!alloc::sync::Arc::ptr_eq(
         &s.sealed_video().unwrap(),
-        &target_picture.unwrap()
+        &field
     ));
     assert_eq!(save(&mut s, StateContext::SameInstance), states[3]);
     assert!(!s.accept_rewind(prefix.unwrap()));

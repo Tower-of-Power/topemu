@@ -18,8 +18,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         99 => "Nintendo Vs. System",
         115 | 121 => "Kasheng MMC3 clone",
         116 => "Gouder SOMARI-P",
-        141 => "Sachen 8259A",
-        150 => "Sachen SA-015 / SA-630",
         157 => "Bandai Datach Joint ROM System",
         162 => "Waixing FS304",
         163 => "Nanjing FC-001",

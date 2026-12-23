@@ -11,7 +11,7 @@ impact_note: "affects bare-metal NVRAM probes, Slow Bus timing, and virgin SRAM 
 - System — `tdo`
 - Component — Battery-backed SRAM (NVRAM)
 - Impact — **medium** — affects bare-metal/homebrew NVRAM access, Slow Bus contention timing, and unformatted-SRAM tests
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422
 
 ## Question
 
@@ -34,4 +34,4 @@ Run a privileged ARM60 probe on an FZ-1 and FZ-10 executing `LDR`/`STR` and `LDR
 
 ## Current implementation choice
 
-Follow `crates/top-core/src/tdo/pbus.rs` §9: decode `0x0314_0000..0x0317_FFFF` at 4-byte stride with bits `7:0` active and upper 24 bits zero on 32-bit reads, map big-endian byte lane 3 (`addr & 3 == 3`), and initialize fresh NVRAM images with a valid empty LinkedMem volume (matching Opera).
+Follow `crates/top-machine-tdo/src/pbus.rs` §9: decode `0x0314_0000..0x0317_FFFF` at 4-byte stride with bits `7:0` active and upper 24 bits zero on 32-bit reads, map big-endian byte lane 3 (`addr & 3 == 3`), and initialize fresh NVRAM images with a valid empty LinkedMem volume (matching Opera).

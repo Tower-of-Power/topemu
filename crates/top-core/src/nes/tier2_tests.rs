@@ -1571,6 +1571,166 @@ fn mapper_552_x1_017_header_memory_sizes() {
     assert_eq!(load(0, 0x70, 7, true), None);
 }
 
+fn sachen(cart: &mut NesBoard, index: u8, value: u8) {
+    write(cart, 0x4100, index);
+    write(cart, 0x4101, value);
+}
+
+fn sachen_chr(cart: &NesBoard) -> [u16; 8] {
+    let NesBoard::Tier2(board) = cart else {
+        panic!("Sachen boards are tier-2 boards");
+    };
+    [0, 0x400, 0x800, 0xc00, 0x1000, 0x1400, 0x1800, 0x1c00]
+        .map(|addr| board.mapped_chr_page(addr).unwrap())
+}
+
+fn sachen_nametables(cart: &NesBoard) -> [u8; 4] {
+    let mut ciram = CIRAM;
+    ciram[0x400..].fill(1);
+    [0x2000, 0x2400, 0x2800, 0x2c00].map(|addr| cart.peek_ppu(addr, &ciram))
+}
+
+fn sachen_8259_banks(cart: &mut NesBoard, pages: [u16; 8], simple: [u16; 8]) {
+    for (index, value) in (0..).zip([1, 2, 3, 7, 5]) {
+        sachen(cart, index, value);
+    }
+    assert_eq!(sachen_chr(cart), pages);
+    assert_eq!(sachen_nametables(cart), [0, 1, 0, 1]);
+    for (value, layout) in [(2, [0, 0, 1, 1]), (4, [0, 1, 1, 1]), (6, [0; 4])] {
+        sachen(cart, 7, value);
+        assert_eq!(sachen_nametables(cart), layout);
+        assert_eq!(sachen_chr(cart), pages);
+    }
+    // Simple mode uses register 0 everywhere and overrides the nametables.
+    sachen(cart, 7, 3);
+    assert_eq!(sachen_chr(cart), simple);
+    assert_eq!(sachen_nametables(cart), [0, 1, 0, 1]);
+    assert_eq!(cart.mirroring(), Mirroring::Vertical);
+}
+
+board_case!(mapper_141_sachen_8259a_chr, (141, 0, 8, 32, 0, 0), |cart| {
+    sachen_8259_banks(
+        cart,
+        [164, 165, 170, 171, 172, 173, 190, 191],
+        [164, 165, 166, 167, 164, 165, 166, 167],
+    );
+});
+
+board_case!(mapper_138_sachen_8259b_chr, (138, 0, 8, 16, 0, 0), |cart| {
+    sachen_8259_banks(
+        cart,
+        [82, 83, 84, 85, 86, 87, 94, 95],
+        [82, 83, 82, 83, 82, 83, 82, 83],
+    );
+});
+
+board_case!(mapper_139_sachen_8259c_chr, (139, 0, 8, 64, 0, 0), |cart| {
+    sachen_8259_banks(
+        cart,
+        [328, 329, 338, 339, 348, 349, 382, 383],
+        [328, 329, 330, 331, 332, 333, 334, 335],
+    );
+});
+
+board_case!(mapper_141_sachen_chr_ram, (141, 0, 2, 0, 0, 7), |cart| {
+    sachen(cart, 0, 7);
+    sachen(cart, 4, 7);
+    assert_eq!(sachen_chr(cart), [0, 1, 2, 3, 4, 5, 6, 7]);
+});
+
+board_case!(mapper_137_sachen_8259d, (137, 0, 8, 4, 0, 0), |cart| {
+    for (index, value) in (0..).zip([1, 2, 3, 7, 5]) {
+        sachen(cart, index, value);
+    }
+    sachen(cart, 6, 1);
+    assert_eq!(sachen_chr(cart), [1, 18, 3, 31, 28, 29, 30, 31]);
+    assert_eq!(sachen_nametables(cart), [0, 0, 1, 1]);
+    sachen(cart, 7, 1);
+    assert_eq!(sachen_chr(cart), [1, 17, 1, 25, 28, 29, 30, 31]);
+    assert_eq!(sachen_nametables(cart), [0, 0, 1, 1]);
+    sachen(cart, 4, 2);
+    sachen(cart, 6, 0);
+    for (value, layout) in [(2, [0, 1, 0, 1]), (4, [0, 1, 1, 1]), (6, [0; 4])] {
+        sachen(cart, 7, value);
+        assert_eq!(sachen_chr(cart), [1, 2, 19, 7, 28, 29, 30, 31]);
+        assert_eq!(sachen_nametables(cart), layout);
+    }
+});
+
+board_case!(
+    mapper_137_sachen_ports_and_prg,
+    (137, 0, 8, 4, 0, 0),
+    |cart| {
+        assert_prg(cart, 0x8001, 0);
+        // A15, A14, A8 and A0 are decoded, and only D2-D0 are stored.
+        write(cart, 0x7ffe, 0xfd);
+        write(cart, 0x41ff, 0xfb);
+        assert_prg(cart, 0x8001, 12);
+        assert_prg(cart, 0xe001, 15);
+        for addr in [0x4001, 0x6001, 0x8101, 0xc101] {
+            write(cart, addr, 0);
+        }
+        assert_prg(cart, 0x8001, 12);
+        // Bank 4 wraps at the 128 KiB ROM.
+        write(cart, 0x4101, 4);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_cpu(0x4101, 0xff), CpuReadResult::OpenBus);
+    }
+);
+
+fn sachen_74ls374n(cart: &mut NesBoard, first_page: u16) {
+    for (index, value) in [(2, 1), (4, 1), (5, 2), (6, 2)] {
+        sachen(cart, index, value);
+    }
+    assert_eq!(sachen_chr(cart)[0], first_page);
+    assert_eq!(sachen_chr(cart)[7], first_page + 7);
+    assert_prg(cart, 0x8001, 8);
+    for (value, layout) in [
+        (0, [0, 0, 0, 1]),
+        (2, [0, 0, 1, 1]),
+        (4, [0, 1, 0, 1]),
+        (7, [1; 4]),
+    ] {
+        sachen(cart, 7, value);
+        assert_eq!(sachen_nametables(cart), layout);
+        assert_eq!(
+            cart.peek_cpu(0x4101, 0),
+            CpuReadResult::Partial { value, mask: 7 }
+        );
+    }
+    assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
+    assert_eq!(cart.peek_cpu(0x4100, 0), CpuReadResult::OpenBus);
+}
+
+board_case!(mapper_243_sachen_sa020a, (243, 0, 8, 16, 0, 0), |cart| {
+    sachen_74ls374n(cart, 88);
+});
+
+board_case!(mapper_150_sachen_sa015, (150, 0, 8, 8, 0, 0), |cart| {
+    sachen_74ls374n(cart, 48);
+});
+
+#[test]
+fn only_mapper_137_ignores_the_four_screen_bit() {
+    for (mapper, accepted) in [(137, true), (138, false), (150, false)] {
+        let mut rom = Image {
+            mapper,
+            submapper: 0,
+            prg_16k: 8,
+            chr_8k: 4,
+            prg_memory: 0,
+            chr_ram: 0,
+        }
+        .bytes();
+        rom[6] |= 8;
+        let loaded = System::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE);
+        assert_eq!(loaded.is_ok(), accepted, "mapper {mapper}");
+        if let Ok(sys) = loaded {
+            assert_eq!(sachen_nametables(&sys.machine().cart), [0, 0, 1, 1]);
+        }
+    }
+}
+
 board_case!(
     mapper_087_jaleco_swapped_chr_bits,
     (87, 0, 1, 4, 0, 0),

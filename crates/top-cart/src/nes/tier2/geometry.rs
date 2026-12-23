@@ -45,7 +45,8 @@ impl Profile {
         let submapper = board.submapper.value;
         let mirroring = board.mirroring.value;
         if (mirroring == Nametables::MapperControlled && !mapper_mirroring(mapper, submapper))
-            || (mirroring == Nametables::Fixed(Mirroring::FourScreen) && mapper != 75)
+            || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
+                && !matches!(mapper, 75 | 137))
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
@@ -86,6 +87,11 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         172 => (1, (32, 32, 32), (8, 32, true)),
         173 => (1, (16, 16, 32), (8, 32, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
+        137 => (1, (32, 32, 128), (8, 32, true)),
+        138 | 243 => (1, (32, 32, 128), (8, 128, true)),
+        139 => (1, (32, 32, 128), (8, 512, true)),
+        141 => (1, (32, 32, 128), (8, 256, false)),
+        150 => (1, (32, 32, 128), (8, 64, true)),
         89 => (1, (32, 16, 128), (8, 128, true)),
         97 => (1, (32, 16, 256), (8, 0, false)),
         // Submappers 4..=7. The enable value of submapper 0 is not known.
@@ -170,6 +176,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             | (172, _)
             | (210, 2)
             | (552, _)
+            | (137..=139 | 141 | 150 | 243, _)
     )
 }
 
