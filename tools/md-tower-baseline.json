@@ -281,6 +281,6 @@
   "sh2_pair_bench": {
     "command": "taskset -c 5 python3 tools/sh2-pair-bench.py",
     "protocol": "median of 9 runs, user-mode instructions",
-    "rows": "PENDING"
+    "rows": "not measured"
   }
 }
