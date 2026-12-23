@@ -1158,7 +1158,7 @@ impl Cartridge {
     /// - a run that is unaligned, longer than [`ROM_RUN`], or outside the
     ///   cartridge aperture;
     /// - a mapper other than linear, standard SSF or wide SSF;
-    /// - a board with a device of its own: J-Cart, MegaSD, writable ROM, a
+    /// - a board with a device of its own: J-Cart, `MegaSD`, writable ROM, a
     ///   command transport (MD+ and MSU), Paprium or a modem;
     /// - a cartridge plugged into this one;
     /// - an active ROM cheat;
@@ -1194,8 +1194,8 @@ impl Cartridge {
             Save::None => {}
             Save::Parallel(save) => {
                 // Both bounds are widened to whole runs of the largest size.
-                if addr | (ROM_RUN - 1) >= save.start
-                    && addr & !(ROM_RUN - 1) <= save.end | 1
+                if (addr | (ROM_RUN - 1)) >= save.start
+                    && (addr & !(ROM_RUN - 1)) <= (save.end | 1)
                     && self.parallel_open(save)
                 {
                     return None;

@@ -149,6 +149,7 @@ fn xband_pass_through_keeps_the_game_save_and_modem_sram_independent() {
     assert_eq!(standalone.export_save().len(), 0x10000);
 
     let mut cart = mount(true);
+    assert_eq!(cart.rom_run(0x100, 16), None, "two boards share the bus");
     assert_eq!(read_word(&mut cart, 0), 0xabab);
     assert_eq!(read_word(&mut cart, 8), 0xabab);
     assert_eq!(read_word(&mut cart, 0x100), 0xcdcd);
@@ -1693,6 +1694,9 @@ fn cfi_patch_persists_changes_outside_the_save_span_and_rejects_invalid_bytes() 
         save: Save::Flash(flash),
         ..board(Mapper::Linear)
     };
+    let programmed = cart(&tagged(1, WINDOW as usize), board);
+    assert_eq!(read(&programmed, 0, Size::Word).mask, 0xffff);
+    assert_eq!(programmed.rom_run(0, 16), None, "flash is not plain ROM");
     let mut original = cart(&[], board);
     let mut restored = cart(&[], board);
     assert_eq!(read(&original, 0x40_0000, Size::Word).mask, 0);

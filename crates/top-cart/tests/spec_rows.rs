@@ -1056,6 +1056,7 @@ fn flash_cart_psram_capacity_is_independent_of_image_length() {
 
         let mut populated = cart(&rom, profiled);
         assert!(populated.linear_rom(0).is_none());
+        assert_eq!(populated.rom_run(0, 2), None);
         assert_eq!(read_word(&mut populated, 0), 0x1234);
         word(&mut populated, WINDOW, 0x5678);
         assert_eq!(read_word(&mut populated, WINDOW), 0);
