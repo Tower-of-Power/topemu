@@ -1937,20 +1937,18 @@ impl GameList {
         }
     }
 
-    /// The list, its empty view or nothing holds the keyboard focus, and no
-    /// window is in front: typing would go nowhere else. A window that is not
-    /// modal leaves the focus where it was, so what is typed at it must not
-    /// reach the library behind.
+    /// The list, its empty view or nothing holds the keyboard focus: typing
+    /// would go nowhere else.
     fn list_waits(&self, ui: &Ui) -> bool {
-        (self.focus.has_focus(ui)
+        self.focus.has_focus(ui)
             || ui.memory(|m| {
                 m.focused().is_none() || self.empty_widget.is_some_and(|id| m.has_focus(id))
-            }))
-            && !Self::window_in_front(ui)
+            })
     }
 
-    /// Whether a window that is not modal is shown. Popups and modals are in
-    /// higher layers and are checked on their own.
+    /// Whether a window that is not modal is shown. It leaves the focus where
+    /// it was, so what is typed at it must not reach the library behind.
+    /// Popups and modals are in higher layers and are checked on their own.
     fn window_in_front(ui: &Ui) -> bool {
         ui.memory(|m| {
             m.layer_ids().any(|layer| {
@@ -2001,7 +1999,8 @@ impl GameList {
                 )
                 .inner;
             // Leave the original events for TextEdit, including IME preedit.
-            let started = type_ahead && self.list_waits(ui) && Self::typing(ui);
+            let started =
+                type_ahead && self.list_waits(ui) && !Self::window_in_front(ui) && Self::typing(ui);
             if started {
                 ui.memory_mut(|m| m.request_focus(filter_id));
             }

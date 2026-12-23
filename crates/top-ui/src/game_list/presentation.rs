@@ -276,6 +276,8 @@ pub(super) fn columns_menu(
                     let item = design::menu_indent(ui, |ui| {
                         ui.add_enabled(enabled, egui::Checkbox::new(&mut visible, column.label()))
                     });
+                    design::focus_ring(ui, &item);
+                    crate::settings::keep_in_view(ui, &item);
                     if item.changed() {
                         toggled = Some(column);
                     }
@@ -296,6 +298,11 @@ pub(super) fn columns_menu(
             })
         })
         .and_then(|popup| popup.inner);
+    if toggled == Some(of) {
+        // The header leaves with its column and will not show this menu
+        // again. Left open, it would hold off typing for one more pass.
+        Popup::close_id(ui.ctx(), popup_id);
+    }
     let open = Popup::is_id_open(ui.ctx(), popup_id);
     if by_key && !open && ui.input(|input| input.key_pressed(Key::Escape)) {
         header.request_focus();

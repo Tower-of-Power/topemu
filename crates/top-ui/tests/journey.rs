@@ -3290,6 +3290,24 @@ fn a_focused_header_opens_the_column_chooser_by_key_and_by_pad() {
 }
 
 #[test]
+fn hiding_the_column_of_the_open_chooser_returns_to_the_list() {
+    let mut shelf = Shelf::japanese();
+    let first = shelf.frame(vec![]).0;
+    shelf.frame(vec![first.action(Role::Button, "Title", Action::Focus)]);
+    shelf.frame(key(Key::F10, Modifiers::SHIFT).into());
+    shelf.frame(vec![]);
+    shelf.frame(vec![]);
+    let next = shelf.frame(key(Key::ArrowDown, Modifiers::NONE).into()).0;
+    assert_eq!(next.tree.focus, next.node(Role::CheckBox, "Title").0);
+    shelf.frame(key(Key::Enter, Modifiers::NONE).into());
+    // The next pass is idle: the list has to be listening already.
+    let hidden = shelf.frame(vec![]).0;
+    assert!(hidden.find(Role::Button, "Title").is_none());
+    assert!(hidden.find(Role::CheckBox, "Title").is_none());
+    assert!(hidden.text_input.is_some_and(|t| t.type_ahead));
+}
+
+#[test]
 fn a_click_on_a_column_edge_does_not_sort() {
     let mut shelf = Shelf::japanese();
     let first = shelf.frame(vec![]).0;
@@ -3331,14 +3349,13 @@ fn typing_behind_the_hacks_window_does_not_filter_the_library() {
     let first = frame(vec![], false);
     assert!(first.text_input.is_some_and(|t| t.type_ahead));
     let row = first.action(Role::Button, "Bare Knuckle", Action::Focus);
-    frame(vec![row], true);
-    let ready = frame(vec![], true);
-    assert_eq!(ready.text_input, None);
+    // At once, or an idle frame would leave the device listening.
+    assert_eq!(frame(vec![row], true).text_input, None);
+    assert_eq!(frame(vec![], true).text_input, None);
     let typed = frame(vec![UiEvent::Commit("p".into())], true);
     assert_eq!(typed.node(Role::TextInput, "Filter").1.value(), Some(""));
 
-    // The window closes and the list listens again.
-    frame(vec![], false);
+    // The window closes and the list listens again, also at once.
     let closed = frame(vec![], false);
     assert!(closed.text_input.is_some_and(|t| t.type_ahead));
     let typed = frame(vec![UiEvent::Commit("p".into())], false);
