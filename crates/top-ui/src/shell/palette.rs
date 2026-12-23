@@ -474,6 +474,14 @@ impl Shell {
                 ShellCommand::FindHacks(None),
             );
         }
+        if model.status.patched_rom {
+            list.player(
+                Tools,
+                t!("shell-menu-export-patched-rom"),
+                true,
+                ShellCommand::ExportPatchedRom,
+            );
+        }
         if let Some(compare) = &self.compare {
             let locked = compare.locked.is_some();
             list.player(

@@ -15,6 +15,13 @@ Before opening a pull request, run `cargo fmt --all -- --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, and the focused Cargo
 tests for your changes. Include the commands and results in the pull request.
 
+## Architecture decisions
+
+A change to a contract that several crates or families rely on needs an
+architecture decision record. See [docs/adr/README.md](docs/adr/README.md) for
+when to write one, its statuses and numbering, and how to amend an accepted
+one. Start from [the template](docs/adr/TEMPLATE.md).
+
 ## Release-build and scheduler-instantiation budget
 
 The desktop binary builds with `lto = "fat"` and `codegen-units = 1`, so extra

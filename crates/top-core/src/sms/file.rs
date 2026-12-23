@@ -353,6 +353,8 @@ fn validate_common_cut(
         || !board.valid_cut(cut.edge)
         || s.bus.reset_at > cut.edge
         || s.audio.at() != cut.edge.saturating_sub(1)
+        // Frame zero is emitted by the first advance from power-on.
+        || (s.audio.index() == 0) != (cut.edge == 0)
         || s.bus.host[0].is_some_and(|change| change.at < cut.edge)
         || s.bus
             .host
@@ -720,7 +722,7 @@ impl SmsFileTools {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SmsExt, SmsStateExt};
+    use super::super::{Audio, Composition, Sms, SmsExt, SmsStateExt};
     use super::*;
     use crate::System;
     use top_state::file;
@@ -813,6 +815,71 @@ mod tests {
             )
         );
     }
+    #[test]
+    fn state_refuses_a_pending_reset_beyond_the_next_pcm_edge() {
+        for board in [SmsBoard::Sms2ExportNtsc, SmsBoard::GameGear3155378Ntsc] {
+            let system = System::sms_direct_boot(
+                board,
+                alloc::boxed::Box::from([0x76]),
+                core::num::NonZeroU64::MIN,
+            )
+            .unwrap();
+            for (frame_zero_emitted, expected) in
+                [(true, Ok(())), (false, Err(StateError::InvalidScalar))]
+            {
+                let mut audio = Audio::power_on(board, false);
+                if frame_zero_emitted {
+                    audio.advance_through(0, [15; 2], false, 0);
+                }
+                audio.reset(board, [15; 2], false, 1);
+                let mut image = Sms::scalar_seed(system.machine());
+                image.base.bus.reset_at = 1;
+                image.base.audio = audio.scalars();
+                assert_eq!(
+                    SmsMachine::validate(&image, system.machine().config()),
+                    expected,
+                    "{board:?}, frame zero emitted: {frame_zero_emitted}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn file_refuses_a_pcm_index_inconsistent_with_the_cut() {
+        let board = SmsBoard::Sms2ExportNtsc;
+        for cut in [0, 1] {
+            let mut system = System::sms_direct_boot(
+                board,
+                alloc::boxed::Box::from([0x76]),
+                core::num::NonZeroU64::MIN,
+            )
+            .unwrap();
+            if cut != 0 {
+                let mut recovery = system.slot();
+                super::super::tests::run(&mut system, &mut crate::Play, cut, &mut recovery);
+            }
+            let mut image = Sms::scalar_seed(system.machine());
+            let config = system.machine().config();
+            assert_eq!(image.base.audio.index(), cut);
+            assert_eq!(
+                SmsMachine::validate_image(&image, config, Time::md(cut)),
+                Ok(())
+            );
+
+            // Both cuts have an audio position of zero. Only the index differs.
+            let mut audio = Audio::power_on(board, false);
+            if cut == 0 {
+                audio.advance_through(0, [15; 2], false, 0);
+            }
+            image.base.audio = audio.scalars();
+            assert_eq!(SmsMachine::validate(&image, config), Ok(()));
+            assert_eq!(
+                SmsMachine::validate_image(&image, config, Time::md(cut)),
+                Err(StateError::InvalidScalar)
+            );
+        }
+    }
+
     #[test]
     fn epoch_seven_and_v4_files_migrate_with_pending_inputs() {
         use super::super::{SmsInput, SmsPort, SmsPortInput};
