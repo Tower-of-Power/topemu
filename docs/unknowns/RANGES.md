@@ -42,6 +42,8 @@ one plan take numbers from the sub-range of their own component.
 | U-3400..U-3419 | Multi-machine bench (ADR-0040) | — | any | |
 | U-3440..U-3449 | Mega Drive family region and Mega CD BIOS choice | #2123 | mcd | |
 | U-3455..U-3479 | NES / Famicom boards added after M-NES | #2131 | nes | |
+| U-3805..U-3811 | Open Jaguar boot ROM | #791 | jaguar, jag | |
+| U-3812..U-3819 | Open 3DO firmware | #905 | tdo, 3do | |
 
 ## Notes
 
