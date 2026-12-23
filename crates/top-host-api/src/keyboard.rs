@@ -88,6 +88,28 @@ pub const TEN_KEYS: &[(u16, &str, u16, u32)] = &[
     (72, "Left", 0x50, 276),
 ];
 
+/// (sensor bit, label, default USB usage, libretro joypad ID) of the Activator ring. Sensor numbers
+/// are in `crates/top-io/src/activator.rs`. High beams use the number row with low beams under them;
+/// on a joypad the high beams take the buttons their panels stand for in 3-button mode.
+pub const ACTIVATOR: &[(u16, &str, u16, u32)] = &[
+    (0, "Panel 1 low beam", 0x14, 10),
+    (1, "Panel 1 high beam", 0x1e, 4),
+    (2, "Panel 2 low beam", 0x1a, 11),
+    (3, "Panel 2 high beam", 0x1f, 0),
+    (4, "Panel 3 low beam", 0x08, 2),
+    (5, "Panel 3 high beam", 0x20, 7),
+    (6, "Panel 4 low beam", 0x15, 3),
+    (7, "Panel 4 high beam", 0x21, 1),
+    (8, "Panel 5 low beam", 0x17, 12),
+    (9, "Panel 5 high beam", 0x22, 5),
+    (10, "Panel 6 low beam", 0x1c, 13),
+    (11, "Panel 6 high beam", 0x23, 9),
+    (12, "Panel 7 low beam", 0x18, 14),
+    (13, "Panel 7 high beam", 0x24, 6),
+    (14, "Panel 8 low beam", 0x0c, 15),
+    (15, "Panel 8 high beam", 0x25, 8),
+];
+
 /// Each tuple holds the USB HID usage, libretro key symbol and Saturn scan code.
 pub const SATURN_KEYS: &[(u16, u32, u8)] = &[
     (0x04, 97, 0x1c),

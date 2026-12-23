@@ -273,13 +273,13 @@ impl Packets {
         self.reply_at = None;
     }
 
-    const fn search(&mut self, byte: u8) {
+    fn search(&mut self, byte: u8) {
         if self.position == 1 && byte == MAGIC[1] {
             self.enter(Step::Header);
             self.sum = 0;
             self.received_sum = 0;
         } else {
-            self.position = (byte == MAGIC[0]) as u16;
+            self.position = u16::from(byte == MAGIC[0]);
         }
     }
 
@@ -554,6 +554,12 @@ mod tests {
             assert_eq!(bench.byte(0x42), adapter.wire_byte());
             let blue = adapter == Adapter::Blue;
             assert_eq!(bench.byte(0), if blue { 0x90 } else { 0xd2 });
+            for device in [0x80, 0x81] {
+                let mut bench = Bench::new(adapter);
+                bench.send(&packet(0x10, NAME));
+                assert_eq!(bench.byte(device), adapter.wire_byte());
+                assert_eq!(bench.byte(0), 0x90);
+            }
         }
     }
 

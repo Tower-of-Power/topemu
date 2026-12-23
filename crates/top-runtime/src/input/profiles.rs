@@ -46,10 +46,11 @@ pub enum Profile {
     /// The twelve keys of a Jaguar pad. Its directions and buttons are the
     /// Jaguar binding layout.
     JagKeypad,
+    Activator,
 }
 
 impl Profile {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -83,6 +84,7 @@ impl Profile {
         Self::PcfxPad,
         Self::PcfxMouse,
         Self::JagKeypad,
+        Self::Activator,
     ];
 
     #[must_use]
@@ -121,6 +123,7 @@ impl Profile {
             Self::PcfxPad => "PC-FX pad",
             Self::PcfxMouse => "PC-FX mouse",
             Self::JagKeypad => "Jaguar keypad",
+            Self::Activator => "Activator",
         }
     }
 
@@ -160,6 +163,7 @@ impl Profile {
             Self::PcfxPad => "pcfx-pad",
             Self::PcfxMouse => "pcfx-mouse",
             Self::JagKeypad => "jag-keypad",
+            Self::Activator => "activator",
         }
     }
 
@@ -170,6 +174,7 @@ impl Profile {
             (Layout::MegaDrive, Some(top_session::MD_TEAM_PLAYER)) => Some(Self::TeamPlayer),
             (Layout::MegaDrive, Some(top_session::MD_EA_TAP)) => Some(Self::EaTap),
             (Layout::MegaDrive, Some(top_session::MD_TEN_KEY)) => Some(Self::TenKey),
+            (Layout::MegaDrive, Some(top_session::MD_ACTIVATOR)) => Some(Self::Activator),
             (Layout::MegaDrive, Some(top_session::MD_PS2_LOW | top_session::MD_PS2_HIGH)) => {
                 Some(Self::Ps2Keyboard)
             }
@@ -251,6 +256,10 @@ impl Profile {
                 .map(|(key, (action, name))| (action, name, super::jag_keypad_key(0, key)))
                 .collect(),
             Self::TenKey => top_host_api::keyboard::TEN_KEYS
+                .iter()
+                .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))
+                .collect(),
+            Self::Activator => top_host_api::keyboard::ACTIVATOR
                 .iter()
                 .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))
                 .collect(),
