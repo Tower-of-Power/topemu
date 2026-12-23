@@ -603,11 +603,13 @@ fn cdz_resumes_audio_from_the_retained_position_after_recognition_stop() {
                 assert!(pcm.0.iter().any(|&[left, right]| left > 0 && right < 0));
             }
         } else {
-            send(m, resume, at);
-            assert_eq!(receive(m)[0], 9);
-            assert_eq!(m.controls.drive.audio_cursor(), None);
-            send(m, track_cmd(1), at);
-            assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
+            tamper(&mut sys, |m| {
+                send(m, resume, at);
+                assert_eq!(receive(m)[0], 9);
+                assert_eq!(m.controls.drive.audio_cursor(), None);
+                send(m, track_cmd(1), at);
+                assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
+            });
         }
     }
 }

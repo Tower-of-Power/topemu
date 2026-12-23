@@ -370,8 +370,8 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                 if let Some((ir_ird, irc)) = refill {
                     machine.main.debug_refill_prefetch(ir_ird, irc);
                 }
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
             },
         )
     }
@@ -551,8 +551,8 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                         z80_value(&z_after, reg),
                     );
                 }
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
             },
         )
     }

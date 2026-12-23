@@ -1261,7 +1261,7 @@ fn shifted_main(system: &mut System<Ngcd>, code: &[u16], address: u32, at: u64) 
     let shift = at - effect_edge(&trace.obs, MAIN, address);
     assert_eq!(shift % u64::from(Grid::M68000.get()), 0);
     tamper(system, |m| {
-        m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), shift)
+        m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), shift);
     });
 }
 

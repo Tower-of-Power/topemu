@@ -244,8 +244,8 @@ impl NgcdDebugExt for System<Ngcd> {
                 if let Some((ir_ird, irc)) = refill {
                     machine.main.debug_refill_prefetch(ir_ird, irc);
                 }
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
             },
         )
     }
@@ -426,8 +426,8 @@ impl NgcdDebugExt for System<Ngcd> {
                         z80_value(&z_after, reg),
                     );
                 }
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let edited = !changes.is_empty();
+                Ok((changes, edited))
             },
         )
     }
