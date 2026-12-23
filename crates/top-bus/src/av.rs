@@ -263,6 +263,15 @@ pub trait FrameSink {
         false
     }
     fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
+    /// What the sink needs from accesses that the board answers in a batch.
+    /// `None` asks for every access as a [`crate::guest::GbaGuestFact`],
+    /// which costs a full bus transfer for each.
+    ///
+    /// Methods for one family on this shared trait are a known debt. New
+    /// ones should wait for a family extension.
+    fn gba_memory_watch(&mut self) -> Option<crate::guest::GbaMemoryWatch<'_>> {
+        None
+    }
 
     /// Atari 7800 listening channels. TIA occupies bits 0–1, cartridge
     /// POKEYs bits 2–9, XM POKEY bits 10–13 and YM2151 bits 14–21.
