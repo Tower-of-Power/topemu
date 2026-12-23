@@ -10,7 +10,7 @@ impact_note: affects timing and mapper visibility
 
 - System — `gb`
 - Impact — medium
-- Source keys and contract — [R-BOOT #766](https://github.com/Tower-of-Power/topemu/issues/766) and [boot module](../../crates/top-core/src/gb/boot.rs)
+- Source keys and contract — [R-BOOT #766](https://github.com/Tower-of-Power/topemu/issues/766) and [boot module](../../crates/top-gb/src/boot.rs)
 
 ## Question
 

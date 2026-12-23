@@ -19,6 +19,7 @@ pub mod bus;
 pub mod debug;
 pub mod drive;
 pub mod drive_impl;
+mod ext;
 mod faults;
 pub mod machine;
 mod nvram;
@@ -51,6 +52,11 @@ pub use audio::{
     AUDIO_CHUNK, AUDIO_RATE, AUDIO_VERSION, RESAMPLER_DEN, RESAMPLER_NUM, TDO_AUDIO_SOURCE_ID,
     TdoAudioState,
 };
+/// The extension traits of `System<Tdo>`, for a glob import.
+pub mod prelude {
+    pub use super::{TdoDebugExt, TdoExt, TdoStateExt};
+}
+
 pub use bus::{
     DRAM_KEY, DRAM_LEN, NVRAM_KEY, NVRAM_LEN, TdoBoardState, UNCLAIMED_WORD, VRAM_KEY, VRAM_LEN,
 };
@@ -60,6 +66,7 @@ pub use config::{
     TdoFirmware, TdoFirmwareClass, TdoProfile, qualified_tdo_cd_speeds,
     tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification, validate_tdo_cd_speed,
 };
+pub use ext::{TdoDebugExt, TdoExt, TdoStateExt};
 pub use faults::TdoFaultProbe;
 pub use machine::{
     ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID,

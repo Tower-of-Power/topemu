@@ -107,7 +107,7 @@
 use top_state::Pod;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub ram_enable: bool,
     #[id(2)]
@@ -130,10 +130,12 @@ impl Registers {
         }
     }
 
+    #[must_use]
     pub fn bank(self) -> u16 {
         u16::from(self.bank.max(1))
     }
 
+    #[must_use]
     pub const fn valid(self) -> bool {
         self.bank < 16
     }

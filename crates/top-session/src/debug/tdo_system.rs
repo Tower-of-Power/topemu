@@ -13,7 +13,7 @@ use core::{convert::Infallible, fmt::Write as _};
 
 use top_core::{
     Apply, Event, Flow, Observer, ProbeEvent, Rewind, System,
-    tdo::{PREGAP_FRAMES, Tdo, frame_to_msf},
+    tdo::{PREGAP_FRAMES, Tdo, frame_to_msf, prelude::*},
 };
 use top_host_api::{
     TdoCdEntry, TdoCdRecord, TdoCdView, TdoCelBusySpan, TdoPbusDevice, TdoPbusPacket, TdoPbusSlot,

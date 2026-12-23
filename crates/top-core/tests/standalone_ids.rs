@@ -1108,7 +1108,7 @@ fn assert_tdo_chunk_layouts() {
 fn tdo_board_identity() {
     use top_core::tdo::{
         ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
-        TdoProfile,
+        TdoProfile, prelude::*,
     };
 
     assert_tdo_chunk_layouts();

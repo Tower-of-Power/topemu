@@ -471,7 +471,7 @@ fn host_stop(stop: &debug::Stop) -> DebugStop {
 mod tests {
     use std::num::NonZeroU64;
 
-    use top_core::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile};
+    use top_core::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile, prelude::*};
 
     use super::*;
     use crate::gdb::server::{Handler, PacketAction};
