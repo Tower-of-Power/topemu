@@ -14,9 +14,12 @@ const RESET: u8 = 0;
 const RESUME: u8 = 2;
 const PAUSE: u8 = 3;
 
+/// A payload and what makes its directory entry from the payload's offset.
+type Row<'a> = (&'a [u8], &'a dyn Fn(u32) -> Vec<u8>);
+
 /// Header, directory and payloads. Each row's `entry` makes its directory
 /// entry from the payload's offset in the chunk.
-fn chunk(letters: [u8; 4], rows: &[(&[u8], &dyn Fn(u32) -> Vec<u8>)]) -> Vec<u8> {
+fn chunk(letters: [u8; 4], rows: &[Row]) -> Vec<u8> {
     let directory: usize = rows.iter().map(|(_, entry)| entry(0).len()).sum();
     let mut out = letters.to_vec();
     out.extend(u32::try_from(rows.len()).unwrap().to_le_bytes());
@@ -56,7 +59,7 @@ fn instrument_pack(scripts: &[(&[u8], u32)]) -> Vec<u8> {
             }
         })
         .collect();
-    let rows: Vec<(&[u8], &dyn Fn(u32) -> Vec<u8>)> = scripts
+    let rows: Vec<Row> = scripts
         .iter()
         .zip(&entries)
         .map(|(&(script, _), entry)| (script, entry as &dyn Fn(u32) -> Vec<u8>))
@@ -70,7 +73,7 @@ fn song(tracks: &[&[u8]]) -> Vec<u8> {
         entry.extend(at.to_le_bytes());
         entry
     };
-    let rows: Vec<(&[u8], &dyn Fn(u32) -> Vec<u8>)> = tracks
+    let rows: Vec<Row> = tracks
         .iter()
         .map(|&script| (script, &entry as &dyn Fn(u32) -> Vec<u8>))
         .collect();
@@ -123,13 +126,13 @@ fn left(chip: &mut BupChip, count: usize) -> Vec<i16> {
 }
 
 fn wire(state: &State) -> Vec<u8> {
-    let mut wire = Vec::new();
     struct Sink<'a>(&'a mut Vec<u8>);
     impl top_state::Put for Sink<'_> {
         fn put(&mut self, bytes: &[u8]) {
             self.0.extend(bytes);
         }
     }
+    let mut wire = Vec::new();
     state.put(&mut Sink(&mut wire));
     wire
 }
