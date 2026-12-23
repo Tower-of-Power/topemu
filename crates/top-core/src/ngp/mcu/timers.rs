@@ -24,7 +24,7 @@ fn tap(phase: u16, select: u8, upper: bool) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct Pair {
     #[id(1)]
     mode: u8,
@@ -40,6 +40,18 @@ struct Pair {
     ff: bool,
 }
 impl Pair {
+    /// `TxxMOD` resets to zero and a stopped counter holds zero (note 7). The
+    /// TREG pair is indeterminate at reset and the FF level is not stated
+    /// (U-3695).
+    const RESET: Self = Self {
+        mode: 0,
+        count: [0; 2],
+        compare: [0; 2],
+        buffer: 0,
+        suspended: false,
+        ff: false,
+    };
+
     fn write(&mut self, high: bool, value: u8, buffered: bool) {
         if high {
             self.compare[1] = value;
@@ -143,22 +155,22 @@ struct Wide {
     #[id(9)]
     ff5: bool,
 }
-impl Default for Wide {
-    fn default() -> Self {
-        Self {
-            mode: 0x20,
-            control: 0,
-            count: 0,
-            compare: [0; 2],
-            buffer: 0,
-            low: [0; 2],
-            capture: [0; 2],
-            output: false,
-            ff5: false,
-        }
-    }
-}
 impl Wide {
+    /// The register map resets T4MOD and T5MOD to $20. The TREG and CAP
+    /// registers are indeterminate at reset and the FF levels are not stated
+    /// (U-3695).
+    const RESET: Self = Self {
+        mode: 0x20,
+        control: 0,
+        count: 0,
+        compare: [0; 2],
+        buffer: 0,
+        low: [0; 2],
+        capture: [0; 2],
+        output: false,
+        ff5: false,
+    };
+
     fn event(&mut self, n: usize) {
         self.output ^= self.control & (4 << n) != 0;
         if n == 1 || n == 3 {
@@ -223,7 +235,7 @@ impl Wide {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Timers {
     #[id(1)]
     run: u8,
@@ -245,6 +257,22 @@ pub(super) struct Timers {
     pub z80_irq: bool,
 }
 impl Timers {
+    /// The register map resets TRUN, TRDC and T45CR to zero, so every counter
+    /// and the prescaler are stopped at zero (note 7). The MCU sets the idle
+    /// input levels itself.
+    pub const RESET: Self = Self {
+        run: 0,
+        phase: 0,
+        pair: [Pair::RESET; 2],
+        wide: [Wide::RESET; 2],
+        control: 0,
+        trdc: 0,
+        t45cr: 0,
+        inputs: 0,
+        // FF3 has not requested a Z80 interrupt.
+        z80_irq: false,
+    };
+
     pub fn next(&self) -> u64 {
         if self.run & 128 != 0 {
             256 - u64::from(self.phase % 256)

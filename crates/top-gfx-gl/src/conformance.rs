@@ -501,6 +501,7 @@ fn dither_prepass_matches_cpu_and_feeds_the_existing_shader() {
                             &FrameParams {
                                 rotation,
                                 dither: settings,
+                                content: None,
                             },
                         )
                         .unwrap();

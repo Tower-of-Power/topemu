@@ -103,8 +103,8 @@ fn core_frames(log: &EventLog, pal: bool, mix: MdAudioMix, end: u64) -> MdOutput
         unlocked: true,
     };
     let chips = &mut md.chips;
-    chips.mix = mix;
-    chips.output = Some(MdOutput::default());
+    chips.console.mix = mix;
+    chips.av.output = Some(MdOutput::default());
     let mut cut = 641;
     for event in log.window(0..end) {
         while cut <= event.tick {
@@ -143,7 +143,7 @@ fn core_frames(log: &EventLog, pal: bool, mix: MdAudioMix, end: u64) -> MdOutput
         chips.apply((), map.route(&req, MASTERS), &req, event.tick);
     }
     chips.sound_to((), end);
-    chips.output.take().unwrap()
+    chips.av.output.take().unwrap()
 }
 
 fn check_parity(log: &EventLog, pal: bool, mix: MdAudioMix) -> Vec<[i16; 2]> {

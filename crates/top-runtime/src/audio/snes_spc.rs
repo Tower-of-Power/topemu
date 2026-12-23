@@ -683,7 +683,7 @@ impl SpcPlayer {
             initial: spc,
             smp,
             dsp,
-            mixer: SnesMixer::default(),
+            mixer: SnesMixer::COLD,
             apu_ticks: 0,
             pending: VecDeque::with_capacity(8),
             play_frames,
@@ -703,7 +703,7 @@ impl SpcPlayer {
         let (smp, dsp) = build_apu(&self.initial);
         self.smp = smp;
         self.dsp = dsp;
-        self.mixer = SnesMixer::default();
+        self.mixer = SnesMixer::COLD;
         self.apu_ticks = 0;
         self.pending.clear();
         self.track_frame = 0;
