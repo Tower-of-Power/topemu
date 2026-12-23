@@ -15,3 +15,6 @@
 
 # XEGS primary cartridge mapper latch (ADR-0039).
 41384d50 1 62417055c6e34ee5
+
+# Controller jacks and pending timed changes. Computed without a build; pending the gate.
+41384354 1 da8689cc44d3ef6b
