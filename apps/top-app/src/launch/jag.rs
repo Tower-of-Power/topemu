@@ -203,10 +203,16 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
     }
 }
 
-fn profile_label(profile: ExecutionProfile) -> String {
-    match profile {
+fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardStatus {
+    let execution = match profile {
         ExecutionProfile::Exact => t!("option-jag-execution-profile-exact"),
         ExecutionProfile::Play => t!("option-jag-execution-profile-play"),
+    };
+    BoardStatus {
+        short: format!("{name} · {execution}"),
+        full: format!("{detail} · {execution}"),
+        source: BoardSource::Explicit,
+        sms_profile: None,
     }
 }
 
@@ -723,7 +729,6 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         boot = machine.boot
     );
     let machine_options = machine_options(config, &key);
-    let execution = profile_label(machine_options.execution);
     let launch = JagLaunch {
         firmware: machine.firmware,
         machine_options,
@@ -744,12 +749,7 @@ fn staged(config: &Config, staging: Staging) -> Staged {
         source,
         key,
         files,
-        board: BoardStatus {
-            short: format!("{name} · {execution}"),
-            full: format!("{full} · {execution}"),
-            source: BoardSource::Explicit,
-            sms_profile: None,
-        },
+        board: board_status(&name, &full, machine_options.execution),
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
@@ -1055,7 +1055,6 @@ impl Args {
                 .or(self.sideload)
                 .unwrap_or_else(|| PathBuf::from(&name)),
         );
-        let execution = profile_label(self.machine_options.execution);
         Ok(Staged {
             trace: crate::load_trace::Trace::start(),
             discovery: None,
@@ -1065,12 +1064,11 @@ impl Args {
             source,
             key,
             files,
-            board: BoardStatus {
-                short: format!("{name} · {execution}"),
-                full: format!("{name} · {} · {execution}", region.to_ascii_uppercase()),
-                source: BoardSource::Explicit,
-                sms_profile: None,
-            },
+            board: board_status(
+                &name,
+                &format!("{name} · {}", region.to_ascii_uppercase()),
+                self.machine_options.execution,
+            ),
             svp_cartridge_boot: false,
             family: top_content::Family::Jaguar,
             disc_targets: Vec::new(),
