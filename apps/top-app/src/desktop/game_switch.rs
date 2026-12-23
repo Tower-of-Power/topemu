@@ -484,6 +484,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
+        } else if !staged.names_one_game() {
+            None
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
