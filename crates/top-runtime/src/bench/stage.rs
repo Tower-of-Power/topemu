@@ -104,6 +104,7 @@ enum Change {
     Event(BenchEvent),
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent parts of the thread's state.
 pub(super) struct Stage<'a> {
     clock: &'a dyn Clock,
     inbox: mpsc::Receiver<BenchMessage>,
