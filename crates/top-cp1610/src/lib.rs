@@ -133,3 +133,6 @@ pub use cpu::{Cpu, Event, Step};
 pub use decode::{Alu, DECLE_MASK, Mode, Op, ShiftKind, Unary, decode};
 pub use disasm::disassemble;
 pub use state::{FLAG_C, FLAG_O, FLAG_S, FLAG_Z, PC, Registers, SP, Snapshot};
+
+#[cfg(test)]
+mod tests;
