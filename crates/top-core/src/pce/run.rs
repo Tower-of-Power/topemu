@@ -10,8 +10,8 @@
 use alloc::vec::Vec;
 
 use top_bus::{
-    Apply, Class, CycleKind, CycleStatus, Event, InputKind, Observer, ProbeEvent, Reservation,
-    Size, SourceId,
+    Apply, Class, CycleKind, CycleStatus, Event, Flow, InputKind, Observer, ProbeEvent,
+    Reservation, Size, SourceId,
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
     pce_observe::{
