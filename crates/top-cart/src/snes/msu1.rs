@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable MSU-1 revision 2 (FXPAK profile) manifest, PCM validation,
 //! board coexistence rules, and `#![no_std]` media source contract
-//! (`crates/top-core/src/snes/cart.rs` §§4–8, U-1580..U-1584).
+//! (`crates/top-snes/src/cart.rs` §§4–8, U-1580..U-1584).
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;

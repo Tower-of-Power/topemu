@@ -900,8 +900,20 @@ impl Huc6261 {
         let [low, high, ..] = (self.line_clock() + clocks).to_le_bytes();
         self.s.line_clock = u16::from_le_bytes([low, high]);
         self.s.dot_countdown = divider.to_le_bytes()[0];
-        for (&lower, &upper) in lower.iter().zip(upper) {
-            self.vdc_dot(lower, upper);
+        if self.line_clock() < ACTIVE_CLOCKS {
+            let start = usize::from(self.s.vdc_dots);
+            let pairs = lower.iter().zip(upper);
+            let count = pairs.len().min(MAX_VDC_DOTS - start);
+            let ok = self
+                .line
+                .update(VDC_OFFSET + start * 4, count * 4, |bytes| {
+                    for (word, (&lower, &upper)) in bytes.chunks_exact_mut(4).zip(pairs) {
+                        word.copy_from_slice(&Self::vdc_dot_bytes(lower, upper));
+                    }
+                });
+            debug_assert!(ok);
+            let [low, high, ..] = (start + count).to_le_bytes();
+            self.s.vdc_dots = u16::from_le_bytes([low, high]);
         }
         clocks
     }
@@ -947,11 +959,6 @@ impl Huc6261 {
     }
 
     // ---- Line inputs ----
-
-    fn put_line(&mut self, at: usize, bytes: [u8; 4]) {
-        let ok = self.line.write(at, &bytes);
-        debug_assert!(ok);
-    }
 
     fn line_word(&self, at: usize) -> u32 {
         let b = &self.line.bytes()[at..at + 4];
@@ -1017,9 +1024,17 @@ impl Huc6261 {
         if self.line_clock() >= ACTIVE_CLOCKS || n >= MAX_VDC_DOTS {
             return;
         }
-        let [lower, upper] = [lower, upper].map(|pixel| pixel.bits().to_be_bytes());
-        self.put_line(VDC_OFFSET + n * 4, [lower[0], lower[1], upper[0], upper[1]]);
+        let ok = self
+            .line
+            .write(VDC_OFFSET + n * 4, &Self::vdc_dot_bytes(lower, upper));
+        debug_assert!(ok);
         self.s.vdc_dots += 1;
+    }
+
+    fn vdc_dot_bytes(lower: VdcPixel, upper: VdcPixel) -> [u8; 4] {
+        let [a, b] = lower.bits().to_be_bytes();
+        let [c, d] = upper.bits().to_be_bytes();
+        [a, b, c, d]
     }
 
     /// The pair of VDC pixels of dot `dot` of the current line, if received.

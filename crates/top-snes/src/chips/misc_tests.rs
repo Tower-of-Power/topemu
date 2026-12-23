@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::{
+    CRYSTAL_HZ, Rtc4513, RtcBootPolicy, RtcChipKind, RtcPersistRecord, SharpRtc, clock_ratio,
+};
+use crate::Board;
+
+fn sharp_write(rtc: &mut SharpRtc, nibbles: [u8; 12]) {
+    rtc.write(14);
+    rtc.write(0);
+    for nibble in nibbles {
+        rtc.write(nibble);
+    }
+}
+
+fn sharp_read(rtc: &mut SharpRtc) -> [u8; 13] {
+    assert_eq!(rtc.read(), 15);
+    let time = core::array::from_fn(|_| rtc.read());
+    assert_eq!(rtc.read(), 15);
+    time
+}
+
+#[test]
+fn srtc_protocol_and_calendar() {
+    let mut rtc = SharpRtc::default();
+    assert_eq!(sharp_read(&mut rtc), [0; 13]);
+    rtc.write(14);
+    assert_eq!(rtc.read(), 0);
+    rtc.write(15);
+    assert_eq!(rtc.read(), 0);
+    rtc.write(13);
+    assert_eq!(sharp_read(&mut rtc), [0; 13]);
+    sharp_write(&mut rtc, [0, 0, 0, 0, 0, 0, 1, 0, 1, 6, 9, 9]);
+    rtc.write(13);
+    assert_eq!(sharp_read(&mut rtc)[12], 1); // 1996-01-01
+    sharp_write(&mut rtc, [9, 5, 9, 5, 3, 2, 8, 2, 2, 0, 0, 10]);
+    rtc.write(13);
+    assert_eq!(sharp_read(&mut rtc)[12], 1); // 2000-02-28
+    rtc.advance(1);
+    assert_eq!(
+        sharp_read(&mut rtc),
+        [0, 0, 0, 0, 0, 0, 9, 2, 2, 0, 0, 10, 2]
+    );
+    rtc.advance(86_400);
+    assert_eq!(
+        sharp_read(&mut rtc),
+        [0, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 10, 3]
+    );
+    for (lo, hi, century, weekday) in [(9, 9, 9, 1), (0, 0, 11, 1)] {
+        sharp_write(&mut rtc, [9, 5, 9, 5, 3, 2, 8, 2, 2, lo, hi, century]);
+        rtc.advance(1);
+        rtc.write(13);
+        assert_eq!(
+            sharp_read(&mut rtc),
+            [0, 0, 0, 0, 0, 0, 1, 0, 3, lo, hi, century, weekday]
+        );
+    }
+    rtc.write(14);
+    rtc.write(4);
+    assert_eq!(rtc.read(), 0);
+    rtc.write(13);
+    assert_eq!(sharp_read(&mut rtc), [0; 13]);
+}
+
+fn epson_serial(rtc: &mut Rtc4513, data: u8) {
+    let board = Board::Pal3Chip213;
+    rtc.write(board, 0x4841, data);
+    assert_eq!(rtc.peek(0x4842), 0);
+    // 8 cycles of 2.097152 MHz take just over 81 PAL master ticks.
+    for _ in 0..81 {
+        rtc.tick(board);
+    }
+    assert_eq!(rtc.peek(0x4842), 0);
+    rtc.tick(board);
+    assert_eq!(rtc.peek(0x4842), 0x80);
+}
+
+#[test]
+fn rtc4513_protocol_controls_and_bcd() {
+    let mut rtc = Rtc4513::default();
+    let board = Board::Pal3Chip213;
+    assert_eq!(rtc.battery.nibbles[1], 8);
+    rtc.write(board, 0x4840, 1);
+    assert_eq!(rtc.peek(0x4840), 1);
+    epson_serial(&mut rtc, 3);
+    epson_serial(&mut rtc, 15);
+    epson_serial(&mut rtc, 4);
+    epson_serial(&mut rtc, 9);
+    epson_serial(&mut rtc, 5);
+    assert_eq!(&rtc.battery.nibbles[..2], &[9, 5]);
+    rtc.write(board, 0x4840, 0);
+    rtc.write(board, 0x4840, 1);
+    epson_serial(&mut rtc, 12);
+    epson_serial(&mut rtc, 15);
+    assert_eq!(rtc.read(board, 0x4841), 4);
+    assert_eq!(rtc.read(board, 0x4841), 0); // Busy transfer is ignored.
+    for _ in 0..82 {
+        rtc.tick(board);
+    }
+    assert_eq!(rtc.read(board, 0x4841), 9);
+    rtc.second();
+    assert_eq!(rtc.battery.nibbles[0], 0);
+    rtc.index = 3;
+    assert_eq!(rtc.register() & 8, 8);
+    rtc.select(0);
+    assert_eq!(rtc.register() & 8, 0);
+
+    rtc.index = 13;
+    rtc.write_register(board, 1);
+    rtc.battery.phase = 0x7fff;
+    rtc.battery.fraction = clock_ratio(board).0 - CRYSTAL_HZ;
+    rtc.tick(board);
+    assert!(rtc.pending_tick);
+    assert_eq!(rtc.battery.nibbles[0], 0);
+    rtc.write_register(board, 0);
+    assert_eq!(rtc.battery.nibbles[0], 1);
+
+    for (seconds, expected_minutes) in [([9, 2], 0), ([0, 3], 1)] {
+        rtc.battery.nibbles[..4].copy_from_slice(&[seconds[0], seconds[1], 0, 0]);
+        rtc.write_register(board, 8);
+        assert_ne!(rtc.adjust, 0);
+        for _ in 0..2600 {
+            rtc.tick(board);
+        }
+        assert_eq!(rtc.battery.nibbles[13] & 8, 0);
+        assert_eq!(&rtc.battery.nibbles[..3], &[0, 0, expected_minutes]);
+    }
+
+    rtc.index = 15;
+    for control in [5, 6] {
+        rtc.write_register(board, control);
+        let old_phase = rtc.battery.phase;
+        for _ in 0..1000 {
+            rtc.tick(board);
+        }
+        assert_eq!(rtc.battery.phase, old_phase);
+    }
+    rtc.write_register(board, 0);
+    let cal = [3, 9, 11, 12, 9, 3, 6];
+    rtc.battery.nibbles[6..13].copy_from_slice(&cal);
+    for (time, hours) in [
+        ([9, 5, 9, 5, 1, 5], [2, 1]), // 11:59:59 PM -> 12 AM
+        ([9, 5, 9, 5, 2, 1], [1, 0]), // 12:59:59 AM -> 1 AM
+    ] {
+        rtc.battery.nibbles[..6].copy_from_slice(&time);
+        rtc.second();
+        assert_eq!(&rtc.battery.nibbles[..6], &[0, 0, 0, 0, hours[0], hours[1]]);
+        assert_eq!(rtc.battery.nibbles[6..13], cal);
+    }
+    rtc.battery.nibbles[..4].copy_from_slice(&[12, 0, 0, 0]);
+    rtc.second();
+    assert_eq!(rtc.battery.nibbles[0], 13);
+    rtc.second();
+    assert_eq!(&rtc.battery.nibbles[..2], &[0, 1]);
+
+    for year in [[0, 0], [6, 9], [9, 9]] {
+        rtc.battery.nibbles = [9, 5, 9, 5, 3, 2, 8, 2, 2, 0, year[0], year[1], 1, 2, 0, 4];
+        rtc.second();
+        assert_eq!(
+            &rtc.battery.nibbles[6..9],
+            if year == [9, 9] {
+                &[1, 0, 3]
+            } else {
+                &[9, 2, 2]
+            }
+        );
+    }
+}
+
+#[test]
+fn rtc4513_periodic_irq_rates() {
+    let mut rtc = Rtc4513::default();
+    let board = Board::default();
+    for (rate, seconds, phase) in [(0, 0, 512), (1, 0, 0), (2, 59, 0), (3, 3599, 0)] {
+        rtc.battery.nibbles[14] = (rate << 2) | 2;
+        rtc.timer_seconds = seconds;
+        rtc.battery.phase = phase;
+        rtc.timer_tick();
+        assert!(rtc.irq);
+        rtc.index = 13;
+        assert_eq!(rtc.register() & 4, 4);
+        rtc.battery.nibbles[14] |= 1;
+        assert_eq!(rtc.register() & 4, 0);
+        rtc.select = 1;
+        rtc.mode = 3;
+        assert_eq!(rtc.read(board, 0x4841) & 4, 0);
+        assert!(!rtc.irq);
+        rtc.busy = 0;
+        rtc.timer_seconds = seconds;
+        rtc.timer_tick();
+        assert!(rtc.irq);
+        rtc.battery.phase += 256;
+        rtc.timer_tick();
+        assert!(!rtc.irq);
+    }
+    rtc.battery.nibbles[14] = 3 << 2;
+    rtc.timer_seconds = 1439;
+    rtc.battery.phase = 0;
+    rtc.timer_tick();
+    assert!(!rtc.irq);
+}
+
+fn seed_policy(chip: RtcChipKind, nibbles: [u8; 16], phase: u16, elapsed: u64) -> RtcBootPolicy {
+    RtcBootPolicy::ExplicitSeed {
+        record: RtcPersistRecord {
+            version: 1,
+            chip,
+            nibbles,
+            subsecond_ticks: phase,
+        },
+        offline_elapsed_secs: elapsed,
+    }
+}
+
+#[test]
+fn rtc_offline_lifecycle() {
+    for chip in [RtcChipKind::EpsonRtc4513, RtcChipKind::SharpSrtc] {
+        let fixed = if chip == RtcChipKind::EpsonRtc4513 {
+            Rtc4513::new(RtcBootPolicy::FixedEpoch).battery.nibbles
+        } else {
+            SharpRtc::new(RtcBootPolicy::FixedEpoch).battery.nibbles
+        };
+        assert_eq!(fixed[12], 6);
+        for (elapsed, day, month, year) in [
+            (0, 1, 1, 0),
+            (86_400, 2, 1, 0),
+            (366 * 86_400, 1, 1, 1),
+            (3653 * 86_400, 1, 1, 10),
+        ] {
+            let policy = seed_policy(chip, fixed, 211, elapsed);
+            let record = if chip == RtcChipKind::EpsonRtc4513 {
+                Rtc4513::new(policy).battery.record(chip)
+            } else {
+                SharpRtc::new(policy).battery.record(chip)
+            };
+            assert_eq!(record.subsecond_ticks, 211);
+            assert_eq!(&record.nibbles[6..9], &[day, 0, month]);
+            let (lo, hi) = if chip == RtcChipKind::EpsonRtc4513 {
+                (10, 11)
+            } else {
+                (9, 10)
+            };
+            assert_eq!(record.nibbles[hi] * 10 + record.nibbles[lo], year);
+        }
+    }
+
+    let fixed = Rtc4513::new(RtcBootPolicy::FixedEpoch).battery.nibbles;
+    for (control_d, control_f, pending, seconds) in
+        [(2, 6, false, 0), (3, 4, true, 0), (0, 4, false, 1)]
+    {
+        let mut nibbles = fixed;
+        nibbles[13] = control_d;
+        nibbles[15] = control_f;
+        let rtc = Rtc4513::new(seed_policy(RtcChipKind::EpsonRtc4513, nibbles, 111, 86_401));
+        assert_eq!(rtc.pending_tick, pending);
+        assert_eq!(rtc.battery.nibbles[0], seconds);
+        assert_eq!(rtc.battery.nibbles[6..13], nibbles[6..13]);
+    }
+}
+
+#[test]
+fn rtc_rational_lifecycle() {
+    // Skip only spans where a crystal edge cannot occur. Exercise the same
+    // edge transition as the scheduler for every actual crystal tick.
+    for board in [Board::default(), Board::Pal3Chip213] {
+        let (rate, denominator) = clock_ratio(board);
+        let step = denominator * CRYSTAL_HZ;
+        let mut epson = Rtc4513::new(RtcBootPolicy::FixedEpoch);
+        let mut sharp = SharpRtc::new(RtcBootPolicy::FixedEpoch);
+        let expected = 11 * u64::from(rate);
+        let mut master = 0;
+        for _ in 0..11 * CRYSTAL_HZ {
+            let step_to_edge = (rate - sharp.battery.fraction).div_ceil(step);
+            let skip = (step_to_edge - 1) * step;
+            sharp.battery.fraction += skip;
+            epson.battery.fraction += skip;
+            sharp.tick(board);
+            epson.tick(board);
+            master += u64::from(step_to_edge);
+        }
+        assert_eq!(master, expected.div_ceil(u64::from(denominator)));
+        for battery in [sharp.battery, epson.battery] {
+            assert_eq!(battery.phase, 0);
+            assert_eq!(&battery.nibbles[..2], &[1, 1]);
+        }
+    }
+}

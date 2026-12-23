@@ -4,7 +4,7 @@ component: "65C816 wrapping"
 question: "What are the exact bank/page wrapping rules for 16-bit d,S at $00:FFFF, Emulation-mode PEI ($FF), PHB/PHK/COP stack wrap, and (d,X) with DL != 0?"
 impact: medium
 impact_note: "randomized boundary vectors in SingleStepTests/65816."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1502 — 65C816 emulation-mode wrapping edge cases (`PEI`, `PHB`/`PHK`/`COP`, `d,S`, `(d,X)`)

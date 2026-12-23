@@ -23,9 +23,10 @@ use super::{
     ARM_MASTER_ID, DRIVE_BUF_KEY, DRIVE_BUF_LEN, DriveTiming, MADAM_CEL_MASTER_ID, MeiDrive,
     PREGAP_FRAMES, ROM_LEN, Tdo, TdoBootError, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier,
     TdoClockMultiplierError, TdoConfig, TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile,
-    frame_to_msf, msf_to_frame, qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason,
-    tdo_cd_speed_qualification,
-    tests::{file_bytes, positional_bytes, run_to},
+    frame_to_msf, msf_to_frame,
+    prelude::*,
+    qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
+    tests::{file_bytes, positional_bytes, run_to, tamper},
 };
 use crate::{CdMedia, CdSector, CdTrack, Inspect, Rewind, RunOutcome, System, TableKind};
 
@@ -252,25 +253,19 @@ fn build_rom(words: &[(u32, u32)]) -> Box<[u8]> {
 
 fn write_dram_words(sys: &mut System<Tdo>, offset: usize, words: &[u32]) {
     for (idx, &word) in words.iter().enumerate() {
-        assert!(
-            sys.machine
-                .sys
-                .bus
-                .dram
-                .write(offset + idx * 4, &word.to_be_bytes())
-        );
+        assert!(tamper(sys, |m| m
+            .bus
+            .dram
+            .write(offset + idx * 4, &word.to_be_bytes())));
     }
 }
 
 fn write_vram_words(sys: &mut System<Tdo>, offset: usize, words: &[u32]) {
     for (idx, &word) in words.iter().enumerate() {
-        assert!(
-            sys.machine
-                .sys
-                .bus
-                .vram
-                .write(offset + idx * 4, &word.to_be_bytes())
-        );
+        assert!(tamper(sys, |m| m
+            .bus
+            .vram
+            .write(offset + idx * 4, &word.to_be_bytes())));
     }
 }
 
@@ -816,8 +811,8 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
     )
     .unwrap();
 
-    native_sys.machine.sys.bus.drive.write_poll(0x80);
-    fast_sys.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut native_sys, |m| m.bus.drive.write_poll(0x80));
+    tamper(&mut fast_sys, |m| m.bus.drive.write_poll(0x80));
     let early_cut = 3_000_000_000u64;
     run_to(&mut fast_sys, early_cut);
     run_to(&mut native_sys, early_cut);
@@ -842,7 +837,7 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
         INSTANCE,
     )
     .unwrap();
-    max_sys.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut max_sys, |m| m.bus.drive.write_poll(0x80));
     run_to(&mut max_sys, 4_000_000_000);
     assert_eq!(max_sys.tdo_registers().r[6], 0x55);
     assert_eq!(max_sys.tdo_registers().r[8], 0x10);
@@ -876,8 +871,8 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
         INSTANCE,
     )
     .unwrap();
-    audio_native.machine.sys.bus.drive.write_poll(0x80);
-    audio_max.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut audio_native, |m| m.bus.drive.write_poll(0x80));
+    tamper(&mut audio_max, |m| m.bus.drive.write_poll(0x80));
     let audio_end = 8_000_000_000u64;
     run_to(&mut audio_native, audio_end);
     run_to(&mut audio_max, audio_end);
@@ -905,7 +900,7 @@ fn fast_cd_mid_transfer_slot_positional_file_round_trips() {
     let mut straight =
         System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw_4sec.clone(), disc.clone(), INSTANCE)
             .unwrap();
-    straight.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut straight, |m| m.bus.drive.write_poll(0x80));
     run_to(&mut straight, mid_cut);
     assert!(straight.tdo_drive().state().read_active);
     let mut slot = straight.slot();
@@ -951,7 +946,7 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
     let mut probe =
         System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
             .unwrap();
-    probe.machine.sys.bus.drive.write_poll(0x80);
+    tamper(&mut probe, |m| m.bus.drive.write_poll(0x80));
     let s0_done_cut = super::drive_tests::drain_first_pio_sector(&mut probe);
 
     let mut trace = Inspect::trace(CycleTrace::default(), TableKind::Exact);
@@ -981,12 +976,12 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
         let mut run_sys =
             System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
                 .unwrap();
-        run_sys.machine.sys.bus.drive.write_poll(0x80);
+        tamper(&mut run_sys, |m| m.bus.drive.write_poll(0x80));
         super::drive_tests::defer_second_pio_sector(&mut run_sys);
         run_to(&mut run_sys, s0_done_cut);
         let mut st = *run_sys.tdo_drive().state();
         st.next_sector_at = pub_at;
-        run_sys.machine.sys.bus.drive.load_state(st).unwrap();
+        tamper(&mut run_sys, |m| m.bus.drive.load_state(st).unwrap());
         let saved_file = file_bytes(&run_sys);
         run_to(&mut run_sys, final_cut);
 
@@ -1182,12 +1177,12 @@ fn install_bypass_vdl(sys: &mut System<Tdo>) {
         display_cmd,
     ];
     write_vram_words(sys, 0x0001_0000, &vdl);
-    sys.machine.sys.bus.madam.write_word(0x0580, 0x0021_0000);
-    sys.machine
-        .sys
-        .bus
-        .madam
-        .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    tamper(sys, |m| {
+        m.bus.madam.write_word(0x0580, 0x0021_0000);
+        m.bus
+            .madam
+            .write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    });
 }
 
 fn setup_single_pixel_ccb(sys: &mut System<Tdo>, color: u16) {
@@ -1289,10 +1284,12 @@ fn fast_cel_tie_witness_t_minus_1_t_t_plus_1() {
             sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
             RunOutcome::Reached(Time::tdo(t_align))
         );
-        sys.machine.sys.bus.clio.set_vcnt(4);
-        sys.machine.sys.bus.clio.set_hcnt(779);
-        let _ = sys.machine.sys.bus.clio.render_blank_dot();
-        sys.machine.sys.bus.board.dot_epoch = t_align;
+        tamper(&mut sys, |m| {
+            m.bus.clio.set_vcnt(4);
+            m.bus.clio.set_hcnt(779);
+            let _ = m.bus.clio.render_blank_dot();
+            m.bus.board.dot_epoch = t_align;
+        });
 
         let saved_file = file_bytes(&sys);
         let mut log = DotLog::default();

@@ -5,7 +5,7 @@ use core::num::NonZeroU32;
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    ngp::{BIOS_LEN, Model},
+    ngp::{BIOS_LEN, Model, NgpExt},
 };
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, DebugError, Probe, Rule, RuleAction, RuleHitCategory,

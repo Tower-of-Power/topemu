@@ -13,6 +13,7 @@ use super::{
 };
 use crate::IntegrityClaim;
 use alloc::vec;
+use top_core::neogeo::prelude::*;
 use top_core::neogeo::{NeoGeoDebugMemory, board::WORK_RAM_BYTES};
 
 /// Guest 68000 work RAM addresses that straddle every edge and midpoint of the

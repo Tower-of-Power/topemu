@@ -43,9 +43,11 @@ fn boot(
 /// the array: a byte in block 2 and the boot block at the top.
 fn programmed(model: Model) -> System<Ngp> {
     let mut s = boot(model, Some(image()), None).unwrap();
-    let flash = s.machine.sys.memory.flash[0].as_mut().unwrap();
-    assert!(flash.write(0x2_0010, &[0x12, 0x34]));
-    assert!(flash.write(0x7_c000, &[0x00]));
+    s.access(&KEY).with_auxiliary(|m| {
+        let flash = m.memory.flash[0].as_mut().unwrap();
+        assert!(flash.write(0x2_0010, &[0x12, 0x34]));
+        assert!(flash.write(0x7_c000, &[0x00]));
+    });
     s
 }
 
@@ -85,7 +87,7 @@ fn a_save_boots_back_to_the_same_array_and_names_itself_in_the_identity() {
     let again = boot(Model::Ngpc, Some(image()), Some(&decoded)).unwrap();
     assert_eq!(again.ngp_flash_save().unwrap(), save);
     // The select decode belongs to the BIOS, so read the array itself.
-    let array = again.machine.sys.memory.flash[0].as_ref().unwrap().bytes();
+    let array = again.machine().memory.flash[0].as_ref().unwrap().bytes();
     for (offset, want) in [
         (0x2_0010, 0x12),
         (0x2_0011, 0x34),

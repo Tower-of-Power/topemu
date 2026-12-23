@@ -110,6 +110,7 @@
 //! [U-0522]: archived source
 //! [U-0528]: archived source
 use top_bus::Received;
+pub use top_io::ShutterEye;
 use top_io::{sms_pad_pins, sms_paddle_pins};
 use top_state::{pod_enum, pod_struct};
 use top_vdp::sms::{VideoSample, VideoSignal};
@@ -188,16 +189,6 @@ pub enum SmsPortInput {
         buttons: u8,
     },
 }
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum ShutterEye {
-    #[default]
-    Right,
-    Left,
-}
-
-pod_enum!(ShutterEye: u8 { Right = 0, Left = 1 });
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]

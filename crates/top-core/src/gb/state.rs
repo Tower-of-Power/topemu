@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy family savestate layout, validation and portable File tools (ADR-0025 §6).
 
+use top_gb::{
+    board::{GbBoardState, GbDmaState, GbProfile},
+    boot::{BootClass, BootRole},
+    joypad::GbJoypadState,
+    ppu_shell::profile_to_ppu_model,
+    serial::GbSerialState,
+    timer::GbTimerState,
+};
 use top_gb_apu::{Apu, PsgStems};
 use top_gb_ppu::GbPpu;
 use top_sm83::{Dormant, Registers, Sm83};
@@ -15,13 +23,7 @@ use top_time::{GbTimebase, Time};
 
 use super::{
     Gb, Machine, System, apu_div_level, apu_variant,
-    board::{GbBoardState, GbDmaState, GbProfile},
-    boot::{BootClass, BootRole},
     cart::{GbCart, GbCartConfig, GbCartScalars},
-    joypad::GbJoypadState,
-    ppu_shell::profile_to_ppu_model,
-    serial::GbSerialState,
-    timer::GbTimerState,
 };
 
 pub(super) const POLICY: &[u8] =

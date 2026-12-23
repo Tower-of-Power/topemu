@@ -425,7 +425,7 @@
 //!   canonical `NESV` v1 video digests (`EnhancementClass::FinalPresentation`),
 //!   so core determinism, movie replay, and `NESV` hashes are unaffected by
 //!   3D viewing options. Existing SMS 3D code provides:
-//!   - `ShutterEye::{Right, Left}` (`crates/top-core/src/sms/io.rs:156-162`) —
+//!   - `ShutterEye::{Right, Left}` (`crates/top-io/src/shutter.rs`) —
 //!     generalize or share without altering SMS's `Pod` representation
 //!     (`Right = 0, Left = 1`).
 //!   - `EyeHistory` (`crates/top-session/src/video/anaglyph.rs:7-155`) —

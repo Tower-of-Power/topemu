@@ -11,7 +11,7 @@ filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and 
 
 - System — `gb`
 - Impact — low
-- Source keys and contract — Unlicensed mappers specification (`crates/top-core/src/gb/cart/unlicensed.rs`), R-CART #762, M-GB epic #742
+- Source keys and contract — Unlicensed mappers specification (`crates/top-cart/src/gb/unlicensed.rs`), R-CART #762, M-GB epic #742
 
 ## Question
 

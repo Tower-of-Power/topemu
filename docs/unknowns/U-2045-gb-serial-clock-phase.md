@@ -21,7 +21,7 @@ Cycle-sensitive serial software and a pair scheduler need to agree on which bit 
 
 ## What the references say
 
-[R-SYS serial](../../crates/top-core/src/gb/serial.rs) notes 1–4 cite the SameBoy DIV-derived phase model and the Mooneye DMG/MGB boot alignment test. mGBA rephases its internal bit timer from the start write. Pan Docs mentions a single CGB E disconnect transient and no full external timing matrix (single-source). Gambatte probes record phase-sensitive results for named devices.
+[R-SYS serial](../../crates/top-gb/src/serial.rs) notes 1–4 cite the SameBoy DIV-derived phase model and the Mooneye DMG/MGB boot alignment test. mGBA rephases its internal bit timer from the start write. Pan Docs mentions a single CGB E disconnect transient and no full external timing matrix (single-source). Gambatte probes record phase-sensitive results for named devices.
 
 ## How it could be settled
 
