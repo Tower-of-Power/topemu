@@ -68,6 +68,7 @@ mod tdo_nvram;
 mod variants;
 mod vdp;
 mod visual;
+mod watches;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_icon;
 mod xband;

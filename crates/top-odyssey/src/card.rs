@@ -98,7 +98,7 @@ pub mod pin {
 }
 
 const fn bit(pin: u8) -> u64 {
-    assert!(pin >= 1 && pin <= PIN_COUNT);
+    assert!(pin != 0 && pin <= PIN_COUNT);
     1 << pin
 }
 

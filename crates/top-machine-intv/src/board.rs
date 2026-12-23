@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Everything on the bus except the processor (lib.rs wiring notes).
+
+use alloc::boxed::Box;
+
+use top_cp1610::{Bus, Lines, Phase};
+use top_intv::{
+    bus::{Access, Latch},
+    controller::Contacts,
+    memory::{
+        self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
+        RESET_ADDRESS, Ram, Region,
+    },
+    profile::{BoardProfile, FirmwareRole, LaunchError, VideoStandard},
+    psg,
+};
+use top_stic::{
+    GRAM_BYTES, GROM_BYTES,
+    decode::{self as stic_decode, Target},
+    registers::{DATA_MASK, MODE_SELECT, Registers},
+    timing::{FrameState, Timing, Window},
+};
+
+use crate::Cartridge;
+
+/// The firmware images of a launch. Never part of a saved state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Firmware {
+    /// 4096 words.
+    pub executive: Box<[u16]>,
+    /// 2048 bytes.
+    pub grom: Box<[u8]>,
+    /// 256 words, on boards that carry the extension ROM.
+    pub extension: Option<Box<[u16]>>,
+}
+
+/// Index of the left hand controller in [`Board::controllers`].
+pub const LEFT: usize = 0;
+/// Index of the right hand controller in [`Board::controllers`].
+pub const RIGHT: usize = 1;
+
+/// The board: latch, memories, video registers, controllers, firmware and
+/// cartridge.
+#[derive(Clone, Debug)]
+pub struct Board {
+    profile: BoardProfile,
+    timing: Timing,
+    latch: Latch,
+    ram: Ram,
+    stic: Registers,
+    frame: FrameState,
+    gram: [u8; GRAM_BYTES],
+    /// Sound chip registers by address offset, stored bits only.
+    psg: [u8; 16],
+    /// Closed contacts of the two hand controllers.
+    pub controllers: [Contacts; 2],
+    firmware: Firmware,
+    cartridge: Option<Cartridge>,
+    /// The next IAB phase answers with the reset address.
+    reset_vector: bool,
+    /// Machine cycles since power-on.
+    cycles: u64,
+}
+
+impl Board {
+    /// Assembles a board at power-on.
+    ///
+    /// # Errors
+    /// Refuses a profile that cannot run yet and firmware of the wrong size.
+    pub fn new(
+        profile: BoardProfile,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+    ) -> Result<Self, LaunchError> {
+        profile.check()?;
+        if firmware.executive.len() != EXECUTIVE_SIZE {
+            return Err(LaunchError::MissingFirmware(FirmwareRole::Executive));
+        }
+        if firmware.grom.len() != GROM_BYTES {
+            return Err(LaunchError::MissingFirmware(FirmwareRole::Grom));
+        }
+        let extension_ok = firmware
+            .extension
+            .as_ref()
+            .is_some_and(|rom| rom.len() == EXTENSION_SIZE);
+        if profile.model.has_extension() && !extension_ok {
+            return Err(LaunchError::MissingFirmware(
+                FirmwareRole::ExecutiveExtension,
+            ));
+        }
+        let timing = match profile.video {
+            VideoStandard::Ntsc => Timing::NTSC,
+            VideoStandard::Pal => Timing::PAL,
+        };
+        Ok(Self {
+            profile,
+            timing,
+            latch: Latch::COLD,
+            ram: Ram::COLD,
+            stic: Registers::COLD,
+            frame: FrameState::COLD,
+            gram: [0; GRAM_BYTES],
+            psg: [0; 16],
+            controllers: [Contacts::RELEASED; 2],
+            firmware,
+            cartridge,
+            reset_vector: true,
+            cycles: 0,
+        })
+    }
+
+    /// Machine cycles since power-on.
+    #[must_use]
+    pub const fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// The video chip registers.
+    #[must_use]
+    pub const fn stic(&self) -> &Registers {
+        &self.stic
+    }
+
+    /// The position in the frame sequence.
+    #[must_use]
+    pub const fn frame(&self) -> &FrameState {
+        &self.frame
+    }
+
+    /// The board RAMs.
+    #[must_use]
+    pub const fn ram(&self) -> &Ram {
+        &self.ram
+    }
+
+    /// Arms the reset address for the next IAB phase.
+    pub fn arm_reset(&mut self) {
+        self.reset_vector = true;
+    }
+
+    /// Request levels for the processor at this cycle. The bus request is
+    /// never asserted until the background copy exists (lib.rs, not yet
+    /// wired).
+    #[must_use]
+    pub fn lines(&self) -> Lines {
+        Lines {
+            intrm: self.frame.cycle < u32::from(self.timing.interrupt_cycles),
+            intr: false,
+            busrq: false,
+        }
+    }
+
+    fn window(&self) -> Window {
+        self.timing.window(self.frame.cycle)
+    }
+
+    fn read(&mut self, address: u16) -> u16 {
+        let window = self.window();
+        match stic_decode::read(address) {
+            Some(Target::Register(index)) => {
+                return if window == Window::Registers {
+                    self.stic.read(index)
+                } else {
+                    DATA_MASK
+                };
+            }
+            Some(Target::Grom(offset)) => {
+                return match self.firmware.grom.get(usize::from(offset)) {
+                    Some(byte) if window != Window::Display => u16::from(*byte),
+                    _ => FLOATING_BUS,
+                };
+            }
+            Some(Target::Gram(offset)) => {
+                return match self.gram.get(usize::from(offset)) {
+                    Some(byte) if window != Window::Display => u16::from(*byte),
+                    _ => FLOATING_BUS,
+                };
+            }
+            Some(Target::ModeStrobe) => {
+                // The strobe acts; another device may still drive the bus.
+                if window == Window::Registers {
+                    self.stic.read(MODE_SELECT);
+                }
+            }
+            None => {}
+        }
+        if let Some(region) = memory::region(address, self.profile.model.has_extension()) {
+            return self.read_console(region);
+        }
+        self.cartridge
+            .as_ref()
+            .and_then(|cartridge| cartridge.read(address))
+            .unwrap_or(FLOATING_BUS)
+    }
+
+    fn read_console(&self, region: Region) -> u16 {
+        match region {
+            Region::ScratchRam(offset) => self.ram.read_scratch(offset),
+            // The ports read the controllers whatever the direction bits
+            // say, until the sound chip variant models them (ticket C2).
+            Region::Psg(psg::PORT_RIGHT) => u16::from(self.controllers[RIGHT].port()),
+            Region::Psg(psg::PORT_LEFT) => u16::from(self.controllers[LEFT].port()),
+            Region::Psg(offset) => self
+                .psg
+                .get(usize::from(offset))
+                .map_or(FLOATING_BUS, |byte| u16::from(*byte)),
+            Region::SystemRam(offset) => self.ram.read_system(offset),
+            Region::ExecutiveExtension(offset) => self
+                .firmware
+                .extension
+                .as_ref()
+                .and_then(|rom| rom.get(usize::from(offset)))
+                .map_or(FLOATING_BUS, |word| word & DECLE_MASK),
+            Region::Executive(offset) => self
+                .firmware
+                .executive
+                .get(usize::from(offset))
+                .map_or(FLOATING_BUS, |word| word & DECLE_MASK),
+        }
+    }
+
+    fn write(&mut self, address: u16, data: u16) {
+        let window = self.window();
+        let low = data.to_le_bytes()[0];
+        match stic_decode::write(address) {
+            Some(Target::Register(index)) if window == Window::Registers => {
+                self.stic.write(index, data);
+            }
+            Some(Target::Gram(offset)) if window != Window::Display => {
+                if let Some(byte) = self.gram.get_mut(usize::from(offset)) {
+                    *byte = low;
+                }
+            }
+            _ => {}
+        }
+        match memory::region(address, self.profile.model.has_extension()) {
+            Some(Region::ScratchRam(offset)) => self.ram.write_scratch(offset, data),
+            Some(Region::Psg(offset)) => {
+                let index = usize::from(offset);
+                if let (Some(byte), Some(mask)) =
+                    (self.psg.get_mut(index), psg::STORED_BITS.get(index))
+                {
+                    *byte = low & mask;
+                }
+            }
+            Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
+            Some(Region::ExecutiveExtension(_) | Region::Executive(_)) | None => {}
+        }
+        if let Some(cartridge) = &mut self.cartridge {
+            cartridge.write(address, data);
+        }
+    }
+
+    /// One machine cycle of frame time. At the start of a frame the
+    /// display-enable strobe of the previous register window is taken over
+    /// and the colour stack restarts (`top-stic` notes 2 and 5).
+    fn advance(&mut self) {
+        self.cycles = self.cycles.wrapping_add(1);
+        self.frame.cycle += 1;
+        if self.frame.cycle >= self.timing.cycles_per_frame() {
+            self.frame.cycle = 0;
+            self.frame.enabled = self.stic.display_enable;
+            self.stic.display_enable = false;
+            self.frame.stack_index = 0;
+            self.frame.row = 0;
+        }
+    }
+}
+
+impl Bus for Board {
+    fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
+        let value = match self.latch.begin(phase, driven) {
+            Access::None => self.latch.data,
+            Access::Read(address) => {
+                let value = self.read(address);
+                self.latch.finish(value);
+                value
+            }
+            Access::Write { address, data } => {
+                self.write(address, data);
+                data
+            }
+            Access::Vector => {
+                let value = if self.reset_vector {
+                    RESET_ADDRESS
+                } else {
+                    INTERRUPT_ADDRESS
+                };
+                self.reset_vector = false;
+                self.latch.finish(value);
+                value
+            }
+        };
+        self.advance();
+        value
+    }
+}

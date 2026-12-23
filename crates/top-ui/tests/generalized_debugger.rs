@@ -1292,6 +1292,46 @@ fn search_and_edits_work_with_custom_spaces_and_cpus() {
 }
 
 #[test]
+fn a_watched_address_takes_a_typed_value() {
+    let mut probe = SyntheticRiscProbe::new();
+    WorkspaceCommand::Search(MemorySearchRequest {
+        space: DRAM,
+        address: 0x10,
+        len: 1,
+        format: top_host_api::MemorySearchFormat {
+            width: top_host_api::MemorySearchWidth::Byte,
+            endian: top_host_api::MemorySearchEndian::Big,
+            signedness: top_host_api::MemorySearchSignedness::Unsigned,
+        },
+        initial: top_host_api::MemorySearchInitial::Unknown,
+    })
+    .apply(&mut probe)
+    .unwrap();
+    let mut harness = Harness::default();
+    let initial = harness.frame(&mut probe, []);
+    let search = harness.click(&mut probe, &initial, "Search");
+    let watch = harness.click(&mut probe, &search, "Watch $000010");
+    let watch = harness.click(&mut probe, &watch, "Show watch $000010 in hexadecimal");
+    assert!(watch.contains_substring("$DE"));
+
+    let (field, _) = watch.find_clickable("New value of watch $000010");
+    harness.frame(
+        &mut probe,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_node: field,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    harness.frame(&mut probe, [UiEvent::Text("$5A".into())]);
+    let typed = harness.frame(&mut probe, []);
+    let written = harness.click(&mut probe, &typed, "Write watch $000010");
+    assert_eq!(probe.dram[0x10], 0x5a);
+    assert!(written.contains_substring("was $DE"));
+}
+
+#[test]
 fn trace_cdl_and_profiler_work_with_custom_spaces_and_cpus() {
     let mut probe = SyntheticRiscProbe::new();
     let mut harness = Harness::default();
