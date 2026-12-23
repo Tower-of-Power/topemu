@@ -11,7 +11,7 @@ filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and 
 
 - System — `gb`
 - Impact — low
-- Source keys and contract — Pocket Camera specification (`crates/top-core/src/gb/cart/camera.rs`), R-CART #762, M-GB epic #742
+- Source keys and contract — Pocket Camera specification (`crates/top-cart/src/gb/camera.rs`), R-CART #762, M-GB epic #742
 
 ## Question
 

@@ -84,7 +84,7 @@
 //! address/bit table. The LC89513 column is the *CDZ demo subset*
 //! (**single-source (Geolith)**), with extension semantics **unknown**,
 //! [U-0720]. The Mega CD column compares both S-MCD-CD — the Mega CD drive spec
-//! (`crates/top-core/src/mcd/cdd.rs`) and its implementation (MCD reference above,
+//! (`crates/top-mcd/src/cdd.rs`) and its implementation (MCD reference above,
 //! `cdc.rs:148-161,184-287,295-387,389-424`). Geolith models one decoder
 //! register bank for all boards, at `ref:
 //! geolith@b165a0d:src/geo_lc8951.c:127-247`.
@@ -270,7 +270,7 @@
 //! MCD CDC embeds Sega gate destinations, word staging, timing and a 14-bit RAM
 //! mask. Use a separate NGCD board adapter and transfer scheduler. A wholesale
 //! reuse of MCD CDC changes observable behaviour on both systems. MCD decoder
-//! spec — the Mega CD drive spec (`crates/top-core/src/mcd/cdd.rs`),
+//! spec — the Mega CD drive spec (`crates/top-mcd/src/cdd.rs`),
 //! `cdc.rs:109-179,295-387,389-436` at the pinned MCD revision. This is a
 //! project design conclusion.
 //!
@@ -306,7 +306,7 @@
 //! [U-0722]: archived source
 //! [U-0751]: archived source
 use super::Board;
-use crate::cdrom::{correct, edc};
+use top_disc::cdrom::{correct, edc};
 use top_state::{MemBlock, pod_struct};
 
 pub(super) const DECODER_LEN: usize = 0x1_0000;

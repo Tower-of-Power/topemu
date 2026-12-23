@@ -13,7 +13,7 @@ use crate::{
     Play, RunOutcome, System,
     pce::{
         Pce, PceButtons, PceController, PceDevice, PceDeviceInput, PceError, PceHostInput,
-        PcePad6Mode, PceProfile,
+        PcePad6Mode, PceProfile, prelude::*,
     },
 };
 

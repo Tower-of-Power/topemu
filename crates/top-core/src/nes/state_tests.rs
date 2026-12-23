@@ -4,6 +4,7 @@ use core::num::NonZeroU64;
 use top_bus::{Apply, Event, Flow, Observer, ProbeEvent, Reservation, av};
 
 use super::{Nes, NesConfig, NesFrameWorkspace, NesHostEvent, PowerOnRamPattern};
+use super::{prelude::*, tests::tamper};
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, StopSite, System, TableKind, Time};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -57,7 +58,7 @@ fn save(machine: &System<Nes>) -> Vec<u8> {
 
 #[test]
 fn famicom_shutter_commits_out1_and_latches_at_picture_start() {
-    use crate::sms::ShutterEye::{Left, Right};
+    use top_io::ShutterEye::{Left, Right};
 
     // Single-source OUT1 polarity per S-NES-FAMIBASIC §6 and U-1179.
     let image = rom(&[
@@ -75,17 +76,17 @@ fn famicom_shutter_commits_out1_and_latches_at_picture_start() {
 
     for edge in 1..=600 {
         run(&mut source, Time::nes(edge));
-        if source.machine.sys.shutter.write_pending {
+        if source.machine().shutter.write_pending {
             break;
         }
     }
-    assert!(source.machine.sys.shutter.write_pending);
+    assert!(source.machine().shutter.write_pending);
     assert_eq!(source.nes_shutter_eye(), None);
 
     let mut restored = boot();
     let mut tools = restored.nes_file_tools().unwrap();
     restored.nes_load_file(&save(&source), &mut tools).unwrap();
-    assert!(restored.machine.sys.shutter.write_pending);
+    assert!(restored.machine().shutter.write_pending);
     assert_eq!(restored.nes_shutter_eye(), None);
     let after_commit = Time::nes(source.cut().edge + 2 * config.profile.timebase().cpu_ticks());
     for machine in [&mut source, &mut restored] {
@@ -141,14 +142,14 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     let body = id + 23;
     prior[body..body + 4].copy_from_slice(&epoch);
     prior[body + 14..body + 18].copy_from_slice(&epoch);
-    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine.sys, 17).unwrap();
+    let fingerprint = file::FileMachine::prior_file_fingerprint(source.machine(), 17).unwrap();
     prior[end - 25..end - 9].copy_from_slice(&fingerprint);
     update_checksum(&mut prior, id, end);
 
     let board = end + 8;
     assert_eq!(&prior[board..board + 4], b"NESB");
     let end = payload_end(&prior, board);
-    let v5_payload = source.machine.sys.encode_nesb_v5_payload();
+    let v5_payload = source.machine().encode_nesb_v5_payload();
     prior.splice(board + 23..end, v5_payload.iter().copied());
     let new_end = board + 23 + v5_payload.len();
     prior[board + 9..board + 11].copy_from_slice(&5u16.to_be_bytes());
@@ -163,7 +164,7 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     assert_eq!(report.compatibility, file::Compatibility::Migrated);
     assert_eq!(loaded.cut(), cut);
     assert_eq!(loaded.nes_picture_shutter(), (None, 0));
-    source.machine.sys.shutter = Shutter::cold();
+    tamper(&mut source, |m| m.shutter = Shutter::cold());
     assert_eq!(save(&loaded), save(&source));
 }
 
@@ -217,14 +218,14 @@ fn nes_peripherals_portable_v6_migration_preserves_board_zapper_and_shutter() {
     let body = id + 23;
     prior[body..body + 4].copy_from_slice(&epoch);
     prior[body + 14..body + 18].copy_from_slice(&epoch);
-    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine.sys, 18).unwrap();
+    let fingerprint = file::FileMachine::prior_file_fingerprint(source.machine(), 18).unwrap();
     prior[end - 25..end - 9].copy_from_slice(&fingerprint);
     update_checksum(&mut prior, id, end);
 
     let board = end + 8;
     assert_eq!(&prior[board..board + 4], b"NESB");
     let end = payload_end(&prior, board);
-    let v6_payload = source.machine.sys.encode_nesb_v6_payload();
+    let v6_payload = source.machine().encode_nesb_v6_payload();
     prior.splice(board + 23..end, v6_payload.iter().copied());
     let new_end = board + 23 + v6_payload.len();
     prior[board + 9..board + 11].copy_from_slice(&6u16.to_be_bytes());
@@ -447,8 +448,8 @@ fn recovery_and_journal_marks_preserve_irq_and_field_end_prefix() {
     let mut split = boot(config);
     // Drive the mapper IRQ input at a fixed M2 edge. The production board
     // at this commit is NROM, which leaves this pin inactive.
-    straight.machine.sys.mapper_irq_at_m2 = Some(21);
-    split.machine.sys.mapper_irq_at_m2 = Some(21);
+    tamper(&mut straight, |m| m.mapper_irq_at_m2 = Some(21));
+    tamper(&mut split, |m| m.mapper_irq_at_m2 = Some(21));
     let mut straight_exec = Inspect::trace(Journal::default(), TableKind::Exact);
     let mut split_exec = Inspect::trace(
         Journal {
@@ -532,7 +533,7 @@ fn recovery_and_journal_marks_preserve_irq_and_field_end_prefix() {
 fn invalid_receipt_frontier_is_refused_before_any_file_commit() {
     let mut invalid = boot(NesConfig::ntsc());
     run(&mut invalid, Time::nes(333));
-    invalid.machine.sys.board.next_cpu_cycle_at += 1;
+    tamper(&mut invalid, |m| m.board.next_cpu_cycle_at += 1);
     let bytes = save(&invalid);
     let mut target = boot(NesConfig::ntsc());
     run(&mut target, Time::nes(259));

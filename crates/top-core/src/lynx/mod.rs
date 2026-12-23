@@ -17,6 +17,23 @@
 //! `ComLynx` joins the UARTs on one bidirectional data line. Official for board
 //! layout and nominal rates, hw-measured for the CPU fast path. \[2\] \[3\] \[6\]
 //!
+//! ## Physical units
+//!
+//! | Physical unit | Implementation | Needs the kernel? |
+//! | --- | --- | --- |
+//! | Lynx I / II console board, including cartridge slot routing, controls and power | `board.rs` | Yes |
+//! | Mikey (timers, audio, LCD DMA, ComLynx UART) and its 65SC02 CPU | `top-mikey`, `top-6502` | No |
+//! | Suzy (sprite, math and input hardware) | `top-suzy` | No |
+//! | Built-in LCD and audio output | `video.rs`, `top-mikey` (LCD), `top_lynx::audio` (PCM) | LCD output wiring only |
+//! | Cartridge, including on-cart RAM and Microwire EEPROM variants | `top_cart::lynx::cart` | No |
+//! | ComLynx port and cable | `top-mikey` (UART), `link.rs` (wire and linked assembly) | Linked assembly only |
+//!
+//! `link.rs` assembles two to eight consoles on one wire. It keeps the
+//! connected-seat mask, sampled wire level, staged drives and pending edge
+//! with the linked state. Each Mikey holds its own UART state. The linked
+//! assembly uses the kernel to advance all seats on the same timeline and
+//! preserve tie order and recovery across cuts.
+//!
 //! ## Register / port / signal map
 //!
 //! The map lists board-facing fields. R and W indicate the documented CPU
@@ -320,16 +337,13 @@
 pub mod cart;
 pub mod link;
 
-mod audio;
 mod board;
 mod debug;
-mod debugger;
-mod frame;
 mod mutation;
 mod state;
+mod system;
 mod video;
 
-pub use audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use board::{
     Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, Machine,
     check_lynx_claim,
@@ -342,12 +356,14 @@ pub use debug::{
     LYNX_APPLY_UART_TICK, LynxCartDebugView, LynxCpuDebugView, LynxMapDebugView, LynxMappedTarget,
     LynxMixerDebugView, lynx_event_trace, lynx_guest_trace, lynx_scb_trace,
 };
-pub use frame::{FIELD_MAX, LynxField};
 pub use mutation::{
     DebugPokeError as LynxDebugPokeError, DebugRegister as LynxDebugRegister, LynxMemoryChange,
     LynxMemorySpace, LynxMemoryWrite, LynxMutationError, LynxRegisterChange,
 };
 pub use state::LynxFileTools;
+pub use system::{FIELD_MAX, LynxField};
+use top_lynx::audio;
+pub use top_lynx::audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use top_mikey::{
     AudioChannelView, AudioDebugView, MikeyDebugView, MikeyTimerView, UartDebugView,
 };
@@ -359,6 +375,8 @@ pub use video::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod cart_tests;
 #[cfg(test)]
 mod suzy_tests;
 #[cfg(test)]

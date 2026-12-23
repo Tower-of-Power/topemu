@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic integration fixtures for Bandai Sufami Turbo (`PT-923`,
-//! `crates/top-core/src/snes/chips/bsx_st.rs` notes 9–12 and §Fixture list):
+//! `crates/top-snes/src/chips/bsx_st.rs` notes 9–12 and §Fixture list):
 //! BIOS admission/rejection, all four ordered slot compositions (A-only, A+B,
 //! B-only, neither), empty-slot open-bus/unmapped rules, 0/2/8 KiB per-cartridge
 //! SRAM and link-mode execution, A-to-B save migration, duplicate-ROM isolation,

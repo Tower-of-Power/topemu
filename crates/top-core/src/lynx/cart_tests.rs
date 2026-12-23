@@ -4,125 +4,18 @@ use core::num::NonZeroU64;
 
 use top_bus::HackId;
 use top_cart::lynx::{
-    Eeprom, EepromChip, EepromOrg, Geometry, HeaderError, ResolveError, ResolveOptions, SaveError,
-    SaveWarning, e2p_read_word_le, resolve,
+    Eeprom, EepromChip, EepromOrg, HeaderError, ResolveError, SaveError, SaveWarning,
+    e2p_read_word_le,
 };
 use top_state::file::Error;
 
+use top_cart::lynx::cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, LynxSaveError};
+
 use super::{
-    super::{
-        Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, check_lynx_claim,
-        tests::{before_access, boot, check_tie, positional, until},
-    },
-    Cart, CartAccess, CartPins, EEPROM_BUSY_POLLS, EepromPhase, LynxSaveError,
+    Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, check_lynx_claim,
+    tests::{before_access, boot, check_tie, positional, until},
 };
 use crate::System;
-
-fn pins(strobe: bool, serial_data: bool, audin: Option<bool>) -> CartPins {
-    CartPins {
-        strobe,
-        serial_data,
-        audin,
-    }
-}
-
-fn shift(cart: &mut Cart, block: u8, audin: Option<bool>) {
-    for bit in (0..8).rev() {
-        let data = block & (1 << bit) != 0;
-        cart.pins(pins(false, data, audin));
-        cart.pins(pins(true, data, audin));
-    }
-    cart.pins(pins(false, false, audin));
-}
-
-fn fixture(payload: &[u8], geometry: Geometry) -> Cart {
-    let checked = resolve(
-        payload,
-        ResolveOptions {
-            geometry: Some(geometry),
-            ..ResolveOptions::default()
-        },
-    )
-    .unwrap();
-    Cart::from_resolved(&checked)
-}
-
-#[test]
-fn lynx_cartridge_rom_addressing_all_geometries() {
-    const BLOCK: u8 = 0xa5;
-    for page in [256, 512, 1024, 2048] {
-        let size = usize::from(page) * 256;
-        let block = usize::from(BLOCK) * usize::from(page);
-        for audin in [false, true] {
-            let mut payload = vec![0; if audin { 2 * size } else { size }];
-            payload[block] = 0x21;
-            payload[block + usize::from(page) - 1] = 0x32;
-            if audin {
-                payload[size + block] = 0x43;
-                payload[size + block + usize::from(page) - 1] = 0x54;
-            }
-            let mut cart = fixture(&payload, Geometry::standard(page, 0, audin));
-            shift(&mut cart, BLOCK, Some(true));
-            for offset in 0..2048 {
-                let value = match offset & (page - 1) {
-                    0 if audin => 0x43,
-                    0 => 0x21,
-                    last if last == page - 1 && audin => 0x54,
-                    last if last == page - 1 => 0x32,
-                    _ => 0,
-                };
-                assert_eq!(cart.access(0, CartAccess::Read), value);
-            }
-            assert_eq!(cart.counter.offset, 0);
-            cart.pins(pins(false, false, None)); // U-2253 provisional input behavior.
-            assert_eq!(cart.peek(0), 0x21);
-            assert_eq!(cart.access(1, CartAccess::Read), 0xff);
-            assert_eq!(cart.counter.offset, 1);
-        }
-    }
-}
-
-#[test]
-fn lynx_cart0_cart1_and_audin_select_independent_banks() {
-    let mut payload = vec![0; 2 * (65_536 + 131_072)];
-    // The legacy container stores Bank 0, Bank 1, Bank 0A, Bank 1A.
-    for (offset, marker) in [(0, 0x20), (65_536, 0x30), (196_608, 0x40), (262_144, 0x50)] {
-        payload[offset] = marker;
-        payload[offset + 1] = marker + 1;
-    }
-    let mut cart = fixture(&payload, Geometry::standard(256, 512, true));
-    assert_eq!(cart.peek(0), 0x20);
-    assert_eq!(cart.peek(1), 0x30);
-    cart.pins(pins(false, false, Some(true)));
-    assert_eq!(cart.access(0, CartAccess::Read), 0x40);
-    assert_eq!(cart.access(1, CartAccess::Read), 0x51);
-    cart.pins(pins(true, false, Some(true)));
-    assert_eq!(cart.peek(1), 0x50);
-    cart.pins(pins(true, false, None));
-    assert_eq!(cart.peek(1), 0x30);
-}
-
-#[test]
-fn lynx_short_payload_is_virtually_padded() {
-    let mut cart = fixture(&[0x42, 0x43], Geometry::standard(256, 0, true));
-    cart.pins(pins(false, false, Some(true))); // Missing alternate falls back.
-    assert_eq!(cart.access(0, CartAccess::Read), 0x42);
-    assert_eq!(cart.access(0, CartAccess::Read), 0x43);
-    assert_eq!(cart.access(0, CartAccess::Read), 0xff);
-    assert_eq!(cart.payload.as_ref(), &[0x42, 0x43]);
-}
-
-#[test]
-fn lnx2_rom_disconnected_pins_wrap_within_bank() {
-    let mut image = vec![0; 64 + 64];
-    image[..8].copy_from_slice(&[b'L', b'N', b'X', b'2', 0xc1, 0, 0, 0]);
-    image[8] = 1;
-    image[64 + 32] = 0x42;
-    let checked = resolve(&image, ResolveOptions::default()).unwrap();
-    let mut cart = Cart::from_resolved(&checked);
-    shift(&mut cart, 0xa5, None);
-    assert_eq!(cart.access(0, CartAccess::Read), 0x42);
-}
 
 const CPU_SEQUENCE: &[u8] = &[
     0xa9, 0x10, 0x8d, 0x8a, 0xfd, // IODIR.4 drives AUDIN.
@@ -251,27 +144,27 @@ fn bll_image(load_addr: u16, total_len: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 fn eeprom_drop_cs(cart: &mut Cart) {
-    cart.pins(pins(true, false, None));
-    cart.pins(pins(false, false, None));
+    cart.pins(true, false, None);
+    cart.pins(false, false, None);
 }
 
 fn eeprom_raise_cs(cart: &mut Cart) {
     eeprom_drop_cs(cart);
     for _ in 0..128 {
-        cart.access(0, CartAccess::Write(0));
+        cart.access(0, Some(0));
     }
     assert_eq!(cart.counter.offset, 0x80);
 }
 
 fn eeprom_clock_bit(cart: &mut Cart, di: Option<bool>) -> bool {
-    cart.pins(pins(false, false, di));
+    cart.pins(false, false, di);
     // Two accesses advance offset from ...00 -> ...10 (rising A1 CLK edge).
-    cart.access(0, CartAccess::Write(0));
-    cart.access(0, CartAccess::Write(0));
+    cart.access(0, Some(0));
+    cart.access(0, Some(0));
     let sampled_do = cart.audin_out();
     // Two more accesses return A1 to 0 (...10 -> ...00).
-    cart.access(0, CartAccess::Write(0));
-    cart.access(0, CartAccess::Write(0));
+    cart.access(0, Some(0));
+    cart.access(0, Some(0));
     sampled_do
 }
 
@@ -619,10 +512,7 @@ fn check_nvram_and_lnx2_ram_roundtrip() {
     .unwrap();
     assert!(!eob.lynx_battery_dirty());
     assert_eq!(eob.machine.sys.bus.cart.peek(1), 0x00);
-    assert_eq!(
-        eob.machine.sys.bus.cart.access(1, CartAccess::Write(0x9a)),
-        0xff
-    );
+    assert_eq!(eob.machine.sys.bus.cart.access(1, Some(0x9a)), 0xff);
     assert!(eob.lynx_battery_dirty());
     let snap = eob.lynx_durable_snapshot().unwrap();
     assert!(snap.eeprom.is_none());
@@ -648,15 +538,10 @@ fn check_nvram_and_lnx2_ram_roundtrip() {
     )
     .unwrap();
     assert_eq!(ram_sys.machine.sys.bus.cart.peek(1), 0xff);
-    ram_sys
-        .machine
-        .sys
-        .bus
-        .cart
-        .access(1, CartAccess::Write(0x33));
+    ram_sys.machine.sys.bus.cart.access(1, Some(0x33));
     assert!(!ram_sys.lynx_battery_dirty());
-    ram_sys.machine.sys.bus.cart.pins(pins(true, false, None));
-    ram_sys.machine.sys.bus.cart.pins(pins(false, false, None));
+    ram_sys.machine.sys.bus.cart.pins(true, false, None);
+    ram_sys.machine.sys.bus.cart.pins(false, false, None);
     assert_eq!(ram_sys.machine.sys.bus.cart.peek(1), 0x33);
     let cut = ram_sys.cut();
     ram_sys.submit_lynx(cut, LynxInput::PowerOn).unwrap();

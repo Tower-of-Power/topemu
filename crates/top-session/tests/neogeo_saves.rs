@@ -11,6 +11,7 @@
 //! - BIOS-change migration policy (Keep, `FreshGeneration`, `NewCabinet`)
 //! - RTC battery continuity, reset behaviour, Fixed/Host/Sealed replay
 use core::num::NonZeroU64;
+use top_core::neogeo::prelude::*;
 use top_core::{
     Play, RunOutcome, System, Time,
     neogeo::{

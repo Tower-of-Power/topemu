@@ -4,7 +4,7 @@ component: "65C816 interrupts"
 question: "Does 5A22 clear bit 4 (B flag) in stacked P on Emulation-mode hardware IRQ/NMI (WDC/ares) vs leaving it set (Mesen2), and what is the exact ABORT rollback boundary?"
 impact: medium
 impact_note: "Emulation-mode IRQ vs BRK dispatch and SingleStepTests/65816 parity."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1501 — 65C816 emulation-mode hardware interrupt B flag (`P` bit 4) and `ABORT` semantics

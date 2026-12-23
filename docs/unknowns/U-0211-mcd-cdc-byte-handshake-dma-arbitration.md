@@ -11,7 +11,7 @@ impact_note: "every CD-ROM read uses this path"
 - Component: CDC host interface / gate-array CDC transfer path
 - Impact: **high** — every CD-ROM read lands through this path, and FMV and streaming loaders depend on its timing
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
-- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N2 of [`crates/top-core/src/mcd/cdd.rs`](../../crates/top-core/src/mcd/cdd.rs)
+- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N2 of [`crates/top-mcd/src/cdd.rs`](../../crates/top-mcd/src/cdd.rs)
 
 ## Question
 

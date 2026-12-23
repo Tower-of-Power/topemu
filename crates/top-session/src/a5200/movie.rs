@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 use top_core::{
-    a5200::{A5200Field, Controller, Device, FirmwareRole, Input, SLOT_TICKS},
+    a5200::{A5200Field, Controller, Device, FirmwareRole, Input, SLOT_TICKS, prelude::*},
     cartridge::a5200::Provenance,
 };
 use top_host_api::{

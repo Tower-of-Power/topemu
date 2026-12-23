@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native CX22/CX80 direction-and-clock profile (controller peripherals §1).
 //!
-//! Connect joystick-mode units as a digital joystick, and ST-compatible
-//! CX80 revisions as an Atari ST mouse, per U-3375.
+//! Connect joystick-mode units as a digital joystick. CX80 revisions with
+//! ST-compatible quadrature are outside the XEGS scope (U-3375).
 
 use top_state::pod_struct;
 

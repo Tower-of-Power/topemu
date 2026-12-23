@@ -36,6 +36,9 @@ pub(crate) enum LocalMaster {
     Mc(u8),
 }
 
+const _: () =
+    assert!(LocalMaster::Mc(crate::mcd::SUB_MASTER).combined().id() == crate::mcd::SUB_ACTIVITY);
+
 impl LocalMaster {
     pub(crate) const fn combined(self) -> CombinedMaster {
         let id = match self {
@@ -272,7 +275,7 @@ const MX_FAST: ResourceTable = ResourceTable {
     ..crate::x32::FAST
 };
 const MX_EXACT: ResourceTable = ResourceTable {
-    x32_cart_trace: MX_FAST.x32_cart_trace,
+    serial_stream: MX_FAST.serial_stream,
     ..ResourceTable::exact::<{ MX_IDS.len() }, ROWS>(describe_exact)
 };
 const MX_AUDIT: ResourceTable = ResourceTable {

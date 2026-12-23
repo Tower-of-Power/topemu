@@ -662,9 +662,9 @@ class CrateRegistrationTests(FixtureCase):
     def test_machine_declaration_registers_edges_and_core_membership(self) -> None:
         self.add_crate("top-device", top_arch("chip"))
         self.add_crate("top-family", top_arch("family"))
-        for dep in ("top-core", "top-audio", "top-sio", "top-time"):
+        for dep in ("top-core", "top-audio", "top-time"):
             self.add_crate(dep)
-        machine_deps = ["top-core", "top-device", "top-family", "top-audio", "top-sio"]
+        machine_deps = ["top-core", "top-device", "top-family", "top-audio"]
         self.add_crate(
             "top-machine-test",
             "[dependencies]\n"

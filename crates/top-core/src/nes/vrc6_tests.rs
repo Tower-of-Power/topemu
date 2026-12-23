@@ -11,6 +11,7 @@ use top_cart::nes::{
 use top_state::{Pod, Put, StateError, StateHash, file, xxh64};
 use top_time::NesTimebase;
 
+use super::prelude::*;
 use super::{
     CpuReadResult, ExpansionAudioRouting, Mirroring, Nes, NesBoardTrait, NesCartState, NesConfig,
     NesConsoleProfile, VRC6_STEP_Q15, Vrc6Board, state::NesScalars,
@@ -704,7 +705,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         let mut source = System::<Nes>::nes_power_on_ines(cfg, &rom, INSTANCE).unwrap();
         let mut prefix = Pcm::default();
         run_audio(&mut source, edge, &mut prefix);
-        let saved_cart = source.machine.sys.cart.save_state();
+        let saved_cart = source.machine().cart.save_state();
 
         // Portable File round-trip.
         let mut tools = source.nes_file_tools().unwrap();
@@ -714,7 +715,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         from_file
             .nes_load_file(&portable[..len], &mut tools)
             .unwrap();
-        assert_eq!(from_file.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(from_file.machine().cart.save_state(), saved_cart);
         assert_restored_audio_and_state(
             &mut from_file,
             &mut Pcm {
@@ -732,7 +733,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         source.nes_encode(&mut positional, &mut scratch).unwrap();
         let mut from_pos = System::<Nes>::nes_power_on_ines(cfg, &rom, INSTANCE).unwrap();
         from_pos.nes_decode(&positional, &mut scratch).unwrap();
-        assert_eq!(from_pos.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(from_pos.machine().cart.save_state(), saved_cart);
         assert_restored_audio_and_state(
             &mut from_pos,
             &mut Pcm {
@@ -749,7 +750,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         source.save(&mut slot).unwrap();
         run_video(&mut source, edge + 80 * M2);
         source.load(&mut slot).unwrap();
-        assert_eq!(source.machine.sys.cart.save_state(), saved_cart);
+        assert_eq!(source.machine().cart.save_state(), saved_cart);
         assert_restored_audio_and_state(&mut source, &mut prefix, end, &whole_pcm, expected_hash);
     }
 }
@@ -822,7 +823,7 @@ fn invalid_vrc6_file_and_positional_snapshots_are_refused_atomically() {
     let (mut hash_scratch, mut cache) = target.hash_tools();
     let before = target.state_hash(&mut hash_scratch, &mut cache).unwrap();
 
-    for bad in invalid_vrc6_states(&source.machine.sys.cart.save_state()) {
+    for bad in invalid_vrc6_states(&source.machine().cart.save_state()) {
         let mut raw = Bytes(Vec::new());
         bad.put_file(&mut raw);
         portable[start..end].copy_from_slice(&raw.0);

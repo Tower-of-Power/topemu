@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standard stoppable driver and primitives for composition-specific loops.
+//!
+//! ## Accepted receipts
+//!
+//! A commit can announce a boundary beyond the pass that made it. The receipts
+//! carry it to the next command. A machine has one receipt history:
+//!
+//! - A composition that also runs through [`System::run_until`] uses the history
+//!   of the system. It reads [`System::receipts`] at the start of a stoppable
+//!   run and publishes the retained pass with
+//!   [`MachineAccess::accept_receipts`](crate::MachineAccess::accept_receipts).
+//! - A composition that never calls `run_until` may hold its own [`Receipts`],
+//!   for example in [`StopWorkspace::receipts`].
+//!
+//! Never use both for the same machine: each would miss what the other accepted.
+//!
+//! [`System::run_until`]: crate::System::run_until
+//! [`System::receipts`]: crate::System::receipts
 
 use alloc::vec::Vec;
 
@@ -19,7 +36,8 @@ pub struct StopWorkspace<'a, M: Stateful> {
     pub recovery: &'a mut Slot<M>,
     /// Retained checkpoint for disposable equal-cut observation.
     pub equality: &'a mut Slot<M>,
-    /// Optional accepted receipt history for this machine and reference domain.
+    /// Optional accepted receipt history for this machine and reference domain,
+    /// for a composition that never runs through `System::run_until`.
     /// The caller must clear it when the machine history is replaced. With no
     /// receipt store, the pass uses the observer's ordinary resume matching.
     pub receipts: Option<&'a mut Receipts>,
