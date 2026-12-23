@@ -173,6 +173,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
+        if self.bench().is_some() {
+            // Nobody joins a running bench, and screen 2 is to play on.
+            self.regroup(false, super::locked::Second::Keep);
+        }
         let resume = match self.hold() {
             Ok(resume) => resume,
             Err(error) => {
@@ -224,20 +228,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &staged.rom_sha1(),
             );
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
-            self.achievements.block_hardcore(staged.hardcore_blocker());
-            let ra_prep = self.achievements.prepare_launch(
-                &self.config.settings,
-                &staged.key,
-                cheats_enabled,
-                rewind_enabled,
-                self.show_debugger,
-                staged.achievement_media(),
-            );
+            // A game on a bench earns no achievements (ADR-0040 §2.9).
+            let on_bench = self.forming.is_some();
+            let mut enter_integrity = false;
+            if on_bench {
+                self.achievements.unload_game();
+            } else {
+                self.achievements.block_hardcore(staged.hardcore_blocker());
+                let ra_prep = self.achievements.prepare_launch(
+                    &self.config.settings,
+                    &staged.key,
+                    cheats_enabled,
+                    rewind_enabled,
+                    self.show_debugger,
+                    staged.achievement_media(),
+                );
+                options.achievement_hook = ra_prep.hook;
+                enter_integrity = ra_prep.enter_integrity;
+            }
             for line in self.achievements.drain_logs() {
                 self.diagnostic(format_args!("{line}"));
             }
-            options.achievement_hook = ra_prep.hook;
-            let enter_integrity = ra_prep.enter_integrity;
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
                 staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
@@ -248,6 +259,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // Keep the previous session held until the replacement accepts
             // all launch commands, including Resume.
             let result = result.and_then(|mut core| {
+                if on_bench {
+                    // It runs when the bench does.
+                    return Ok((core, None));
+                }
                 if self.shell.library.view.performance {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
@@ -257,7 +272,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .map_err(|e| staged.refusal(&e))?;
                 }
                 let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
-                Ok((core, resume))
+                Ok((core, Some(resume)))
             });
             match result {
                 Ok(started) => break (started, audio, gate),
@@ -319,7 +334,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
         // The launch Resume is still on its way to the new core.
-        running.pause_intent = Some((launch_resume, false));
+        running.pause_intent = launch_resume.map(|tag| (tag, false));
         let started = running.source.path.display().to_string();
         self.install_game(running, svp_cartridge_boot);
         self.log_launch(format_args!("Launch started: {started}"));
@@ -580,14 +595,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);
-        let mut input = Input::for_layout(
-            super::compare::Gated::new(self.input.clone(), gate.clone(), self.gates.clone()),
-            crate::library::launch_bindings(
-                self.binding_layer(layout, Some(&staged.key)),
-                staged.is_linked(),
-            ),
-            layout,
+        let bindings = crate::library::launch_bindings(
+            self.binding_layer(layout, Some(&staged.key)),
+            staged.is_linked(),
         );
+        let mut input = if self.forming.is_some() {
+            // The bench reads the controllers for its seats.
+            Input::for_layout(self.input.clone(), bindings, layout)
+        } else {
+            let gated =
+                super::compare::Gated::new(self.input.clone(), gate.clone(), self.gates.clone());
+            Input::for_layout(gated, bindings, layout)
+        };
         input.set_profiles(super::input_profiles::bindings(
             &self.config.settings,
             &staged.key,
@@ -623,7 +642,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: self.frame_wake.clone(),
             ..RuntimeOptions::default()
         };
-        let audio = self.start_game_audio(staged, &mut options);
+        let audio = if let Some(forming) = &mut self.forming {
+            options.bench = forming.place(&self.config.settings, staged);
+            forming.take_audio()
+        } else {
+            self.start_game_audio(staged, &mut options)
+        };
         (options, audio, gate)
     }
 

@@ -172,6 +172,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
+        if matches!(key, REWIND_ENABLED | REWIND_SECONDS)
+            && let Err(error) = self.bench_playback_edit()
+        {
+            self.report(error);
+        }
     }
 }
 
@@ -184,6 +189,15 @@ impl Desktop {
                 .is_some_and(|control| self.input.is_pressed(control));
         if !accepts_holds {
             self.shell.release_playback_keys();
+        }
+        if self.bench().is_some() {
+            // Both screens go back together.
+            return self.bench_holds(|buttons| {
+                buttons.pad_rewind = pad_rewind;
+                if !accepts_holds {
+                    buttons.shell = Holds::default();
+                }
+            });
         }
         // In compare, the pad's Rewind belongs to the active screen.
         let active = self.compare_active();

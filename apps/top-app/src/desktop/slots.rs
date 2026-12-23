@@ -40,6 +40,33 @@ impl Slot {
         }))
     }
 
+    /// A slot of both compared games, with the picture of the first.
+    pub fn read_bench(path: &Path) -> io::Result<Option<Self>> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let file = top_runtime::bench::BenchFile::decode(&bytes)
+            .map_err(|error| io::Error::other(format!("{}: {error:?}", path.display())))?;
+        let mut directory = Directory::new(128);
+        let first = file.seats.iter().flatten().next();
+        let info = first.and_then(|seat| inspect_slot(&seat.image.0, &mut directory).ok());
+        let (width, height) = SlotInfo::THUMBNAIL_SIZE;
+        Ok(Some(Self {
+            label: String::new(),
+            saved: fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map(timestamp),
+            field: info.as_ref().map_or(file.turns, |info| info.field),
+            image: info.map_or_else(
+                || vec![0; width * height * 3],
+                |info| info.thumbnail_rgb.to_vec(),
+            ),
+        }))
+    }
+
     pub fn view(&self) -> SavedSlot<'_> {
         let (width, height) = SlotInfo::THUMBNAIL_SIZE;
         SavedSlot {

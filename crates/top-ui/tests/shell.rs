@@ -5152,7 +5152,7 @@ fn tdo_compare_and_game_only_keep_the_native_picture_area() {
             },
         ],
         active: Screen::One,
-        sync_controllers: false,
+        ..CompareModel::default()
     }));
     let compared = script.frame(model, []);
     let left = compared.output.video_rect.unwrap();

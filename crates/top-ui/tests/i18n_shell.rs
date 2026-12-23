@@ -501,6 +501,23 @@ fn compare_view_is_translated() {
     }));
     let frame = script.settled(&running(&EMPTY));
     frame.assert_translated("compare view", &library);
+
+    // Locked time has a column of its own, the sound slider and the clocks.
+    let mut waiting = side("Port B");
+    waiting.waiting = true;
+    waiting.clock = Some(std::time::Duration::from_millis(61_005));
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), waiting],
+        locked: Some(top_ui::shell::LockedTime {
+            balance: 40,
+            ..top_ui::shell::LockedTime::default()
+        }),
+        ..CompareModel::default()
+    }));
+    let frame = script.settled(&running(&EMPTY));
+    frame.assert_shows("shell-compare-waiting");
+    frame.assert_shows("shell-compare-balance-split");
+    frame.assert_translated("compare view with locked time", &library);
 }
 
 #[test]

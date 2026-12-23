@@ -62,7 +62,7 @@ use crate::design;
 use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
 use crate::motion::Motion;
 pub use audience::Audience;
-pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
+pub use compare::{CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
 pub use palette::{
     CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
@@ -568,6 +568,13 @@ pub enum Hotkey {
     /// shortcuts besides ([`fullscreen_aliases`]). Escape never does it
     /// while a game runs: Escape opens the quick menu.
     Fullscreen,
+    /// Make a screen of the compare view wait, or let it play again, while
+    /// time is locked (no default key).
+    CompareHoldOne,
+    CompareHoldTwo,
+    /// Run one frame of that screen alone while paused (no default key).
+    CompareAdvanceOne,
+    CompareAdvanceTwo,
 }
 
 /// Shortcuts that toggle fullscreen besides the [`Hotkey::Fullscreen`]
@@ -596,7 +603,7 @@ pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 34] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -627,6 +634,10 @@ impl Hotkey {
         Self::NeoGeoTest,
         Self::NeoGeoService,
         Self::Fullscreen,
+        Self::CompareHoldOne,
+        Self::CompareHoldTwo,
+        Self::CompareAdvanceOne,
+        Self::CompareAdvanceTwo,
     ];
 
     /// A stable name for the config file.
@@ -648,6 +659,10 @@ impl Hotkey {
             Self::NeoGeoTest => "neogeo_test",
             Self::NeoGeoService => "neogeo_service",
             Self::Fullscreen => "fullscreen",
+            Self::CompareHoldOne => "compare_hold_1",
+            Self::CompareHoldTwo => "compare_hold_2",
+            Self::CompareAdvanceOne => "compare_advance_1",
+            Self::CompareAdvanceTwo => "compare_advance_2",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -687,6 +702,10 @@ impl Hotkey {
             Self::NeoGeoTest => "shell-hotkey-neogeo-test",
             Self::NeoGeoService => "shell-hotkey-neogeo-service",
             Self::Fullscreen => "shell-hotkey-fullscreen",
+            Self::CompareHoldOne => "shell-hotkey-compare-hold-one",
+            Self::CompareHoldTwo => "shell-hotkey-compare-hold-two",
+            Self::CompareAdvanceOne => "shell-hotkey-compare-advance-one",
+            Self::CompareAdvanceTwo => "shell-hotkey-compare-advance-two",
             Self::VolumeDown => "shell-hotkey-volume-down",
             Self::Reset => "shell-hotkey-reset",
             Self::TogglePause => "shell-hotkey-toggle-pause",
@@ -725,6 +744,10 @@ impl Hotkey {
             Self::NeoGeoTest => "Neo Geo Test switch",
             Self::NeoGeoService => "Neo Geo Service button",
             Self::Fullscreen => "Fullscreen",
+            Self::CompareHoldOne => "Compare: screen 1 waits",
+            Self::CompareHoldTwo => "Compare: screen 2 waits",
+            Self::CompareAdvanceOne => "Compare: advance screen 1",
+            Self::CompareAdvanceTwo => "Compare: advance screen 2",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -868,7 +891,11 @@ impl Default for Hotkeys {
                 | Hotkey::NeoGeoCoin1
                 | Hotkey::NeoGeoCoin2
                 | Hotkey::NeoGeoTest
-                | Hotkey::NeoGeoService => return None,
+                | Hotkey::NeoGeoService
+                | Hotkey::CompareHoldOne
+                | Hotkey::CompareHoldTwo
+                | Hotkey::CompareAdvanceOne
+                | Hotkey::CompareAdvanceTwo => return None,
             };
             Some(KeyboardShortcut::new(egui::Modifiers::NONE, key))
         }))
@@ -2131,6 +2158,13 @@ impl Shell {
             Hotkey::Continue => ShellCommand::Continue,
             Hotkey::StepInstruction => ShellCommand::StepInstruction,
             Hotkey::Screenshot => ShellCommand::Screenshot,
+            Hotkey::CompareHoldOne
+            | Hotkey::CompareHoldTwo
+            | Hotkey::CompareAdvanceOne
+            | Hotkey::CompareAdvanceTwo => match self.compare_hotkey(action) {
+                Some(command) => ShellCommand::Compare(command),
+                None => return,
+            },
             Hotkey::PreviousSlot | Hotkey::NextSlot => {
                 self.slot = self.slot.adjacent(action == Hotkey::NextSlot);
                 self.slot_notice_until = ui.input(|input| input.time) + 2.;
