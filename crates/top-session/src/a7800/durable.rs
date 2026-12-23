@@ -142,6 +142,19 @@ impl HscStore {
 }
 
 impl A7800Session {
+    /// The notice that a cartridge, controller or high-score store is no longer written, once per session.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if self.detach_told
+            || !(self.battery_detached()
+                || self.eeprom_detached()
+                || self.hsc.as_ref().is_some_and(|store| store.detached))
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut()))
+    }
+
     pub fn hsc_write(&mut self) -> Option<(&SaveWrite, &[u8])> {
         let store = self.hsc.as_mut().filter(|store| !store.detached)?;
         store.writer.offer_with_base()
@@ -232,6 +245,9 @@ mod tests {
         assert!(pal.eeprom_write().is_none());
         ntsc.restore_checkpoint(&mut cold).unwrap();
         assert!(ntsc.eeprom_detached());
+        assert!(ntsc.take_save_notice().is_some());
+        assert!(ntsc.take_save_notice().is_none());
+        assert!(pal.take_save_notice().is_none());
         assert_eq!(ntsc.system.a7800_eeprom().unwrap()[0x22], 0xff);
         assert!(ntsc.eeprom_write().is_none());
     }

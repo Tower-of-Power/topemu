@@ -136,6 +136,7 @@ pub struct GbaFirmware {
     pub bytes: Box<[u8]>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent host flags, none of them guest state.
 pub struct GbaSession {
     system: System<Gba>,
     image_sha1: [u8; 20],
