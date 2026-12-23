@@ -260,8 +260,7 @@ impl Predictor {
         let scaled = coded << shift;
         let (k0, k1) = FILTERS[usize::from(parameter.filter & 3)];
         let [newest, older] = self.previous;
-        let predicted =
-            (k0 * i32::from(newest) + k1 * i32::from(older)).div_euclid(FILTER_SCALE);
+        let predicted = (k0 * i32::from(newest) + k1 * i32::from(older)).div_euclid(FILTER_SCALE);
         let limited = (scaled + predicted).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
         let output = i16::try_from(limited).unwrap_or_default();
         self.previous = [output, newest];
