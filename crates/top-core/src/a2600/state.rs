@@ -474,11 +474,11 @@ impl A2600FileTools {
 mod tests {
     use alloc::vec::Vec;
 
-    use super::super::{A2600, System};
+    use super::super::{A2600, System, owner, prelude::*};
     use super::*;
     use crate::a2600::{
         ConsoleSwitch,
-        tests::{boot, file, play, positional, program},
+        tests::{boot, file, play, positional, program, tamper},
     };
 
     const PENDING_WRITE: u64 = 12 * CPU_TICKS;
@@ -543,17 +543,18 @@ mod tests {
                 self.0.extend_from_slice(bytes);
             }
         }
-        let tia = &mut source.machine.sys.tia;
         let mut bytes = Bytes(Vec::new());
-        tia.put(&mut bytes);
-        // Horizontal count is the leading u16 in the TIA Positional scalar.
-        bytes.0[..2].copy_from_slice(&top_tia::LINE_CLOCKS.to_be_bytes());
-        tia.get(&mut bytes.0.as_slice()).unwrap();
+        tamper(source, |m| {
+            m.tia.put(&mut bytes);
+            // Horizontal count is the leading u16 in the TIA Positional scalar.
+            bytes.0[..2].copy_from_slice(&top_tia::LINE_CLOCKS.to_be_bytes());
+            m.tia.get(&mut bytes.0.as_slice()).unwrap();
+        });
     }
 
     fn corrupt_tia_write(source: &mut System<A2600>) {
         play(source, PENDING_WRITE);
-        source.machine.sys.board.tia_write.as_mut().unwrap()[0] = 4;
+        tamper(source, |m| m.board.tia_write.as_mut().unwrap()[0] = 4);
     }
 
     fn corrupt_switch_order(source: &mut System<A2600>) {
@@ -563,11 +564,13 @@ mod tests {
         source
             .a2600_submit_switch(Time::md(3), ConsoleSwitch::Reset, false)
             .unwrap();
-        source.machine.sys.board.events.swap(0, 1);
+        tamper(source, |m| m.board.events.swap(0, 1));
     }
 
     fn corrupt_grant(source: &mut System<A2600>) {
-        let board = &mut source.machine.sys;
+        let mut access = source.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let board = pass.machine_mut();
         let cycle = board.cpu.proposal().unwrap();
         board.cpu.hold(cycle.id, Lines::default()).unwrap();
         board
@@ -579,6 +582,6 @@ mod tests {
             )
             .unwrap();
         board.board.requested_at = Some(0);
-        source.machine.set_cut(Time::md(2));
+        pass.commit(Time::md(2));
     }
 }
