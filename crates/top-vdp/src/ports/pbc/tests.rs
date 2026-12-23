@@ -386,8 +386,11 @@ fn version_3_images_continue_like_a_fresh_run() {
                 let (mut a, mut b) = (Trace::default(), Trace::default());
                 clock(&mut old, &mut a, cut + 1..settled);
                 clock(&mut fresh, &mut b, cut + 1..settled);
-                let two_fields = settled + 2 * 262 * 342;
-                for start in (settled..two_fields).step_by(342) {
+                // The whole state is compared below, so a few lines are enough
+                // except for one cut inside the window and one outside it.
+                let whole_fields = line == 191 && counter == 0 && matches!(cut, 100 | 300);
+                let lines = if whole_fields { 2 * 262 } else { 3 };
+                for start in (settled..settled + lines * 342).step_by(342) {
                     clock(&mut old, &mut a, start..start + 342);
                     clock(&mut fresh, &mut b, start..start + 342);
                     let (x, y) = (&old.raster.state, &fresh.raster.state);
@@ -400,6 +403,7 @@ fn version_3_images_continue_like_a_fresh_run() {
                 assert_eq!(a.slots, b.slots);
                 assert!(a.dots == b.dots);
                 assert_eq!(old.pbc().0.bytes(), fresh.pbc().0.bytes());
+                assert!(old.scalars() == fresh.scalars());
             }
         }
     }
