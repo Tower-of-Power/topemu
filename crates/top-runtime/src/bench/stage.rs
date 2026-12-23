@@ -1150,7 +1150,7 @@ impl<'a> Stage<'a> {
             }
             Message::Inspect(read) => {
                 if let Some(machine) = self.machines.get(seat) {
-                    let inspected = crate::Inspected::of(&mut *machine.session);
+                    let inspected = crate::Inspected::of(&mut *machine.session, &machine.content);
                     read(
                         machine.session.core().probe().map(|probe| &*probe),
                         inspected,

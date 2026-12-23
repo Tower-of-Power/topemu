@@ -45,6 +45,7 @@ fn driver(clock: &VirtualClock, playback: PlaybackConfig) -> Driver<'_> {
             playback,
             meganet_server: None,
             achievement_hook: None,
+            content: Vec::new(),
         },
         Box::<crate::NullAudioDevice>::default(),
         AudioConfig::default(),

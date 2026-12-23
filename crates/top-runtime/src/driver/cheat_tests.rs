@@ -30,6 +30,7 @@ fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driv
             playback: PlaybackConfig::default(),
             meganet_server: None,
             achievement_hook: None,
+            content: Vec::new(),
         },
         Box::<crate::NullAudioDevice>::default(),
         AudioConfig::default(),

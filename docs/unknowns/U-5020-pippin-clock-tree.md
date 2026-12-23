@@ -1,0 +1,16 @@
+---
+system: pippin
+component: "Pippin board clocks"
+question: "What are the crystal frequencies of the Pippin board and the processor-to-bus clock ratio?"
+impact: high
+impact_note: "rate of the time base and decrementer, and every device clock"
+filed_from: "[Pippin research note](../research/pippin/README.md)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-5020 — Pippin clock tree
+
+- **Question** — What are the crystal frequencies of the Pippin board and the processor-to-bus clock ratio?
+- **Why it matters** — Rate of the time base and decrementer, and every device clock.
+- **What the references say** — Secondary sources give 66 MHz for the processor and no bus clock. The time base steps once per four bus clocks.
+- **How it could be settled** — Research ticket R-CLK: the developer notes, or board photographs with crystal markings.
+- **Current implementation choice** — No clock is chosen. `Cpu::advance_timebase` takes time base ticks from the board.

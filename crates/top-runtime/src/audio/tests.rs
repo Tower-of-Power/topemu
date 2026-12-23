@@ -806,6 +806,24 @@ fn a_shortage_is_one_faded_gap_until_the_queue_refills() {
     assert!(heard[0][0] > 0);
 }
 
+/// Single steps submit their field without an observation, and the device
+/// runs the queue dry between them. That is not a slow machine.
+#[test]
+fn single_steps_do_not_teach_a_slowdown() {
+    let (mut audio, mut output) = with_target(RATE, AudioBufferTarget::Ms60, 256);
+    let field = pcm(SOURCE_RATE, &[[4000, -3000]; 800]);
+    let mut heard = [[0; 2]; 256];
+    for step in 0..40 {
+        audio.submit(None, &field);
+        for _ in 0..16 {
+            output.pull(&mut heard);
+        }
+        assert_eq!(audio.band, AudioBand::Dynamic, "{step}");
+        assert!(audio.slowdown <= 0.0, "{step}");
+    }
+    assert!(audio.status().underruns > 0);
+}
+
 #[test]
 fn frames_beyond_the_queue_are_counted() {
     let (mut audio, _) = with_target(RATE, AudioBufferTarget::Ms60, 256);

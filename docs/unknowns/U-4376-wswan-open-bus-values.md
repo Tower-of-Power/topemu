@@ -1,0 +1,16 @@
+---
+system: wswan
+component: "Bus decode"
+question: "What does the processor read from unmapped ports in colour mode, from the holes of the internal address space and from an empty cartridge window?"
+impact: low
+impact_note: "only programs that read unmapped locations"
+filed_from: "[Board decode](../../crates/top-machine-wswan/src/board.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4376 — Open-bus values outside the documented case
+
+- **Question** — What does the processor read from unmapped ports in colour mode, from the internal address range above the RAM a model or mode provides, and from a cartridge window with nothing behind it?
+- **Why it matters** — Hardware detection code and some test programs read unmapped locations and compare the value.
+- **What the references say** — The WSdev I/O port map says an unmapped port reads `0x90` on the mono chip and on the colour chips in mono mode (single-source). It gives no value for colour mode. The memory map page gives no value for the internal range above 16 KiB on the mono chip or in mono mode, nor for an unpopulated save window.
+- **How it could be settled** — Read the locations on the three models with `ws-test-suite` style probes; compare with the reference emulator once it is pinned.
+- **Current implementation choice** — `UNDOCUMENTED_OPEN_VALUE` (`0x90`, the documented mono value used as a stand-in) in `crates/top-machine-wswan/src/board.rs`.
