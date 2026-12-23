@@ -44,6 +44,9 @@ top-i18n = { path = "../../crates/top-i18n" }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 top-gfx-gl = { path = "../../crates/top-gfx-gl" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+perf-event = "0.4.9"
+
 [build-dependencies]
 embed-resource = "3"
 

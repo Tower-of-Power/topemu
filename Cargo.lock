@@ -3201,6 +3201,7 @@ dependencies = [
  "encoding_rs",
  "getrandom 0.4.3",
  "md-5",
+ "perf-event",
  "png",
  "serde",
  "serde_json",

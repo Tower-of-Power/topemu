@@ -279,7 +279,7 @@ fn describe_a7800_jack(
     section.title.push_str(note);
 }
 
-pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
+pub(crate) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
     family.map_or(Layout::MegaDrive, input_layout)
 }
 
