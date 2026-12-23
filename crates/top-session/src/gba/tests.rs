@@ -113,7 +113,10 @@ fn startup_slot_file_positional_and_rewind() {
     assert!(session.capture_rewind().unwrap().is_some());
     assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
     assert_eq!(session.cut().edge(), STARTUP + FIELD);
+    assert!(session.take_save_notice().is_none());
     session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_some());
+    assert!(session.take_save_notice().is_none());
     assert_eq!(session.cut().edge(), STARTUP);
     assert_eq!(
         session.save_bytes(StateContext::SameBinary).unwrap(),
