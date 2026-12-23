@@ -319,7 +319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         core: &mut crate::GameRuntime,
         cheats_enabled: bool,
         rewind_enabled: bool,
-        entries: Vec<top_host_api::Entry>,
+        entries: Vec<top_host_api::wire::Entry>,
     ) -> Result<(), launch::Refusal> {
         self.achievements.block_hardcore(staged.hardcore_blocker());
         let enter_integrity = self.achievements.prepare_launch(
