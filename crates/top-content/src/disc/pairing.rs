@@ -33,7 +33,7 @@
 //!
 //! # References
 //!
-//! 1. Disc-set identity, tray and swap contract: `crates/top-core/src/mcd/mod.rs` and `crates/top-core/src/mcd/cdd.rs`.
+//! 1. Disc-set identity, tray and swap contract: `crates/top-core/src/mcd/mod.rs` and `crates/top-mcd/src/cdd.rs`.
 //! 2. Host launch/pairing preflight: `crates/top-content/src/firmware.rs`.
 use std::{
     fs::File,
