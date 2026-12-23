@@ -207,7 +207,7 @@ fn build_calypsi_dwarf(truncate_dwarf: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 fn build_calypsi_elf(truncate_dwarf: bool) -> Vec<u8> {
     let mut shstrtab = vec![0u8];
     let sh_text = push_cstr(&mut shstrtab, ".text");
-    let sh_strtab = push_cstr(&mut shstrtab, ".strtab");
+    let strtab_name = push_cstr(&mut shstrtab, ".strtab");
     let sh_symtab = push_cstr(&mut shstrtab, ".symtab");
     let sh_abbrev = push_cstr(&mut shstrtab, ".debug_abbrev");
     let sh_info = push_cstr(&mut shstrtab, ".debug_info");
@@ -255,7 +255,7 @@ fn build_calypsi_elf(truncate_dwarf: bool) -> Vec<u8> {
     let shdrs: [[u32; 10]; 8] = [
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         [sh_text, 1, 6, 0x0000_8000, text_off, text_sz, 0, 0, 1, 0],
-        [sh_strtab, 3, 0, 0, str_off, str_sz, 0, 0, 1, 0],
+        [strtab_name, 3, 0, 0, str_off, str_sz, 0, 0, 1, 0],
         [sh_symtab, 2, 0, 0, sym_off, sym_sz, 2, 1, 4, 16],
         [sh_abbrev, 1, 0, 0, abbr_off, abbr_sz, 0, 0, 1, 0],
         [sh_info, 1, 0, 0, info_off, info_sz, 0, 0, 1, 0],

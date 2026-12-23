@@ -408,14 +408,7 @@ pub trait RuntimeSession {
     /// # Errors
     /// Returns a session error if it cannot encode a user save.
     fn save_user(&mut self, _label: &str) -> Result<Vec<u8>, StateError> {
-        let mut bytes = StateBytes(Vec::new());
-        let core = self.core();
-        let token = core.save_state(StateContext::File, &mut bytes)?;
-        if token != StateToken::Unmanaged {
-            core.release_state(token);
-            return Err(StateError::Unsupported);
-        }
-        Ok(bytes.0)
+        save_file(self.core())
     }
 
     /// # Errors
@@ -754,6 +747,17 @@ impl RuntimeSession for top_session::SnesSession {
             self.acknowledge_save(id, ack);
         }
     }
+}
+
+/// The core's File state, without the label and picture of a user save.
+pub(crate) fn save_file(core: &mut dyn CoreSession) -> Result<Vec<u8>, StateError> {
+    let mut bytes = StateBytes(Vec::new());
+    let token = core.save_state(StateContext::File, &mut bytes)?;
+    if token != StateToken::Unmanaged {
+        core.release_state(token);
+        return Err(StateError::Unsupported);
+    }
+    Ok(bytes.0)
 }
 
 pub(crate) struct StateBytes(pub(crate) Vec<u8>);

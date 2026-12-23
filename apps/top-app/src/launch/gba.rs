@@ -355,6 +355,7 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Gba(Box::new(start)),
         save_enabled,
         bytes,
@@ -419,6 +420,7 @@ fn stage_multiboot(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Gba(Box::new(GbaStart {
             params,
             save_path: None,

@@ -7,6 +7,7 @@ mod games;
 mod layout;
 #[cfg(test)]
 mod living_room_tests;
+mod region;
 
 use crate::{
     AudioBufferTarget,
@@ -675,6 +676,7 @@ impl ConfigFile {
             for (layout, bindings, game_bindings) in layers {
                 file.read_bindings(layout, bindings, game_bindings)?;
             }
+            region::migrate(&mut file.settings);
             if bytes.is_some() {
                 file.saved = Some(file.settings.clone());
             }

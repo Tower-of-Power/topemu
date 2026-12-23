@@ -23,7 +23,7 @@ use super::{
     drive::DriveState,
     firmware::{Console, Firmware, Image},
     gpu, jerry,
-    machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
+    machine::{DSP, GPU, POLICY, cpu_config},
     nvm::{MemoryTrack, NvmState},
     op,
     ports::Ports,
@@ -168,6 +168,12 @@ impl Parameters {
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
+        if self.options.execution == super::ExecutionProfile::Play {
+            hash.update(b"jag/play");
+            hash.update(super::play::PLAY_BEHAVIOUR_EPOCH.to_be_bytes());
+            hash.update(super::play::SCHEDULE_VERSION.to_be_bytes());
+            hash.update(super::play::TURN_CLOCKS.to_be_bytes());
+        }
         for medium in &self.media {
             hash.update(medium.hash);
             hash.update(medium.len.to_be_bytes());
@@ -180,7 +186,7 @@ impl Parameters {
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
-            release: EPOCH,
+            release: super::play::epoch(self.options.execution),
             power: PowerOn {
                 seed: self.seed,
                 profile: file::FillProfile::Zeros,
@@ -357,14 +363,15 @@ impl Stateful for JagMachine {
         if let Some(eeprom) = &mut self.board.cart.eeprom {
             eeprom.restore(s.cart);
         }
-        self.board.blitter =
-            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
+        self.board.blitter.replace(
+            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation"),
+        );
         self.board.gpu_host_busy = false;
         let mut sram = [0; 2048];
         for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
             *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         }
-        self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
+        *self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
             .expect("validated GPU continuation");
         self.board.jerry.restore(s.jerry, &s.dsp, s.audio);
     }
@@ -488,14 +495,20 @@ impl Stateful for JagMachine {
         let s = &s.base;
         let period = config.grid.system_period().get();
         let next = cut.edge.div_ceil(period).saturating_mul(period);
+        let play_lead = if config.options.execution == super::ExecutionProfile::Play {
+            super::play::MAX_RISC_LEAD
+        } else {
+            0
+        };
+        let latest_risc = cut.edge.div_ceil(period).saturating_add(play_lead);
         if !config.grid.is_live(cut)
             || s.board.next_system != next
             || s.board
                 .reset
                 .is_some_and(|at| !(cut.edge..u64::MAX).contains(&at))
             || s.board.ipl.since > cut.edge
-            || s.gpu.now() > cut.edge.div_ceil(period)
-            || s.dsp.now() > cut.edge.div_ceil(period)
+            || s.gpu.now() > latest_risc
+            || s.dsp.now() > latest_risc
             || !s.cart.valid_at(
                 config.eeprom,
                 cut.edge,
@@ -508,7 +521,7 @@ impl Stateful for JagMachine {
             || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
             || !s.op.valid_at(&s.bus, &s.tom.raster, cut.edge, period)
             || !blitter::Blitter::from_state(&s.blitter)
-                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period))
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, play_lead != 0))
         {
             return Err(StateError::InvalidScalar);
         }

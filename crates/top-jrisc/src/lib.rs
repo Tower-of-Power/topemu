@@ -835,7 +835,10 @@ mod disasm;
 mod state;
 
 pub use bus::{Bus, Kind, Request, Width};
-pub use cpu::{Commit, Cpu, DebugFaults, DebugFlowFault, DebugTick, Issue, Tick, Transfer};
+pub use cpu::{
+    Commit, Cpu, DebugFaults, DebugFlowFault, DebugTick, Issue, PlayAccess, PlayCache, PlayMemory,
+    PlayReply, PlayStep, Tick, Transfer,
+};
 pub use decode::{Decoded, Op, decode};
 pub use disasm::{Disassembly, disassemble};
 pub use state::{Continuation, State, Variant};

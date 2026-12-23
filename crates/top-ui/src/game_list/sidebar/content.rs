@@ -10,8 +10,8 @@ use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
     design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
-        CartridgeHashes, Compatibility, Game, GameListCommand, System, cover, disc_actions,
-        format_size,
+        CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameListCommand, System, cover,
+        disc_actions, format_size,
         media::{self, ImageVariant},
     },
     pad::PadAction,
@@ -74,7 +74,11 @@ impl Panel<'_> {
         ui.add_space(space::SM);
         let mut select_version = None;
         match tab {
-            Tab::Details => select_version = self.details(ui, model),
+            Tab::Details => {
+                let target = self.disc_system(ui, model.game);
+                command = command.or(target);
+                select_version = self.details(ui, model);
+            }
             Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
@@ -452,6 +456,39 @@ impl Panel<'_> {
         self.state.tab
     }
 
+    /// The console a Sega disc starts on, first in the Details tab. A disc
+    /// that nothing marks as 32X CD needs this choice, so it shows here as
+    /// well as in the "…" menu (#2126).
+    fn disc_system(&mut self, ui: &mut Ui, game: &Game) -> Option<GameListCommand> {
+        let current = game.details.disc_target?;
+        if game.details.missing {
+            return None;
+        }
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            let label = ui.label(text::help(t!("library-disc-system")));
+            let selected = DISC_TARGETS
+                .iter()
+                .find(|(_, choice)| *choice == current)
+                .map_or(DISC_TARGETS[0].0, |(label, _)| label);
+            let combo = egui::ComboBox::from_id_salt(self.id.with("disc_system"))
+                .selected_text(t!(selected))
+                .show_ui(ui, |ui| {
+                    for (label, choice) in DISC_TARGETS {
+                        if ui.selectable_label(choice == current, t!(label)).clicked()
+                            && choice != current
+                        {
+                            chosen = Some(GameListCommand::DiscTarget(game.id, choice));
+                        }
+                    }
+                });
+            let response = combo.response.labelled_by(label.id);
+            self.register(ui, &response, false);
+        });
+        ui.add_space(space::XS);
+        chosen
+    }
+
     fn details(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<crate::game_list::GameId> {
         let game = model.game;
         let mut select_version = None;
@@ -675,21 +712,22 @@ fn details_grid(ui: &mut Ui, id: Id, rows: &[(&str, Option<&str>)]) {
     });
 }
 
+const DISC_TARGETS: [(&str, DiscTargetChoice); 3] = [
+    ("library-disc-auto", DiscTargetChoice::Auto),
+    ("library-disc-use-mega-cd", DiscTargetChoice::MegaCd),
+    ("library-disc-use-32x-cd", DiscTargetChoice::X32Cd),
+];
+
 pub(in crate::game_list) fn disc_target_actions(
     ui: &mut Ui,
     game: &Game,
-) -> Option<crate::game_list::DiscTargetChoice> {
-    use crate::game_list::DiscTargetChoice;
+) -> Option<DiscTargetChoice> {
     if game.details.missing || !matches!(game.catalogue_system, System::MegaCd | System::X32Cd) {
         return None;
     }
     let mut target = None;
     ui.menu_button(t!("library-disc-system"), |ui| {
-        for (label, choice) in [
-            ("library-disc-auto", DiscTargetChoice::Auto),
-            ("library-disc-use-mega-cd", DiscTargetChoice::MegaCd),
-            ("library-disc-use-32x-cd", DiscTargetChoice::X32Cd),
-        ] {
+        for (label, choice) in DISC_TARGETS {
             if ui.button(t!(label)).clicked() {
                 target = Some(choice);
                 ui.close();
@@ -978,7 +1016,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::GameGear => ("GG", "sys:gg"),
         System::Sg1000 => ("SG1000", "sys:sg1000"),
         // The games repository does not publish an SC-3000 label.
-        System::All | System::Sc3000 | System::Unidentified => ("SYS", ""),
+        System::All | System::Sc3000 => ("SYS", ""),
     }
 }
 

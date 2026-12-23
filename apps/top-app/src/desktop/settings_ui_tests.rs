@@ -230,3 +230,85 @@ fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
     assert_eq!(status.cut, cut);
     app.close().unwrap();
 }
+
+#[test]
+fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
+    use top_ui::accesskit::{Role, TreeUpdate};
+
+    let scratch = Scratch::new("disc-region");
+    let mut app = desktop(&scratch.0.join("config"));
+    let bios = write(&scratch.0, "bios", &crate::launch::no_disc_tests::stand_in());
+    for slot in ["mega_cd_europe", "mega_cd_japan"] {
+        crate::bios::set_path(&mut app.config.settings, slot, bios.to_str());
+    }
+    let (cue, bin) = crate::disc_target::tests::cue(&scratch.0, "Europe", false);
+    let mut sector = fs::read(&bin).unwrap();
+    sector[0x10 + 0x1f0] = b'E';
+    fs::write(bin, sector).unwrap();
+    app.open(&cue).unwrap();
+    assert!(game(&mut app).board.full.contains("Europe"));
+    let key = game(&mut app).key.clone();
+
+    let region = |tree: &TreeUpdate| {
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::ComboBox)
+            .find(|(_, node)| {
+                node.label() == Some("Region")
+                    || tree.nodes.iter().any(|(id, label)| {
+                        node.labelled_by().contains(id)
+                            && label.value().or(label.label()) == Some("Region")
+                    })
+            })
+            .and_then(|(_, node)| node.value().map(str::to_owned))
+    };
+    let mut time = 0.;
+    open_sms_game_settings(&mut app, &key);
+    sms_ui(&mut app, &mut time, vec![], None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "General"), None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    assert_eq!(region(&tree).as_deref(), Some("Automatic (Europe)"));
+
+    let choose = |app: &mut Desktop, value: Option<&str>| {
+        app.apply(SettingsChange {
+            game: Some(key.clone()),
+            key: "md_region".into(),
+            value: value.map(str::to_owned),
+            apply: ApplySetting::NextStart,
+        })
+        .unwrap();
+    };
+    choose(&mut app, Some("japan"));
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    assert_eq!(region(&tree).as_deref(), Some("Japan"));
+    app.open(&cue).unwrap();
+    assert!(game(&mut app).board.full.contains("Japan"));
+    // Another machine has another key. The choice follows the disc, also
+    // when the game no longer runs.
+    let japanese = game(&mut app).key.clone();
+    assert_ne!(japanese, key);
+    app.close().unwrap();
+    app.apply(SettingsChange {
+        game: Some(japanese),
+        key: "md_region".into(),
+        value: None,
+        apply: ApplySetting::NextStart,
+    })
+    .unwrap();
+    app.open(&cue).unwrap();
+    assert_eq!(game(&mut app).key, key);
+    app.close().unwrap();
+
+    // A region without a BIOS stops the game, not its settings.
+    choose(&mut app, Some("usa"));
+    let source = top_content::Source::file(&cue);
+    let console =
+        crate::launch::sega_disc_console(&app.config.settings, &app.folders, &source).unwrap();
+    assert_eq!(console.region, Some(top_session::CdRegion::Europe));
+    assert_eq!(console.machine_key, None);
+    assert_eq!(
+        app.config.settings.game_options[&console.key]["md_region"],
+        "usa"
+    );
+}

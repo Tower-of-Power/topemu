@@ -33,6 +33,12 @@ pub trait PlayPort {
     fn external_fill_tail(&self, _address: u32) -> u8 {
         12
     }
+    /// A whole cache line the board would deliver without charging a clock.
+    /// It must equal the eight word effects it replaces, which must have no
+    /// side effect of their own. `None` takes the word path.
+    fn free_line(&self, _base: u32) -> Option<[u32; 4]> {
+        None
+    }
     fn effect(&mut self, op: Operand, at: u64, dma: bool) -> u32;
     fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32;
     fn capture(&self, base: u32) -> [u32; 4];
@@ -585,6 +591,18 @@ impl Sh7604 {
                 return false;
             }
             p.beat = Beat::Admit;
+            // Eight free words with a free tail charge no clock, so no offer,
+            // cut, interrupt sample or peer write can fall between them, and
+            // plain ROM reads change nothing. The batch ends in the state the
+            // last word leaves. A charge on any word or on the tail, a read
+            // with a side effect, or a wait inside the line would break this:
+            // `free_line` must then answer `None`.
+            if p.fill.is_some()
+                && let Some(line) = port.free_line(physical & !15)
+            {
+                p.line = line;
+                p.beat = Beat::Filled;
+            }
         }
         if p.beat == Beat::Filled {
             let way = usize::from(p.fill.expect("victim"));

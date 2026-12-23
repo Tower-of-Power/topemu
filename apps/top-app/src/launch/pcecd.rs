@@ -822,6 +822,7 @@ pub(crate) fn stage(
             top_content::Family::PcEngine
         },
         disc_targets: Vec::new(),
+        machine_key: None,
         launch: Launch::Pce(Box::new(start)),
         save_enabled: false,
         bytes: Vec::new(),

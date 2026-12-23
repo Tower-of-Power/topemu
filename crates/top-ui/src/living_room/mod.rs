@@ -842,7 +842,7 @@ impl LivingRoom {
                         .tv_game(game)
                         .map_or(System::MegaDrive, |game| game.catalogue_system);
                     self.open_controllers(match system {
-                        System::All | System::Unidentified => System::MegaDrive,
+                        System::All => System::MegaDrive,
                         system => system,
                     });
                 }

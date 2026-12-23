@@ -211,9 +211,9 @@ OP RELEASE and RISC BUS_HOG yield rules apply between requests. Refresh
 wins any free boundary where eligible and closes the affected row(s).
 Use the board's documented per-beat row and width costs.
 
-Exact and Play run the same pipeline and ordering through an exclusive
-cut `[from,T)`. Resolve tick t only after all resource frontiers reach
-it. Each phase uses effects from earlier phases at t. Local chip phases
+The Exact profile runs the same pipeline and ordering with or without an
+observer through an exclusive cut `[from,T)`. Resolve tick t only after
+all resource frontiers reach it. Each phase uses effects from earlier phases at t. Local chip phases
 use their own legal clocks. Stop/replay, observation and void sinks use the
 same guest work; batching can end only before a competing request, visible
 effect, input, pin sample, FIFO/serial edge, dot, interrupt or requested cut
@@ -233,7 +233,8 @@ For a same-tick handoff, check the following at `t−1/t/t+1` on the
 reference grid by moving a fixture-owned input or ready edge to retain
 real CPU/arbiter phase. Use sentinel payloads and compare ordered traces
 of request, grant, effect, sample, end and IRQ in uninterrupted, split,
-restored, observed, Exact and Play runs. Include a split at t itself.
+restored, observed, Exact-pass and Play-pass runs of the Exact machine profile.
+Include a split at t itself.
 
 | Fixed event and competing edge | t−1 | t | t+1 |
 | --- | --- | --- | --- |
@@ -255,6 +256,29 @@ FIFO/DSA request (through Jerry DINT to Tom and GPU IRQ1). SSI word-select
 requests go to Jerry source 5 and DSP IRQ1 per SMODE. DINT routes all
 enabled Jerry sources. Track pin uncertainties through U-2805, U-2850,
 U-2853 and U-2862.
+
+### Opt-in Play execution profile
+
+Select Play at power-on through the Jaguar machine options or use
+`top-run --jag … --turns`. Exact remains the default. Play schedules
+instruction budgets and inline device work on 64-system-clock turns
+anchored to power-on. Public cuts round up to a turn boundary. The
+[Play scheduler](../../crates/top-core/src/jag/play/mod.rs) documents
+which timings and arbitration the profile approximates.
+
+The two profiles share the machine and all state layouts. Exact keeps
+epoch 18. Play uses epoch 19 and adds the epoch, schedule version and
+turn length to its fingerprint. File and positional states are
+incompatible across the profiles in both directions.
+
+Build `top-run` with `--features jag-play-stats` and add
+`--turns --blitter-fallback-stats` to an unobserved run to measure exact
+blitter slot work entered from Play. The output counts each command by
+its first inline refusal. Charged system ticks include retired local
+slots and bus service from grant through release. Inline work,
+arbitration waits and collision pauses do not contribute. The counts
+live outside savestates. A restore keeps the collected totals and
+starts attribution again from the restored cut.
 
 ### Native video and audio
 

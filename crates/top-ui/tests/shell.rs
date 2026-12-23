@@ -3426,6 +3426,62 @@ fn game_details_fold_technical_facts_by_audience() {
     }
 }
 
+/// A Sega disc shows the console it starts on in the details, without a
+/// menu, and choosing another one stores it (#2126).
+#[test]
+fn sega_disc_details_show_and_change_the_disc_system() {
+    use top_ui::game_list::{CartridgeDetails, DiscTargetChoice, Game, GameId, System};
+    let game = |disc_target| Game {
+        id: GameId(9),
+        title: "Synthetic disc".into(),
+        details: CartridgeDetails {
+            disc_target,
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: None,
+        catalogue_system: System::MegaCd,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    let model = ShellModel::default();
+    script.shell.library.set_games([game(None)]);
+    script.frame(model, []);
+    let plain = script.frame(model, []);
+    assert!(plain.find(Role::Label, "Disc system").is_none());
+
+    script
+        .shell
+        .library
+        .set_games([game(Some(DiscTargetChoice::Auto))]);
+    script.frame(model, []);
+    let closed = script.frame(model, []);
+    closed.node(Role::Label, "Disc system");
+    let combo = closed.node(Role::ComboBox, "Detect automatically").0;
+    script.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: combo,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    let open = script.frame(model, []);
+    let chosen = script.frame(model, [open.click("Use 32X CD")]);
+    assert!(chosen.output.commands.contains(&ShellCommand::DiscTarget(
+        GameId(9),
+        DiscTargetChoice::X32Cd
+    )));
+}
+
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
     use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};

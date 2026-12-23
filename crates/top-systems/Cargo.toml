@@ -11,6 +11,7 @@ description = "Public assembly facade for the TopEmu emulation kernel and machin
 workspace = true
 
 [features]
+jag-play-stats = ["top-core/jag-play-stats"]
 identify = ["top-core/identify"]
 pac-test-fixtures = ["top-core/pac-test-fixtures"]
 md-play-reference = ["top-core/md-play-reference"]
