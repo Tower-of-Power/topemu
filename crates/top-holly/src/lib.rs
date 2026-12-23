@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Sega Dreamcast Holly system chip
+//!
+//! **Used in:** every Sega Dreamcast console board (HKT-3000 family and
+//! later revisions). The NAOMI arcade boards carry a related part and are out
+//! of scope. (official \[1])
+//!
+//! **Status:** skeleton. This crate holds the register map, the bit fields and
+//! the parameter structures. Nothing here renders, bins or raises an
+//! interrupt yet.
+//!
+//! ## Overview
+//!
+//! Holly combines two blocks behind the SH-4 bus.
+//!
+//! - The `PowerVR2` CORE, a tile-based deferred renderer with its tile
+//!   accelerator (TA), its sync pulse generator (SPG) and the video output.
+//! - The system bus controller: interrupt collection, the channel 2 and sort
+//!   DMA paths into the TA, the Maple peripheral bus, the G1 bus (boot ROM,
+//!   flash, GD-ROM) and the G2 bus (AICA, modem, expansion).
+//!
+//! A frame goes through four steps. (official \[1], \[2])
+//!
+//! 1. The program writes display lists into the TA FIFO, one list type at a
+//!    time: opaque, opaque modifier volume, translucent, translucent modifier
+//!    volume, punch-through. See `ta.rs`.
+//! 2. The TA converts each input primitive into an ISP/TSP parameter block in
+//!    texture memory, and appends an object-list entry to the object pointer
+//!    block of every 32 by 32 pixel tile the primitive's bounding box touches.
+//! 3. The program writes a region array: one entry per tile to render, with
+//!    the pointers to that tile's five object lists. See `region.rs`.
+//! 4. `STARTRENDER` makes the CORE walk the region array. For each tile the
+//!    image synthesis processor (ISP) resolves visibility per pixel from the
+//!    plane equations, the texture and shading processor (TSP) shades the
+//!    visible fragments, and the tile is written to the frame buffer or to a
+//!    texture.
+//!
+//! ## Register map
+//!
+//! Physical addresses in SH-4 area 0 and area 4. (official \[1] §2, §8)
+//!
+//! | Address | Block | Module |
+//! |---|---|---|
+//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `sb.rs` |
+//! | `005F6C00–005F6CFF` | Maple bus host | not in this skeleton |
+//! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
+//! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
+//! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
+//! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs` |
+//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `texture.rs` |
+//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `texture.rs` |
+//! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
+//! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `ta.rs` |
+//! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta.rs` |
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. Texture memory is two 4 MiB SDRAM banks. The 32-bit path sees bank 0 at
+//!    offsets `000000–3FFFFF` and bank 1 at `400000–7FFFFF`. The 64-bit path
+//!    interleaves them: 32-bit word `n` of the 64-bit view is word `n / 2` of
+//!    bank `n % 2`. Textures and parameters use the 64-bit view, frame
+//!    buffers use the 32-bit view. (official \[1] §2.4, confidence high)
+//! 2. The TA accepts input in units of 32 bytes. A 64-byte parameter is two
+//!    consecutive units. (official \[1] §3.4, confidence high)
+//! 3. A list is open from its first global parameter to its end-of-list
+//!    parameter, and each list type can be sent once per frame unless
+//!    `TA_LIST_CONT` continues the frame. (official \[1] §3.4, confidence
+//!    medium)
+//! 4. The CORE interrupt outputs feed `SB_ISTNRM` in `sb.rs`; Holly has no
+//!    interrupt register of its own inside the CORE block. (official \[1]
+//!    §8.4, confidence high)
+//! 5. Depth is a 32-bit floating-point `1/w` value compared per pixel; there
+//!    is no fixed-point depth buffer in memory. The rounding of the internal
+//!    depth is not documented (U-5223).
+//!
+//! ## Known unknowns
+//!
+//! - U-5220: reset values and field layouts this skeleton does not assert.
+//! - U-5221: floating colour with two volumes.
+//! - U-5222: mip-map level offsets for VQ and palette textures.
+//! - U-5223: internal depth and colour precision of the ISP and the TSP.
+//!
+//! ## References
+//!
+//! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
+//!    developer documentation: §2 "Memory map", §3 "CORE and TA", §8 "System
+//!    bus registers". Section titles are quoted from memory (confidence
+//!    medium on the numbering).
+//! 2. NEC / `VideoLogic`, *`PowerVR` Series 2 (`CLX2`) hardware
+//!    specification*, as summarised in reference 1.
+//! 3. Marcus Comstedt, *Dreamcast Programming*, public hardware notes:
+//!    "`PowerVR` registers", "Tile accelerator", "Twiddled textures".
+//!    <https://mc.pp.se/dc/>
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod core_regs;
+pub mod region;
+pub mod sb;
+pub mod ta;
+pub mod texture;
+
+/// Extracts `width` bits of `word` starting at bit `lo`.
+#[must_use]
+pub(crate) const fn bits(word: u32, lo: u32, width: u32) -> u32 {
+    (word >> lo) & ((1 << width) - 1)
+}
+
+/// Tests bit `n` of `word`.
+#[must_use]
+pub(crate) const fn bit(word: u32, n: u32) -> bool {
+    word & (1 << n) != 0
+}

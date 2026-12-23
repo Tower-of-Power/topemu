@@ -33,6 +33,7 @@ mod cheats;
 mod claims;
 mod debug;
 mod input;
+mod memory;
 mod movie;
 mod observe;
 mod palette;

@@ -1772,6 +1772,8 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "JALECO-JF-11" | "JALECO-JF-14" => (140, 0),
         "JALECO-JF-13" => (86, 0),
         "JALECO-JF-17" => (72, 0),
+        "UNL-8237" => (215, 0),
+        "UNL-8237A" => (215, 1),
         "UNL-Sachen-8259A" => (141, 0),
         "UNL-Sachen-8259B" => (138, 0),
         "UNL-Sachen-8259C" => (139, 0),
