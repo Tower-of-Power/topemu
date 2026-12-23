@@ -8,7 +8,11 @@ use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_cart::a7800::Controller;
 use top_time::{A7800Timebase as Clock, Time};
 
-use super::{A7800, BusMaster, Config, Input, System, decode::Decode, tests::configured};
+use super::{
+    A7800, A7800Ext, A7800StateExt, BusMaster, Config, Input, System,
+    decode::Decode,
+    tests::{configured, tamper},
+};
 use crate::SubmitError;
 
 const SWCHA: u16 = 0x0280;
@@ -39,9 +43,10 @@ fn submit(system: &mut System<A7800>, at: u64, input: Input) {
 
 fn poke(system: &mut System<A7800>, address: u16, data: u8) {
     let at = system.cut().edge;
-    let m = &mut system.machine.sys;
-    let cycle = Decode::new(m.bus.control, address, BusMaster::Sally, false);
-    m.transfer(cycle, address, Direction::Write(data), at);
+    tamper(system, |m| {
+        let cycle = Decode::new(m.bus.control, address, BusMaster::Sally, false);
+        m.transfer(cycle, address, Direction::Write(data), at);
+    });
 }
 
 fn peek(system: &System<A7800>, address: u16) -> u8 {
@@ -205,15 +210,16 @@ fn aim(offscreen: bool, trigger: bool) -> Input {
 /// empty display lists.
 fn gun_screen(background: u8) -> System<A7800> {
     let mut system = machine([Controller::LightGun, Controller::None], MARIA_ON);
-    let m = &mut system.machine.sys;
-    m.maria.write_register(0x2c, 0x18);
-    m.maria.write_register(0x30, 0);
-    m.maria.write_register(0x20, background);
-    m.maria.write_register(0x3c, 0x40);
-    for entry in 0..20 {
-        assert!(m.bus.ram.write(3 * entry, &[0x0f, 0x19, 0]));
-    }
-    assert!(m.bus.ram.write(0x100, &[0, 0]));
+    tamper(&mut system, |m| {
+        m.maria.write_register(0x2c, 0x18);
+        m.maria.write_register(0x30, 0);
+        m.maria.write_register(0x20, background);
+        m.maria.write_register(0x3c, 0x40);
+        for entry in 0..20 {
+            assert!(m.bus.ram.write(3 * entry, &[0x0f, 0x19, 0]));
+        }
+        assert!(m.bus.ram.write(0x100, &[0, 0]));
+    });
     system
 }
 
@@ -518,7 +524,7 @@ fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
     let boot = |config, eeprom: Option<&[u8]>| {
         let bios = vec![0xea; 4096];
         let payload = vec![0x5a; 32_768];
-        System::<A7800>::power_on_expanded(
+        A7800::power_on_expanded(
             config,
             &payload,
             Bios::synthetic(&bios),

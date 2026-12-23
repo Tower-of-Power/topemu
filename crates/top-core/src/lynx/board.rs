@@ -26,6 +26,7 @@ use top_suzy::{CartAccess, RamAccess, SpriteBusEvent, SpriteTrace, Suzy};
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
+    LynxExt,
     audio::{LynxMixer, PcmCapture},
     debug::{
         LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_CART_ACCESS, LYNX_APPLY_CPU_CYCLE,
@@ -33,25 +34,22 @@ use super::{
         LYNX_APPLY_PALETTE_WRITE, lynx_event_trace as ev_trace, lynx_guest_trace as guest,
         lynx_scb_trace as scb,
     },
+    owner::KEY,
     state::{LynxScalars, Parameters},
     video,
 };
 use crate::{
-    SubmitError, System,
-    exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
+    Composition, Exec, Execution, Resource, ResourceTable, SubmitError, System, TableKind,
 };
 
 pub(super) const HOST_SLOTS: usize = 32;
 const SUZY_MASTER: u8 = 1;
 pub(super) const POLICY: &[u8] = b"Lynx/CORE1/seed-v1/tie-v1/frame-cut-v1/mixer-v1";
-pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, POLICY)
-    });
-static EXACT: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+const EXACT: ResourceTable = ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+    top_state::xxh64(seed, POLICY)
+});
+pub(super) static TABLE: ResourceTable = EXACT;
+static AUDIT: ResourceTable = EXACT.with_audit();
 pub(super) const MAX_CYCLE: u64 = 20;
 
 pub enum Lynx {}
@@ -1157,22 +1155,22 @@ impl Bus {
             .expect("grant an unoccupied Lynx bus");
         run.count(|c| c.masters[0].cycles += 1);
         if X::OBSERVED && proposal.kind == AccessKind::Opcode {
-            if <X::Obs as top_bus::Observer>::CPU_REGISTERS
-                && let Some(observer) = run.exec.observer()
-            {
-                let r = cpu.registers();
-                observer.cpu_registers(
-                    0,
-                    u32::from(r.pc),
-                    [
-                        r.pc,
-                        u16::from(r.a),
-                        u16::from(r.x),
-                        u16::from(r.y),
-                        u16::from(r.s),
-                        u16::from(r.p),
-                    ],
-                );
+            if <X::Obs as Observer>::CPU_REGISTERS {
+                run.observe(|observer| {
+                    let r = cpu.registers();
+                    observer.cpu_registers(
+                        0,
+                        u32::from(r.pc),
+                        [
+                            r.pc,
+                            u16::from(r.a),
+                            u16::from(r.x),
+                            u16::from(r.y),
+                            u16::from(r.s),
+                            u16::from(r.p),
+                        ],
+                    );
+                });
             }
             // The cycle that completed at this edge retires the previous instruction.
             // Holding that retirement (ADR-0013 rule 1) shows the registers of the
@@ -1686,10 +1684,7 @@ fn wants_scb_facts<X: Exec>(run: &mut Execution<'_, X>) -> bool {
     X::OBSERVED
         && <X::Obs as Observer>::BUS_STREAMS
         && <X::Obs as Observer>::CYCLE_FACTS
-        && run
-            .exec
-            .observer()
-            .is_some_and(|observer| observer.wants_cycle_facts())
+        && run.observe(|observer| observer.wants_cycle_facts()) == Some(true)
 }
 
 fn emit_scb_trace<X: Exec>(
@@ -1874,7 +1869,7 @@ impl Composition for Lynx {
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
             TableKind::Fast | TableKind::Exact => &TABLE,
-            TableKind::Audit => &EXACT,
+            TableKind::Audit => &AUDIT,
         }
     }
 
@@ -2050,28 +2045,22 @@ fn run_ticks<P: Profile, X: Exec>(
 ) {
     if !X::OBSERVED {
         let mut sink = VideoPlaySink(video);
-        run_ticks_play(bus, cpu, run, config, at, run.stop_at, &mut sink);
+        run_ticks_play(bus, cpu, run, config, at, run.stop_at(), &mut sink);
         return;
     }
     let observe_audio = X::OBSERVED
         && <X::Obs as Observer>::BUS_STREAMS
         && !run.checking_ties()
-        && run
-            .exec
-            .observer()
-            .is_some_and(|obs| obs.wants_lynx_audio());
-    let observe_guest = X::OBSERVED
-        && run
-            .exec
-            .observer()
-            .is_some_and(|obs| obs.wants_lynx_guest_facts());
+        && run.observe(|obs| obs.wants_lynx_audio()) == Some(true);
+    let observe_guest =
+        X::OBSERVED && run.observe(|obs| obs.wants_lynx_guest_facts()) == Some(true);
     let mut observation = TickObservation {
         mikey: observe.mikey,
         events: observe.events,
         guest: observe_guest,
         audio: observe_audio.then(AudioObservation::default),
     };
-    while at < run.stop_at {
+    while at < run.stop_at() {
         let _ = bus.tick(cpu, run, at, config, video, &mut observation);
         if X::OBSERVED {
             run.verify_cut(at);
@@ -2497,18 +2486,18 @@ fn run_ticks_play<P: Profile, X: Exec, S: PlaySink>(
         .integrate_to_cached(at, bus.mikey.powered(), bus.pcm.levels());
 }
 
-impl System<Lynx> {
+impl Lynx {
     /// Resolve a byte buffer and power on a standalone model with a boot ROM.
     ///
     /// # Errors
     /// Refuses unresolved images, disabled BLL hack, unsupported hardware, and invalid state layouts.
-    pub fn lynx_power_on(
+    pub fn power_on(
         config: LynxConfig,
         boot: LynxBoot,
         image: &[u8],
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
-        Self::lynx_power_on_optional_boot(config, Some(boot), image, instance)
+    ) -> Result<System<Self>, LynxError> {
+        Self::power_on_optional_boot(config, Some(boot), image, instance)
     }
 
     /// Resolve a BLL `.o` (`BS93`) image and power on via `HACK-0029` without
@@ -2517,12 +2506,12 @@ impl System<Lynx> {
     /// # Errors
     /// Refuses non-BLL images (without boot ROM), invalid BLL bounds/headers,
     /// or strict mode (`config.bll_direct_load == false`).
-    pub fn lynx_power_on_bll(
+    pub fn power_on_bll(
         config: LynxConfig,
         image: &[u8],
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
-        Self::lynx_power_on_optional_boot(config, None, image, instance)
+    ) -> Result<System<Self>, LynxError> {
+        Self::power_on_optional_boot(config, None, image, instance)
     }
 
     /// Resolve a byte buffer and power on with an optional boot ROM (required
@@ -2531,14 +2520,14 @@ impl System<Lynx> {
     /// # Errors
     /// Refuses missing boot ROM on stock carts, disabled BLL hack, malformed images,
     /// unsupported hardware, and invalid state layouts.
-    pub fn lynx_power_on_optional_boot(
+    pub fn power_on_optional_boot(
         config: LynxConfig,
         boot: Option<LynxBoot>,
         image: &[u8],
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
+    ) -> Result<System<Self>, LynxError> {
         let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
-        Self::lynx_power_on_resolved_optional_boot(config, boot, &resolved, instance)
+        Self::power_on_resolved_optional_boot(config, boot, &resolved, instance)
     }
 
     /// Resolve and power on while enforcing an ADR-0005 integrity claim gate
@@ -2546,20 +2535,20 @@ impl System<Lynx> {
     ///
     /// # Errors
     /// Refuses BLL direct load (`HACK-0029`) unconditionally under all claims,
-    /// plus all errors of [`Self::lynx_power_on_optional_boot`].
-    pub fn lynx_power_on_for_claim(
+    /// plus all errors of [`Self::power_on_optional_boot`].
+    pub fn power_on_for_claim(
         config: LynxConfig,
         boot: Option<LynxBoot>,
         image: &[u8],
         claim: LynxClaim,
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
+    ) -> Result<System<Self>, LynxError> {
         let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
         check_lynx_claim(
             claim,
             matches!(resolved.boot_mode(), BootMode::BllDirectLoad { .. }),
         )?;
-        Self::lynx_power_on_resolved_optional_boot(config, boot, &resolved, instance)
+        Self::power_on_resolved_optional_boot(config, boot, &resolved, instance)
     }
 
     /// Power on using cartridge metadata already resolved by the caller.
@@ -2567,13 +2556,13 @@ impl System<Lynx> {
     ///
     /// # Errors
     /// Refuses disabled BLL hack, unsupported hardware, and invalid state layouts.
-    pub fn lynx_power_on_resolved(
+    pub fn power_on_resolved(
         config: LynxConfig,
         boot: LynxBoot,
         image: &Resolved<'_>,
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
-        Self::lynx_power_on_resolved_optional_boot(config, Some(boot), image, instance)
+    ) -> Result<System<Self>, LynxError> {
+        Self::power_on_resolved_optional_boot(config, Some(boot), image, instance)
     }
 
     /// Power on using already-resolved cartridge metadata and an optional boot ROM.
@@ -2584,12 +2573,12 @@ impl System<Lynx> {
     ///
     /// # Errors
     /// Refuses missing boot ROM on stock carts, disabled BLL hack, and invalid state layouts.
-    pub fn lynx_power_on_resolved_optional_boot(
+    pub fn power_on_resolved_optional_boot(
         config: LynxConfig,
         boot: Option<LynxBoot>,
         image: &Resolved<'_>,
         instance: NonZeroU64,
-    ) -> Result<Self, LynxError> {
+    ) -> Result<System<Self>, LynxError> {
         let (bll, boot) = match image.boot_mode() {
             BootMode::BllDirectLoad { load_addr, .. } => {
                 if !config.bll_direct_load {
@@ -2651,19 +2640,67 @@ impl System<Lynx> {
         };
         let mut synced = Synced::new(machine, instance, &identity).map_err(LynxError::State)?;
         synced.set_cut(Time::lynx(0));
-        Ok(Self::new(synced))
+        Ok(System::from_synced(synced))
+    }
+}
+
+impl LynxExt for System<Lynx> {
+    fn lynx_power_on(
+        config: LynxConfig,
+        boot: LynxBoot,
+        image: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on(config, boot, image, instance)
     }
 
-    /// Validate a BLL `.o` image strictly before any DRAM or register mutation,
-    /// then load it into this machine if valid and `HACK-0029` is enabled.
-    ///
-    /// On any validation or hack-policy error, live DRAM, CPU registers, Mikey
-    /// registers, and `MAPCTL` remain byte-for-byte untouched.
-    ///
-    /// # Errors
-    /// Refuses disabled `HACK-0029` or malformed/out-of-range BLL headers before mutation.
-    pub fn lynx_try_load_bll(&mut self, image: &[u8]) -> Result<(), LynxError> {
-        let config = self.machine.sys.parameters.config;
+    fn lynx_power_on_bll(
+        config: LynxConfig,
+        image: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on_bll(config, image, instance)
+    }
+
+    fn lynx_power_on_optional_boot(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on_optional_boot(config, boot, image, instance)
+    }
+
+    fn lynx_power_on_for_claim(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &[u8],
+        claim: LynxClaim,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on_for_claim(config, boot, image, claim, instance)
+    }
+
+    fn lynx_power_on_resolved(
+        config: LynxConfig,
+        boot: LynxBoot,
+        image: &Resolved<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on_resolved(config, boot, image, instance)
+    }
+
+    fn lynx_power_on_resolved_optional_boot(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &Resolved<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Lynx::power_on_resolved_optional_boot(config, boot, image, instance)
+    }
+
+    fn lynx_try_load_bll(&mut self, image: &[u8]) -> Result<(), LynxError> {
+        let config = self.machine().parameters.config;
         if !config.bll_direct_load {
             return Err(LynxError::DisabledHack(HackId::LynxBllDirectLoad));
         }
@@ -2679,20 +2716,18 @@ impl System<Lynx> {
             return Err(LynxError::CartridgeGeometry);
         };
         let at = self.cut().edge;
-        self.machine.sys.bus.bll = Some(BllProgram {
-            load_addr,
-            payload: Box::from(resolved.payload()),
-        });
-        self.machine.sys.cpu = MainCpu::bll(config.model, load_addr);
-        self.machine.sys.bus.reset_devices(config, at);
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).edit_with(LynxError::State, |machine| {
+            machine.bus.bll = Some(BllProgram {
+                load_addr,
+                payload: Box::from(resolved.payload()),
+            });
+            machine.cpu = MainCpu::bll(config.model, load_addr);
+            machine.bus.reset_devices(config, at);
+            Ok(((), true))
+        })
     }
 
-    /// Returns `Some(HackId::LynxBllDirectLoad)` when `HACK-0029` fired to boot
-    /// this machine via BLL `.o` direct load.
-    #[must_use]
-    pub const fn lynx_active_hack(&self) -> Option<HackId> {
+    fn lynx_active_hack(&self) -> Option<HackId> {
         if self.lynx_bll_active() {
             Some(HackId::LynxBllDirectLoad)
         } else {
@@ -2700,161 +2735,127 @@ impl System<Lynx> {
         }
     }
 
-    /// True when this machine booted via BLL `.o` direct load (`HACK-0029`).
-    #[must_use]
-    pub const fn lynx_bll_active(&self) -> bool {
-        self.machine.sys.parameters.bll_active
+    fn lynx_bll_active(&self) -> bool {
+        self.machine().parameters.bll_active
     }
 
-    /// Check whether this machine's boot mode is admitted under `claim`.
-    ///
-    /// # Errors
-    /// Refuses BLL `.o` direct load unconditionally under `Hardcore`, `Ranked`, and `Verify`.
-    pub const fn lynx_check_claim(&self, claim: LynxClaim) -> Result<(), LynxError> {
+    fn lynx_check_claim(&self, claim: LynxClaim) -> Result<(), LynxError> {
         check_lynx_claim(claim, self.lynx_bll_active())
     }
 
-    /// True when EEPROM or persistent RAM has unconfirmed durable changes.
-    #[must_use]
-    pub const fn lynx_battery_dirty(&self) -> bool {
-        self.machine.sys.bus.cart.battery_dirty()
+    fn lynx_battery_dirty(&self) -> bool {
+        self.machine().bus.cart.battery_dirty()
     }
 
-    /// Monotonic generation token of the current dirty durable save state.
-    #[must_use]
-    pub const fn lynx_dirty_generation(&self) -> Option<u64> {
-        self.machine.sys.bus.cart.dirty_generation()
+    fn lynx_dirty_generation(&self) -> Option<u64> {
+        self.machine().bus.cart.dirty_generation()
     }
 
-    /// Export a detached snapshot of dirty EEPROM and/or persistent RAM bytes
-    /// for confirmed host persistence.
-    #[must_use]
-    pub fn lynx_durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
-        self.machine.sys.bus.cart.durable_snapshot()
+    fn lynx_durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
+        self.machine().bus.cart.durable_snapshot()
     }
 
-    /// Confirm that the host writer durably flushed `generation`.
-    pub fn lynx_confirm_saved(&mut self, generation: u64) -> bool {
-        self.machine.sys.bus.cart.confirm_saved(generation)
+    fn lynx_confirm_saved(&mut self, generation: u64) -> bool {
+        // Host save bookkeeping, outside the canonical state.
+        self.access(&KEY)
+            .with_auxiliary(|machine| machine.bus.cart.confirm_saved(generation))
     }
 
-    /// Import a raw `.e2p` EEPROM save image (`None` initializes blank `$FF`).
-    ///
-    /// # Errors
-    /// Rejects absent EEPROM or oversized `.e2p` files without mutating live data.
-    pub fn lynx_import_eeprom(
+    fn lynx_import_eeprom(
         &mut self,
         data: Option<&[u8]>,
     ) -> Result<Option<SaveWarning>, LynxSaveError> {
-        self.machine.sys.bus.cart.import_eeprom(data)
+        // Host save media, so it keeps the debugger's history.
+        self.access(&KEY)
+            .drive(|machine| machine.bus.cart.import_eeprom(data))
     }
 
-    /// Import a raw Bank-1 NVRAM / `LNX2` persistent RAM image (`None` initializes
-    /// to `$00` for Bank-1 NVRAM or `$FF` for `LNX2` persistent RAM).
-    ///
-    /// # Errors
-    /// Rejects absent persistent RAM or oversized save files without mutating live data.
-    pub fn lynx_import_nvram(
+    fn lynx_import_nvram(
         &mut self,
         data: Option<&[u8]>,
     ) -> Result<Option<SaveWarning>, LynxSaveError> {
-        self.machine.sys.bus.cart.import_nvram(data)
+        // Host save media, so it keeps the debugger's history.
+        self.access(&KEY)
+            .drive(|machine| machine.bus.cart.import_nvram(data))
     }
 
-    /// Read-only view of the mounted serial EEPROM array, if fitted.
-    #[must_use]
-    pub fn lynx_eeprom_bytes(&self) -> Option<&[u8]> {
-        self.machine.sys.bus.cart.eeprom_bytes()
+    fn lynx_eeprom_bytes(&self) -> Option<&[u8]> {
+        self.machine().bus.cart.eeprom_bytes()
     }
 
-    #[must_use]
-    pub const fn lynx_config(&self) -> LynxConfig {
-        self.machine.sys.parameters.config
+    fn lynx_config(&self) -> LynxConfig {
+        self.machine().parameters.config
     }
 
-    #[must_use]
-    pub fn lynx_registers(&self) -> Registers {
-        self.machine.sys.cpu.registers()
+    fn lynx_registers(&self) -> Registers {
+        self.machine().cpu.registers()
     }
 
-    #[must_use]
-    pub fn lynx_peek(&self, address: u16) -> u8 {
-        self.machine.sys.bus.peek(address)
+    fn lynx_peek(&self, address: u16) -> u8 {
+        self.machine().bus.peek(address)
     }
 
-    #[must_use]
-    pub fn lynx_ram(&self) -> &[u8] {
-        self.machine.sys.bus.dram.bytes()
+    fn lynx_ram(&self) -> &[u8] {
+        self.machine().bus.dram.bytes()
     }
 
-    /// Change physical DRAM without touching devices overlaid by MAPCTL.
-    ///
-    /// # Panics
-    /// Panics if the machine was constructed without its 64 KiB DRAM.
-    pub fn lynx_write_dram(&mut self, address: u16, value: u8) {
-        assert!(self.machine.sys.bus.dram.set(usize::from(address), value));
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    fn lynx_write_dram(&mut self, address: u16, value: u8) {
+        let _ = self.access(&KEY).edit(|machine| {
+            assert!(machine.bus.dram.set(usize::from(address), value));
+            Ok::<_, StateError>(((), true))
+        });
     }
 
-    /// Install physical ROM byte replacements atomically. An empty set
-    /// restores the original cartridge bytes.
-    pub fn lynx_patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
-        let changed = self.machine.sys.bus.cart.patch_rom(writes);
-        if changed {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        changed
+    fn lynx_patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
+        self.access(&KEY)
+            .edit(|machine| {
+                let changed = machine.bus.cart.patch_rom(writes);
+                Ok::<_, StateError>((changed, changed))
+            })
+            .unwrap_or(false)
     }
 
-    /// Current physical cartridge NVRAM, in save-file bank order.
-    #[must_use]
-    pub fn lynx_nvram_bytes(&self) -> Box<[u8]> {
-        self.machine.sys.bus.cart.export_nvram_raw()
+    fn lynx_nvram_bytes(&self) -> Box<[u8]> {
+        self.machine().bus.cart.export_nvram_raw()
     }
 
-    /// True if the boot image passed the stock firmware preflight.
-    #[must_use]
-    pub fn lynx_stock_boot(&self) -> bool {
-        self.machine
-            .sys
+    fn lynx_stock_boot(&self) -> bool {
+        self.machine()
             .bus
             .boot
             .as_ref()
             .is_some_and(|boot| boot.stock)
     }
 
-    /// Guest left-handed input inversion at this cut.
-    #[must_use]
-    pub fn lynx_left_hand(&self) -> bool {
-        self.machine.sys.bus.suzy.left_hand()
+    fn lynx_left_hand(&self) -> bool {
+        self.machine().bus.suzy.left_hand()
     }
 
-    /// Apply a power cycle at the exclusive cut without advancing the clock.
-    pub fn lynx_reset(&mut self) {
+    fn lynx_reset(&mut self) {
         let at = self.cut().edge;
-        let machine = &mut self.machine.sys;
-        let config = machine.parameters.config;
-        machine.cpu = match &machine.bus.bll {
-            Some(program) => MainCpu::bll(config.model, program.load_addr),
-            None => MainCpu::cold(config),
-        };
-        machine.bus.board.inputs = [None; HOST_SLOTS];
-        machine.bus.reset_devices(config, at);
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        let _ = self.access(&KEY).edit(|machine| {
+            let config = machine.parameters.config;
+            machine.cpu = match &machine.bus.bll {
+                Some(program) => MainCpu::bll(config.model, program.load_addr),
+                None => MainCpu::cold(config),
+            };
+            machine.bus.board.inputs = [None; HOST_SLOTS];
+            machine.bus.reset_devices(config, at);
+            Ok::<_, StateError>(((), true))
+        });
     }
 
-    /// # Errors
-    /// Rejects foreign or past ticks and a full input queue.
-    pub fn submit_lynx(&mut self, at: Time, input: LynxInput) -> Result<(), SubmitError> {
+    fn submit_lynx(&mut self, at: Time, input: LynxInput) -> Result<(), SubmitError> {
         if !LynxTimebase.is_live(at) || at.edge == u64::MAX {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        self.machine.sys.queue_input(at, input)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| machine.queue_input(at, input),
+        )
     }
 }
 
@@ -2890,24 +2891,27 @@ mod guest_sleep_tests {
     use core::num::NonZeroU64;
 
     use super::*;
+    use crate::lynx::tests::tamper;
 
     #[test]
     fn lynx_guest_sleep_requires_an_active_sleep_without_irq_or_suzy_work() {
         let image = [0x80, 8, 2, 0, 0, 12, b'B', b'S', b'9', b'3', 0x80, 0xfe];
         let mut system =
             System::lynx_power_on_bll(LynxConfig::default(), &image, NonZeroU64::MIN).unwrap();
-        let bus = &mut system.machine.sys.bus;
-        // The modeled CPUSLEEP strobe checks Suzy eligibility. Inject the
-        // sleeping latch directly through Mikey to exercise the state the
-        // watchdog is meant to catch, with Suzy idle on the board.
-        bus.mikey.write(0x90, 0, false); // SDONEACK clears power-on done latch.
-        bus.mikey.write(0x91, 0, true);
-        assert!(bus.sleep_without_wake_source());
+        tamper(&mut system, |machine| {
+            let bus = &mut machine.bus;
+            // The modeled CPUSLEEP strobe checks Suzy eligibility. Inject the
+            // sleeping latch directly through Mikey to exercise the state the
+            // watchdog is meant to catch, with Suzy idle on the board.
+            bus.mikey.write(0x90, 0, false); // SDONEACK clears power-on done latch.
+            bus.mikey.write(0x91, 0, true);
+            assert!(bus.sleep_without_wake_source());
 
-        bus.mikey.write(0x8c, 0x40, false); // RX IRQ enabled, no IRQ pending.
-        assert!(!bus.sleep_without_wake_source());
-        bus.mikey.write(0x8c, 0, false);
-        bus.mikey.suzy_done();
-        assert!(!bus.sleep_without_wake_source());
+            bus.mikey.write(0x8c, 0x40, false); // RX IRQ enabled, no IRQ pending.
+            assert!(!bus.sleep_without_wake_source());
+            bus.mikey.write(0x8c, 0, false);
+            bus.mikey.suzy_done();
+            assert!(!bus.sleep_without_wake_source());
+        });
     }
 }

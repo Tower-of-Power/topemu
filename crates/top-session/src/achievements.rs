@@ -580,7 +580,7 @@ mod tests {
         use core::num::{NonZeroU8, NonZeroU64};
         use top_core::{
             cartridge::lynx::{ResolveOptions, resolve},
-            lynx::{LynxBoot, LynxConfig, LynxModel},
+            lynx::{LynxBoot, LynxConfig, LynxExt, LynxModel, LynxRunExt},
         };
         use top_host_api::{
             AchievementConsole, AchievementMemory, CoreSession, ExecutionPhase, HostEvent,

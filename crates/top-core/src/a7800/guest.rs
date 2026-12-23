@@ -153,7 +153,7 @@ mod tests {
     use top_time::Time;
 
     use super::*;
-    use crate::a7800::{BoardEvent, FrameEnd, tests::fixture};
+    use crate::a7800::{A7800Ext, BoardEvent, FrameEnd, tests::fixture};
 
     #[test]
     fn guest_subscription_observes_committed_fallback_without_changing_the_cut() {
@@ -183,7 +183,7 @@ mod tests {
     fn guest_ram_resolves_board_and_riot_aliases_but_excludes_device_registers() {
         let mut system = fixture(A7800TimingProfile::Ntsc, &[0xa9, 2, 0x85, 1, 0xea]);
         system.a7800_run_until(Time::a7800(2_000)).unwrap();
-        let bus = &system.machine.sys.bus;
+        let bus = &system.machine().bus;
         let storage = |address| {
             let decode = Decode::new(bus.control, address, BusMaster::Sally, true);
             bus.guest_storage(decode, BusMaster::Sally, true)
