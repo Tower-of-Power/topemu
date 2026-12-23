@@ -6,7 +6,7 @@
 //! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::convert::Infallible;
 use core::num::NonZeroU64;
 

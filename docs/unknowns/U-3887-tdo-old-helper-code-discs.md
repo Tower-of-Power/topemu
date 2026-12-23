@@ -3,7 +3,7 @@ system: tdo
 component: "Disc boot records"
 question: "Do discs with boot record `0x0F` but not `0x10` boot when no helper code is loaded?"
 impact: low
-impact_note: "three of 465 surveyed discs"
+impact_note: "three of 622 surveyed discs"
 filed_from: "[boot specification](../specs/3do-open-firmware-boot.md) (issue #905)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -23,7 +23,7 @@ The payload of the old component is unusable, so the loader can only leave it ou
 
 ## What the references say
 
-`trapexit/portfolio_os@bee7b0c8e4287083c73cb5497b658880c9e7af8e`, `src/dipir/cdromdipir.c:886-1038` (`official (vendor source)`): stock takes the functions out of the disc's kernel at fixed positions. The [disc survey](../research/tdo-boot-survey.md) found three such discs in 465. All carry kernel 0.0, which did not call the helper code during its first 3 million instructions.
+`trapexit/portfolio_os@bee7b0c8e4287083c73cb5497b658880c9e7af8e`, `src/dipir/cdromdipir.c:886-1038` (`official (vendor source)`): stock takes the functions out of the disc's kernel at fixed positions. The [disc survey](../research/tdo-boot-survey.md) found three such discs in 622. All carry kernel 0.0, which did not call the helper code during its first 3 million instructions.
 
 ## How it could be settled
 
