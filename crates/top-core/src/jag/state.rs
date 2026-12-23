@@ -15,7 +15,7 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
+    ExecutionProfile, Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
     board::BoardState,
     bus::BusState,
     cart::{self, Cartridge},
@@ -23,9 +23,10 @@ use super::{
     drive::DriveState,
     firmware::{Console, Firmware, Image},
     gpu, jerry,
-    machine::{DSP, GPU, POLICY, cpu_config},
+    machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     nvm::{MemoryTrack, NvmState},
     op,
+    play::{self, PLAY_EPOCH_BASE},
     ports::Ports,
     sideload::Sideload,
     tom::Tom,
@@ -61,6 +62,17 @@ pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 
 /// Stable File identity field that includes resolved machine options.
 pub const STATE_SETTINGS: &str = "board, firmware and grid";
+/// Refusal key for a Jaguar File that requires the Exact profile.
+pub const STATE_REQUIRES_EXACT: &str = "Jaguar state requires Exact";
+/// Refusal key for a Jaguar File that requires the Play profile.
+pub const STATE_REQUIRES_PLAY: &str = "Jaguar state requires Play";
+/// Refusal key for a Jaguar File that requires an earlier Play build.
+pub const STATE_REQUIRES_OLDER_PLAY: &str = "Jaguar state requires an earlier Play build";
+
+// The first published Play File epoch used the same fingerprint recipe.
+const FIRST_PLAY_EPOCH: u32 = 19;
+// Exact skips the legacy Play epoch and stays below the Play range.
+const _: () = assert!(EPOCH != FIRST_PLAY_EPOCH && EPOCH < PLAY_EPOCH_BASE);
 
 pub struct Parameters {
     pub(super) profile: Profile,
@@ -164,15 +176,19 @@ impl Parameters {
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
+        self.fingerprint_for(self.options.execution, play::epoch(self.options.execution))
+    }
+
+    fn fingerprint_for(&self, profile: ExecutionProfile, epoch: u32) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
-        if self.options.execution == super::ExecutionProfile::Play {
+        if profile == ExecutionProfile::Play {
             hash.update(b"jag/play");
-            hash.update(super::play::PLAY_BEHAVIOUR_EPOCH.to_be_bytes());
-            hash.update(super::play::SCHEDULE_VERSION.to_be_bytes());
-            hash.update(super::play::TURN_CLOCKS.to_be_bytes());
+            hash.update(epoch.to_be_bytes());
+            hash.update(play::SCHEDULE_VERSION.to_be_bytes());
+            hash.update(play::TURN_CLOCKS.to_be_bytes());
         }
         for medium in &self.media {
             hash.update(medium.hash);
@@ -184,9 +200,13 @@ impl Parameters {
     }
 
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        self.with_identity_at(play::epoch(self.options.execution), f)
+    }
+
+    fn with_identity_at<T>(&self, release: u32, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
-            release: super::play::epoch(self.options.execution),
+            release,
             power: PowerOn {
                 seed: self.seed,
                 profile: file::FillProfile::Zeros,
@@ -495,8 +515,8 @@ impl Stateful for JagMachine {
         let s = &s.base;
         let period = config.grid.system_period().get();
         let next = cut.edge.div_ceil(period).saturating_mul(period);
-        let play_lead = if config.options.execution == super::ExecutionProfile::Play {
-            super::play::MAX_RISC_LEAD
+        let play_lead = if config.options.execution == ExecutionProfile::Play {
+            play::MAX_RISC_LEAD
         } else {
             0
         };
@@ -759,6 +779,30 @@ impl System<Jag> {
             sideload: src.sideload,
             discs: src.discs.clone(),
         };
+        let incoming_epoch = file::image_epoch(bytes)?;
+        let file_profile =
+            if incoming_epoch == FIRST_PLAY_EPOCH || incoming_epoch >= PLAY_EPOCH_BASE {
+                ExecutionProfile::Play
+            } else {
+                ExecutionProfile::Exact
+            };
+        if incoming_epoch > play::epoch(file_profile) {
+            return Err(Error::Newer);
+        }
+        let older_play =
+            file_profile == ExecutionProfile::Play && incoming_epoch < play::epoch(file_profile);
+        if older_play || file_profile != src.options.execution {
+            let fingerprint = params.fingerprint_for(file_profile, incoming_epoch);
+            params.with_identity_at(incoming_epoch, |id| {
+                file::validate_identity(bytes, id, fingerprint, &mut tools.directory)
+            })?;
+            let required = match file_profile {
+                ExecutionProfile::Exact => STATE_REQUIRES_EXACT,
+                ExecutionProfile::Play if older_play => STATE_REQUIRES_OLDER_PLAY,
+                ExecutionProfile::Play => STATE_REQUIRES_PLAY,
+            };
+            return Err(StateError::IncompatibleOption(required).into());
+        }
         let report = params.with_identity(|id| {
             file::decode_checked(
                 &mut self.machine,
@@ -773,6 +817,43 @@ impl System<Jag> {
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(report)
     }
+}
+
+#[cfg(test)]
+pub(super) fn file_at_epoch(system: System<Jag>, epoch: u32) -> Vec<u8> {
+    use core::num::NonZeroU64;
+    use top_state::{MachineIdentity, Synced};
+
+    use crate::{TableKind, exec::Composition};
+
+    let mut tools = system.jag_file_tools().unwrap();
+    let mut bytes = alloc::vec![0; tools.bound];
+    let cut = system.cut();
+    let machine = system.machine.sys;
+    let params = &machine.params;
+    let fingerprint = params.fingerprint_for(params.options.execution, epoch);
+    let mut historical = Synced::new(
+        machine,
+        NonZeroU64::MIN,
+        &MachineIdentity {
+            fingerprint,
+            behaviour_epoch: epoch,
+            tables: Jag::table(TableKind::Fast).fingerprint(),
+            continuations: &crate::cpu_identity::continuation_identity(),
+            host_event_capacity: 1,
+        },
+    )
+    .unwrap();
+    historical.set_cut(cut);
+    let len = historical
+        .sys
+        .params
+        .with_identity_at(epoch, |id| {
+            file::encode(&historical, id, &mut bytes, &mut tools.scratch)
+        })
+        .unwrap();
+    bytes.truncate(len);
+    bytes
 }
 
 #[cfg(test)]

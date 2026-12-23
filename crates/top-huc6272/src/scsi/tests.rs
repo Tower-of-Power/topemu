@@ -206,7 +206,7 @@ fn paced_read_and_restore_with_ack_held_mid_sector() {
 
     let mut wire = Vec::new();
     drive.state().put(&mut Writer(&mut wire));
-    let mut state = DriveState::default();
+    let mut state = CdDrive::power_on().state();
     state.get(&mut wire.as_slice()).unwrap();
     let mut restored = CdDrive::power_on();
     restored.restore(state, drive.buffer()).unwrap();

@@ -374,7 +374,12 @@ fn synthetic_fds_disk(sides: usize, headered: bool) -> Vec<u8> {
         image[..4].copy_from_slice(b"FDS\x1a");
         image[4] = u8::try_from(sides).expect("bounded FDS sides");
     }
-    for (index, side) in image[offset..].chunks_exact_mut(SIDE_LEN).enumerate() {
+    for (index, side) in image[offset..]
+        .as_chunks_mut::<SIDE_LEN>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         side[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
         side[16] = u8::try_from(index).expect("bounded FDS side index");
         side[56] = 2;
@@ -385,7 +390,7 @@ fn synthetic_fds_disk(sides: usize, headered: bool) -> Vec<u8> {
 fn synthetic_qd_disk(sides: usize) -> Vec<u8> {
     const SIDE_LEN: usize = 65_536;
     let mut image = vec![0u8; sides * SIDE_LEN];
-    for (index, side) in image.chunks_exact_mut(SIDE_LEN).enumerate() {
+    for (index, side) in image.as_chunks_mut::<SIDE_LEN>().0.iter_mut().enumerate() {
         side[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
         side[16] = u8::try_from(index).expect("bounded QD side index");
         side[58] = 2;

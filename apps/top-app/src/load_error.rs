@@ -661,6 +661,18 @@ impl Problem {
         use top_runtime::firmware::S32xCdFirmwareError as Error;
         use top_runtime::mdcd::cd_region_label;
 
+        if let Error::InvalidDump { slot, source } = &error
+            && crate::bios::is_missing_choice(source)
+        {
+            return Self {
+                firmware: true,
+                firmware_system: Some(top_ui::game_list::System::X32Cd),
+                ..Self::new(
+                    source.to_string(),
+                    format!("Missing firmware slot {}", slot.key()),
+                )
+            };
+        }
         let (kind, detail, firmware) = match error {
             Error::Missing(slot) => (
                 X32CdFirmwareProblem::Missing(slot),

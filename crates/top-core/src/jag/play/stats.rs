@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host-side measurements of the exact slot schedule entered from Play.
+//! Host-side measurements of timed work entered from Play.
 
 use top_tom::blitter::BurstRefusal;
 
@@ -22,6 +22,47 @@ pub struct BlitterFallbackCount {
     /// one. Bus transfers contribute grant through release, including split
     /// beats. Inline prefixes, arbitration wait and collision pauses are excluded.
     pub system_ticks: u64,
+}
+
+/// Host diagnostics for timed work entered from the Play schedule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayFallbackStats {
+    pub blitter: BlitterFallbackStats,
+    pub object_processor: OpFallbackStats,
+    pub cpu: CpuFallbackStats,
+}
+
+/// HDB passes left partly or wholly to the timed engine. Each pass counts once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpFallbackStats {
+    /// An existing OP token or shared bus reservation prevented handoff.
+    pub bus_unavailable: u64,
+    /// The next HDB could not be calculated from the current raster setup.
+    pub no_hdb_budget: u64,
+    /// The current phrase targeted a device requiring timed service.
+    pub bus_target: u64,
+    /// The available budget ran out before STOP or suspension.
+    pub hdb_budget: u64,
+}
+
+/// Eligible system edges serviced through the timed CPU paths in Play.
+/// These count calls, including a drain or poll that retires no instruction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CpuFallbackStats {
+    /// 68000 work with an exact bus request, grant or receipt in flight.
+    pub m68k_bus: u64,
+    /// 68000 work seeking the development sideload's ready PC.
+    pub m68k_sideload: u64,
+    /// GPU edges that needed the exact pipeline or guest single-step.
+    pub gpu_pipeline: u64,
+    /// DSP edges that needed the exact pipeline or guest single-step.
+    pub dsp_pipeline: u64,
+}
+
+#[derive(Default)]
+pub(in crate::jag) struct PlayCounters {
+    pub object_processor: OpFallbackStats,
+    pub cpu: CpuFallbackStats,
 }
 
 impl BlitterFallbackStats {
