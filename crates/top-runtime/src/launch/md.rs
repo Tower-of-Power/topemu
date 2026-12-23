@@ -8,6 +8,7 @@ use std::{fmt, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
 use top_core::cartridge::Format;
+use top_host_api::entry_binds;
 use top_session::{DebugSession, MdLoadError, MdSettings};
 use top_workbench::{BenchMovie, Console, Manifest, SeatManifest};
 
@@ -104,7 +105,7 @@ pub fn from_manifest(
     settings.detect_region(region);
     // What this build does not know is found by the comparison below, which
     // names it.
-    for entry in row.entries.iter().filter(|entry| movie::binds(entry.class)) {
+    for entry in row.entries.iter().filter(|entry| entry_binds(entry)) {
         let _ = settings.select(&entry.id, &entry.value);
     }
     let board = console.boot.iter().find(|(key, _)| key == BOARD);
@@ -221,7 +222,7 @@ mod tests {
         let entry = row
             .entries
             .iter_mut()
-            .find(|entry| movie::binds(entry.class))
+            .find(|entry| entry_binds(entry))
             .unwrap();
         entry.id = "of_another_build".into();
         assert_eq!(

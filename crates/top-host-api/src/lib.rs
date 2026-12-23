@@ -22,7 +22,8 @@ pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
 pub use debug::*;
 pub use entries::{
-    IntegrityClaim, cheat_entry, entry_list, entry_list_with, patch_entry, refused_class,
+    IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
+    refused_class,
 };
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
