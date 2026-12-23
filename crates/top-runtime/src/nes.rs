@@ -430,6 +430,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (118, _) => "TxSROM",
         (119, _) => "TQROM",
         (140, _) => "Jaleco JF-11/14",
+        (148, _) => "Tengen 800008 / Sachen SA-008-A",
         (154, _) => "Namco 3453",
         (180, _) => "HVC-UNROMA",
         (184, _) => "Sunsoft-1",
