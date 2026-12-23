@@ -15,7 +15,7 @@ from pathlib import Path
 
 EXTENSIONS = {".nes", ".unf", ".unif", ".fds", ".qd", ".nsf", ".nsfe"}
 TIMINGS = ("NTSC", "PAL", "Multi-region", "Dendy")
-CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206}
+CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 155, 206}
 EXPANSION_AUDIO = {5, 19, 24, 26, 85}
 IMPLEMENTED_TIER_2 = {
     13,
