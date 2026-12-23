@@ -107,16 +107,17 @@ U-0532).
 
 ## Optional SVP enhancement
 
-[HACK-0021](../hacks/HACK-0021-svp-clock-multiplier.md) registers the Play-only
-**SVP clock multiplier**: 1× (hardware, default/off), 1.5×, 2×, 3× and 4×.
+[HACK-0021](../hacks/HACK-0021-svp-clock-multiplier.md) is the Play-only
+optional enhancement **SVP clock multiplier** (`status = "enhancement"`, not
+debt): 1× (hardware, default/off), 1.5×, 2×, 3× and 4×.
 It deliberately accelerates only SSP1601 clocks. ROM/DRAM wait states are
 counted in SSP clocks and therefore scale with the multiplier: a 5-clock ROM
 fetch takes approximately 9 MD master ticks at 4× instead of 35. The MD master
 timeline and arbitration against MD reservations are unchanged. Strict hardware
 mode forces 1×; Global Exact and integrity mode refuse an accelerated machine. Every
 non-default value is bound to the machine and File identities. It is an
-intentional enhancement with no hardware hypothesis to settle, so it stays
-registered, and #2260 tracks the option itself; baseline SVP timing is tracked by
+intentional enhancement with no hardware hypothesis to settle, so it keeps its
+id and gate without an open issue; baseline SVP timing is tracked by
 [U-0194](../unknowns/U-0194-md-svp-clock-shared-access.md).
 
 ## XBAND disconnected modem
