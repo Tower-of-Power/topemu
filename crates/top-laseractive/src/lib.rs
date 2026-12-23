@@ -2,7 +2,7 @@
 //! Pioneer `LaserActive` player: the `LaserDisc` drive that every PAC plugs into.
 //!
 //! The player is hardware of its own, not part of a console. The Sega PAC
-//! (`top-mld`) and the NEC PAC (`top-core::pce::ld`) both drive it.
+//! (`top-mld`) and the NEC PAC (`top-pce::ld`) both drive it.
 //!
 //! - [`transport`]: pickup position, seeks, playback modes and stops.
 //! - [`media`]: one disc side with its digital, analog and field-code streams,

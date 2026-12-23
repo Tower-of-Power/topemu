@@ -4,7 +4,7 @@ component: "Drive sense and media"
 question: "Which status and sense values do each mechanism and System Card see during a tray change, missing disc, bad CDB, invalid LBA or unreadable sector?"
 impact: medium
 impact_note: "firmware error and disc-change paths."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1663: CD sense, media change and unsupported requests
 
@@ -18,7 +18,7 @@ A wrong length or check-condition status can stall the BIOS error path or alter 
 
 ## What the references say
 
-Mednafen pce implements REQUEST SENSE and carries NEC-style status and sense. Mesen2 omits REQUEST SENSE, accepts some invalid requests with Good and leaves some unrecognized TOC modes waiting. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Mednafen pce implements REQUEST SENSE and carries NEC-style status and sense. Mesen2 omits REQUEST SENSE, accepts some invalid requests with Good and leaves some unrecognized TOC modes waiting. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

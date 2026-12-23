@@ -10,7 +10,7 @@ impact_note: matters after a soft reset
 
 - System — `pce`
 - Impact — low
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirk 2
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirk 2
 
 ## Question
 

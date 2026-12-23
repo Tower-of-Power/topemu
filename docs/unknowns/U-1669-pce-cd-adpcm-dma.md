@@ -4,7 +4,7 @@ component: "CD-to-ADPCM DMA"
 question: "When can D0 be armed, when does it clear, and how does DMA arbitrate against an occupied ADPCM write slot?"
 impact: high
 impact_note: "streaming and queued write recovery."
-filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-pce/src/cd.rs) (#493)"
 ---
 # U-1669: CD-to-ADPCM DMA start, arbitration and auto-clear
 
@@ -18,7 +18,7 @@ Some titles stream across data blocks using D1 and some use D0 for a shorter tra
 
 ## What the references say
 
-Mesen2 checks remaining queue bytes, uses 20 service ticks before taking the byte and clears D0 as its queue empties. Mednafen clears D0 after ACK expires and C/D becomes high. The revisions and source locations are listed in the [CD interface specification](../../crates/top-core/src/pce/cd.rs).
+Mesen2 checks remaining queue bytes, uses 20 service ticks before taking the byte and clears D0 as its queue empties. Mednafen clears D0 after ACK expires and C/D becomes high. The revisions and source locations are listed in the [CD interface specification](../../crates/top-pce/src/cd.rs).
 
 ## How it could be settled
 

@@ -21,9 +21,12 @@
 extern crate alloc;
 
 pub mod cd;
+pub mod clock;
 pub mod decode;
 mod error;
+pub mod expansion;
 pub mod input;
+pub mod ld;
 pub mod port;
 pub mod profile;
 pub mod sound;

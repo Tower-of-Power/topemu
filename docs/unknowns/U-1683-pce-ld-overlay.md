@@ -10,7 +10,7 @@ impact_note: affects fades and overlays
 
 - System — `pce`
 - Impact — medium
-- Source keys and contract — [pac-ld](../../crates/top-core/src/pce/ld.rs) quirks 18–20
+- Source keys and contract — [pac-ld](../../crates/top-pce/src/ld.rs) quirks 18–20
 
 ## Question
 
