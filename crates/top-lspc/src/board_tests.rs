@@ -440,12 +440,14 @@ fn palette_storage_does_not_depend_on_the_grid() {
     for chip in [&mut cd, &mut other] {
         chip.palette_word_write(0x10, 0x4f00);
         cd_byte_write(chip, 0x13, 0xaa);
+        strobed_byte_write(chip, 0x15, 0x5a);
         chip.select_bank(true);
         chip.palette_dma_write(0x2020, 0x8000);
     }
     assert_eq!(cd.palette_bytes(), other.palette_bytes());
     assert_eq!(cd.palette_bytes()[0x10..0x12], [0x4f, 0x00]);
-    assert_eq!(cd.palette_bytes()[0x12..0x14], [0x00, 0xaa]);
+    assert_eq!(cd.palette_bytes()[0x12..0x14], [0xaa, 0xaa]);
+    assert_eq!(cd.palette_bytes()[0x14..0x16], [0x00, 0x5a]);
     assert_eq!(cd.palette_bytes()[0x2020..0x2022], [0x80, 0x00]);
 }
 
