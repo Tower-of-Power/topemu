@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
-out=$(realpath -m "${1:?pass a scratch directory}")
+out=${1:?pass a scratch directory}
+[[ $out == /* ]] || out=$PWD/$out
 mkdir -p "$out"
 cd "$(dirname "$0")"
 md=${CROSS:-m68k-elf-}
