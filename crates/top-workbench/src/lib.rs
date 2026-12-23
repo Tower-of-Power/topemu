@@ -69,6 +69,12 @@
 //!
 //! All of it is logged, so a replay lines the machines up the same way.
 //!
+//! ## Movies
+//!
+//! A [`BenchMovie`] is the one recording format of every family (ADR-0042). A
+//! single game is a bench of one seat. [`Recorder`] and [`Player`] need no
+//! [`Bench`], so a driver that runs one machine by itself uses the same two.
+//!
 //! ## Not here
 //!
 //! Cables are fitted at power-on only (§2.7, C7), and a value that a cable
@@ -81,11 +87,15 @@ extern crate alloc;
 
 mod bench;
 mod cable;
+mod evidence;
 mod file;
 mod identity;
 mod instant;
 mod log;
+mod manifest;
 mod movie;
+mod player;
+mod recorder;
 mod router;
 mod seat;
 mod wire;
@@ -95,6 +105,7 @@ pub use bench::{
     Refusal, RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
 };
 pub use cable::{Cable, CableError, Fitting, Levels, Schedule};
+pub use evidence::{Anchor, Counters, Keyframe, Mark, OutputDigests};
 pub use file::{
     Arrival, BENCH_FILE_LAYOUT, BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BenchFile, CableState,
     SeatState,
@@ -104,10 +115,16 @@ pub use identity::{
     PlacedSeat,
 };
 pub use instant::{ClockError, Instant, SeatClock};
-pub use log::{BenchEvent, BenchLog, Record, Replay, ReplayError};
-pub use movie::{
-    BENCH_MOVIE_LAYOUT, BENCH_MOVIE_MAGIC, BENCH_MOVIE_VERSION, BenchMovie, MovieStart, PlayError,
+pub use log::{BenchEvent, BenchLog, Position, Record, Replay, ReplayError, TaintReason};
+pub use manifest::{
+    Console, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw, SeatManifest,
 };
+pub use movie::{
+    BENCH_MOVIE_LAYOUT, BENCH_MOVIE_MAGIC, BENCH_MOVIE_V2, BENCH_MOVIE_V2_LAYOUT,
+    BENCH_MOVIE_VERSION, BenchMovie, MovieDefect, MovieStart, PlayError,
+};
+pub use player::{Cue, Divergence, Outcome, Player};
+pub use recorder::{ANCHOR_INTERVAL, Recorder};
 pub use router::{InputRouter, PadMap, Route, RouteError};
 pub use seat::{
     LinkEnd, Seat, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound,
