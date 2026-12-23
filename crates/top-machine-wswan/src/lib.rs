@@ -26,7 +26,7 @@
 //! - catch-up of video and sound to the clock offset of each access (plan
 //!   decision D3): the `clock` argument of the bus is received and not yet
 //!   used;
-//! - the picture and the sound output, both DMA units, the serial port, the
+//! - the sound output, both DMA units, the serial port, the
 //!   internal EEPROM, the cartridge EEPROM, clock and flash: their ports fall
 //!   through to the raw register file below;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
@@ -50,6 +50,15 @@
 //!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
 //!    when port `0x60` bit 1 is set. `inferred` from the access-time column
 //!    of the memory map.
+//! 5. **Picture.** Each visible line is composed whole, once, when its 256
+//!    clocks have run, from the registers as they stand then: a write made
+//!    during a line changes all of that line. This is a staged choice, not a
+//!    measurement; where inside a line each register is sampled is U-4363,
+//!    and the dot-by-dot catch-up of plan decision D8 replaces it. Sprites
+//!    are drawn from the copy of the table taken at line 144, as documented;
+//!    the first-sprite and count registers are read live, and whether the
+//!    chip latches them with the table is part of U-4363. The one-line delay
+//!    of the panel is not applied.
 //!
 //! ## Known unknowns
 //!
