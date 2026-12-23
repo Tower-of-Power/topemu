@@ -14,7 +14,7 @@ use top_a8::{
     pia_wiring,
 };
 use top_antic::{Antic, Beam, SLOTS_PER_LINE, Timing};
-use top_cart::a8::{CartEdge, Driven, Slot};
+use top_cart::a8::{CartEdge, Driven, Resolution, Slot};
 use top_core::{Resource, ResourceTable};
 use top_gtia::{Gtia, Standard, Variant};
 use top_pokey::{Pokey, PotInput};
@@ -24,6 +24,7 @@ use top_time::Time;
 use crate::{
     BoardProfile, Boot, BusSample, LaunchError, MissingGameRom, Parameters, Region, RomImages,
     VideoStandard,
+    cartridge::CartIdentity,
     input::Inputs,
     state::{BusCycle, OutputState},
 };
@@ -81,17 +82,31 @@ impl Machine {
     ///
     /// Refuses missing or wrong-size firmware for the selected boot.
     pub fn new(config: Config, rom: RomImages) -> Result<Self, LaunchError> {
+        Self::with_slot(config, rom, CartIdentity::default(), Slot::Empty)
+    }
+
+    /// Assemble the XEGS with a resolved cartridge in its primary slot.
+    ///
+    /// # Errors
+    /// Refuses incompatible firmware or a payload with the wrong mapper geometry.
+    pub fn with_cartridge(
+        config: Config,
+        rom: RomImages,
+        cartridge: &Resolution<'_>,
+    ) -> Result<Self, LaunchError> {
+        let (identity, slot) = CartIdentity::mount(cartridge)?;
+        Self::with_slot(config, rom, identity, slot)
+    }
+
+    fn with_slot(
+        config: Config,
+        rom: RomImages,
+        cartridge: CartIdentity,
+        slot: Slot,
+    ) -> Result<Self, LaunchError> {
         let profile = config.profile;
-        let params = Parameters::new(config, &rom);
-        let board = Board::new(
-            profile,
-            config.boot,
-            rom,
-            Slot::Empty,
-            config.power,
-            RAM,
-            PIA_PATH,
-        )?;
+        let params = Parameters::new(config, &rom, cartridge);
+        let board = Board::new(profile, config.boot, rom, slot, config.power, RAM, PIA_PATH)?;
         let scalar = |offset| config.power.byte(CPU_PATH, 2, 1, offset);
         let mut cpu = Cpu::new(Registers {
             pc: u16::from_le_bytes([scalar(0), scalar(1)]),
@@ -127,6 +142,19 @@ impl Machine {
         machine.drive_pots();
         machine.pokey.set_serial_inputs(true, true);
         Ok(machine)
+    }
+
+    pub(super) fn cold_boot(&self) -> Result<Self, LaunchError> {
+        let mut slot = self.board.primary().clone();
+        if let Slot::Mounted(cartridge) = &mut slot {
+            cartridge.reset();
+        }
+        Self::with_slot(
+            self.params.config(),
+            self.board.rom_images().clone(),
+            self.params.cartridge(),
+            slot,
+        )
     }
 
     /// The one static Exact resource table for this serial bus.
