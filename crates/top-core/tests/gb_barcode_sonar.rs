@@ -12,8 +12,9 @@ use top_core::{
     Play, RunOutcome, SubmitError, System,
     gb::{
         BARCODE_BIT_PERIOD_TICKS, BARCODE_EVENT_SLOTS, BARCODE_FRAME_BYTES, BARCODE_STATE_LEN,
-        BarcodeBoy, BarcodePhase, CartInspect, Gb, GbCartConfig, GbConfig, GbInput,
-        SONAR_EVENT_SLOTS, SONAR_MAX_PROFILE_BYTES, gs1_check_digit, valid_gs1_check_digit,
+        BarcodeBoy, BarcodePhase, CartInspect, Gb, GbCartConfig, GbConfig, GbExt, GbInput,
+        GbStateExt, SONAR_EVENT_SLOTS, SONAR_MAX_PROFILE_BYTES, gs1_check_digit,
+        valid_gs1_check_digit,
     },
 };
 use top_state::StateError;

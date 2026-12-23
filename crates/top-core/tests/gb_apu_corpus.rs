@@ -9,7 +9,7 @@ use sha1::{Digest, Sha1};
 use top_core::{
     Play, RunOutcome, System,
     av::{FrameSink, PcmBatch, PixelCode, Span},
-    gb::{GB_AUDIO_SOURCE, Gb, GbConfig},
+    gb::{GB_AUDIO_SOURCE, Gb, GbConfig, GbExt, GbStateExt},
 };
 use top_time::{GbTimebase, Time};
 

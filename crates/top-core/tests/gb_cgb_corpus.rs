@@ -15,7 +15,7 @@ use sha1::{Digest, Sha1};
 use top_bus::av::{FieldWriter, PixelCode, SourceLine, SourceSpan};
 use top_core::{
     Play, RunOutcome, System, Time,
-    gb::{BootSource, GB_PIXEL_BLANK, Gb, GbConfig, GbFrameWorkspace, GbProfile},
+    gb::{BootSource, GB_PIXEL_BLANK, Gb, GbConfig, GbExt, GbFrameWorkspace, GbProfile},
 };
 use top_time::GbTimebase;
 

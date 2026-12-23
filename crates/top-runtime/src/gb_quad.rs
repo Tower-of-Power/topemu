@@ -12,7 +12,7 @@ use std::{
 use top_core::{
     System,
     gb::{
-        Gb,
+        Gb, GbExt,
         dmg07::{GbQuadSeat, QUAD_DELIVERY_TICKS},
     },
 };

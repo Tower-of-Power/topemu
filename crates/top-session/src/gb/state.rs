@@ -2,7 +2,9 @@
 use alloc::{vec, vec::Vec};
 use top_core::{
     Slot, System,
-    gb::{BARCODE_STATE_LEN, BarcodeBoy, BarcodeBoyState, Gb, GbFileTools, Machine},
+    gb::{
+        BARCODE_STATE_LEN, BarcodeBoy, BarcodeBoyState, Gb, GbExt, GbFileTools, GbStateExt, Machine,
+    },
 };
 use top_host_api::{StateContext, StateError, Time};
 use top_state::{HashCache, Scratch, StateHash};

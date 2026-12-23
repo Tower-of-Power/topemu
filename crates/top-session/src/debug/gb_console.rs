@@ -94,7 +94,7 @@ use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 
 use top_core::{
     System, Time,
-    gb::{CartInspect, Gb, GbBankedAddress, GbHomebrewHooks, GbMemoryRegion},
+    gb::{CartInspect, Gb, GbBankedAddress, GbDebugExt, GbExt, GbHomebrewHooks, GbMemoryRegion},
 };
 use top_host_api::{ConsoleLine, ConsoleView, GbConsoleConfig};
 

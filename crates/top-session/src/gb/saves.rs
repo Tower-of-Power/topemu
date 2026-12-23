@@ -3,9 +3,9 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use top_core::gb::{
-    CartError, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart, MBC6_FLASH_BYTES,
-    MBC6_HIDDEN_BYTES, MapperKind, cart::RtcWarning, decode_huc3_rtc, decode_mbc3_rtc,
-    decode_mbc6_save, decode_tama5_rtc,
+    CartError, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart, GbExt,
+    MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MapperKind, cart::RtcWarning, decode_huc3_rtc,
+    decode_mbc3_rtc, decode_mbc6_save, decode_tama5_rtc,
 };
 
 use super::{GbSession, RtcInputs};

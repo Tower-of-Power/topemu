@@ -23,7 +23,7 @@ use top_core::{
         self as cart, BoardProfile, CgbSupport, Image, LibraryLabel, MapperKind, Options,
         PreferredModel, Resolution,
     },
-    gb::{DurableImport, GbConfig},
+    gb::{DurableImport, GbConfig, GbExt},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError, FrameOutputs,

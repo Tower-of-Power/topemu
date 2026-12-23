@@ -4,7 +4,9 @@
 
 use core::num::{NonZeroU32, NonZeroU64};
 
-use top_core::gb::{GbCollectorFlags, GbConfig, GbMemoryRegion, GbObservedEvent};
+use top_core::gb::{
+    GbCollectorFlags, GbConfig, GbDebugExt, GbExt, GbMemoryRegion, GbObservedEvent,
+};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, BeamTarget, CoreSession, DebugError, ExecutionPhase,
     FrameOutputs, Probe, RegisterPoke, Rule, RuleAction, RuleHitCategory, RuleOptions,

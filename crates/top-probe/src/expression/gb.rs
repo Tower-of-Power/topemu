@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use top_core::{
     System,
-    gb::{CartInspect, Gb, GbBeam, Sm83Registers},
+    gb::{CartInspect, Gb, GbBeam, GbDebugExt, GbExt, Sm83Registers},
 };
 
 use super::{

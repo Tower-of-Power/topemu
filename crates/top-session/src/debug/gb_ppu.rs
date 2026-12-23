@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Project retained PPU state into the debugger without touching the guest bus.
 
-use top_core::{System, gb::Gb};
+use top_core::{
+    System,
+    gb::{Gb, GbDebugExt, GbExt},
+};
 use top_host_api::{GbPpuColor, GbPpuRegisters, GbPpuSprite, GbPpuView};
 
 #[must_use]

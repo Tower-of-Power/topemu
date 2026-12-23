@@ -5,7 +5,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use top_core::{
     System,
-    gb::{Gb, GbBankedAddress, GbMemoryRegion},
+    gb::{Gb, GbBankedAddress, GbDebugExt, GbMemoryRegion},
 };
 use top_host_api::{ListingLine, SourceRow, SourceView};
 use top_probe::gb_symbols::{GbSymbolAddress, GbSymbols, SourceLocation};
