@@ -197,10 +197,9 @@ struct Row {
     budget: Option<u64>,
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn regressed(actual: u64, base: u64, threshold: f64) -> bool {
-    #[allow(clippy::cast_precision_loss)]
-    let regressed = actual as f64 > base as f64 * (1. + threshold / 100.);
-    regressed
+    actual as f64 > base as f64 * (1. + threshold / 100.)
 }
 
 fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
