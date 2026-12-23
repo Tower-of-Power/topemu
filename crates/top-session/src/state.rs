@@ -146,6 +146,9 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
         file::Error::Identity(top_core::PRO_SD_IDENTITY_FIELD) => {
             StateError::IncompatibleOption(top_core::PRO_SD_IDENTITY_FIELD)
         }
+        file::Error::Scalar(top_state::StateError::IncompatibleOption(option)) => {
+            StateError::IncompatibleOption(option)
+        }
         file::Error::Capacity => StateError::BufferTooSmall,
         file::Error::OlderFormat(_)
         | file::Error::Newer

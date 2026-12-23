@@ -592,8 +592,14 @@ impl System<Jag> {
         self.machine.sys.bus.debug_hold(self.cut().edge)
     }
 
+    /// Whether execution may be observed with exact timing.
+    #[must_use]
+    pub const fn jag_timing_debugger_supported(&self) -> bool {
+        matches!(self.jag_options().execution, super::ExecutionProfile::Exact)
+    }
+
     /// # Errors
-    /// The target is outside the live grid or the recovery slot is incompatible.
+    /// Refuses Play, targets outside the live grid, and incompatible recovery slots.
     pub fn jag_run_debug_until_av(
         &mut self,
         target: Time,
@@ -602,6 +608,11 @@ impl System<Jag> {
         video: &mut impl top_bus::av::FrameSink,
         audio: &mut impl top_bus::av::AudioSink,
     ) -> Result<Time, top_state::StateError> {
+        if !self.jag_timing_debugger_supported() {
+            return Err(top_state::StateError::IncompatibleOption(
+                super::STATE_REQUIRES_EXACT,
+            ));
+        }
         let from = self.cut();
         if self.jag_timebase().reference_bounds(from, target).is_none() {
             return Err(top_state::StateError::InvalidScalar);

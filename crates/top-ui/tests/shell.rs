@@ -438,6 +438,70 @@ fn fullscreen_cursor_follows_mouse_activity() {
     );
 }
 
+/// Open the Game menu of the fullscreen overlay, and leave it open.
+#[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
+fn open_fullscreen_menu(script: &mut UiScript, model: ShellModel<'_>) {
+    script.frame(model, []);
+    let overlay = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
+    script.frame(model, [overlay.click("Game")]);
+    script.frame(model, []).node(Role::MenuItem, "Open game…");
+}
+
+#[test]
+fn fullscreen_cursor_stays_while_a_menu_or_dialog_is_open() {
+    let fullscreen = ShellModel {
+        fullscreen: true,
+        ..running(&EMPTY)
+    };
+    let mut script = UiScript::default();
+    open_fullscreen_menu(&mut script, fullscreen);
+    script.tick += 121;
+    assert_ne!(script.frame(fullscreen, []).cursor_icon, CursorIcon::None);
+    // Escape closes the menu; two idle seconds later the cursor hides.
+    script.press(fullscreen, Key::Escape);
+    let closed = script.frame(fullscreen, []);
+    assert!(closed.find(Role::MenuItem, "Open game…").is_none());
+    assert_ne!(closed.cursor_icon, CursorIcon::None);
+    script.tick += 121;
+    assert_eq!(script.frame(fullscreen, []).cursor_icon, CursorIcon::None);
+
+    // The command palette shows it on the pass that opens the palette.
+    assert_ne!(
+        script.frame(fullscreen, palette_events()).cursor_icon,
+        CursorIcon::None
+    );
+    script.press(fullscreen, Key::Escape);
+
+    // A dialog the host draws keeps it too.
+    let dialog = ShellModel {
+        host_overlay: true,
+        ..fullscreen
+    };
+    script.frame(dialog, []);
+    script.tick += 121;
+    assert_ne!(script.frame(dialog, []).cursor_icon, CursorIcon::None);
+}
+
+#[test]
+fn escape_closes_a_menu_before_it_leaves_fullscreen() {
+    let model = ShellModel {
+        fullscreen: true,
+        ..Default::default()
+    };
+    let mut script = UiScript::default();
+    open_fullscreen_menu(&mut script, model);
+    assert!(
+        script.press(model, Key::Escape).output.commands.is_empty(),
+        "the open menu takes Escape"
+    );
+    let closed = script.frame(model, []);
+    assert!(closed.find(Role::MenuItem, "Open game…").is_none());
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+}
+
 #[test]
 fn library_game_and_osd() {
     let mut script = UiScript::default();

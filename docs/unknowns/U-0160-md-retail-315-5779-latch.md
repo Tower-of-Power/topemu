@@ -31,4 +31,4 @@ Fit a controllable ROM, or capture cart address lines, during odd-byte, even-byt
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-cart/src/mapper.rs` (`Mapper::Ssf`).

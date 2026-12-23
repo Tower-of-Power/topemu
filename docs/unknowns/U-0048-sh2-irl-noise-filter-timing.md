@@ -30,4 +30,4 @@ Document route first: extract the timing diagram from the SH7604 hardware manual
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::irl_samples`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).

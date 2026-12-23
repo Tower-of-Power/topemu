@@ -17,7 +17,9 @@ check: all
 	"$(PYTHON)" verify.py "$(OUT)"
 
 check-tools:
-	@case "$$(realpath -m -- "$(OUT)")/" in \
+	@out=$$("$(PYTHON)" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(OUT)") \
+		&& [ -n "$$out" ] || { echo "cannot resolve OUT with PYTHON" >&2; exit 1; }; \
+	case "$$out/" in \
 		"$(REPO)/"*) echo "OUT must be outside the repository" >&2; exit 1 ;; \
 	esac
 	@test "$$(cat "$(TOP_PCE_CC65)/share/doc/cc65/PIN" 2>/dev/null)" = "$(PIN)" \
