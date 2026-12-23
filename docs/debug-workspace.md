@@ -216,6 +216,22 @@ to select it. When an instruction had started, **Show in listing** opens it.
 The capture keeps the last complete field and the open one, up to 32,768
 events each, and reads retained execution only.
 
+## NES and Famicom Disk System
+
+Memory searches and freezes take installed RAM: work RAM, cartridge RAM, CHR
+RAM, the nametables, the palette and OAM. A freeze is put back when a field
+opens between two instructions, so a frozen byte can show another value until
+then.
+
+**Edit & freeze** lists neighbouring frozen bytes as one freeze. A memory
+write needs the processor between instructions, so step one instruction
+first. Edits have no undo, and the registers cannot be written.
+
+**Track last writer** names the instruction that was running when a byte of
+RAM was written. A byte that the PPU or a DMA stored during that instruction
+is charged to it too. Coverage starts where tracking was switched on, and
+starts again after a state load, a rewind or a step back.
+
 ## Game Boy Advance
 
 **GBA events** records accepted activity on a 228-line × 308-dot raster.
