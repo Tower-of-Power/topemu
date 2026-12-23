@@ -13,7 +13,7 @@
 //! | `load_user` | `Load` | goes back to the anchor of that state file | seeks to it |
 //! | `RuntimeRewind::rewind` | `Rewind`, `RewindHold` | goes back | seeks |
 //! | `undo_user_load` | `UndoLoad` | refused | refused |
-//! | `set_port_device` | `SetPortDevice` | refused | refused |
+//! | `set_port_device` | `SetPortDevice` | recorded | the log only |
 //! | `set_cheats`, `set_gba_cheats` | `SetCheats`, `SetGbaCheats` | refused | refused |
 //! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
 //! | `edit_palette` | `Palette` | refused | refused |
@@ -24,7 +24,7 @@
 //! | `presenter_session().meganet_exchange` | the modem | no movie starts | no movie starts |
 //!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
-//! Port devices open with ADR-0042 §4, step 10, and cheats with step 11.
+//! Cheats open with ADR-0042 §4, step 11.
 //!
 //! The rewind history of a movie starts with it, and the deck keeps the
 //! position of every cut that the history can hold. A cut it does not know is
@@ -201,11 +201,10 @@ pub(crate) enum Door {
 /// A new command does not compile until it is placed here.
 pub(crate) const fn door(command: &Command) -> Door {
     match command {
-        Command::Input(_) => Door::Event,
+        Command::Input(_) | Command::SetPortDevice { .. } => Door::Event,
         Command::StartGdb { .. } => Door::Write,
         Command::Workspace(action) if writes(action) => Door::Write,
-        Command::SetPortDevice { .. }
-        | Command::SetCheats(_)
+        Command::SetCheats(_)
         | Command::SetGbaCheats(_)
         | Command::SwipeGbaCards(_)
         | Command::Palette(_)

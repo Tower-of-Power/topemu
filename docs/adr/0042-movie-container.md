@@ -689,7 +689,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Host events from devices and commands | recorded | refused; only the log feeds |
   | Reset, power, disc, tray, ports, routes, hold, release, remove | recorded | from the log |
   | Load of a state on this movie's timeline, rewind, step back | truncate and count a rerecord (§2.10) | seek |
-  | A direct port-device command (§1.2) | refused until it is a host event (§4, step 10); a family with an option or attach event for it uses that | refused |
+  | A direct port-device command (§1.2) | recorded as the host event `PortDevice` (§4, step 10) | from the log |
   | Import of a state into an unlinked seat of a bench (ADR-0040 H6) | recorded with its bytes, record 7 | from the log |
   | Load of any other state | refused | refused |
   | Cheat set change | refused until it is a host event (§4, step 11) | refused |

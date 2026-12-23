@@ -368,10 +368,46 @@ fn a_take_over_cuts_the_movie_and_counts_a_rerecord() {
 }
 
 #[test]
+fn a_port_change_is_recorded_and_played() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let port = 0;
+    let ports = rig.driver.session.core().ports();
+    let before = ports.device(port);
+    let other = ports
+        .devices(port)
+        .iter()
+        .map(|entry| entry.id)
+        .find(|id| Some(*id) != before)
+        .unwrap();
+    let change = || Command::SetPortDevice {
+        port,
+        device: other,
+    };
+    rig.record();
+    rig.run(3);
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    let movie = rig.stop();
+    assert_eq!(movie.log.records().len(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(
+        refusal(player.driver.command(change())),
+        MovieRefusal::Active
+    );
+    assert_eq!(player.paused_by(), REPRODUCED);
+    let ports = player.driver.session.core().ports();
+    assert_eq!(ports.device(port), Some(other));
+}
+
+#[test]
 fn commands_that_the_log_cannot_hold_are_refused() {
     let closed = || {
         [
-            Command::SetPortDevice { port: 0, device: 1 },
             Command::SetCheats(top_cheats::Patches::default()),
             Command::UndoLoad,
             Command::ImportCdBram(Vec::new()),
