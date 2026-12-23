@@ -798,7 +798,7 @@ use top_gb::{
     link::IrReceiver,
     printer::{PRINTER_RAM, Packet, Printer},
 };
-pub use top_mobile_adapter::{Adapter, Fitting, MobileAdapter, Phone};
+pub use top_mobile_adapter::{Adapter, Fitting, MEMORY_BYTES, MobileAdapter, Phone};
 
 use super::{
     GB_PIXEL_BLANK, Gb, GbCart, GbFrameBoundary, GbHostEvent, GbHostInputKind, GbInput, GbOutput,
@@ -1733,6 +1733,25 @@ impl GbPairExt for System<GbPair> {
                 }
             }
         });
+        Ok(())
+    }
+
+    fn gb_pair_mobile(&self) -> Option<&MobileAdapter> {
+        let machine = self.machine();
+        matches!(machine.config.1.serial, SerialTopology::MobileAdapter(_))
+            .then_some(&machine.mobile)
+    }
+
+    fn gb_pair_load_mobile_memory(
+        &mut self,
+        memory: [u8; MEMORY_BYTES],
+    ) -> Result<(), StateError> {
+        self.state().canonical()?;
+        if self.gb_pair_mobile().is_none() || self.cut() != Time::gb(0) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&KEY)
+            .drive(|m| m.mobile = MobileAdapter::with_memory(memory));
         Ok(())
     }
 
