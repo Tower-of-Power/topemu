@@ -11,6 +11,7 @@ use std::{
 use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
 use top_host_api::{FrameRef, Parity};
 
+use crate::performance::latency::{FieldInput, ShownInput};
 use top_session::{SealedField, SealedFieldResolver};
 
 /// Pictures the core has handed to the shell since the game started.
@@ -51,6 +52,7 @@ struct Delivery {
     picture: Picture,
     ticket: Option<u64>,
     timing: Option<crate::performance::FieldTiming>,
+    input: Option<FieldInput>,
 }
 
 impl MailboxPacket for Delivery {
@@ -69,6 +71,9 @@ pub struct FrameReceiver {
     codes: mpsc::SyncSender<Arc<SealedField>>,
     resolver: Option<SealedFieldResolver>,
     pub timing: Option<crate::performance::FieldTiming>,
+    /// The input behind the last packet taken, if it was a new picture.
+    pub input: Option<FieldInput>,
+    shown_input: ShownInput,
 }
 
 impl FrameReceiver {
@@ -86,6 +91,7 @@ impl FrameReceiver {
             picture,
             ticket,
             timing,
+            input,
         } = self.mailbox.take(|packet| match packet.picture {
             Picture::Frame(FramePacket::Software(frame)) => {
                 let _ = self.buffers.try_send(frame);
@@ -96,6 +102,10 @@ impl FrameReceiver {
             Picture::Frame(_) => {}
         })?;
         self.timing = timing;
+        // A repeated picture cannot show what its field latched.
+        self.input = input
+            .filter(|_| !matches!(picture, Picture::Frame(FramePacket::Duplicate)))
+            .and_then(|input| self.shown_input.take(input));
         let frame = match picture {
             Picture::Frame(frame) => frame,
             Picture::Native(field, lines) => {
@@ -133,6 +143,7 @@ pub(crate) struct FrameSender {
     /// Without `displaced`, which the mailbox counts.
     activity: PictureActivity,
     pub timing: Option<crate::performance::FieldTiming>,
+    pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
     woken: Arc<AtomicBool>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -159,6 +170,7 @@ pub(crate) fn frames_with_wake(
             duplicated: 0,
             activity: PictureActivity::default(),
             timing: None,
+            input: None,
             mailbox: Arc::clone(&mailbox),
             woken: Arc::clone(&woken),
             wake,
@@ -169,6 +181,8 @@ pub(crate) fn frames_with_wake(
         },
         FrameReceiver {
             timing: None,
+            input: None,
+            shown_input: ShownInput::default(),
             mailbox,
             woken,
             buffers,
@@ -222,6 +236,7 @@ impl FrameSender {
             picture: packet,
             ticket,
             timing: self.timing.take(),
+            input: self.input.take(),
         };
         let displaced = self.mailbox.post(delivery);
         fence(Ordering::SeqCst);
@@ -333,6 +348,42 @@ mod tests {
         video.post(Picture::Frame(FramePacket::Duplicate), None, Some(3));
         assert!(receiver.take_for_present().is_some());
         assert!(receiver.timing.is_none(), "never reuse prior field timing");
+    }
+
+    #[test]
+    fn a_repeated_picture_leaves_its_input_change_to_the_next_one() {
+        use crate::{
+            input::{InputChange, InputStamp},
+            performance::latency::InputTrace,
+        };
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (mut video, mut receiver) = frames();
+        let mut trace = InputTrace::default();
+        let stamp = InputStamp {
+            publication: 1,
+            change: Some(InputChange {
+                sequence: 1,
+                dequeued: ms(10),
+                published: ms(11),
+            }),
+        };
+        video.input = Some(trace.latch(ms(16), stamp));
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(1));
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
+
+        video.input = Some(trace.latch(ms(32), stamp));
+        video.post(Picture::Frame(FramePacket::Blank), None, Some(2));
+        assert!(receiver.take_for_present().is_some());
+        let shown = receiver.input.unwrap();
+        assert_eq!(shown.latched, ms(32));
+        assert_eq!(shown.change.unwrap().latched, ms(16));
+
+        // A picture posted outside a field has no input.
+        video.post(Picture::Frame(FramePacket::Blank), None, None);
+        assert!(receiver.take_for_present().is_some());
+        assert_eq!(receiver.input, None);
     }
 
     #[test]

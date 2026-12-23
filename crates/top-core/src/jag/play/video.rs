@@ -4,12 +4,15 @@
 use top_bus::CycleKind;
 use top_tom::{op::Interrupt, raster::Raster};
 
-use crate::jag::{
-    av::VideoCapture,
-    board::Board,
-    bus::{Arbiter, Target, arbiter::Request, deadline},
-    device::Signals,
-    machine::OP,
+use crate::{
+    jag::{
+        av::VideoCapture,
+        board::Board,
+        bus::{Arbiter, Target, arbiter::Request, deadline},
+        device::Signals,
+        machine::OP,
+    },
+    profile::{Hooks, Stage},
 };
 
 pub(in crate::jag) fn event(board: &Board, period: u64) -> u64 {
@@ -51,6 +54,7 @@ pub(in crate::jag) fn handoff(
     bus: &mut Arbiter,
     at: u64,
     signals: &mut Signals,
+    hooks: impl Hooks,
 ) {
     if !board.op.can_draw_inline(at) || !bus.can_inline_op(at) {
         #[cfg(feature = "jag-play-stats")]
@@ -102,7 +106,9 @@ pub(in crate::jag) fn handoff(
             }
             return None;
         }
-        bus.play_op_transfer(req, board, at, remaining)
+        let reply = bus.play_op_transfer(req, board, at, remaining);
+        hooks.work(Stage::JagObjects, u64::from(reply.is_some()));
+        reply
     });
     #[cfg(feature = "jag-play-stats")]
     if !engine.idle()

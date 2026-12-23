@@ -15,8 +15,9 @@ use super::{
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
 };
 use crate::{
-    Exec, Inspect, Play, Rewind, RunOutcome, System, TableKind,
+    Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
     exec::{Composition, Execution},
+    profile::{Hooks, Stage},
 };
 
 const SP: [u8; 4] = [0x00, 0x20, 0x00, 0x00];
@@ -512,6 +513,84 @@ fn sideload_runs_after_the_boot_rom_and_restores_exactly() {
     assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
 }
 
+/// The program of `upload`, without its container, in the 512 KiB form that
+/// leaves the boot header out.
+fn headerless_upload() -> Vec<u8> {
+    let mut image = vec![0xff; 0x8_0000 - 0x2000];
+    image[..10].copy_from_slice(&upload()[0x24..]);
+    image
+}
+
+fn headerless_system() -> System<Jag> {
+    let firmware = firmware(Profile::default());
+    let executable = Executable::headerless(&headerless_upload()).unwrap();
+    let sideload = Sideload::new(&firmware, executable, 0x00e0_0120).unwrap();
+    System::jag_power_on_sideload(
+        firmware,
+        sideload,
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
+    let mut dense = headerless_system();
+    let s = dense.jag_timebase().system_period().get();
+    let end = 2000 * s;
+    run(&mut dense, &mut Play, end);
+    assert!(dense.jag_sideload_applied());
+    assert_eq!(&dense.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+    let save = dense.jag_save_image(super::SaveKind::Cartridge).unwrap();
+    assert_eq!(save.bytes.len(), 128);
+
+    // The upload is not in DRAM: only its result and the ROM's mailbox are.
+    let mut plain = system(0);
+    run(&mut plain, &mut Play, end);
+    let mut expected = plain.jag_dram().to_vec();
+    expected[0x2000..0x2002].copy_from_slice(&[0x12, 0x34]);
+    assert!(dense.jag_dram() == expected);
+
+    let split = 300 * s + 1;
+    let mut sliced = headerless_system();
+    run(&mut sliced, &mut Play, split);
+    let mut slot = sliced.slot();
+    sliced.save(&mut slot).unwrap();
+    run(&mut sliced, &mut Play, end);
+    sliced.load(&mut slot).unwrap();
+    run(&mut sliced, &mut Play, end);
+    assert_eq!(position(&sliced), position(&dense));
+
+    // A cartridge with the very bytes the upload was fitted as is another
+    // machine, and neither takes the other's state.
+    let mut whole = vec![0xff; 0x2000];
+    whole.extend_from_slice(&headerless_upload());
+    let mut cartridge = System::jag_power_on(
+        firmware(Profile::default()),
+        Some(&whole),
+        0,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    run(&mut cartridge, &mut Play, end);
+    assert_ne!(
+        cartridge.jag_state_identity().0,
+        dense.jag_state_identity().0
+    );
+    let (upload_file, cartridge_file) = (file_image(&dense), file_image(&cartridge));
+    for (sys, foreign) in [
+        (&mut dense, &cartridge_file),
+        (&mut cartridge, &upload_file),
+    ] {
+        let before = position(sys);
+        let mut tools = sys.jag_file_tools().unwrap();
+        assert!(sys.jag_load_file(foreign, &mut tools).is_err());
+        assert_eq!(position(sys), before);
+    }
+}
+
 #[test]
 fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
     let mut retail = firmware(Profile::default());
@@ -919,7 +998,7 @@ fn play_op_leaves_a_phrase_tied_to_wrapped_hdb_for_the_timed_bus() {
         board
             .op
             .sample_video(at, &board.tom.raster, &mut bus, &mut ());
-        super::play::video::handoff(&mut board, &mut bus, at, &mut signals);
+        super::play::video::handoff(&mut board, &mut bus, at, &mut signals, ());
         if at == 129 {
             assert_eq!(board.tom.raster.clocks_to_next_hdb(), Some(7));
             assert_eq!(board.op.engine.transfer().unwrap().address, 0x2008);
@@ -1333,6 +1412,63 @@ fn guest_starts_gpu_op_and_blitter_from_cold_reset() {
     }
 }
 
+/// Work counted for each stage, and whether the stage was entered.
+#[derive(Clone, Copy)]
+struct Stages<'a>(&'a [core::cell::Cell<(u64, bool)>; Stage::ALL.len()]);
+
+impl Hooks for Stages<'_> {
+    type Guard = ();
+    fn scope(self, stage: Stage) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0, true));
+    }
+    fn work(self, stage: Stage, count: u64) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0 + count, cell.get().1));
+    }
+}
+
+#[test]
+fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
+    use super::ExecutionProfile;
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        for (firmware, start, expected) in [
+            (
+                startup_firmware as fn() -> Firmware,
+                (|_| {}) as fn(&mut System<Jag>),
+                &[
+                    Stage::M68000,
+                    Stage::JagGpu,
+                    Stage::JagBlitter,
+                    Stage::JagObjects,
+                ][..],
+            ),
+            (
+                jerry_firmware,
+                start_jerry_program,
+                &[Stage::M68000, Stage::JagDsp],
+            ),
+        ] {
+            let boot = || {
+                let mut sys = power_on_with_profile(firmware(), None, execution);
+                start(&mut sys);
+                sys
+            };
+            let [mut plain, mut measured] = [boot(), boot()];
+            let end = 8192 * plain.jag_timebase().system_period().get();
+            run(&mut plain, &mut Play, end);
+            let cells = core::array::from_fn(|_| core::cell::Cell::default());
+            run(&mut measured, &mut ProfiledPlay(Stages(&cells)), end);
+            assert_eq!(position(&measured), position(&plain), "{execution:?}");
+            for &stage in expected {
+                let (work, entered) = cells[stage as usize].get();
+                assert!(work > 0 && entered, "{execution:?} {}", stage.label());
+            }
+        }
+    }
+}
+
 #[test]
 fn soft_reset_returns_to_the_same_start_up_state() {
     let mut sys = startup();
@@ -1520,6 +1656,11 @@ fn jerry_firmware() -> Firmware {
 
 fn jerry_program() -> System<Jag> {
     let mut sys = System::jag_power_on(jerry_firmware(), None, 0, NonZeroU64::MIN).unwrap();
+    start_jerry_program(&mut sys);
+    sys
+}
+
+fn start_jerry_program(sys: &mut System<Jag>) {
     let machine = &mut sys.machine.sys;
     // Authored DSP code reads a synthetic wave coefficient, writes distinct
     // values to the two TX registers, and stops through its own D_CTRL.
@@ -1564,7 +1705,6 @@ fn jerry_program() -> System<Jag> {
             0,
         );
     }
-    sys
 }
 
 fn jerry_audio<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64, pcm: &mut JerryPcm)
@@ -1835,7 +1975,7 @@ fn play_blitter_preserves_a_declined_prefix_and_observes_one_end() {
                 at,
             );
         }
-        super::play::blit::launch(&mut board, &mut bus, at);
+        super::play::blit::launch(&mut board, &mut bus, at, ());
         let blitter = &mut board.blitter;
         let due = blitter.deadline().unwrap();
         assert!(due > at);

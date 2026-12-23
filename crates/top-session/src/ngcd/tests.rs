@@ -214,7 +214,13 @@ fn predicted_card_write_is_removed_and_retry_offers_latest_confirmed_bytes() {
         audio.0,
         vec![[0, 0]; usize::try_from(Grid::FIELD.div_ceil(Grid::OUTPUT_PAIR)).unwrap()]
     );
-    session.capture_rewind().unwrap().unwrap();
+    let after_first = session.state_hash().unwrap();
+    let full = session.capture_rewind().unwrap().unwrap().bytes().len();
+    assert_eq!(full, session.positional_len());
+    // One cut, of the whole state. What it takes includes some bookkeeping.
+    let (cuts, bytes, limited) = session.rewind_storage();
+    assert_eq!((cuts, limited), (1, false));
+    assert!((full..full + 1024).contains(&bytes), "{bytes} for {full}");
     let first = session.save_write().unwrap().id();
     assert!(session.acknowledge_save(first, WriteAck::Complete));
     let mut slot = session.new_slot();
@@ -236,6 +242,7 @@ fn predicted_card_write_is_removed_and_retry_offers_latest_confirmed_bytes() {
     assert!(session.save_write().is_none());
     session.rewind(2).unwrap();
     assert_eq!(session.cut(), Time::ngcd(Grid::FIELD));
+    assert_eq!(session.state_hash().unwrap(), after_first);
     assert_eq!(session.card()[0], 0);
     assert!(!session.card_detached());
     session.load_slot(&mut slot).unwrap();

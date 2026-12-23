@@ -120,7 +120,8 @@ impl super::A7800Session {
         let fitted = 3
             | (u32::from(pokey[0].is_some()) * 0x3c)
             | (u32::from(pokey[1].is_some()) * 0x3c0)
-            | (u32::from(self.system.a7800_xm_ym2151().is_some()) * 0x003f_fc00);
+            | (u32::from(self.system.a7800_xm_ym2151().is_some()) * 0x003f_fc00)
+            | (u32::from(self.system.a7800_bupchip().is_some()) << 22);
         let mix = A7800AudioMix {
             muted: mix.muted & fitted,
             solo: mix.solo & fitted,

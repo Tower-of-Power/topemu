@@ -65,7 +65,7 @@ impl RewindCounters {
 pub struct RewindCapture {
     tag: Tag,
     raw: Arc<Box<[u8]>>,
-    /// Picture to pack in the same job.
+    /// Picture of a hosted machine, packed by the same job.
     picture: Option<Arc<HostedRewindPicture>>,
     counters: RewindCounters,
 }
@@ -169,13 +169,13 @@ impl<P: RewindPicture> Entry<P> {
 pub(crate) trait RewindPicture {
     fn retained_bytes(&self) -> usize;
 
-    /// Pixels for the worker to pack, from a picture that is stored drawn.
-    fn raw_pixels(&self) -> Option<&Arc<HostedRewindPicture>> {
+    /// Raw pixels that the worker packs in the same job as the state.
+    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
         None
     }
 
-    /// This picture with the worker's packed pixels in place of the raw ones.
-    fn with_packed(&self, _pixels: PackedPicture) -> Option<Self>
+    /// This picture with the worker's packed pixels in place of its raw ones.
+    fn with_packed(&self, _packed: PackedPicture) -> Option<Self>
     where
         Self: Sized,
     {
@@ -350,7 +350,7 @@ impl<P: RewindPicture> Ring<P> {
             (bytes, mark)
         };
         let raw = Arc::new(bytes);
-        let pixels = picture.as_ref().and_then(|p| p.raw_pixels()).cloned();
+        let unpacked = picture.as_ref().and_then(|picture| picture.unpacked());
         self.bytes += raw.len() + overhead;
         self.counters.picture_bytes += picture_bytes;
         self.counters.captured(distance == 0, raw.len());
@@ -370,21 +370,22 @@ impl<P: RewindPicture> Ring<P> {
                 cut: system.cut(),
             },
             raw,
-            picture: pixels,
+            picture: unpacked,
             counters: self.counters,
         }))
     }
 
-    /// Replace a retained raw payload and picture with the worker's packed
-    /// ones. Returns whether either was replaced.
+    /// Replace a raw payload and a raw picture with the worker's packed ones.
+    /// Returns whether either was replaced.
     pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
-        let Some((cut, payload, pixels)) = result.into_parts_for(&self.branch) else {
+        let Some((cut, payload, picture)) = result.into_parts_for(&self.branch) else {
             return false;
         };
         let Some(entry) = self.entries.iter_mut().rev().find(|e| e.cut == cut) else {
             return false;
         };
-        let (before, picture_before) = (entry.len(), entry.picture_len());
+        let before = entry.len();
+        let picture_before = entry.picture_len();
         let mut replaced = false;
         if let Some(packed) = payload
             && let Payload::Raw(raw) = &entry.payload
@@ -392,12 +393,16 @@ impl<P: RewindPicture> Ring<P> {
             entry.payload = Payload::Packed(packed, raw.len());
             replaced = true;
         }
-        if let Some(packed) = pixels
-            && let Some(picture) = entry.picture.as_ref().and_then(|p| p.with_packed(packed))
+        if let Some(packed) = picture
+            && let Some(small) = entry
+                .picture
+                .as_ref()
+                .and_then(|picture| picture.with_packed(packed))
         {
-            entry.picture = Some(Arc::new(picture));
+            entry.picture = Some(Arc::new(small));
             replaced = true;
         }
+        // Both parts are only ever replaced by smaller ones.
         self.bytes -= before - entry.len();
         self.counters.picture_bytes -= picture_before - entry.picture_len();
         replaced
@@ -414,7 +419,7 @@ impl<P: RewindPicture> Ring<P> {
                 cut: entry.cut,
             },
             raw: Arc::clone(raw),
-            picture: entry.picture.as_ref().and_then(|p| p.raw_pixels()).cloned(),
+            picture: None,
             counters: self.counters,
         })
     }

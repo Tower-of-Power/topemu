@@ -1,23 +1,75 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Development sideload of an ABS, COFF or `JagServer` executable (ADR-0035).
+//! Development sideload of an ABS, COFF or `JagServer` executable, or of a
+//! cartridge image without its boot header (ADR-0035).
 //!
-//! File layouts, load rules and references are notes 12–14 and 17 of the
+//! File layouts, load rules and references are notes 11–14 and 17 of the
 //! [cartridge specification](../../../top-cart/src/microwire.rs). The file is
-//! untrusted: every range is checked here, before the machine exists, and the
-//! only guest writes are into the 2 MiB DRAM.
+//! untrusted: every range is checked here, before the machine exists.
 //!
-//! No console ROM has a qualified development-ready PC yet (U-2809), so the
-//! user declares it for the development ROM they selected. It is bound into
-//! the machine identity together with the file.
+//! # Placement
+//!
+//! 1. **DRAM.** Text and data are copied into the 2 MiB DRAM at the ready
+//!    boundary, and the BSS after them is cleared.
+//! 2. **Cartridge window.** An image wholly inside `$802000..=$DFFEFF` is
+//!    fitted as the cartridge from power-on, with `$FF` below it, and DRAM is
+//!    not written. Its BSS is not cleared: the header gives a size but the
+//!    program is in ROM, so its own startup has to prepare RAM, as on a real
+//!    cartridge. The boot header area `$800000..=$801FFF` cannot be supplied.
+//! 3. An image that straddles a region, or overlaps the boot header, is
+//!    refused.
+//!
+//! # Ready PC
+//!
+//! The upload replaces the boot ROM's execution when the 68000 reaches this
+//! PC with the reset overlay gone and MEMCON1 mapping DRAM at zero. In both
+//! Stubulator ROMs it is the top of the monitor's host command loop, after
+//! the screen, the vertical-blank handler and the monitor are set up. With no
+//! host attached the ROM gets there once, near field 15, and then spins in
+//! its host-port wait. `inference`: read from a disassembly of each dump and
+//! confirmed by running it in this emulator, not on hardware.
+//!
+//! ```text
+//! Boot ROM         SHA-1                                     Ready PC
+//! Stubulator '93   8377ff6c6527721e2e7f8458314d782925ce4590  $E0131C
+//! Stubulator '94   4f87982b6e16072e58a5653a3f763c8b4b3bffcc  $E01324
+//! ```
+//!
+//! Any other development ROM has no known ready PC (U-2809), so the user
+//! declares it. The PC is bound into the machine identity with the file.
 
 use alloc::boxed::Box;
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_state::file::Medium;
 
-use super::{Console, Firmware, board::DRAM_LEN};
+use super::{Cartridge, Console, Firmware, board::DRAM_LEN};
 
 /// Largest accepted file, leaving room for symbols behind a full DRAM image.
 pub const MAX_EXECUTABLE_LEN: usize = 0x80_0000;
+
+const WINDOW: u64 = 0x80_0000;
+/// Where the code of an image without its boot header starts and is entered.
+const HEADERLESS_LOAD: u32 = 0x80_2000;
+/// Butch owns the last 256 bytes of the window on a CD board.
+const WINDOW_END: u64 = 0xdf_ff00;
+
+/// Ready PC by the SHA-1 of the boot ROM. See the module header.
+const READY: [([u8; 20], u32); 2] = [
+    (
+        [
+            0x83, 0x77, 0xff, 0x6c, 0x65, 0x27, 0x72, 0x1e, 0x2e, 0x7f, 0x84, 0x58, 0x31, 0x4d,
+            0x78, 0x29, 0x25, 0xce, 0x45, 0x90,
+        ],
+        0x00e0_131c,
+    ),
+    (
+        [
+            0x4f, 0x87, 0x98, 0x2b, 0x6e, 0x16, 0x07, 0x2e, 0x58, 0xa5, 0x65, 0x3a, 0x3f, 0x76,
+            0x3c, 0x8b, 0x4b, 0x3b, 0xff, 0xcc,
+        ],
+        0x00e0_1324,
+    ),
+];
 
 /// Container recognised from the file's contents, never from its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +77,9 @@ pub enum ExecutableFormat {
     Abs,
     Coff,
     JagServer,
+    /// A cartridge image that starts at `$802000`. It has no container, so
+    /// the caller says so.
+    Headerless,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +92,8 @@ pub enum SideloadError {
     Truncated,
     /// A recognised container with a layout this loader does not accept.
     Layout,
-    /// The image and its BSS do not fit in DRAM.
+    /// The image fits neither in DRAM, with its BSS, nor in the cartridge
+    /// window behind the boot header.
     Range,
     /// The entry address is odd or outside the loaded bytes.
     Entry,
@@ -54,7 +110,9 @@ impl core::fmt::Display for SideloadError {
             Self::Unrecognized => "not a Jaguar ABS, COFF or JagServer executable",
             Self::Truncated => "Jaguar executable is truncated",
             Self::Layout => "Jaguar executable layout is not supported",
-            Self::Range => "Jaguar executable does not fit in DRAM",
+            Self::Range => {
+                "Jaguar executable does not fit in DRAM or behind the cartridge boot header"
+            }
             Self::Entry => "Jaguar executable has an invalid entry address",
             Self::Firmware => "Jaguar sideload needs a development boot ROM",
             Self::ReadyPc => "Jaguar sideload ready PC is invalid",
@@ -97,7 +155,7 @@ impl Executable {
     /// Parse and bounds-check one executable.
     ///
     /// # Errors
-    /// The file is unrecognised, malformed or does not fit in DRAM.
+    /// The file is unrecognised, malformed or does not fit in the console.
     pub fn parse(bytes: &[u8]) -> Result<Self, SideloadError> {
         if bytes.len() > MAX_EXECUTABLE_LEN {
             return Err(SideloadError::TooLarge);
@@ -159,8 +217,9 @@ impl Executable {
         if len == 0 {
             return Err(SideloadError::Layout);
         }
-        let end = u64::from(load) + len + u64::from(bss);
-        if len > DRAM_LEN as u64 || end > DRAM_LEN as u64 {
+        let end = u64::from(load) + len;
+        let dram = end + u64::from(bss) <= DRAM_LEN as u64;
+        if !dram && (load < HEADERLESS_LOAD || end > WINDOW_END) {
             return Err(SideloadError::Range);
         }
         let image = usize::try_from(len)
@@ -179,6 +238,39 @@ impl Executable {
             file_hash: Sha256::digest(bytes).into(),
             file_len: bytes.len() as u64,
         })
+    }
+
+    /// Take a cartridge image without its boot header. The whole file is code
+    /// linked for, and entered at, `$802000`.
+    ///
+    /// # Errors
+    /// The file is empty or larger than the cartridge window.
+    pub fn headerless(bytes: &[u8]) -> Result<Self, SideloadError> {
+        if bytes.is_empty() {
+            return Err(SideloadError::Truncated);
+        }
+        if u64::from(HEADERLESS_LOAD) + bytes.len() as u64 > WINDOW_END {
+            return Err(SideloadError::Range);
+        }
+        Ok(Self {
+            format: ExecutableFormat::Headerless,
+            load: HEADERLESS_LOAD,
+            image: bytes.into(),
+            bss: 0,
+            entry: HEADERLESS_LOAD,
+            file_hash: Sha256::digest(bytes).into(),
+            file_len: bytes.len() as u64,
+        })
+    }
+
+    /// The cartridge this image is fitted as, or `None` for one in DRAM.
+    #[must_use]
+    pub fn cartridge(&self) -> Option<Cartridge> {
+        let offset = u64::from(self.load).checked_sub(WINDOW)?;
+        Some(Cartridge::fitted(
+            usize::try_from(offset).ok()?,
+            &self.image,
+        ))
     }
 
     #[must_use]
@@ -229,6 +321,13 @@ pub(super) const fn development(console: Console) -> bool {
     )
 }
 
+fn ready_pc(console: &[u8]) -> Option<u32> {
+    let hash: [u8; 20] = Sha1::digest(console).into();
+    READY
+        .iter()
+        .find_map(|(known, pc)| (*known == hash).then_some(*pc))
+}
+
 impl Sideload {
     /// # Errors
     /// The console ROM is a retail row or `ready_pc` cannot be a 68000
@@ -253,6 +352,18 @@ impl Sideload {
     #[must_use]
     pub const fn executable(&self) -> &Executable {
         &self.executable
+    }
+
+    /// Upload at the ready PC known for this exact boot ROM.
+    ///
+    /// # Errors
+    /// The console ROM is a retail row, or no ready PC is known for it.
+    pub fn qualified(firmware: &Firmware, executable: Executable) -> Result<Self, SideloadError> {
+        if !development(firmware.console_class) {
+            return Err(SideloadError::Firmware);
+        }
+        let ready_pc = ready_pc(&firmware.console.bytes).ok_or(SideloadError::ReadyPc)?;
+        Self::new(firmware, executable, ready_pc)
     }
 
     /// Identity of the launch: trigger, boundary and file.
@@ -337,6 +448,62 @@ mod tests {
             assert_eq!(parsed.format(), ExecutableFormat::JagServer);
             assert_eq!((parsed.entry(), parsed.image()), (entry, &code[..]));
         }
+    }
+
+    #[test]
+    fn images_behind_the_boot_header_are_fitted_as_the_cartridge() {
+        let code = [0x60, 0xfe, 0x60, 0xfe];
+        let check = |parsed: Executable, offset: usize| {
+            let cartridge = parsed.cartridge().unwrap();
+            assert_eq!(cartridge.bytes().len(), offset + code.len());
+            assert!(cartridge.bytes()[..offset].iter().all(|&byte| byte == 0xff));
+            assert_eq!(&cartridge.bytes()[offset..], &code);
+            assert_eq!(cartridge.profile().rom_bytes, offset + code.len());
+            assert_eq!(
+                cartridge.profile().eeprom,
+                Some(top_cart::microwire::Part::C46)
+            );
+        };
+        check(Executable::headerless(&code).unwrap(), 0x2000);
+        // The BSS of a program in ROM is its own business, whatever its size.
+        check(
+            Executable::parse(&abs(0x80_2000, &code, u32::MAX)).unwrap(),
+            0x2000,
+        );
+        check(
+            Executable::parse(&coff(0x80_4000, 0x80_4002, &code)).unwrap(),
+            0x4000,
+        );
+        let dram = Executable::parse(&abs(0x4000, &code, 0)).unwrap();
+        assert!(dram.cartridge().is_none());
+
+        for load in [0x1f_fffe, 0x7f_fffe, 0x80_0000, 0x80_1ffe, 0xdf_fefe] {
+            assert_eq!(error(&abs(load, &code, 0)), Some(SideloadError::Range));
+        }
+        assert!(Executable::parse(&abs(0xdf_fefc, &code, 0)).is_ok());
+        assert_eq!(
+            Executable::headerless(&[]).err(),
+            Some(SideloadError::Truncated)
+        );
+        assert_eq!(
+            Executable::headerless(&vec![0; 0x5f_df01]).err(),
+            Some(SideloadError::Range)
+        );
+    }
+
+    #[test]
+    fn only_listed_boot_roms_have_a_ready_pc() {
+        assert_eq!(ready_pc(&[0; 0x2_0000]), None);
+        for (_, pc) in READY {
+            assert!(pc & 1 == 0 && (0xe0_0000..0xe2_0000).contains(&pc));
+        }
+        let code = [0x60, 0xfe];
+        let firmware = Firmware::synthetic(&code);
+        let executable = Executable::parse(&abs(0x4000, &code, 0)).unwrap();
+        assert_eq!(
+            Sideload::qualified(&firmware, executable).err(),
+            Some(SideloadError::ReadyPc)
+        );
     }
 
     #[test]

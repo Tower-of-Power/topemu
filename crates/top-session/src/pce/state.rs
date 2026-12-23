@@ -289,9 +289,10 @@ impl PceSession {
                 .map_err(positional_error)
         })?;
         self.restored();
+        // A damaged picture loses only itself: the machine state is intact.
         self.picture = picture
-            .map(|stored| Picture::restore(&stored).map(Arc::new))
-            .transpose()?;
+            .and_then(|stored| Picture::restore(&stored).ok())
+            .map(Arc::new);
         Ok(())
     }
 }

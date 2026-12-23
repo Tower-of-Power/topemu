@@ -2,10 +2,15 @@
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use top_runtime::{
+    Clock as _, MonotonicClock,
     gba_sensors::{GbaSensorSample, HostMotion},
-    input::{Button, Control, ControlChange, InputProvider, Sticks, TrackballInput},
+    input::{
+        Button, Control, ControlChange, InputChange, InputProvider, InputStamp, Sticks,
+        TrackballInput,
+    },
 };
 
 use sdl3::{
@@ -39,6 +44,8 @@ struct Levels {
     sticks: Sticks,
     /// The sticks even while the UI has the pads, for calibration.
     raw_sticks: Sticks,
+    /// Numbers this publication, for latency measurement only.
+    stamp: InputStamp,
 }
 
 impl Levels {
@@ -71,6 +78,8 @@ type Shared = Arc<Mutex<Levels>>;
 pub struct SdlInput {
     shared: Shared,
     previous: BTreeSet<Control>,
+    /// The publication behind `previous`.
+    sampled: Option<InputStamp>,
     gun: Arc<Mutex<GunState>>,
     trackball: Trackball,
     mouse: Trackball,
@@ -102,6 +111,7 @@ impl SdlInput {
             } else {
                 levels.pad_presses.clear();
             }
+            self.sampled = Some(levels.stamp);
             (next, levels.sc_capture)
         };
         for (changes, pressed) in [
@@ -118,6 +128,9 @@ impl SdlInput {
 }
 
 impl InputProvider for SdlInput {
+    fn stamp(&self) -> Option<InputStamp> {
+        self.sampled
+    }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
         let keys: Vec<_> = {
             let mut levels = self
@@ -306,6 +319,11 @@ pub(crate) struct Controls {
     sticks: Sticks,
     sticks_blocked: bool,
     gba_sensors: GbaSensors,
+    /// The runtime's host clock. Without one, changes are not numbered.
+    clock: Option<MonotonicClock>,
+    /// The number of changes read so far, and when the newest one was.
+    changes: u64,
+    unpublished: Option<Duration>,
 }
 
 impl Controls {
@@ -313,10 +331,23 @@ impl Controls {
         SdlInput {
             shared: self.shared.clone(),
             previous: BTreeSet::new(),
+            sampled: None,
             gun: self.gun.clone(),
             trackball: self.trackball.clone(),
             mouse: self.mouse.clone(),
             gba_sensors: self.gba_sensors.clone(),
+        }
+    }
+
+    pub fn set_clock(&mut self, clock: MonotonicClock) {
+        self.clock = Some(clock);
+    }
+
+    /// Number a button or key change of the game, as it is read.
+    fn changed(&mut self) {
+        if let Some(clock) = &self.clock {
+            self.changes = self.changes.wrapping_add(1);
+            self.unpublished = Some(clock.now());
         }
     }
 
@@ -325,6 +356,14 @@ impl Controls {
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        levels.stamp.publication = levels.stamp.publication.wrapping_add(1);
+        if let Some((clock, dequeued)) = self.clock.as_ref().zip(self.unpublished.take()) {
+            levels.stamp.change = Some(InputChange {
+                sequence: self.changes,
+                dequeued,
+                published: clock.now(),
+            });
+        }
         levels.held.clone_from(&self.held);
         levels.sticks = if self.sticks_blocked {
             Sticks::default()
@@ -441,9 +480,10 @@ impl Controls {
         if pressed {
             if self.held.insert(control) {
                 self.pad_presses.insert(control);
+                self.changed();
             }
-        } else {
-            self.held.remove(&control);
+        } else if self.held.remove(&control) {
+            self.changed();
         }
     }
 
@@ -742,6 +782,44 @@ mod pad_tests {
         assert_eq!(sample(0), [(key, true), (button, true)]);
         assert_eq!(sample(1), [(key, false), (button, false)]);
         assert!(sample(2).is_empty());
+    }
+
+    #[test]
+    fn a_poll_reports_the_publication_and_the_newest_change_it_sampled() {
+        let clock = MonotonicClock::default();
+        let mut controls = Controls::default();
+        let mut input = controls.provider();
+        assert_eq!(input.stamp(), None, "nothing polled yet");
+        let key = Control::Key(0x51);
+
+        // Without a clock, publications are numbered and changes are not.
+        controls.set(key, true);
+        controls.publish();
+        input.poll(0, &mut |_| {});
+        let stamp = input.stamp().unwrap();
+        assert_eq!((stamp.publication, stamp.change), (1, None));
+
+        controls.set_clock(clock.clone());
+        let before = clock.now();
+        controls.set(key, false);
+        controls.set(Control::Key(0x52), true);
+        controls.publish();
+        // Published, but the last poll sampled the one before.
+        assert_eq!(input.stamp().unwrap().publication, 1);
+        input.poll(1, &mut |_| {});
+        let stamp = input.stamp().unwrap();
+        let change = stamp.change.unwrap();
+        assert_eq!((stamp.publication, change.sequence), (2, 2));
+        assert!(before <= change.dequeued && change.dequeued <= change.published);
+        assert!(change.published <= clock.now());
+
+        // A repeat of a held level is no change, and an idle publication
+        // keeps the last one with its times.
+        controls.set(Control::Key(0x52), true);
+        controls.publish();
+        input.poll(2, &mut |_| {});
+        let idle = input.stamp().unwrap();
+        assert_eq!((idle.publication, idle.change), (3, Some(change)));
     }
 
     #[test]

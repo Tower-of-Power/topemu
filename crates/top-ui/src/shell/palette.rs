@@ -473,6 +473,12 @@ impl Shell {
                 game,
                 ShellCommand::FindHacks(None),
             );
+            list.player(
+                Tools,
+                t!("shell-menu-apply-patch-file"),
+                game,
+                ShellCommand::ApplyPatchFile(None),
+            );
         }
         if model.status.patched_rom {
             list.player(
