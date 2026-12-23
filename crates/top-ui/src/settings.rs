@@ -2981,9 +2981,9 @@ fn option_tab(option: &OptionDef) -> SettingsTab {
 
 /// Options for purists and developers, grouped under "Show advanced
 /// options" in their system tab (UX-A5): console revisions and firmware,
-/// fixed board facts, execution profiles, the DAC colour table, interlace
-/// presentation and per-channel audio mutes. Matched by the stable option
-/// key, never by its label.
+/// fixed board facts, execution profiles, the exact video renderer, the DAC
+/// colour table, interlace presentation and per-channel audio mutes. Matched
+/// by the stable option key, never by its label.
 fn is_advanced_option(key: &str) -> bool {
     matches!(
         key,

@@ -1849,6 +1849,26 @@ mod settings {
         assert_eq!(s.global["md_psg_volume"], "0");
     }
 
+    /// Integrity mode disables this control and says why, and a click on it
+    /// changes nothing.
+    fn assert_locked(s: &mut SettingsScript, state: &State, role: Role, label: &str) {
+        let (id, control) = state.node(role, label);
+        assert!(control.is_disabled(), "{label}");
+        assert_eq!(
+            control.description(),
+            Some(
+                "Locked by integrity mode, which allows no change to how the machine is emulated."
+            )
+        );
+        s.frame([UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })]);
+        assert!(s.changes.is_empty(), "{label}");
+    }
+
     #[test]
     fn settings_overrides_inherit_and_integrity_locks_hacks() {
         let mut s = SettingsScript::new();
@@ -1866,22 +1886,7 @@ mod settings {
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
         ));
         assert!(hacks.shows("Locked by integrity mode."));
-        for (role, label) in [(Role::ComboBox, "Hack choice")] {
-            let (id, control) = hacks.node(role, label);
-            assert!(control.is_disabled());
-            assert_eq!(
-                control.description(),
-                Some(
-                    "Locked by integrity mode, which allows no change to how the machine is emulated."
-                )
-            );
-            s.frame([UiEvent::Accessibility(ActionRequest {
-                action: Action::Click,
-                target_node: id,
-                target_tree: TreeId::ROOT,
-                data: None,
-            })]);
-        }
+        assert_locked(&mut s, &hacks, Role::ComboBox, "Hack choice");
         s.integrity = false;
         let unlocked = s.frame([]);
         let menu = s.click(&unlocked, Role::ComboBox, "Hack choice");
@@ -1902,7 +1907,7 @@ mod settings {
         let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
         // It changes the machine, so integrity mode locks it here too.
         for label in ["Strict video", "Use global for Strict video"] {
-            assert!(video.node(Role::CheckBox, label).1.is_disabled());
+            assert_locked(&mut s, &video, Role::CheckBox, label);
         }
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
