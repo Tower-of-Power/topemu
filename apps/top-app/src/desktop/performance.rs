@@ -6,6 +6,7 @@ use std::{
 use top_content::Family;
 use top_runtime::{
     Status,
+    diagnostics::FieldParts,
     performance::{Hooks, LiveFrame, Measurement, Stage, X32CdGroup, measure},
 };
 use top_ui::shell::performance::{JagMaster, PanelData, Row};
@@ -208,6 +209,9 @@ impl System {
 #[derive(Default)]
 pub(super) struct History {
     samples: VecDeque<(Measurement, Duration)>,
+    /// The whole account of each sampled field, known one field later.
+    accounts: VecDeque<FieldParts>,
+    sampled: bool,
     fields: VecDeque<(Option<Duration>, Duration)>,
     paints: VecDeque<Measurement>,
     presentations: VecDeque<top_gfx::PresentTiming>,
@@ -263,11 +267,25 @@ fn mean_ms(sum: Duration, n: usize) -> f32 {
 impl History {
     pub fn field(&mut self, field: LiveFrame) {
         push(&mut self.fields, (field.interval, field.idle), 60);
+        if std::mem::take(&mut self.sampled) {
+            if let Some(parts) = field.previous
+                && let Some((_, wait)) = self.samples.back_mut()
+            {
+                // The wait that followed the sampled field, not the one
+                // before it, belongs to the same interval.
+                *wait = parts.wait;
+                push(&mut self.accounts, parts, 8);
+            } else {
+                // Playback jumped: this sample has no interval of its own.
+                self.samples.pop_back();
+            }
+        }
         if let Some(mld) = field.mld {
             push(&mut self.mld, mld, 60);
         }
         if let Some(sample) = field.stages {
             push(&mut self.samples, (sample, field.idle), 8);
+            self.sampled = true;
         } else {
             self.instructions = field.plain_instructions;
         }
@@ -353,6 +371,23 @@ impl History {
                 .map(|stage| row(system.label(stage), &[stage], Some(stage)))
                 .collect()
         };
+        // What the core thread does outside the machine's field. Together with
+        // the stages and the wait, these make up the whole interval.
+        if !self.accounts.is_empty() {
+            let parts: [(_, fn(&FieldParts) -> Duration); 4] = [
+                ("Disc reads", |parts| parts.disc),
+                ("Rewind capture", |parts| parts.rewind),
+                ("Audio output", |parts| parts.audio),
+                ("Other core thread work", |parts| parts.other),
+            ];
+            rows.extend(parts.map(|(name, part)| Row {
+                name,
+                ms: mean_ms(self.accounts.iter().map(part).sum(), self.accounts.len()),
+                work: 0,
+                unit: "",
+                idle: false,
+            }));
+        }
         rows.sort_by(|a, b| a.idle.cmp(&b.idle).then_with(|| b.ms.total_cmp(&a.ms)));
         rows
     }
@@ -780,6 +815,7 @@ mod tests {
             emulation: Duration::from_millis(6),
             stages: Some(sample),
             plain_instructions: None,
+            previous: None,
         });
         let mut paint = Measurement::default();
         paint.wall[Stage::Presentation as usize] = Duration::from_millis(12);
@@ -820,6 +856,50 @@ mod tests {
             1.
         );
         assert_eq!(view.presenter_rows[0].1, Some(10.));
+    }
+
+    #[test]
+    fn rows_add_up_to_the_interval_with_work_outside_the_machine() {
+        let ms = Duration::from_millis;
+        let mut history = History::default();
+        let frame = |stages, previous| LiveFrame {
+            mld: None,
+            interval: Some(ms(20)),
+            idle: ms(1),
+            emulation: ms(12),
+            stages,
+            plain_instructions: None,
+            previous,
+        };
+        let mut sample = Measurement::default();
+        sample.wall[Stage::M68000 as usize] = ms(11);
+        history.field(frame(Some(sample.clone()), None));
+        history.field(frame(
+            None,
+            Some(FieldParts {
+                machine: ms(11),
+                disc: ms(1),
+                rewind: ms(5),
+                audio: ms(1),
+                other: ms(0),
+                wait: ms(2),
+            }),
+        ));
+        let view = |history: &History| history.view(System::MegaDrive, &Status::default(), ms(16));
+        let shown = view(&history);
+        assert!((shown.measured_ms - 20.).abs() < 0.001);
+        for (name, expected) in [
+            ("Rewind capture", 5.),
+            ("Disc reads", 1.),
+            ("Audio output", 1.),
+        ] {
+            let row = shown.rows.iter().find(|r| r.name == name).unwrap();
+            assert!((row.ms - expected).abs() < 0.001, "{name}");
+        }
+        // A sample cut short by a pause or a jump is not averaged in.
+        history.field(frame(Some(sample), None));
+        history.field(frame(None, None));
+        assert!((view(&history).measured_ms - 20.).abs() < 0.001);
     }
 
     #[test]

@@ -518,6 +518,16 @@ impl Media {
         .map(GameRuntime::new)
     }
 
+    fn diagnostic_firmware(&self) -> Vec<crate::diagnostic_log::Firmware> {
+        use crate::diagnostic_log::Firmware;
+        let firmware = &self.launch.firmware;
+        let mut images = vec![Firmware::sha256("3DO system ROM", &firmware.rom1_sha256())];
+        if let Some(hash) = firmware.rom2_sha256() {
+            images.push(Firmware::sha256("3DO kanji ROM", &hash));
+        }
+        images
+    }
+
     pub(super) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
         crate::diagnostic_log::Media {
             system: NAME,
@@ -528,6 +538,7 @@ impl Media {
                 .map(|disc| crate::diagnostic_log::Disc::from_toc(disc.media()))
                 .collect(),
             is_disc_boot: true,
+            firmware: self.diagnostic_firmware(),
             ..crate::diagnostic_log::Media::default()
         }
     }

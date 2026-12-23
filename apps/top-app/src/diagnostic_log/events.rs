@@ -36,6 +36,7 @@ pub(super) struct Summary {
     activity_since_ms: Option<u64>,
     periodic: Periodic,
     polls: Option<DrivePolls>,
+    band: Option<AudioBand>,
 }
 
 impl Writer {
@@ -115,7 +116,20 @@ impl Writer {
             Entry::Controller { port, device: None } => {
                 self.detail(format_args!("Controller P{port}: disconnected"));
             }
-            Entry::AudioBand(band) => self.audio_band(band, elapsed),
+            Entry::AudioBand(band) => {
+                // The first entry of a run only names the current band.
+                self.band_changes += u64::from(self.summary.band.is_some_and(|last| last != band));
+                self.summary.band = Some(band);
+                self.audio_band(band, elapsed);
+            }
+            Entry::Field(parts) => {
+                self.recent.add(&parts);
+                self.run.add(&parts);
+            }
+            Entry::Slip(late) => {
+                self.recent.slip(late);
+                self.run.slip(late);
+            }
             Entry::Health {
                 speed,
                 p50,
@@ -136,6 +150,14 @@ impl Writer {
                     "Health: speed {:.1}% | frame p50/p99 {frame_time} | audio queue {}/{} frames (target {}) | underruns {} | {disc}",
                     speed * 100.0, audio.fill, audio.capacity, audio.target, audio.underruns,
                 ));
+                let recent = core::mem::take(&mut self.recent);
+                if !recent.is_empty() {
+                    let (slips, lost) = recent.slips();
+                    self.detail(format_args!(
+                        "Field time p50/p99: {recent} | slips {slips} ({:.0} ms lost)",
+                        ms(lost),
+                    ));
+                }
             }
         }
     }

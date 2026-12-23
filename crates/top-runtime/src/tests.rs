@@ -1613,6 +1613,45 @@ impl AudioDevice for RecordingNull {
 }
 
 #[test]
+fn logged_field_accounts_add_up_to_the_time_between_field_starts() {
+    use crate::diagnostics::{Entry, FieldParts};
+    let rig = Rig::new();
+    let accounts = Arc::new(Mutex::new(Vec::<FieldParts>::new()));
+    let slips = Arc::new(Mutex::new(Vec::new()));
+    let (sink, slip_sink) = (Arc::clone(&accounts), Arc::clone(&slips));
+    rig.runtime
+        .set_diagnostic_sink(Some(Box::new(move |_, entry| match entry {
+            Entry::Field(parts) => sink.lock().unwrap().push(parts),
+            Entry::Slip(late) => slip_sink.lock().unwrap().push(late),
+            _ => {}
+        })))
+        .unwrap();
+    rig.command(Command::Resume);
+    let costs = [40, 40, 130, 40, 40, 500, 40, 40];
+    let mut starts = Vec::new();
+    for (field, percent) in (0..).zip(costs) {
+        assert_eq!(rig.entered.recv().unwrap(), field);
+        starts.push(rig.clock.now());
+        rig.script.send(field_cost(field, percent)).unwrap();
+    }
+    assert_eq!(rig.entered.recv().unwrap(), 8);
+    starts.push(rig.clock.now());
+    let accounts = accounts.lock().unwrap();
+    assert_eq!(accounts.len(), costs.len());
+    for (field, parts) in accounts.iter().enumerate() {
+        let interval = starts[field + 1].checked_sub(starts[field]).unwrap();
+        assert_eq!(parts.interval(), interval, "field {field}");
+        assert_eq!(
+            parts.machine,
+            field_cost(u64::try_from(field).unwrap(), costs[field]),
+            "field {field}"
+        );
+        assert_eq!(parts.wait, interval.checked_sub(parts.machine).unwrap());
+    }
+    assert_eq!(slips.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn timer_paced_slow_audio_stays_audible_across_slips_and_mutes_on_pause() {
     const FIELDS: u64 = 120;
     for cost in [125, 200] {
