@@ -73,10 +73,18 @@ debug-jag-bios-seek = solo búsqueda
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Placa del cartucho
-    .help = GameDrive es para homebrew creado para ese cartucho, de hasta 16 MB. { -product-name } proporciona las llamadas del firmware y no hay tarjeta de memoria. No disponible en el modo Hardcore.
+    .help = Skunkboard y GameDrive son para homebrew. Skunkboard necesita su firmware en Ajustes → BIOS: en su pantalla verde, pulsa Arriba para iniciar el juego, o A y Arriba si ocupa más de 4 MB. GameDrive admite imágenes de hasta 16 MB y no tiene tarjeta de memoria. No disponible en el modo Hardcore.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Estándar
+# Context: Cartridge board choice: Skunkboard is a product name.
+option-jag-cartridge-board-skunkboard = Skunkboard
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
-# Context: Launch-failure reason: the GameDrive board is chosen and Hardcore is on. Room: a paragraph.
-jaguar-board-hardcore = Un cartucho GameDrive no puede ejecutarse en el modo Hardcore de RetroAchievements. Desactiva Hardcore o elige la placa de cartucho Estándar.
+# Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
+jaguar-board-hardcore = Un cartucho { $board } no puede ejecutarse en el modo Hardcore de RetroAchievements. Desactiva Hardcore o elige la placa de cartucho Estándar.
+# Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
+settings-bios-slot-jag-skunkboard = Firmware de Skunkboard
+# Context: BIOS settings row, description of the Skunkboard firmware. Room: one line.
+jaguar-bios-skunkboard-detail = Programa de la flash del Skunkboard. Opcional; lo usan los juegos configurados con esa placa.
+# Context: Launch-failure reason: the Skunkboard is chosen without its firmware. $folder is a path. Room: a paragraph.
+jaguar-need-skunkboard = Este juego está configurado para el Skunkboard y no se encontró su firmware. Elígelo en Ajustes → BIOS o ponlo en la carpeta de BIOS: { $folder }. También puedes elegir la placa de cartucho Estándar.
