@@ -18,7 +18,7 @@ use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
-use super::debug::{ProbePhase, owner};
+use super::debug::{A5200Observe, ProbePhase, owner};
 use super::output::A5200ArmedOutput;
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
