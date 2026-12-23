@@ -1114,7 +1114,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::rewind::PairPicture>>,
+    pub(crate) rewind: Option<crate::rewind::Ring>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,
@@ -1147,20 +1147,13 @@ impl crate::GgPairSession {
     }
 
     fn slot_frame(&self) -> Option<FrameRef<'_>> {
-        self.retained_picture().filter(|frame| {
-            frame
-                .field
-                .is_some_and(|info| info.complete && info.end == self.cut())
-        })
-    }
-
-    /// The last picture of both screens, including one recovered by rewind.
-    #[must_use]
-    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
-        match self.presentation.frame() {
-            top_host_api::VideoOut::Software(frame) => Some(frame),
-            _ => None,
-        }
+        let top_host_api::VideoOut::Software(frame) = self.presentation.frame() else {
+            return None;
+        };
+        frame
+            .field
+            .filter(|info| info.complete && info.end == self.cut())?;
+        Some(frame)
     }
 
     /// Encode a desktop slot with a thumbnail of both screens.
@@ -1276,7 +1269,7 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::video::MarsSnapshot>>,
+    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,

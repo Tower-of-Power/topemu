@@ -32,6 +32,16 @@ pub(super) struct Details {
     cache: VecDeque<(Request, Arc<SidebarFacts>)>,
 }
 
+impl Details {
+    /// The packs of a listed variant, in the order they apply.
+    pub fn variant(&self, id: GameId, index: usize) -> Option<Vec<PathBuf>> {
+        let key = (id, SidebarData::Variants);
+        let (_, facts) = self.cache.iter().find(|(cached, _)| *cached == key)?;
+        let links = &facts.variants.get(index)?.links;
+        Some(links.iter().map(|link| link.path.clone()).collect())
+    }
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn invalidate_library_details(&mut self) {
         self.library_data.details = Details::default();
@@ -45,6 +55,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn poll_library_details(&mut self) -> bool {
         let target = self.shell.library.details_request();
         let state = &mut self.library_data.details;
+        if target.is_some() && target != state.shown {
+            // The Packs folder may have changed since it was last listed.
+            state
+                .cache
+                .retain(|((_, data), _)| *data != SidebarData::Variants);
+        }
         if let Some((key, results)) = &state.pending {
             match results.try_recv() {
                 Ok(facts) => {
@@ -113,6 +129,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     SidebarData::Saves => running_files
                         .or_else(|| save_files(&folders, &config, key, family, pbc))
                         .map_or_else(SidebarFacts::default, read_saves),
+                    SidebarData::Variants => super::variants::read(
+                        &config,
+                        &source,
+                        &folders.path(DataFolder::Packs, &config),
+                    ),
                 };
                 if send.send(facts).is_ok()
                     && let Some(wake) = wake

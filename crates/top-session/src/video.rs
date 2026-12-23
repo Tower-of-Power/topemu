@@ -2,7 +2,7 @@
 pub(crate) mod anaglyph;
 mod mars;
 mod ti;
-pub(crate) use mars::{MarsPicture, MarsSnapshot};
+pub(crate) use mars::MarsPicture;
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
@@ -1070,12 +1070,7 @@ impl GgComposite {
     }
 
     pub(crate) fn copy_picture_from(&mut self, other: &Self) {
-        self.restore(&other.pixels);
-    }
-
-    /// Replace both screens with pixels of a composite, which has one size.
-    pub(crate) fn restore(&mut self, pixels: &[u8]) {
-        self.pixels.copy_from_slice(pixels);
+        self.pixels.copy_from_slice(&other.pixels);
     }
 
     pub(crate) fn resolve(

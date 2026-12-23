@@ -21,7 +21,8 @@ use crate::{
 
 pub(crate) type CdRing = Ring<FieldPicture>;
 
-/// The picture of one field, raw until the worker has packed it.
+/// The picture of one field, raw until the worker has packed it. The 32X
+/// cartridge history uses it too.
 pub(crate) struct FieldPicture {
     info: FieldInfo,
     picture: Picture,
@@ -54,7 +55,7 @@ impl FieldPicture {
     }
 
     /// A damaged picture loses only itself: its machine state is intact.
-    fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
+    pub(crate) fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
         Some((self.info, self.picture.unpack().ok()?))
     }
 }

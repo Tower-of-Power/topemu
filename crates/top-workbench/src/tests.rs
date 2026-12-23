@@ -17,6 +17,7 @@ mod file;
 mod hold;
 mod movie;
 mod rewind;
+mod roll;
 
 const A: SeatIndex = SeatIndex(0);
 const B: SeatIndex = SeatIndex(1);
