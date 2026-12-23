@@ -441,7 +441,7 @@ impl ChipState {
             if self.op == OP_PROGRAM && self.deadline == STALLED && value == 0xf0 {
                 *self = Self {
                     locks: self.locks,
-                    ..Self::default()
+                    ..Self::POWER_ON
                 };
             }
             return None;
@@ -641,7 +641,7 @@ impl ChipState {
         };
         *self = Self {
             locks: self.locks,
-            ..Self::default()
+            ..Self::POWER_ON
         };
         Some(effect)
     }
