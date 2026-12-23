@@ -64,6 +64,8 @@ pub struct HostedRewindRing {
     /// State bytes of the newest entry, so that the next delta does not have to
     /// rebuild them from the keyframe. Only read while `key_next` is false.
     /// One image of working memory, not part of the byte limit.
+    /// A damaged stored entry is therefore not noticed at capture. It spoils
+    /// the cuts after it up to the next keyframe, `KEY_INTERVAL` at most.
     last: Vec<u8>,
     branch: Arc<()>,
     key_next: bool,
@@ -647,6 +649,27 @@ mod tests {
                 "{ranges:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_delta_too_large_to_store_becomes_the_base_of_the_next_one() {
+        let mut ring = HostedRewindRing::new(64 * 1024, 8);
+        let mut state = [0; 1000];
+        ring.capture(Time::nes(0), &state, None).unwrap();
+        // Everything changes except a few bytes, too few to pay for the
+        // packet headers.
+        state = [0xa5; 1000];
+        state[500..504].fill(0);
+        let capture = ring.capture(Time::nes(1), &state, None).unwrap();
+        assert_eq!((ring.entries[1].distance, capture.bytes()), (0, &state[..]));
+
+        let previous = state;
+        state[700] = 1;
+        let capture = ring.capture(Time::nes(2), &state, None).unwrap();
+        assert_eq!(ring.entries[2].distance, 1);
+        assert_eq!(capture.bytes(), plain_delta(&previous, &state));
+        assert_eq!(ring.restore(2).unwrap(), state);
+        assert_eq!(ring.restore(1).unwrap(), previous);
     }
 
     #[test]
