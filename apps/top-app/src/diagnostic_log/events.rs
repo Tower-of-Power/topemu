@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 use top_runtime::{
-    AudioBand,
+    AudioBand, AudioStatus,
     diagnostics::{Buttons, DiagnosticEvent, Drive, DriveStatus, Entry, InputSource, Stamp},
 };
 
@@ -137,28 +137,38 @@ impl Writer {
                 audio,
                 drive,
             } => {
-                self.finish_field();
-                self.flush_activity();
-                self.flush_read();
-                let ms = |value: Duration| value.as_secs_f64() * 1000.0;
-                let frame_time = p50.zip(p99).map_or_else(
-                    || "unavailable".into(),
-                    |(p50, p99)| format!("{:.2}/{:.2} ms", ms(p50), ms(p99)),
-                );
-                let disc = drive.map_or_else(|| "none".into(), |d| DriveLine(d).to_string());
-                self.detail(format_args!(
-                    "Health: speed {:.1}% | frame p50/p99 {frame_time} | audio queue {}/{} frames (target {}) | underruns {} | {disc}",
-                    speed * 100.0, audio.fill, audio.capacity, audio.target, audio.underruns,
-                ));
-                let recent = core::mem::take(&mut self.recent);
-                if !recent.is_empty() {
-                    let (slips, lost) = recent.slips();
-                    self.detail(format_args!(
-                        "Field time p50/p99: {recent} | slips {slips} ({:.0} ms lost)",
-                        ms(lost),
-                    ));
-                }
+                self.health(speed, p50.zip(p99), &audio, drive);
             }
+        }
+    }
+
+    fn health(
+        &mut self,
+        speed: f64,
+        frame: Option<(Duration, Duration)>,
+        audio: &AudioStatus,
+        drive: Option<DriveStatus>,
+    ) {
+        self.finish_field();
+        self.flush_activity();
+        self.flush_read();
+        let ms = |value: Duration| value.as_secs_f64() * 1000.0;
+        let frame_time = frame.map_or_else(
+            || "unavailable".into(),
+            |(p50, p99)| format!("{:.2}/{:.2} ms", ms(p50), ms(p99)),
+        );
+        let disc = drive.map_or_else(|| "none".into(), |d| DriveLine(d).to_string());
+        self.detail(format_args!(
+            "Health: speed {:.1}% | frame p50/p99 {frame_time} | audio queue {}/{} frames (target {}) | underruns {} | {disc}",
+            speed * 100.0, audio.fill, audio.capacity, audio.target, audio.underruns,
+        ));
+        let recent = core::mem::take(&mut self.recent);
+        if !recent.is_empty() {
+            let (slips, lost) = recent.slips();
+            self.detail(format_args!(
+                "Field time p50/p99: {recent} | slips {slips} ({:.0} ms lost)",
+                ms(lost),
+            ));
         }
     }
 

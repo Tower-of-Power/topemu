@@ -374,7 +374,8 @@ impl History {
         // What the core thread does outside the machine's field. Together with
         // the stages and the wait, these make up the whole interval.
         if !self.accounts.is_empty() {
-            let parts: [(_, fn(&FieldParts) -> Duration); 4] = [
+            type Part = fn(&FieldParts) -> Duration;
+            let parts: [(_, Part); 4] = [
                 ("Disc reads", |parts| parts.disc),
                 ("Rewind capture", |parts| parts.rewind),
                 ("Audio output", |parts| parts.audio),
