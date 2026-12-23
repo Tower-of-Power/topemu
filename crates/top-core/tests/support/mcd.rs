@@ -2130,7 +2130,7 @@ fn drive_mailbox_crosses_irq_and_restores_partial_reply() {
         let drive = &mut play.machine.sys.c.cdd;
         let req = CycleReq::default();
         if md == 1_213_333 {
-            // Disc-present TOC reply (`crates/top-core/src/mcd/cdd.rs` §7.1). RS0 is 9,
+            // Disc-present TOC reply (`crates/top-mcd/src/cdd.rs` §7.1). RS0 is 9,
             // including in the packet checksum.
             for (off, data) in [(0x38, 0x904), (0x3a, 1), (0x3c, 3), (0x3e, 0), (0x40, 14)] {
                 assert_eq!(drive.register(off, &req, 0, false), Ok(data));
@@ -2704,7 +2704,7 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
     }
 }
 
-/// Reviewer test (reference 329): indexed-port and handshake rules from `crates/top-core/src/mcd/cdd.rs`,
+/// Reviewer test (reference 329): indexed-port and handshake rules from `crates/top-mcd/src/cdd.rs`,
 /// "CDC indexed port" and "Host transfers and interrupts" (S §§10–11.3,
 /// H pp. 26–27, official). The flag values follow the baseline profile.
 #[test]
@@ -2875,7 +2875,7 @@ fn cdc_indexed_port_flags_and_acknowledges() {
 }
 
 /// Reviewer test (reference 329): after one streamed block, the readable decoder
-/// state follows `crates/top-core/src/mcd/cdd.rs` "Decoder controls, storage and status"
+/// state follows `crates/top-mcd/src/cdd.rs` "Decoder controls, storage and status"
 /// (S §§11.8–11.16, official): HEAD or the subheader (SHDREN), PT on the
 /// block's minute byte, WA one block on, and STAT0–3 in the valid window.
 #[test]
@@ -2943,7 +2943,7 @@ fn decoded_block_registers_read_back() {
 }
 
 /// Reviewer test (reference 329): streaming correction of a Mode 1 block with one
-/// bad payload symbol (`crates/top-core/src/mcd/cdc.rs`, CTRL0/CTRL1/STAT0/STAT3; S §§11.8–11.16,
+/// bad payload symbol (`crates/top-mcd/src/cdc.rs`, CTRL0/CTRL1/STAT0/STAT3; S §§11.8–11.16,
 /// official). E01RQ repairs, COWREN writes the repair back to SRAM, CBLK
 /// reports it; without E01RQ the block fails EDC with UCEBLK set.
 #[test]
@@ -3021,7 +3021,7 @@ fn decoder_correction_writes_back_and_reports() {
 }
 
 /// Reviewer test (reference 329): a drive source is captured only through its gate
-/// enable (`crates/top-core/src/mcd/cdd.rs` "Host transfers and interrupts"; K `test_cdc.c:262–281`
+/// enable (`crates/top-mcd/src/cdd.rs` "Host transfers and interrupts"; K `test_cdc.c:262–281`
 /// single-source for the CDC line, applied here to the subcode source).
 #[test]
 fn subcode_irq_needs_ien6_at_the_edge() {

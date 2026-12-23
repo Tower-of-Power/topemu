@@ -510,7 +510,7 @@ impl NgcdDebugExt for System<Ngcd> {
             NgcdCpu::Main => MAIN,
             NgcdCpu::Sound => SOUND,
         };
-        let owed = gaps::instruction_end_owed(self, master);
+        let owed = self.receipts().instruction_end_announced(master);
         let sys = self.machine();
         match cpu {
             NgcdCpu::Main => sys.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
@@ -679,16 +679,17 @@ impl NgcdDebugExt for System<Ngcd> {
         }
         inspect.prepare_history(self.history_stamp(), |a, b| a == b);
         let entry = RunMark::take(inspect);
-        let mut announced = gaps::match_accepted(self, inspect, target.edge, &entry);
-        let accepted = gaps::Context::accepted(self);
+        // `run_until` keeps its announcements in the system, so start from those.
+        let mut accepted = self.receipts();
+        let mut announced = accepted.match_through(inspect, target);
         let horizon = announced
             .iter()
             .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         let mut access = self.access(&owner::KEY);
         let mut pass = access.begin_pass();
-        let mut run = Execution::new_reference(inspect, Time::ngcd(horizon), &TABLE);
-        gaps::collect_stops(&mut run, Pass::Armed, from.edge, &accepted);
+        let mut run = Execution::new_reference(inspect, Time::ngcd(horizon), &TABLE)
+            .with_observer_matches(from.edge, Pass::Armed, &accepted);
         let fault =
             Ngcd::run_interval(pass.machine_mut(), &mut run, from.edge, Time::ngcd(horizon)).err();
         if let Some(fault) = fault
@@ -696,7 +697,6 @@ impl NgcdDebugExt for System<Ngcd> {
         {
             return gaps::retain_fault_prefix(self, &mut run, recovery, &entry, from, fault);
         }
-        let mut context = gaps::Context::announced(&run);
         let mut report = run.finish();
         let cut = Time::ngcd(report.stop_at);
         let mut ties = Vec::new();
@@ -708,8 +708,8 @@ impl NgcdDebugExt for System<Ngcd> {
                 return RunOutcome::StateError(error);
             }
             let mut pass = access.begin_pass();
-            let mut retained = Execution::new_reference(inspect, cut, &TABLE);
-            gaps::collect_stops(&mut retained, Pass::Retain, from.edge, &accepted);
+            let mut retained = Execution::new_reference(inspect, cut, &TABLE)
+                .with_observer_matches(from.edge, Pass::Retain, &accepted);
             if let Err(fault) =
                 Ngcd::run_interval(pass.machine_mut(), &mut retained, from.edge, cut)
             {
@@ -722,8 +722,9 @@ impl NgcdDebugExt for System<Ngcd> {
                     fault,
                 );
             }
-            context = gaps::Context::announced(&retained);
-            take_ties(&mut retained.finish().hits, cut.edge, &mut ties);
+            let mut retained = retained.finish();
+            take_ties(&mut retained.hits, cut.edge, &mut ties);
+            report.receipts = retained.receipts;
             pass.commit(cut);
         } else {
             pass.commit(cut);
@@ -738,11 +739,14 @@ impl NgcdDebugExt for System<Ngcd> {
                     .unwrap_or(error);
                 return RunOutcome::StateError(error);
             }
+            // The tie pass starts from what the retained prefix announced.
+            let carried = accepted.accept(&report.receipts, cut);
+            debug_assert!(carried);
             let mark = RunMark::take(inspect);
             let mut access = self.access(&owner::KEY);
             let mut pass = access.begin_pass();
-            let mut instant = Execution::new_reference(inspect, Time::ngcd(cut.edge + 1), &TABLE);
-            gaps::collect_stops(&mut instant, Pass::Ties, cut.edge, &context);
+            let mut instant = Execution::new_reference(inspect, Time::ngcd(cut.edge + 1), &TABLE)
+                .with_observer_matches(cut.edge, Pass::Ties, &accepted);
             let fault = Ngcd::run_interval(
                 pass.machine_mut(),
                 &mut instant,
@@ -758,11 +762,13 @@ impl NgcdDebugExt for System<Ngcd> {
                 return RunOutcome::StateError(error);
             }
             if let Some((_, fault)) = fault {
-                context.retain(self, cut);
+                let published = self.access(&owner::KEY).accept_receipts(&report.receipts);
+                debug_assert!(published);
                 return fault_outcome(fault, cut);
             }
         }
-        context.retain(self, cut);
+        let published = self.access(&owner::KEY).accept_receipts(&report.receipts);
+        debug_assert!(published);
         inspect.accept_history(self.history_stamp(), cut != from);
         let mut stops = flatten(ties, |_| None);
         stops.sort_by_key(|s| {

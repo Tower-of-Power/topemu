@@ -25,7 +25,7 @@ fn send(sys: &mut System<A5200>, at: u64, input: Input) {
 
 /// A register write at the current cut.
 fn poke(sys: &mut System<A5200>, address: u16, value: u8) {
-    sys.machine.sys.bus_write(address, value);
+    tamper(sys, |m| m.bus_write(address, value));
 }
 
 /// The edge that scans keypad `code`, with the scan enabled at power-on.
@@ -140,15 +140,14 @@ fn a5200_key_scan_against_host_input_and_consol_write() {
         poke(&mut sys, 0xe80f, 0x02);
         send(&mut sys, 0, held);
         run(&mut sys, g(0x15, cycle));
-        assert!(
-            sys.machine
-                .sys
-                .dram
-                .fill(usize::from(RAM_CODE + 3), 8, 0xea)
-        );
+        assert!(tamper(&mut sys, |m| m.dram.fill(
+            usize::from(RAM_CODE + 3),
+            8,
+            0xea
+        )));
         arm_store(&mut sys, 0xc01f, 1);
         run(&mut sys, e(0x15, 81) + 1);
-        assert_eq!(sys.machine.sys.board.consol, Some(1));
+        assert_eq!(sys.machine().board.consol, Some(1));
         assert_eq!(kbcode(&sys), if accepted { 0x15 } else { 0 }, "c{cycle}");
     }
 }
@@ -174,7 +173,7 @@ fn rate(count: u64) -> u64 {
 }
 
 fn charge(sys: &System<A5200>, line: usize) -> u64 {
-    u64::from(sys.machine.sys.pokey.pot_state()[line].charge)
+    u64::from(sys.machine().pokey.pot_state()[line].charge)
 }
 
 #[test]
@@ -218,12 +217,11 @@ fn a5200_pot_crossing_against_potgo_and_supply_writes() {
     let store = |line, cycle, address| {
         let mut sys = scanning([0; 2]);
         run(&mut sys, g(line, cycle));
-        assert!(
-            sys.machine
-                .sys
-                .dram
-                .fill(usize::from(RAM_CODE + 3), 8, 0xea)
-        );
+        assert!(tamper(&mut sys, |m| m.dram.fill(
+            usize::from(RAM_CODE + 3),
+            8,
+            0xea
+        )));
         arm_store(&mut sys, address, 0);
         run(&mut sys, e(1, 3) + 1);
         sys
@@ -325,7 +323,7 @@ fn a5200_trackball_motion_calibration_and_buttons() {
         run(&mut sys, e(232, 0) + 1);
         assert_eq!(pots(&sys)[..4], expected, "{delta:?} consol {consol}");
         assert_eq!(trig(&sys), [0, 1, 1, 1]);
-        assert_eq!(sys.machine.sys.board.pads[0].keys, KEY_5);
+        assert_eq!(sys.machine().board.pads[0].keys, KEY_5);
     }
 }
 

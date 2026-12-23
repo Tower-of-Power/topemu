@@ -84,22 +84,9 @@ impl Tdo {
     }
 }
 
-/// Applies a host or debugger edit at the current cut.
-// KERNEL-GAP: a canonical edit recorded by neither the debug epoch nor the
-// admission count. The tray, controller, host RAM, NVRAM boot and `Debugger`
-// edits call this. It must keep both counters and the inspection history, as
-// the 3DO has always done. `edit` and `admit` change what a stopping
-// `Inspect` resumes, so this borrows the auxiliary access.
-pub(in crate::tdo) fn host_edit<T>(
-    system: &mut System<Tdo>,
-    op: impl FnOnce(&mut TdoMachine) -> T,
-) -> T {
-    system.access(&KEY).with_auxiliary(op)
-}
-
 /// Applies an immediate tray operation and its effects on the XBUS lines.
 fn move_tray(system: &mut System<Tdo>, op: impl FnOnce(&mut MeiDrive)) {
-    host_edit(system, |machine| {
+    system.access(&KEY).drive(|machine| {
         let bus = &mut machine.bus;
         op(&mut bus.drive);
         bus.fence_xbus_dma();
@@ -109,7 +96,9 @@ fn move_tray(system: &mut System<Tdo>, op: impl FnOnce(&mut MeiDrive)) {
 }
 
 fn schedule_tray(system: &mut System<Tdo>, op: u8, at: u64) {
-    host_edit(system, |machine| machine.bus.drive.schedule_tray_op(op, at));
+    system
+        .access(&KEY)
+        .drive(|machine| machine.bus.drive.schedule_tray_op(op, at));
 }
 
 fn partial_field(machine: &TdoMachine, start: Time, standard: VideoStandard) -> TdoField {
@@ -293,7 +282,7 @@ impl TdoExt for System<Tdo> {
     }
 
     fn tdo_set_controller(&mut self, slot: u8, host: Option<TdoController>) -> bool {
-        host_edit(self, |machine| {
+        self.access(&KEY).drive(|machine| {
             let bus = &mut machine.bus;
             bus.pbus.set_controller(slot, host, bus.timebase)
         })
@@ -344,7 +333,8 @@ impl TdoExt for System<Tdo> {
     }
 
     fn tdo_write_host_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
-        host_edit(self, |machine| {
+        // A cheat holds one or two bytes, so this is not a page patch.
+        self.access(&KEY).drive(|machine| {
             let bus = &mut machine.bus;
             match address {
                 0..=0x001F_FFFF => bus.dram.write(address as usize, bytes),

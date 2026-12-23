@@ -1844,6 +1844,8 @@ impl RuntimeSession for top_session::GbSession {
 
 /// Rewind points the memory budget holds, besides the present one.
 fn a5200_rewind_limit(session: &top_session::A5200Session) -> usize {
+    use top_core::a5200::A5200StateExt;
+
     (crate::PlaybackConfig::REWIND_BYTES / session.machine().a5200_positional_len().max(1))
         .saturating_sub(1)
 }

@@ -9,7 +9,7 @@
 use super::{
     Board, Cabinet, CartRamProfile, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo,
     NeoGeoDebugExt, NeoGeoExt, NeoGeoMachine, ProtectionKind, PvcDevice, RtcPolicy, SmaVariant,
-    TABLE, Upd4990a, gaps, inspect, latch,
+    TABLE, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
     owner,
 };
@@ -880,7 +880,7 @@ impl NeoGeoDebugExt for System<NeoGeo> {
             NeoGeoCpu::Main => super::MAIN,
             NeoGeoCpu::Sound => super::SOUND,
         };
-        let owed = gaps::instruction_end_owed(self, master);
+        let owed = self.receipts().instruction_end_announced(master);
         let sys = self.machine();
         match cpu {
             NeoGeoCpu::Main => sys.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
@@ -1066,18 +1066,21 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         }
         inspect.prepare_history(self.history_stamp(), |a, b| a == b);
         let entry = RunMark::take(inspect);
-        let mut announced = gaps::match_accepted(self, inspect, target.edge, &entry);
-        let accepted = gaps::Context::accepted(self);
+        // `run_until` keeps its announcements in the system, so start from those.
+        let mut accepted = self.receipts();
+        let mut announced = accepted.match_through(inspect, target);
         let horizon = announced
             .iter()
             .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         let mut access = self.access(&owner::KEY);
         let mut pass = access.begin_pass();
-        let mut run = Execution::new_reference(inspect, at(horizon), &TABLE);
-        gaps::collect_stops(&mut run, Pass::Armed, from.edge, &accepted);
+        let mut run = Execution::new_reference(inspect, at(horizon), &TABLE).with_observer_matches(
+            from.edge,
+            Pass::Armed,
+            &accepted,
+        );
         NeoGeo::run(pass.machine_mut(), &mut run, from.edge);
-        let mut context = gaps::Context::announced(&run);
         let mut report = run.finish();
         let cut = at(report.stop_at);
         let mut ties = Vec::new();
@@ -1089,11 +1092,12 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                 return RunOutcome::StateError(error);
             }
             let mut pass = access.begin_pass();
-            let mut retained = Execution::new_reference(inspect, cut, &TABLE);
-            gaps::collect_stops(&mut retained, Pass::Retain, from.edge, &accepted);
+            let mut retained = Execution::new_reference(inspect, cut, &TABLE)
+                .with_observer_matches(from.edge, Pass::Retain, &accepted);
             NeoGeo::run(pass.machine_mut(), &mut retained, from.edge);
-            context = gaps::Context::announced(&retained);
-            take_ties(&mut retained.finish().hits, cut.edge, &mut ties);
+            let mut retained = retained.finish();
+            take_ties(&mut retained.hits, cut.edge, &mut ties);
+            report.receipts = retained.receipts;
             pass.commit(cut);
         } else {
             pass.commit(cut);
@@ -1108,11 +1112,14 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                     .unwrap_or(error);
                 return RunOutcome::StateError(error);
             }
+            // The tie pass starts from what the retained prefix announced.
+            let carried = accepted.accept(&report.receipts, cut);
+            debug_assert!(carried);
             let mark = RunMark::take(inspect);
             let mut access = self.access(&owner::KEY);
             let mut pass = access.begin_pass();
-            let mut instant = Execution::new_reference(inspect, at(cut.edge + 1), &TABLE);
-            gaps::collect_stops(&mut instant, Pass::Ties, cut.edge, &context);
+            let mut instant = Execution::new_reference(inspect, at(cut.edge + 1), &TABLE)
+                .with_observer_matches(cut.edge, Pass::Ties, &accepted);
             NeoGeo::run(pass.machine_mut(), &mut instant, cut.edge);
             take_ties(&mut instant.finish().hits, cut.edge, &mut ties);
             mark.restore(inspect);
@@ -1122,7 +1129,8 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                 return RunOutcome::StateError(error);
             }
         }
-        context.retain(self, cut);
+        let published = self.access(&owner::KEY).accept_receipts(&report.receipts);
+        debug_assert!(published);
         inspect.accept_history(self.history_stamp(), cut != from);
         let mut stops = flatten(ties, |_| None);
         stops.sort_by_key(|s| {

@@ -92,7 +92,7 @@
 //! 1. **CUE** — [GNU ccd2cue manual](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html); [CUE conventions](https://wiki.hydrogenaudio.org/index.php?title=Cue_sheet); [libodraw CUE document](https://github.com/libyal/libodraw/blob/main/documentation/CUE%20sheet%20format.asciidoc) §§2.7, 2.9, 5.3, 5.6, 5.8, 5.10, 6.1. File-format documentation; no silicon confidence claim.
 //! 2. **WAV** — [McGill WAVE specification](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html) (fmt/data chunks, PCM formats). **FLAC** — [RFC 9639](https://www.rfc-editor.org/rfc/rfc9639.html) §§6, 8.2, 9.
 //! 3. **MP3/DEC** — [LAME delay discussion](https://libzplay.sourceforge.net/LAMETAG.html) and [decoder options](https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay); [Symphonia 0.6.1](https://docs.rs/symphonia/0.6.1/symphonia/) and its `AudioDecoderOptions`. Software documentation, not cross-architecture qualification.
-//! 4. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
+//! 4. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-mcd/src/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

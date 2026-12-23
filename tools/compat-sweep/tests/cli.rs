@@ -257,13 +257,43 @@ fn mf1() {
     assert_eq!(records(&output)[0]["class"], "silent");
 }
 
+/// `crates/top-cart/src/board.rs`, compatibility decision: over 32 MiB and up
+/// to 128 MiB, an unidentified image gets the wide SSF board. The report does
+/// not name a Mega Drive board, so the program reads a bank that only this board can select.
 #[test]
-fn image_above_the_ssf_ceiling_needs_a_board_profile() {
+fn image_above_the_ssf_ceiling_runs_on_the_wide_ssf_board() {
+    let scratch = Scratch::new();
+    #[rustfmt::skip]
+    let program = [
+        0x13, 0xfc, 0x00, 0x40, 0x00, 0xa1, 0x30, 0xf3, // move.b #64,$a130f3
+        0x0c, 0x79, 0x5a, 0xa5, 0x00, 0x08, 0x00, 0x00, // cmpi.w #$5aa5,$080000
+        0x66, 0x04,                                     // bne.s idle
+        0x46, 0xfc, 0x20, 0x00,                         // move #$2000,sr
+        0x60, 0xfe,                                     // idle: bra.s idle
+    ];
+    let mut image = cartridge(&program);
+    image.resize(0x200_0000, 0);
+    // Bank 64, which the standard six-bit SSF registers cannot select.
+    image.extend([0x5a, 0xa5]);
+    let path = scratch.0.join("large.bin");
+    fs::write(&path, image).unwrap();
+
+    let output = scratch.0.join("sweep");
+    run(&output, &path, &[]);
+    let row = &records(&output)[0];
+    assert_eq!(row["normal"]["status"], "completed", "{row}");
+    assert_eq!(row["normal"]["fields"], 6);
+    // With interrupts still masked, the idle loop would be "stuck".
+    assert_eq!(row["class"], "no_picture", "{row}");
+}
+
+#[test]
+fn image_with_unresolved_save_wiring_needs_a_board_profile() {
     let scratch = Scratch::new();
     let mut image = cartridge(&[0x60, 0xfe]);
-    // crates/top-cart/src/board.rs §6.2 rule 4: up to 32 MiB selects standard SSF.
-    image.resize(0x200_0002, 0);
-    let path = scratch.0.join("large.bin");
+    // This product family has a serial EEPROM that the header does not describe.
+    image[0x183..0x189].copy_from_slice(b"T-5740");
+    let path = scratch.0.join("serial.bin");
     fs::write(&path, image).unwrap();
 
     let output = scratch.0.join("sweep");

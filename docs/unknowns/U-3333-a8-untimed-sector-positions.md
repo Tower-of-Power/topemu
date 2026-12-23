@@ -2,11 +2,14 @@
 system: a8
 component: "SIO drives"
 question: "Where do sectors of an image without timing sit when its geometry has no interleave table?"
-impact: low
-filed_from: "[Atari 8-bit disk drive specification](../../crates/top-a8/src/drive.rs) (issue #1825) on 2026-12-22"
+impact: resolved
+impact_note: "retired: hardware out of scope since 2026-12-23"
+filed_from: "Atari 8-bit disk drive specification (issue #1825) on 2026-12-22"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3333 — Sector positions of untimed geometries without a table
+
+Retired: the Atari 8-bit computers left the product; the XEGS console does not have this hardware.
 
 **Question** — Which interleave do 8-inch, high-density and single-track layouts of ATR and XFD images use?
 

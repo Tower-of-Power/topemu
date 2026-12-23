@@ -11,6 +11,8 @@ use crate::{
         Pce, PceError, PceMapper, PceProfile, PceSpace,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
         mapper::arcade::{PceArcadeView, RAM, RAM_LEN, REGISTERS},
+        prelude::*,
+        tests::tamper,
     },
 };
 
@@ -144,9 +146,10 @@ fn states_restore_the_dram_and_registers_and_reset_clears_them() {
     )
     .unwrap();
     run(&mut sys);
-    let dev = &mut sys.machine.sys.devices;
-    dev.write(PORT + 0xe1, 0x12, 0);
-    dev.write(PORT + 0xe5, 4, 0);
+    tamper(&mut sys, |dev| {
+        dev.write(PORT + 0xe1, 0x12, 0);
+        dev.write(PORT + 0xe5, 4, 0);
+    });
     let view = sys.pce_arcade().unwrap();
     let mut scratch = sys.state_scratch();
     let mut positional = vec![0; sys.pce_positional_len()];
@@ -155,13 +158,13 @@ fn states_restore_the_dram_and_registers_and_reset_clears_them() {
     let mut file = vec![0; tools.bound];
     let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
 
-    sys.machine.sys.devices.reset(0);
+    tamper(&mut sys, |dev| dev.reset(0));
     assert_eq!(sys.pce_arcade().unwrap(), PceArcadeView::power_on());
     assert!(sys.pce_arcade_ram().unwrap().iter().all(|&b| b == 0));
     sys.pce_load_file(&file[..len], &mut tools).unwrap();
     assert_eq!(sys.pce_arcade().unwrap(), view);
     assert_eq!(&sys.pce_arcade_ram().unwrap()[..2], &[0xc3, 0x3c]);
-    sys.machine.sys.devices.reset(0);
+    tamper(&mut sys, |dev| dev.reset(0));
     sys.pce_decode(&positional, &mut scratch).unwrap();
     assert_eq!(sys.pce_arcade().unwrap(), view);
     assert_eq!(&sys.pce_arcade_ram().unwrap()[..2], &[0xc3, 0x3c]);
