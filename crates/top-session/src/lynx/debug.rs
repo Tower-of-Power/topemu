@@ -1044,6 +1044,15 @@ impl top_host_api::LynxProbeExt for LynxSession {
         self.lynx_mikey_panels()
     }
 
+    fn set_lynx_mikey_history(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_mikey_panels();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::MIKEY_PANELS);
+        self.set_lynx_collectors(flags)
+    }
+
     fn lynx_scb_inspection(&self) -> bool {
         self.lynx_collectors()
             .contains(LynxCollectorFlags::SCB_INSPECTOR)

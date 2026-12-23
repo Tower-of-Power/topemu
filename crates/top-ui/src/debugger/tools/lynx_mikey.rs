@@ -3,7 +3,10 @@
 //! interrupt latches, the LCD scan-out position, the UART and the I/O pins.
 //! The snapshot comes from the probe; this module only prints it.
 use egui::Ui;
-use top_host_api::{LynxMikeyPin, LynxMikeyView, LynxTimerClock, LynxTimerNode, LynxTimerRow};
+use top_host_api::{
+    FamilyCommand, LynxCommand, LynxMikeyPin, LynxMikeyView, LynxTimerClock, LynxTimerNode,
+    LynxTimerRow, WorkspaceCommand,
+};
 
 fn node(node: LynxTimerNode) -> String {
     match node {
@@ -51,11 +54,33 @@ const fn yes(flag: bool) -> &'static str {
     if flag { "yes" } else { "no" }
 }
 
-pub(super) fn show(ui: &mut Ui, view: Option<&LynxMikeyView>) {
+pub(super) fn show(ui: &mut Ui, view: Option<&LynxMikeyView>) -> Option<WorkspaceCommand> {
     let Some(view) = view else {
         ui.label("Mikey is unavailable at this cut.");
-        return;
+        return None;
     };
+    // The history is present exactly while the session keeps it.
+    let kept = view.history.is_some();
+    let mut command = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(if kept {
+                "Stop history"
+            } else {
+                "Keep history"
+            })
+            .clicked()
+        {
+            command = Some(WorkspaceCommand::Family(FamilyCommand::Lynx(
+                LynxCommand::MikeyHistory(!kept),
+            )));
+        }
+        ui.weak(if kept {
+            "Stopping drops the kept timer clocks and palette writes."
+        } else {
+            "Keeps the timer clocks and the palette writes with the line and pixel they took effect at."
+        });
+    });
     egui::ScrollArea::both()
         .id_salt("lynx-mikey")
         .auto_shrink([false, true])
@@ -83,6 +108,7 @@ pub(super) fn show(ui: &mut Ui, view: Option<&LynxMikeyView>) {
                 }
             }
         });
+    command
 }
 
 fn timers(ui: &mut Ui, view: &LynxMikeyView) {
