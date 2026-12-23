@@ -90,6 +90,13 @@ Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
 - `value` limits a watchpoint to one transferred value. `condition` takes a
   debugger expression. Neither works on every system. A point that a system
   cannot install is refused, never armed as something weaker.
+- A condition can fail because an operand is not available at that moment. The
+  run then ends when that frame is complete. `breakpoint_hit` has
+  `"hit": false` and an `error` that names the reason. The three `list` tools
+  for points keep that text in `condition_error`, and `armed` is false if the
+  debugger switched the point off. A point that stays on ends a run again each
+  time its condition fails, so delete it to run on. The Atari 7800 debugger
+  does not record a failed condition, so there nothing reports it.
 - `break_after_hits` passes that many hits before the first stop.
 - `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
   returns the newest 2048 logged hits.
