@@ -105,7 +105,7 @@ binary, not BCD: for a boot track that the TOC puts at `$02 $26 $00` (02:38:00) 
 
 - **The retail unit installs revision 4.05.** The word at `$3004` is `$0405`, and the copy in the
   retail ROM equals Atari's published 4.05 text file \[4\] except at `$39EA` and `$39EC–$39EE`, 4 of 2,544
-  bytes, past the last documented routine. The copy that the developer ROM installed differs at `$39EA` only. So the developer documentation and
+  bytes. The copy that the developer ROM installed differs at `$39EA` only. So the developer documentation and
   the developer jump table apply to retail titles (observed).
 - **TOC, session byte.** The session number at offset +4 of a track record counts from 0: a disc with one track in the first
   session and three in the second gave 0, 1, 1, 1 (observed). The manual says only "Session #".
