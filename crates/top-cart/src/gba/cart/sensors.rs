@@ -129,9 +129,10 @@
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
 
 use top_state::Pod;
+use top_time::GbaCut;
 
 use super::SensorWiring;
-use crate::gba::{GbaCut, RumbleTransition, SensorSample};
+use crate::gba::ports::{RumbleTransition, SensorSample};
 
 /// Solar GPIO pins.
 const SOLAR_CLOCK: u8 = 1;

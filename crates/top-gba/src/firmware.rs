@@ -60,7 +60,7 @@
 //!    Disable BG/OBJ and force blank for the open handoff. Remaining CPU
 //!    scratch values and video phase are U-2670. For a preloaded multiboot
 //!    image use the agreed EWRAM entry and initialize its header metadata;
-//!    do not infer a live transfer from a loaded buffer. [`super::multiboot`]
+//!    do not infer a live transfer from a loaded buffer. `top_core::gba::multiboot`
 //!    holds both multiboot paths.
 //! 3. **BIOS data latch** (single-source, NanoBoyAdvance \[1]\[4]).
 //!    A read in 00000000–00003FFF can see the image while executing in
@@ -124,10 +124,16 @@
 
 use alloc::boxed::Box;
 use sha2::{Digest, Sha256 as Hasher};
-use top_arm::{State, gba::GbaCpu};
+use top_arm::{
+    State,
+    gba::{GbaConfig as ArmConfig, GbaCpu},
+};
 use top_state::Pod;
 
-use super::{BiosImage, GbaBoot, Sha256, board::ARM, openbios};
+use crate::{
+    identity::{BiosImage, GbaBoot, Sha256},
+    openbios,
+};
 
 pub const BIOS_LEN: usize = 0x4000;
 pub const OPEN_BIOS_SHA256: Sha256 = [
@@ -211,7 +217,7 @@ pub const fn open_gba_bios() -> &'static [u8; BIOS_LEN] {
     &openbios::IMAGE
 }
 
-pub(super) fn verifies(bytes: &[u8], hash: Sha256) -> bool {
+pub fn verifies(bytes: &[u8], hash: Sha256) -> bool {
     bytes.len() == BIOS_LEN && <Sha256>::from(Hasher::digest(bytes)) == hash
 }
 
@@ -226,7 +232,7 @@ impl GbaBoot {
         }
     }
 
-    pub(super) const fn entry(self) -> Option<(u32, u16)> {
+    pub const fn entry(self) -> Option<(u32, u16)> {
         match self {
             Self::StockIntro(_) | Self::OpenIntro(_) => None,
             Self::DirectCart { preset_rev, .. } => Some((0x0800_0000, preset_rev)),
@@ -236,19 +242,20 @@ impl GbaBoot {
 }
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Firmware {
+pub struct Firmware {
     #[id(1)]
-    pub(super) protected_word: u32,
+    pub protected_word: u32,
     #[id(2)]
-    pub(super) post: bool,
+    pub post: bool,
     #[id(3)]
-    pub(super) power: super::power::Power,
+    pub power: crate::power::Power,
 }
 
 impl Firmware {
-    pub(super) fn boot(boot: GbaBoot, at: u64) -> (Self, GbaCpu) {
+    /// Boot latches and the CPU at its entry. `cpu` is the board's bus master.
+    pub fn boot(cpu: ArmConfig, boot: GbaBoot, at: u64) -> (Self, GbaCpu) {
         let Some((entry, _)) = boot.entry() else {
-            return (Self::default(), GbaCpu::new(ARM, at));
+            return (Self::default(), GbaCpu::new(cpu, at));
         };
         let mut regs = State::reset();
         regs.slot = 0;
@@ -272,7 +279,7 @@ impl Firmware {
                 post: true,
                 ..Self::default()
             },
-            GbaCpu::boot(ARM, at, entry, regs),
+            GbaCpu::boot(cpu, at, entry, regs),
         )
     }
 }

@@ -1222,7 +1222,7 @@ impl MdSettings {
     /// Regional CD BIOS slot implied by the selected machine region.
     #[must_use]
     pub fn cd_region(&self) -> Option<CdRegion> {
-        CdRegion::from_board(self.load_board())
+        top_core::cd_region_from_board(self.load_board())
     }
 
     /// Select the regional board straps for an explicit BIOS launch.

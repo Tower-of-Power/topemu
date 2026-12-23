@@ -5,38 +5,38 @@ use top_bus::Size;
 use top_state::Pod;
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Prefetch {
+pub struct Prefetch {
     #[id(1)]
     words: [u32; 8],
     #[id(2)]
-    pub(super) head: u32,
+    pub head: u32,
     #[id(3)]
-    pub(super) fill: u32,
+    pub fill: u32,
     #[id(4)]
     index: u8,
     #[id(5)]
-    pub(super) count: u8,
+    pub count: u8,
     #[id(6)]
     duty: u8,
     #[id(7)]
-    pub(super) remaining: u8,
+    pub remaining: u8,
     #[id(8)]
-    pub(super) width: u8,
+    pub width: u8,
     #[id(9)]
     low: u16,
     #[id(10)]
-    pub(super) force_n: bool,
+    pub force_n: bool,
 }
 
 /// One cartridge halfword of the entry at `addr`.
 #[derive(Clone, Copy)]
-pub(super) struct PrefetchRead {
-    pub(super) addr: u32,
-    pub(super) size: Size,
+pub struct PrefetchRead {
+    pub addr: u32,
+    pub size: Size,
     /// Halfword within the entry.
-    pub(super) index: u8,
+    pub index: u8,
     /// Clocks since the read began.
-    pub(super) clocks: u8,
+    pub clocks: u8,
 }
 
 impl Prefetch {
@@ -44,7 +44,7 @@ impl Prefetch {
         if self.width == 4 { 4 } else { 8 }
     }
 
-    pub(super) fn arm(&mut self, addr: u32, size: Size, duty: u8) {
+    pub fn arm(&mut self, addr: u32, size: Size, duty: u8) {
         *self = Self {
             head: addr,
             fill: addr,
@@ -55,7 +55,7 @@ impl Prefetch {
         };
     }
 
-    pub(super) fn stop(&mut self, in_rom: bool, thumb: bool) -> u8 {
+    pub fn stop(&mut self, in_rom: bool, thumb: bool) -> u8 {
         let extra = u8::from(
             in_rom
                 && self.width != 0
@@ -68,7 +68,7 @@ impl Prefetch {
         extra
     }
 
-    pub(super) fn wait(self, addr: u32, size: Size) -> Option<u8> {
+    pub fn wait(self, addr: u32, size: Size) -> Option<u8> {
         if self.width != size as u8 {
             None
         } else if self.count != 0 && addr == self.head {
@@ -80,7 +80,7 @@ impl Prefetch {
         }
     }
 
-    pub(super) fn take(&mut self, addr: u32) -> Option<u32> {
+    pub fn take(&mut self, addr: u32) -> Option<u32> {
         let delta = addr.wrapping_sub(self.head);
         let width = u32::from(self.width);
         if width == 0 || delta % width != 0 || delta / width >= u32::from(self.count) {
@@ -96,7 +96,7 @@ impl Prefetch {
 
     /// Clocks on which [`Self::step`] only counts down, before one that
     /// reads the cartridge.
-    pub(super) const fn countdown(self) -> u64 {
+    pub const fn countdown(self) -> u64 {
         let clocks = if self.width == 0 || self.remaining == 0 && self.count >= self.capacity() {
             return u64::MAX;
         } else if self.width == 4 && self.remaining > self.duty / 2 {
@@ -108,13 +108,13 @@ impl Prefetch {
     }
 
     /// Run `clocks` steps, at most [`Self::countdown`].
-    pub(super) fn skip(&mut self, clocks: u64) {
+    pub fn skip(&mut self, clocks: u64) {
         if self.remaining != 0 {
             self.remaining -= u8::try_from(clocks).unwrap_or(self.remaining);
         }
     }
 
-    pub(super) fn step(&mut self, enabled: bool, mut read: impl FnMut(PrefetchRead) -> u16) {
+    pub fn step(&mut self, enabled: bool, mut read: impl FnMut(PrefetchRead) -> u16) {
         if self.width == 0 {
             return;
         }
@@ -172,7 +172,7 @@ impl Prefetch {
         }
     }
 
-    pub(super) fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         matches!(self.width, 0 | 2 | 4)
             && self.duty <= 18
             && self.remaining <= self.duty

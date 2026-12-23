@@ -61,7 +61,8 @@ pub use mcd::{
     CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,
     CdMedia, CdModel, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource,
     MSU_MD_NONSTRICT_PROFILE, MdCd, MediaFault, Mode1Config, Mode2Config, PCM_CONTRACT_VERSION,
-    PictureVbi, SectorKind, VbiEntry, VbiField, VbiTable, WordRamProfile, check_cartridge_conflict,
+    PictureVbi, SectorKind, VbiEntry, VbiField, VbiTable, WordRamProfile, cd_region_from_board,
+    check_cartridge_conflict,
 };
 #[cfg(feature = "serial-measurement")]
 pub mod measurement;

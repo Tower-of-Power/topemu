@@ -1517,7 +1517,9 @@ fn segascope_program_writes_shutter_and_wram() {
 
 #[test]
 fn ti_signal_adapter_keeps_indices_and_output_part_tags() {
-    use super::{PixelCode, VideoSignal, pixel_code};
+    use super::pixel_code;
+    use top_bus::av::PixelCode;
+    use top_vdp::sms::VideoSignal;
     use top_vdp::ti::TiOutput;
 
     for signal in [

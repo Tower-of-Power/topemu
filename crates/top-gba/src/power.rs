@@ -10,40 +10,41 @@
 //! See the firmware and IRQ headers for the register map and references.
 
 use top_state::Pod;
+use top_time::GbaTimebase;
 
-use super::{GbaTimebase, board::reference};
+use crate::bus::reference;
 
 const CYCLE: u64 = GbaTimebase::MASTER_CYCLE;
-pub(super) const SIO: u16 = 1 << 7;
-pub(super) const KEYPAD: u16 = 1 << 12;
-pub(super) const GAME_PAK: u16 = 1 << 13;
+pub const SIO: u16 = 1 << 7;
+pub const KEYPAD: u16 = 1 << 12;
+pub const GAME_PAK: u16 = 1 << 13;
 const WAKE_MASK: u16 = SIO | KEYPAD | GAME_PAK;
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Power {
+pub struct Power {
     /// Reference edges subtracted from elapsed time to obtain oscillator time.
     #[id(1)]
-    pub(super) offset: u64,
+    pub offset: u64,
     #[id(2)]
-    pub(super) stopped: bool,
+    pub stopped: bool,
     #[id(3)]
     wake: u16,
     #[id(4)]
-    pub(super) halt_at: Option<u64>,
+    pub halt_at: Option<u64>,
     #[id(5)]
-    pub(super) halted: bool,
+    pub halted: bool,
     #[id(6)]
-    pub(super) halt_wake_at: Option<u64>,
+    pub halt_wake_at: Option<u64>,
     #[id(7)]
     restart_after: Option<u64>,
 }
 
 impl Power {
-    pub(super) const fn edge(self, cycle: u64) -> u64 {
+    pub const fn edge(self, cycle: u64) -> u64 {
         reference(cycle).saturating_add(self.offset)
     }
 
-    pub(super) const fn next(self, tick: u64) -> u64 {
+    pub const fn next(self, tick: u64) -> u64 {
         if self.stopped {
             u64::MAX
         } else {
@@ -51,7 +52,7 @@ impl Power {
         }
     }
 
-    pub(super) fn wake(&mut self, edge: u64, tick: u64, enabled: u16, sources: u16) {
+    pub fn wake(&mut self, edge: u64, tick: u64, enabled: u16, sources: u16) {
         let qualified = enabled & sources & WAKE_MASK;
         if qualified == 0 {
             return;
@@ -64,28 +65,28 @@ impl Power {
         }
     }
 
-    pub(super) const fn waiting(self) -> bool {
+    pub const fn waiting(self) -> bool {
         self.stopped || self.restart_after.is_some()
     }
 
-    pub(super) fn resume(&mut self, edge: u64, tick: u64) {
+    pub fn resume(&mut self, edge: u64, tick: u64) {
         self.offset = (edge / CYCLE + 1).saturating_sub(tick) * CYCLE;
         self.stopped = false;
         self.restart_after = Some(edge);
     }
 
-    pub(super) fn adopt_clock(&mut self, power: Self) {
+    pub fn adopt_clock(&mut self, power: Self) {
         // Reset clears the wake IRQ while preserving an already scheduled restart.
         self.offset = power.offset;
         self.restart_after = power.restart_after;
     }
 
-    pub(super) fn take_wake(&mut self) -> u16 {
+    pub fn take_wake(&mut self) -> u16 {
         self.restart_after = None;
         core::mem::take(&mut self.wake)
     }
 
-    pub(super) fn valid(self, tick: u64, cut: u64) -> bool {
+    pub fn valid(self, tick: u64, cut: u64) -> bool {
         let next = self.edge(tick);
         let last = self.edge(tick.saturating_sub(1));
         self.offset % CYCLE == 0

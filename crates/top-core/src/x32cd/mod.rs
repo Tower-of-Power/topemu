@@ -30,6 +30,34 @@
 //! senses the child image separately. A non-bootable backup cartridge
 //! requires separate evidence (§8; U-0806).
 //!
+//! # Unit inventory
+//!
+//! This family adds one physical board of its own, the paged RAM cartridge.
+//! Everything else joins units owned by `md`, `mcd` and `x32`.
+//!
+//! ```text
+//! Unit or connector            Module                          Kernel
+//! Paged RAM cartridge (PCB)    top-cart x32cd::ram_cart        no
+//! Mega Drive console           md (MdMachine)                  yes
+//! 32X adapter, both SH-2s      x32 (XIsland, XLink)            yes
+//! Mega CD unit                 mcd (CdIsland, CdLink)          yes
+//! Mega EverDrive PRO board     x32::pro                        no
+//! Cartridge slot select        x32::map (CartridgeSlot)        no
+//! Stacked bus decode           md::adapter (run_32xcd)         yes
+//! Joint run loop               driver                          yes
+//! Master and resource maps     ids                             yes
+//! Power-on, state, identity    mod                             yes
+//! File save                    file                            yes
+//! Exact stops, inspection      debugger                        yes
+//! Host entry points            session                         yes
+//! ```
+//!
+//! The hand-written combinations are `S32xCd` itself, its `advance` over
+//! `CdPlayView::advance_slices` (Play) and `CdPlayView::advance_serial`
+//! (Exact), and the two resource projections in `ids`. The kernel's CD observation bank
+//! takes `CD_SLOTS`, `LocalMaster`, `tables`, `cd_reservation`,
+//! `cd_application` and `cd_probe` from `ids`.
+//!
 //! # Register / port map
 //!
 //! ```text
@@ -716,7 +744,6 @@ mod debugger;
 mod driver;
 pub(super) mod file;
 pub(crate) mod ids;
-pub(crate) mod ram_cart;
 mod session;
 
 use alloc::{boxed::Box, vec::Vec};
@@ -729,6 +756,8 @@ use top_state::{
     pod_enum, pod_struct,
 };
 use top_time::{Time, Timebase};
+
+pub(crate) use top_cart::x32cd::ram_cart;
 
 use crate::{
     Board, CdBios, CdLoadError, CdMachine, CdToc, Composition, Exec, Execution, FieldInterval,

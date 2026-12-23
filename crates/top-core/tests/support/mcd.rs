@@ -722,7 +722,7 @@ fn strict_control_edges_name_their_unknowns() {
     use top_bus::Size;
     let mut gate = Gate::POWER;
     let irq = main_req(0xa1_2000, Size::Byte, 1);
-    // `crates/top-core/src/mcd/gate.rs` §4.2 (consensus G/B): held writes and release are exact.
+    // `crates/top-mcd/src/gate.rs` §4.2 (consensus G/B): held writes and release are exact.
     assert!(gate.requested);
     for value in [0, 2, 3, 1] {
         let req = main_req(0xa1_2001, Size::Byte, value);
@@ -903,9 +903,9 @@ fn res0_cdda_stem_uses_the_drive_domain() {
     assert_eq!(inspect.obs.0, [(expected, [0; 2])]);
 }
 
-/// `crates/top-core/src/mcd/gate.rs` §4.1 fan-out (single-source G), using only authored register data.
+/// `crates/top-mcd/src/gate.rs` §4.1 fan-out (single-source G), using only authored register data.
 #[test]
-#[allow(clippy::too_many_lines)] // Explicit kept/reset sentinel matrix from `crates/top-core/src/mcd/gate.rs` §4.1.
+#[allow(clippy::too_many_lines)] // Explicit kept/reset sentinel matrix from `crates/top-mcd/src/gate.rs` §4.1.
 fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     use top_bus::{CycleKind, Size};
     let mut system = machine(loop_rom(), 1);
@@ -1150,7 +1150,7 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     );
 }
 
-/// `crates/top-core/src/mcd/gate.rs` §4.3: single-source G for the word, consensus for byte aliases.
+/// `crates/top-mcd/src/gate.rs` §4.3: single-source G for the word, consensus for byte aliases.
 #[test]
 fn main_flag_word_uses_low_data_and_both_byte_addresses_alias() {
     use top_bus::Size;
@@ -3370,7 +3370,7 @@ fn maximum_word_dma_switches_banks_after_a_denied_beat() {
     }
 }
 
-/// `crates/top-core/src/mcd/gate.rs` §14.1: odd-byte value is consensus; phase follows the
+/// `crates/top-mcd/src/gate.rs` §14.1: odd-byte value is consensus; phase follows the
 /// reference and the measured even-byte/word interval restart.
 #[test]
 fn timer_each_write_lane_restarts_repeats_and_zero_stops() {
@@ -3403,7 +3403,7 @@ fn timer_each_write_lane_restarts_repeats_and_zero_stops() {
     }
 }
 
-/// `crates/top-core/src/mcd/gate.rs` §14.2, consensus: reset anchors the divider; ordinary
+/// `crates/top-mcd/src/gate.rs` §14.2, consensus: reset anchors the divider; ordinary
 /// clears retain it, including either byte lane and every word value.
 #[test]
 fn stopwatch_clears_keep_the_reset_divider_phase_on_both_ports() {
