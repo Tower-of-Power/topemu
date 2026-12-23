@@ -100,8 +100,8 @@ fn setup(channels: u8, floor_type: u32) -> Vec<u8> {
     }
     bits.put(0, 2).put(0, 24);
     bits.put(1, 6);
-    bits.put(0, 1).put(0, 40);
-    bits.put(1, 1).put(0, 40);
+    bits.put(0, 1).put(0, 32).put(0, 8);
+    bits.put(1, 1).put(0, 32).put(0, 8);
     bits.put(1, 1);
     let mut out = header(5);
     out.extend(bits.bytes);
@@ -302,12 +302,39 @@ fn page_layout_and_comment_do_not_change_the_audio() {
         raw_page(LAST, total, 6, &[], &[]),
     ];
     assert_eq!(import(&dir, &stream), expected);
+
+    // No packet ends on that marker, so -1 is legal too. A contradiction is not.
+    let marked = |granule| {
+        let mut stream = stream.clone();
+        stream[6] = raw_page(LAST, granule, 6, &[], &[]);
+        stream
+    };
+    assert_eq!(import(&dir, &marked(-1)), expected);
+    assert_eq!(
+        refused(&dir, &marked(total - 1).concat()),
+        ErrorKind::InvalidTrim
+    );
+    assert_eq!(
+        refused(&dir, &marked(total + 1).concat()),
+        ErrorKind::DecodeTruncated
+    );
 }
 
 #[test]
 fn every_host_decodes_the_same_samples() {
     let dir = TempDir::new().unwrap();
-    for (rate, channels, expected) in [(44_100, 2, "PIN-A"), (22_050, 1, "PIN-B")] {
+    for (rate, channels, expected) in [
+        (
+            44_100,
+            2,
+            "683bf2b63221be2b0ee270e2a43277bb0900e9a82d7463f77d424926ec182b58",
+        ),
+        (
+            22_050,
+            1,
+            "5fab65b5e1a4c78d5a5f37b2f3a1ad426454c993b7dd6275da3523d63df707c8",
+        ),
+    ] {
         let (_, pcm) = import(&dir, &pages(rate, channels, &[(12, yielded(12))]));
         assert_eq!(hex(Sha256::digest(&pcm).into()), expected, "{rate} Hz");
     }
@@ -330,12 +357,7 @@ fn damaged_or_unsupported_streams_are_refused() {
         } else {
             ErrorKind::DecodeCorrupt
         };
-        let found = refused(&dir, &stream.concat());
-        if lost == 0 {
-            assert_eq!(found, ErrorKind::DeclarationMismatch);
-        } else {
-            assert_eq!(found, expected, "page {lost}");
-        }
+        assert_eq!(refused(&dir, &stream.concat()), expected, "page {lost}");
     }
     for cut in [1, 30, good[4].len(), bytes.len() / 2] {
         assert_eq!(

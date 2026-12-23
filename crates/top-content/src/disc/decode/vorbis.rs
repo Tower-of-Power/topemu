@@ -43,6 +43,9 @@
 //!    Missing samples are `DecodeTruncated`; a position before samples that
 //!    earlier pages already delivered is `InvalidTrim`.
 //!
+//! An end-of-stream page on which no packet ends may carry the position -1
+//! \[1, section 6]. It states nothing, and the last stated position ends the track.
+//!
 //! So `retained = final position - start position`, for any encoder.
 //!
 //! ## The same samples on every host
@@ -50,7 +53,7 @@
 //! The backend works in scalar `f32`. Rust does not fuse or reorder those
 //! operations, so only calls into the host's maths library could differ:
 //!
-//! - The transform and window tables are `f64` sines and cosines rounded to `f32`.
+//! - The MDCT twiddle, FFT twiddle and window tables are `f64` sines and cosines rounded to `f32`.
 //!   For all eight legal block sizes, no exact value lies closer than 17,000 `f64`
 //!   units in the last place to a rounding boundary (computed with 200-bit
 //!   arithmetic), so any usable library gives the same tables.
@@ -397,7 +400,8 @@ impl<'a> Track<'a> {
 
     fn page(&mut self, page: &Page, sink: &mut impl PcmSink) -> Result<(), DiscError> {
         if page.packets.is_empty() {
-            // Only an end marker may restate a position without ending a packet.
+            // No packet ends here, so the position is normally -1 and states
+            // nothing. An end marker that does restate it must agree.
             return match (page.granule, self.position) {
                 (Some(granule), Some(position)) if page.last => self.check_end(granule, position),
                 _ => Ok(()),
