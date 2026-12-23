@@ -65,8 +65,8 @@
 //! 5. `crates/top-achievements/src/policy.rs:1-287`.
 //! 6. `crates/top-libretro-host/src/eligibility.rs:1-168`.
 
-use top_host_api::IntegrityReport;
 use top_host_api::achievements::{AchievementConsole, AchievementMemory};
+use top_host_api::wire::Entry;
 use top_rcheevos::libretro::{LibretroMemoryRegions, MemoryDescriptor, memory_type};
 
 use crate::media::ContentIdentity;
@@ -611,7 +611,8 @@ pub fn evaluate_hosted_eligibility(
     core_version: &str,
     console: Option<AchievementConsole>,
     content: &ContentIdentity,
-    integrity: &IntegrityReport,
+    entries: &[Entry],
+    hardcore_blocker: Option<&str>,
     core_options: &[(String, String)],
 ) -> EligibilityDecision {
     let hosted_info = HostedCoreInfo {
@@ -623,7 +624,8 @@ pub fn evaluate_hosted_eligibility(
         build_id,
         console,
         content,
-        integrity,
+        entries,
+        hardcore_blocker,
         hosted_core: Some(&hosted_info),
     };
     policy.evaluate(&request)
@@ -631,7 +633,7 @@ pub fn evaluate_hosted_eligibility(
 
 #[cfg(test)]
 mod tests {
-    use top_host_api::EnhancementClass;
+    use top_host_api::{EnhancementClass, IntegrityReport, entry_list};
 
     use super::*;
     use crate::policy::HostedCoreAllowlistEntry;
@@ -650,7 +652,6 @@ mod tests {
     fn q19_empty_allowlist_forces_softcore_only_for_hosted_cores() {
         let policy = EligibilityPolicy::new().with_release_approval(true);
         let content = ContentIdentity::from_resolved_bytes("game.md", b"synthetic-rom", false);
-        let integrity = IntegrityReport::default();
 
         for (core_name, core_version) in [
             ("Genesis Plus GX", "1.7.4"),
@@ -664,7 +665,8 @@ mod tests {
                 core_version,
                 Some(AchievementConsole::MegaDrive),
                 &content,
-                &integrity,
+                &[],
+                None,
                 &[],
             );
             assert!(
@@ -686,7 +688,6 @@ mod tests {
     #[test]
     fn explicit_allowlist_and_rc_libretro_options_gate_hardcore() {
         let content = ContentIdentity::from_resolved_bytes("game.md", b"synthetic-rom", false);
-        let clean = IntegrityReport::default();
 
         let base_policy = EligibilityPolicy::new().with_hosted_core(HostedCoreAllowlistEntry {
             library_name: "Genesis Plus GX".to_owned(),
@@ -702,7 +703,8 @@ mod tests {
             "1.7.4",
             Some(AchievementConsole::MegaDrive),
             &content,
-            &clean,
+            &[],
+            None,
             &[],
         );
         assert!(matches!(
@@ -722,7 +724,8 @@ mod tests {
             "1.7.4",
             Some(AchievementConsole::MegaDrive),
             &content,
-            &clean,
+            &[],
+            None,
             &allowed_options,
         );
         assert_eq!(allowed, EligibilityDecision::HardcoreAllowed);
@@ -736,7 +739,8 @@ mod tests {
             "1.7.4",
             Some(AchievementConsole::MegaDrive),
             &content,
-            &clean,
+            &[],
+            None,
             &bad_options,
         );
         assert!(matches!(
@@ -748,7 +752,6 @@ mod tests {
     #[test]
     fn allowlisted_hosted_core_enforces_integrity_and_tuple_matching() {
         let content = ContentIdentity::from_resolved_bytes("game.md", b"synthetic-rom", false);
-        let clean = IntegrityReport::default();
         let approved_policy = EligibilityPolicy::new()
             .with_hosted_core(HostedCoreAllowlistEntry {
                 library_name: "Genesis Plus GX".to_owned(),
@@ -771,7 +774,8 @@ mod tests {
                 "1.7.4",
                 Some(AchievementConsole::MegaDrive),
                 &content,
-                &integrity_bad_opt,
+                &entry_list(&[], &integrity_bad_opt),
+                None,
                 &[],
             ),
             EligibilityDecision::SoftcoreOnly { .. }
@@ -786,7 +790,8 @@ mod tests {
                 "1.7.5",
                 Some(AchievementConsole::MegaDrive),
                 &content,
-                &clean,
+                &[],
+                None,
                 &[],
             ),
             EligibilityDecision::SoftcoreOnly { .. }
@@ -799,7 +804,8 @@ mod tests {
                 "1.7.4",
                 Some(AchievementConsole::MasterSystem),
                 &content,
-                &clean,
+                &[],
+                None,
                 &[],
             ),
             EligibilityDecision::SoftcoreOnly { .. }
@@ -819,7 +825,8 @@ mod tests {
                 "1.7.4",
                 Some(AchievementConsole::MegaDrive),
                 &content,
-                &altered,
+                &entry_list(&[], &altered),
+                None,
                 &[],
             ),
             EligibilityDecision::SoftcoreOnly { .. }
@@ -830,7 +837,6 @@ mod tests {
     fn unsupported_console_returns_disabled() {
         let policy = EligibilityPolicy::new().with_release_approval(true);
         let content = ContentIdentity::from_resolved_bytes("disc.iso", b"synthetic", false);
-        let integrity = IntegrityReport::default();
 
         let decision = evaluate_hosted_eligibility(
             &policy,
@@ -839,7 +845,8 @@ mod tests {
             "1.0.0",
             None,
             &content,
-            &integrity,
+            &[],
+            None,
             &[],
         );
         assert!(matches!(decision, EligibilityDecision::Disabled { .. }));

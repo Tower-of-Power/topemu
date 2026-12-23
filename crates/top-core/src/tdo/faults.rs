@@ -46,7 +46,7 @@ use super::{
 };
 
 /// Session-owned, once-per-kind diagnostic capture. It holds no machine state.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TdoFaultProbe {
     latch: GuestLatch,
     found: Vec<GuestDiagnostic>,

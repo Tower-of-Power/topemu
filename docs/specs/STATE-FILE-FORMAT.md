@@ -400,7 +400,7 @@ A writer runs only at a canonical cut (ADR-0002 §7): it refuses a
 provisional pass. A state has **one** file: equal states of equal machines
 give equal bytes, and a reader accepts no second spelling of a chunk. The
 largest file of a built machine is fixed when it is built
-(`file::size_bound`), and no file exceeds it.
+(`file::buffer_requirements`), and no file exceeds it.
 
 Some board latches are cleared lazily, when the scheduler next enters
 the CPU they belong to, so their live value depends on where a run call

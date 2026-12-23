@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;
@@ -26,6 +26,7 @@ pub(crate) mod gl;
 mod guest;
 mod gun;
 mod hack_browser;
+mod input_latency;
 mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
@@ -59,6 +60,7 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
+mod starting;
 mod tdo_nvram;
 mod vdp;
 mod visual;
@@ -305,6 +307,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
+    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -742,9 +745,13 @@ struct Running {
     a7800_audio_panel: bool,
     jag_device_capture: Option<top_host_api::JagDeviceCapture>,
     jag_bus_timeline_capture: bool,
+    /// The command that stops the guest-fault detectors the open page started.
+    guest_faults_capture: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
+    /// Input latency since the session log's last line about it.
+    input_latency: input_latency::Window,
     board: launch::BoardStatus,
     playback: playback::Buttons,
     last_port_two_device: Option<u32>,
@@ -870,6 +877,9 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    /// How often a pass built the settings pages.
+    #[cfg(test)]
+    settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
@@ -929,6 +939,8 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
+    /// The launch after `loading`: a session that has yet to report what it runs with.
+    starting: Option<starting::Starting>,
     /// The file last asked for as a whole, without naming a game inside it.
     /// `switch` takes it; a caller that starts a game some other way clears it.
     opened_whole: Option<PathBuf>,
@@ -1158,6 +1170,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            #[cfg(test)]
+            settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
@@ -1201,6 +1215,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
+            starting: None,
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
@@ -1431,6 +1446,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
+        changed |= self.poll_start();
         changed |= self.poll_compare_picker();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {

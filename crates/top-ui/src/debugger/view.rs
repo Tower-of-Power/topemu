@@ -47,6 +47,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_audio)
     }
 
+    /// Whether the Guest faults page is visible.
+    #[must_use]
+    pub fn guest_faults(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::guest_faults)
+    }
+
     /// Whether the Jaguar arbitration timeline is visible.
     #[must_use]
     pub fn jag_bus_timeline(&self) -> bool {
@@ -210,6 +218,7 @@ impl ViewRequest {
         View {
             tool_panels: super::tools::panels(probe),
             a5200_video_tracking: probe.a5200_video_tracking(),
+            fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -290,6 +299,7 @@ struct CpuView {
     source: Option<SourceView>,
     branch_step: bool,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
+    read_watch_note: Option<&'static str>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
@@ -333,6 +343,7 @@ impl CpuView {
             source: probe.source_view(master, current_pc, interleaved),
             branch_step: probe.steps_branch_delay_slot(master),
             ram_watch: probe.ram_write_watch(master),
+            read_watch_note: probe.md_ext().and_then(|md| md.md_read_watch_note(master)),
             location,
             listing,
             registers,
@@ -348,6 +359,8 @@ pub struct View {
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
     a5200_video_tracking: Option<bool>,
+    /// See [`Self::fault_switch`].
+    fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -384,6 +397,13 @@ pub struct View {
 }
 
 impl View {
+    /// The command that starts or stops the guest-fault detectors, for a session that
+    /// runs them only while the Guest faults page is open.
+    #[must_use]
+    pub const fn fault_switch(&self) -> Option<fn(bool) -> top_host_api::WorkspaceCommand> {
+        self.fault_switch
+    }
+
     /// Whether this workspace offers Jaguar capture tools.
     #[must_use]
     pub fn jag_capture_supported(&self) -> bool {
@@ -443,7 +463,12 @@ impl View {
 
 impl Probe for View {
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
-        self.md_raster_line.map(|_| self as &dyn MdProbeExt)
+        let answers = self.md_raster_line.is_some()
+            || self
+                .cpus()
+                .iter()
+                .any(|cpu| self.md_read_watch_note(cpu.source).is_some());
+        answers.then_some(self as &dyn MdProbeExt)
     }
 
     fn ngp_ext(&self) -> Option<&dyn NgpProbeExt> {
@@ -624,6 +649,10 @@ impl Probe for View {
 impl MdProbeExt for View {
     fn md_raster_line(&self) -> Option<u16> {
         self.md_raster_line
+    }
+
+    fn md_read_watch_note(&self, source: SourceId) -> Option<&'static str> {
+        self.cpu(source).ok()?.read_watch_note
     }
 }
 
