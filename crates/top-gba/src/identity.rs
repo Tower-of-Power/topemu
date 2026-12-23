@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! GBA configuration identity and deterministic inputs (ADR-0034).
 
-pub use top_cart::gba::{FlashId, SaveHardware};
+pub use top_cart::gba::{
+    FlashId, SaveHardware,
+    ports::{CardId, CartInput, MediaId, SensorSample, Sha256, U12},
+};
 use top_time::GbaCut;
 
-use super::ports::SioPins;
-
-pub type Sha256 = [u8; 32];
+use crate::ports::SioPins;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaConsole {
@@ -34,17 +35,6 @@ pub enum GbaBoot {
     DirectCart { vectors: BiosImage, preset_rev: u16 },
     DirectMultiboot { vectors: BiosImage, preset_rev: u16 },
 }
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
-pub struct MediaId {
-    #[id(1)]
-    pub len: u64,
-    #[id(2)]
-    pub sha256: Sha256,
-}
-
-/// Identity of a validated canonical swipe raster.
-pub type CardId = MediaId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaContent {
@@ -91,51 +81,6 @@ impl KeyMask {
     pub const fn bits(self) -> u16 {
         self.0
     }
-}
-
-/// Checked 12-bit sensor code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct U12(u16);
-
-impl U12 {
-    #[must_use]
-    pub const fn new(code: u16) -> Option<Self> {
-        if code <= 0x0fff {
-            Some(Self(code))
-        } else {
-            None
-        }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> u16 {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SensorSample {
-    pub solar: u8,
-    pub gyro_z: U12,
-    pub tilt_x: U12,
-    pub tilt_y: U12,
-}
-
-impl Default for SensorSample {
-    fn default() -> Self {
-        Self {
-            solar: 0,
-            gyro_z: U12(0x6c0),
-            tilt_x: U12(0x392),
-            tilt_y: U12(0x3a0),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CartInput {
-    Sensors(SensorSample),
-    CardScan(CardId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

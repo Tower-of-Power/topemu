@@ -175,33 +175,33 @@ use top_bus::Size;
 use top_state::Pod;
 use top_time::gba::MasterCycle;
 
-use super::board::{Region, merge_bytes};
-use super::ports::{DmaFraming, DmaRequest};
+use crate::bus::{Region, merge_bytes};
+use crate::ports::{DmaFraming, DmaRequest};
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Channel {
+pub struct Channel {
     #[id(1)]
-    pub(super) sad: u32,
+    pub sad: u32,
     #[id(2)]
-    pub(super) dad: u32,
+    pub dad: u32,
     #[id(3)]
-    pub(super) count: u16,
+    pub count: u16,
     #[id(4)]
-    pub(super) control: u16,
+    pub control: u16,
     #[id(5)]
-    pub(super) source: u32,
+    pub source: u32,
     #[id(6)]
-    pub(super) dest: u32,
+    pub dest: u32,
     #[id(7)]
-    pub(super) remaining: u32,
+    pub remaining: u32,
     #[id(8)]
     total: u32,
     #[id(9)]
-    pub(super) data: u32,
+    pub data: u32,
     #[id(10)]
-    pub(super) ready: Option<u64>,
+    pub ready: Option<u64>,
     #[id(11)]
-    pub(super) runnable: bool,
+    pub runnable: bool,
 }
 
 impl Channel {
@@ -230,7 +230,7 @@ impl Channel {
         self.remaining = self.total;
     }
 
-    pub(super) const fn size(self) -> Size {
+    pub const fn size(self) -> Size {
         if self.control & 0x0400 != 0 {
             Size::Long
         } else {
@@ -240,7 +240,7 @@ impl Channel {
 
     /// The unit before this one read the last Game Pak unit of a 128 KiB
     /// block, so this source read is N.
-    pub(super) fn follows_block_end(self, wram: u32) -> bool {
+    pub fn follows_block_end(self, wram: u32) -> bool {
         let size = self.size() as u32;
         let previous = match self.control >> 7 & 3 {
             1 => self.source.wrapping_add(size),
@@ -251,7 +251,7 @@ impl Channel {
             && matches!(Region::at(previous, wram), Region::Rom(_))
     }
 
-    pub(super) const fn framing(self) -> DmaFraming {
+    pub const fn framing(self) -> DmaFraming {
         DmaFraming {
             burst_count: self.total,
             first_unit: self.remaining == self.total,
@@ -269,21 +269,21 @@ impl Channel {
 #[derive(Clone, Copy, Default, Pod)]
 pub struct Dma {
     #[id(1)]
-    pub(super) channels: [Channel; 4],
+    pub channels: [Channel; 4],
     #[id(2)]
     capture_armed: bool,
     #[id(3)]
-    pub(super) unit: Option<u8>,
+    pub unit: Option<u8>,
     #[id(4)]
-    pub(super) segment: Option<u8>,
+    pub segment: Option<u8>,
     #[id(5)]
-    pub(super) pak_sequential: bool,
+    pub pak_sequential: bool,
     #[id(6)]
-    pub(super) startup: Option<u64>,
+    pub startup: Option<u64>,
     #[id(7)]
-    pub(super) drain: Option<u64>,
+    pub drain: Option<u64>,
     #[id(8)]
-    pub(super) seq: u32,
+    pub seq: u32,
 }
 
 impl Dma {
@@ -320,7 +320,7 @@ impl Dma {
         self.capture_armed
     }
 
-    pub(super) const fn capture_armed(&self) -> bool {
+    pub const fn capture_armed(&self) -> bool {
         self.capture_armed
     }
 
@@ -334,7 +334,7 @@ impl Dma {
             .map(MasterCycle)
     }
 
-    pub(super) fn activate(&mut self, at: u64) {
+    pub fn activate(&mut self, at: u64) {
         for channel in &mut self.channels {
             if channel.ready.is_some_and(|due| due <= at) {
                 channel.ready = None;
@@ -343,11 +343,11 @@ impl Dma {
         }
     }
 
-    pub(super) fn ready(&self) -> Option<u8> {
+    pub fn ready(&self) -> Option<u8> {
         (0..4_u8).find(|&index| self.channels[usize::from(index)].runnable)
     }
 
-    pub(super) fn read(&self, offset: u16) -> Option<u8> {
+    pub fn read(&self, offset: u16) -> Option<u8> {
         let reg = offset - 0xb0;
         let ch = self.channels[usize::from(reg / 12)];
         match reg % 12 {
@@ -358,7 +358,7 @@ impl Dma {
         }
     }
 
-    pub(super) fn write(&mut self, at: u64, offset: u16, size: Size, value: u32) {
+    pub fn write(&mut self, at: u64, offset: u16, size: Size, value: u32) {
         let reg = offset - 0xb0;
         let index = usize::from(reg / 12);
         let ch = &mut self.channels[index];
@@ -375,7 +375,7 @@ impl Dma {
                 let old = u32::from(ch.count) | (u32::from(ch.control) << 16);
                 let next = merge_bytes(old, lane - 8, size, value);
                 ch.count =
-                    super::board::low_halfword(next) & if index == 3 { 0xffff } else { 0x3fff };
+                    crate::bus::low_halfword(next) & if index == 3 { 0xffff } else { 0x3fff };
                 if lane + size as u16 > 10 {
                     let enabled = ch.enabled();
                     ch.control = (next >> 16) as u16 & if index == 3 { 0xffe0 } else { 0xf7e0 };
@@ -399,7 +399,7 @@ impl Dma {
         }
     }
 
-    pub(super) fn complete_unit(&mut self, index: u8, size: Size) -> u16 {
+    pub fn complete_unit(&mut self, index: u8, size: Size) -> u16 {
         let ch = &mut self.channels[usize::from(index)];
         let width = size as u32;
         let dest_step = (ch.control >> 5) & 3;
@@ -442,7 +442,7 @@ impl Dma {
         irq
     }
 
-    pub(super) fn valid(&self, next: u64) -> bool {
+    pub fn valid(&self, next: u64) -> bool {
         self.unit.is_none_or(|ch| ch < 4)
             && self.segment.is_none_or(|ch| ch < 4)
             && self

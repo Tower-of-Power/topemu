@@ -14,7 +14,7 @@ cascade edge?
 
 **What the references say.** NanoBoyAdvance explicitly handles old FFFF on an aligned
 free-running enable and orders overflow before reload/control. GBATEK documents ordinary
-reload and cascade. See the [timers header](../../crates/top-core/src/gba/timers.rs) for
+reload and cascade. See the [timers header](../../crates/top-gba/src/timers.rs) for
 pinned line citations and the confidence of the baseline.
 
 **How it could be settled.** Stop at FFFF, re-arm on every phase and capture adjacent reads

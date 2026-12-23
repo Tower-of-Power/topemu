@@ -5,6 +5,7 @@ use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
 pub use file::MdFileTools;
+pub use top_md::board::cartridge_ticks_per_ms;
 pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHacks};
 
 use top_bus::Observer;
@@ -117,14 +118,6 @@ impl MdOptions {
         (!self.strict_video && video != VideoHacks::DEFAULT)
             .then(|| video.with(HackId::OddSatWrite, true))
     }
-}
-
-/// The MD reference ticks per millisecond a cartridge board is built with
-/// (`top_cart::Board::ticks_per_ms`), for a host that builds an explicit
-/// board for [`MdOptions::cartridge_board`].
-#[must_use]
-pub fn cartridge_ticks_per_ms(pal: bool) -> u32 {
-    u32::try_from(chips::ticks_per_second(pal) / 1000).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

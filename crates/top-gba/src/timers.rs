@@ -115,18 +115,18 @@
 use top_bus::Size;
 use top_state::Pod;
 
-use super::{board::merge_bytes, ports::TimerId};
+use crate::{bus::merge_bytes, ports::TimerId};
 
 const DIVIDER: [u64; 4] = [1, 64, 256, 1024];
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Timer {
+pub struct Timer {
     #[id(1)]
     count: u16,
     #[id(2)]
-    pub(super) reload: u16,
+    pub reload: u16,
     #[id(3)]
-    pub(super) control: u8,
+    pub control: u8,
     #[id(4)]
     increment: Option<u64>,
     #[id(5)]
@@ -153,7 +153,7 @@ impl Timer {
             .map(|first| first + u64::from(u16::MAX - self.count) * self.period())
     }
 
-    pub(super) fn sample(self, at: u64) -> u16 {
+    pub fn sample(self, at: u64) -> u16 {
         let ticks = self
             .increment
             .filter(|&first| first <= at)
@@ -193,13 +193,13 @@ impl Timer {
 }
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Timers {
+pub struct Timers {
     #[id(1)]
-    pub(super) channels: [Timer; 4],
+    pub channels: [Timer; 4],
 }
 
 impl Timers {
-    pub(super) fn step(&mut self, at: u64, mut overflow: impl FnMut(TimerId, u16)) {
+    pub fn step(&mut self, at: u64, mut overflow: impl FnMut(TimerId, u16)) {
         let mut cascade = false;
         for (index, (id, timer)) in [
             TimerId::Timer0,
@@ -243,7 +243,7 @@ impl Timers {
 
     /// The next cycle at which [`Self::step`] changes anything. Cascades
     /// only move together with the overflow that feeds them.
-    pub(super) fn next_event(&self) -> u64 {
+    pub fn next_event(&self) -> u64 {
         self.channels
             .iter()
             .flat_map(|timer| [timer.overflow(), timer.pending.map(|write| write.at)])
@@ -252,13 +252,13 @@ impl Timers {
             .unwrap_or(u64::MAX)
     }
 
-    pub(super) fn read(&self, at: u64, offset: u16) -> u8 {
+    pub fn read(&self, at: u64, offset: u16) -> u8 {
         let timer = self.channels[usize::from((offset - 0x100) / 4)];
         let value = u32::from(timer.sample(at)) | (u32::from(timer.control) << 16);
         value.to_le_bytes()[usize::from(offset & 3)]
     }
 
-    pub(super) fn write(&mut self, at: u64, offset: u16, size: Size, value: u32) {
+    pub fn write(&mut self, at: u64, offset: u16, size: Size, value: u32) {
         let index = usize::from((offset - 0x100) / 4);
         let timer = &mut self.channels[index];
         let pending = timer.pending;
@@ -267,7 +267,7 @@ impl Timers {
         let next = merge_bytes(old, offset & 3, size, value);
         timer.pending = Some(Write {
             at: at + 1,
-            reload: super::board::low_halfword(next),
+            reload: crate::bus::low_halfword(next),
             control: if offset & 3 < 3 && (offset & 3) + size as u16 > 2 {
                 Some(next.to_le_bytes()[2] & if index == 0 { 0xc3 } else { 0xc7 })
             } else {
@@ -276,7 +276,7 @@ impl Timers {
         });
     }
 
-    pub(super) fn valid(&self, next: u64) -> bool {
+    pub fn valid(&self, next: u64) -> bool {
         self.channels.iter().enumerate().all(|(index, timer)| {
             let mask = if index == 0 { 0xc3 } else { 0xc7 };
             timer.control & !mask == 0
