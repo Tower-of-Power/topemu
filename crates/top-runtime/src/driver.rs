@@ -2250,7 +2250,7 @@ impl Driver<'_> {
                 .filter(|v| v.active)
                 .map(|v| (v.epoch, v.generation, v.revision));
         }
-        let status = live_status(&mut *self.session, self.status);
+        let status = live_status(&mut *self.session, &self.status);
         *self
             .io
             .status
@@ -2338,7 +2338,7 @@ pub(crate) fn observe_session(session: &mut dyn RuntimeSession, status: &mut Sta
 }
 
 /// `status` with what the session shows at its present cut.
-pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: Status) -> Status {
+pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> Status {
     Status {
         cd_tray: session.cd_tray(),
         mld: session.mld_status(),
@@ -2352,7 +2352,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: Status) -> S
         gg_audio_focus: session.gg_audio_focus(),
         lynx_audio_focus: session.lynx_audio_focus(),
         neogeo: session.neogeo_status(),
-        ..status
+        ..*status
     }
 }
 
