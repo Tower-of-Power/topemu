@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::md::MdPass;
 use crate::{ArbiterId, Inspect, Play, Rewind, RuleMatch, RunOutcome};
 use alloc::{format, vec, vec::Vec};
 use sha2::{Digest, Sha256};

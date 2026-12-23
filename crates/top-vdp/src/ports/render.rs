@@ -347,99 +347,22 @@ impl Pipeline {
     }
 }
 
-pub use top_bus::HackId;
+pub use top_bus::{DeviceError as RenderError, HackId, HackSet as VideoHacks};
 
-/// Independently selectable hypotheses, also used to report observed firings.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct VideoHacks(u32);
-
-impl core::fmt::Debug for VideoHacks {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let mut ids = f.debug_set();
-        let mut bits = self.0;
-        while bits != 0 {
-            ids.entry(&format_args!("HACK-{:04}", bits.trailing_zeros() + 1));
-            bits &= bits - 1;
-        }
-        ids.finish()
-    }
-}
-
-impl Default for VideoHacks {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-impl VideoHacks {
-    pub const STRICT: Self = Self(0);
+/// Registry defaults for the video hypotheses.
+pub trait VideoHackDefaults {
     /// Registry defaults for video hypotheses.
-    pub const DEFAULT: Self = Self::STRICT
+    const DEFAULT: Self;
+    /// Registry defaults for the PBC video profile.
+    const PBC_DEFAULT: Self;
+}
+
+impl VideoHackDefaults for VideoHacks {
+    const DEFAULT: Self = Self::STRICT
         .with(HackId::DisplayTransition, true)
         .with(HackId::DebugForcing, true)
         .with(HackId::DebugUnresolved, true);
-    /// Registry defaults for the PBC video profile.
-    pub const PBC_DEFAULT: Self = Self::DEFAULT;
-
-    #[must_use]
-    pub const fn with(self, id: HackId, enabled: bool) -> Self {
-        let bit = 1 << (id as u32 - 1);
-        Self((self.0 & !bit) | ((enabled as u32) * bit))
-    }
-    #[must_use]
-    pub const fn used(self, id: HackId) -> bool {
-        self.0 & (1 << (id as u32 - 1)) != 0
-    }
-    pub(crate) const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// The original MD state and configuration fields use a 16-bit mask.
-    ///
-    /// # Panics
-    /// Panics if a hypothesis requires a bit outside that format.
-    #[must_use]
-    pub const fn legacy_bits(self) -> u16 {
-        assert!(
-            self.0 <= u16::MAX as u32,
-            "hack mask does not fit the MD state format"
-        );
-        let [lo, hi, ..] = self.0.to_le_bytes();
-        u16::from_le_bytes([lo, hi])
-    }
-
-    fn require(self, enabled: Self) -> Result<(), RenderError> {
-        let missing = Self(self.0 & !enabled.0);
-        if missing == Self::STRICT {
-            Ok(())
-        } else {
-            Err(RenderError::DisabledHacks(missing))
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum RenderError {
-    UnknownClock,
-    DisabledHacks(VideoHacks),
-    DmaCopyCd4Clear,
-    Slot,
-    LegacySchedule,
-    UnsupportedPlaneSize,
-    DebugMode,
-    DebugWrite {
-        selector: u8,
-        word: u16,
-        master: u8,
-        pc: Option<u32>,
-        required: VideoHacks,
-    },
-    PsgOverride(u16),
-    PbcTransferBusy,
+    const PBC_DEFAULT: Self = Self::DEFAULT;
 }
 
 struct RasterTap<'a> {
