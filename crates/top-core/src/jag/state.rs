@@ -26,7 +26,7 @@ use super::{
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     nvm::{MemoryTrack, NvmState},
     op,
-    play::{self, PLAY_BEHAVIOUR_EPOCH},
+    play::{self, PLAY_EPOCH_BASE},
     ports::Ports,
     sideload::Sideload,
     tom::Tom,
@@ -69,6 +69,8 @@ pub const STATE_REQUIRES_PLAY: &str = "Jaguar state requires Play";
 
 // The first published Play File epoch used the same fingerprint recipe.
 const FIRST_PLAY_EPOCH: u32 = 19;
+// Exact skips the legacy Play epoch and stays below the Play range.
+const _: () = assert!(EPOCH != FIRST_PLAY_EPOCH && EPOCH < PLAY_EPOCH_BASE);
 
 pub struct Parameters {
     pub(super) profile: Profile,
@@ -776,19 +778,21 @@ impl System<Jag> {
             discs: src.discs.clone(),
         };
         let incoming_epoch = file::image_epoch(bytes)?;
-        let other_profile = match (src.options.execution, incoming_epoch) {
-            (ExecutionProfile::Play, EPOCH) => Some(ExecutionProfile::Exact),
-            (ExecutionProfile::Exact, PLAY_BEHAVIOUR_EPOCH | FIRST_PLAY_EPOCH) => {
-                Some(ExecutionProfile::Play)
-            }
-            _ => None,
-        };
-        if let Some(other) = other_profile {
-            let fingerprint = params.fingerprint_for(other, incoming_epoch);
+        let file_profile =
+            if incoming_epoch == FIRST_PLAY_EPOCH || incoming_epoch >= PLAY_EPOCH_BASE {
+                ExecutionProfile::Play
+            } else {
+                ExecutionProfile::Exact
+            };
+        if incoming_epoch > play::epoch(file_profile) {
+            return Err(Error::Newer);
+        }
+        if file_profile != src.options.execution {
+            let fingerprint = params.fingerprint_for(file_profile, incoming_epoch);
             params.with_identity_at(incoming_epoch, |id| {
                 file::validate_identity(bytes, id, fingerprint, &mut tools.directory)
             })?;
-            let required = match other {
+            let required = match file_profile {
                 ExecutionProfile::Exact => STATE_REQUIRES_EXACT,
                 ExecutionProfile::Play => STATE_REQUIRES_PLAY,
             };
@@ -808,6 +812,43 @@ impl System<Jag> {
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(report)
     }
+}
+
+#[cfg(test)]
+pub(super) fn file_at_epoch(system: System<Jag>, epoch: u32) -> Vec<u8> {
+    use core::num::NonZeroU64;
+    use top_state::{MachineIdentity, Synced};
+
+    use crate::{TableKind, exec::Composition};
+
+    let mut tools = system.jag_file_tools().unwrap();
+    let mut bytes = alloc::vec![0; tools.bound];
+    let cut = system.cut();
+    let machine = system.machine.sys;
+    let params = &machine.params;
+    let fingerprint = params.fingerprint_for(params.options.execution, epoch);
+    let mut historical = Synced::new(
+        machine,
+        NonZeroU64::MIN,
+        &MachineIdentity {
+            fingerprint,
+            behaviour_epoch: epoch,
+            tables: Jag::table(TableKind::Fast).fingerprint(),
+            continuations: &crate::cpu_identity::continuation_identity(),
+            host_event_capacity: 1,
+        },
+    )
+    .unwrap();
+    historical.set_cut(cut);
+    let len = historical
+        .sys
+        .params
+        .with_identity_at(epoch, |id| {
+            file::encode(&historical, id, &mut bytes, &mut tools.scratch)
+        })
+        .unwrap();
+    bytes.truncate(len);
+    bytes
 }
 
 #[cfg(test)]

@@ -77,8 +77,9 @@ use super::{
 
 pub(super) const TURN_CLOCKS: u64 = 64;
 pub(super) const MAX_RISC_LEAD: u64 = 1024;
+pub(super) const PLAY_EPOCH_BASE: u32 = 1000;
 /// Behaviour epoch of the opt-in Play profile.
-pub const PLAY_BEHAVIOUR_EPOCH: u32 = 1000;
+pub const PLAY_BEHAVIOUR_EPOCH: u32 = PLAY_EPOCH_BASE;
 pub(super) const SCHEDULE_VERSION: u32 = 1;
 
 pub(super) const fn epoch(profile: ExecutionProfile) -> u32 {

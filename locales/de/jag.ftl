@@ -2,7 +2,7 @@
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Ausführungsprofil
-    .help = Exakt ermöglicht den Timing-Debugger. Spielen führt Schritte gebündelt aus.
+    .help = Spielen ist schneller und fürs Spielen gedacht. Exakt folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für Timing-Debugger und Integritätsnachweise erforderlich. Gilt beim Öffnen des Spiels.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Exakt
 # Context: Execution profile choice, also shown in the board's status detail.

@@ -2,7 +2,7 @@
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile
-    .help = Exact enables the timing debugger. Play uses batched scheduling.
+    .help = Play is faster and is the right choice for playing. Exact follows the hardware timing step by step: it is much slower, and the timing debugger and integrity claims need it. Applies when the game is opened.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Exact
 # Context: Execution profile choice, also shown in the board's status detail.

@@ -270,11 +270,13 @@ anchored to power-on. Public cuts round up to a turn boundary. The
 which timings and arbitration the profile approximates.
 
 The two profiles share the machine and state layouts. Exact keeps
-epoch 18 and its existing identity. Play uses epoch 1000 and binds the
-epoch, schedule version and turn length into its fingerprint. File and
-positional states require the matching profile. A verified File from
-the other profile reports the required profile before applying any
-state. Play Files from epoch 19 require that older Play revision.
+epoch 18 and its existing identity. Its epoch sequence skips 19, which
+belongs to the first Play release, and stays below 1000. Play uses
+epochs 1000 and above for subsequent releases. Its fingerprint binds
+the epoch, schedule version and turn length. File and positional states
+require the matching profile. A verified File from the other profile
+reports the required profile before applying any state. Play Files
+from epoch 19 require that older Play revision.
 
 Timing observation requires Exact. Play refuses breakpoints, access
 watches, instruction stepping, execution profiling and timing capture

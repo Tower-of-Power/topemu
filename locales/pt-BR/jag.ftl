@@ -2,7 +2,7 @@
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Perfil de execução
-    .help = Exact habilita o depurador de temporização. Play agrupa etapas de execução.
+    .help = Play é mais rápido e indicado para jogar. Exact segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Exact
 # Context: Execution profile choice, also shown in the board's status detail.

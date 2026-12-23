@@ -190,6 +190,36 @@ fn exact_and_play_refuse_each_others_states() {
 }
 
 #[test]
+fn play_names_exact_for_an_earlier_exact_file() {
+    let file = super::state::file_at_epoch(system(0), 17);
+    let mut play = play_system();
+    let mut tools = play.jag_file_tools().unwrap();
+    let initial = position(&play);
+    assert_eq!(
+        play.jag_load_file(&file, &mut tools),
+        Err(top_state::file::Error::Scalar(
+            top_state::StateError::IncompatibleOption(super::STATE_REQUIRES_EXACT),
+        )),
+    );
+    assert_eq!(position(&play), initial);
+}
+
+#[test]
+fn exact_names_play_for_a_legacy_play_file() {
+    let file = super::state::file_at_epoch(play_system(), 19);
+    let mut exact = system(0);
+    let mut tools = exact.jag_file_tools().unwrap();
+    let initial = position(&exact);
+    assert_eq!(
+        exact.jag_load_file(&file, &mut tools),
+        Err(top_state::file::Error::Scalar(
+            top_state::StateError::IncompatibleOption(super::STATE_REQUIRES_PLAY),
+        )),
+    );
+    assert_eq!(position(&exact), initial);
+}
+
+#[test]
 fn file_profile_refusal_requires_a_verified_jaguar_identity() {
     use top_state::file::Error;
 

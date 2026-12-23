@@ -2,7 +2,7 @@
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
-    .help = 正確 ではタイミングデバッガーが使えます。プレイ では実行ステップをまとめて処理します。
+    .help = プレイは高速で、普段のプレイに適しています。正確はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、タイミングデバッガーと整合性の認証に必要です。設定はゲームを開いたときに適用されます。
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = 正確
 # Context: Execution profile choice, also shown in the board's status detail.

@@ -151,7 +151,7 @@ pub(super) fn schema(
     let mut defs = vec![definition(
         EXECUTION_PROFILE_KEY,
         "Execution profile",
-        "Exact enables the timing debugger. Play uses batched scheduling.",
+        "Play is faster and is the right choice for playing. Exact follows the hardware timing step by step: it is much slower, and the timing debugger and integrity claims need it. Applies when the game is opened.",
         &[("exact", "Exact"), ("play", "Play")],
         options.execution == ExecutionProfile::Play,
     )];
