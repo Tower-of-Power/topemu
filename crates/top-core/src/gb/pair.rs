@@ -1175,6 +1175,20 @@ pub struct GbPairScalars {
     mobile: MobileAdapter,
 }
 
+/// File layouts of the pair's own scalars and of its Mobile Adapter GB.
+#[must_use]
+pub fn pair_layouts() -> [([u8; 4], u16, u64); 2] {
+    use top_state::file::layout;
+    [
+        (
+            GbPairMachine::CHUNK,
+            GbPairMachine::VERSION,
+            layout::<PairState>(),
+        ),
+        (*b"GBMA", 1, layout::<MobileAdapter>()),
+    ]
+}
+
 pub struct GbPairMachine {
     boards: [Machine; 2],
     config: ([GbParameters; 2], GbPairOptions),

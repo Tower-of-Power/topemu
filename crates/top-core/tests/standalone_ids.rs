@@ -1338,12 +1338,19 @@ fn game_boy_cartridge_chunk_layout() {
 
 #[test]
 fn game_boy_pair_chunk_layout() {
-    use top_core::gb::pair::{GbPairMachine, MobileAdapter};
-    use top_state::{Stateful, file::layout};
+    use top_state::file;
 
-    assert_eq!(GbPairMachine::CHUNK, *b"GBPR");
-    assert_eq!(GbPairMachine::VERSION, 2);
-    assert_eq!(layout::<MobileAdapter>(), 0x4607_ed55_76a0_af51);
+    let layouts = top_core::gb::pair::pair_layouts();
+    assert_eq!(
+        layouts,
+        [
+            (*b"GBPR", 2, 0x347b_9f11_ba2c_cb15),
+            (*b"GBMA", 1, 0x4607_ed55_76a0_af51),
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
 }
 
 #[test]
