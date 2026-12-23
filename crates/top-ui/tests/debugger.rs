@@ -318,6 +318,34 @@ fn when(p: &dyn Probe, edge: u64) -> String {
     };
     format!("{text:<18}")
 }
+/// The raster line a stop's log line shows after its time.
+fn raster(p: &dyn Probe) -> String {
+    let line = p.md_ext().and_then(|md| md.md_raster_line());
+    line.map_or_else(String::new, |line| format!("  line {line:<3}"))
+}
+/// The end of a stop's log line. The scripts here take no exception.
+fn activity(stop: &StopReason) -> String {
+    use top_host_api::CycleKind;
+    let seen = stop.stops[0].activity.as_ref();
+    let mut text = String::new();
+    if let Some(access) = seen.and_then(|seen| seen.access) {
+        let verb = match access.kind {
+            CycleKind::Read => "read",
+            CycleKind::Write => "write",
+            CycleKind::Fetch => "",
+            other => panic!("no script makes a {other:?} cycle"),
+        };
+        if !verb.is_empty() {
+            let pending = if access.pending { " pending" } else { "" };
+            text = format!("  {verb} ${:X}{pending}", access.address);
+        }
+    }
+    for change in seen.iter().flat_map(|seen| &seen.address_registers) {
+        let (name, before, after) = (change.name, change.before, change.after);
+        text += &format!("  {name} ${before:X} to ${after:X}");
+    }
+    text
+}
 type Registers = HashMap<&'static str, u64>;
 fn registers(p: &dyn Probe, cpu: &DebugCpu) -> Registers {
     let all = p.registers(cpu.source).unwrap();
@@ -340,6 +368,17 @@ fn check_panels(state: &State, p: &dyn Probe, cpu: &DebugCpu, before: &Registers
             "{}",
             reg.name
         );
+        let flags = p.register_flags(cpu.source, reg.name);
+        if !flags.is_empty() {
+            let mut line = format!("{}:", reg.name);
+            for flag in flags.iter().filter(|f| reg.value & (1 << f.bit) != 0) {
+                line = format!("{line} {}", flag.name);
+            }
+            if line.ends_with(':') {
+                line += " no flags set";
+            }
+            state.text(&line);
+        }
     }
     match p.location(cpu.source) {
         Ok(live) => {
@@ -414,10 +453,12 @@ fn check_log(state: &State, p: &dyn Probe, stop: &StopReason, why: &str) {
     let location = hit.location.as_ref().unwrap();
     assert!(location.label.is_some() && !location.bytes.is_empty());
     state.text(&format!(
-        "{}  #{:<3} {why:<13}  {}",
+        "{}{}  #{:<3} {why:<13}  {}{}",
         when(p, hit.at.edge),
+        raster(p),
         hit.rule_id,
-        place(cpu, location)
+        place(cpu, location),
+        activity(stop)
     ));
     let partial = p.field().is_some_and(|f| !f.info.complete);
     assert_eq!(partial, p.field().is_some() && !stop.field_finalized);
@@ -780,8 +821,9 @@ fn a_field_step_ends_on_a_whole_frame() {
     assert_eq!(state.tree.focus, state.node(Role::Button, "Step").0);
     let next = whole.index + 1;
     state.text(&format!(
-        "{:<18}  #{id:<3} {:<13}  VDP",
+        "{:<18}{}  #{id:<3} {:<13}  VDP",
         format!("field {next} +0"),
+        raster(&oracle),
         "Field end"
     ));
     let cpu = oracle.cpus()[0];
