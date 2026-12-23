@@ -103,6 +103,10 @@ runtime_rewind!(
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
+    top_session::SmsSession,
+    top_session::SmsSession::integrity_mode
+);
+runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
     const PEER: bool
@@ -1053,6 +1057,14 @@ impl RuntimeSession for top_session::SmsSession {
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
     }
 
     fn slot_ready(&self) -> bool {

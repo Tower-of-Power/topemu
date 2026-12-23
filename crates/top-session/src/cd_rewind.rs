@@ -54,7 +54,7 @@ impl FieldPicture {
     }
 
     /// A damaged picture loses only itself: its machine state is intact.
-    fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
+    pub(crate) fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
         Some((self.info, self.picture.unpack().ok()?))
     }
 }
@@ -79,7 +79,7 @@ impl RewindPicture for FieldPicture {
     }
 }
 
-fn configure(ring: &mut Option<CdRing>, bytes: usize, fields: usize) {
+pub(crate) fn configure(ring: &mut Option<CdRing>, bytes: usize, fields: usize) {
     let fields = fields.min(usize::MAX - 1);
     if let Some(ring) = ring {
         ring.resize_limits(bytes, fields);

@@ -456,6 +456,7 @@ impl crate::SmsSession {
                 .is_err()
             {
                 self.clear_cheats_for_integrity();
+                self.disable_rewind();
                 self.staging.debug.loaded();
                 self.staging.debug.exec.obs.rules.clear();
                 self.staging.debug.exec.obs.faults = None;
@@ -486,6 +487,7 @@ impl crate::SmsSession {
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
         self.clear_cheats_for_integrity();
+        self.disable_rewind();
         self.staging.debug.loaded();
         self.staging.debug.exec.obs.rules.clear();
         self.staging.debug.exec.obs.faults = None;
@@ -679,7 +681,7 @@ impl Probe for crate::SmsSession {
         Some(storage(&self.system, space)?.len() as u64)
     }
     fn field_info(&self) -> Option<top_host_api::FieldInfo> {
-        self.field_info
+        self.presented_field()
     }
     fn armed(&self) -> bool {
         self.staging.debug.exec.obs.step.is_some() || !self.staging.debug.exec.obs.rules.is_empty()
