@@ -40,6 +40,7 @@ mod pcfx_video;
 mod profile;
 mod render;
 mod search;
+mod sms_faults;
 mod snes_events;
 mod snes_hw;
 mod snes_ppu;
@@ -55,9 +56,9 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView, SourceId,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
+    NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SmsFaultsView, SmsProbeExt,
+    SnesEventsView, SourceId, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +326,10 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
     },
+    SmsFaults {
+        on: bool,
+        view: Option<Box<SmsFaultsView>>,
+    },
     GuestFaults {
         on: bool,
         view: Option<Box<GuestFaultsView>>,
@@ -495,6 +500,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
         || probe.jag_faults_tracking().is_some()
+        || sms_faults(probe).is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -920,6 +926,14 @@ impl Request {
                         view: probe.jag_faults_view().ok().map(Box::new),
                         toggle: Box::new(Action::JagFaults(!on)),
                         clear: Box::new(Action::ClearJagFaults),
+                    }
+                } else if let Some(on) = sms_faults(probe) {
+                    Data::SmsFaults {
+                        on,
+                        view: probe
+                            .sms_ext()
+                            .and_then(|sms| sms.sms_faults_view().ok())
+                            .map(Box::new),
                     }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {
@@ -1647,6 +1661,9 @@ impl Tools {
                 },
             ) => a5200::faults::show(ui, *on, *ram_armed, rows),
             (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
+            (Panel::Faults, Data::SmsFaults { on, view }) => {
+                sms_faults::show(ui, *on, view.as_deref())
+            }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }
@@ -1746,6 +1763,11 @@ fn lspc_page(
             name: save.name,
             bytes: save.png,
         })
+}
+
+/// Whether the Master System detectors run, when the session has them.
+fn sms_faults(probe: &dyn Probe) -> Option<bool> {
+    probe.sms_ext().and_then(SmsProbeExt::sms_faults_tracking)
 }
 
 fn tracking(ui: &mut Ui, on: bool, toggle: fn(bool) -> Action, clear: Action) -> Option<Action> {
