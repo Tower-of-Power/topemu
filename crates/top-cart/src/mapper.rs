@@ -306,7 +306,9 @@
 //! **Pier Solar.** `PicoDrive`'s released-board compatibility model uses
 //! `$A13001` as a control latch, reset value 1. D1 enables writes to
 //! `$A13003/05/07`, which select 512 KiB ROM banks for `$280000`,
-//! `$300000` and `$380000`. Aligned word writes use the low byte. The low
+//! `$300000` and `$380000`. Aligned word writes use the low byte. A selector
+//! has four bits, one for each of the 16 banks of the 8 MiB image (\[44\], \[43\]).
+//! The windows start as banks 5, 6 and 7 (\[44\], \[43\]); \[7\] starts them at 0. The low
 //! `$000000–$27FFFF` is linear after the boot phase. Software toggles SPI at
 //! `$A13009` (D0 data in, D1 clock, D2 active-low hold, D3 active-low chip
 //! select) and reads data out through `$A1300B`. The reviewed compatibility
@@ -322,8 +324,11 @@
 //! array bytes during reception. Exact fitted part, chip-select timing and
 //! programming latency are [U-0168] (\[7\], \[8\]).
 //!
-//! The boot model repeats a 32 KiB slice and opens the ROM after three byte
-//! reads in `$010000–$01FFFF`. The `PicoDrive` author explicitly identifies
+//! The boot model repeats the first 32 KiB of the image and opens the ROM after
+//! three byte reads in `$010000–$01FFFF` (\[7\]). \[44\] and the T-5740 board of
+//! \[43\] have no such phase: they mirror the same 32 KiB, for byte reads only, at
+//! `$018100–$0181FF`. The slice offset 0 is thus `consensus`, and the extent and
+//! the end condition are `single-source`. The `PicoDrive` author explicitly identifies
 //! this as a substitute for a more involved protection sequence. Physical
 //! unlock and reset behavior, the role of D0, and input-decode details remain
 //! [U-0017]
@@ -802,6 +807,10 @@
 //!
 //! 42. Sega *Genesis Technical Bulletin #20*, `315-5779`, source S2 in crates/top-cart/src/board.rs §7 | `official`, existing project hardware baseline (not newly measured here)
 //!
+//! 43. T-5740 board, boot mirror and bank registers | ref: MAME@43299ee9:src/devices/bus/megadrive/cart/t5740.cpp:47–88, `stm95.cpp`:44–101 | `consensus` with 7 and 44 for the slice offset and the windows
+//!
+//! 44. T-5740 board, boot mirror and bank registers | ref: Genesis-Plus-GX@6f6d34f4:core/cart_hw/md_cart.c:577–590, 1595–1671 | as 43
+//!
 //! [U-0017]: archived source
 //! [U-0160]: archived source
 //! [U-0163]: archived source
@@ -903,8 +912,8 @@ impl Latches {
         let max = match mapper {
             Mapper::Ssf => 63,
             Mapper::EverDriveX | Mapper::EverDriveV2 | Mapper::EverDrivePro => 31,
-            Mapper::MegaSdSsf2 => 15,
-            Mapper::PierSolar { .. } | Mapper::SsfWide8 => u8::MAX,
+            Mapper::MegaSdSsf2 | Mapper::PierSolar { .. } => 15,
+            Mapper::SsfWide8 => u8::MAX,
             _ => 7,
         };
         (mapper != Mapper::SsfWide8 || self.banks[0] == 0)
@@ -1159,7 +1168,7 @@ impl Latches {
             Mapper::PierSolar { .. }
                 if matches!(port, 2 | 4 | 6) && beat.low() && self.control & 2 != 0 =>
             {
-                self.banks[4 + window] = value;
+                self.banks[4 + window] = value & 15;
             }
             Mapper::MulticartBase => self.select = port & 0x3e,
             Mapper::MulticartRotate if port < 0x60 && beat.low() => self.select = (port | 1) & 63,
