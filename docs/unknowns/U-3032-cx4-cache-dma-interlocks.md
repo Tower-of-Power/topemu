@@ -10,7 +10,7 @@ impact_note: "affects page reuse, halt and partial transfer behavior."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [Cx4 specification](../../crates/top-core/src/snes/chips/cx4.rs), behaviour 5 and 6, S-SNES-CX4 #913, M-SNES epic #651
+- Source keys and contract — [Cx4 specification](../../crates/top-snes/src/chips/cx4.rs), behaviour 5 and 6, S-SNES-CX4 #913, M-SNES epic #651
 
 ## Question
 

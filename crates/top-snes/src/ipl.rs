@@ -51,7 +51,7 @@ pub enum IplIdentity {
 }
 
 impl IplIdentity {
-    pub(super) const fn wire(self) -> (u8, [u8; 32]) {
+    pub const fn wire(self) -> (u8, [u8; 32]) {
         match self {
             Self::OpenIpl(hash) => (0, hash),
             Self::StockIpl(hash) => (1, hash),
@@ -67,7 +67,7 @@ pub enum IplError {
     OpenIplIneligible(BootMode),
 }
 
-pub(super) fn resolve(
+pub fn resolve(
     request: IplRequest<'_>,
     mode: BootMode,
 ) -> Result<(IplIdentity, [u8; 64]), IplError> {

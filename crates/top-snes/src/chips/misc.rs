@@ -978,9 +978,9 @@
 //!    (`SHVC-1N0N-01/-10`, `SNSP-1N0N-10`, `SHVC-LN3B-01`, `SHVC-BDH3B-01`,
 //!    `SHVC-LDH3C-01`, `SHVC-2E3M-01`, `SHVC-LJ3R-01`).
 //! 10. `TopEmu` sibling Stage 1 specs: `crates/top-cart/src/snes/mod.rs` (#859),
-//!     `crates/top-core/src/snes/cart.rs` (#859),
-//!     `crates/top-core/src/snes/sys.rs` (#865), and
-//!     `crates/top-core/src/snes/board.rs` (#778).
+//!     `crates/top-snes/src/cart.rs` (#859),
+//!     `crates/top-snes/src/sys.rs` (#865), and
+//!     `crates/top-snes/src/board.rs` (#778).
 //!
 //! ## Clean-room provenance
 //!
@@ -1163,7 +1163,7 @@ pub struct RtcDirtyState {
 
 use super::super::{
     cart::{Cartridge, Mapper, Select, mirror},
-    machine::system_bank,
+    decode::system_bank,
 };
 use top_state::{MemBlock, pod_struct};
 
@@ -2031,7 +2031,7 @@ impl RtcPersistRecord {
 }
 
 impl RtcBootPolicy {
-    pub(in crate::snes) fn valid_for(self, chip: Option<RtcChipKind>) -> bool {
+    pub fn valid_for(self, chip: Option<RtcChipKind>) -> bool {
         match (self, chip) {
             (Self::ExplicitSeed { record, .. }, Some(chip)) => record.valid_for(chip),
             (Self::ExplicitSeed { .. }, None) => false,
@@ -2071,7 +2071,7 @@ impl RtcBootPolicy {
     }
 }
 
-pub(in crate::snes) const fn rtc_kind(mapper: Mapper) -> Option<RtcChipKind> {
+pub const fn rtc_kind(mapper: Mapper) -> Option<RtcChipKind> {
     match mapper {
         Mapper::Spc7110 { rtc: true } => Some(RtcChipKind::EpsonRtc4513),
         Mapper::SharpRtc => Some(RtcChipKind::SharpSrtc),
@@ -2374,7 +2374,7 @@ pub struct Rtc4513 {
     battery: RtcBattery,
     select: u8,
     mode: u8,
-    index: u8,
+    pub index: u8,
     last: u8,
     busy: u64,
     adjust: u64,
@@ -2514,7 +2514,7 @@ impl Rtc4513 {
         }
     }
 
-    fn write_register(&mut self, board: Board, data: u8) {
+    pub fn write_register(&mut self, board: Board, data: u8) {
         let previous = self.battery.nibbles;
         let index = usize::from(self.index);
         let mask = match index {
@@ -2731,10 +2731,10 @@ fn advance_sixty(n: &mut [u8; 16], index: usize) -> bool {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::snes) struct MiscScalars {
+pub struct MiscScalars {
     sdd1: Option<Sdd1>,
     spc: Option<Spc7110>,
-    epson: Option<Rtc4513>,
+    pub epson: Option<Rtc4513>,
     sharp: Option<SharpRtc>,
 }
 
@@ -2744,14 +2744,14 @@ pod_struct!(MiscScalars {
 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::snes) struct MiscMap {
+pub struct MiscMap {
     sdd1: [u8; 4],
     spc: [u8; 5],
     intercepted: [Option<u32>; 8],
 }
 
 impl MiscScalars {
-    pub(in crate::snes) fn new(mapper: Mapper, policy: RtcBootPolicy) -> Option<Self> {
+    pub fn new(mapper: Mapper, policy: RtcBootPolicy) -> Option<Self> {
         match mapper {
             Mapper::Sdd1 => Some(Self {
                 sdd1: Some(Sdd1::default()),
@@ -2770,7 +2770,7 @@ impl MiscScalars {
         }
     }
 
-    pub(in crate::snes) fn valid(state: Option<&Self>, mapper: Mapper, board: Board) -> bool {
+    pub fn valid(state: Option<&Self>, mapper: Mapper, board: Board) -> bool {
         let Some(state) = state else {
             return !matches!(
                 mapper,
@@ -2803,7 +2803,7 @@ impl MiscScalars {
         }
     }
 
-    pub(in crate::snes) fn mapping(&self) -> MiscMap {
+    pub fn mapping(&self) -> MiscMap {
         MiscMap {
             sdd1: self.sdd1.as_ref().map_or([0, 1, 2, 3], |chip| chip.banks),
             spc: self.spc.as_ref().map_or([0, 0, 1, 2, 0], |chip| chip.map),
@@ -2818,7 +2818,7 @@ impl MiscScalars {
         }
     }
 
-    pub(in crate::snes) fn tick(&mut self, board: Board) {
+    pub fn tick(&mut self, board: Board) {
         if let Some(rtc) = &mut self.epson {
             rtc.tick(board);
         }
@@ -2827,7 +2827,7 @@ impl MiscScalars {
         }
     }
 
-    pub(in crate::snes) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         if let Some(chip) = &mut self.sdd1 {
             *chip = Sdd1::default();
         }
@@ -2848,12 +2848,7 @@ impl MiscScalars {
             .then_some(reg)
     }
 
-    pub(in crate::snes) fn read(
-        &mut self,
-        board: Board,
-        cart: &Cartridge,
-        address: u32,
-    ) -> Option<u8> {
+    pub fn read(&mut self, board: Board, cart: &Cartridge, address: u32) -> Option<u8> {
         if let Some(reg) = self.rtc_port(address) {
             return self.epson.as_mut().map(|rtc| rtc.read(board, reg));
         }
@@ -2874,7 +2869,7 @@ impl MiscScalars {
         mapped_read(cart, address, None, Some(spc.map))
     }
 
-    pub(in crate::snes) fn peek(&self, cart: &Cartridge, address: u32) -> Option<u8> {
+    pub fn peek(&self, cart: &Cartridge, address: u32) -> Option<u8> {
         if let Some(reg) = self.rtc_port(address) {
             return self.epson.as_ref().map(|rtc| rtc.peek(reg));
         }
@@ -2903,13 +2898,7 @@ impl MiscScalars {
         mapped_read(cart, address, None, Some(spc.map))
     }
 
-    pub(in crate::snes) fn write(
-        &mut self,
-        board: Board,
-        cart: &mut Cartridge,
-        address: u32,
-        data: u8,
-    ) -> bool {
+    pub fn write(&mut self, board: Board, cart: &mut Cartridge, address: u32, data: u8) -> bool {
         if let Some(reg) = self.rtc_port(address) {
             if let Some(rtc) = &mut self.epson {
                 rtc.write(board, reg, data);
@@ -2937,7 +2926,7 @@ impl MiscScalars {
         false
     }
 
-    pub(in crate::snes) fn persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+    pub fn persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
         if let Some(rtc) = &self.epson {
             return Some((
                 rtc.battery.record(RtcChipKind::EpsonRtc4513),
@@ -2952,7 +2941,7 @@ impl MiscScalars {
         })
     }
 
-    pub(in crate::snes) fn confirm(&mut self, generation: u64) {
+    pub fn confirm(&mut self, generation: u64) {
         if let Some(rtc) = &mut self.epson {
             rtc.battery.confirm(generation);
         }
@@ -2988,7 +2977,7 @@ fn mapped_read(
 }
 
 impl MiscMap {
-    pub(in crate::snes) fn device_port(&self, mapper: Mapper, address: u32) -> bool {
+    pub fn device_port(&self, mapper: Mapper, address: u32) -> bool {
         match mapper {
             Mapper::Sdd1 => self.intercepted.contains(&Some(address)),
             Mapper::Spc7110 { .. } => {
@@ -2998,12 +2987,7 @@ impl MiscMap {
         }
     }
 
-    pub(in crate::snes) fn select(
-        &self,
-        mapper: Mapper,
-        rom_len: usize,
-        address: u32,
-    ) -> Option<Select> {
+    pub fn select(&self, mapper: Mapper, rom_len: usize, address: u32) -> Option<Select> {
         match mapper {
             Mapper::Sdd1 => sdd1_rom(self.sdd1, rom_len, address).map(Select::Rom),
             Mapper::Spc7110 { .. } => spc_rom(self.spc, rom_len, address).map(Select::Rom),
@@ -3012,7 +2996,7 @@ impl MiscMap {
     }
 }
 
-pub(in crate::snes) fn static_sram(mapper: Mapper, address: u32) -> Option<usize> {
+pub fn static_sram(mapper: Mapper, address: u32) -> Option<usize> {
     let (bank, offset) = address_parts(address);
     match mapper {
         Mapper::Sdd1 if (0x70..=0x73).contains(&bank) || sram_window(address) => {
@@ -3024,12 +3008,12 @@ pub(in crate::snes) fn static_sram(mapper: Mapper, address: u32) -> Option<usize
     }
 }
 
-pub(in crate::snes) fn obc1_read(sram: &MemBlock, offset: usize) -> Option<u8> {
+pub fn obc1_read(sram: &MemBlock, offset: usize) -> Option<u8> {
     let (physical, _) = Obc1::translate(sram.bytes(), offset);
     sram.bytes().get(physical).copied()
 }
 
-pub(in crate::snes) fn obc1_write(sram: &mut MemBlock, offset: usize, data: u8) {
+pub fn obc1_write(sram: &mut MemBlock, offset: usize, data: u8) {
     Obc1::write(sram, offset, data);
 }
 

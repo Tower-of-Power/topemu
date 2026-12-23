@@ -26,7 +26,7 @@ impl BusSource {
         }
     }
 
-    pub(super) const fn code(self) -> u8 {
+    pub const fn code(self) -> u8 {
         match self {
             Self::Cpu => 0,
             Self::Mdma(channel) => channel + 1,
@@ -65,7 +65,7 @@ impl RasterWrite {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Witness {
+pub struct Witness {
     last: [Option<RasterWrite>; 0x34],
 }
 
@@ -78,7 +78,7 @@ impl Default for Witness {
 }
 
 impl Witness {
-    pub(super) fn record(
+    pub fn record(
         &mut self,
         beam: Raster,
         master: u64,
@@ -104,7 +104,7 @@ impl Witness {
     }
 
     #[must_use]
-    pub(super) fn last(&self, register: u16) -> Option<RasterWrite> {
+    pub fn last(&self, register: u16) -> Option<RasterWrite> {
         self.last
             .get(usize::from(register.checked_sub(0x2100)?))
             .copied()
@@ -112,7 +112,7 @@ impl Witness {
     }
 
     #[must_use]
-    pub(super) fn valid(&self, master: u64) -> bool {
+    pub fn valid(&self, master: u64) -> bool {
         (0x2100..=0x2133)
             .zip(self.last.iter())
             .all(|(register, write)| {

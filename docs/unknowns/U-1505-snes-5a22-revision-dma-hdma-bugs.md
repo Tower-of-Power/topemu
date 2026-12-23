@@ -4,14 +4,14 @@ component: "5A22 DMA/HDMA errata"
 question: "What are the exact cycle-level gate triggers for the S-CPU v1 end-of-DMA/HDMA collision crash and the S-CPU-A post-HDMA INIDISP (BBADx=$00) DMA failure?"
 impact: medium
 impact_note: "Rev 1 and S-CPU-A compatibility hazards and future guest-fault detectors (#967)."
-filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-snes/src/board.rs) specifications (issue #778) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1505 — 5A22 revision DMA/HDMA hardware failures (S-CPU v1 collision and S-CPU-A `INIDISP` post-HDMA DMA bug)
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — 5A22 board specification (`crates/top-core/src/snes/board.rs`), S-SNES-CPU #778, M-SNES epic #651
+- Source keys and contract — 5A22 board specification (`crates/top-snes/src/board.rs`), S-SNES-CPU #778, M-SNES epic #651
 
 ## Question
 

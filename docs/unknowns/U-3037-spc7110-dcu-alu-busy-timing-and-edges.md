@@ -4,14 +4,14 @@ component: "SPC7110 DCU / ALU"
 question: "What are SPC7110 DCU (`$480C.7`) and ALU (`$482F.7`) busy durations, `$482F.0`/`$482E` side effects, unsigned multiply width, and signed `$80000000 / -1` overflow results?"
 impact: medium
 impact_note: "polling loops, math routines reusing `$4820–$4823`, and non-panicking signed edge cases"
-filed_from: "[SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
+filed_from: "[SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3037 — SPC7110 DCU/ALU busy timing, `$482F`/`$482E` semantics, unsigned multiply width, and signed division overflow
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
+- Source keys and contract — [SNES miscellaneous chips specification](../../crates/top-snes/src/chips/misc.rs), S-SNES-MISC #915, M-SNES epic #651
 
 ## Question
 

@@ -888,16 +888,16 @@
 //! implementation issues must be executed by a separate clean-room agent
 //! working strictly from this specification and the test fixtures.
 //!
-//! [clean-room]: ../../../../docs/process/CLEAN-ROOM.md
-//! [U-1504]: ../../../../docs/unknowns/U-1504-snes-5a22-wram-refresh-pattern-and-alu-tick.md
-//! [U-1505]: ../../../../docs/unknowns/U-1505-snes-5a22-revision-dma-hdma-bugs.md
-//! [U-1506]: ../../../../docs/unknowns/U-1506-snes-5a22-dma-abus-restrictions-and-refresh-overlap.md
-//! [U-1507]: ../../../../docs/unknowns/U-1507-snes-5a22-hdma-init-and-last-channel-reload.md
-//! [U-1508]: ../../../../docs/unknowns/U-1508-snes-5a22-mul-div-alu-clocking-and-last-cycle.md
-//! [U-1509]: ../../../../docs/unknowns/U-1509-snes-5a22-hv-irq-and-nmi-pipeline-delays.md
-//! [U-1510]: ../../../../docs/unknowns/U-1510-snes-5a22-auto-joypad-phase-and-manual-race.md
-//! [U-1511]: ../../../../docs/unknowns/U-1511-snes-5a22-hvbjoy-hblank-and-pal-1368-line.md
-//! [U-1512]: ../../../../docs/unknowns/U-1512-snes-5a22-mdr-isolation-and-power-reset-state.md
+//! [clean-room]: ../../../docs/process/CLEAN-ROOM.md
+//! [U-1504]: ../../../docs/unknowns/U-1504-snes-5a22-wram-refresh-pattern-and-alu-tick.md
+//! [U-1505]: ../../../docs/unknowns/U-1505-snes-5a22-revision-dma-hdma-bugs.md
+//! [U-1506]: ../../../docs/unknowns/U-1506-snes-5a22-dma-abus-restrictions-and-refresh-overlap.md
+//! [U-1507]: ../../../docs/unknowns/U-1507-snes-5a22-hdma-init-and-last-channel-reload.md
+//! [U-1508]: ../../../docs/unknowns/U-1508-snes-5a22-mul-div-alu-clocking-and-last-cycle.md
+//! [U-1509]: ../../../docs/unknowns/U-1509-snes-5a22-hv-irq-and-nmi-pipeline-delays.md
+//! [U-1510]: ../../../docs/unknowns/U-1510-snes-5a22-auto-joypad-phase-and-manual-race.md
+//! [U-1511]: ../../../docs/unknowns/U-1511-snes-5a22-hvbjoy-hblank-and-pal-1368-line.md
+//! [U-1512]: ../../../docs/unknowns/U-1512-snes-5a22-mdr-isolation-and-power-reset-state.md
 
 /// Ricoh 5A22 / S-CPUN A main-CPU silicon stepping (Used in, §3.6).
 ///
