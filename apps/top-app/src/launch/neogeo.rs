@@ -565,16 +565,17 @@ fn firmware_problem(diagnostic: &Diagnostic, path: Option<&Path>) -> Problem {
     problem
 }
 
-/// Convert `top_content::firmware::neogeo::Firmware` to `top_core::neogeo::Firmware`.
-fn to_core_firmware(board: NeoGeoBoard, resolved: &fw::Firmware) -> io::Result<NeoGeoFirmware> {
-    NeoGeoFirmware::new(
-        board,
-        Box::from(resolved.bios()),
-        resolved.sm1().map(Box::from),
-        resolved.sfix().map(Box::from),
-        Box::from(resolved.l0()),
-    )
-    .map_err(|error| io::Error::other(format!("Invalid Neo Geo firmware set: {error:?}")))
+/// Convert the resolved set for `board`, with the refusal to show when it does not fit.
+fn to_core_firmware(
+    board: NeoGeoBoard,
+    resolved: &fw::Firmware,
+) -> Result<NeoGeoFirmware, Problem> {
+    resolved.to_core(board).map_err(|error| {
+        Problem::new(
+            format!("Invalid Neo Geo firmware set: {error}."),
+            "firmware conversion",
+        )
+    })
 }
 
 fn firmware_class(entry: Entry) -> NeoGeoFirmwareClass {
@@ -1234,8 +1235,7 @@ pub(super) fn stage(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(board, &resolved_fw.firmware)
-        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
+    let core_fw = to_core_firmware(board, &resolved_fw.firmware).map_err(refuse)?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte_for_controller(config, &key, controller);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
@@ -1460,8 +1460,7 @@ pub(crate) fn stage_cabinet(
         };
         refuse(firmware_problem(&diag, failing_path))
     })?;
-    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware)
-        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
+    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware).map_err(refuse)?;
     let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
     let dips = dip_byte(config, &key);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
@@ -1677,5 +1676,123 @@ mod tests {
         );
         config.game_boards.insert("g".into(), "mv-1fz".into());
         assert!(resolve_variant_for_controller(&config, "g", false, mj).is_err());
+    }
+
+    /// The desktop launch path with real media: stage, spawn and run fields on an
+    /// MVS and on an AES, without a window or a playback device.
+    ///
+    /// `TOP_NEOGEO_BIOS_DIR` is a folder with the loose firmware images and
+    /// `TOP_NEOGEO_IMAGE` a `.neo` file. `TOP_NEOGEO_FIELDS` sets the run length.
+    /// `TOP_NEOGEO_DUMP` is a folder that receives one PNG picture every 100 fields.
+    #[test]
+    #[ignore = "requires private media in TOP_NEOGEO_BIOS_DIR and TOP_NEOGEO_IMAGE"]
+    fn a_real_cartridge_launches_and_runs_on_both_boards() {
+        use std::collections::BTreeSet;
+        use top_runtime::{Command, Event};
+
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let bios = var("TOP_NEOGEO_BIOS_DIR").expect("TOP_NEOGEO_BIOS_DIR");
+        let image = var("TOP_NEOGEO_IMAGE").expect("TOP_NEOGEO_IMAGE");
+        let dump = var("TOP_NEOGEO_DUMP");
+        let fields: u32 = std::env::var("TOP_NEOGEO_FIELDS")
+            .map_or(600, |value| value.parse().expect("TOP_NEOGEO_FIELDS"));
+        let set = scan_file(&image).expect("a Neo Geo image").set;
+        for choice in ["mv-1", "aes"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut config = Config::default();
+            config.bios.insert(
+                "folder".into(),
+                toml::Value::String(bios.display().to_string()),
+            );
+            config
+                .game_boards
+                .insert(format!("neogeo-{set}"), choice.into());
+            let staged =
+                crate::launch::stage(&config, root.path(), &image).unwrap_or_else(|refusal| {
+                    panic!(
+                        "{choice}: {} {}",
+                        refusal.problem.summary, refusal.problem.detail
+                    )
+                });
+            println!("{choice}: {}", staged.board.full);
+            let mut game = staged
+                .spawn(
+                    top_runtime::MonotonicClock::default(),
+                    RuntimeOptions::default(),
+                )
+                .unwrap_or_else(|refusal| {
+                    panic!(
+                        "{choice}: {} {}",
+                        refusal.problem.summary, refusal.problem.detail
+                    )
+                });
+            let mut presenter =
+                crate::presenter::Presenter::new(top_gfx::reference::Reference::default());
+            let mut pictures = BTreeSet::new();
+            let mut most_colours = 0;
+            let mut events = Vec::new();
+            for field in 1..=fields {
+                let before = game.runtime.status().cut.edge;
+                crate::launch::tests::command(&mut game, Command::RunField);
+                game.drain(&mut events);
+                for event in events.drain(..) {
+                    if let Event::Stopped(reason) = event {
+                        panic!("{choice}: stopped at field {field}: {reason:?}");
+                    }
+                }
+                assert!(game.runtime.status().cut.edge > before, "{choice} {field}");
+                presenter.take(&mut game.frames);
+                let Some(picture) = &presenter.picture else {
+                    continue;
+                };
+                let frame = picture.as_frame();
+                pictures.insert(Sha256::digest(frame.pixels).to_vec());
+                if field % 100 == 0 {
+                    let step = match frame.format {
+                        top_host_api::PixelFormat::Xrgb8888 => 4,
+                        _ => 2,
+                    };
+                    let colours: BTreeSet<_> = frame.pixels.chunks_exact(step).collect();
+                    most_colours = most_colours.max(colours.len());
+                    println!(
+                        "{choice}: field {field}, {}x{}, {} colours, {} pictures",
+                        frame.width,
+                        frame.height,
+                        colours.len(),
+                        pictures.len()
+                    );
+                    if let Some(dump) = &dump {
+                        let ui = top_ui::UiBridge::default().run(
+                            top_ui::UiInput {
+                                size: [640, 448],
+                                scale: 1.,
+                                time: 0.,
+                                focused: true,
+                            },
+                            [],
+                            |_| {},
+                        );
+                        let rect = Some(top_gfx::Rect {
+                            x: 0,
+                            y: 0,
+                            width: 640,
+                            height: 448,
+                        });
+                        presenter
+                            .draw([640, 448], rect, ui, top_gfx::Vsync::Off, None, None)
+                            .unwrap();
+                        fs::write(
+                            dump.join(format!("{choice}-{field:05}.png")),
+                            presenter.screenshot_png().unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            println!("{choice}: digests {:?}", game.runtime.status().digests);
+            game.runtime.shutdown().unwrap();
+            assert!(pictures.len() > 10, "{choice}: the picture never changes");
+            assert!(most_colours > 4, "{choice}: only {most_colours} colours");
+        }
     }
 }
