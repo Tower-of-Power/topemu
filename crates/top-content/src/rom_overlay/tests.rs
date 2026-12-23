@@ -222,13 +222,16 @@ fn rom_overlay_applies_a_wrapped_bps_and_ups_patch() {
     for patch in [&bps, &ups] {
         assert_eq!(run(&base, overlay, &[("a.patch", patch)]).unwrap(), result);
     }
-    assert_eq!(
-        run(&base, overlay, &[("a.patch", b"text")]),
-        Err(OverlayProblem::Patch {
-            path: "a.patch".into(),
-            error: PatchError::UnknownFormat
-        })
-    );
+    // Not a patch, and a VCDIFF patch, which format 1 does not name.
+    for other in [b"text".as_slice(), b"\xd6\xc3\xc4\0\0"] {
+        assert_eq!(
+            run(&base, overlay, &[("a.patch", other)]),
+            Err(OverlayProblem::Patch {
+                path: "a.patch".into(),
+                error: PatchError::UnknownFormat
+            })
+        );
+    }
 }
 
 #[test]

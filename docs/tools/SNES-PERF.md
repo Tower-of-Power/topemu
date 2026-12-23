@@ -11,7 +11,7 @@ are deferred to the consolidated [M-SNES epic #651] check.
 | `snes-hdma-heavy` | The same CPU and SMP loops, a Mode 7 BG with fixed-color math, and four direct HDMA channels. The channels write CGRAM address, CGRAM data, horizontal scroll and brightness every visible line. All eight looping BRR voices feed the echo path with feedback and ARAM writeback enabled. |
 | `snes-sa1` | Reserved until [#922]. |
 | `snes-superfx` | Authored GSU-2 cache-resident graphics loop with alternating full-sliver plotting and planar readback in volatile Game Pak RAM, alongside the light LoROM video and audio workload. |
-| `snes-dsp1` | The light LoROM workload with a DSP-1 that runs an authored microprogram without idling. The Play fast path refuses this board, so it measures the reference loop, as DSP-n, CX4, ST018, MSU-1 and Super Game Boy cartridges do. The export writes the cartridge only, so it has no comparison with another emulator. |
+| `snes-dsp1` | The light LoROM workload with a DSP-1 that runs an authored microprogram without idling. The Play fast path runs the chip up to each host access, as it does for the DSP-n, ST018 and Cx4 cartridges. The export writes the cartridge only, so it has no comparison with another emulator. |
 
 Use the [authored fixture source] to generate a headerless cartridge in
 scratch. Export and run use the same generator. The Super FX workload is

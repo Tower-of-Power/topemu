@@ -3345,6 +3345,7 @@ dependencies = [
  "chd",
  "crc32fast",
  "flate2",
+ "lzma-rust2 0.25.0",
  "png",
  "serde",
  "serde_json",

@@ -411,6 +411,7 @@ struct Pass<'a> {
     arm_values: ([u32; 4], u32, u32),
     swi_resolver: Option<SwiResolver>,
     issues: Option<Vec<Issue>>,
+    touches: Option<Vec<Touch>>,
     faults: Option<TdoFaultProbe>,
 }
 
@@ -442,6 +443,7 @@ impl<'a> Pass<'a> {
             arm_flags: 0,
             arm_values: ([0; 4], 0, 0),
             issues: None,
+            touches: None,
             faults: None,
         }
     }
@@ -456,6 +458,17 @@ impl<'a> Pass<'a> {
             issues.push(Issue {
                 event,
                 arm: (event.space == Space::Arm).then_some(self.arm_values),
+            });
+        }
+        if let Some(touches) = &mut self.touches
+            && (event.space, event.access) != (Space::Arm, Access::Fetch)
+            && event.status.is_none_or(|status| status == CycleStatus::Ok)
+        {
+            touches.push(Touch {
+                space: event.space,
+                access: event.access,
+                units: event.units,
+                address: event.address,
             });
         }
         self.match_stops(event, step);
@@ -858,6 +871,7 @@ impl Pass<'_> {
             candidate: self.candidate,
             stops: self.stops,
             issues: self.issues.unwrap_or_default(),
+            touches: self.touches.unwrap_or_default(),
             faults: self.faults,
         }
     }
@@ -870,6 +884,7 @@ struct PassResult {
     candidate: Option<u64>,
     stops: Vec<Stop>,
     issues: Vec<Issue>,
+    touches: Vec<Touch>,
     faults: Option<TdoFaultProbe>,
 }
 
@@ -964,12 +979,25 @@ pub struct Issue {
     pub arm: Option<([u32; 4], u32, u32)>,
 }
 
+/// One successful processor access of an observed run, for a code and data log.
+/// ARM fetches are left out, because the pipeline also fetches what it drops.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Touch {
+    pub space: Space,
+    pub access: Access,
+    /// Number of addressed units (bytes on ARM, words on DSPP).
+    pub units: u8,
+    pub address: u32,
+}
+
 /// Observers of the retained execution, for the owner of a live session.
 /// They see each committed event once, whatever the debugger runs to find it.
 #[derive(Default)]
 pub struct Taps<'a> {
     /// Appended in execution order when the run ends.
     pub instructions: Option<&'a mut Vec<Issue>>,
+    /// Appended in execution order when the run ends.
+    pub touches: Option<&'a mut Vec<Touch>>,
     pub faults: Option<&'a mut TdoFaultProbe>,
     /// Replaces the history that [`DebugState::record_swi`] keeps.
     pub swi: Option<(&'a mut SwiTrace, SwiResolver)>,
@@ -1232,6 +1260,25 @@ impl DebugState {
         })
     }
 
+    /// The physical RAM behind each of the first three MiB of the ARM bus.
+    /// `None` where no RAM answers, or while the reset overlay covers it.
+    #[must_use]
+    pub fn ram_map(system: &System<Tdo>) -> [Option<(RamBlock, u32)>; 3] {
+        let bus = &system.machine().bus;
+        [0, 0x0010_0000, 0x0020_0000].map(|address| {
+            if bus.board.overlay_active {
+                return None;
+            }
+            let (target, offset) = bus.ram_target(address)?;
+            let block = match target {
+                TdoTarget::Dram => RamBlock::Dram,
+                TdoTarget::Vram => RamBlock::Vram,
+                _ => return None,
+            };
+            Some((block, u32::try_from(offset).ok()?))
+        })
+    }
+
     /// The program word the DSPP issues next at a debugger stop. At any other
     /// cut, the next word it fetches, which can be an operand.
     ///
@@ -1466,6 +1513,7 @@ impl DebugState {
             || self.recording
             || self.swi_resolver.is_some()
             || taps.instructions.is_some()
+            || taps.touches.is_some()
             || taps.faults.is_some()
             || taps.swi.is_some()
     }
@@ -1564,6 +1612,9 @@ impl DebugState {
         if let Some(sink) = taps.instructions {
             sink.extend(result.issues);
         }
+        if let Some(sink) = taps.touches {
+            sink.extend(result.touches);
+        }
         if let (Some(kept), Some(faults)) = (taps.faults, result.faults) {
             *kept = faults;
         }
@@ -1619,6 +1670,7 @@ impl DebugState {
             .map(|(_, resolve)| *resolve)
             .or(self.swi_resolver);
         pass.issues = taps.instructions.is_some().then(Vec::new);
+        pass.touches = taps.touches.is_some().then(Vec::new);
         pass.faults = taps.faults.as_deref().cloned();
         drive(&mut Play, system, from, target, video, pcm, &mut pass);
         pass.finish()

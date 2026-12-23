@@ -70,6 +70,26 @@ fn guidance(diagnostic: &GuestDiagnostic) -> (&'static str, &'static str, &'stat
             battery_gate(diagnostic.detail),
             "Select and enable writable PRG-RAM before storing save bytes.",
         ),
+        Kind::NesOamWriteWhileRendering => (
+            "Sprite memory written during rendering",
+            match diagnostic.address {
+                0x4014 => {
+                    "The PPU is using sprite memory to draw, so the bytes of this OAM DMA that arrive while rendering are lost and move OAMADDR."
+                }
+                address if address & 7 == 3 => {
+                    "Changing OAMADDR while the PPU uses sprite memory can copy or corrupt a row of sprites on real hardware."
+                }
+                _ => {
+                    "The PPU is using sprite memory to draw, so the byte is lost and OAMADDR moves by four."
+                }
+            },
+            "Update sprites during VBlank or forced blanking.",
+        ),
+        Kind::NesRenderingOffInEvaluation => (
+            "Rendering turned off during sprite evaluation",
+            "The PPU was choosing the sprites of the next line. Stopping it there can corrupt a row of sprite memory on real hardware.",
+            "Turn rendering off during VBlank, or in horizontal blanking after dot 256.",
+        ),
         _ => unreachable!("NES guidance requires an NES diagnostic"),
     }
 }
