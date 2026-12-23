@@ -62,6 +62,9 @@
 //!    the processor's own clock module. Consensus \[2].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
 //!    image for every region of a revision. Consensus \[2]\[3].
+//! 6. Sources disagree on the flash ROM size: \[4] and the partition
+//!    layout programs use give 128 KiB, the memory page of \[2] says 256K.
+//!    The decode above maps 128 KiB; the rest is U-5282.
 //!
 //! ## Known unknowns
 //!
