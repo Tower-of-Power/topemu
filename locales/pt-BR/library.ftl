@@ -398,7 +398,7 @@ library-copy-hashes = Copiar hashes
 library-field-file = Arquivo
 # Context: Game details, Technical fold: the cartridge board, such as a mapper name. Room: ~12 characters.
 library-field-board = Placa
-# Context: Game details "…" menu of a Mega CD or 32X CD disc: submenu that picks the console it starts on. Room: ~20 characters.
+# Context: Game details of a Mega CD or 32X CD disc: label of the choice of the console it starts on, also a submenu of the "…" menu. Room: ~20 characters.
 library-disc-system = Sistema do disco
 # Context: Disc system submenu: start the disc on a Mega CD. Mega CD is a system name. Room: ~20 characters.
 library-disc-use-mega-cd = Usar Mega CD

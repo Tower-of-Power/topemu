@@ -573,9 +573,11 @@
 //!     boot failure. **M6 D9 policy:** classify the observed designation as
 //!     a 32X CD hint within the Sega family; keep evidence and per-game
 //!     override across raw files, cached scans, playlists and tray changes;
-//!     do not require a filename, product list, I/O marker or code search.
-//!     Other designations, hybrid fallback and negative coverage unknown,
-//!     U-0807.
+//!     do not require a filename, I/O marker or code search. For retail
+//!     discs that lack the designation, the content layer also matches a
+//!     table of known releases on the disc's own ID fields
+//!     (`crates/top-content/src/disc/family.rs`, #2126). Pressings outside
+//!     that survey and hybrid fallback unknown, U-0807.
 //! 15. **Picture and sound.** *Picture:* the MD raster supplies base pixels
 //!     and backdrop; the CD graphics unit writes Word RAM and contributes no
 //!     independent video plane. A samples the 32X front page after the MD
