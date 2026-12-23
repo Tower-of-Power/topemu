@@ -2,10 +2,9 @@
 //! CDD tests that drive the assembled Mega CD `System`. The device, its
 //! hardware spec and its unit tests are in `crates/top-mcd/src/cdd.rs`.
 use top_bus::{CycleKind, CycleReq, Size};
-use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault};
-use top_mcd::cdd::{FIRST, PERIOD, STEP, checksum, msf};
+use top_disc::{CdMedia, CdToc, CdTrack};
+use top_mcd::cdd::{FIRST, PERIOD, STEP, checksum};
 use top_mcd::gate::Unknown;
-use top_time::DriveClock;
 
 #[path = "cdd_media_tests.rs"]
 mod media_tests;
@@ -160,7 +159,7 @@ fn drive_edges_before_a_cut_are_applied_and_checked_on_load() {
     // An image the device itself rejects is rejected by the machine. The
     // rules are pinned in `top_mcd::cdd`.
     let mut image = MdCd::scalar_seed(&s.machine.sys);
-    image.board.cdd.deemphasis = 4;
+    image.board.cdd.gain_target = 1025;
     assert!(<super::CdMachine as top_state::Stateful>::validate(&image, config).is_err());
 }
 

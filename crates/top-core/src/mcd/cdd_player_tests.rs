@@ -7,6 +7,9 @@ use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
 use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU32, NonZeroU64};
 use top_bus::{CycleKind, Size};
+use top_disc::CdSector;
+use top_mcd::cdd::msf;
+use top_time::DriveClock;
 
 fn write(data: u16) -> CycleReq {
     CycleReq {

@@ -7,6 +7,7 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
+use top_disc::{CdSector, Frame, FrameSource, MediaFault};
 
 struct InjectedSource {
     resident: CdMedia,
