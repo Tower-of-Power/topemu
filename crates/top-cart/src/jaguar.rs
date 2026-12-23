@@ -135,11 +135,11 @@ fn boot_header(head: &[u8], at: usize) -> bool {
 /// Whether the size is that of a whole image without its boot header.
 #[must_use]
 pub const fn headerless_len(len: u64) -> bool {
-    len != 0 && CODE + len <= WINDOW.end && (len + BOOT_HEADER_LEN as u64) % (MIB / 2) == 0
+    len != 0 && len <= WINDOW.end - CODE && (len + BOOT_HEADER_LEN as u64) % (MIB / 2) == 0
 }
 
 fn headerless(head: &[u8], len: u64) -> bool {
-    if len == 0 || CODE + len > WINDOW.end {
+    if len == 0 || len > WINDOW.end - CODE {
         return false;
     }
     let own = |address: u64| (CODE..CODE + len).contains(&address);
@@ -159,27 +159,36 @@ fn headerless(head: &[u8], len: u64) -> bool {
 pub fn classify(extension: Option<&str>, head: &[u8], len: u64) -> Option<Media> {
     let extension = extension.filter(|extension| known(extension))?;
     if extension.eq_ignore_ascii_case("j64") {
-        return Some(Media::Cartridge);
+        return (len != 0).then_some(Media::Cartridge);
     }
+    contents(head, len, extension.eq_ignore_ascii_case("jag"))
+}
+
+/// Rows 2 to 7 of the module table; `jag` allows row 6.
+fn contents(head: &[u8], len: u64, jag: bool) -> Option<Media> {
     if executable(head, len) == Some(true) {
         return Some(Media::Executable);
     }
     let copied = len % MIB != 0 && boot_header(head, 0x400 + COPIER);
-    let jag = extension.eq_ignore_ascii_case("jag")
-        && (len != 0 && len % MIB == 0 || head.get(0x400..0x404) == Some(&MARKER));
+    let jag = jag && (len != 0 && len % MIB == 0 || head.get(0x400..0x404) == Some(&MARKER));
     if boot_header(head, 0x400) || copied || jag {
         return Some(Media::Cartridge);
     }
     headerless(head, len).then_some(Media::Headerless)
 }
 
-/// The kind of an image the player or a catalogue says is for the Jaguar.
+/// The kind of an image the player or a catalogue says is for the Jaguar. Its
+/// contents decide under any name, except that `.j64` is always a cartridge.
 /// Without evidence it is a cartridge, headerless when a `.rom` has that size.
 /// A `.abs` or `.cof` stays an executable, so that its loader says what is wrong.
 #[must_use]
 pub fn classify_declared(extension: Option<&str>, head: &[u8], len: u64) -> Media {
     let named = |known: &str| extension.is_some_and(|ext| ext.eq_ignore_ascii_case(known));
-    classify(extension, head, len).unwrap_or_else(|| {
+    let evidence = match extension.filter(|extension| known(extension)) {
+        Some(extension) => classify(Some(extension), head, len),
+        None => contents(head, len, false),
+    };
+    evidence.unwrap_or_else(|| {
         if named("rom") && headerless_len(len) {
             Media::Headerless
         } else if named("abs") || named("cof") {
@@ -260,7 +269,27 @@ mod tests {
             Some(Media::Cartridge)
         );
         assert_eq!(classify(Some("rom"), &[0; 0x800], MIB), None);
-        assert_eq!(kind("jag", &[]), None);
+        for extension in ["jag", "j64"] {
+            assert_eq!(kind(extension, &[]), None);
+        }
+    }
+
+    #[test]
+    fn a_named_system_reads_the_contents_under_any_extension() {
+        for extension in [None, Some("bin"), Some("rom")] {
+            let declared = |bytes: &[u8]| classify_declared(extension, bytes, bytes.len() as u64);
+            for program in [abs(0x4000), coff(0x4000), server()] {
+                assert_eq!(declared(&program), Media::Executable);
+            }
+            let mut jump = vec![0; 0x100];
+            jump[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+            assert_eq!(declared(&jump), Media::Headerless);
+            assert_eq!(declared(&cartridge()), Media::Cartridge);
+            assert_eq!(declared(&[0; 0x100]), Media::Cartridge);
+        }
+        assert_eq!(classify(Some("bin"), &abs(0x4000), 0x64), None);
+        assert!(!headerless_len(u64::MAX - 0x2000 + 1));
+        assert_eq!(classify(Some("rom"), &[0; 0x100], u64::MAX), None);
     }
 
     #[test]

@@ -147,15 +147,23 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
             Foreign::NotJaguar
         });
     }
-    match identify_md(name, head, len) {
-        // A shared extension: a header of its own outranks this evidence.
-        Ok(_) | Err(MdEvidenceError::Unclassified | MdEvidenceError::InvalidImage(_))
-            if jaguar && !head.get(0x100..0x110).is_some_and(has_md_signature) =>
-        {
-            Err(Foreign::OtherSystem(Family::Jaguar.label()))
-        }
-        result => result.map_err(Foreign::from),
+    let result = identify_md(name, head, len);
+    // A shared extension: a header of its own outranks this evidence. An
+    // interleaved or copier image shows it only once put in order.
+    let header = match &result {
+        Ok(Some(header)) => header.as_slice(),
+        _ => head,
+    };
+    if jaguar
+        && matches!(
+            result,
+            Ok(_) | Err(MdEvidenceError::Unclassified | MdEvidenceError::InvalidImage(_))
+        )
+        && !header.get(0x100..0x110).is_some_and(has_md_signature)
+    {
+        return Err(Foreign::OtherSystem(Family::Jaguar.label()));
     }
+    result.map_err(Foreign::from)
 }
 
 #[allow(clippy::too_many_lines)] // Sequential magic and signature guards for legacy MD probing.
@@ -2698,6 +2706,19 @@ mod tests {
         let mut mega_drive = image.clone();
         mega_drive[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
         assert_eq!(family(&mega_drive), Ok(Family::MegaDrive));
+
+        // Behind a copier header that itself looks like Jaguar code.
+        let mut copied = alloc::vec![0_u8; 0x200];
+        copied[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00]);
+        copied.extend_from_slice(&[0; 0x100]);
+        copied.extend_from_slice(b"SEGA MEGA DRIVE ");
+        copied.resize(0x200 + 0x8_0000, 0);
+        let len = copied.len() as u64;
+        assert!(crate::jaguar::classify(name.extension, &copied[..HEAD], len).is_some());
+        assert!(matches!(
+            identify(name, &copied[..HEAD], len),
+            Ok(Some(header)) if header[0x100..0x110] == *b"SEGA MEGA DRIVE "
+        ));
         assert!(identify(name, &mega_drive[..HEAD], mega_drive.len() as u64).is_ok());
         let mut nes = image.clone();
         nes[..4].copy_from_slice(b"NES\x1a");
