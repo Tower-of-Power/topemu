@@ -89,6 +89,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         let pbc = game.pbc;
         let source = game.source.clone();
+        // A Jaguar paused behind the library still loads from its launch profile.
+        let running_files = self
+            .game
+            .as_ref()
+            .filter(|running| {
+                tab == SidebarData::Saves && running.id == id && running.family == Family::Jaguar
+            })
+            .map(|running| running.files.clone());
         let folders = self.folders.clone();
         let config = self.config.settings.clone();
         let wake = self.library_data.repaint.clone();
@@ -102,7 +110,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         board: family.and_then(|family| read_board(&config, key, family, &source)),
                         ..SidebarFacts::default()
                     },
-                    SidebarData::Saves => read_saves(&folders, &config, key, family, pbc),
+                    SidebarData::Saves => running_files
+                        .or_else(|| save_files(&folders, &config, key, family, pbc))
+                        .map_or_else(SidebarFacts::default, read_saves),
                 };
                 if send.send(facts).is_ok()
                     && let Some(wake) = wake
@@ -135,16 +145,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-fn read_saves(
-    folders: &Folders,
-    config: &Config,
-    key: &str,
-    family: Option<Family>,
-    pbc: bool,
-) -> SidebarFacts {
-    let Some(files) = save_files(folders, config, key, family, pbc) else {
-        return SidebarFacts::default();
-    };
+fn read_saves(files: GameFiles) -> SidebarFacts {
     let save_ram = fs::metadata(&files.save)
         .ok()
         .filter(fs::Metadata::is_file)
