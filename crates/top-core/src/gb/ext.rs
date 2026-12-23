@@ -467,7 +467,7 @@ pub trait GbStateExt: Sized {
     -> Result<(), StateError>;
 }
 
-/// Two coupled Game Boy consoles, or one with a printer.
+/// Two coupled Game Boy consoles, or one with an accessory.
 pub trait GbPairExt: Sized {
     /// Whether a rejected state leaves the machine unchanged.
     const PRESERVES_STATE_ON_LOAD_FAILURE: bool;
@@ -488,7 +488,7 @@ pub trait GbPairExt: Sized {
     #[must_use]
     fn gb_pair_topology(&self) -> SerialTopology;
 
-    /// Set cable presence at the current cut. Printer and optical wiring are fixed.
+    /// Set cable presence at the current cut. Accessory and optical wiring are fixed.
     ///
     /// # Errors
     /// Rejects a provisional cut or a pair with a different configured accessory.

@@ -699,6 +699,8 @@ const fn serial_label(mode: SerialTopology) -> &'static str {
         SerialTopology::Disconnected => "Cable disconnected",
         SerialTopology::Printer(GbSeat::A) => "Printer on Seat A",
         SerialTopology::Printer(GbSeat::B) => "Printer on Seat B",
+        SerialTopology::MobileAdapter(GbSeat::A) => "Mobile Adapter GB on Seat A",
+        SerialTopology::MobileAdapter(GbSeat::B) => "Mobile Adapter GB on Seat B",
         SerialTopology::FourPlayerAdapter => "DMG-07 Four-Player Adapter",
     }
 }
