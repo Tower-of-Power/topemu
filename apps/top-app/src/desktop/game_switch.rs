@@ -24,6 +24,10 @@ use crate::{
     load_error::{self, Problem},
 };
 
+/// What a test runs between a switch's hold and its answer.
+#[cfg(test)]
+pub(super) type AfterHoldSent = Box<dyn FnOnce(&top_runtime::Runtime)>;
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
     /// Every launch failure ends here or in `refused`: the dialog, and the
@@ -480,6 +484,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
             diagnostic_media.content_sha1()
+        } else if !staged.names_one_game() {
+            None
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
@@ -826,6 +832,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(false);
         };
         let reply = game.core.runtime.hold()?;
+        #[cfg(test)]
+        if let Some(then) = self.after_hold_sent.take() {
+            then(&game.core.runtime);
+        }
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();

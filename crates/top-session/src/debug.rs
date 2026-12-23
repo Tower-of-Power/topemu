@@ -3093,6 +3093,7 @@ impl Probe for DebugSession {
 }
 
 pub(crate) mod sms;
+mod sms_faults;
 
 pub(crate) fn m68k_registers(r: top_core::M68kRegisters, pc: Option<u32>) -> Vec<Register> {
     let mut regs = Vec::new();

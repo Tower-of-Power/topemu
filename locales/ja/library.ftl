@@ -260,6 +260,10 @@ library-hint-open = 開く
 library-hint-play = 遊ぶ
 # Context: Library controller hint: the X button opens the game details. Room: ~10 characters.
 library-hint-details = 詳細
+# Context: Library controller hint: the X button on a table header opens the list of columns to show. Room: ~10 characters.
+library-hint-columns = 列
+# Context: Library controller hint: the A button on a table header sorts by that column. Room: ~10 characters.
+library-hint-sort = 並べ替え
 # Context: Library controller hint: the shoulder buttons move between the library's areas. Room: ~10 characters.
 library-hint-areas = エリア
 # Context: Library controller hint: the D-pad Left moves to the systems sidebar. Room: ~10 characters.
@@ -359,6 +363,8 @@ library-column-region = 地域
 library-column-compatibility = 互換性
 # Context: Library Table column header, Sort menu entry and column picker: when the game was last played. Room: ~14 characters.
 library-column-last-played = 最終プレイ
+# Context: Library table, a column header's accessible description. $key is the shortcut, Shift+F10. Read by screen readers only.
+library-columns-shortcut = { $key } で表示する列を選びます。
 
 ## Game details sidebar: hero, tabs, actions and the Details tab. Migrated in UX-B2.
 

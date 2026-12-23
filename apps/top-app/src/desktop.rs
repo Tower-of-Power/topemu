@@ -855,6 +855,10 @@ struct Desktop<I = SdlInput> {
     frontend_sleep: Duration,
     recording_conversion: Duration,
     launch_id: u64,
+    /// Runs once a switch has queued its hold and before it waits for the
+    /// answer, so a test can order the core's work against that point.
+    #[cfg(test)]
+    after_hold_sent: Option<game_switch::AfterHoldSent>,
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
@@ -1130,6 +1134,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             achievements,
             libretro: libretro::DesktopLibretro::default(),
             launch_id: 0,
+            #[cfg(test)]
+            after_hold_sent: None,
             performance: None,
             recording: None,
             last_present: None,
