@@ -79,7 +79,7 @@ fn palette_preview_is_discarded_before_a_field_step() {
     let rom = write(&scratch.0, "game.bin", &counter(b'P'));
     app.open(&rom).unwrap();
     settle(&mut app);
-    app.presenter.preview = Some(
+    app.presenter.preview.set(Some(
         top_host_api::FrameRef {
             pixels: &[0; 4],
             width: 1,
@@ -93,7 +93,7 @@ fn palette_preview_is_discarded_before_a_field_step() {
             field: None,
         }
         .into(),
-    );
+    ));
     assert!(app.presenter.preview.is_some());
     app.debug(debugger::Command::Step(top_host_api::StepUnit::Field))
         .unwrap();
