@@ -52,7 +52,7 @@ impl Timing {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Timer {
     phase: u8,
     stage1: bool,
@@ -63,6 +63,17 @@ struct Timer {
 }
 
 impl Timer {
+    /// Timer after a soft reset, stopped with every stage at zero. Cold
+    /// power-on differs only in the output counter (timer note 4, U-1554).
+    const RESET: Self = Self {
+        phase: 0,
+        stage1: false,
+        divider: 0,
+        output: 0,
+        target: 0,
+        enabled: false,
+    };
+
     fn enable(&mut self, enable: bool) {
         if enable && !self.enabled {
             self.divider = 0;
@@ -125,12 +136,12 @@ pod_struct!(SmpState {
 impl Default for SmpState {
     fn default() -> Self {
         Self {
-            cpu: Cpu::new(Registers::default()),
+            cpu: Cpu::new(Registers::ZERO),
             ipl_enabled: true,
             test: TEST_RESET,
             timers: [Timer {
                 output: 0x0f,
-                ..Timer::default()
+                ..Timer::RESET
             }; 3],
             dsp_address: 0,
             cpu_to_smp: [0; 4],
@@ -312,7 +323,7 @@ impl<R: Aram> Smp<R> {
         self.state.cpu = Self::reset_cpu(&self.ipl);
         self.state.ipl_enabled = true;
         self.state.test = TEST_RESET;
-        self.state.timers = [Timer::default(); 3];
+        self.state.timers = [Timer::RESET; 3];
         self.state.dsp_address = 0;
         self.state.cpu_to_smp = [0; 4];
         self.state.pending_cpu_to_smp = [None; 4];
@@ -324,7 +335,7 @@ impl<R: Aram> Smp<R> {
         Cpu::new(Registers {
             pc: u16::from_le_bytes([ipl[62], ipl[63]]),
             sp: 0xff,
-            ..Registers::default()
+            ..Registers::ZERO
         })
     }
 

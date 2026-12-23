@@ -456,6 +456,11 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
         let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
         assert_eq!(outcome, RunOutcome::FrameDone);
         hashes.push(session.state_hash().unwrap());
+        // The field has captured itself; the worker gets those bytes.
+        let capture = session.capture_rewind().unwrap().unwrap();
+        if let Some(result) = capture.compress() {
+            assert!(session.accept_rewind(result));
+        }
     }
     // Confirmed write offer appears, retries after Incomplete, commits after Complete.
     let offer_id = session.save_write().expect("dirty SRAM offered").id();
@@ -1622,6 +1627,54 @@ fn live_watch_and_logs_do_not_change_the_machine() {
         probe.last_writer(WRAM, 0x0110).unwrap(),
         LastWriter::Covered { .. }
     ));
+}
+
+/// The OBC1 board plays in the core's reference loop, which skips its per-edge
+/// hooks for a quiet observer. Arming a tool between two fields must bring
+/// them all back, and removing it must leave the machine unchanged.
+#[test]
+fn live_tools_armed_after_a_quiet_field_hear_the_reference_loop() {
+    let boot = || {
+        let mapper = Mapper::Obc1 { mirrors: false };
+        let rom = all_devices_lorom();
+        boot_session(Board::Ntsc3Chip213, mapper, rom, 0x2000, true, false)
+    };
+    let mut plain = boot();
+    let mut debugged = boot();
+    for _ in 0..2 {
+        assert!(!debugged.probe().unwrap().armed());
+        assert!(assert_same_field(&mut debugged, &mut plain).is_empty());
+    }
+
+    let probe = debugged.probe().unwrap();
+    let watch = probe
+        .set_rule(access_rule(AccessKind::Write, 0x0110..=0x0110))
+        .unwrap();
+    let cpus = probe.trace_cpus();
+    probe
+        .set_trace_logging(Some(TraceConfig::for_cpus(cpus)))
+        .unwrap();
+    assert!(probe.armed());
+    let mut quiet = None;
+    let _ = debugged.debug.observed(None, |_, _, observer, _| {
+        quiet = Some(observer.is_quiet());
+        StopOutcome::InvalidTarget
+    });
+    assert_eq!(quiet, Some(false));
+
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        stops.extend(assert_same_field(&mut debugged, &mut plain));
+    }
+    assert!(!stops.is_empty());
+    assert!(stops.iter().all(|stop| stop.stops[0].rule_id == watch));
+    let probe = debugged.probe().unwrap();
+    assert!(!probe.trace_log().unwrap().entries.is_empty());
+
+    probe.clear_rule(watch).unwrap();
+    probe.set_trace_logging(None).unwrap();
+    assert!(!probe.armed());
+    assert!(assert_same_field(&mut debugged, &mut plain).is_empty());
 }
 
 #[test]

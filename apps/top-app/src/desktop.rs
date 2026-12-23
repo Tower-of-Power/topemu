@@ -17,7 +17,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
-mod gb_camera;
+pub(crate) mod gb_camera;
 mod gb_pair;
 mod gba_link;
 mod gba_sensors;
@@ -872,6 +872,9 @@ struct Desktop<I = SdlInput> {
     vdp_viewers: top_ui::vdp::Viewers,
     events: top_ui::events::Viewer,
     settings_window: SettingsWindow,
+    /// How often a pass built the settings pages.
+    #[cfg(test)]
+    settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
@@ -1160,6 +1163,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            #[cfg(test)]
+            settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),

@@ -22,6 +22,7 @@ pub mod m68k;
 pub mod protocol;
 mod sally;
 mod server;
+pub mod sh2;
 pub mod target;
 pub mod v810;
 

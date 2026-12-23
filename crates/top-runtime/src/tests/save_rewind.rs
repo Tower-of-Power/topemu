@@ -72,10 +72,11 @@ fn rewind_to_start(rt: &Runtime) {
 fn quitting_during_rewind_commits_the_restored_battery_file() {
     let scratch = Scratch::new();
     let path = scratch.0.join("game.srm");
-    let (rt, before, after) = open(&path);
+    // Save before running: at unlimited speed a slow write leaves so many
+    // fields to go back through that the wait below can time out.
+    let (rt, before, after) = start(&path);
     send(&rt, Command::FastForward(true));
     send(&rt, Command::Resume);
-    until(|| bytes(&path) == after);
     rewind_to_start(&rt);
     assert!(!rt.status().paused);
     assert_eq!(bytes(&path), after);

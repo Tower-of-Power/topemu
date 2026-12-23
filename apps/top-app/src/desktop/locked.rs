@@ -466,7 +466,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(compare) = self.compare.take() else {
             return;
         };
-        self.presenter.compare = None;
+        self.presenter.compare.set(None);
         let Compare {
             running: old,
             active,

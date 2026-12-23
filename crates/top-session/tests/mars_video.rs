@@ -545,3 +545,280 @@ fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
     assert_eq!(run_field(&mut suffix), RunOutcome::FrameDone);
     assert!(suffix.slot_ready());
 }
+
+/// Firmware whose master SH-2 counts `delay` down and then loops on NOPs, both
+/// from its cache, so that nearly every SH clock retires an instruction.
+fn paced_firmware(delay: u32) -> top_session::S32xFirmware {
+    let mut firmware = fixture::firmware();
+    let code: [u16; 16] = [
+        0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+        0xe011, // $0A MOV #$11,R0          purge and enable the cache
+        0x2100, // $0C MOV.B R0,@R1
+        0xd007, // $0E MOV.L @($2C,PC),R0   delay
+        0x4010, // $10 DT R0
+        0x8bfd, // $12 BF $10
+        0x0009, 0x0009, 0x0009, 0x0009, // $14 the loop the test stops in
+        0x0009, 0x0009, 0x0009, 0x0009, 0xaff6, // $24 BRA $14
+        0x0009, // $26 NOP
+    ];
+    for (i, word) in code.into_iter().enumerate() {
+        firmware.master[8 + i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    firmware.master[0x28..0x2a].copy_from_slice(&[0xfe, 0x92]);
+    firmware.master[0x2c..0x30].copy_from_slice(&delay.to_be_bytes());
+    firmware
+}
+
+/// ADR-0013: a CPU stop can land on the exact end of a field. The stop is
+/// reported first, and the next run finalizes that field once.
+///
+/// A field is 384,017 SH clocks and one tick, so its end moves by one tick
+/// against the SH clock on every field. A stop's cut is one tick after a clock
+/// edge, so one field in seven can tie. The delay brings the SH-2 close to the
+/// end of each candidate and steps cover the rest.
+#[test]
+fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, StopReason};
+
+    const FIELD: u64 = 262 * 3420 * 3;
+    const SH_CLOCK: u64 = 7;
+    const SHORT: u64 = 1_000;
+    let master = top_session::SH_MASTER;
+    let load = |delay: u64| -> Session {
+        top_session::MdSettings::default()
+            .load_s32x(
+                &fixture::cartridge(),
+                top_session::Format::Raw,
+                Box::default(),
+                paced_firmware(delay.try_into().unwrap()),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    // Run to the end of the delay, and leave the rule behind.
+    let reach_loop = |delay: u64| -> (Session, StopReason, usize) {
+        let mut session = load(delay);
+        let selector = RuleSelector::Instruction { pc: 0x14 };
+        let rule = Rule {
+            source: master,
+            selector,
+        };
+        let id = session.probe().unwrap().set_rule(rule).unwrap();
+        for fields in 0..12 {
+            if let RunOutcome::Stopped(stop) = run_field(&mut session) {
+                assert_eq!(stop.stops[0].rule_id, id);
+                session.probe().unwrap().clear_rule(id).unwrap();
+                return (session, stop, fields);
+            }
+        }
+        panic!("the SH-2 never left its delay");
+    };
+    let (_, short, _) = reach_loop(SHORT);
+    let (_, long, _) = reach_loop(2 * SHORT);
+    let per_thousand = long.cut.edge - short.cut.edge;
+    assert!(per_thousand > 0);
+
+    let mut tie = None;
+    // Field 0 holds the boot. Its picture has no digest to compare.
+    'fields: for field in 2..10 {
+        let target = short.field_target.edge + field * FIELD;
+        let near = target - 100 * SH_CLOCK;
+        let delay = SHORT + (near - short.cut.edge) * SHORT / per_thousand;
+        let (mut session, stop, fields) = reach_loop(delay);
+        if stop.field_target.edge != target {
+            continue; // The delay ended just past this field.
+        }
+        for _ in 0..1_000 {
+            let unit = StepUnit::Instruction { master };
+            let id = session.probe().unwrap().step(unit).unwrap();
+            let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+                continue 'fields; // The clocks do not meet in this field.
+            };
+            assert_eq!(stop.stops[0].rule_id, id);
+            assert!(!stop.field_finalized && !stop.step_pending);
+            assert_eq!(stop.field_target.edge, target);
+            if stop.cut == stop.field_target {
+                tie = Some((session, fields, delay));
+                break 'fields;
+            }
+        }
+        panic!("a thousand steps did not cross the last hundred SH clocks");
+    }
+    let (mut session, fields, delay) = tie.expect("no SH-2 stop met a field end");
+    assert_eq!(session.digests(), None, "the stop left the field open");
+
+    let mut reference = load(delay);
+    for _ in 0..=fields {
+        assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
+    }
+    assert_eq!(session.cut(), reference.cut());
+    // The next run ends the field without moving, and the one after it is a
+    // whole field again.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+        assert_eq!(session.cut(), reference.cut());
+        assert!(reference.digests().is_some());
+        assert_eq!(session.digests(), reference.digests());
+        assert_eq!(
+            session.state_hash().unwrap(),
+            reference.state_hash().unwrap()
+        );
+        assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
+    }
+}
+
+/// A cartridge session whose master SH-2 runs `code` from `$08`, with `data`
+/// after it.
+fn sh2_session(code: &[u16], data: &[(usize, &[u8])]) -> Session {
+    let mut firmware = fixture::firmware();
+    for (i, word) in code.iter().enumerate() {
+        firmware.master[8 + i * 2..][..2].copy_from_slice(&word.to_be_bytes());
+    }
+    for (offset, bytes) in data {
+        firmware.master[*offset..][..bytes.len()].copy_from_slice(bytes);
+    }
+    top_session::MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            top_session::Format::Raw,
+            Box::default(),
+            firmware,
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+}
+
+fn sh2_watch(kind: top_host_api::AccessKind, address: u64) -> top_host_api::Rule {
+    use top_host_api::{AccessPhase, AccessSpace, Rule, RuleAction, RuleSelector};
+    Rule {
+        source: top_session::SH_MASTER,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(top_session::SH_MASTER_SPACE),
+            addresses: address..=address,
+            kind,
+            lanes: 0xf,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn sh2_watches_report_uncached_reads_and_writes() {
+    use top_host_api::{AccessKind, StopDetail};
+
+    let mut session = sh2_session(
+        &[
+            0xd107, // $08 MOV.L @($28,PC),R1  uncached SDRAM
+            0xe05a, // $0A MOV #$5A,R0
+            0x2102, // $0C MOV.L R0,@R1
+            0x6212, // $0E MOV.L @R1,R2
+            0xaffc, // $10 BRA $0C
+            0x0009, // $12 NOP
+        ],
+        &[(0x28, &[0x26, 0x00, 0x10, 0x00])],
+    );
+    for kind in [AccessKind::Write, AccessKind::Read] {
+        // The last byte of the long.
+        let rule = sh2_watch(kind, 0x2600_1003);
+        let id = session.probe().unwrap().set_rule(rule).unwrap();
+        let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+            panic!("no {kind:?} stop");
+        };
+        assert_eq!(stop.stops[0].rule_id, id);
+        let StopDetail::Access {
+            address,
+            kind: seen,
+            value: Some(value),
+            ..
+        } = stop.stops[0].detail
+        else {
+            panic!("an access stop, got {:?}", stop.stops[0].detail);
+        };
+        assert!((0x2600_1000..=0x2600_1003).contains(&address));
+        assert_eq!((seen, value), (kind, 0x5a));
+        session.probe().unwrap().clear_rule(id).unwrap();
+    }
+}
+
+#[test]
+fn sh2_read_watch_misses_cache_hits_and_says_so() {
+    use top_host_api::AccessKind;
+
+    let mut session = sh2_session(
+        &[
+            0x910e, // $08 MOV.W @($28,PC),R1   CCR address
+            0xe011, // $0A MOV #$11,R0          purge and enable the cache
+            0x2100, // $0C MOV.B R0,@R1
+            0xd107, // $0E MOV.L @($2C,PC),R1   cached SDRAM
+            0x6212, // $10 MOV.L @R1,R2
+            0xaffd, // $12 BRA $10
+            0x0009, // $14 NOP
+        ],
+        &[(0x28, &[0xfe, 0x92]), (0x2c, &[0x06, 0x00, 0x10, 0x00])],
+    );
+    // The line is in the cache by now.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let probe = session.probe().unwrap();
+    let id = probe
+        .set_rule(sh2_watch(AccessKind::Read, 0x0600_1000))
+        .unwrap();
+    let note = probe
+        .md_ext()
+        .unwrap()
+        .md_read_watch_note(top_session::SH_MASTER);
+    assert!(note.unwrap().contains("Cached reads are not reported"));
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    session.probe().unwrap().clear_rule(id).unwrap();
+}
+
+#[test]
+fn sh2_trace_lists_the_loop_and_leaves_the_field_alone() {
+    use top_host_api::TraceConfig;
+
+    let load = || sh2_session(&[0x7001, 0xaffd, 0x0009], &[]); // ADD #1,R0; BRA back; NOP
+    let (mut traced, mut plain) = (load(), load());
+    let probe = traced.probe().unwrap();
+    let mask = probe.trace_cpu_choices()[0].0;
+    probe
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 6,
+            ..TraceConfig::for_cpus(mask)
+        }))
+        .unwrap();
+    assert!(!probe.armed());
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut traced), RunOutcome::FrameDone);
+        assert_eq!(run_field(&mut plain), RunOutcome::FrameDone);
+    }
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(traced.digests(), plain.digests());
+
+    let probe = traced.probe().unwrap();
+    let log = probe.trace_log().unwrap();
+    assert_eq!(log.entries.len(), 6);
+    assert!(log.dropped > 0);
+    for pair in log.entries.windows(2) {
+        assert!(pair[0].cut.edge < pair[1].cut.edge);
+        assert_eq!(pair[1].seq, pair[0].seq + 1);
+    }
+    for entry in &log.entries {
+        assert_eq!(entry.source, top_session::SH_MASTER);
+        let expected: &[u8] = match entry.pc {
+            8 => &[0x70, 0x01],
+            10 => &[0xaf, 0xfd],
+            12 => &[0x00, 0x09],
+            pc => panic!("${pc:X} is outside the loop"),
+        };
+        assert_eq!(entry.instruction_bytes(), expected);
+        assert!(probe.disassemble_trace(entry).is_some());
+    }
+    probe.set_trace_logging(None).unwrap();
+    assert!(probe.trace_config().is_none());
+}

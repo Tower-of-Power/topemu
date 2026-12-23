@@ -134,7 +134,7 @@ pub enum EepromStage {
 }
 
 /// Serial protocol state. The blocks live in the cartridge's backup block.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Eeprom {
     #[id(1)]
     stage: EepromStage,
@@ -151,6 +151,8 @@ pub struct Eeprom {
 }
 
 impl Eeprom {
+    /// Serial interface at power-on: waiting for a command, with no transfer
+    /// and no write in progress (note 2).
     pub(super) const COLD: Self = Self {
         stage: EepromStage::Command,
         first: false,
