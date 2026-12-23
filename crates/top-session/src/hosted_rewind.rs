@@ -87,21 +87,21 @@ impl PackedPicture {
     }
 }
 
-enum Picture {
+pub(crate) enum Picture {
     /// Shared with the worker until it has packed the picture.
     Raw(Arc<HostedRewindPicture>),
     Packed(Box<PackedPicture>),
 }
 
 impl Picture {
-    fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         match self {
             Self::Raw(picture) => picture.retained_bytes(),
             Self::Packed(picture) => picture.retained_bytes(),
         }
     }
 
-    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+    pub(crate) fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         match self {
             Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
             Self::Packed(picture) => picture.unpack(),
