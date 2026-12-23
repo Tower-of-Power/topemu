@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use egui::{CollapsingHeader, ScrollArea, Ui};
-use top_host_api::{JagCdView, JagDsaWord};
+use top_host_api::{JagCdView, JagDsaWord, JagSector};
 use top_i18n::t;
 
 use super::super::pce_audio_cd::{row, sector_row, toc_from};
@@ -43,11 +43,7 @@ pub(super) fn show(ui: &mut Ui, view: &JagCdView) {
                 super::omitted(ui, view.dsa.omitted);
                 ui.weak(t!("shell-pce-tick"));
                 for &(at, word) in view.dsa.entries.iter().rev() {
-                    let (direction, value) = match word {
-                        JagDsaWord::Command(value) => (t!("debug-jag-dsa-command"), value),
-                        JagDsaWord::Response(value) => (t!("debug-jag-dsa-response"), value),
-                    };
-                    ui.monospace(format!("{at:>14}  {direction}  ${value:04X}"));
+                    dsa_row(ui, at, word);
                 }
             });
         CollapsingHeader::new(t!("shell-pce-sectors"))
@@ -56,13 +52,25 @@ pub(super) fn show(ui: &mut Ui, view: &JagCdView) {
                 super::omitted(ui, view.sectors.omitted);
                 ui.weak(t!("shell-pce-sector-columns"));
                 for sector in view.sectors.entries.iter().rev() {
-                    ui.horizontal(|ui| {
-                        sector_row(ui, sector.at, sector.frame, sector.readable);
-                        if let Some(disc) = sector.disc {
-                            ui.weak(t!("debug-jag-sector-disc", disc = u32::from(disc) + 1));
-                        }
-                    });
+                    disc_sector_row(ui, sector);
                 }
             });
+    });
+}
+
+pub(super) fn dsa_row(ui: &mut Ui, at: u64, word: JagDsaWord) {
+    let (direction, value) = match word {
+        JagDsaWord::Command(value) => (t!("debug-jag-dsa-command"), value),
+        JagDsaWord::Response(value) => (t!("debug-jag-dsa-response"), value),
+    };
+    ui.monospace(format!("{at:>14}  {direction}  ${value:04X}"));
+}
+
+pub(super) fn disc_sector_row(ui: &mut Ui, sector: &JagSector) {
+    ui.horizontal(|ui| {
+        sector_row(ui, sector.at, sector.frame, sector.readable);
+        if let Some(disc) = sector.disc {
+            ui.weak(t!("debug-jag-sector-disc", disc = u32::from(disc) + 1));
+        }
     });
 }

@@ -101,7 +101,7 @@ pub const fn code(mapper: Mapper) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Pod)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub struct CardState {
     #[id(1)]
     pub mapper: u8,

@@ -255,6 +255,7 @@ fn high_score_overlays_extended_bankset_for_both_masters() {
         Some(hsc),
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(

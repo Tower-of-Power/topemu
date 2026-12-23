@@ -222,6 +222,7 @@ impl TdoSession {
         // State images and field rewind restart both captures. A typed
         // checkpoint restores its SWI ring after this common reset.
         self.reset_faults();
+        self.debug.moved();
         self.portfolio_swi = top_core::tdo::debug::SwiTrace::default();
         self.nvram.restore(&self.system);
         self.gate.invalidate_cold_boot();

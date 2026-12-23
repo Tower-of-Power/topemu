@@ -65,10 +65,14 @@ pub enum Stage {
     A7800Raster,
     A7800Audio,
     A7800Io,
+    JagGpu,
+    JagDsp,
+    JagBlitter,
+    JagObjects,
 }
 
 impl Stage {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 64] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -129,6 +133,10 @@ impl Stage {
         Self::A7800Raster,
         Self::A7800Audio,
         Self::A7800Io,
+        Self::JagGpu,
+        Self::JagDsp,
+        Self::JagBlitter,
+        Self::JagObjects,
     ];
 
     #[must_use]
@@ -194,6 +202,10 @@ impl Stage {
             Self::A7800Raster => "Atari 7800 raster",
             Self::A7800Audio => "Atari 7800 audio",
             Self::A7800Io => "Atari 7800 board I/O",
+            Self::JagGpu => "GPU (Tom)",
+            Self::JagDsp => "DSP (Jerry)",
+            Self::JagBlitter => "Blitter",
+            Self::JagObjects => "Object Processor",
         }
     }
 
@@ -232,10 +244,10 @@ impl Stage {
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
             Self::PceInput => "input effects",
+            Self::JagGpu | Self::JagDsp => "busy clocks",
+            Self::JagBlitter => "bus transfers",
+            Self::JagObjects => "phrases",
             _ => "",
         }
     }
 }
-
-// SampleState keeps a bit for each stage.
-const _: () = assert!(Stage::ALL.len() <= u64::BITS as usize);

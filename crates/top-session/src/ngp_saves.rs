@@ -17,7 +17,7 @@
 //!    frame. A discarded prediction is never offered.
 //! 2. **Power.** A confirmed BIOS shutdown is the terminal cut. A frontend
 //!    close fences publication at its accepted cut and presses Power, with the
-//!    release [`persist::RELEASE_TICKS`] later.
+//!    release [`persist::CLOSE_HOLD_TICKS`] later.
 //! 3. **Restore.** A restore from this session's retained timeline keeps
 //!    ordinary confirmation. Any other restore detaches both images for the
 //!    rest of the session and notifies once ([`NgpSaves::take_notice`]).
@@ -274,7 +274,10 @@ impl NgpSaves {
     pub fn request_close(&mut self, system: &mut System<Ngp>) -> Result<(), SubmitError> {
         let at = system.cut().edge;
         system.submit_ngp(Time::ngp(at), Input::Power(true))?;
-        system.submit_ngp(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))?;
+        system.submit_ngp(
+            Time::ngp(at + persist::CLOSE_HOLD_TICKS),
+            Input::Power(false),
+        )?;
         self.writer.close(at);
         Ok(())
     }

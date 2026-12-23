@@ -202,6 +202,7 @@ pub fn describe_board(board: &Board) -> String {
             let kind = match parallel.kind {
                 ParallelKind::Sram => "SRAM",
                 ParallelKind::Fram => "FRAM",
+                ParallelKind::ParallelEeprom => "parallel EEPROM",
             };
             let lane = match parallel.lane {
                 top_core::cartridge::Lane::Odd => ", odd bytes",
@@ -247,6 +248,7 @@ pub fn short_board(board: &Board) -> String {
         Save::Parallel(parallel) => Some(match parallel.kind {
             ParallelKind::Sram => "SRAM",
             ParallelKind::Fram => "FRAM",
+            ParallelKind::ParallelEeprom => "EEPROM",
         }),
         Save::Eeprom(_) => Some("EEPROM"),
         Save::Flash(_) => Some("flash"),

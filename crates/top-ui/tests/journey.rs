@@ -619,6 +619,7 @@ fn game_list_type_ahead_only_listens_while_the_list_waits() {
     assert_eq!(menu.text_input, None);
     let shown = s.frame([]);
     shown.node(Role::Button, "Find ROM hacks…");
+    shown.node(Role::Button, "Apply patch file…");
     assert_eq!(shown.text_input, None);
 }
 

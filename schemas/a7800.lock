@@ -28,3 +28,5 @@
 41374244 4 db5e9139b6a6cf27
 41375449 2 22c162d1e5b9107f
 41374143 1 b05c877838cb4358
+# Atari 7800 BupChip command port, music engine and held stereo frame (#1746).
+41374243 1 0b55c54e1b3e2bae
