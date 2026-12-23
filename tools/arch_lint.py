@@ -462,7 +462,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-huc6280/src/cpu.rs": {"Block", "Snapshot"},
     "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
     "crates/top-k2ge/src/chip.rs": {"Sprite"},
     "crates/top-v810/src/cache.rs": {"Entry"},
