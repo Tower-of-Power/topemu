@@ -1216,10 +1216,9 @@ impl Board {
             (Mapper::Ssf, _) => SSF_LIMIT,
             (Mapper::SsfWide8, _) => WIDE_SSF_LIMIT,
             (Mapper::Xband, _) => 0x8_0000,
-            (Mapper::LockOnUnit { patch: false }, _) => LINEAR_LIMIT / 2,
+            // The upper cartridge or the Mega Net UART decodes from $200000.
+            (Mapper::LockOnUnit { patch: false } | Mapper::MegaNet, _) => LINEAR_LIMIT / 2,
             (Mapper::LockOnUnit { patch: true }, _) => LINEAR_LIMIT / 2 + 0x4_0000,
-            // The UART decodes from $200000.
-            (Mapper::MegaNet, _) => LINEAR_LIMIT / 2,
             (Mapper::EverDriveX | Mapper::EverDriveV2 | Mapper::EverDrivePro, _) => 0x100_0000,
             (
                 Mapper::Linear

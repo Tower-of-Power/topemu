@@ -57,7 +57,7 @@ fn raw(bytes: &[u8]) -> Image {
 }
 
 fn machine(patch: bool, top: Option<Image>, id: u64) -> System<Md> {
-    let patch = patch.then(|| raw(&[0x33; PATCH]));
+    let patch = patch.then(|| raw(&vec![0x33; PATCH]));
     System::load_lock_on(
         Board::EARLY_NTSC,
         LockOnMedia::new(raw(&base()), patch).unwrap(),
@@ -120,11 +120,12 @@ fn chips_and_upper_cartridge_are_part_of_the_file_identity() {
     assert_eq!(same.xband_game_save(), md.xband_game_save());
     assert_eq!(file(&same), bytes);
 
-    for mut other in [
-        machine(false, Some(top()), 3),
-        machine(true, None, 4),
-        machine(true, Some(raw(&[0; 0x400])), 5),
+    for (patch, upper, id) in [
+        (false, Some(top()), 3),
+        (true, None, 4),
+        (true, Some(raw(&[0; 0x400])), 5),
     ] {
+        let mut other = machine(patch, upper, id);
         let mut tools = other.file_tools(0).unwrap();
         assert!(other.load_file(&bytes, &mut tools).is_err());
     }

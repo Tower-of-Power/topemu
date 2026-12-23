@@ -31,7 +31,7 @@ fn xband_file_identity_binds_both_images_and_offline_policy() {
                 ..MdOptions::default()
             },
             false,
-            Some(Image::from_raw(alloc::vec![game; 0x400].into_boxed_slice())),
+            Fitted::XbandGame(Image::from_raw(alloc::vec![game; 0x400].into_boxed_slice())),
         )
         .unwrap();
         System::sync_machine(machine, identity, NonZeroU64::MIN).unwrap()
