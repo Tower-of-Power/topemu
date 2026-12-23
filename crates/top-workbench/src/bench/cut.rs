@@ -71,17 +71,14 @@ impl<S: Seat> Bench<S> {
     /// from the end of what it took.
     ///
     /// # Errors
-    /// Refuses a bench inside a turn or with an early seat, and a cut with
-    /// other seats than those on the bench now. If a machine does not arrive, the bench is
+    /// Refuses a bench inside a turn and a cut with other seats than those on
+    /// the bench now. If a machine does not arrive, the bench is
     /// [`BenchStatus::Broken`]: check beforehand that every capture is there.
     pub fn rewind(
         &mut self,
         cut: &BenchCut,
         mut back: impl FnMut(SeatIndex, &mut S) -> Result<(), StateError>,
     ) -> Result<u64, LoadError> {
-        if self.any_early() {
-            return Err(LoadError::MidTurn);
-        }
         match self.status {
             BenchStatus::Interrupted(_) => return Err(LoadError::MidTurn),
             BenchStatus::Broken => return Err(LoadError::Broken),

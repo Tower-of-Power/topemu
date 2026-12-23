@@ -201,7 +201,7 @@
 //!     bytes remain unverified.
 //!   - **Known collisions (§5 and `board-profiles.csv`):** *NBA Jam* (Acclaim Type #1, `Wiring::Acclaim16`,
 //!     `Part::X24c02`, `role=exception`) and *College Slam* (Acclaim Type #2,
-//!     disputed 256 B vs 8 KiB Mode 3, `role=unresolved` → follows the header default).
+//!     `Part::C24c65`, `role=exception`; the size is disputed, see `profiles`).
 //! - **Two-byte even-to-odd span (`$200000–$200001`):**
 //!   - **Wiring evidence:** every shipped title declaring `$200000–$200001` uses
 //!     `Wiring::Acclaim32` (`LZ95A53`, even byte SCL / odd byte SDA).

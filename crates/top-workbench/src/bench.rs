@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The turn rule and the bench timeline (ADR-0040 §2.5, §2.9).
-//!
-//! ## Early starts (§2.12, amendment of 2026-12-23)
-//!
-//! Seats that are due at one instant take the next turns in index order, and
-//! all of them take their controls from the one sample of that instant. With
-//! [`Bench::set_early_starts`] the bench hands those controls to every such
-//! seat when the first of them is due and tells it to [`Seat::begin`]. A seat
-//! that runs on its own thread then works while the seats ahead of it take
-//! their turns. Its turn is still counted, logged and reported at its place in
-//! the order, where [`Seat::turn`] returns what it did.
-//!
-//! Until then the bench refuses whatever could reach such a seat or change
-//! what its turn was given: see [`Bench::is_early`]. No thread, clock or
-//! arrival order appears here. The order of every call the bench makes is a
-//! function of the cuts alone.
 
 use alloc::{vec, vec::Vec};
 use core::mem;
@@ -88,8 +73,7 @@ pub enum BenchStatus {
 /// [`BenchError::Import`] says.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BenchError {
-    /// The bench is inside a turn, or a seat has begun a turn that the order
-    /// has not reached ([`Bench::is_early`]). Finish it first.
+    /// The bench is inside a turn. Finish it first.
     MidTurn,
     NoSuchSeat(SeatIndex),
     Route(RouteError),
@@ -127,9 +111,8 @@ pub enum BenchError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveError {
-    /// The bench is inside a turn, a fault has left a cabled component
-    /// inside its turn, or a seat is early ([`Bench::is_early`]). Finish it
-    /// first.
+    /// The bench is inside a turn, or a fault has left a cabled component
+    /// inside its turn. Finish it first.
     MidTurn,
     /// The last turn failed, so the seat has no cut to continue from.
     Faulted(SeatIndex),
@@ -231,15 +214,6 @@ impl<S> Slot<S> {
     }
 }
 
-/// A turn that began before the order reached it (§2.12).
-struct Early {
-    seat: SeatIndex,
-    /// What the seat accepted. It is logged when the turn takes its place.
-    accepted: Vec<HostEvent>,
-    /// What the seat refused, for the report of its turn.
-    refused: Vec<Refusal>,
-}
-
 /// Several machines on one deterministic timeline.
 pub struct Bench<S> {
     slots: Vec<Slot<S>>,
@@ -256,10 +230,6 @@ pub struct Bench<S> {
     log: BenchLog,
     /// Records handed over since power-on.
     taken: u64,
-    /// Whether seats that are due at one instant begin their turns together.
-    early_starts: bool,
-    /// The seats that have begun a turn the order has not reached, in order.
-    early: Vec<Early>,
 }
 
 impl<S: Seat> Bench<S> {
@@ -318,8 +288,6 @@ impl<S: Seat> Bench<S> {
             sample: None,
             log: BenchLog::default(),
             taken: 0,
-            early_starts: false,
-            early: Vec::new(),
         };
         bench
             .router
@@ -348,32 +316,6 @@ impl<S: Seat> Bench<S> {
     /// Choose how cabled components run. No result depends on it.
     pub const fn set_schedule(&mut self, schedule: Schedule) {
         self.schedule = schedule;
-    }
-
-    /// Let every unlinked seat that is due at the instant of a turn begin its
-    /// own turn at once (§2.12). Off at power-on. No state, log or report
-    /// depends on it. Turning it off leaves the turns that have begun to be
-    /// taken at their places.
-    pub const fn set_early_starts(&mut self, on: bool) {
-        self.early_starts = on;
-    }
-
-    /// Whether the seat has begun a turn that the order has not reached. Its
-    /// machine may stand anywhere inside that turn, so it must not be read,
-    /// saved or debugged through [`Self::seat`] or [`Self::seat_mut`] until
-    /// its turn was taken. While any seat is early the bench refuses
-    /// [`Self::admit`], [`Self::save`], [`Self::cut`], [`Self::load`] and
-    /// [`Self::rewind`] as inside a turn, and every [`Self::apply`] except the
-    /// reset, removal or import that clears a fault.
-    #[must_use]
-    pub fn is_early(&self, seat: SeatIndex) -> bool {
-        self.early.iter().any(|early| early.seat == seat)
-    }
-
-    /// Whether any seat is early. See [`Self::is_early`].
-    #[must_use]
-    pub fn any_early(&self) -> bool {
-        !self.early.is_empty()
     }
 
     /// Seats that are still on the bench, in order.
@@ -458,25 +400,8 @@ impl<S: Seat> Bench<S> {
         let mut refused = Vec::new();
         if self.status == BenchStatus::Ready {
             let (seat, start) = self.next_turn().ok_or(StepError::Empty)?;
-            let place = self.early.iter().position(|early| early.seat == seat);
-            if let Some(place) = place {
-                // The turn began at an earlier step with these controls.
-                let early = self.early.remove(place);
-                refused = early.refused;
-                for event in early.accepted {
-                    self.log.push(Record::Input {
-                        turn: self.turns,
-                        seat,
-                        event,
-                    });
-                }
-            } else {
-                for seat in self.component(seat) {
-                    self.sample_for(seat, start, host, &mut refused);
-                }
-            }
-            if self.early_starts {
-                self.begin_early(seat, start, host);
+            for seat in self.component(seat) {
+                self.sample_for(seat, start, host, &mut refused);
             }
         }
         let mut report = self.take_turn(host)?;
@@ -488,25 +413,13 @@ impl<S: Seat> Bench<S> {
     /// inner result is the seat's answer. Only an accepted event is logged.
     ///
     /// # Errors
-    /// Refuses an event inside a turn, one while a seat is early and one for
-    /// an absent or held seat.
+    /// Refuses an event inside a turn and one for an absent or held seat.
     pub fn admit(
         &mut self,
         seat: SeatIndex,
         event: HostEvent,
     ) -> Result<Result<(), Refusal>, BenchError> {
         self.at_cut()?;
-        self.none_early()?;
-        self.admit_at_cut(seat, event)
-    }
-
-    /// [`Self::admit`] for the bench's own turns, which may hand a seat its
-    /// controls while another one is early.
-    fn admit_at_cut(
-        &mut self,
-        seat: SeatIndex,
-        event: HostEvent,
-    ) -> Result<Result<(), Refusal>, BenchError> {
         if self.is_held(seat) {
             return Err(BenchError::Held(seat));
         }
@@ -535,17 +448,6 @@ impl<S: Seat> Bench<S> {
     /// as [`BenchError::Import`] says.
     pub fn apply(&mut self, event: BenchEvent) -> Result<Vec<Refusal>, BenchError> {
         self.at_cut()?;
-        // The way out of a fault stays open while a peer is early: it reaches
-        // the faulted seat alone, which has just taken its turn.
-        let clears_fault = match &event {
-            BenchEvent::Reset { seat, .. }
-            | BenchEvent::Remove { seat }
-            | BenchEvent::Import { seat, .. } => self.status == BenchStatus::Faulted(*seat),
-            _ => false,
-        };
-        if !clears_fault {
-            self.none_early()?;
-        }
         let mut refused = Vec::new();
         match &event {
             BenchEvent::Route { player, route } => refused = self.route(*player, route)?,
@@ -777,7 +679,7 @@ impl<S: Seat> Bench<S> {
     /// Whether the bench stands at a cut it can continue from.
     fn saveable(&self) -> Result<(), SaveError> {
         match self.status {
-            BenchStatus::Ready if self.is_ragged() || self.any_early() => Err(SaveError::MidTurn),
+            BenchStatus::Ready if self.is_ragged() => Err(SaveError::MidTurn),
             BenchStatus::Ready => Ok(()),
             BenchStatus::Interrupted(_) => Err(SaveError::MidTurn),
             BenchStatus::Faulted(seat) => Err(SaveError::Faulted(seat)),
@@ -823,9 +725,6 @@ impl<S: Seat> Bench<S> {
     /// Refuses a bench inside a turn and a file from another bench. If a seat
     /// refuses its image, every seat goes back to where it was.
     pub fn load(&mut self, file: &BenchFile) -> Result<BenchLog, LoadError> {
-        if self.any_early() {
-            return Err(LoadError::MidTurn);
-        }
         let faulted = match self.status {
             BenchStatus::Interrupted(_) => return Err(LoadError::MidTurn),
             BenchStatus::Broken => return Err(LoadError::Broken),
@@ -1038,7 +937,8 @@ impl<S: Seat> Bench<S> {
         end
     }
 
-    /// Hand `seat` the controls of `start` and log what it accepts.
+    /// Route the controls of `start` to `seat`, sampling the host if no seat
+    /// has begun a turn at that instant yet.
     fn sample_for(
         &mut self,
         seat: SeatIndex,
@@ -1046,64 +946,6 @@ impl<S: Seat> Bench<S> {
         host: &mut dyn BenchHost,
         refused: &mut Vec<Refusal>,
     ) {
-        for event in self.controls_for(seat, start, host, refused) {
-            // The bench is at a cut and the turn rule chose a present seat.
-            if let Ok(Err(refusal)) = self.admit_at_cut(seat, event) {
-                refused.push(refusal);
-            }
-        }
-    }
-
-    /// Let every unlinked seat that is due at `start`, other than the one
-    /// whose turn it is, take its controls and begin its turn. The order
-    /// reaches them next: only seats that stand at `start` can take a turn
-    /// before any of them, and those use the same sample.
-    fn begin_early(&mut self, turn: SeatIndex, start: Instant, host: &mut dyn BenchHost) {
-        let due: Vec<_> = self
-            .indexed()
-            .filter(|&(index, slot)| {
-                index != turn
-                    && slot.runs()
-                    && slot.at == start
-                    && self.link_of(index).is_none()
-                    && !self.is_early(index)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        for seat in due {
-            let mut early = Early {
-                seat,
-                accepted: Vec::new(),
-                refused: Vec::new(),
-            };
-            for event in self.controls_for(seat, start, host, &mut early.refused) {
-                let Some(machine) = self.seat_mut(seat) else {
-                    break;
-                };
-                match machine.admit(core::slice::from_ref(&event)) {
-                    Ok(()) => early.accepted.push(event),
-                    Err(error) => early.refused.push(Refusal {
-                        seat,
-                        reason: RefusalReason::Event(error),
-                    }),
-                }
-            }
-            if let Some(machine) = self.seat_mut(seat) {
-                machine.begin();
-            }
-            self.early.push(early);
-        }
-    }
-
-    /// The controls of `start` for `seat`, sampling the host if no seat has
-    /// begun a turn at that instant yet.
-    fn controls_for(
-        &mut self,
-        seat: SeatIndex,
-        start: Instant,
-        host: &mut dyn BenchHost,
-        refused: &mut Vec<Refusal>,
-    ) -> Vec<HostEvent> {
         let mut sample = match self.sample.take() {
             Some((at, sample)) if at == start => sample,
             _ => {
@@ -1133,7 +975,12 @@ impl<S: Seat> Bench<S> {
         let mut events = self.router.events_for(seat, &sample.pads);
         events.extend(direct.into_iter().map(|(_, event)| event));
         self.sample = Some((start, sample));
-        events
+        for event in events {
+            // The bench is at a cut and the turn rule chose a present seat.
+            if let Ok(Err(refusal)) = self.admit(seat, event) {
+                refused.push(refusal);
+            }
+        }
     }
 
     /// Where a seat's component begins its next turn: its least advanced seat.
@@ -1149,16 +996,6 @@ impl<S: Seat> Bench<S> {
             BenchStatus::Interrupted(_) => Err(BenchError::MidTurn),
             BenchStatus::Broken => Err(BenchError::Broken),
             BenchStatus::Ready | BenchStatus::Faulted(_) => Ok(()),
-        }
-    }
-
-    /// A seat that is early has taken controls that the log does not show yet
-    /// and may be running. Nothing may change under it.
-    fn none_early(&self) -> Result<(), BenchError> {
-        if self.any_early() {
-            Err(BenchError::MidTurn)
-        } else {
-            Ok(())
         }
     }
 

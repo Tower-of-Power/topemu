@@ -50,6 +50,7 @@
 //!   super-clipping across all four `REGCTL1` bounds, and the resumable MADAM
 //!   matrix engine (`crates/top-madam/src/matrix.rs`).
 
+use top_bus::av::draw::{Quad, Target};
 use top_state::{MemBlock, Pod};
 
 use crate::Madam;
@@ -470,6 +471,18 @@ pub struct CelSnapshot {
     pub ready_at: u64,
 }
 
+/// What the draw list of ADR-0044 says about the pending CEL pixel write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelDraw {
+    /// The write surface: `REGCTL3` base, `REGCTL0` write stride, and the
+    /// `REGCTL1` clip. Corners carry 20 fractional bits.
+    pub target: Target,
+    /// Outline of the source sample being drawn.
+    pub quad: Quad,
+    /// Dot the pending pixel write addresses, as `[x, y]`.
+    pub dot: [u16; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DecodedPixel {
     r: u16,
@@ -748,6 +761,40 @@ impl Madam {
             quad_y: s.cel_quad_y,
             active_effect: s.cel_effect,
             ready_at: s.cel_ready_at,
+        }
+    }
+
+    /// Passive view of the pixel the engine is about to write, for the draw
+    /// list (ADR-0044). It reads state only and is meant to be taken before
+    /// the write beat commits, while the sample and the dot are still latched.
+    ///
+    /// - `flat` is the test the engine itself makes before a pixel: the PIXC
+    ///   half selected for this sample reads no framebuffer pixel.
+    /// - `spread` also needs both windings enabled and no `MARIA` point fill,
+    ///   so that no part of the outline can be culled.
+    #[must_use]
+    pub fn peek_cel_draw(&self) -> CelDraw {
+        let s = &self.state;
+        let decoded = self.decode_sample_raw(s.cel_cur_pixel);
+        let flat = !pixc_needs_fb(s.cel_flags, s.ppmpc, decoded.pos_v);
+        let both = ccb_flags::ACW | ccb_flags::ACCW;
+        let whole = (s.cel_flags & ccb_flags::MARIA) == 0 && (s.cel_flags & both) == both;
+        let (clip_x, clip_y) = self.clip_bounds();
+        let [_, stride, ..] = s.regctl[0].to_le_bytes();
+        CelDraw {
+            target: Target {
+                surface: s.regctl[3] & CEL_ADDR_MASK,
+                width: u16::try_from(decode_regctl0_width(stride)).unwrap_or(u16::MAX),
+                height: clip_y.saturating_add(1),
+                clip: [clip_x, clip_y],
+                frac_bits: 20,
+            },
+            quad: Quad {
+                corners: self.sample_corners().map(|(x, y)| [x, y]),
+                flat,
+                spread: flat && whole,
+            },
+            dot: [s.cel_quad_x, s.cel_quad_y],
         }
     }
 
