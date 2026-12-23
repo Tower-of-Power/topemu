@@ -7,6 +7,10 @@
 //! path with zero new generic scheduler instantiations. Logical CPU watches stay
 //! strictly separate from physical DMA/HDMA beats, peeks are side-effect-free,
 //! and mutations follow `docs/debug-mutation.md`.
+//!
+//! The played session owns one of these debuggers and advances each field
+//! through [`SnesDebugSession::run_field`]. With nothing armed that run takes
+//! the no-op observer and an empty request, so Play keeps its fast scheduler.
 
 use alloc::{
     boxed::Box,
@@ -15,13 +19,13 @@ use alloc::{
     vec::Vec,
 };
 use top_core::{
-    ProbeEvent, System, Time,
+    ProbeEvent, System, Time, profile,
     snes::{
         BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters,
         CpuWidthFlags, DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent,
-        Memory, Resume, Snes, SnesAddressMap, SnesDebugExt, SnesPresentBuffer,
-        SnesPresentationInfo, SnesRunExt, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
-        StopOutcome, SufamiSlotId, logical_access, spc_disassemble,
+        FaultProbe, Memory, Resume, Snes, SnesAddressMap, SnesAvStage, SnesDebugExt,
+        SnesPresentBuffer, SnesPresentationInfo, SnesRunExt, SpcCycle, SpcCycleRole, SpcHalt,
+        SpcRegisters, StopOutcome, SufamiSlotId, logical_access, spc_disassemble,
     },
 };
 use top_host_api::{
@@ -117,12 +121,18 @@ struct SpcFetch {
 }
 
 pub struct SnesDebugSession {
-    pub(super) system: System<Snes>,
+    pub(crate) system: System<Snes>,
     rules: BTreeMap<RuleId, Rule>,
     pub(super) step: Option<(RuleId, Step)>,
+    /// A step to the end of the played field. It never coexists with `step`.
+    field_step: Option<RuleId>,
     pub(super) resume: Option<Resume>,
     next_id: RuleId,
     call_stack_enabled: bool,
+    /// The played session records calls while a rule or a step is armed.
+    calls_tracked: bool,
+    /// Runs are fields of a played session, not free cuts.
+    played: bool,
     cpu_stack: SnesCallStack,
     smp_stack: SnesCallStack,
     cdl: Option<SnesCdl>,
@@ -131,12 +141,12 @@ pub struct SnesDebugSession {
     pub(super) mutations: SnesMutations,
     pub(super) tools: SnesTools,
     pub(super) faults: Option<Box<Faults>>,
-    pub(super) events: Option<Box<SnesEventsLog>>,
+    pub(crate) events: Option<Box<SnesEventsLog>>,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
     smp_pending_fetch: Option<SpcFetch>,
-    ppu_layer_mask: SnesPpuLayerMask,
-    pub(super) audio_tools: AudioTools,
+    pub(crate) ppu_layer_mask: SnesPpuLayerMask,
+    pub(crate) audio_tools: AudioTools,
 }
 
 impl SnesDebugSession {
@@ -146,9 +156,12 @@ impl SnesDebugSession {
             system,
             rules: BTreeMap::new(),
             step: None,
+            field_step: None,
             resume: None,
             next_id: 1,
             call_stack_enabled: false,
+            calls_tracked: false,
+            played: false,
             cpu_stack: SnesCallStack::new(true),
             smp_stack: SnesCallStack::new(false),
             cdl: None,
@@ -163,6 +176,155 @@ impl SnesDebugSession {
             smp_pending_fetch: None,
             ppu_layer_mask: SnesPpuLayerMask::ALL,
             audio_tools: AudioTools::default(),
+        }
+    }
+
+    /// The debugger of a played session, which advances by whole fields
+    /// through [`Self::run_field`].
+    #[must_use]
+    pub(crate) fn for_play(system: System<Snes>) -> Self {
+        Self {
+            played: true,
+            ..Self::new(system)
+        }
+    }
+
+    /// Drop every rule, step, log and presentation tool, as an integrity claim
+    /// requires.
+    pub(crate) fn disarm(&mut self) {
+        self.rules.clear();
+        self.step = None;
+        self.field_step = None;
+        self.resume = None;
+        self.call_stack_enabled = false;
+        self.calls_tracked = false;
+        if let Some(cdl) = self.cdl.take() {
+            self.cdl_epoch = cdl.epoch().wrapping_add(1);
+        }
+        self.tools.disarm();
+        self.faults = None;
+        self.events = None;
+        self.audio_tools = AudioTools::default();
+        self.ppu_layer_mask = SnesPpuLayerMask::ALL;
+        self.invalidate_cpu_context(true, true);
+    }
+
+    /// Forget what belongs to the timeline a load or a rewind just replaced.
+    /// Rules and logs stay armed.
+    pub(crate) fn note_timeline_changed(&mut self) {
+        self.step = None;
+        self.field_step = None;
+        self.resume = None;
+        self.audio_tools.clear_capture();
+        if let Some(events) = &mut self.events {
+            events.clear();
+        }
+        self.lose_coverage();
+        self.sync_guest_diagnostics();
+    }
+
+    /// The machine moved without the observer, so partial instructions, call
+    /// frames and last writers no longer describe it.
+    fn lose_coverage(&mut self) {
+        self.invalidate_cpu_context(true, true);
+        let cut = self.system.cut();
+        if let Some(writers) = &mut self.tools.writers {
+            writers.reset(cut);
+        }
+    }
+
+    /// Advance the played field staged in `stage` to `target`, its end.
+    ///
+    /// `observe` is false for fields the player never sees retained. They run
+    /// without rules or logs. A returned stop has `field_finalized` set when it
+    /// stands on the field's last cut, so the caller still publishes the field.
+    ///
+    /// # Errors
+    /// Returns the cut where a media fault or a refused run left the machine.
+    pub(crate) fn run_field(
+        &mut self,
+        stage: &mut SnesAvStage,
+        target: Time,
+        mut monitor: Option<&mut Vec<[i16; 2]>>,
+        profiling: Option<profile::Callbacks>,
+        observe: bool,
+    ) -> Result<Option<StopReason>, Time> {
+        let start = self.system.cut();
+        self.track_calls(observe && (self.step.is_some() || !self.rules.is_empty()));
+        let observing = observe && (monitor.is_some() || self.is_observing());
+        let outcome = loop {
+            let outcome = if observing {
+                self.observed(monitor.as_deref_mut(), |system, request, observer, _| {
+                    advance_stage(stage, system, request, observer, profiling)
+                })
+            } else {
+                self.resume = None;
+                let request = DebugRequest::default();
+                advance_stage(stage, &mut self.system, request, &mut (), profiling)
+            };
+            // Host input or a cheat between two runs invalidates the key. The
+            // same stop may then be reported again, but the game never sticks.
+            if outcome != StopOutcome::InvalidResume || self.resume.take().is_none() {
+                break outcome;
+            }
+        };
+        let Ok(mut report) = self.settle(start, target, outcome) else {
+            return Err(self.system.cut());
+        };
+        if !observe && self.is_observing() {
+            self.lose_coverage();
+        }
+        let cut = self.system.cut();
+        let completed = report.is_none() || cut == target;
+        if let Some(report) = &mut report {
+            if completed {
+                // Sound and coprocessors still owe the work up to this cut.
+                let request = DebugRequest {
+                    resume: self.resume,
+                    ..DebugRequest::default()
+                };
+                let tail = advance_stage(stage, &mut self.system, request, &mut (), None);
+                if !matches!(tail, StopOutcome::Reached(_)) {
+                    return Err(cut);
+                }
+            }
+            report.field_finalized = completed;
+            report.step_pending |= !completed && self.field_step.is_some();
+        }
+        if observe
+            && completed
+            && let Some(rule_id) = self.field_step.take()
+        {
+            let report = report.get_or_insert_with(|| StopReason {
+                cut,
+                stops: Vec::new(),
+                device_errors: Vec::new(),
+                step_pending: false,
+                field_target: target,
+                field_finalized: true,
+            });
+            report.stops.push(DebugStop {
+                source: CPU,
+                at: cut,
+                occurrence: 0,
+                rule_id,
+                pending: false,
+                detail: StopDetail::Step(StepUnit::Field),
+                location: None,
+                activity: None,
+            });
+        }
+        Ok(report)
+    }
+
+    fn track_calls(&mut self, tracked: bool) {
+        if self.calls_tracked == tracked {
+            return;
+        }
+        self.calls_tracked = tracked;
+        if !self.call_stack_enabled && self.tools.profiler.is_none() {
+            self.cpu_stack.clear();
+            self.smp_stack.clear();
         }
     }
 
@@ -388,7 +550,19 @@ impl SnesDebugSession {
             System::<Snes>::run_snes
         };
         let outcome = if self.is_observing() {
-            self.run_observed(target, strobe, field_end)
+            self.observed(None, |system, request, debugger, probe| {
+                let run = if field_end {
+                    System::<Snes>::run_snes_to_field_end_with_fault_probe
+                } else {
+                    System::<Snes>::run_snes_with_fault_probe
+                };
+                if let Some(strobe) = strobe {
+                    let mut tapped = BusObserver { debugger, strobe };
+                    run(system, target, request, &mut tapped, probe)
+                } else {
+                    run(system, target, request, debugger, probe)
+                }
+            })
         } else {
             let request = DebugRequest {
                 resume: self.resume,
@@ -409,6 +583,17 @@ impl SnesDebugSession {
                 run(&mut self.system, target, request, &mut ())
             }
         };
+        self.settle(start_cut, target, outcome)
+    }
+
+    /// Account for a finished run and turn its stop into a host report.
+    #[allow(clippy::large_types_passed_by_value)]
+    fn settle(
+        &mut self,
+        start_cut: Time,
+        target: Time,
+        outcome: StopOutcome,
+    ) -> Result<Option<StopReason>, DebugError> {
         let cut = self.system.cut();
         if cut != start_cut {
             self.mutations.mark_historical();
@@ -446,11 +631,15 @@ impl SnesDebugSession {
 
     // Assemble the observer and rule state for one exact scheduler run.
     #[allow(clippy::too_many_lines)]
-    fn run_observed(
+    fn observed(
         &mut self,
-        target: Time,
-        strobe: Option<&mut dyn FnMut(BusBeat)>,
-        field_end: bool,
+        monitor: Option<&mut Vec<[i16; 2]>>,
+        run: impl FnOnce(
+            &mut System<Snes>,
+            DebugRequest<'_>,
+            &mut dyn DebugObserver,
+            Option<&mut FaultProbe>,
+        ) -> StopOutcome,
     ) -> StopOutcome {
         let mut pcs: Vec<u32> = self
             .rules
@@ -554,7 +743,9 @@ impl SnesDebugSession {
             rules: &self.rules,
             step: self.step.map(|(_, step)| step),
             address_map,
-            call_stack_enabled: self.call_stack_enabled || self.tools.profiler.is_some(),
+            call_stack_enabled: self.call_stack_enabled
+                || self.calls_tracked
+                || self.tools.profiler.is_some(),
             trace: self.tools.trace.as_deref_mut(),
             profile: self.tools.profiler.as_deref_mut(),
             profile_epoch: self.tools.profile_epoch,
@@ -571,7 +762,7 @@ impl SnesDebugSession {
             hardware: HardwareObserver {
                 tools: &mut self.audio_tools,
                 events: self.events.as_deref_mut(),
-                monitor: None,
+                monitor,
             },
         };
         if !observer.wants_trace() {
@@ -580,25 +771,7 @@ impl SnesDebugSession {
             *observer.smp_pending_fetch = None;
         }
         let mut debugger = SharedObserver::snes(&mut observer);
-        let run = if field_end {
-            System::<Snes>::run_snes_to_field_end_with_fault_probe
-        } else {
-            System::<Snes>::run_snes_with_fault_probe
-        };
-        if let Some(strobe) = strobe {
-            run(
-                &mut self.system,
-                target,
-                request,
-                &mut BusObserver {
-                    debugger: &mut debugger,
-                    strobe,
-                },
-                probe,
-            )
-        } else {
-            run(&mut self.system, target, request, &mut debugger, probe)
-        }
+        run(&mut self.system, request, &mut debugger, probe)
     }
 
     // Convert the shared cut and all coincident CPU, coprocessor and access stops into one report.
@@ -1353,6 +1526,31 @@ impl SnesDebugSession {
             _ => Err(DebugError::Unsupported),
         }
     }
+}
+
+/// Advance the staged field of a played session, under the host profiler when
+/// one is sampling.
+#[allow(clippy::large_types_passed_by_value)]
+fn advance_stage(
+    stage: &mut SnesAvStage,
+    system: &mut System<Snes>,
+    request: DebugRequest<'_>,
+    observer: &mut dyn DebugObserver,
+    profiling: Option<profile::Callbacks>,
+) -> StopOutcome {
+    use profile::Hooks as _;
+
+    let Some(hooks) = profiling else {
+        return stage.run_field(system, request, observer);
+    };
+    let _core = hooks.scope(profile::Stage::Scheduler);
+    let Some(callbacks) = hooks.sampling else {
+        return stage.run_field_with_hooks(system, request, observer, hooks);
+    };
+    let state = profile::SampleState::new(callbacks);
+    let outcome = stage.run_field_with_hooks(system, request, observer, state.hooks());
+    state.finish();
+    outcome
 }
 
 struct SnesObserver<'a> {
@@ -2572,7 +2770,7 @@ impl Probe for SnesDebugSession {
     }
 
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
-        if !self.call_stack_enabled {
+        if !self.call_stack_enabled && !self.calls_tracked {
             return None;
         }
         match master {
@@ -3060,6 +3258,8 @@ impl Probe for SnesDebugSession {
         if self.step.is_some_and(|(step_id, _)| id == step_id) {
             self.step = None;
             self.resume = None;
+        } else if self.field_step == Some(id) {
+            self.field_step = None;
         } else if self.rules.remove(&id).is_none() {
             return Err(DebugError::UnknownRule);
         }
@@ -3078,6 +3278,12 @@ impl Probe for SnesDebugSession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        if self.played && unit == StepUnit::Field {
+            let id = self.allocate()?;
+            self.step = None;
+            self.field_step = Some(id);
+            return Ok(id);
+        }
         let kind = match unit {
             StepUnit::Instruction { master } if matches!(master, CPU | SMP) => {
                 StepKind::Into(master)
@@ -3149,6 +3355,7 @@ impl Probe for SnesDebugSession {
             }
         };
         let id = self.allocate()?;
+        self.field_step = None;
         self.step = Some((id, Step { unit, kind }));
         Ok(id)
     }
