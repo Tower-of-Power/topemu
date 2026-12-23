@@ -133,14 +133,14 @@ fn short_hash(sha1: &str) -> &str {
 /// and version, and the model. An image the catalogue does not know is
 /// labelled as such, with its file and hash.
 fn cd_image_label(dump: &Dump) -> String {
-    match (dump.revision(), dump.cd_revision()) {
-        (Some(revision), Some(cd)) => format!("{revision} · {}", cd.model.label()),
-        _ => t!(
-            "md-bios-unverified",
-            file = name(&dump.path),
-            hash = short_hash(&dump.sha1)
-        ),
+    if let (Some(revision), Some(cd)) = (dump.revision(), dump.cd_revision()) {
+        return format!("{revision} · {}", cd.model.label());
     }
+    t!(
+        "md-bios-unverified",
+        file = name(&dump.path),
+        hash = short_hash(&dump.sha1)
+    )
 }
 
 /// The images one region can use: those the automatic rule ranks, in its

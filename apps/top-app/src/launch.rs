@@ -4951,6 +4951,7 @@ pub(crate) mod no_disc_tests {
     /// Two images of one region: both listed, and the disc starts with the
     /// one chosen for all games or for itself.
     #[test]
+    #[allow(clippy::too_many_lines)] // One configuration walks every kind of choice.
     fn a_disc_starts_with_the_bios_chosen_from_two_of_its_region() {
         use top_runtime::firmware::Slot;
 
@@ -4981,7 +4982,7 @@ pub(crate) mod no_disc_tests {
             let launch = |config: &Config| {
                 let staged = stage_game(config, &folders, &source, None)
                     .map_err(|refusal| refusal.problem.summary)?;
-                Ok::<_, String>(staged.sega_cd().unwrap().status().to_owned())
+                Ok::<_, String>(staged.sega_cd().unwrap().status())
             };
             let console = sega_disc_console(&config, &folders, &source).unwrap();
             let settings_key = console.settings_key().to_owned();

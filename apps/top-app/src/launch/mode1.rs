@@ -339,6 +339,7 @@ fn mode1_label(pro: bool, model: Option<ProFpgaModel>) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One preflight from the settings to the staged tower.
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
