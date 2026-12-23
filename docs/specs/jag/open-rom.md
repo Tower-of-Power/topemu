@@ -6,7 +6,8 @@ and this file is then removed.
 # Spec — jag/open-rom: the TopEmu open boot ROM, its test cartridges and its firmware class
 
 - System / chip: `jag` / console ROM and the host code that selects it
-- Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md). J2, J4 and J5 are open.
+- Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md). J4 is implemented in
+  `crates/top-core/src/jag/firmware.rs` and `apps/top-app/src/launch/jag.rs`. J2 and J5 are open.
 - Provenance: written from [cartridge-handoff.md](cartridge-handoff.md), which lists its sources.
 
 ## Kinds of statement

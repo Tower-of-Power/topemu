@@ -8,7 +8,7 @@ use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdSpeed, ClockScale, Console,
     Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
-    MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload, SideloadError,
+    MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role, Sideload, SideloadError,
 };
 use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
 use top_session::{

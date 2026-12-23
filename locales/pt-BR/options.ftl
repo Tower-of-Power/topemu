@@ -1237,7 +1237,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ROM de boot
-    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M.
+    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M. A ROM de boot aberta do TopEmu não precisa de arquivo, só inicia cartuchos e só é usada quando você a escolhe. Alguns jogos podem não funcionar com ela.
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = Automática
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
@@ -1248,6 +1248,8 @@ option-jag-boot-rom-m = Model M
 option-jag-boot-rom-stub93 = Stubulator '93
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
 option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, a choice of Boot ROM: the boot ROM made by the TopEmu project. Room: ~32 characters.
+option-jag-boot-rom-topemu = ROM de boot aberta do TopEmu
 # Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
 option-jag-cd-unit = BIOS do CD
     .help = As boot ROMs Stubulator precisam do BIOS de desenvolvimento.

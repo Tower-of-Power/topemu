@@ -34,8 +34,8 @@ use top_runtime::{
     launch::jag::{
         Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdMedia, CdSpeed, ClockScale,
         Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
-        JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role, Sideload,
-        SideloadError,
+        JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role,
+        Sideload, SideloadError,
     },
 };
 use top_session::jag::{CARTRIDGE_BOARD_KEY, EXECUTION_PROFILE_KEY};
@@ -104,6 +104,14 @@ const BOOT_ROMS: [BootRom; 4] = [
         "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
     ),
 ];
+/// The boot ROM that TopEmu carries. It starts cartridges only, and only when
+/// the player asks for it (ADR-0035).
+const TOPEMU_ROM: BootRom = (
+    "topemu",
+    "TopEmu open boot ROM",
+    Console::TopEmu,
+    OPEN_BOOT_SHA1,
+);
 const WAVE_SHA1: &str = "58117e11fd6478c521fbd3fdbe157f39567552f0";
 const CD_RETAIL_SHA1: &str = "73883e7a6e9b132452436f7ab1aeaeb0776428e5";
 const CD_DEVELOPER_SHA1: &str = "d61b7b5912118f114ef00cf44966a5ef62e455a5";
@@ -465,6 +473,7 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         };
     let boot: Vec<_> = core::iter::once(("auto", "Automatic"))
         .chain(BOOT_ROMS.iter().map(|&(key, name, ..)| (key, name)))
+        .chain((!cd).then_some((TOPEMU_ROM.0, TOPEMU_ROM.1)))
         .collect();
     let mut all = vec![
         row(
@@ -477,7 +486,8 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         row(
             BOOT,
             "Boot ROM",
-            "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M.",
+            "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. \
+             The TopEmu open boot ROM needs no file, starts cartridges only, and is used only when you choose it. Some games may not work with it.",
             &boot,
             "auto",
         ),
@@ -875,11 +885,14 @@ fn machine(
             chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some()
         })
         .ok_or_else(|| need_development_rom(folder))?
+    } else if !cd && wanted == Some(TOPEMU_ROM.0) {
+        TOPEMU_ROM
     } else {
         cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps)
     };
     // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
+        _ if console == Console::TopEmu => None,
         Some(bytes) if !upload || chosen_sha1.as_deref() == Some(boot_sha1) => Some(bytes),
         _ => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
     };
@@ -1285,6 +1298,7 @@ impl Args {
                         Some("stub93") => Console::Stubulator93,
                         Some("stub94") => Console::Stubulator94,
                         Some("open") => Console::Open,
+                        Some("topemu") => Console::TopEmu,
                         _ => return Err(usage_error()),
                     }
                 }
@@ -1718,6 +1732,23 @@ mod tests {
         );
         let only93 = |sha1: &str| sha1 == stub93.3;
         assert_eq!(key(development_rom(Some("stub94"), None, only93)), stub93.0);
+    }
+
+    #[test]
+    fn the_topemu_boot_rom_is_for_cartridges_and_never_automatic() {
+        let offers = |cd| {
+            let (_, rows) = options(cd);
+            let row = rows.into_iter().find(|row| row.key == BOOT).unwrap();
+            assert_eq!(row.default, "auto");
+            row.values.iter().any(|value| value.key == TOPEMU_ROM.0)
+        };
+        assert!(offers(false));
+        assert!(!offers(true));
+        for wanted in [None, Some(TOPEMU_ROM.0)] {
+            assert_eq!(cartridge_rom(wanted, None, &[]).0, BOOT_ROMS[0].0);
+        }
+        let args = Args::parse(&["--boot", "topemu"].map(OsString::from)).unwrap();
+        assert_eq!(args.console_kind, Console::TopEmu);
     }
 
     #[test]
