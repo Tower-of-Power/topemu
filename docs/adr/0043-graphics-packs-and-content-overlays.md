@@ -712,6 +712,15 @@ move. A layer that lengthens a disc is a different disc layout and needs its
 own rules for indices, pregaps and subcode. §4.6 lists it as refused, with
 the message the author gets.
 
+**Amendment (2026-12-23, step O1, issue #2294).**
+
+- A sector written with `mode = "mode1"` always carries correct sync, header,
+  EDC and ECC for its position. The codes of the sector it replaces are
+  neither examined nor copied (U-3802).
+- The `sectors` form holds its replaced sectors in memory, at most 256 MiB for
+  one chain, counting 2,352 bytes per sector. This is a limit of this form.
+  Large replacements, such as a movie, are what the `files` form is for.
+
 ### 4.2 The chain and the identity of the result
 
 - A game entry is a base and an **ordered chain** of overlays. Each layer
@@ -1028,6 +1037,18 @@ track, the `sectors` form still addresses every sector by this one number.
 | A file whose extent overlaps another file's | "`DATA/A.BIN` shares part of its space with `DATA/B.BIN`. This version cannot replace it; use the `sectors` form." |
 | A file must move and the volume has a second directory tree | "`TEXT/STORY.BIN` no longer fits, and this disc has a second file table that would still point at the old place. Make the file no longer than the original." |
 | `result` is given and differs | "The result is not the one this overlay expects. The disc or the pack's files have changed." |
+
+**Amendment (2026-12-23, step O1, issue #2294).** The `sectors` form also
+refuses the following. Each refusal can be relaxed later without changing what
+an accepted pack means.
+
+| Situation | Message to the author or player |
+|---|---|
+| Two `[[sectors]]` tables of one pack replace the same sector (between packs, the later one wins) | "Sector 4211 is replaced twice in this pack." |
+| A named file is empty | "`blocks/menu.bin` is empty." |
+| A sector between two sessions of the disc | "Sector 5000 is between two sessions of this disc and belongs to no track." |
+| `mode1` on a Mode 2 sector, which §4.1 gives to `raw` | "Sector 4210 is a Mode 2 sector, which `mode1` cannot build. Use `mode = \"raw\"` with all 2352 bytes instead of 2048." |
+| A chain that replaces more than 256 MiB (§4.1) | "The overlays of this disc replace more than 256 MiB, the most this version holds." |
 
 A refused overlay stops the launch of that entry. TopEmu never starts the
 base game in its place: the player asked for a different game, and saves and

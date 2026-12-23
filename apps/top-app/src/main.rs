@@ -40,10 +40,11 @@ topemu --headless --script FILE\n       \
 topemu --headless-libretro CORE [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
+topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]...\n       \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]\n       \
-topemu pack check FOLDER|ZIP";
+topemu pack check FOLDER|ZIP [--base DISC]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
@@ -52,10 +53,11 @@ topemu --headless --script FILE, \
 topemu --headless-libretro CORE [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
+topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]..., \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N], \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard], \
-or topemu pack check FOLDER|ZIP";
+or topemu pack check FOLDER|ZIP [--base DISC]";
 
 const DEFAULT_HEADLESS_LIBRETRO_FIELDS: u32 = 60;
 
@@ -432,6 +434,7 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
         [mode, family, rest @ ..] if mode == "--headless" && family == "--a8" => {
             headless::run_a8(rest)
         }
+        [mode, rest @ ..] if mode == "--headless-disc" => headless::run_disc(rest),
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())
