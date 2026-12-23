@@ -933,6 +933,10 @@ impl RuntimeSession for GbaDesktop {
         Some(crate::session::save_image(write, base))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         if let Some(saves) = &mut self.saves {
             saves.acknowledge(id, ack);

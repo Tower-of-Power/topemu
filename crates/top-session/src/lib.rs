@@ -258,6 +258,7 @@ pub use pce::{
 };
 mod picture_codec;
 mod rewind;
+mod save_notice;
 mod sms;
 mod snes;
 mod state;
