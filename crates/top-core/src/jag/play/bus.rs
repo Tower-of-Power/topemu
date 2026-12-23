@@ -84,10 +84,15 @@ impl PlayMemory for Risc<'_> {
     }
 
     fn stable_local_read(&self, address: u32, width: Width) -> bool {
-        self.variant == Variant::Gpu
-            && address >= 0xf0_2238
-            && address.saturating_add(width as u32) <= 0xf0_223c
-            && self.board.blitter.stable_play_status()
+        let end = address.saturating_add(width as u32);
+        match self.variant {
+            Variant::Gpu => {
+                address >= 0xf0_2238 && end <= 0xf0_223c && self.board.blitter.stable_play_status()
+            }
+            // The wave table ROM on the DSP's local bus. Jerry answers it
+            // from the fitted image alone, with no register or time input.
+            Variant::Dsp => address >= 0xf1_d000 && end <= 0xf1_e000,
+        }
     }
 
     fn repeat_stamp(&self, clock: u64) -> Option<[Option<u32>; 2]> {

@@ -81,7 +81,8 @@ fn authored_sub_program_isolates_pac_from_word_ram_in_play_and_exact() {
             // The authored firmware is intentionally ineligible for retail
             // construction. Inject only the bridge for the synthetic bus test.
             s.machine.sys.config.board = board;
-            s.machine.sys.c.pac = (board == CdBoard::SegaPac).then(Bridge::default);
+            s.machine.sys.expansion.island.c.pac =
+                (board == CdBoard::SegaPac).then(Bridge::default);
             let cut = Time::md(100_000);
             let mut slot = s.slot();
             let result = if exact {
@@ -152,7 +153,7 @@ fn write_pac_main(m: &mut CdMachine, addr: u32, size: Size, data: u32) {
 }
 
 fn bridge_access(m: &mut CdMachine, addr: u32, kind: CycleKind, data: u32) -> u16 {
-    m.c.pac.as_mut().unwrap().access(
+    m.expansion.island.c.pac.as_mut().unwrap().access(
         &CycleReq {
             addr,
             kind,
@@ -178,13 +179,13 @@ fn main_gate_reset_matches_the_latches_without_a_write_sequence() {
         ("incoming request set", 0xff00, 2, 0xa1_2001, 2),
         ("upper strobe only", 0xff00, 2, 0xa1_2000, 0),
     ] {
-        m.c.gate = Gate::POWER;
-        m.c.pac = Some(Bridge::default());
+        m.expansion.island.c.gate = Gate::POWER;
+        m.expansion.island.c.pac = Some(Bridge::default());
         bridge_access(m, 0xfd_fe49, CycleKind::Write, 0x42);
         write_pac_main(m, 0xa1_2001, Size::Byte, control);
         write_pac_main(m, 0xa1_2002, Size::Word, mode);
         write_pac_main(m, addr, Size::Byte, data);
-        assert!(m.c.cdd.deadline().is_none(), "{case}");
+        assert!(m.expansion.island.c.cdd.deadline().is_none(), "{case}");
         assert_eq!(
             bridge_access(m, 0xfd_fe49, CycleKind::Read, 0),
             0x42,
@@ -192,16 +193,16 @@ fn main_gate_reset_matches_the_latches_without_a_write_sequence() {
         );
     }
 
-    m.c.gate = Gate::POWER;
-    m.c.pac = Some(Bridge::default());
+    m.expansion.island.c.gate = Gate::POWER;
+    m.expansion.island.c.pac = Some(Bridge::default());
     bridge_access(m, 0xfd_fe59, CycleKind::Write, 0x20);
     bridge_access(m, 0xfd_fe49, CycleKind::Write, 0x42);
     write_pac_main(m, 0xa1_2002, Size::Word, 0xff00);
     // Bit 1 high leaves the switch latch set, even after the sequence breaks.
     write_pac_main(m, 0xa1_2003, Size::Byte, 2);
     write_pac_main(m, 0xa1_2001, Size::Byte, 0);
-    assert!(m.c.gate.requested && !m.c.gate.released);
-    assert!(m.c.cdd.deadline().is_some());
+    assert!(m.expansion.island.c.gate.requested && !m.expansion.island.c.gate.released);
+    assert!(m.expansion.island.c.cdd.deadline().is_some());
     assert_eq!(bridge_access(m, 0xfd_fe49, CycleKind::Read, 0), 0);
     assert_eq!(bridge_access(m, 0xfd_fe59, CycleKind::Read, 0), 0x20);
 }
@@ -210,36 +211,60 @@ fn main_gate_reset_matches_the_latches_without_a_write_sequence() {
 fn full_main_gate_reset_sequence_also_resets_pac_gate_latches() {
     let mut s = System::power_on_mode2(authored(), Box::default(), NonZeroU64::MIN).unwrap();
     let m = &mut s.machine.sys;
-    m.c.pac = Some(Bridge::default());
+    m.expansion.island.c.pac = Some(Bridge::default());
     let write = CycleReq {
         kind: CycleKind::Write,
         size: Size::Word,
         data: 4,
         ..CycleReq::default()
     };
-    m.c.gate.register(Port::Sub, 0x32, &write, 0).unwrap();
-    m.c.gate.register(Port::Sub, 0x30, &write, 0).unwrap();
+    m.expansion
+        .island
+        .c
+        .gate
+        .register(Port::Sub, 0x32, &write, 0)
+        .unwrap();
+    m.expansion
+        .island
+        .c
+        .gate
+        .register(Port::Sub, 0x30, &write, 0)
+        .unwrap();
     write_pac_main(m, 0xa1_2000, Size::Byte, 1);
     let read = CycleReq {
         kind: CycleKind::Read,
         ..CycleReq::default()
     };
-    assert_eq!(m.c.gate.register(Port::Sub, 0x32, &read, 0), Ok(4));
-    assert!(m.c.gate.ifl2 && m.c.gate.deadline().is_some());
+    assert_eq!(
+        m.expansion
+            .island
+            .c
+            .gate
+            .register(Port::Sub, 0x32, &read, 0),
+        Ok(4)
+    );
+    assert!(m.expansion.island.c.gate.ifl2 && m.expansion.island.c.gate.deadline().is_some());
 
-    m.c.diagnostics.enable(true);
+    m.expansion.island.c.diagnostics.enable(true);
     bridge_access(m, 0xfd_fe49, CycleKind::Write, 0x42);
     write_pac_main(m, 0xa1_2002, Size::Word, 0xff00);
     for data in [3, 2, 0] {
         write_pac_main(m, 0xa1_2001, Size::Byte, data);
     }
-    assert_eq!(m.c.gate.register(Port::Sub, 0x32, &read, 0), Ok(0));
-    assert!(!m.c.gate.ifl2 && m.c.gate.deadline().is_none());
-    assert!(m.c.gate.requested && !m.c.gate.released);
-    assert!(m.c.cdd.deadline().is_some());
+    assert_eq!(
+        m.expansion
+            .island
+            .c
+            .gate
+            .register(Port::Sub, 0x32, &read, 0),
+        Ok(0)
+    );
+    assert!(!m.expansion.island.c.gate.ifl2 && m.expansion.island.c.gate.deadline().is_none());
+    assert!(m.expansion.island.c.gate.requested && !m.expansion.island.c.gate.released);
+    assert!(m.expansion.island.c.cdd.deadline().is_some());
     assert_eq!(bridge_access(m, 0xfd_fe49, CycleKind::Read, 0), 0);
     let mut reset_levels = [false; 2];
-    m.c.diagnostics.drain(&mut |event| {
+    m.expansion.island.c.diagnostics.drain(&mut |event| {
         if let crate::DiagnosticEvent::SubCpu {
             reset,
             busreq: true,
@@ -283,16 +308,25 @@ fn pac_rejects_candidate_and_pal_and_keeps_staged_state_in_all_forms() {
     assert_eq!(system.cd_profile(), Some(mld::PROFILE));
     assert!(!system.cd_tray_open());
     let transfer = |system: &mut System<MdCd>, addr, kind, data| {
-        system.machine.sys.c.pac.as_mut().unwrap().access(
-            &CycleReq {
-                addr,
-                kind,
-                data,
-                size: Size::Byte,
-                ..CycleReq::default()
-            },
-            0,
-        )
+        system
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .pac
+            .as_mut()
+            .unwrap()
+            .access(
+                &CycleReq {
+                    addr,
+                    kind,
+                    data,
+                    size: Size::Byte,
+                    ..CycleReq::default()
+                },
+                0,
+            )
     };
     transfer(&mut system, 0xfd_fe8d, CycleKind::Write, 0x55);
     transfer(&mut system, 0xfd_fe41, CycleKind::Write, 0x41);
@@ -307,7 +341,16 @@ fn pac_rejects_candidate_and_pal_and_keeps_staged_state_in_all_forms() {
     system.encode_cd(&mut positional, &mut scratch).unwrap();
     let size = system.save_cd_file(&mut file, &mut tools).unwrap();
     for form in 0..3 {
-        system.machine.sys.c.pac.as_mut().unwrap().gate_reset();
+        system
+            .machine
+            .sys
+            .expansion
+            .island
+            .c
+            .pac
+            .as_mut()
+            .unwrap()
+            .gate_reset();
         match form {
             0 => system.load(&mut slot).unwrap(),
             1 => system.decode_cd(&positional, &mut scratch).unwrap(),

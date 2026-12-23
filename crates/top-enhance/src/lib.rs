@@ -42,7 +42,8 @@
 //!
 //! A machine that draws primitives into a framebuffer reports them as a draw
 //! list (ADR-0044). [`DrawList`] keeps the records of a run and [`Canvas`]
-//! renders them at several samples per dot. The rules are in [`draw`].
+//! renders them at several samples per dot. [`Painter`] turns a line the
+//! display scanned into colours. The rules are in [`draw`].
 //!
 //! # Limits
 //!
@@ -58,7 +59,7 @@ pub mod stamp;
 mod vram;
 
 pub use compose::{Compositor, Patch};
-pub use draw::{Canvas, DrawList, Mark};
+pub use draw::{Canvas, DrawList, Mark, Painter};
 pub use journal::Journal;
 
 /// Output samples per native dot, on each axis.
