@@ -32,7 +32,10 @@ nonzero (#2175). The reset vector of both World images sets the clock to 1998
 and bit 4 of `$6F83`, which asks for the setup. With the RAM retained past
 that point, both images skip the setup and start the cartridge on Power. The
 state of the CPU and I/O registers in a console that is switched off is not
-measured. System call 0 replaces it.
+measured. System call 0 replaces it. Still open: what a real console does when
+the retained RAM is corrupt. `$6C7A` is the only word the launch checks, so
+RAM that is damaged elsewhere also starts in system call 0, and the firmware's
+own checks decide what follows.
 
 See also [U-1316](U-1316-ngp-standby.md) and [U-1322](U-1322-ngp-rtc-alarm.md).
 
