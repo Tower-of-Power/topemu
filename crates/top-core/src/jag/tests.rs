@@ -1355,9 +1355,10 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
     use super::ExecutionProfile;
 
     for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
-        for (firmware, expected) in [
+        for (firmware, start, expected) in [
             (
                 startup_firmware as fn() -> Firmware,
+                (|_| {}) as fn(&mut System<Jag>),
                 &[
                     Stage::M68000,
                     Stage::JagGpu,
@@ -1365,10 +1366,18 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
                     Stage::JagObjects,
                 ][..],
             ),
-            (jerry_firmware, &[Stage::M68000, Stage::JagDsp]),
+            (
+                jerry_firmware,
+                start_jerry_program,
+                &[Stage::M68000, Stage::JagDsp],
+            ),
         ] {
-            let mut plain = power_on_with_profile(firmware(), None, execution);
-            let mut measured = power_on_with_profile(firmware(), None, execution);
+            let boot = || {
+                let mut sys = power_on_with_profile(firmware(), None, execution);
+                start(&mut sys);
+                sys
+            };
+            let [mut plain, mut measured] = [boot(), boot()];
             let end = 8192 * plain.jag_timebase().system_period().get();
             run(&mut plain, &mut Play, end);
             let cells = core::array::from_fn(|_| core::cell::Cell::default());
@@ -1569,6 +1578,11 @@ fn jerry_firmware() -> Firmware {
 
 fn jerry_program() -> System<Jag> {
     let mut sys = System::jag_power_on(jerry_firmware(), None, 0, NonZeroU64::MIN).unwrap();
+    start_jerry_program(&mut sys);
+    sys
+}
+
+fn start_jerry_program(sys: &mut System<Jag>) {
     let machine = &mut sys.machine.sys;
     // Authored DSP code reads a synthetic wave coefficient, writes distinct
     // values to the two TX registers, and stops through its own D_CTRL.
@@ -1613,7 +1627,6 @@ fn jerry_program() -> System<Jag> {
             0,
         );
     }
-    sys
 }
 
 fn jerry_audio<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64, pcm: &mut JerryPcm)
