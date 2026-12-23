@@ -1475,10 +1475,10 @@ Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 10 ffa303f98860148e
+behaviour_rev 10 e5986b6b1bdd3cff
 Dma 4 849dba64c14e6231
-Instruction 1 7045ec54b68bd624
-Transfer 7 9f3fb850286fc10e
+Instruction 1 f32ebe3b7b3e9868
+Transfer 7 e906c16faf29f43a
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 977b83f2b29a18df
