@@ -18,9 +18,10 @@
 //!
 //! This crate is a skeleton: the register model, CP0 with its write masks and
 //! timer, the exception entry rule, the translation-buffer structures and the
-//! instruction decode table, the integer instructions (module `alu`) and
-//! jumps, branches and traps (module `branch`). The dispatcher that calls
-//! them, loads and stores, address translation, the caches and the
+//! instruction decode table, the integer instructions (module `alu`),
+//! jumps, branches and traps (module `branch`) and load and store addressing
+//! with the unaligned merges (module `memory`). The dispatcher that calls
+//! them, the bus access itself, address translation, the caches and the
 //! floating-point unit are later tickets of the family plan
 //! (`docs/research/n64/plan.md`, group CPU).
 //!
@@ -123,6 +124,7 @@ pub mod branch;
 pub mod cp0;
 mod decode;
 mod exception;
+pub mod memory;
 mod state;
 mod tlb;
 
