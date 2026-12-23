@@ -152,7 +152,7 @@ debugger tools depend on the system:
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
 | 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
-| SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
+| SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | None |
 

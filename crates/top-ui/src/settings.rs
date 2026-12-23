@@ -2071,7 +2071,10 @@ impl OpenSettings {
             } else {
                 match key {
                     Some("phaser") => notes.push(t!("settings-howto-phaser")),
-                    Some("sports-pad") => notes.push(t!("settings-howto-sports-pad")),
+                    Some("sports-pad") => {
+                        notes.push(t!("settings-howto-sports-pad"));
+                        notes.push(t!("shell-mouse-capture-help"));
+                    }
                     Some("paddle") => notes.push(t!("settings-howto-paddle")),
                     _ => {}
                 }

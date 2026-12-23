@@ -33,7 +33,7 @@ pod_struct!(Request {
     2 => data: Option<u16>,
 });
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Bat {
     pub tag: i16,
     pub ready: i16,
