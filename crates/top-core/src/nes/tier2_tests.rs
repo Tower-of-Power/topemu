@@ -1326,6 +1326,34 @@ board_case!(
 );
 
 board_case!(
+    mapper_250_registers_read_the_address_bus,
+    (250, 0, 16, 16, 0, 0),
+    |cart| {
+        for (index, bank) in (0u16..).zip([2u16, 4, 6, 7, 8, 9, 5, 6]) {
+            write(cart, 0x8000 | index, 0xff);
+            write(cart, 0x8400 | bank, 0xff);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        assert_eq!(chr_page(cart, 0x0c00), Some(5));
+        assert_eq!(chr_page(cart, 0x1c00), Some(9));
+        write(cart, 0xa001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0xa000, 0xff);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        // Latch 1, reload, enable: the second line asks.
+        write(cart, 0xc001, 0);
+        write(cart, 0xc400, 0);
+        write(cart, 0xe400, 0);
+        clock_a12(cart);
+        assert!(!cart.irq_asserted());
+        clock_a12(cart);
+        assert!(cart.irq_asserted());
+        write(cart, 0xe0ff, 0);
+        assert!(!cart.irq_asserted());
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {
