@@ -45,7 +45,7 @@ use super::{
     compare::{Compare, Gated, open_gate},
     leaving, playback, slots,
     starting::After,
-    starting_two::Asked,
+    starting_two,
 };
 use crate::launch;
 
@@ -328,7 +328,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Stage a running game again, if that gives the same game back.
-    fn restage(&self, running: &Running) -> Result<launch::Staged, String> {
+    pub(super) fn restage(&self, running: &Running) -> Result<launch::Staged, String> {
         let other = || t!("shell-notice-lock-media", title = running.title.clone());
         if running.hosted.is_some()
             || running.linked
@@ -594,7 +594,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             active,
             controllers,
         };
-        self.start_screen_two(two, (false, false), Asked::Rejoin(Box::new(rest)));
+        self.start_screen_two(
+            two,
+            (false, false),
+            starting_two::Asked::Rejoin(Box::new(rest)),
+        );
     }
 
     /// The end of [`Self::rejoin`], once screen 2's game has been built.

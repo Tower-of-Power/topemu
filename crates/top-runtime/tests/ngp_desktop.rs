@@ -163,7 +163,7 @@ fn cooperative_cart() -> Vec<u8> {
     image
 }
 
-/// The default RetroPad A bit, which the Pocket reads as its A button.
+/// The default `RetroPad` A bit, which the Pocket reads as its A button.
 const PAD_A: u16 = 1 << 8;
 /// The same for B.
 const PAD_B: u16 = 1;

@@ -1043,6 +1043,39 @@ impl top_host_api::LynxProbeExt for LynxSession {
     fn lynx_mikey_view(&self) -> Result<LynxMikeyView, DebugError> {
         self.lynx_mikey_panels()
     }
+
+    fn set_lynx_mikey_history(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_mikey_panels();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::MIKEY_PANELS);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn lynx_scb_inspection(&self) -> bool {
+        self.lynx_collectors()
+            .contains(LynxCollectorFlags::SCB_INSPECTOR)
+    }
+
+    fn set_lynx_scb_inspection(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_scb_inspector();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::SCB_INSPECTOR);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn lynx_scb_view(&self) -> Result<Vec<LynxScbLaunch>, DebugError> {
+        if !self.lynx_scb_inspection() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(self
+            .lynx_scb_launches()
+            .map(|launches| launches.iter().cloned().collect())
+            .unwrap_or_default())
+    }
 }
 
 impl Probe for LynxSession {

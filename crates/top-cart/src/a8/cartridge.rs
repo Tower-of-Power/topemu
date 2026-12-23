@@ -181,6 +181,12 @@ impl Cartridge {
         true
     }
 
+    /// The ROM as the board addresses it, with any ROM patches applied.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     #[must_use]
     pub const fn scheme(&self) -> Scheme {
         self.scheme

@@ -378,7 +378,7 @@ impl GameDrive {
     /// Offset into the memory of `offset` bytes from `$800000`.
     fn locate(&self, offset: u32) -> Option<usize> {
         let offset = offset as usize;
-        let bank = *self.state.pages.get(offset / PAGE_LEN)?;
+        let bank = *self.state.pages.as_slice().get(offset / PAGE_LEN)?;
         Some(usize::from(bank) * PAGE_LEN + offset % PAGE_LEN)
     }
 
@@ -426,9 +426,9 @@ impl GameDrive {
         let state = &self.state;
         match address {
             CONTROL => Some(
-                u16::from(state.line) * LINE
-                    | u16::from(state.full) * FULL
-                    | u16::from(state.exchange_until.is_some()) * BUSY,
+                (u16::from(state.line) * LINE)
+                    | (u16::from(state.full) * FULL)
+                    | (u16::from(state.exchange_until.is_some()) * BUSY),
             ),
             DATA => Some(u16::from(state.latch)),
             gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),
@@ -522,11 +522,11 @@ impl GameDrive {
 
     fn response(&self, index: usize) -> Option<u8> {
         match self.state.command {
-            VERSION_COMMAND => self.versions.get(index).copied(),
+            VERSION_COMMAND => self.versions.as_slice().get(index).copied(),
             BLOCK_COMMAND => match index.checked_sub(2) {
                 None => {
                     let len = u16::try_from(self.gdbios.len()).ok()?;
-                    len.to_be_bytes().get(index).copied()
+                    len.to_be_bytes().as_slice().get(index).copied()
                 }
                 Some(at) => self.gdbios.get(at).copied(),
             },

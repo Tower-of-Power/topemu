@@ -285,7 +285,7 @@
 //! 3. Ports 4 and above belong to memory devices. Each 3851 has four port
 //!    addresses chosen by its mask: two I/O ports, an interrupt control port
 //!    and a timer, the last two write-only: see [`Psu3851`]. The 3853 uses
-//!    `0C`–`0F`; it is not in this crate yet.
+//!    `0C`–`0F`: see [`Smi3853`].
 //!
 //! # Known unknowns
 //!
@@ -321,13 +321,19 @@ mod alu;
 mod backplane;
 mod cpu;
 mod decode;
+mod disasm;
+mod interrupt;
 mod psu;
 mod romc;
 mod sequence;
+mod smi;
 
 pub use alu::{ARITHMETIC, CARRY, ICB, OVERFLOW, SIGN, ZERO};
 pub use backplane::{AddressRegisters, BusUse};
 pub use cpu::{Bus, Cycle, F3850, Inputs, Registers, Snapshot};
 pub use decode::{DECODE, Op, Reg, decode};
+pub use disasm::Instruction;
+pub use interrupt::{InterruptLogic, SOURCE_EXTERNAL, SOURCE_NONE, SOURCE_TIMER};
 pub use psu::{Psu3851, PsuMask, PsuPins, PsuState, ROM_LEN};
 pub use romc::{CycleLength, Romc};
+pub use smi::{Smi3853, SmiPins, SmiState};

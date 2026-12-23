@@ -136,6 +136,7 @@ pub struct GbaFirmware {
     pub bytes: Box<[u8]>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent host flags, none of them guest state.
 pub struct GbaSession {
     system: System<Gba>,
     image_sha1: [u8; 20],
@@ -164,6 +165,8 @@ pub struct GbaSession {
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
     saves_detached: bool,
+    /// The player was told that the save is detached.
+    detach_told: bool,
     retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
@@ -257,6 +260,7 @@ impl GbaSession {
             recording: None,
             replay: None,
             saves_detached: false,
+            detach_told: false,
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
@@ -324,6 +328,19 @@ impl GbaSession {
             && self.capture.field.is_none()
             && self.replay.is_none())
         .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+    }
+
+    /// The notice that battery writes stopped, once per session. A cartridge
+    /// with neither a save chip nor a clock gives none.
+    pub fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        if !self.saves_detached
+            || self.detach_told
+            || (self.system.gba_backup_bytes().is_empty() && self.system.gba_rtc().is_none())
+        {
+            return None;
+        }
+        self.detach_told = true;
+        Some(crate::save_notice::detached(self.cut().into()))
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.

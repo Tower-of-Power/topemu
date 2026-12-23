@@ -871,6 +871,7 @@ impl Chips {
         self.mix_before::<H, PRO>(hooks, at);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn mix_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         #[cfg(feature = "serial-measurement")]
         if let Some(work) = &mut self.console.work {
@@ -1288,22 +1289,18 @@ impl Chips {
         let _scope = hooks.scope(Stage::Svp);
         let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
         let mut used_hack = false;
-        let mut count = 0;
-        while svp.next_edge().edge < before {
+        let batch = svp.run(before, overlay, |request| {
+            let granted = view.svp_available(request.resource, request.at.edge);
+            used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
+            granted
+        });
+        if batch.missing_irom {
+            // The DSP stays on the edge that needed the missing word.
             let at = svp.next_edge().edge;
-            let event = svp.clock_with_irom_overlay(before, overlay, |request| {
-                let granted = view.svp_available(request.resource, at);
-                used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
-                granted
-            });
-            count += 1;
-            if matches!(event, top_svp::Event::MissingIrom { .. }) {
-                self.console.error = Some((at, RenderError::DisabledHacks(hack)));
-                break;
-            }
-            used_hack |= svp.using_cartridge_boot() && event == top_svp::Event::Reset;
+            self.console.error = Some((at, RenderError::DisabledHacks(hack)));
         }
-        hooks.work(Stage::Svp, count);
+        used_hack |= batch.reset && svp.using_cartridge_boot();
+        hooks.work(Stage::Svp, batch.edges);
         if used_hack {
             self.console.observation |= hack.legacy_bits() & !self.console.timing.hacks;
             self.console.timing.hacks |= hack.legacy_bits();
@@ -2026,6 +2023,7 @@ impl Devices<3> for Chips {
         self.before_board_samples::<_, false>(hooks, at);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
         let at = edges.at();
         #[cfg(test)]
@@ -2439,7 +2437,7 @@ impl Devices<3> for Chips {
                 debug_assert!(accepted);
             }
             Target::VdpStatus if req.kind.is_write() => {
-                self.console.control_effect(hooks, req, time)
+                self.console.control_effect(hooks, req, time);
             }
             Target::VdpDebug if req.kind.is_write() => {
                 let word = bus_word(req);

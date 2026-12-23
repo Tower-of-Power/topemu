@@ -3339,6 +3339,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-coleco"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-content"
 version = "0.1.0"
 dependencies = [
@@ -3772,6 +3779,7 @@ version = "0.1.0"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
+ "tempfile",
  "top-arm",
  "top-bus",
  "top-clio",
@@ -3878,6 +3886,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-movie"
+version = "0.1.0"
+dependencies = [
+ "top-workbench",
+]
+
+[[package]]
 name = "top-mpeg1"
 version = "0.1.0"
 dependencies = [
@@ -3951,6 +3966,13 @@ name = "top-ngp"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-state",
+]
+
+[[package]]
+name = "top-odyssey"
+version = "0.1.0"
+dependencies = [
  "top-state",
 ]
 

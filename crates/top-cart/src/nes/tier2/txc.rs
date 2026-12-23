@@ -199,7 +199,7 @@ impl Tier2Board {
             return;
         }
         let pins = to_pins(mapper, value);
-        let adder = adder(mapper);
+        let counted = adder(mapper);
         match addr & 0xe103 {
             0x4100 => {
                 let low = if regs.mode & INCREMENT != 0 {
@@ -214,13 +214,13 @@ impl Tier2Board {
                 } else {
                     regs.outer
                 };
-                regs.outer = (high & !adder) | (low & adder);
+                regs.outer = (high & !counted) | (low & counted);
             }
             0x4101 => regs.mode = (regs.mode & !INVERT) | (pins & 1),
             0x4102 if is_jv001(mapper) => regs.select = pins,
             0x4102 => {
-                regs.select = pins & adder;
-                regs.outer = (regs.outer & adder) | (pins & !adder);
+                regs.select = pins & counted;
+                regs.outer = (regs.outer & counted) | (pins & !counted);
             }
             0x4103 => regs.mode = (regs.mode & !INCREMENT) | ((pins & 1) << 1),
             _ => {}

@@ -914,7 +914,7 @@ impl DotCells {
             dot,
             period,
             cell: cells(tick, period),
-            step: dot.is_multiple_of(period).then(|| dot / period),
+            step: (dot % period == 0).then(|| dot / period),
         }
     }
 

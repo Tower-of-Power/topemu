@@ -158,6 +158,7 @@ pub(crate) fn find(
 /// The order to try `images` in: those named like a missing disc, then those
 /// nearest the cartridge, then by path. The first match is used, so copies of
 /// one disc always give the same choice.
+#[allow(clippy::similar_names)]
 fn ordered(
     source: &Source,
     members: &[PairedDisc],

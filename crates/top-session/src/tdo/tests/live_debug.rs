@@ -433,10 +433,38 @@ fn a_claim_refuses_the_debugger_and_still_pauses() {
 }
 
 #[test]
+fn the_play_profile_refuses_the_debugger_and_runs_on() {
+    let mut session = TdoSession::boot(
+        TdoConfig::default().with_execution(TdoExecutionProfile::Play),
+        fixture_firmware(0),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap();
+    let refused = Some(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
+    let rule = Rule {
+        source: ARM60,
+        selector: RuleSelector::Instruction { pc: ROM },
+    };
+    let into = StepUnit::Instruction { master: ARM60 };
+    assert_eq!(session.set_rule(rule).err(), refused);
+    assert_eq!(session.step(into).err(), refused);
+    assert_eq!(session.registers(ARM60).err(), refused);
+    assert_eq!(session.record_portfolio_swi(true).err(), refused);
+    assert!(!session.armed());
+    assert_eq!(session.pause().unwrap(), session.cut());
+    assert_eq!(
+        field(&mut session, &mut Output::default()),
+        RunOutcome::FrameDone
+    );
+}
+
+#[test]
 fn prediction_does_not_stop_and_rules_outlive_a_reset() {
     // This program stores to SRAM in the odd field, so the field predicted
     // after the first one reaches the store before the retained timeline does.
-    let mut session = boot(0, None, None, 1);
+    let mut session = super::boot(0, None, None, 1);
     session.set_run_ahead(NonZeroU8::new(1)).unwrap();
     let id = break_at(&mut session, 0x18);
     run(&mut session, ExecutionPhase::Retained);

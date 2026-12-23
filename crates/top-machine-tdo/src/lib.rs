@@ -50,6 +50,8 @@ mod opt_tests;
 #[cfg(test)]
 mod pbus_tests;
 #[cfg(test)]
+mod play_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod video_tests;
@@ -72,7 +74,7 @@ pub use bus::{
 pub use config::{
     DEFAULT_SEED, KANJI_TRIMMED_LEN, ROM_LEN, TdoAsic, TdoBootError, TdoCdSpeed,
     TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError, TdoConfig,
-    TdoFirmware, TdoFirmwareClass, TdoProfile, qualified_tdo_cd_speeds,
+    TdoExecutionProfile, TdoFirmware, TdoFirmwareClass, TdoProfile, qualified_tdo_cd_speeds,
     tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification, validate_tdo_cd_speed,
 };
 pub use ext::{TdoDebugExt, TdoExt, TdoStateExt};

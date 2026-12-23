@@ -323,6 +323,7 @@ fn stamp_events(m: &mut System<MdCd>) -> Vec<bool> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
     use crate::DiagnosticMachine as _;
 

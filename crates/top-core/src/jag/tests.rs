@@ -6,13 +6,15 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
+    Board, BootError, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware, Jag,
+    OPEN_BOOT_SHA1, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
     device::Signals,
     firmware::Image,
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
+    open_boot,
 };
 use crate::{
     Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
@@ -521,7 +523,7 @@ fn headerless_upload() -> Vec<u8> {
     image
 }
 
-fn headerless_system() -> System<Jag> {
+fn headerless_system_with(execution: super::ExecutionProfile) -> System<Jag> {
     let firmware = firmware(Profile::default());
     let executable = Executable::headerless(&headerless_upload()).unwrap();
     let sideload = Sideload::new(&firmware, executable, 0x00e0_0120).unwrap();
@@ -530,9 +532,46 @@ fn headerless_system() -> System<Jag> {
         sideload,
         0,
         NonZeroU64::MIN,
-        super::JagOptions::default(),
+        super::JagOptions {
+            execution,
+            ..Default::default()
+        },
     )
     .unwrap()
+}
+
+fn headerless_system() -> System<Jag> {
+    headerless_system_with(super::ExecutionProfile::Exact)
+}
+
+#[test]
+fn an_upload_in_the_window_starts_again_after_a_reset() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut sys = headerless_system_with(execution);
+        let mut saved = vec![0; 128];
+        saved[..2].copy_from_slice(&[0xbe, 0xef]);
+        assert!(sys.jag_seed_save(SaveKind::Cartridge, &saved));
+        let s = sys.jag_timebase().system_period().get();
+        let cut = |sys: &System<Jag>, ticks: u64| sys.jag_turn_cut(Time::jag(ticks * s)).unwrap();
+
+        let end = cut(&sys, 2000).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        assert_eq!(&sys.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+
+        let reset = cut(&sys, 2100);
+        assert!(sys.jag_schedule_reset(reset));
+        let end = cut(&sys, 2120).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(!sys.jag_sideload_applied(), "the boot ROM runs first");
+        let end = cut(&sys, 4100).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        let save = sys.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!(save.bytes, saved);
+    }
 }
 
 #[test]
@@ -551,7 +590,7 @@ fn a_headerless_image_runs_from_the_cartridge_window_and_keeps_an_eeprom() {
     run(&mut plain, &mut Play, end);
     let mut expected = plain.jag_dram().to_vec();
     expected[0x2000..0x2002].copy_from_slice(&[0x12, 0x34]);
-    assert!(dense.jag_dram() == expected);
+    assert_eq!(dense.jag_dram(), expected);
 
     let split = 300 * s + 1;
     let mut sliced = headerless_system();
@@ -702,7 +741,7 @@ fn a_skunkboard_is_another_machine_and_starts_from_its_saved_flash() {
     assert!(!board.jag_seed_save(super::SaveKind::Cartridge, &flash[1..]));
     assert!(board.jag_seed_save(super::SaveKind::Cartridge, &flash));
     let save = board.jag_save_image(super::SaveKind::Cartridge).unwrap();
-    assert!(save.bytes == flash);
+    assert_eq!(save.bytes, flash);
 
     // Memory Track is a cartridge of its own.
     firmware = self::firmware(Profile {
@@ -1683,7 +1722,7 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
                 start(&mut sys);
                 sys
             };
-            let [mut plain, mut measured] = [boot(), boot()];
+            let (mut plain, mut measured) = (boot(), boot());
             let end = 8192 * plain.jag_timebase().system_period().get();
             run(&mut plain, &mut Play, end);
             let cells = core::array::from_fn(|_| core::cell::Cell::default());
@@ -1796,6 +1835,112 @@ fn firmware_missing_role_diagnostic_names_selection() {
     .err()
     .unwrap();
     assert!(alloc::format!("{err}").contains("jag-console-boot (Model M, 131072 bytes"));
+}
+
+/// The role that stops a resolution without a wave image, or the refusal.
+fn console_verdict(board: Board, console: Console, bytes: Option<&[u8]>) -> BootError {
+    let profile = Profile {
+        board,
+        ..Profile::default()
+    };
+    Firmware::resolve(profile, console, Expansion::Retail, bytes, None, None)
+        .err()
+        .unwrap()
+}
+
+#[test]
+fn the_topemu_boot_rom_is_bundled_and_only_matches_its_own_class() {
+    let image = open_boot::image();
+    let pinned = include_str!("../../../../firmware/jag-open/sha256");
+    let digest = alloc::format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&image));
+    assert_eq!(pinned.split_whitespace().next(), Some(digest.as_str()));
+    assert_eq!(
+        alloc::format!("{:x}", <sha1::Sha1 as sha1::Digest>::digest(&image)),
+        OPEN_BOOT_SHA1
+    );
+
+    let accepted = |error: BootError| {
+        matches!(
+            error,
+            BootError::Image {
+                role: super::Role::Wave,
+                ..
+            }
+        )
+    };
+    let refused = |error: BootError, wanted: super::Role| matches!(error, BootError::Image { role, found: Some(_), .. } if role == wanted);
+    let cart = Board::Cart;
+    assert!(accepted(console_verdict(cart, Console::TopEmu, None)));
+    assert!(accepted(console_verdict(
+        cart,
+        Console::TopEmu,
+        Some(&image)
+    )));
+    let other = vec![0xff; image.len()];
+    assert!(refused(
+        console_verdict(cart, Console::TopEmu, Some(&other)),
+        super::Role::Console
+    ));
+    assert!(accepted(console_verdict(cart, Console::Open, Some(&other))));
+    for (board, console, bytes) in [
+        (cart, Console::Open, Some(image.as_slice())),
+        (Board::Cd, Console::TopEmu, None),
+        (Board::Cd, Console::Open, Some(other.as_slice())),
+    ] {
+        assert!(matches!(
+            console_verdict(board, console, bytes),
+            BootError::Pairing { .. }
+        ));
+    }
+}
+
+#[test]
+fn boot_rom_classes_keep_their_identity_numbers() {
+    let classes = [
+        Console::SeriesK,
+        Console::ModelM,
+        Console::Stubulator93,
+        Console::Stubulator94,
+        Console::Open,
+        Console::TopEmu,
+    ];
+    assert_eq!(classes.map(|class| class as u8), [0, 1, 2, 3, 4, 5]);
+    assert!(!super::sideload::development(Console::TopEmu));
+}
+
+#[test]
+#[ignore = "runs about one emulated second"]
+fn the_topemu_boot_rom_starts_a_cartridge() {
+    // Stores SR, SSP and the vector at $100, then a marker. All bytes authored
+    // for this test. The header asks for a 32-bit bus and a short start.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x04, // MOVE.W SR,$100004
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x08, // MOVE.L SP,$100008
+        0x33, 0xfc, 0x58, 0x07, 0x00, 0x10, 0x00, 0x0c, // MOVE.W #$5807,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000];
+    image[0x400..0x404].fill(4);
+    image[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+    image[0x408..0x40c].copy_from_slice(&1_u32.to_be_bytes());
+    image[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+    let mut firmware = firmware(Profile::default());
+    firmware.console = Image::new(&open_boot::image());
+    firmware.console_class = Console::TopEmu;
+    let cartridge = Cartridge::parse(&image, CartridgeFormat::J64).unwrap();
+    let mut system =
+        System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+    assert!(system.jag_uses_open_boot());
+    let second = 26_590_906 * system.jag_timebase().system_period().get();
+    run(&mut system, &mut Play, second);
+
+    let result = &system.jag_dram()[0x10_0000..0x10_000e];
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..6], [0x20, 0x00]);
+    assert_eq!(result[8..12], 0x4000_u32.to_be_bytes());
+    assert_eq!(result[12..], [0x58, 0x07]);
 }
 
 #[test]

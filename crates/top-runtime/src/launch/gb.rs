@@ -1407,6 +1407,10 @@ impl RuntimeSession for GbDesktop {
         Some((write.id(), write.into_bytes()))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_save_notice()
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.session.acknowledge_save(id, ack);
     }

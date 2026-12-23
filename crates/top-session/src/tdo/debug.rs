@@ -26,7 +26,7 @@ use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::ops::RangeInclusive;
 
 use top_core::tdo::{
-    DRAM_LEN, VRAM_LEN,
+    DRAM_LEN, TdoExecutionProfile, VRAM_LEN,
     debug::{
         Access, Cpu, DebugState, Error, Issue, Phase, RamBlock, Rule as MachineRule, Space, Step,
         Stop,
@@ -43,7 +43,7 @@ use top_host_api::{
 };
 use top_probe::tdo as decode;
 
-use super::{TdoSession, cdl, writers::Writers};
+use super::{TDO_PLAY_PROFILE_DEBUG_REFUSAL, TdoSession, cdl, writers::Writers};
 use crate::debug::{
     STEP_FIELDS,
     cdl::PhysicalCdl,
@@ -141,9 +141,9 @@ pub(super) struct LiveDebug {
 }
 
 impl LiveDebug {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(execution: TdoExecutionProfile) -> Self {
         Self {
-            state: Box::new(DebugState::new(false)),
+            state: Box::new(DebugState::new(false, execution)),
             rules: Vec::new(),
             trace: None,
             cdl: None,
@@ -245,6 +245,7 @@ pub(super) fn record(trace: &mut TraceBuffer, issue: Issue) {
 fn map_error(error: &Error) -> DebugError {
     match error {
         Error::Integrity => DebugError::Refused,
+        Error::PlayProfile => DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL),
         Error::InvalidRule | Error::InvalidTarget => DebugError::InvalidTarget,
         Error::UnknownRule => DebugError::UnknownRule,
         Error::Unavailable | Error::State(_) => DebugError::Unavailable,
@@ -398,6 +399,9 @@ impl TdoSession {
     pub(super) fn admit_debug(&self) -> Result<(), DebugError> {
         if self.integrity_mode() {
             return Err(DebugError::Refused);
+        }
+        if self.settings.execution == TdoExecutionProfile::Play {
+            return Err(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
         }
         Ok(())
     }

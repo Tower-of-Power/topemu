@@ -64,6 +64,14 @@ shell-menu-rom-hacks = ROM ハック…
 shell-menu-apply-patch-file = パッチファイルを適用…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
+# Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
+shell-menu-record-movie = ここからムービーを記録
+# Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
+shell-menu-stop-movie = ムービーを停止して保存
+# Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
+shell-menu-stop-playback = ムービーの再生を停止
+# Context: Tools menu item. Asks for a movie file and plays it on the running game. Room: ~28 characters.
+shell-menu-play-movie = ムービーを再生…
 
 ## Status line chips (UX-A2).
 
@@ -107,6 +115,36 @@ shell-notice-patched-rom-exported = { $file } をエクスポートしました
 shell-notice-patched-rom-original = 別のファイルを選んでください。これは元のゲームです。
 # Context: Notice when Export patched ROM ended without a result. Room: one or two lines.
 shell-notice-patched-rom-stopped = パッチ適用済み ROM は保存されませんでした。エクスポートが中断されました。
+# Context: Notice after a movie recording ended; $file is the file name. Room: one or two lines.
+shell-notice-movie-saved = ムービーを保存しました: { $file }
+# Context: Error when a movie recording could not be written; $error is the reason. Room: one or two lines.
+shell-notice-movie-not-saved = ムービーは保存されませんでした: { $error }
+# Context: Error when the game refuses to record or play a movie, or refuses a command during one; $reason is an English phrase. Room: one or two lines.
+shell-notice-movie-refused = ムービー: { $reason }
+# Context: Title of the dialog when a movie stops before its end. Room: ~40 characters.
+shell-notice-movie-stopped = ムービーが停止しました
+# Context: Notice at the end of a movie that matched everywhere. Room: one line.
+shell-notice-movie-reproduced = ムービーが終了しました。ゲームは一致しました。
+# Context: Notice at the end of a movie; $turn is the field of the first difference. Room: one line.
+shell-notice-movie-ended-diverged = ムービーが終了しました。最初の相違はフィールド { $turn } です。
+# Context: Notice at the end of a movie that could not be confirmed. Room: one line.
+shell-notice-movie-ended-unchecked = ムービーが終了しました。結果は確認されていません。
+# Context: Follows the notice at the end of a movie. The game runs without the save file. Room: two lines.
+shell-notice-movie-go-on = 再開するとそのまま遊べます。セーブファイルは、ゲームをもう一度起動するまで使われません。
+# Context: Dialog line when the game went another way than the movie, seen at field $turn. Room: one line.
+shell-notice-movie-diverged = フィールド { $turn } で、ゲームがムービーと一致しません。
+# Context: Dialog line; $turn is the last field where game and movie agreed. Room: one line.
+shell-notice-movie-last-match = 最後に一致したのはフィールド { $turn } です。
+# Context: Dialog line when game and movie never agreed. Room: one line.
+shell-notice-movie-never-matched = 一度も一致しませんでした。
+# Context: Last dialog line: what resuming does. Room: one line.
+shell-notice-movie-diverged-go-on = 再開すると、残りを比較せずに再生します。
+# Context: Dialog line when the game refused an input of the movie at field $turn; $error is technical. Room: two lines.
+shell-notice-movie-event-refused = フィールド { $turn } で、ゲームがムービーの入力を拒否しました: { $error }
+# Context: Reason why a movie cannot play on the running game. Room: one line.
+shell-notice-movie-not-here = このゲームではムービーを再生できません
+# Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
+shell-notice-movie-unreadable = ファイルはムービーとして読み込めません ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
 shell-notice-both-failed = 両方の画面: 実行できませんでした。{ $error }
 # Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
@@ -631,6 +669,24 @@ shell-chip-debug-modified-description = 外部からのデバッグ編集でこ�
 shell-chip-debugger-armed = DBG
 # Context: Description of the DBG chip. Room: one sentence.
 shell-chip-debugger-armed-description = デバッガーが待機中です。ブレークポイントやステップでゲームが停止します。
+# Context: Status line chip while a movie records; $turn counts the recorded fields. Room: ~12 characters.
+shell-chip-movie = REC { $turn }
+# Context: Description of the movie chip; $turn is the number of recorded fields and $rerecords how often the player went back and recorded again. Room: two lines.
+shell-chip-movie-description = ムービーを記録中: { $turn } フィールド、追記 { $rerecords } 回。選択すると停止して保存します。
+# Context: Added to the description of the movie chip after a debugger write. Room: one sentence.
+shell-chip-movie-tainted = この記録中にデバッガーがゲームを変更しました。
+# Context: Status line chip while a movie plays; $turn counts the fields played. Room: ~12 characters.
+shell-chip-movie-playing = PLAY { $turn }
+# Context: Description of the chip while a movie plays; $turn of $end fields, $rerecords how often it was recorded again. Room: two lines.
+shell-chip-movie-playing-description = ムービーを再生中: { $end } フィールド中 { $turn }、追記 { $rerecords } 回。選択すると停止します。
+# Context: Status line chip while the game is paused at the end of a movie. Room: ~12 characters.
+shell-chip-movie-ended = 終了
+# Context: Description of that chip; $end is the number of fields. Room: one sentence.
+shell-chip-movie-ended-description = ムービーは { $end } フィールドで終了しました。再開するとそのまま遊べます。
+# Context: Added to the description of the movie chip after the game went another way than the movie. Room: one sentence.
+shell-chip-movie-diverged = ゲームがムービーと異なる動きをしました。
+# Context: Added to the description of the movie chip when the game is not compared with the movie. Room: one sentence.
+shell-chip-movie-unchecked = ゲームはムービーと比較されていません。
 # Context: Status line chip: how much rewind history is kept; $seconds has one decimal. Room: ~20 characters.
 shell-chip-rewind = 巻き戻し { $seconds } 秒
 # Context: Status line chip while rewinding: the history left; $seconds has one decimal. Room: ~20 characters.

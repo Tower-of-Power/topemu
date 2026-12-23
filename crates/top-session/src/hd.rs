@@ -256,7 +256,7 @@ mod tests {
         };
         let plain = run("2x", None);
         let profiled = run("2x", Some(hooks));
-        assert!(plain == profiled);
+        assert_eq!(plain, profiled);
         assert!(VDP.load(Ordering::Relaxed) > 0);
     }
 }

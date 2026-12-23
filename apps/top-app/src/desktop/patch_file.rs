@@ -93,6 +93,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
+#[allow(clippy::similar_names)]
 fn apply(target: &Target, config: &Config, path: &Path) -> io::Result<Applied> {
     if !launch::is_single_rom(&target.source) {
         return Err(io::Error::other(t!("shell-notice-patch-not-one-rom")));

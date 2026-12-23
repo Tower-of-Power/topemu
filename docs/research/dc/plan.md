@@ -27,7 +27,7 @@ development units.
 |---|---|---|
 | D1 | The contract reference is Flycast, including its exact software renderer for pictures; MAME's console driver is the second opinion for the drive and the AICA; WashingtonDC is the divergence arbiter where it runs the title. Read only by research agents in later sessions. | redream or Demul: closed. MAME as the contract: incomplete and far from real time, so behaviour of whole titles cannot be compared. |
 | D2 | The SH-4 is a new chip crate, `top-sh7750`, named after the manual's part group as `top-sh7604` is. It carries its own decode table and semantics written from the SH-4 manual. Sharing the integer subset with `top-sh7604` is a later ticket (SH4-26) that lands only if it changes neither the behaviour nor the speed of the SH-2. | A generic `top-superh` that both processors instantiate now: it would rewrite a crate that is under active speed work for the 32X, for about 140 small functions of saving. Extending `top-sh7604`: the pipeline, exceptions, FPU, MMU and on-chip modules are all different. |
-| D3 | Exact executes one instruction at a time with the manual's issue-rate and latency figures summed into a cycle count per instruction (no pipeline simulation, no cache model at first). The cache is modelled only where programs can see it: the store queues, the operand-cache RAM mode, MOVCA.L and the cache-block instructions as functional operations. | A pipeline- and cache-exact SH-4: no public test shows a title needs it; it would cost the reference its usability. Left open by unknown U-5203. |
+| D3 | Exact executes one instruction at a time with the manual's issue-rate and latency figures summed into a cycle count per instruction (no pipeline simulation, no cache model at first). The cache is modelled only where programs can see it: the store queues, the operand-cache RAM mode, MOVCA.L and the cache-block instructions as functional operations. | A pipeline- and cache-exact SH-4: no public test shows a title needs it; it would cost the reference its usability. Left open by unknown U-5204. |
 | D4 | The MMU is complete in Exact from the first cut: UTLB, ITLB, ASID, the four page sizes, the miss, protection and initial-write exceptions, LDTLB, and the store-queue translation. | Adding it when a title needs it: Windows CE titles and several others need it, and the fast engines must be designed around translation from the start. |
 | D5 | Time: three independent domains related by exact rationals: the SH-4 domain (bus clock 100 MHz as the tick; a CPU clock is half a tick), the video domain (27 MHz), the audio domain (33.8688 MHz). The crystals are assumed independent until U-5280 says otherwise. | One tick for all three: their common rate does not fit a session in 64 bits comfortably. A CPU-clock tick: every device on the bus counts bus clocks. |
 | D6 | Holly is two crates. `top-holly` holds what the SH-4 sees: registers, the tile accelerator, the sync generator, the system bus (interrupts, DMA, Maple transport, G1, G2). `top-pvr2` holds the renderer: region array walk, ISP, TSP, texture decode. The renderer's input is a frozen snapshot (registers, the parameter and region memory, the textures it touches), so it can run on another thread and so a GPU renderer can take the same input. | One crate: the GPU renderer and the comparison tool would depend on the bus-facing half. |
@@ -63,10 +63,31 @@ development units.
 | `top-gfx` and a Metal backend | shared | 3D draw path for the GPU renderer (KERNEL-GAP G3). | gap |
 | network crates | chip | Modem data pump, RTL8139 and its bridge (later group NET). | later |
 
-Dependencies follow the lint: chip crates depend on foundation crates only
-(`top-pvr2` does not depend on `top-holly`: the snapshot type lives in
-`top-pvr2` and `top-holly` fills it); `top-dc` on the chip crates;
-`top-machine-dc` on all of them and on `top-core`.
+Dependencies follow the lint: chip crates depend on foundation crates only;
+`top-dc` on the chip crates; `top-machine-dc` on all of them and on
+`top-core`.
+
+Open point of D6, for the integration step. Neither `top-holly` nor
+`top-pvr2` may depend on the other, yet both need the parameter, region,
+object-list and texture formats: the tile accelerator to size and bin
+parameters, the renderer to read them back. The skeleton put those formats in
+`top-holly` (`ta`, `region`, `texture`). When `top-pvr2` is created (PVR-01)
+one of these must be chosen: (a) the formats move to `top-pvr2` and the
+machine crate hands the tile accelerator the few size rules it needs; (b) a
+small format-only chip crate that both use, if the lint gains that edge;
+(c) one crate after all, with the renderer behind a module boundary and the
+snapshot as its only input. The author's preference is (b), then (c).
+
+### Skeleton state after the run of 2026-12-23
+
+Merged, never compiled, none a workspace member: `top-sh7750` (register
+model, exception model, decode table, register-only semantics, on-chip
+register map: SH4-01..03 and part of SH4-04, SH4-05), `top-holly` (HOL-01,
+HOL-02, the data half of HOL-03), `top-maple` (MPL-01, MPL-03, data half of
+MPL-04), `top-gdrom` (GD-01), `top-aica` (AICA-01), `top-dc` (BRD-01). Not
+started: `top-pvr2`, `top-machine-dc`. Each crate's first ticket after
+integration is a compile-and-clippy pass and the re-read of its "recalled"
+tables (R-01, R-02, R-04, R-05, R-06).
 
 ## Foundations needed from the shared architecture
 
@@ -157,7 +178,7 @@ at the end are not counted.
 | SH4-07 | Interpreter: system control, bank switching, SR write rules, SLEEP | M | SH4-03 |
 | SH4-08 | FPU: single precision arithmetic, compare, conversion, FPSCR flags and enables | L | SH4-02 |
 | SH4-09 | FPU: double precision, FCNVSD / FCNVDS, FSCHG, FRCHG, 64-bit FMOV | L | SH4-08 |
-| SH4-10 | FPU: FIPR, FTRV, FSCA, FSRRA, FMAC; denormals (U-5201, U-5202) | L | SH4-08, R-02 |
+| SH4-10 | FPU: FIPR, FTRV, FSCA, FSRRA, FMAC; denormals (U-5201, U-5205) | L | SH4-08, R-02 |
 | SH4-11 | FPU exceptions and the disabled-FPU exceptions | M | SH4-08 |
 | SH4-12 | Exception entry and RTE; interrupts with IMASK and BL; reset kinds | M | SH4-03 |
 | SH4-13 | MMU: TLB structures, translation, ASID, page sizes | L | K-10 |
@@ -188,7 +209,7 @@ at the end are not counted.
 | HOL-07 | Tile accelerator: input state machine, list types, list-end interrupts | L | HOL-02 |
 | HOL-08 | Tile accelerator: strip binning into tile object lists, block allocation and linking, limits | L | HOL-07 |
 | HOL-09 | Tile accelerator: clipping to the global and user tile clip; sprites; modifier volumes | M | HOL-08 |
-| HOL-10 | Tile accelerator: list continuation, list initialisation, error interrupts (U-5227) | M | HOL-08 |
+| HOL-10 | Tile accelerator: list continuation, list initialisation, error interrupts (U-5224) | M | HOL-08 |
 | HOL-11 | YUV converter input | M | HOL-07 |
 | HOL-12 | Direct texture path and PVR DMA | M | HOL-06 |
 | HOL-13 | Channel-2 DMA and sort DMA | M | SH4-19, HOL-07 |

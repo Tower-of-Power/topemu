@@ -2,15 +2,15 @@
 system: tdo
 component: "Open boot ROM, resident services"
 question: "In what form does the resident system-information service return a value for a tag, and what must the three ROM-component services return when the ROM holds no components?"
-impact: medium
-impact_note: "without it the open ROM answers every tag with the kernel default, which reports a 50 Hz field frequency and a ROM filesystem that does not exist"
+impact: resolved
+impact_note: "answered in the boot specification, sections 4.2 and 6"
 filed_from: "open boot ROM, [firmware/tdo-open](../../firmware/tdo-open/README.md) (issue #905)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3889 — Reply form of the resident services
 
 - System — `tdo`
-- Impact — medium
+- Impact — resolved
 - Source and contract — [boot specification](../specs/3do-open-firmware-boot.md) §6, #905, M-3DO epic #422
 
 ## Question
@@ -23,12 +23,12 @@ The specification says that the open ROM should answer 60 for tag `0x10001` and 
 
 ## What the references say
 
-The [boot specification](../specs/3do-open-firmware-boot.md) §6 is the only text the implementer may read, and it does not say. Its author read the vendor source and can amend it.
+Answered. The [boot specification](../specs/3do-open-firmware-boot.md) §6 now gives the reply form of slot 3 (the answer is in R0, the buffer is extra data for some tags) and the results of slots 7 to 9 (0 when there is no such component). §4.2 confirms the version bytes at `0x94` and `0x95`. The basis is the vendor source, cited there.
 
-## How it could be settled
+## How it was settled
 
-An amendment of §6 with the reply form of slot 3 for a word value and for the platform answer, and with the result of slots 7 to 9 that the kernel takes as "no such component".
+By reading the vendor source on the specification side. No console measurement was made.
 
 ## Current implementation choice
 
-Slots 3 and 4 return `0xFFFFFFFF` for every tag, which selects the kernel's defaults. Slots 7 to 9 return 0.
+The ROM follows §6. Slot 3 returns 60 for tag `0x10001` and 0 for tag `0x30002`, without writing the buffer, and `0xFFFFFFFF` for every other tag. Slot 4 returns `0xFFFFFFFF` for every tag. Slots 7 to 9 return 0.

@@ -114,6 +114,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// be powered on while one forms. Resume goes last, so a slow slot read
     /// cannot make the game play unseen. No game is held for this one, so a
     /// core that has gone by then is simply refused.
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
     fn assemble_screen_two(
         &mut self,
         built: Built,

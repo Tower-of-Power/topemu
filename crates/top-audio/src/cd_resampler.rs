@@ -181,7 +181,9 @@ impl CdResampler {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::vec::Vec;
 
     /// Run the source and the grid in emulated time order: pair `k` at
     /// `k * 160` and output `n` at `n * 147`, in units of 1 / 7,056,000 s.
@@ -200,7 +202,11 @@ mod tests {
             .collect()
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::float_arithmetic
+    )]
     fn sine(hz: f64) -> impl FnMut(u64) -> [i16; 2] {
         move |index| {
             let level = (10_000.0 * (std::f64::consts::TAU * hz * index as f64 / 44_100.0).sin())
@@ -210,7 +216,7 @@ mod tests {
     }
 
     /// Amplitude of the `hz` component of the left side, after the start.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
     fn amplitude(output: &[[i32; 2]], hz: f64) -> f64 {
         let settled = &output[4800..];
         let (mut real, mut imaginary) = (0.0, 0.0);

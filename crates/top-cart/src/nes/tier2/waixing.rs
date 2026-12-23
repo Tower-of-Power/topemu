@@ -246,7 +246,7 @@ impl Tier2Board {
                 } else {
                     regs.outer
                 };
-                let bank = (high << 4) | (regs.prg[0] & 12) | low;
+                let bank = (high << 4) | (regs.prg[0] & 0x0c) | low;
                 usize::from(bank) * 32 * KIB + usize::from(addr & 0x7fff)
             }
         };

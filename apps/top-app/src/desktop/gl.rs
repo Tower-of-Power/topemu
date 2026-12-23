@@ -304,7 +304,7 @@ impl<T: Send + 'static> Builds<T> {
 
 /// Make the window's context on the main thread, and build `preset` with it
 /// on a helper thread at `size`.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn compile(
     window: &Window,
     preset: &'static str,

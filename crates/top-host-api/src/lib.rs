@@ -22,7 +22,8 @@ pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
 pub use debug::*;
 pub use entries::{
-    IntegrityClaim, cheat_entry, entry_list, entry_list_with, patch_entry, refused_class,
+    IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
+    refused_class,
 };
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
@@ -375,6 +376,20 @@ pub enum HostEventKind {
     XbandKey {
         port: u32,
         scan: [u8; 8],
+    },
+    /// The port holds this device from the current cut on. `device` is an id
+    /// of [`PortSet::devices`]. The host hands it to [`PortSet::set_device`];
+    /// a session's own queue does not take it.
+    PortDevice {
+        port: u32,
+        device: u32,
+    },
+    /// The whole set of enabled cheats from the current cut on, each code in
+    /// the notation of the active-entry list (ADR-0042 §2.4). An empty list
+    /// removes every cheat. The host applies it; a session's own queue does
+    /// not take it.
+    Cheats {
+        codes: Vec<String>,
     },
     /// LED levels: Caps Lock / Num Lock / Scroll Lock in bits 2 / 1 / 0.
     SaturnLeds {

@@ -322,7 +322,7 @@ pub(crate) fn bios_to_game<S: Rewinds>(s: &mut S) {
     play(s, game - 1, no_events, &mut again);
     assert!(again == probe[game..]);
     // Between two cuts of the running game, whose pictures differ.
-    assert!(probe[game + 1].picture != probe[game + 2].picture);
+    assert_ne!(probe[game + 1].picture, probe[game + 2].picture);
     s.back(FIELDS - (game + 1)).unwrap();
     assert!(Cut::of(s) == probe[game + 1]);
 }
@@ -371,10 +371,10 @@ pub(crate) fn pending_input<S: Rewinds>(s: &mut S) {
         hashes.push(s.hash());
     }
     s.back(2).unwrap();
-    assert!(s.hash() == queued);
+    assert_eq!(s.hash(), queued);
     for expected in hashes {
         field(s);
-        assert!(s.hash() == expected);
+        assert_eq!(s.hash(), expected);
     }
 }
 

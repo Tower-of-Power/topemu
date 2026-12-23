@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -179,6 +179,8 @@ pub struct A8Staging {
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
     memory: mutation::Memory,
+    /// The debugger's address spaces, fixed by the fitted ROMs.
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -239,6 +241,7 @@ impl SessionSystem for System<A8> {
             inspect: None,
             debug_serial: 0,
             memory: mutation::Memory::default(),
+            spaces: memory::spaces(self.machine()),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -484,6 +487,13 @@ impl A8Session {
                 Goal::Timing(at) if at.edge <= target.edge => Some((step, at)),
                 _ => None,
             });
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.seed(self.system.machine().mixer());
+        }
         let result = observe::play(
             &mut self.system,
             staged,
@@ -492,6 +502,13 @@ impl A8Session {
             &mut self.capture.pcm,
         );
         staged.partial = Some((field, writer.prefix()));
+        if let Some(monitor) = staged
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.monitor.as_mut())
+        {
+            monitor.finish(self.system.cut().edge);
+        }
         let mut reason = result.err();
         if let Some((step, at)) = timed
             && self.cut() == at
@@ -520,6 +537,7 @@ impl A8Session {
     }
 
     /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
     fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
         let Some(inspect) = &mut self.staging.inspect else {
             return;
@@ -641,7 +659,13 @@ impl A8Session {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
                 rate: ratio(u64::from(SAMPLE_RATE), 1),
-                frames: &self.capture.pcm.frames,
+                // Mute and solo replace host playback only.
+                frames: self
+                    .monitor()
+                    .and_then(|monitor| {
+                        monitor.remixed(self.capture.pcm.first, self.capture.pcm.frames.len())
+                    })
+                    .unwrap_or(&self.capture.pcm.frames),
             });
         }
         if ctl.video && ctl.phase != ExecutionPhase::Speculative {

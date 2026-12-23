@@ -6,8 +6,6 @@
 //! which the real part drives the corresponding strobe. The position of
 //! each strobe inside the cycle is a board constant (U-4203).
 
-use top_state::Pod;
-
 /// Why a program byte is read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fetch {
@@ -51,16 +49,13 @@ pub enum ExpanderOp {
 }
 
 /// Levels of the input pins during one machine cycle.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Inputs {
     /// Level of T0.
-    #[id(1)]
     pub t0: bool,
     /// Level of T1.
-    #[id(2)]
     pub t1: bool,
     /// `INT` is asserted (the pin is low).
-    #[id(3)]
     pub int_low: bool,
 }
 

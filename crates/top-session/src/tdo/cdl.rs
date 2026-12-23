@@ -12,8 +12,6 @@
 //! A DSPP word that is fetched and never issued counts as an operand. That
 //! includes the word after a taken branch, when it is not a legal delay slot.
 
-use alloc::vec::Vec;
-
 use top_core::tdo::debug::{Access, Cpu, RamBlock, Space, Touch};
 use top_host_api::{AddressSpace, CdlConfig, CdlFlags};
 
@@ -78,7 +76,7 @@ pub(super) fn record(log: &mut PhysicalCdl, touches: &[Touch], ram: Option<RamMa
         {
             continue;
         }
-        let Some((space, start)) = place(touch, ram) else {
+        let Some((space, start)) = place(*touch, ram) else {
             continue;
         };
         let bytes = u64::from(touch.units) * if touch.space == Space::Arm { 1 } else { 2 };
@@ -95,7 +93,7 @@ pub(super) fn record(log: &mut PhysicalCdl, touches: &[Touch], ram: Option<RamMa
 }
 
 /// The storage behind the first byte of an access.
-fn place(touch: &Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
+fn place(touch: Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
     let address = touch.address;
     match touch.space {
         Space::Program => Some((DSPP_PROGRAM, u64::from(address) * 2)),
@@ -125,6 +123,7 @@ fn place(touch: &Touch, ram: Option<RamMap>) -> Option<(AddressSpace, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn touch(space: Space, access: Access, units: u8, address: u32) -> Touch {
         Touch {
