@@ -659,7 +659,7 @@ impl TdoBus {
     /// reads, with the ROM overlay and the write fence. Only ARM60 changes
     /// those two, so no device has to be serviced first.
     #[inline]
-    pub(super) const fn is_turn_local(&self, kind: CycleKind, addr: u32) -> bool {
+    pub(super) const fn is_turn_local(kind: CycleKind, addr: u32) -> bool {
         addr < 0x0300_0000
             || matches!(addr, 0x0300_0000..=0x030f_ffff | 0x0600_0000..=0x060f_ffff)
                 && !kind.is_write()

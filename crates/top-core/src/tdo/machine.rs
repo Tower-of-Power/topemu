@@ -1780,6 +1780,30 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> TdoArmBus<'_, '_, X, D, MODE
         self.deferred = !self.bus.is_plain_memory(kind, size, addr);
         self.deferred
     }
+
+    /// The in-flight cycle `seq`, if it completes in this call.
+    fn due_cycle(&mut self, seq: u32) -> Option<(CycleKind, Size)> {
+        let board = &self.bus.board;
+        let effect = board.in_flight_effect;
+        let pending = if MODE == TURN {
+            effect >= self.horizon
+        } else {
+            self.now < effect
+        };
+        if !board.in_flight_active || board.in_flight_seq != seq || pending {
+            return None;
+        }
+        let kind = decode_cycle_kind(board.in_flight_kind);
+        let size = decode_size(board.in_flight_size);
+        let addr = board.in_flight_addr;
+        if MODE == TURN && !TdoBus::is_turn_local(kind, addr) && self.serviced != Some(effect) {
+            self.deferred = true;
+        }
+        if self.deferred || self.defer_cycle(kind, size, addr) {
+            return None;
+        }
+        Some((kind, size))
+    }
 }
 
 impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X, D, MODE> {
@@ -1858,26 +1882,9 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
 
     fn finish(&mut self, _master: MasterId, seq: u32) -> Finish {
         let b = self.bus.board;
-        let pending = if MODE == TURN {
-            b.in_flight_effect >= self.horizon
-        } else {
-            self.now < b.in_flight_effect
+        let Some((kind, size)) = self.due_cycle(seq) else {
+            return Finish::Pending;
         };
-        if !b.in_flight_active || b.in_flight_seq != seq || pending {
-            return Finish::Pending;
-        }
-        let kind = decode_cycle_kind(b.in_flight_kind);
-        if MODE == TURN
-            && !self.bus.is_turn_local(kind, b.in_flight_addr)
-            && self.serviced != Some(b.in_flight_effect)
-        {
-            self.deferred = true;
-            return Finish::Pending;
-        }
-        let size = decode_size(b.in_flight_size);
-        if self.defer_cycle(kind, size, b.in_flight_addr) {
-            return Finish::Pending;
-        }
         let privileged = ArmMeta::from_fc(b.in_flight_fc).is_none_or(|meta| meta.privileged);
         let target = if X::OBSERVED || D::FAULTS {
             self.bus.classify_target(b.in_flight_addr, kind.is_write())

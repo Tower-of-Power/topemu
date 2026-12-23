@@ -22,8 +22,8 @@ use top_time::{Ratio, TdoStandard, TdoTimebase, Time};
 use super::{
     ARM_MASTER_ID, DRIVE_BUF_KEY, DRIVE_BUF_LEN, DriveTiming, MADAM_CEL_MASTER_ID, MeiDrive,
     PREGAP_FRAMES, ROM_LEN, Tdo, TdoBootError, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier,
-    TdoClockMultiplierError, TdoConfig, TdoDisc, TdoFirmware, TdoFirmwareClass, TdoProfile,
-    frame_to_msf, msf_to_frame,
+    TdoClockMultiplierError, TdoConfig, TdoDisc, TdoExecutionProfile, TdoFirmware,
+    TdoFirmwareClass, TdoProfile, frame_to_msf, msf_to_frame,
     prelude::*,
     qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
     tests::{file_bytes, positional_bytes, run_to, tamper},

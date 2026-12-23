@@ -215,6 +215,10 @@ fn play_result_does_not_depend_on_cuts() {
         if !move_raster {
             cuts.push(field);
         }
+        assert!(
+            cuts.iter().any(|cut| cut % line != 0),
+            "no cut inside a line"
+        );
         cuts.sort_unstable();
         cuts.dedup();
 
@@ -335,9 +339,12 @@ fn play_refuses_stops_and_traces_and_keeps_running() {
         value: None,
         status: None,
     };
-    assert_eq!(debug.set_rule(rule), Err(Error::PlayProfile));
-    assert_eq!(debug.step(Cpu::Arm, Step::Into), Err(Error::PlayProfile));
-    assert_eq!(debug.record(true), Err(Error::PlayProfile));
+    assert!(matches!(debug.set_rule(rule), Err(Error::PlayProfile)));
+    assert!(matches!(
+        debug.step(Cpu::Arm, Step::Into),
+        Err(Error::PlayProfile)
+    ));
+    assert!(matches!(debug.record(true), Err(Error::PlayProfile)));
     let target = Time::tdo(1_000_000);
     assert!(debug.run_until(target).is_ok());
     assert_eq!(debug.cut(), target);

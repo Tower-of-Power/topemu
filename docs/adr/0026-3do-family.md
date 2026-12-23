@@ -511,6 +511,8 @@ not change.
   up to the last line end or register access. The rest comes with the next
   run and keeps its own timestamps. A field edge ends a turn, so a complete
   field is always delivered at its edge.
+- Hardcore, Ranked and Verify claims are refused on Play, with a message that
+  names the profile, until its four checks below pass.
 - Tracing, exclusive stops and replay ([ADR-0013]) require Exact at first. When
   one of them is requested on a Play machine, the session refuses it with a
   message that names the Play profile, and does not touch the running machine.
