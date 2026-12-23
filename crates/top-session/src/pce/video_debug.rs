@@ -10,7 +10,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use top_core::{
     System,
-    pce::{Pce, PceFact, PceObservation, VideoOwner},
+    pce::{Pce, PceFact, PceObservation, VideoOwner, prelude::*},
 };
 use top_host_api::{
     DebugError, PceRasterField, PceRasterLine, PceRasterLog, PceVideoBeam, PceVideoDebug,

@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use top_core::{
     CdMedia, CdSector, CdTrack, Inspect, Play, RunOutcome, System, TableKind, Time,
     av::{AudioSink, PcmBatch, audio_digest},
-    tdo::{PREGAP_FRAMES, ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoProfile},
+    tdo::{PREGAP_FRAMES, ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoProfile, prelude::*},
 };
 use top_host_api::{TdoCdRecord, TdoNvramStatus, TdoOperaRole, TdoPbusDevice, TdoSystemEvent};
 

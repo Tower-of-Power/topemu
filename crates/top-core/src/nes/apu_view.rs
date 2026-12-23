@@ -1006,6 +1006,7 @@ mod tests {
         NesBoardTrait, NesBootMedia, NesConfig, NesConsoleProfile, Vrc6Config, Vrc6Variant,
         Vrc7Board, Vrc7Config, Vrc7Variant,
     };
+    use super::super::{prelude::*, tests::tamper};
     use super::*;
     use crate::System;
     use alloc::{vec, vec::Vec};
@@ -1060,8 +1061,8 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_fc(NesBoard::N163(n163));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0xf800, 0x80, 0);
             cart.write_cpu(0x4800, 0xff, 1);
             cart.write_cpu(0xf800, 0xf8, 2);
@@ -1074,7 +1075,7 @@ mod tests {
             for m2 in 20..35u64 {
                 cart.tick_m2(m2);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         assert_eq!(
             snap.expansion_routing,
@@ -1107,13 +1108,13 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_fc(NesBoard::Fme7(fme7));
-        {
-            let (_, mut bus) = sys.machine.sys.cpu_bus();
+        tamper(&mut sys, |m| {
+            let (_, mut bus) = m.cpu_bus();
             for (reg, val) in [(0u8, 0x10u8), (7, 0x3e), (8, 0x0f)] {
                 bus.write(0xc000, reg);
                 bus.write(0xe000, val);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         let NesExpansionAudioSnapshot::Sunsoft5b(s5b) = snap.expansion else {
             panic!("expected Sunsoft 5B expansion snapshot");
@@ -1141,8 +1142,8 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_fc(NesBoard::Vrc6(vrc6));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x9000, 0x8f, 0); // P1 ignore duty, vol 15
             cart.write_cpu(0x9002, 0x80, 1); // P1 enable
             cart.write_cpu(0xa000, 0x7a, 2); // P2 duty 7, vol 10
@@ -1152,7 +1153,7 @@ mod tests {
             for m2 in 6..12u64 {
                 cart.tick_m2(m2);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         let NesExpansionAudioSnapshot::Vrc6(v) = snap.expansion else {
             panic!("expected VRC6 expansion snapshot");
@@ -1183,8 +1184,8 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_fc(NesBoard::Mmc5(mmc5));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x5015, 0x03, 0);
             cart.write_cpu(0x5000, 0xbf, 1); // P1 duty 2, halt, const vol 15
             cart.write_cpu(0x5002, 0x10, 2);
@@ -1193,7 +1194,7 @@ mod tests {
             for m2 in 5..40u64 {
                 cart.tick_m2(m2);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         let NesExpansionAudioSnapshot::Mmc5(m) = snap.expansion else {
             panic!("expected MMC5 expansion snapshot");
@@ -1217,8 +1218,8 @@ mod tests {
         disk[56] = 2;
         let fds = FdsBoard::mount_verified(Some(&bios), bios_hash, &disk, None, false).unwrap();
         let mut sys = boot_fc(NesBoard::Fds(fds));
-        {
-            let cart = &mut sys.machine.sys.cart;
+        tamper(&mut sys, |m| {
+            let cart = &mut m.cart;
             cart.write_cpu(0x4023, 0x02, 0);
             cart.write_cpu(0x4089, 0x80, 1);
             cart.write_cpu(0x4040, 0x3f, 2);
@@ -1229,7 +1230,7 @@ mod tests {
             for m2 in 7..25u64 {
                 cart.tick_m2(m2);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         let NesExpansionAudioSnapshot::Fds(f) = snap.expansion else {
             panic!("expected FDS expansion snapshot");
@@ -1259,9 +1260,9 @@ mod tests {
         )
         .unwrap();
         let mut sys = boot_fc(NesBoard::Vrc7(vrc7));
-        {
-            let vrc7_audio = sys.machine.sys.vrc7_audio.as_mut().unwrap();
-            let timing = sys.machine.sys.config.profile.timing();
+        tamper(&mut sys, |m| {
+            let timing = m.config.profile.timing();
+            let vrc7_audio = m.vrc7_audio.as_mut().unwrap();
             for (reg, val) in [(0x30u8, 0x10u8), (0x10, 0xac), (0x20, 0x18)] {
                 vrc7_audio.write_strobe(super::super::AudioStrobe::WriteReg {
                     addr: 0x9010,
@@ -1281,7 +1282,7 @@ mod tests {
             for _ in 0..180 {
                 vrc7_audio.step(timing);
             }
-        }
+        });
         let snap = assert_apu_peek_preserves_hash(&mut sys);
         let NesExpansionAudioSnapshot::Vrc7(v7) = snap.expansion else {
             panic!("expected VRC7 expansion snapshot");

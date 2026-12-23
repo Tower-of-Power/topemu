@@ -7,6 +7,7 @@
 //! debugger memory edits, freezes and state loads invalidate the bitmap.
 
 use alloc::{vec, vec::Vec};
+use top_core::gba::GbaExt;
 use top_host_api::guest::{
     GbaGuestFact, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind,
 };

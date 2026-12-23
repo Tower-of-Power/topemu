@@ -24,20 +24,20 @@ use top_time::{DomainId, Time};
 
 use super::{
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
-    debug::Tap,
+    debug::{Tap, TdoObserve},
     faults,
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
 };
-use crate::exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
+use crate::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 mod system;
 
-pub(super) use system::drive;
+pub(super) use system::{KEY, drive, finish_pcm};
 
 pub(super) const POLICY: &[u8] = b"tdo/epoch-16/tie-11";
 pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
-crate::exec::register_masters!(Slot {
+crate::register_masters!(Slot {
     Arm,
     Pbus,
     XbusDma,
@@ -125,7 +125,8 @@ impl DebugSignals {
         let after = Self::read(bus);
         let stamp = raster_stamp(&bus.clio, at);
         if after.irq != before.irq {
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::Interrupts {
                     before: before.irq,
@@ -134,10 +135,10 @@ impl DebugSignals {
             );
         }
         if after.cel_busy != before.cel_busy {
-            run.tdo_system(stamp, TdoSystemEvent::CelBusy(after.cel_busy));
+            observe_system(run, stamp, TdoSystemEvent::CelBusy(after.cel_busy));
         }
         if after.vblank != before.vblank {
-            run.tdo_system(stamp, TdoSystemEvent::VBlank(after.vblank));
+            observe_system(run, stamp, TdoSystemEvent::VBlank(after.vblank));
         }
         *before = after;
     }
@@ -152,6 +153,16 @@ fn raster_stamp(clio: &Clio, tick: u64) -> TdoRasterStamp {
     }
 }
 
+/// Delivers system telemetry to a subscribed observer.
+#[inline]
+fn observe_system<X: Exec>(
+    run: &mut Execution<'_, X>,
+    stamp: TdoRasterStamp,
+    event: TdoSystemEvent,
+) {
+    run.tdo_system(stamp, event);
+}
+
 fn debug_transfer<X: Exec>(
     run: &mut Execution<'_, X>,
     stamp: TdoRasterStamp,
@@ -161,7 +172,8 @@ fn debug_transfer<X: Exec>(
     data: u32,
 ) {
     if X::OBSERVED && X::Obs::TDO_SYSTEM {
-        run.tdo_system(
+        observe_system(
+            run,
             stamp,
             TdoSystemEvent::Transfer {
                 source,
@@ -216,14 +228,12 @@ impl TdoBoardState {
     }
 }
 
-pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
+const EXACT: ResourceTable = ResourceTable::exact::<
     { Slot::COUNT },
     { Resource::Global as usize + 1 },
 >(|seed| top_state::xxh64(seed, POLICY));
-static AUDIT_TABLE: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+pub(super) static TABLE: ResourceTable = EXACT;
+static AUDIT_TABLE: ResourceTable = EXACT.with_audit();
 
 pub(super) trait VideoOut {
     const EMIT: bool;
@@ -997,13 +1007,13 @@ impl TdoMachine {
             if X::OBSERVED && X::Obs::TDO_SYSTEM {
                 let stamp = raster_stamp(&self.bus.clio, at);
                 if events.field_end {
-                    run.tdo_system(stamp, TdoSystemEvent::FieldStart);
+                    observe_system(run, stamp, TdoSystemEvent::FieldStart);
                 }
                 if events.vint0 {
-                    run.tdo_system(stamp, TdoSystemEvent::Vint(0));
+                    observe_system(run, stamp, TdoSystemEvent::Vint(0));
                 }
                 if events.vint1 {
-                    run.tdo_system(stamp, TdoSystemEvent::Vint(1));
+                    observe_system(run, stamp, TdoSystemEvent::Vint(1));
                 }
             }
             self.bus.board.dot_epoch = at;
@@ -1165,7 +1175,8 @@ impl TdoMachine {
                 let index = (usize::from(drive.status_head) + offset) % drive.status_fifo.len();
                 *out = drive.status_fifo[index];
             }
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::MeiResponse(TdoMeiPacket {
                     bytes,
@@ -1176,7 +1187,8 @@ impl TdoMachine {
         let acquired =
             drive.data_len > data_len && drive.read_next_frame == next_frame.saturating_add(1);
         if let Some(disc) = self.bus.drive.disc().filter(|_| acquired) {
-            run.tdo_system(
+            observe_system(
+                run,
                 stamp,
                 TdoSystemEvent::MeiSector {
                     frame: next_frame,
@@ -1213,11 +1225,11 @@ impl TdoMachine {
             return self.run_play_loop(run, from, video, debug);
         }
         let mut cursor = from;
-        while cursor < run.stop_at {
+        while cursor < run.stop_at() {
             let horizon = if D::ENABLED {
-                debug.ceiling(run.stop_at)
+                debug.ceiling(run.stop_at())
             } else {
-                run.stop_at
+                run.stop_at()
             };
             let next_other = self.next_non_dot_tick(cursor, horizon);
             let next_dot = self.next_dot_tick();
@@ -1235,11 +1247,11 @@ impl TdoMachine {
             let at = next.max(cursor);
             self.service_scheduled_edge(run, at, video, debug, true);
             cursor = at.saturating_add(1);
-            if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
+            if D::ENABLED && cursor >= debug.ceiling(run.stop_at()) {
                 return cursor;
             }
         }
-        run.stop_at
+        run.stop_at()
     }
 
     // A Play window ends at the next device deadline or at an earlier bus
@@ -1252,7 +1264,7 @@ impl TdoMachine {
         video: &mut V,
         debug: &mut D,
     ) -> u64 {
-        let horizon = run.stop_at;
+        let horizon = run.stop_at();
         let mut cursor = from;
         let mut codes = [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 944];
         while cursor < horizon {
@@ -1551,7 +1563,8 @@ impl TdoMachine {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
         if X::OBSERVED && X::Obs::TDO_SYSTEM && was_fiq != self.bus.board.fiq_line {
-            run.tdo_system(
+            observe_system(
+                run,
                 raster_stamp(&self.bus.clio, at),
                 TdoSystemEvent::Fiq {
                     asserted: self.bus.board.fiq_line,
@@ -1818,10 +1831,8 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
 
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             if let Some(packet) = mei.filter(|_| status == CycleStatus::Ok) {
-                self.run.tdo_system(
-                    raster_stamp(&self.bus.clio, b.in_flight_effect),
-                    TdoSystemEvent::MeiCommand(packet),
-                );
+                let stamp = raster_stamp(&self.bus.clio, b.in_flight_effect);
+                observe_system(self.run, stamp, TdoSystemEvent::MeiCommand(packet));
             }
         }
 
@@ -2455,7 +2466,9 @@ mod arbitration_tests {
     #[test]
     fn reset_overrides_stored_retry_after_dma_retires() {
         let mut system = boot_synthetic(TdoProfile::Fz1Usa, &[]);
-        let machine = &mut system.machine.sys;
+        let mut access = system.access(&KEY);
+        let mut pass = access.begin_pass();
+        let machine = pass.machine_mut();
         let now = machine.arm.now();
         assert_eq!(machine.bus.madam.state().pbus_effect(), None);
         machine.bus.board.reset_pending_arm = false;

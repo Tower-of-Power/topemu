@@ -38,9 +38,9 @@
 //!
 //! # References
 //!
-//! 1. `crates/top-core/src/neogeo/sound_player.rs:74` — `SoundPlayer::new_cartridge`.
-//! 2. `crates/top-core/src/neogeo/sound_player.rs:213` — `SoundPlayer::reset`.
-//! 3. `crates/top-core/src/neogeo/sound_player.rs:316` — `SoundPlayer::advance`.
+//! 1. `crates/top-neogeo/src/sound_player.rs:75` — `SoundPlayer::new_cartridge`.
+//! 2. `crates/top-neogeo/src/sound_player.rs:214` — `SoundPlayer::reset`.
+//! 3. `crates/top-neogeo/src/sound_player.rs:317` — `SoundPlayer::advance`.
 //! 4. `crates/top-sound-rig/src/neogeo.rs:75` — `NeoGeoWrite` and `NeoGeoRig`.
 //! 5. `crates/top-runtime/src/audio/editor.rs:55` — `EditorEvents::NeoGeo`.
 //! 6. `crates/top-runtime/src/audio/editor.rs:177` — `EditorGeneration::with_restart`.

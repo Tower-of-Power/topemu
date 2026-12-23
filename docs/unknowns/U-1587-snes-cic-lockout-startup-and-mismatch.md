@@ -4,14 +4,14 @@ component: "CIC lockout"
 question: "What is the exact `/RESET` release delay on matched `F411`/`F413` boot and mismatch lock latency when CIC lockout emulation is added after Milestone 1?"
 impact: low
 impact_note: "matched-CIC profile admitted in M1 (D11); informs future lockout emulation."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1587 — CIC lockout startup timing and mismatch reset latency
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D11)
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651 (D11)
 
 ## Question
 

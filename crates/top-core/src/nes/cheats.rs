@@ -177,6 +177,7 @@ impl NesMachine {
 
 #[cfg(test)]
 mod tests {
+    use super::super::prelude::*;
     use alloc::{vec, vec::Vec};
     use core::num::NonZeroU64;
 

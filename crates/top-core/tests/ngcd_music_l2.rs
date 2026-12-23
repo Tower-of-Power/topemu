@@ -12,6 +12,7 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use top_core::ngcd::prelude::*;
 use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System,
     TableKind, Time,

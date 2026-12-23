@@ -21,6 +21,7 @@ pub mod a7800;
 mod access;
 #[doc(hidden)]
 pub mod atari8_bus;
+mod contracts;
 pub mod cpu_identity;
 mod exec;
 pub mod gb;
@@ -41,6 +42,8 @@ pub mod pce;
 pub mod pcfx;
 pub mod profile;
 pub mod run;
+#[cfg(test)]
+mod scheduler_path;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
@@ -66,14 +69,15 @@ pub use x32cd::{
 };
 
 pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
-pub use exec::MAX_MASTERS;
+pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
 pub use exec::{
-    AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
-    DeviceStop, Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot,
-    Play, ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch,
-    RunFault, RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System,
+    AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,
+    Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
+    ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
+    RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
     TableKind, Tapped,
 };
+pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]
 #[doc(hidden)]
 pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};
@@ -96,7 +100,6 @@ pub use top_bus::{
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
-pub(crate) use top_disc::cdrom;
 pub use top_disc::{
     CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,
     MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660,

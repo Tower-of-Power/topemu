@@ -10,7 +10,7 @@ impact_note: "polygon frame pacing and S-CPU/GSU synchronization."
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-core/src/snes/chips/superfx.rs`, M-SNES epic #651
+- Source keys and contract — S-SNES-GSU (issue #911), `crates/top-snes/src/chips/superfx.rs`, M-SNES epic #651
 
 ## Question
 
@@ -30,4 +30,4 @@ Time tight loops of `MULT`/`UMULT`, `LDW`/`LM`, cache misses (aligned and unalig
 
 ## Current implementation choice
 
-Follow Mesen2 timing as the provisional reference contract (`MULT` `1`/`2` clocks by `MS0`; cache miss `80+1` / `96+2`; RAM loads `0` extra clocks; synchronous pixel-cache flushes) (`crates/top-core/src/snes/chips/superfx.rs`, §4).
+Follow Mesen2 timing as the provisional reference contract (`MULT` `1`/`2` clocks by `MS0`; cache miss `80+1` / `96+2`; RAM loads `0` extra clocks; synchronous pixel-cache flushes) (`crates/top-snes/src/chips/superfx.rs`, §4).

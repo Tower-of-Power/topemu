@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
     DST, LOOP, NTSC, TdoController as Host, TdoPbusState, TdoProfile, arm_dma, boot_synthetic,
-    digest, dram_word, file_bytes, positional_bytes, run_to,
+    digest, dram_word, file_bytes, positional_bytes, run_to, tamper,
 };
-use crate::{System, tdo::Tdo};
+use crate::{
+    System,
+    tdo::{Tdo, prelude::*},
+};
 use top_state::StateError;
 
 const STICK: Host = Host::Flightstick {
@@ -110,9 +113,11 @@ fn pal_beam_capture_precedes_a_tied_load() {
     let clock = u64::from(system.tdo_timebase().dspp());
     let load_start = PAL_BEAM - super::LOAD_CLOCKS * clock;
     run_to(&mut system, load_start);
-    let pbus = &mut system.machine.sys.bus.pbus;
-    assert!(pbus.next_edge().is_none());
-    pbus.exchange_word(load_start, clock, 0, true);
+    tamper(&mut system, |m| {
+        let pbus = &mut m.bus.pbus;
+        assert!(pbus.next_edge().is_none());
+        pbus.exchange_word(load_start, clock, 0, true);
+    });
 
     run_to(&mut system, PAL_BEAM - 1);
     assert_eq!(system.tdo_pbus().latched[0].gun.armed, Some(62_079));
@@ -193,7 +198,9 @@ fn malformed_optical_and_packet_continuations_are_rejected() {
         corrupt(&mut invalid);
         assert_eq!(invalid.validate(NTSC), Err(StateError::InvalidScalar));
     }
-    system.machine.sys.bus.pbus.latched[0].gun.hit = Some(26_057);
+    tamper(&mut system, |m| {
+        m.bus.pbus.latched[0].gun.hit = Some(26_057);
+    });
     let mut slot = system.slot();
     system.save(&mut slot).unwrap();
     let pos = positional_bytes(&system);

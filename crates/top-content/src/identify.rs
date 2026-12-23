@@ -5,9 +5,8 @@ use sha2::{Digest, Sha256};
 use top_cart::{identify as cartridge, sms};
 
 pub use cartridge::{
-    A8MediaFormat, CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice,
-    FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL,
-    ROM_EXTENSIONS,
+    CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
+    FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL, ROM_EXTENSIONS,
 };
 
 #[must_use]
@@ -22,18 +21,6 @@ fn file_name(path: &Path) -> cartridge::FileName<'_> {
         base: path.file_name().and_then(|name| name.to_str()),
         extension: path.extension().and_then(|extension| extension.to_str()),
     }
-}
-
-/// Identify Atari 8-bit disk, tape or executable media without parsing its payload.
-///
-/// # Errors
-/// Reports a recognized but excluded format by extension.
-pub fn identify_a8_media(
-    path: &Path,
-    head: &[u8],
-    len: u64,
-) -> Result<Option<A8MediaFormat>, Foreign> {
-    cartridge::identify_a8_media(file_name(path), head, len)
 }
 
 /// Check whether a file can be a Mega Drive cartridge, before board selection.
@@ -104,46 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn a8_media_extensions_share_one_family_and_excluded_formats_are_typed() {
-        use A8MediaFormat::{Atr, Atx, Cas, Xex, Xfd};
-        for (name, expected) in [
-            ("test.ATR", Atr),
-            ("test.xfd", Xfd),
-            ("test.atx", Atx),
-            ("test.cas", Cas),
-            ("test.xex", Xex),
-            ("test.obx", Xex),
-            ("test.exe", Xex),
-            ("test.com", Xex),
-        ] {
-            let path = Path::new(name);
-            assert!(has_rom_extension(path));
-            assert_eq!(identify_a8_media(path, &[], 0), Ok(Some(expected)));
-            let found = identify_family(Some(path), &[], 0, None)
-                .unwrap()
-                .resolve(FamilyChoice::Auto)
-                .unwrap();
-            assert_eq!(found.family, Family::Atari8Bit);
-        }
-        for (name, extension) in [
-            ("test.PRO", "pro"),
-            ("test.dcm", "dcm"),
-            ("test.scp", "scp"),
-            ("test.flux", "flux"),
-            ("test.raw", "raw"),
-        ] {
-            let path = Path::new(name);
-            let error = Foreign::UnsupportedExtension { extension };
-            assert_eq!(identify_a8_media(path, b"AT8X", 4), Err(error));
-            assert_eq!(
-                identify_family(Some(path), b"AT8X", 4, None),
-                Err(FamilyError::Foreign(error))
-            );
-        }
-    }
-
-    #[test]
-    fn cart_type_routes_shared_suffix_and_raw_bytes_keep_candidates() {
+    fn cart_type_names_the_family_and_bare_images_keep_the_older_rules() {
         let path = Some(Path::new("test.car"));
         let mut bytes = vec![0; 16 + 8192];
         bytes[..4].copy_from_slice(b"CART");
@@ -158,19 +106,26 @@ mod tests {
         }
         let raw = &mut bytes[16..];
         raw[..2].copy_from_slice(&[0xa9, 0x01]);
-        for path in [path, Some(Path::new("test.rom"))] {
-            let found = identify_family(path, raw, raw.len() as u64, None).unwrap();
-            assert_eq!(
-                found.shared_atari_candidates(),
-                &[Family::Atari5200, Family::Atari8Bit]
-            );
-            assert_eq!(
-                found.resolve(FamilyChoice::Auto),
-                Err(FamilyError::Ambiguous {
-                    first: Family::Atari5200,
-                    second: Family::Atari8Bit
-                })
-            );
+        let resolve = |path| {
+            identify_family(Some(Path::new(path)), raw, raw.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+        };
+        let bare = resolve("test.car").unwrap();
+        assert_eq!(bare.family, Family::Atari5200);
+        assert_eq!(bare.provenance, FamilyProvenance::Extension);
+        assert_eq!(
+            resolve("test.rom"),
+            Err(FamilyError::Foreign(Foreign::NotCartridge))
+        );
+    }
+
+    #[test]
+    fn computer_media_and_programs_are_not_library_content() {
+        for name in [
+            "a.atr", "a.xfd", "a.atx", "a.cas", "a.xex", "a.obx", "a.exe", "a.com",
+        ] {
+            assert!(!has_rom_extension(Path::new(name)), "{name}");
         }
     }
 
@@ -178,7 +133,7 @@ mod tests {
     fn atari_5200_extensions_select_only_the_family() {
         let mut bytes = [0xff; 4096];
         bytes[..2].copy_from_slice(&[0xa9, 0xa5]);
-        for path in ["test.A52", "test.a52"].map(Path::new) {
+        for path in ["test.A52", "test.car"].map(Path::new) {
             assert!(has_rom_extension(path));
             let candidates = identify_family(Some(path), &bytes, 4096, None).unwrap();
             let resolution = candidates.resolve(FamilyChoice::Auto).unwrap();

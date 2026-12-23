@@ -4,14 +4,14 @@ component: "Reset vs power"
 question: "Which `5A22`, `5C77`/`5C78`, `S-DSP`, and live-powered controller peripheral states survive a Reset button press versus resetting?"
 impact: medium
 impact_note: "soft-reset test ROMs and commercial games relying on preserved state across Reset."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1595 — Soft-reset preservation boundaries across 5A22, PPU, S-DSP, and live-powered peripherals
 
 - System — `snes`
 - Impact — medium
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651
 
 ## Question
 

@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 use top_bus::av::{AudioSink, PcmBatch, audio_digest};
 
 use super::{Core1Snapshot, DmcTransfer, NES_APU_SOURCE, Nes, NesConfig, NesConsoleProfile};
+use super::{prelude::*, tests::tamper};
 use crate::{Play, RunOutcome, System, Time};
 
 const CPU: u64 = 24;
@@ -54,7 +55,7 @@ fn dmc_reader_halts_on_get_after_either_enable_phase_and_irq_is_acknowledged_by_
         let mut sys = new(config, &rom);
         run(&mut sys, (fetch + 1) * CPU);
         assert_eq!(
-            sys.take_dmc_sample(),
+            tamper(&mut sys, |m| m.dma.take_dmc_sample()),
             Some(DmcTransfer {
                 address: 0xc080,
                 byte: 0xff,
@@ -62,11 +63,11 @@ fn dmc_reader_halts_on_get_after_either_enable_phase_and_irq_is_acknowledged_by_
             })
         );
         assert_eq!(sys.peek_cpu(0x4015) & 0x90, 0x80);
-        assert!(sys.machine.sys.sample_lines().irq_low);
+        assert!(sys.machine().sample_lines().irq_low);
         run(&mut sys, 64 * CPU);
         assert_eq!(sys.peek_cpu(0) & 0x90, 0x80);
         assert_eq!(sys.peek_cpu(0x4015) & 0x90, 0);
-        assert!(!sys.machine.sys.sample_lines().irq_low);
+        assert!(!sys.machine().sample_lines().irq_low);
     }
 }
 
@@ -88,13 +89,13 @@ fn real_dmc_repeated_read_clocks_both_controller_wirings() {
             (NesConsoleProfile::FamicomRf, 3, 0),
         ] {
             let mut sys = new(NesConfig::new(profile), &rom);
-            sys.machine.sys.joy.shift[port] = 0x02;
+            tamper(&mut sys, |m| m.joy.shift[port] = 0x02);
             run(&mut sys, 56 * CPU);
             assert_eq!(
-                sys.take_dmc_sample().map(|sample| sample.m2_cycle),
+                tamper(&mut sys, |m| m.dma.take_dmc_sample()).map(|sample| sample.m2_cycle),
                 Some(36)
             );
-            assert_eq!(sys.machine.sys.joy.shifts_done[port], shifts);
+            assert_eq!(sys.machine().joy.shifts_done[port], shifts);
             assert_eq!(sys.peek_cpu(0) & 1, bit);
         }
     }
@@ -109,17 +110,17 @@ fn real_dmc_load_wins_an_overlapping_oam_get() {
     page[0] = 3;
     page[1] = 6;
     page[255] = 9;
-    assert!(system.machine.sys.wram.write(0, &page));
+    assert!(tamper(&mut system, |m| m.wram.write(0, &page)));
 
     run(&mut system, 38 * CPU);
     assert_eq!(system.dma_state().oam_index, 1);
     assert_eq!(system.peek_oam(0), 3);
-    assert_eq!(system.take_dmc_sample(), None);
+    assert_eq!(tamper(&mut system, |m| m.dma.take_dmc_sample()), None);
 
     run(&mut system, 40 * CPU);
     assert_eq!(system.dma_state().oam_index, 1);
     assert_eq!(
-        system.take_dmc_sample(),
+        tamper(&mut system, |m| m.dma.take_dmc_sample()),
         Some(DmcTransfer {
             address: 0xc080,
             byte: 0xff,
@@ -152,10 +153,10 @@ fn frame_irq_first_edge_and_acknowledgement_survive_restore() {
                 if sys.cut().edge < at {
                     run(sys, at);
                 }
-                assert!(sys.machine.sys.sample_lines().irq_low);
-                let (_, mut bus) = sys.machine.sys.cpu_bus();
-                assert_ne!(bus.read(0x4015, false) & 0x40, 0);
-                assert!(!sys.machine.sys.sample_lines().irq_low);
+                assert!(sys.machine().sample_lines().irq_low);
+                let status = tamper(sys, |m| m.cpu_bus().1.read(0x4015, false));
+                assert_ne!(status & 0x40, 0);
+                assert!(!sys.machine().sample_lines().irq_low);
             }
         }
         run(&mut original, first_irq + 4 * CPU + 1);

@@ -72,16 +72,17 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
         let mut writer = raster.writer();
         let field = sys.a5200_predict_field().unwrap();
         mode_e(&mut sys, 0x22);
-        let machine = &mut sys.machine.sys;
-        assert!(machine.dram.set(0x1100, 0x5f)); // Mode F LMS with HSCROL
-        assert!(machine.dram.fill(0x1000, 48, 0x55));
-        machine.bus_write(0xd404, 1);
-        machine.bus_write(0xc017, 0x0c);
-        machine.bus_write(0xc018, 0x42);
-        machine.bus_write(0xc01a, 0x24);
-        machine.bus_write(0xc000, 60);
-        machine.bus_write(0xc00d, 0x80);
-        machine.bus_write(0xc01d, 2);
+        tamper(&mut sys, |machine| {
+            assert!(machine.dram.set(0x1100, 0x5f)); // Mode F LMS with HSCROL
+            assert!(machine.dram.fill(0x1000, 48, 0x55));
+            machine.bus_write(0xd404, 1);
+            machine.bus_write(0xc017, 0x0c);
+            machine.bus_write(0xc018, 0x42);
+            machine.bus_write(0xc01a, 0x24);
+            machine.bus_write(0xc000, 60);
+            machine.bus_write(0xc00d, 0x80);
+            machine.bus_write(0xc01d, 2);
+        });
         // The PRIOR write uses the free slot between two mode F bitmap reads.
         // At x203 and x204 the shifted 0x55 pattern yields AN data 1 and 1.
         let slot = g(8, 101);
@@ -89,12 +90,9 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
         let odd = slot + COLOUR_TICKS;
         capture(&mut sys, &mut Play, slot, &mut writer);
         arm_store(&mut sys, 0xc01b, 0x40);
-        assert!(
-            sys.machine
-                .sys
-                .dram
-                .write(usize::from(RAM_CODE + 3), &[0xad, 0x04, 0xc0])
-        );
+        assert!(tamper(&mut sys, |m| m
+            .dram
+            .write(usize::from(RAM_CODE + 3), &[0xad, 0x04, 0xc0])));
         if split {
             for edge in [
                 odd - 23,
@@ -112,7 +110,7 @@ fn a5200_native_field_keeps_odd_scroll_hires_and_mode9_context_across_cuts() {
                 }
                 if edge == odd + 23 {
                     assert_eq!(
-                        sys.machine.sys.gtia.held_clock(),
+                        sys.machine().gtia.held_clock(),
                         Some(u8::try_from(x).unwrap())
                     );
                     assert_eq!(writer.prefix().codes(), 8 * 228 + x);
@@ -275,13 +273,14 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
     for tone in [false, true] {
         let setup = || {
             let mut sys = boot(Config::default());
-            let m = &mut sys.machine.sys;
-            m.bus_write(0xe80f, 3);
-            if tone {
-                m.bus_write(0xe808, 0x40); // Clock channel 1 at the fast rate.
-                m.bus_write(0xe800, 2);
-                m.bus_write(0xe801, 0xaf);
-            }
+            tamper(&mut sys, |m| {
+                m.bus_write(0xe80f, 3);
+                if tone {
+                    m.bus_write(0xe808, 0x40); // Clock channel 1 at the fast rate.
+                    m.bus_write(0xe800, 2);
+                    m.bus_write(0xe801, 0xaf);
+                }
+            });
             sys
         };
         // Choose a real POKEY output edge to coincide with the CONSOL write.
@@ -292,9 +291,9 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
                 .find(|&slot| {
                     let edge = slot + COLOUR_TICKS;
                     run(&mut witness, edge);
-                    let before = witness.machine.sys.pokey.audio().mixed;
+                    let before = witness.machine().pokey.audio().mixed;
                     run(&mut witness, edge + 1);
-                    witness.machine.sys.pokey.audio().mixed != before
+                    witness.machine().pokey.audio().mixed != before
                 })
                 .expect("fast tone must change at phi2")
         } else {
@@ -319,7 +318,7 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
                     capture(&mut sys, &mut Play, edge, &mut output);
                 }
                 capture(&mut sys, &mut Play, edge + 1, &mut output);
-                pins.push(sys.machine.sys.pokey.audio());
+                pins.push(sys.machine().pokey.audio());
                 capture(&mut sys, &mut Play, edge + 7_000, &mut output);
             }
             (pcm, pins, sys.a5200_peek(0xe80a))
@@ -610,13 +609,14 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
     let exercise = |split: bool, observed: bool| {
         let mut sys = boot(Config::default());
         mode_e(&mut sys, 0x3e); // Display list and single-line player/missile DMA
-        let machine = &mut sys.machine.sys;
-        machine.bus_write(0xd407, 0x20);
-        machine.bus_write(0xc000, 55);
-        machine.bus_write(0xc004, 59);
-        machine.bus_write(0xc012, 0x9a);
-        machine.bus_write(0xc01d, 3);
-        assert!(machine.dram.fill(0x2300, 0x500, 0xff));
+        tamper(&mut sys, |machine| {
+            machine.bus_write(0xd407, 0x20);
+            machine.bus_write(0xc000, 55);
+            machine.bus_write(0xc004, 59);
+            machine.bus_write(0xc012, 0x9a);
+            machine.bus_write(0xc01d, 3);
+            assert!(machine.dram.fill(0x2300, 0x500, 0xff));
+        });
         program_at(
             &mut sys,
             &[

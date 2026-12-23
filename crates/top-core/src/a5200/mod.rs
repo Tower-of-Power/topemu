@@ -30,12 +30,13 @@
 //!
 //! | Unit | Code | Joined through | Kernel |
 //! | --- | --- | --- | --- |
-//! | Main board: DRAM, decode, clocks, reset, state | `board`, `run`, `state`, `video`, `gtia` | assembly | yes |
+//! | Main board: buses, clocks, reset, state | `board`, `run`, `state`, `video`, `gtia` | assembly | yes |
+//! | Board variants, DRAM at power-on, decode | `top_a5200::board` | `Config`, `Select` | no |
 //! | SALLY, ANTIC, GTIA, POKEY | `top-6502`, `top-antic`, `top-gtia`, `top-pokey` | chip pins | no |
 //! | Boot BIOS, stock or open | image lent at power-on, `top_a5200::open_bios` | ROM socket | no |
 //! | Cartridge | `top_cart::a5200` | cartridge slot, `Scheme` | no |
 //! | CX52, CX53, Wico, Masterplay, with keypad | `top_a5200::controller` | jacks 1–4, `Device` | no |
-//! | Jack wiring and pot drive | `controller` | POKEY pot pins | no |
+//! | Pot drive, handed to POKEY by `controller` | `top_a5200::controller` | POKEY pot pins | no |
 //! | Television audio path | `top_audio::a5200` | POKEY DAC, CONSOL bit 3 | no |
 //! | Expansion connector, CX55 | not modelled | | |
 //!
@@ -302,8 +303,6 @@ pub const POSITIONAL_REVISION: u16 = 3;
 /// The local NTSC clock grid reuses the MD time domain.
 pub const DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 pub const TICKS_PER_SECOND: u64 = 161_079_525;
-pub const COLOUR_TICKS: u64 = 45;
-pub const SLOT_TICKS: u64 = 2 * COLOUR_TICKS;
 pub const LINE_TICKS: u64 = 114 * SLOT_TICKS;
 pub const FIELD_TICKS: u64 = 262 * LINE_TICKS;
 pub const FIELD_MAX: u64 = FIELD_TICKS + LINE_TICKS;
@@ -314,6 +313,7 @@ mod mutation;
 pub use mutation::{DebugRegister, MutationError};
 mod controller;
 mod debug;
+mod ext;
 mod gtia;
 mod output;
 mod run;
@@ -331,15 +331,32 @@ pub mod chips {
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
+pub use ext::{A5200DebugExt, A5200Ext, A5200RunExt, A5200StateExt};
 pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
 pub use top_a5200::controller::Controller;
 pub use top_a5200::open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
+pub use top_a5200::{COLOUR_TICKS, SLOT_TICKS};
 pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;
+
+mod owner {
+    /// Proves that a caller belongs to the Atari 5200 assembly.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+
+impl crate::MachineOwner for A5200 {
+    type Key = owner::Key;
+}
+
+/// The extension traits of `System<A5200>`, for a glob import.
+pub mod prelude {
+    pub use super::{A5200DebugExt, A5200Ext, A5200RunExt, A5200StateExt};
+}
 
 #[cfg(test)]
 mod tests;

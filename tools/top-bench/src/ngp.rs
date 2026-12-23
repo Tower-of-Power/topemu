@@ -44,7 +44,7 @@ use std::{
 };
 use top_core::{
     System,
-    ngp::{BIOS_LEN, Model},
+    ngp::{BIOS_LEN, Model, NgpExt},
 };
 use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
 use top_runtime::performance::{self, Measurement, Stage};

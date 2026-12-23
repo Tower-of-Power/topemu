@@ -20,6 +20,7 @@ use top_content::nes::{
     loader::Load,
     save::BatteryRam,
 };
+use top_core::nes::prelude::*;
 use top_core::{
     System,
     nes::{ExpansionAudioRouting, FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile},

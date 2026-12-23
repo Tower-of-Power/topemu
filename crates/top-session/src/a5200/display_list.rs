@@ -3,6 +3,7 @@
 
 use alloc::vec::Vec;
 
+use top_core::a5200::prelude::*;
 use top_host_api::{
     A5200DisplayInstruction, A5200DisplayListView, A5200DisplayPicture, A5200EventDetail,
     A5200SlotOwner, A5200VideoEvent, A5200VideoMemory,

@@ -8,7 +8,7 @@ See docs/process/HACKS.md. Standard library only.
 Register families, chips and machines at the end of their Cargo.toml under
 [package.metadata.top-arch], with layer = "family", "chip" or "machine".
 The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-sio.
+Families may list only foundation crates, chips and top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
 Entries become allowed workspace edges like deps. Only families have this key.
@@ -151,12 +151,12 @@ RESERVED_CHIPS = {
 }
 
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-sio"}
+SHARED_HARDWARE = {"top-audio"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
-PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
+PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern", "top-workbench"}
 # The locked runtime closure of the core's image hashing dependencies.
 PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
@@ -222,6 +222,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-cheats": set(),
     "top-host-api": {"top-time", "top-bus"},
     "top-test-pattern": {"top-host-api"},
+    # The bench law (ADR-0040 §2.2): never the kernel, never a family.
+    "top-workbench": {"top-time", "top-host-api"},
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
@@ -230,7 +232,6 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
-    "top-sio": set(FOUNDATION),
     "top-core": FOUNDATION | SHARED_HARDWARE,
     "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -460,7 +461,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
     "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
-    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
     "crates/top-cart/src/gba/cart/eeprom.rs": {"Eeprom"},
@@ -495,8 +496,8 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-sms/src/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
     "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
     "crates/top-core/src/snes/dma.rs": {"Hdma"},
-    "crates/top-core/src/snes/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
-    "crates/top-core/src/snes/ppu.rs": {"Raster"},
+    "crates/top-snes/src/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
+    "crates/top-snes/src/ppu.rs": {"Raster"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
@@ -825,8 +826,8 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     machine_deps = family_deps | families | {"top-core"}
     layer_deps = {
         "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-sio"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-sio"),
+        "family": (family_deps, "foundation crates, chips and top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, chips, families and top-audio"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | chips | families

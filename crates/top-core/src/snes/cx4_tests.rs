@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Clean-room Stage 2 integration fixtures for the Capcom Cx4 (`HG51B169`),
-//! covering every synthetic fixture listed in `crates/top-core/src/snes/chips/cx4.rs`.
+//! covering every synthetic fixture listed in `crates/top-snes/src/chips/cx4.rs`.
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;

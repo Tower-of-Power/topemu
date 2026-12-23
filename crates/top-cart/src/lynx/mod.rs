@@ -10,7 +10,7 @@
 //! Lynx family (`Lynx I`, `Lynx II`) across `top-cart`, `top-content`, and
 //! `top-session` \[1]\[2]\[4]. Bus-level cartridge hardware, shift register,
 //! ripple counter, bank strobes, `AUDIN` wiring, and `93Cxx` Microwire EEPROM
-//! protocols live in `top_core::lynx::cart`.
+//! protocols live in `cart`.
 //!
 //! # Overview
 //!
@@ -423,6 +423,8 @@ pub fn has_bll_signature(prefix: &[u8], len: u64) -> bool {
     len > 10 && prefix.starts_with(&[0x80, 0x08]) && prefix.get(6..10) == Some(b"BS93")
 }
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub mod cart;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 mod catalogue;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]

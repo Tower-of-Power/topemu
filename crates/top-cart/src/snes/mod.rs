@@ -7,7 +7,7 @@
 //! Super Nintendo and Super Famicom cartridge identification, library scanning
 //! and launch. BS-X memory packs and Sufami Turbo slot cartridges are inputs to
 //! named compositions. Runtime address decoding and the MSU-1 revision 2 ABI
-//! live in `top-core/src/snes/cart.rs`. Milestone 1 admits plain ROM and SRAM
+//! live in `top-snes/src/cart.rs`. Milestone 1 admits plain ROM and SRAM
 //! boards. Enhancement parts and slot compositions are later cuts \[1].
 //!
 //! # Overview

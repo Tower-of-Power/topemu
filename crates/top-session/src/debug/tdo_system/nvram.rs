@@ -3,7 +3,10 @@
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
-use top_core::{System, tdo::Tdo};
+use top_core::{
+    System,
+    tdo::{Tdo, prelude::*},
+};
 use top_host_api::{TdoNvramBlock, TdoNvramFile, TdoNvramStatus, TdoNvramView};
 
 use super::{be32, name};

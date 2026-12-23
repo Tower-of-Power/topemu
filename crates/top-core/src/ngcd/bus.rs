@@ -5,6 +5,7 @@ use super::{
     board::{Controls, Memory},
     dma::{self, Dma, Start},
     later,
+    telemetry::NeoBusObserve,
 };
 use crate::{
     ArbiterId, Exec, Execution, Resource,
@@ -87,7 +88,7 @@ impl NgcdMachine {
             return None;
         }
         let req = *record.req();
-        let hooks = exec.exec.hooks();
+        let hooks = exec.policy().hooks();
         if master == MAIN && self.immediate_vram(req, at) {
             if self.stop_without_hypothesis(exec, at, VRAM_HYPOTHESIS) {
                 return None;
@@ -254,7 +255,7 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
     }
 
     fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
-        let _scope = self.exec.exec.hooks().scope(Stage::BusDecode);
+        let _scope = self.exec.policy().hooks().scope(Stage::BusDecode);
         match (self.master, req.kind) {
             (MAIN, CycleKind::Pin | CycleKind::Iack) => None,
             (MAIN, _) => self.memory.main_memory(self.controls, req),
@@ -273,7 +274,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
 
     fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
         // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
-        if let Some(observer) = self.exec.exec.observer() {
+        if let Some(observer) = self.exec.policy_mut().observer() {
             observer.md_stack(self.master, event, 0);
         }
     }
@@ -394,7 +395,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn until(&self) -> u64 {
-        self.until.min(self.exec.target)
+        self.until.min(self.exec.target())
     }
 
     fn charge(&mut self, nominal: u16) -> u32 {
@@ -407,19 +408,19 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
-        self.exec.irq_at[usize::from(self.master)] = accepted.map(|at| self.exec.time(at));
+        self.exec.set_interrupt_acceptance(self.master, accepted);
     }
 
     fn committed(&mut self, at: u64) {
-        self.exec.last_commit[usize::from(self.master)] = at;
+        self.exec.note_commit(self.master, at);
     }
 
     fn boundary_horizon(&self) -> u64 {
-        self.exec.target
+        self.exec.target()
     }
 
     fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
-        super::debugger::retain_boundary(self.exec, master, at, handler_pc);
+        self.exec.announce_boundary(master, at, handler_pc);
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
