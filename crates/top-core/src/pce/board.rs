@@ -1130,11 +1130,17 @@ impl PceExt for System<Pce> {
     }
 
     fn pce_profile(&self) -> PceProfile {
-        self.machine().params.profile
+        self.machine().profile()
     }
 }
 
 impl Machine {
+    /// The console model, for callers that need it in a `const fn`.
+    #[must_use]
+    pub const fn profile(&self) -> PceProfile {
+        self.params.profile
+    }
+
     pub(super) fn live_cut(tick: u64) -> bool {
         tick < Grid::HORIZON
             && Grid::align(tick, MASTER, 0).is_some()

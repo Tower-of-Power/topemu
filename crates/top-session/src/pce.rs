@@ -274,7 +274,7 @@ impl PceSession {
 
     #[must_use]
     pub const fn profile(&self) -> PceProfile {
-        self.system.pce_profile()
+        self.system.machine().profile()
     }
 
     #[must_use]
