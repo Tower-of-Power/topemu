@@ -747,6 +747,9 @@ fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
         heard.strobes,
         heard.accesses,
         heard.apu_cycles,
+        heard.cpu_checks.get(),
+        heard.apu_checks.get(),
+        heard.nec_checks.get(),
     ] {
         assert_ne!(count, 0, "{heard:?}");
     }
