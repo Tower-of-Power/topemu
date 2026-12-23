@@ -115,6 +115,8 @@ pub(crate) struct Presenter<B> {
     pub timing_enabled: bool,
     pub timing: top_gfx::PresentTiming,
     pub field_timing: Option<top_runtime::performance::FieldTiming>,
+    /// The input behind the picture about to be drawn for the first time.
+    pub field_input: Option<top_runtime::performance::latency::FieldInput>,
 
     pub backend: B,
     pub painter: Painter,
@@ -157,6 +159,7 @@ impl<B: GfxBackend> Presenter<B> {
             timing_enabled: false,
             timing: top_gfx::PresentTiming::default(),
             field_timing: None,
+            field_input: None,
             painter: Painter::default(),
             picture: Picture::default(),
             dither_geometry: None,
@@ -185,6 +188,7 @@ impl<B: GfxBackend> Presenter<B> {
         let packet = frames.take_for_present();
         if packet.is_some() {
             self.field_timing = frames.timing.take();
+            self.field_input = frames.input.take();
         }
         keep_packet(&mut self.picture, frames, packet)
     }

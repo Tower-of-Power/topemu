@@ -24,7 +24,8 @@ const USAGE: &str = "usage:
                    [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
-                   [--32x-bios M68000 MASTER SLAVE] [--wall-time] [--timeout-seconds N]
+                   [--32x-bios M68000 MASTER SLAVE] [--svp-irom FILE]
+                   [--wall-time] [--timeout-seconds N]
                    -- ROM_OR_DIRECTORY...
   SG/SC manifest: map full lowercase payload SHA-256 to {\"board\":\"sc-basic-iii-b\",\"peripheral\":\"cassette\"}.
   Both fields are optional. Supply only independently identified requirements.
@@ -35,6 +36,9 @@ const EXTENSIONS: &[&str] = &[
     "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "a26",
     "a78", "sf",
 ];
+
+/// The SSP1601 internal program ROM, 1024 words.
+const SVP_IROM_BYTES: usize = 2048;
 
 struct Options {
     output: PathBuf,
@@ -73,6 +77,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
         wall_time: false,
         script: run::default_script(),
         s32x_bios: None,
+        svp_irom: None,
         japan: false,
     };
     let mut family = FamilyChoice::Auto;
@@ -105,6 +110,13 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                     PathBuf::from(next()?),
                     PathBuf::from(next()?),
                 ]);
+            }
+            Some("--svp-irom") => {
+                let irom = fs::read(next()?).map_err(|error| error.to_string())?;
+                if irom.len() != SVP_IROM_BYTES {
+                    return Err(format!("the SVP internal ROM has {SVP_IROM_BYTES} bytes"));
+                }
+                settings.svp_irom = Some(irom.into());
             }
             Some("--japan") => settings.japan = true,
             Some("--pal") => settings.pal = true,
@@ -234,7 +246,9 @@ impl Identity {
             self.family.as_deref(),
         ) {
             (Some(sha1), None, None, None | Some("md")) => hex(sha1, 40),
-            (Some(sha1), None, Some(key), Some("32x")) => hex(sha1, 40) && hex(key, 64),
+            (Some(sha1), None, Some(key), None | Some("md" | "32x")) => {
+                hex(sha1, 40) && hex(key, 64)
+            }
             (None, Some(sha256), Some(key), Some("sms" | "gg" | "sg" | "sc" | "unresolved")) => {
                 hex(sha256, 64) && hex(key, 64)
             }
@@ -397,6 +411,9 @@ enum OutputIdentity {
     },
     Md {
         sha1: String,
+        /// Present when the run used a supplied SVP internal ROM.
+        #[serde(flatten)]
+        svp: Option<SvpIdentity>,
     },
     Family {
         sha256: String,
@@ -405,6 +422,27 @@ enum OutputIdentity {
         #[serde(flatten)]
         details: FamilyDetails,
     },
+}
+
+/// A run with the internal ROM is a different run from one without it.
+#[derive(Serialize)]
+struct SvpIdentity {
+    run_key: String,
+    svp_irom_sha256: String,
+}
+
+impl SvpIdentity {
+    fn new(sha1: &str, irom: &[u8]) -> Self {
+        let svp_irom_sha256 = format!("{:x}", Sha256::digest(irom));
+        let run_key = format!(
+            "{:x}",
+            Sha256::digest(format!("md-svp-irom-v1 {sha1} {svp_irom_sha256}"))
+        );
+        Self {
+            run_key,
+            svp_irom_sha256,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -448,14 +486,14 @@ impl OutputIdentity {
 
     fn hash(&self) -> &str {
         match self {
-            Self::Md { sha1 } | Self::S32x { sha1, .. } => sha1,
+            Self::Md { sha1, .. } | Self::S32x { sha1, .. } => sha1,
             Self::Family { sha256, .. } => sha256,
         }
     }
 
     fn key(&self) -> &str {
         match self {
-            Self::Md { sha1 } => sha1,
+            Self::Md { sha1, svp } => svp.as_ref().map_or(sha1, |svp| &svp.run_key),
             Self::S32x { run_key, .. } | Self::Family { run_key, .. } => run_key,
         }
     }
@@ -639,9 +677,13 @@ fn identify_run(
     let sha256;
     let (family, details) = match route {
         Route::Md | Route::S32x | Route::LegacyLoadError => {
-            return Ok(OutputIdentity::Md {
-                sha1: format!("{:x}", Sha1::digest(bytes)),
-            });
+            let sha1 = format!("{:x}", Sha1::digest(bytes));
+            let svp = settings
+                .svp_irom
+                .as_deref()
+                .filter(|_| matches!(route, Route::Md) && run::selects_svp(bytes))
+                .map(|irom| SvpIdentity::new(&sha1, irom));
+            return Ok(OutputIdentity::Md { sha1, svp });
         }
         Route::Sms(profile) | Route::ScDisk(profile) if profile.discrete() => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
@@ -721,6 +763,7 @@ fn identify_run(
         bios_boot,
         wall_time: _,
         s32x_bios: _,
+        svp_irom: _,
         japan: _,
         script,
     } = settings;

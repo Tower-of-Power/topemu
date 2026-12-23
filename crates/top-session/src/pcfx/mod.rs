@@ -899,13 +899,11 @@ impl CoreSession for PcfxSession {
             report
                 .options
                 .push(("pcfx_run_ahead".into(), "enabled".into()));
-            report.enhancements.push(EnhancementClass::MachineAltering);
-        }
-        if (self.gate.outside_writes != 0 || self.debugger_has_freezes())
-            && !report
+            report
                 .enhancements
-                .contains(&EnhancementClass::MachineAltering)
-        {
+                .push(EnhancementClass::InformedPresentation);
+        }
+        if self.gate.outside_writes != 0 || self.debugger_has_freezes() {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report

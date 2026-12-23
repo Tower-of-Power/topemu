@@ -42,7 +42,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Interrupts {
     #[id(1)]
     pending: [u64; 24],
@@ -60,6 +60,20 @@ pub(super) struct Interrupts {
     pub pins: u32,
 }
 impl Interrupts {
+    /// The register map resets the INTE levels, IIMC and the DMA start
+    /// selectors to zero. The MCU sets the idle pin levels itself.
+    pub const RESET: Self = Self {
+        // No request is pending, so no request number has been given out.
+        pending: [0; 24],
+        serial: 0,
+        priority: [0; 22],
+        iimc: 0,
+        selectors: [0; 4],
+        // No DMA start has been sampled.
+        sampled_channel: 0,
+        pins: 0,
+    };
+
     pub fn valid(&self) -> bool {
         self.priority.iter().all(|&p| p <= 7)
             && self.iimc <= 7

@@ -64,6 +64,7 @@ IMPLEMENTED_TIER_2 = {
     207,
     210,
     232,
+    552,
 }
 TIERS = (
     "Tier 1 Core",

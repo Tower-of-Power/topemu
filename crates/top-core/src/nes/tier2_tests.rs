@@ -1180,6 +1180,225 @@ board_case!(
 );
 
 board_case!(
+    mapper_552_x1_017_prg_bank_bits_are_reversed,
+    (552, 0, 32, 32, 0x70, 0),
+    |cart| {
+        // D5..D0 drive PRG A13..A18, so one set bit selects one power of two.
+        for (value, page) in [
+            (0x20, 1),
+            (0x10, 2),
+            (0x08, 4),
+            (0x04, 8),
+            (0x02, 16),
+            (0x01, 32),
+            (0x28, 5),
+            (0x3f, 63),
+            // D7 and D6 are not connected.
+            (0xe0, 1),
+        ] {
+            write(cart, 0x7efa, value);
+            assert_prg(cart, 0x8001, page);
+        }
+        write(cart, 0x7efb, 0x10);
+        write(cart, 0x7efc, 0x04);
+        assert_prg(cart, 0xa001, 2);
+        assert_prg(cart, 0xc001, 8);
+        assert_prg(cart, 0xe001, 63);
+        // Neighbours of the register block and ROM writes change nothing.
+        for addr in [0x6efa, 0x7dfa, 0x7ffa, 0x8000, 0xfefa] {
+            write(cart, addr, 0);
+        }
+        assert_prg(cart, 0x8001, 1);
+        assert_prg(cart, 0xa001, 2);
+    }
+);
+
+board_case!(
+    mapper_552_x1_017_small_roms_wrap,
+    (552, 0, 8, 16, 0x07, 0),
+    |cart| {
+        write(cart, 0x7efa, 0x3f);
+        write(cart, 0x7efb, 0x01);
+        assert_prg(cart, 0x8001, 15);
+        assert_prg(cart, 0xa001, 0);
+        assert_prg(cart, 0xe001, 15);
+        write(cart, 0x7ef2, 0x83);
+        assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 3);
+    }
+);
+
+board_case!(
+    mapper_552_x1_017_chr_layout_and_mirroring,
+    (552, 0, 8, 32, 0x70, 0),
+    |cart| {
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        for (addr, value) in (0x7ef0..).zip([0x11, 0xff, 3, 4, 5, 0xfe]) {
+            write(cart, addr, value);
+        }
+        write(cart, 0x7eef, 0x55);
+        let pages = |cart: &NesBoard| {
+            [0, 0x400, 0x800, 0xc00, 0x1000, 0x1400, 0x1800, 0x1c00]
+                .map(|addr| cart.peek_ppu(addr, &CIRAM))
+        };
+        assert_eq!(pages(cart), [0x10, 0x11, 0xfe, 0xff, 3, 4, 5, 0xfe]);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0x7ef6, 0xfd);
+        assert_eq!(pages(cart), [0x10, 0x11, 0xfe, 0xff, 3, 4, 5, 0xfe]);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0x7ef6, 2);
+        assert_eq!(pages(cart), [3, 4, 5, 0xfe, 0x10, 0x11, 0xfe, 0xff]);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_552_x1_017_ram_regions_unlock_separately,
+    (552, 0, 8, 32, 0x70, 0),
+    |cart| {
+        assert_eq!(cart.prg_ram_len(), 5 * 1024);
+        assert_eq!(prg_ram_range(cart), None);
+        let regions = [
+            (0x7ef7, 0xca, 0x6000, 0x67ff),
+            (0x7ef8, 0x69, 0x6800, 0x6fff),
+            (0x7ef9, 0x84, 0x7000, 0x73ff),
+        ];
+        for (reg, key, first, last) in regions {
+            write(cart, first, 0x55);
+            assert_eq!(cart.peek_cpu(first, 0xff), CpuReadResult::Driven(0));
+            write(cart, reg, key);
+            // The refused write left the cell alone.
+            assert_eq!(cart.peek_cpu(first, 0xff), CpuReadResult::Driven(0));
+            write(cart, first, key);
+            write(cart, last, reg.to_le_bytes()[0]);
+            // Only this region is open.
+            for (_, _, start, _) in regions {
+                let NesBoard::Tier2(board) = &*cart else {
+                    panic!("mapper 552 is a tier-2 board");
+                };
+                assert_eq!(board.prg_ram_write_blocked(start), start != first);
+                assert!(!board.prg_ram_write_blocked(0x7400));
+                assert!(!board.prg_ram_write_blocked(reg));
+            }
+            write(cart, reg, key ^ 1);
+            assert_eq!(cart.peek_cpu(first, 0xff), CpuReadResult::Driven(0));
+        }
+        for (reg, key, first, last) in regions {
+            write(cart, reg, key);
+            assert_eq!(cart.peek_cpu(first, 0), CpuReadResult::Driven(key));
+            assert_eq!(
+                cart.peek_cpu(last, 0),
+                CpuReadResult::Driven(reg.to_le_bytes()[0])
+            );
+        }
+        // Registers and unmapped addresses read as zero, not as open bus.
+        for addr in [0x4020, 0x5fff, 0x7400, 0x7ef7, 0x7eff, 0x7fff] {
+            assert_eq!(cart.peek_cpu(addr, 0xff), CpuReadResult::Driven(0));
+        }
+    }
+);
+
+fn x1_017_cycles_to_irq(cart: &mut NesBoard, limit: u64) -> Option<u64> {
+    (1..=limit).find(|&cycle| {
+        cart.tick_m2(cycle);
+        cart.irq_asserted()
+    })
+}
+
+board_case!(
+    mapper_552_x1_017_irq_reload_values,
+    (552, 0, 8, 32, 0x70, 0),
+    |cart| {
+        for (latch, stopped, acknowledged) in
+            [(0, 17, 1), (1, 48, 32), (2, 64, 48), (255, 4112, 4096)]
+        {
+            write(cart, 0x7efd, latch);
+            write(cart, 0x7eff, 0xff);
+            write(cart, 0x7efe, 0);
+            write(cart, 0x7efe, 3);
+            assert_eq!(x1_017_cycles_to_irq(cart, 5000), Some(stopped));
+            write(cart, 0x7eff, 0);
+            assert!(!cart.irq_asserted());
+            assert_eq!(x1_017_cycles_to_irq(cart, 5000), Some(acknowledged));
+        }
+        // A new latch value does not touch a running counter.
+        write(cart, 0x7efd, 1);
+        write(cart, 0x7eff, 0);
+        write(cart, 0x7efd, 200);
+        assert_eq!(x1_017_cycles_to_irq(cart, 5000), Some(32));
+    }
+);
+
+board_case!(
+    mapper_552_x1_017_irq_gate_and_stop,
+    (552, 0, 8, 32, 0x70, 0),
+    |cart| {
+        write(cart, 0x7efd, 2);
+        write(cart, 0x7efe, 0);
+        write(cart, 0x7eff, 0);
+        // The flag sets while /IRQ is disconnected; the gate then drives it.
+        write(cart, 0x7efe, 1);
+        assert_eq!(x1_017_cycles_to_irq(cart, 64), None);
+        write(cart, 0x7efe, 2);
+        assert!(cart.irq_asserted());
+        write(cart, 0x7efe, 0);
+        assert!(!cart.irq_asserted());
+        write(cart, 0x7efe, 2);
+        assert!(cart.irq_asserted());
+        write(cart, 0x7eff, 0);
+        assert!(!cart.irq_asserted());
+        // D0 = 0 and D2 = 1 both hold the counter.
+        assert_eq!(x1_017_cycles_to_irq(cart, 5000), None);
+        write(cart, 0x7efe, 7);
+        assert_eq!(x1_017_cycles_to_irq(cart, 5000), None);
+        write(cart, 0x7efe, 3);
+        assert_eq!(x1_017_cycles_to_irq(cart, 5000), Some(48));
+        // A console reset clears the interrupt unit and keeps the banks.
+        write(cart, 0x7efa, 0x20);
+        cart.reset_m2_only();
+        assert!(!cart.irq_asserted());
+        assert_eq!(x1_017_cycles_to_irq(cart, 5000), None);
+        assert_prg(cart, 0x8001, 1);
+        // Leave a running counter for the savestate checks.
+        write(cart, 0x7efd, 2);
+        write(cart, 0x7eff, 0);
+        write(cart, 0x7efe, 3);
+        cart.tick_m2(1);
+    }
+);
+
+#[test]
+fn mapper_552_x1_017_header_memory_sizes() {
+    let load = |submapper, prg_memory, chr_ram, battery: bool| {
+        let mut rom = Image {
+            mapper: 552,
+            submapper,
+            prg_16k: 8,
+            chr_8k: 32,
+            prg_memory,
+            chr_ram,
+        }
+        .bytes();
+        rom[6] |= if battery { 2 } else { 0 };
+        System::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .ok()
+            .map(|sys| {
+                let cart = &sys.machine().cart;
+                (cart.prg_ram_len(), cart.battery())
+            })
+    };
+    // 8 KiB stands for the chip; no size at all leaves the battery flag to decide.
+    assert_eq!(load(0, 0x70, 0, true), Some((5120, true)));
+    assert_eq!(load(0, 0x07, 0, false), Some((5120, false)));
+    assert_eq!(load(0, 0x00, 0, true), Some((5120, true)));
+    assert_eq!(load(0, 0x00, 0, false), Some((5120, false)));
+    for prg_memory in [0x60, 0x06, 0x08, 0x77] {
+        assert_eq!(load(0, prg_memory, 0, prg_memory & 0xf0 != 0), None);
+    }
+    assert_eq!(load(1, 0x70, 0, true), None);
+    assert_eq!(load(0, 0x70, 7, true), None);
+}
+
+board_case!(
     mapper_087_jaleco_swapped_chr_bits,
     (87, 0, 1, 4, 0, 0),
     |cart| {
