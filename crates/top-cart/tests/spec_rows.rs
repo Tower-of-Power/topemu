@@ -8,8 +8,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 use top_bus::{CycleKind, CycleReq, Device, LineId, LineSink, Size, Target};
 use top_cart::{
     Board, CartError, CartScalars, Cartridge, Driven, Eeprom, Flash, Format, HeaderRule, Image,
-    ImageError, Lane, Mapper, ParallelKind, ParallelSave, Part, ProfileReason, Provenance, Save,
-    SaveGate, SectorRegion, Selection, SelectionError, Wiring,
+    ImageError, Lane, LockOnMedia, Mapper, ParallelKind, ParallelSave, Part, ProfileReason,
+    Provenance, Save, SaveGate, SectorRegion, Selection, SelectionError, Wiring,
 };
 use top_state::{Form, MachineIdentity, Scratch, Stateful, Synced, decode, encode, size_bound};
 use top_time::Time;
@@ -1290,20 +1290,21 @@ fn megasd_unlock_write_enable_and_window_seven_rom() {
 /// the base 2 MiB never changes; D0 set patches only `$300000–$3FFFFF`.
 #[test]
 fn lock_on_window_decode_by_d0() {
-    let rom = tagged(100, 0x1_0000);
-    let mut cart = cart(
-        &rom,
-        board(Mapper::LockOn {
-            top_present: true,
-            top_mask: 0x3f_ffff,
-        }),
-    );
+    let media = LockOnMedia::new(raw(&tagged(0x24, 0x1_0000)), None).unwrap();
+    let unit = media.board(1000);
+    let top: Vec<u8> = tagged(0x40, 0x1_0000)
+        .iter()
+        .map(|page| page + 0x80)
+        .collect();
+    let top_board = board(Mapper::Linear);
+    let mut cart =
+        Cartridge::new_lock_on(media.into_image(), unit, raw(&top), top_board, *b"rows").unwrap();
     for d0 in [false, true] {
         word(&mut cart, REG, u16::from(d0));
         assert_eq!(value(&cart, 0x1f_0000), 0x1f);
-        assert_eq!(value(&cart, 0x2f_0000), 0x4f);
-        assert_eq!(value(&cart, 0x30_0000), if d0 { 0x60 } else { 0x50 });
-        assert_eq!(value(&cart, 0x3f_ffff), if d0 { 0x63 } else { 0x5f });
+        assert_eq!(value(&cart, 0x2f_0000), 0xaf);
+        assert_eq!(value(&cart, 0x30_0000), if d0 { 0x20 } else { 0xb0 });
+        assert_eq!(value(&cart, 0x3f_ffff), if d0 { 0x23 } else { 0xbf });
     }
 }
 

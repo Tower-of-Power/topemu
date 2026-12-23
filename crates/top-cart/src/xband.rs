@@ -668,8 +668,7 @@
 //! [U-0603]: archived source
 
 use super::{
-    Beat, Board, CartError, Cartridge, CycleReq, Driven, Image, LinearRom, Mapper, Save, Time,
-    xband_asic,
+    Beat, Board, CartError, Cartridge, CycleReq, Driven, Image, LinearRom, Mapper, Save, xband_asic,
 };
 
 /// State instance path for the board fitted to the XBAND slot.
@@ -744,16 +743,10 @@ impl Cartridge {
         Ok(modem)
     }
 
-    pub(super) fn selected_xband_game(&self) -> Option<&Cartridge> {
-        self.through
-            .cart()
-            .filter(|_| self.scalars.mapper.xband_game_selected())
-    }
-
     /// Whether this completed beat drives one of the offline status bits.
     #[must_use]
     pub fn xband_offline_status(&self, req: &CycleReq) -> bool {
-        if self.through.cart().is_none() || req.kind.is_write() {
+        if self.xband_game().is_none() || req.kind.is_write() {
             return false;
         }
         let asic = self.scalars.mapper.xband_asic();
@@ -765,8 +758,15 @@ impl Cartridge {
         })
     }
 
-    pub(super) fn read_xband(&self, beat: Beat, req: &CycleReq, at: Time) -> Option<Driven> {
-        let game = self.through.cart()?;
+    fn xband_game(&self) -> Option<&Self> {
+        self.through
+            .cart()
+            .filter(|_| self.config.board.mapper == Mapper::Xband)
+    }
+
+    /// What the modem board itself puts on the bus ahead of its plain map.
+    pub(super) fn read_xband(&self, beat: Beat, req: &CycleReq) -> Option<Driven> {
+        let game = self.xband_game()?;
         let asic = self.scalars.mapper.xband_asic();
         if asic.is_reset_map() && (0x100..0x200).contains(&beat.addr) {
             return Some(
@@ -779,7 +779,7 @@ impl Cartridge {
             );
         }
         if asic.is_game_selected() {
-            return Some(game.read_driven(req, at));
+            return None;
         }
         let reg = pump_register(beat.addr)?;
         let byte = asic.offline_pump_status(self.config.xband_offline, reg)?;

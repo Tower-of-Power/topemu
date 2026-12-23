@@ -32,8 +32,32 @@ pub(super) struct Configuration {
     svp_clock: Option<[u8; 1]>,
     media: Vec<Medium>,
     pbc: Option<PbcIdentity>,
-    xband_game: Option<ConfigBytes>,
+    fitted: Option<Fitted>,
 }
+
+/// The cartridge on the edge of the one in the console slot.
+struct Fitted {
+    kind: &'static FittedKind,
+    config: ConfigBytes,
+}
+
+/// Frozen names in the identity of a machine with two cartridges.
+struct FittedKind {
+    field: &'static str,
+    fingerprint: &'static [u8],
+    content: &'static [u8],
+}
+
+const XBAND_GAME: FittedKind = FittedKind {
+    field: "XBAND pass-through board and offline policy",
+    fingerprint: b"MD/XBAND offline v2",
+    content: b"MD/XBAND pair",
+};
+const LOCK_ON_TOP: FittedKind = FittedKind {
+    field: "lock-on top cartridge board",
+    fingerprint: b"MD/lock-on v1",
+    content: b"MD/lock-on pair",
+};
 
 struct PbcIdentity {
     ticks: [u8; 8],
@@ -104,7 +128,7 @@ impl Configuration {
             tables: table_fingerprints(),
             media,
             pbc: None,
-            xband_game: None,
+            fitted: None,
         }
     }
 
@@ -125,7 +149,7 @@ impl Configuration {
                 hash: payload.sha256,
                 len: payload.bytes
             }],
-            xband_game: None,
+            fitted: None,
             pbc: Some(PbcIdentity {
                 ticks: chips::ticks_per_second(board.pal).to_be_bytes(),
                 policies: [
@@ -142,15 +166,27 @@ impl Configuration {
         let mut config = ConfigBytes::default();
         pcb.describe_identity(&mut config);
         config.put(&[u8::from(offline)]);
-        self.xband_game = Some(config);
+        self.fit(&XBAND_GAME, config, rom);
+    }
+
+    pub(super) fn add_lock_on_top(&mut self, pcb: top_cart::Board, rom: &[u8]) {
+        let mut config = ConfigBytes::default();
+        pcb.describe_identity(&mut config);
+        self.fit(&LOCK_ON_TOP, config, rom);
+    }
+
+    fn fit(&mut self, kind: &'static FittedKind, config: ConfigBytes, rom: &[u8]) {
+        self.fitted = Some(Fitted { kind, config });
         self.media.push(Medium {
             hash: Sha256::digest(rom).into(),
             len: rom.len() as u64,
         });
     }
 
-    pub(super) fn xband_fingerprint(&self) -> [u8; 16] {
-        self.fingerprint(b"MD/XBAND offline v2")
+    /// Fingerprint of a machine with a cartridge on the edge of another.
+    pub(super) fn fitted_fingerprint(&self) -> [u8; 16] {
+        let fitted = self.fitted.as_ref().expect("a fitted cartridge");
+        self.fingerprint(fitted.kind.fingerprint)
     }
 
     pub(super) fn pbc_fingerprint(&self) -> [u8; 16] {
@@ -174,17 +210,17 @@ impl Configuration {
     }
 
     pub(super) fn content_hash(&self) -> [u8; 32] {
-        let modem = self.media[0].hash;
-        if self.xband_game.is_some() {
-            let game = self.media.last().expect("XBAND game medium").hash;
+        let slot = self.media[0].hash;
+        if let Some(fitted) = &self.fitted {
+            let game = self.media.last().expect("fitted cartridge medium").hash;
             Sha256::new()
-                .chain_update(b"MD/XBAND pair")
-                .chain_update(modem)
+                .chain_update(fitted.kind.content)
+                .chain_update(slot)
                 .chain_update(game)
                 .finalize()
                 .into()
         } else {
-            modem
+            slot
         }
     }
 
@@ -224,10 +260,10 @@ impl Configuration {
                 bytes: clock,
             });
         }
-        if let Some(game) = &self.xband_game {
+        if let Some(fitted) = &self.fitted {
             fields.push(IdentityField {
-                name: "XBAND pass-through board and offline policy",
-                bytes: &game.0,
+                name: fitted.kind.field,
+                bytes: &fitted.config.0,
             });
         }
         f(&Identity {

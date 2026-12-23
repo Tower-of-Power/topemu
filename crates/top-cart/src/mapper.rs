@@ -59,7 +59,7 @@
 //!
 //!```text
 //! Board | Behaviour | Evidence
-//! Sonic & Knuckles lock-on | The 256 KiB patch below is the UPMEM device: the reference model loads it as 256 KiB at combined-image offset `$600000` and mirrors it across `$300000–$3FFFFF` while D0 is set (\[10\]). `$000000–$1FFFFF` selects the 2 MiB base ROM. With D0 clear, `$200000–$3FFFFF` shows the locked cartridge's own upper 2 MiB. A 2 MiB cart such as Sonic 3 wraps, so that window is its ROM. A larger cart does not mirror its header into that window. Forward `$A130F1` writes to the locked cart. With D0 set, `$200000–$2FFFFF` still shows that same locked-cart region and only `$300000–$3FFFFF` becomes the 256 KiB patch, repeated four times. Without a top cart, its undecoded region has no top driver. The cited emulator model overlays the patch and does not itself add a physical +2 MiB offset; the image layout has to supply the upper half. A concatenated image should carry a virtual lock-on board description and identify the save device from the upper game. Game Genie and Action Replay are separate lock-on-class devices and have no register map in this spec. | \[26\], \[10\], \[16\]. Empty connector residue, cheat-device maps and reset type are [U-0164].
+//! Sonic & Knuckles lock-on | The 256 KiB patch below is the UPMEM device: the reference model loads it as 256 KiB at combined-image offset `$600000` and mirrors it across `$300000–$3FFFFF` while D0 is set (\[10\]). `$000000–$1FFFFF` selects the 2 MiB base ROM. With D0 clear, `$200000–$3FFFFF` shows the locked cartridge's own upper 2 MiB. A 2 MiB cart such as Sonic 3 wraps, so that window is its ROM. A larger cart does not mirror its header into that window. Forward `$A130F1` writes to the locked cart. With D0 set, `$200000–$2FFFFF` still shows that same locked-cart region and only `$300000–$3FFFFF` becomes the 256 KiB patch, repeated four times. Without a top cart, its undecoded region has no top driver. `crate::lock_on` models the board as a unit with its own cartridge edge. The cited emulator model overlays the patch and does not itself add a physical +2 MiB offset; the image layout has to supply the upper half. A concatenated image should carry a virtual lock-on board description and identify the save device from the upper game. Game Genie and Action Replay are separate lock-on-class devices and have no register map in this spec. | \[26\], \[10\], \[16\]. Empty connector residue, cheat-device maps and reset type are [U-0164].
 //! Codemasters J-Cart | Shared TH is bit 0 of the value the write handler receives, for writes to `$380000–$3FFFFF` (canonical word at `$38FFFE`). On a word write and on an odd-byte write that bit is D0. On an even-byte write the handler receives the even byte in the low 8 bits, so bit 0 is D8. On a word read the first extra pad occupies D0–D5, TH is on D6, the second extra pad occupies D8–D13 and D14 is low in GPGX. D7 carries EEPROM SDA where fitted. Odd byte reads the low half and even byte reads the high half. Each set of low six bits follows the normal active-low pad multiplexing for the current TH phase. Model a shared TH transition at one bus effect edge and keep both pad states. EEPROM writes belong to the separate `$300000–$37FFFF` decode. | \[27\], I1, \[6\]. See D6 and [U-0164] for pad/lane/reset questions.
 //!```
 //!
@@ -268,7 +268,7 @@
 //!
 //!```text
 //! Board | Behaviour | Evidence
-//! Sonic & Knuckles lock-on | The 256 KiB patch below is the UPMEM device: the reference model loads it as 256 KiB at combined-image offset `$600000` and mirrors it across `$300000–$3FFFFF` while D0 is set (\[10\]). `$000000–$1FFFFF` selects the 2 MiB base ROM. With D0 clear, `$200000–$3FFFFF` shows the locked cartridge's own upper 2 MiB. A 2 MiB cart such as Sonic 3 wraps, so that window is its ROM. A larger cart does not mirror its header into that window. Forward `$A130F1` writes to the locked cart. With D0 set, `$200000–$2FFFFF` still shows that same locked-cart region and only `$300000–$3FFFFF` becomes the 256 KiB patch, repeated four times. Without a top cart, its undecoded region has no top driver. The cited emulator model overlays the patch and does not itself add a physical +2 MiB offset; the image layout has to supply the upper half. A concatenated image should carry a virtual lock-on board description and identify the save device from the upper game. Game Genie and Action Replay are separate lock-on-class devices and have no register map in this spec. | \[26\], \[10\], \[16\]. Empty connector residue, cheat-device maps and reset type are [U-0164].
+//! Sonic & Knuckles lock-on | The 256 KiB patch below is the UPMEM device: the reference model loads it as 256 KiB at combined-image offset `$600000` and mirrors it across `$300000–$3FFFFF` while D0 is set (\[10\]). `$000000–$1FFFFF` selects the 2 MiB base ROM. With D0 clear, `$200000–$3FFFFF` shows the locked cartridge's own upper 2 MiB. A 2 MiB cart such as Sonic 3 wraps, so that window is its ROM. A larger cart does not mirror its header into that window. Forward `$A130F1` writes to the locked cart. With D0 set, `$200000–$2FFFFF` still shows that same locked-cart region and only `$300000–$3FFFFF` becomes the 256 KiB patch, repeated four times. Without a top cart, its undecoded region has no top driver. `crate::lock_on` models the board as a unit with its own cartridge edge. The cited emulator model overlays the patch and does not itself add a physical +2 MiB offset; the image layout has to supply the upper half. A concatenated image should carry a virtual lock-on board description and identify the save device from the upper game. Game Genie and Action Replay are separate lock-on-class devices and have no register map in this spec. | \[26\], \[10\], \[16\]. Empty connector residue, cheat-device maps and reset type are [U-0164].
 //! Codemasters J-Cart | Shared TH is bit 0 of the value the write handler receives, for writes to `$380000–$3FFFFF` (canonical word at `$38FFFE`). On a word write and on an odd-byte write that bit is D0. On an even-byte write the handler receives the even byte in the low 8 bits, so bit 0 is D8. On a word read the first extra pad occupies D0–D5, TH is on D6, the second extra pad occupies D8–D13 and D14 is low in GPGX. D7 carries EEPROM SDA where fitted. Odd byte reads the low half and even byte reads the high half. Each set of low six bits follows the normal active-low pad multiplexing for the current TH phase. Model a shared TH transition at one bus effect edge and keep both pad states. EEPROM writes belong to the separate `$300000–$37FFFF` decode. | \[27\], I1, \[6\]. See D6 and [U-0164] for pad/lane/reset questions.
 //!```
 //!
@@ -994,6 +994,9 @@ impl Latches {
         let page = addr >> 16;
         let physical = match mapper {
             Mapper::Xband => return (addr < 0x8_0000).then_some(addr),
+            Mapper::LockOnUnit { patch } => {
+                return crate::lock_on::rom_index(patch, self.control, addr);
+            }
             Mapper::PierSolar { boot_offset } if self.select != 0 => {
                 return boot_offset.checked_add(addr & 0x7fff);
             }
@@ -1171,7 +1174,9 @@ impl Latches {
                     self.banks[window] = value & 31;
                 }
             }
-            Mapper::Linear | Mapper::LockOn { .. } | Mapper::Ssf if port == 0xf0 && beat.low() => {
+            Mapper::Linear | Mapper::LockOn { .. } | Mapper::LockOnUnit { .. } | Mapper::Ssf
+                if port == 0xf0 && beat.low() =>
+            {
                 self.control = value & 3;
             }
             Mapper::Ssf if port > 0xf0 && beat.low() => self.banks[window] = value & 63,

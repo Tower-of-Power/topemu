@@ -110,6 +110,10 @@ pub enum DiagnosticEvent {
     },
     FramebufferSwaps(u32),
     RvToggles(u32),
+    /// The board has a place for this ROM chip and the media leave it out.
+    MissingRom {
+        sha1: [u8; 20],
+    },
 }
 
 #[derive(Default)]
@@ -122,6 +126,7 @@ pub(crate) enum Signal {
     SubCpu,
     Fader,
     WordRam,
+    Media,
     Mute,
 }
 

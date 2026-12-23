@@ -412,6 +412,7 @@
 use sha1::{Digest, Sha1};
 
 use crate::board::ProfileMatch;
+use crate::lock_on::{Chip, Chips};
 
 use crate::{
     Board, Eeprom, Image, Lane, Mapper, ParallelKind, ParallelSave, Part, Provenance, Save,
@@ -441,6 +442,9 @@ struct BoardProfileRow {
 
 #[allow(clippy::unreadable_literal)] // Generated from the documented CSV.
 const ROWS: &[BoardProfileRow] = include!(concat!(env!("OUT_DIR"), "/board_profiles.rs"));
+
+/// The two ROM chips of the lock-on board, from its `reference` rows.
+pub(super) const LOCK_ON: Chips = include!(concat!(env!("OUT_DIR"), "/lock_on.rs"));
 
 pub(super) fn lookup(image: &Image, ticks_per_ms: u32) -> ProfileMatch {
     lookup_in(ROWS, image, ticks_per_ms)

@@ -21,7 +21,7 @@
 //! | Pads, mice, taps, keyboards, light guns, XBAND keyboard | `top_io` (`pad`, `nibble`, `keyboard`, `gun`, `xband`) | No |
 //! | Cartridge boards, mappers, saves and flash cartridges | `top_cart` (`board`, `mapper`, `eeprom`, `flash`, `transport`, `megasd`) | No |
 //! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler` | Chip no; grants yes |
-//! | Sonic & Knuckles lock-on cartridge | `top_cart::Mapper::LockOn`, over one combined image | No |
+//! | Sonic & Knuckles lock-on cartridge | `top_cart` (`lock_on`), a unit with its own cartridge edge; `Mapper::LockOn` is the superseded one-image form | No |
 //! | XBAND modem cartridge | `top_cart` (`xband`, `xband_asic`) | No |
 //! | Mega Net cartridge | `top_cart` (`meganet`); its host modem is in `top-runtime` | No |
 //! | Power Base Converter | `top_md::pbc`; Z80-only run profile in `scheduler` | Unit no; run profile yes |
@@ -37,7 +37,7 @@
 //! | Cartridge slot | 32X adapter, `crate::x32` | `adapter::AdapterWindow` and the `S32x` composition |
 //! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::Chips` (`cart`, `pro`, `pcb_ram_cart`) |
 //! | XBAND cartridge slot (pass-through) | One native game cartridge | `top_cart::Cartridge::new_xband` |
-//! | Lock-on slot (pass-through) | One native cartridge, already joined into the image | `top_cart::Mapper::LockOn { top_present, .. }` |
+//! | Lock-on slot (pass-through) | One native cartridge | `top_cart::Cartridge::new_lock_on` |
 //! | Power Base Converter slots (pass-through) | One SMS cartridge or Sega Card | `top_md::pbc::PbcMedia` |
 //! | Expansion port | Mega CD, `crate::mcd`; `crate::mld` adds the Sega PAC to it | `CdPort` (`crates/top-core/src/mcd/adapter.rs`) and the `MdCd` composition; the PAC sound tracks cross as `crate::mld::{Tracks, Levels}` |
 //! | Expansion port and cartridge slot together | Mega CD plus 32X, `crate::x32cd` | `adapter` with both `CdPort` and `AdapterWindow` |

@@ -273,6 +273,32 @@ Sega PAC as one variant. The LaserActive player is its own hardware crate,
 Mega Drive (the converter path) is declared with the `contains` manifest key
 of the family crate.
 
+### 2.2.1 Lock-on media
+
+Amendment, guardian decision of 2026-12-23.
+
+1. **A combined dump is split by hash, never by size.** The first 2 MiB must
+   have the SHA-1 of the known base chip. If the last 256 KiB have the SHA-1
+   of the known patch chip, they are that chip. What lies between is the
+   cartridge on top, identified exactly as if it were loaded by itself, with
+   its own header, mapper and save. Any other image is not a combined dump
+   and stays as it is; a modified base is a plain cartridge. Both hashes are
+   rows of `docs/specs/md/board-profiles.csv`, not constants in code.
+2. **A missing patch chip is mounted, not refused.** The chip is an optional
+   part of the unit's media. Without it the patch window drives nothing
+   (U-0761), and the host's diagnostics name the missing chip by SHA-1. The
+   common dump is the 2 MiB base alone, and that game never reads the chip:
+   to refuse it would refuse the game most people try first. It is incomplete
+   media, not a non-physical assembly, so decision 4 of §8 does not apply.
+   Whether the chip is present is part of the unit's identity. Accepted forms:
+   the base alone, the base with the patch appended, the base and the patch as
+   two images.
+3. **Nothing splits by itself yet.** The unit, the split function and the
+   constructor of the pair exist; a combined dump still boots as one
+   cartridge. The host asks for the split at step 8.
+4. **The fused board stays until step 9.** `Mapper::LockOn` keeps its
+   encoding and a test pins its bytes. No new code builds it.
+
 ### 2.3 The one merge
 
 The four hand-written wrappers are replaced by one generic implementation.

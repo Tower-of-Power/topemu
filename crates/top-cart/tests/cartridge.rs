@@ -4,9 +4,9 @@ use std::{num::NonZeroU64, vec};
 
 use top_bus::{CycleKind, CycleReq, Device, Size};
 use top_cart::{
-    Board, CartScalars, Cartridge, Driven, Eeprom, Flash, FlashBank, Format, HeaderRule, Image,
-    ImageError, Lane, Mapper, ParallelKind, ParallelSave, Part, Provenance, Save, SaveGate,
-    SectorRegion, Selection, SlotPath, Wiring,
+    Board, CartError, CartScalars, Cartridge, Driven, Eeprom, Flash, FlashBank, Format, HeaderRule,
+    Image, ImageError, Lane, LockOnMedia, Mapper, ParallelKind, ParallelSave, Part, Provenance,
+    Save, SaveGate, SectorRegion, Selection, SlotPath, Wiring,
 };
 use top_state::{Form, MachineIdentity, Scratch, Stateful, Synced, decode, encode, size_bound};
 use top_time::Time;
@@ -718,46 +718,138 @@ fn megasd_register_widths_and_special_window() {
 
 #[test]
 fn lock_on_patch_top_and_forwarded_save() {
-    let rom = tagged(100, 0x10000);
-    for (present, mask, expected) in [
-        (true, 0x1f_ffff, 0x20),
-        (true, 0x3f_ffff, 0x40),
-        (false, 0, 0),
-    ] {
-        let mut cart = cart(
-            &rom,
-            Board {
-                save: if present {
-                    parallel(
-                        RAM + 1,
-                        RAM + 31,
-                        Lane::Odd,
-                        SaveGate::Standard {
-                            protect_wired: true,
-                        },
-                    )
-                } else {
-                    Save::None
-                },
-                ..board(Mapper::LockOn {
-                    top_present: present,
-                    top_mask: mask,
-                })
-            },
-        );
-        assert_eq!(value(&cart, RAM), expected);
+    // Pages 0x00-0x1f are the base chip and 0x20-0x23 the patch chip.
+    let chips = tagged(0x24, 0x1_0000);
+    for (top_pages, expected) in [(0x20, [0x80, 0x90]), (0x40, [0xa0, 0xb0]), (0, [0, 0])] {
+        let media = LockOnMedia::new(Image::load(&chips, Format::Raw).unwrap(), None).unwrap();
+        let unit = media.board(1000);
+        let mut cart = if top_pages == 0 {
+            Cartridge::new(media.into_image(), unit, *b"test").unwrap()
+        } else {
+            let top: Vec<u8> = tagged(top_pages, 0x1_0000)
+                .iter()
+                .map(|page| page + 0x80)
+                .collect();
+            let top_board = Board {
+                save: parallel(
+                    RAM + 1,
+                    RAM + 31,
+                    Lane::Odd,
+                    SaveGate::Standard {
+                        protect_wired: true,
+                    },
+                ),
+                ..board(Mapper::Linear)
+            };
+            Cartridge::new_lock_on(
+                media.into_image(),
+                unit,
+                Image::load(&top, Format::Raw).unwrap(),
+                top_board,
+                *b"test",
+            )
+            .unwrap()
+        };
+        let present = top_pages != 0;
+        assert_eq!([RAM, 0x30_0000].map(|addr| value(&cart, addr)), expected);
         assert_eq!(
             read(&cart, RAM, Size::Byte).mask,
             if present { 255 } else { 0 }
         );
+        assert!(cart.linear_rom(RAM - 2).is_some());
+        assert!(cart.linear_rom(RAM).is_none());
         word(&mut cart, REG, 1);
+        assert_eq!(
+            cart.selects_save(&req(RAM, Size::Word, CycleKind::Write, 0)),
+            present
+        );
         word(&mut cart, RAM, 0x54);
         assert_eq!(value(&cart, RAM + 1), if present { 0x54 } else { 0 });
+        assert_eq!(cart.unit_save(SlotPath::EDGE), None);
+        assert_eq!(cart.unit_save(SlotPath::THROUGH).is_some(), present);
         for mirror in 0..4 {
-            assert_eq!(value(&cart, 0x30_0000 + mirror * 0x4_0000), 0x60);
+            assert_eq!(value(&cart, 0x30_0000 + mirror * 0x4_0000), 0x20);
         }
+        // The upper unit has the write-protect latch too.
+        word(&mut cart, REG, 3);
+        word(&mut cart, RAM, 0x55);
+        assert_eq!(value(&cart, RAM + 1), if present { 0x54 } else { 0 });
         cart.reset();
         assert_eq!(value(&cart, 0), 0);
+        assert_eq!([RAM, 0x30_0000].map(|addr| value(&cart, addr)), expected);
+    }
+}
+
+#[test]
+fn lock_on_without_its_patch_chip_leaves_that_window_open() {
+    let base = tagged(0x20, 0x1_0000);
+    let media = LockOnMedia::new(Image::load(&base, Format::Raw).unwrap(), None).unwrap();
+    let unit = media.board(1000);
+    let mut cart = Cartridge::new_lock_on(
+        media.into_image(),
+        unit,
+        Image::load(&vec![0x5a; 0x20_0000], Format::Raw).unwrap(),
+        board(Mapper::Linear),
+        *b"test",
+    )
+    .unwrap();
+    assert_eq!(value(&cart, 0x30_0000), 0x5a);
+    word(&mut cart, REG, 1);
+    assert_eq!(read(&cart, 0x30_0000, Size::Word).mask, 0);
+    assert_eq!(value(&cart, 0x2f_ffff), 0x5a);
+}
+
+#[test]
+fn lock_on_refuses_boards_that_need_the_console_slot() {
+    let blank = |bytes| Image::load(&vec![0; bytes], Format::Raw).unwrap();
+    let unit = LockOnMedia::new(blank(0x20_0000), None)
+        .unwrap()
+        .board(1000);
+    let jcart = Board {
+        jcart: true,
+        ..board(Mapper::Linear)
+    };
+    for (unit, top_board) in [
+        (unit, jcart),
+        (unit, board(Mapper::Ssf)),
+        (unit, unit),
+        (board(Mapper::Linear), board(Mapper::Linear)),
+    ] {
+        assert_eq!(
+            Cartridge::new_lock_on(blank(0x20_0000), unit, blank(0x400), top_board, *b"test").err(),
+            Some(CartError::Board)
+        );
+    }
+}
+
+// The fused board keeps its identity bytes until ADR-0041 step 9 removes it.
+#[test]
+fn superseded_lock_on_board_keeps_its_identity_bytes() {
+    struct Bytes(Vec<u8>);
+    impl top_state::Put for Bytes {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+    let identity = |mapper| {
+        let mut bytes = Bytes(Vec::new());
+        board(mapper).describe_identity(&mut bytes);
+        bytes.0
+    };
+    let tail = [0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0x03, 0xe8, 0, 0];
+    let expected = |mapper: &[u8]| [&b"MDPCB\0\x01"[..], mapper, &tail].concat();
+    assert_eq!(
+        identity(Mapper::LockOn {
+            top_present: true,
+            top_mask: 0x3f_ffff,
+        }),
+        expected(&[9, 1, 0, 0x3f, 0xff, 0xff])
+    );
+    for patch in [false, true] {
+        assert_eq!(
+            identity(Mapper::LockOnUnit { patch }),
+            expected(&[29, u8::from(patch)])
+        );
     }
 }
 
