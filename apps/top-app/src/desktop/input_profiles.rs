@@ -140,6 +140,7 @@ fn group(profile: Profile) -> &'static str {
         Profile::SaturnKeyboard | Profile::Ps2Keyboard => "Homebrew / adapters",
         Profile::Md3
         | Profile::TenKey
+        | Profile::Activator
         | Profile::EaTap
         | Profile::TeamPlayer
         | Profile::Md6
@@ -187,6 +188,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::Md3
                             | Profile::TenKey
+                            | Profile::Activator
                             | Profile::EaTap
                             | Profile::TeamPlayer
                             | Profile::Md6
