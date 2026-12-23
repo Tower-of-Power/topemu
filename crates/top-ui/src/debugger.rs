@@ -692,6 +692,18 @@ impl Debugger {
         self.symbols = symbols::Browser::v810(source.0, symbols);
     }
 
+    /// Show the RAM watch list that was kept for this game, in the text form
+    /// of [`Self::changed_watch_list`].
+    pub fn restore_watch_list(&mut self, text: String) {
+        self.tools.watches().restore(text);
+    }
+
+    /// The RAM watch list as text, if it changed since it was restored.
+    #[must_use]
+    pub fn changed_watch_list(&mut self) -> Option<String> {
+        self.tools.watches().changed()
+    }
+
     pub fn clear_symbols(&mut self) {
         self.pce_print_input.clear();
         self.pce_print_invalid = false;
