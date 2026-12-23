@@ -212,6 +212,7 @@ const PADS: &[(&str, &str)] = &[
     ("ten-key", "Mega Anser Ten Key Pad"),
     ("ps2-low", "PS/2 keyboard (D0/D1 adapter)"),
     ("ps2-high", "PS/2 keyboard (D2/D3 adapter)"),
+    ("activator", "Activator"),
 ];
 pub(crate) const RUN_AHEAD_KEY: &str = "run_ahead";
 // ADR-0003 §11 requires a p99 fit on both reference hosts.
@@ -246,6 +247,7 @@ const PORT_TWO: &[(&str, &str)] = &[
     ("ten-key", "Mega Anser Ten Key Pad"),
     ("ps2-low", "PS/2 keyboard (D0/D1 adapter)"),
     ("ps2-high", "PS/2 keyboard (D2/D3 adapter)"),
+    ("activator", "Activator"),
     ("menacer", "Menacer"),
     ("justifier", "Justifier (1 gun)"),
     ("justifiers", "Justifier (2 guns)"),
@@ -273,7 +275,8 @@ pub const fn md_keyboard_device(device: u32) -> bool {
 pub const MD_TEN_KEY: u32 = 259;
 pub const MD_TEAM_PLAYER: u32 = 769;
 pub const MD_EA_TAP: u32 = 1025;
-const DEVICE_IDS: [u32; 15] = [
+pub const MD_ACTIVATOR: u32 = 1281;
+const DEVICE_IDS: [u32; 16] = [
     0,
     257,
     513,
@@ -284,13 +287,14 @@ const DEVICE_IDS: [u32; 15] = [
     MD_TEN_KEY,
     MD_PS2_LOW,
     MD_PS2_HIGH,
+    MD_ACTIVATOR,
     260,
     516,
     772,
     MD_EA_TAP,
     MD_XBAND_KEYBOARD,
 ];
-const ACCESSORIES: [Accessory; 15] = [
+const ACCESSORIES: [Accessory; 16] = [
     Accessory::Empty,
     Accessory::Pad3,
     Accessory::Pad6,
@@ -301,6 +305,7 @@ const ACCESSORIES: [Accessory; 15] = [
     Accessory::TenKey,
     Accessory::Ps2Low,
     Accessory::Ps2High,
+    Accessory::Activator,
     Accessory::Menacer,
     Accessory::Justifier,
     Accessory::Justifier,
@@ -2987,6 +2992,7 @@ mod tests {
             ("ten-key", MD_TEN_KEY),
             ("ps2-low", MD_PS2_LOW),
             ("ps2-high", MD_PS2_HIGH),
+            ("activator", MD_ACTIVATOR),
             ("saturn-keyboard", MD_SATURN_KEYBOARD),
         ] {
             for (port, key) in PAD_KEYS.into_iter().enumerate() {

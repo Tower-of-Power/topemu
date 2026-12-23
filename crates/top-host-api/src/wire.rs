@@ -259,6 +259,7 @@ tagged!(HostEventKind {
     36 JagAttach { port, device };
     37 JagTapSocket { port, socket, connected };
     38 JagTapKeypad { port, socket, rows };
+    39 Activator { port, sensors };
 });
 
 tagged!(TapeKey {

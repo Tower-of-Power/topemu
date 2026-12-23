@@ -772,6 +772,15 @@ pub fn sample(
                         at: None,
                         kind: HostEventKind::TenKey { port, rows },
                     });
+                } else if device == top_session::MD_ACTIVATOR {
+                    // The ring has sixteen beams, one per joypad ID.
+                    let _ = session.as_core_mut().push_event(HostEvent {
+                        at: None,
+                        kind: HostEventKind::Activator {
+                            port,
+                            sensors: read_pad(input, port, bitmask, 0..16),
+                        },
+                    });
                 } else if device & 255 == abi::RETRO_DEVICE_MOUSE {
                     let _ = session.as_core_mut().push_event(HostEvent {
                         at: None,

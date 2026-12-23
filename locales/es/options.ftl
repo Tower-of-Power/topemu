@@ -97,6 +97,8 @@ option-md-pad-1-ten-key = Mega Anser Ten Key Pad
 option-md-pad-1-ps2-low = Teclado PS/2 (adaptador D0/D1)
 # Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
 option-md-pad-1-ps2-high = Teclado PS/2 (adaptador D2/D3)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-activator = Activator
 
 # Context: Mega Drive Controls tab, what is plugged into the second controller port. Room: ~24 characters.
 option-md-pad-2 = Mando 2
@@ -121,6 +123,8 @@ option-md-pad-2-ten-key = Mega Anser Ten Key Pad
 option-md-pad-2-ps2-low = Teclado PS/2 (adaptador D0/D1)
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
 option-md-pad-2-ps2-high = Teclado PS/2 (adaptador D2/D3)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-activator = Activator
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
 option-md-pad-2-menacer = Menacer
 # Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.

@@ -274,6 +274,13 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "0026 00000001 02 04030201",
         ),
+        (
+            K::Activator {
+                port: 1,
+                sensors: 0x8001,
+            },
+            "0027 00000001 8001",
+        ),
     ]
 }
 
@@ -396,7 +403,7 @@ fn unknown_and_damaged_events_are_refused() {
     let refused = |hex: &str| decode_event(&mut &bytes(hex)[..]).unwrap_err();
     // Tag 0 is never assigned. Extend this when a tag is added.
     assert_eq!(refused("00 0000"), WireError::UnknownTag(0));
-    assert_eq!(refused("00 0027"), WireError::UnknownTag(39));
+    assert_eq!(refused("00 0028"), WireError::UnknownTag(40));
     assert_eq!(refused("00 ffff 00"), WireError::UnknownTag(0xffff));
     assert_eq!(refused("00 0017 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("02 001e 00"), WireError::Malformed);
