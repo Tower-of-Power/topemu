@@ -3,94 +3,20 @@
 //! posts requests on the serial board. Play borrows the X island directly
 //! for the duration of a window and services it on 68000 waits.
 use super::{
-    MAIN, MdExt,
+    MAIN,
+    attached::{Attached, ExpansionHooks, NoExpansion, SlotHooks},
+    cd_adapter::CdEdge,
     chips::{Chips, DMA},
     decode::{Route, Target},
-    scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, LocalDecode},
+    scheduler::{DeviceEdges, Devices, ExpansionRoute},
 };
+use crate::mcd::Boot;
 use crate::x32::{
     cooperative::MainService,
     decode::MdSelect,
     map::{CartridgeSlot, Comm, Map, Select},
 };
 use top_bus::{Access, CycleKind, CycleReq, Timing};
-
-// All live expansion windows lend the scheduler the same MD chips and DMA
-// slot. Keep forwarding here so each wrapper only defines its port policy.
-macro_rules! forward_md_host {
-    () => {
-        const OWN_MASTER: Option<u8> = Some(super::chips::DMA);
-        const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
-        const RECEIVERS: [top_bus::Receiver; 3] = super::chips::RECEIVERS;
-        const HOST_RESET_EXTRAS: bool = false;
-        const LIVE_CROSSINGS: bool = true;
-        fn take_dma(&mut self) -> super::chips::Dma {
-            core::mem::replace(
-                &mut self.chips.console.timing.dma,
-                super::chips::Dma::POWER_ON,
-            )
-        }
-        fn put_dma(&mut self, dma: super::chips::Dma) {
-            self.chips.console.timing.dma = dma;
-        }
-        fn selects_cartridge_save(&self, address: u32, req: &top_bus::CycleReq) -> bool {
-            self.chips.selects_cartridge_save(address, req)
-        }
-        fn stopped(&self) -> bool {
-            self.chips.stopped()
-        }
-        fn observation(&mut self, at: u64) -> Option<top_bus::Event> {
-            self.chips.observation(at)
-        }
-        fn now(&self, i: usize) -> u64 {
-            self.chips.now(i)
-        }
-        fn skip(&mut self, i: usize, to: u64) {
-            self.chips.skip(i, to);
-        }
-        fn run<B: top_bus::Bus>(
-            &mut self,
-            i: usize,
-            bus: &mut B,
-            reset: top_bus::AsyncIn,
-            limit: top_bus::Limit,
-        ) -> top_bus::Stop {
-            self.chips.run(i, bus, reset, limit)
-        }
-        fn advance_private(
-            &mut self,
-            hooks: impl crate::profile::Hooks,
-            v: super::scheduler::DeviceView<'_, 3>,
-            before: u64,
-        ) -> u64 {
-            self.chips.advance_private(hooks, v, before)
-        }
-        fn cache_device_deadline(&self) -> bool {
-            self.chips.cache_device_deadline()
-        }
-        fn fifo_wait(&self, r: super::decode::Route, q: &top_bus::CycleReq) -> bool {
-            self.chips.fifo_wait(r, q)
-        }
-        fn interrupts(&self) -> &[super::scheduler::InterruptLine; 2] {
-            self.chips.interrupts()
-        }
-        fn sound_reset(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-            self.chips.sound_reset(hooks, at);
-        }
-        fn host_input(
-            &mut self,
-            hooks: impl crate::profile::Hooks,
-            v: super::board::HostInput,
-            at: u64,
-        ) -> bool {
-            self.chips.host_input(hooks, v, at)
-        }
-        fn host_reset(&mut self, at: u64) {
-            self.chips.host_reset(at);
-        }
-    };
-}
-pub(super) use forward_md_host;
 
 /// Changes survive the MD borrow. More than one may be due at the same edge.
 #[derive(Clone, Copy, Default)]
@@ -121,12 +47,18 @@ pub(crate) struct AdapterWindow<'a, const DIRECT: bool = false> {
     pub effect: Option<(CycleReq, u16)>,
 }
 
-pub(super) struct Devices32x<'a, 'b, const DIRECT: bool = false, const PRO: bool = false> {
-    pub chips: &'a mut Chips,
+/// The 32X on the cartridge edge for one MD window. `PRO` is a flash
+/// cartridge in the slot of the 32X.
+pub(super) struct AdapterEdge<'a, 'b, const DIRECT: bool, const PRO: bool> {
     pub window: &'a mut AdapterWindow<'b, DIRECT>,
+    /// What the slot of the 32X holds. Without an expansion unit every
+    /// window treats it as an inserted cartridge; see [`AdapterEdge::held`].
+    pub slot: CartridgeSlot,
 }
 
-impl<const DIRECT: bool, const PRO: bool> MdExt for Devices32x<'_, '_, DIRECT, PRO> {}
+/// A console with only the 32X attached.
+pub(super) type Devices32x<'a, 'b, const DIRECT: bool = false, const PRO: bool = false> =
+    Attached<'a, AdapterEdge<'a, 'b, DIRECT, PRO>, NoExpansion>;
 
 impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
     pub(crate) fn new(
@@ -652,227 +584,17 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         (old != level).then_some(level)
     }
 }
-// Serial X readiness, pin changes and the MD device deadlines have
-// identical settlement on both boards.
-macro_rules! forward_adapter {
-    ($pro:ident) => {
-        forward_md_host!();
-        fn before_samples(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-            self.chips.before_board_samples::<_, $pro>(hooks, at);
-        }
 
-        fn window_end(&self) -> u64 {
-            self.window.window_end()
-        }
-        fn response(
-            &self,
-            route: Route,
-            req: &CycleReq,
-            at: u64,
-        ) -> Option<(Timing, u32, Option<u64>)> {
-            self.window.response(route, req, at)
-        }
-        fn next_change(&self, v: DeviceView<'_, 3>, at: u64, d: bool) -> u64 {
-            self.chips
-                .next_change(v, at, d)
-                .min(self.window.ready_edge())
-        }
-        #[cfg(feature = "x32-bench")]
-        fn next_change_with_queries(
-            &self,
-            v: DeviceView<'_, 3>,
-            at: u64,
-            d: bool,
-            queries: impl top_bus::diagnostic::Queries,
-        ) -> u64 {
-            let value = self
-                .chips
-                .next_change_with_queries(v, at, d, queries)
-                .min(self.window.ready_edge());
-            queries.scalar("adapter.next_change", value)
-        }
-        fn semantic_deadline(&self, v: DeviceView<'_, 3>, at: u64) -> u64 {
-            self.chips
-                .semantic_deadline(v, at)
-                .min(self.window.ready_edge())
-        }
-        fn change<H: crate::profile::Hooks>(&mut self, hooks: H, e: &mut DeviceEdges<'_, 3>) {
-            self.chips.change(hooks, e);
-            self.window.release_ready(e);
-        }
-    };
-}
-
-impl<const DIRECT: bool, const PRO: bool> Devices<3> for Devices32x<'_, '_, DIRECT, PRO> {
-    forward_adapter!(PRO);
-    const SNOOPS_MAIN_WRITES: bool = PRO;
-    fn snoop_main_write<H: crate::profile::Hooks>(
-        &mut self,
-        hooks: H,
-        route: Route,
-        req: &CycleReq,
-        at: u64,
-    ) {
-        if PRO {
-            self.window.pro_apply(self.chips, hooks, route, req, at);
-        }
-    }
-
-    fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
-        if DIRECT
-            && button
-            && !self.window.map.button
-            && PRO
-            && let Some(x) = self.window.cooperative.as_deref_mut()
-        {
-            x.catch_up(self.window.map, self.chips, at, (), &mut ());
-        }
-        self.window.system_reset_level(button, at)
-    }
-    fn adapter_effect(
-        &self,
-        route: Route,
-        req: &CycleReq,
-        bank: u16,
-    ) -> Option<top_bus::AdapterObservation> {
-        self.window
-            .adapter_effect(CartridgeSlot::Inserted, route, req, bank)
-    }
-    const PLAY_CENSUS: bool = DIRECT;
-    fn play_dma_request(&self) -> bool {
-        self.chips.play_dma_request()
-    }
-    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
-        !PRO && route.target != Target::Cartridge && self.chips.play_closed_cycle(route, req)
-    }
-
-    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
-        if DIRECT {
-            self.window.md_wait(self.chips, at, exec);
-        }
-    }
-    // The cooperative path owns a long MD window. Settle its tail so the next
-    // window can enter the native slice with both CPUs materialized.
-    const DEFER_TAIL: bool = !DIRECT;
-
-    fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
-        self.window.crossing_route(route, req)
-    }
-    fn post_adapter(&mut self, req: CycleReq, route: Route) -> Option<Access> {
-        self.window.post_adapter(req, route)
-    }
-    fn crossing_posted(&self) -> bool {
-        self.window.crossing_posted()
-    }
-    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        if PRO { None } else { self.chips.play_rom() }
-    }
-    fn local_decode(&self, _: bool) -> LocalDecode {
-        if PRO {
-            return LocalDecode::default();
-        }
-        LocalDecode::expansion(
-            None,
-            Some((self.window.map, CartridgeSlot::Inserted)),
-            DIRECT,
-            || self.chips.local_decode(false),
-        )
-    }
-    fn route(&self, route: Route, req: &CycleReq) -> Route {
-        let route = route.expansion_bus(req);
-        if PRO
-            && let Some(cart) = self.chips.slot.pro.as_deref()
-            && let Some(route) = self.window.pro_route(route, req, cart.bootable(), false)
-        {
-            return route;
-        }
-        let select =
-            route.expansion_select(req, None, Some((self.window.map, CartridgeSlot::Inserted)));
-        self.window.refine(self.chips, route, req, select)
-    }
-    fn sample(
-        &mut self,
-        hooks: impl crate::profile::Hooks,
-        route: Route,
-        req: &CycleReq,
-        at: u64,
-    ) -> Option<(u16, u16)> {
-        if route.target == Target::Cartridge && PRO {
-            return self.window.pro_sample(self.chips, hooks, route, req, at);
-        }
-        self.window.sample(self.chips, hooks, route, req, at)
-    }
-    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
-        if !PRO || !self.window.pro_apply(self.chips, hooks, route, req, at) {
-            self.window.apply(self.chips, hooks, route, req, at);
-        }
-    }
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        if DIRECT && !PRO {
-            self.chips.linear_rom(addr)
+impl<const DIRECT: bool, const PRO: bool> AdapterEdge<'_, '_, DIRECT, PRO> {
+    /// The slot content that decode, samples and effects use. It is a
+    /// constant when no expansion unit is attached, so that window tests
+    /// nothing per access.
+    fn held<E: ExpansionHooks>(&self) -> CartridgeSlot {
+        if E::PRESENT {
+            self.slot
         } else {
-            None
+            CartridgeSlot::Inserted
         }
-    }
-    fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
-        if DIRECT && !PRO {
-            return self.chips.inline_cart(route, req);
-        }
-        false
-    }
-    fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
-        if DIRECT {
-            // The cooperative tail queues the outstanding PWM samples before
-            // advancing the mixer to this cut.
-            self.chips.render_tail::<_, PRO>(hooks, to);
-        } else {
-            self.chips.advance_board::<_, PRO>(hooks, to);
-        }
-    }
-    fn advance_tail(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
-        // Raster deadlines are read by the adapter prefix, so keep that
-        // cursor canonical. Audio is caught up in spans at its consumers.
-        self.chips.render_tail::<_, PRO>(hooks, to);
-    }
-}
-
-/// The CD and X ports share exactly one set of host devices. Exact has
-/// neither an inline ROM path nor private lead on either link.
-struct Devices32xCd<'a, 'b, 'c, const PLAY: bool, const PRO: bool> {
-    chips: &'a mut Chips,
-    window: &'a mut AdapterWindow<'b, PLAY>,
-    cd: super::CdPort<'a, 'c, PLAY>,
-    slot: CartridgeSlot,
-    external_refresh: Option<super::Refresh>,
-}
-impl<const PLAY: bool, const PRO: bool> Devices32xCd<'_, '_, '_, PLAY, PRO> {
-    fn selects_cd(&self, route: Route, req: &CycleReq) -> bool {
-        !self.pro_floats(route, req) && self.cd.crossing_route(route, req)
-    }
-
-    fn pro_floats(&self, route: Route, req: &CycleReq) -> bool {
-        PRO && route.target == Target::Float
-            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
-            && self.cd.cd.boot() == crate::mcd::Boot::Cartridge
-            && self
-                .chips
-                .slot
-                .pro
-                .as_deref()
-                .is_some_and(|cart| !cart.bootable())
-    }
-
-    fn pro_contention(&self, req: &CycleReq, sample: Option<(u16, u16)>) -> Option<(u16, u16)> {
-        if PRO
-            && self.window.map.aden
-            && self.window.map.rv
-            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
-            && let Some(cart) = self.chips.slot.pro.as_deref().filter(|c| c.bootable())
-        {
-            let word = u16::try_from(cart.read(req.addr & 0x3f_fffe, top_bus::Size::Word)).unwrap();
-            return sample.map(|(data, mask)| (data & word, mask));
-        }
-        sample
     }
 
     fn pcb_offset(&self, address: u32) -> Option<u32> {
@@ -883,251 +605,222 @@ impl<const PLAY: bool, const PRO: bool> Devices32xCd<'_, '_, '_, PLAY, PRO> {
         }
     }
 
-    fn pcb_catch_up(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        if PLAY && let Some(x) = self.window.cooperative.as_deref_mut() {
-            x.catch_up(self.window.map, self.chips, at, hooks, &mut ());
+    /// Run the SH-2 side up to `at` before the main side changes what it can
+    /// observe. The serial window has no lag to settle.
+    fn catch_up(&mut self, chips: &mut Chips, hooks: impl crate::profile::Hooks, at: u64) {
+        if DIRECT && let Some(x) = self.window.cooperative.as_deref_mut() {
+            x.catch_up(self.window.map, chips, at, hooks, &mut ());
         }
     }
 }
 
-impl<const PLAY: bool, const PRO: bool> MdExt for Devices32xCd<'_, '_, '_, PLAY, PRO> {}
-impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, PLAY, PRO> {
-    forward_adapter!(PRO);
-    const PLAY_CENSUS: bool = PLAY;
-    const HAS_CD_WORD_RAM: bool = PLAY && !PRO;
-    const SNOOPS_MAIN_WRITES: bool = PRO;
-    fn snoop_main_write<H: crate::profile::Hooks>(
-        &mut self,
-        hooks: H,
+impl<const DIRECT: bool, const PRO: bool> SlotHooks for AdapterEdge<'_, '_, DIRECT, PRO> {
+    const PLAY: bool = DIRECT;
+    const ACTIVE: bool = true;
+    const RAW_STROBES: bool = PRO;
+
+    fn decode<E: ExpansionHooks>(&self) -> Option<(&Map, CartridgeSlot)> {
+        Some((&*self.window.map, self.held::<E>()))
+    }
+    fn supplies_rom(&self, _: Boot, _: u32) -> bool {
+        self.slot == CartridgeSlot::Inserted
+    }
+    fn bars_boot_rom(&self) -> bool {
+        self.slot == CartridgeSlot::Inserted
+    }
+    /// A flash cartridge that does not boot, in a console that boots from the
+    /// cartridge half, holds the expansion window undriven.
+    fn floats_expansion(
+        &self,
+        chips: &Chips,
         route: Route,
         req: &CycleReq,
-        at: u64,
-    ) {
-        if PRO {
-            self.window.pro_apply(self.chips, hooks, route, req, at);
+        boot: Option<Boot>,
+    ) -> bool {
+        PRO && route.target == Target::Float
+            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
+            && boot == Some(Boot::Cartridge)
+            && chips
+                .slot
+                .pro
+                .as_deref()
+                .is_some_and(|cart| !cart.bootable())
+    }
+    /// A bootable flash cartridge with ADEN and RV set drives the bus
+    /// together with the expansion unit: the result is the AND of both.
+    fn contend(
+        &self,
+        chips: &Chips,
+        req: &CycleReq,
+        sample: Option<(u16, u16)>,
+    ) -> Option<(u16, u16)> {
+        if PRO
+            && self.window.map.aden
+            && self.window.map.rv
+            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
+            && let Some(cart) = chips.slot.pro.as_deref().filter(|c| c.bootable())
+        {
+            let word = u16::try_from(cart.read(req.addr & 0x3f_fffe, top_bus::Size::Word)).unwrap();
+            return sample.map(|(data, mask)| (data & word, mask));
         }
+        sample
     }
 
-    fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
-        if button && !self.window.map.button && self.slot.ram_board() {
-            self.pcb_catch_up((), at);
-        }
-        self.window.system_reset_level(button, at)
-    }
-    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
-        self.window.md_wait(self.chips, at, exec);
-    }
-    fn play_dma_request(&self) -> bool {
-        PLAY && self.chips.play_dma_request()
-    }
-    fn play_word_ram_ready(&self, address: u32) -> bool {
-        // The direct shortcut skips the Main write strobe on the cartridge
-        // connector. A PRO mount must deliver it to the overlap detector.
-        self.cd.cd.play_word_ram_ready(address)
-    }
-    fn play_word_ram_access(&mut self, req: &CycleReq, address: u32) -> u32 {
-        self.cd.cd.play_word_ram_access(req, address)
-    }
-    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
-        PLAY && !PRO
-            && route.target != Target::Cartridge
-            && !self.crossing_route(route, req)
-            && self.chips.play_closed_cycle(route, req)
-    }
-    fn local_decode(&self, _: bool) -> LocalDecode {
-        if !PLAY || PRO {
-            return LocalDecode::default();
-        }
-        LocalDecode::expansion(
-            Some(self.cd.cd.boot()),
-            Some((self.window.map, self.slot)),
-            true,
-            || self.chips.local_decode(false),
-        )
-    }
-    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        if PRO {
-            None
-        } else if PLAY && self.slot == CartridgeSlot::Inserted {
-            self.chips.play_rom()
-        } else {
-            self.cd.play_rom()
-        }
-    }
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        if PRO {
-            None
-        } else if PLAY && self.slot == CartridgeSlot::Inserted {
-            self.chips.linear_rom(addr)
-        } else {
-            self.cd.linear_rom(addr)
-        }
-    }
-    fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
-        PLAY && !PRO
-            && if self.slot == CartridgeSlot::Inserted {
-                self.chips.inline_cart(route, req)
-            } else {
-                self.cd.bios_route(route, req) && !req.kind.is_write()
-            }
-    }
-    fn adapter_effect(
+    fn claim_route(
         &self,
-        route: Route,
+        chips: &Chips,
+        mut route: Route,
         req: &CycleReq,
-        bank: u16,
-    ) -> Option<top_bus::AdapterObservation> {
-        self.window.adapter_effect(self.slot, route, req, bank)
-    }
-    fn route(&self, route: Route, req: &CycleReq) -> Route {
-        let mut route = route.expansion_bus(req);
-        if PRO {
-            let cart = self.chips.slot.pro.as_deref().expect("mounted PRO");
-            let bootable = cart.bootable();
-            if let Some(pro) = self.window.pro_route(route, req, bootable, true) {
-                return pro;
-            }
-            if let Some(address) = route.expansion_address(req)
-                && address < 0x80_0000
-            {
-                let effective = if bootable {
-                    crate::mcd::Boot::Cartridge
-                } else {
-                    crate::mcd::Boot::Disc
-                };
-                if (effective.base()..effective.base() + 0x40_0000).contains(&address) {
-                    route.address = address - effective.base() + self.cd.cd.boot().base();
-                    route.target = Target::Float;
-                    return route;
-                }
-            }
+        boot: Option<Boot>,
+    ) -> Option<Route> {
+        if !PRO {
+            return None;
         }
-        let select = route.expansion_select(
-            req,
-            Some(self.cd.cd.boot()),
-            Some((self.window.map, self.slot)),
-        );
-        if matches!(select, MdSelect::CdPort | MdSelect::CdBios) {
-            // Only the primary disc BIOS can use MD's linear ROM path.
-            route.target = if self.slot == CartridgeSlot::Inserted {
-                Target::Float
-            } else {
-                super::CdPort::<PLAY>::target(select, req)
-            };
-            return route;
+        let bootable = chips.slot.pro.as_deref()?.bootable();
+        if let Some(route) = self.window.pro_route(route, req, bootable, boot.is_some()) {
+            return Some(route);
         }
-        self.window.refine(self.chips, route, req, select)
+        // The flash cartridge decides which half boots. Hand the expansion
+        // unit the address it would see in its own half.
+        let own = boot?.base();
+        let address = route.expansion_address(req)?;
+        let effective = if bootable {
+            Boot::Cartridge
+        } else {
+            Boot::Disc
+        };
+        if address < 0x80_0000
+            && (effective.base()..effective.base() + 0x40_0000).contains(&address)
+        {
+            route.address = address - effective.base() + own;
+            route.target = Target::Float;
+            return Some(route);
+        }
+        None
     }
+    fn refine(&self, chips: &Chips, route: Route, req: &CycleReq, select: MdSelect) -> Route {
+        self.window.refine(chips, route, req, select)
+    }
+
     fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
-        (route.target == Target::Float && self.selects_cd(route, req))
-            || self.window.crossing_route(route, req)
+        self.window.crossing_route(route, req)
     }
-    fn post_adapter_at(&mut self, req: CycleReq, route: Route, at: u64) -> Option<Access> {
-        if route.target == Target::Float && self.selects_cd(route, &req) {
-            return Some(self.cd.post(req, route.address, at, self.external_refresh));
-        }
+    fn post(&mut self, req: CycleReq, route: Route) -> Option<Access> {
         self.window.post_adapter(req, route)
     }
     fn crossing_posted(&self) -> bool {
-        self.window.crossing_posted() || self.cd.window.post.is_some()
+        self.window.crossing_posted()
     }
-    fn sample(
+
+    fn sample<E: ExpansionHooks>(
         &mut self,
+        chips: &mut Chips,
         hooks: impl crate::profile::Hooks,
         route: Route,
         req: &CycleReq,
         at: u64,
     ) -> Option<(u16, u16)> {
-        // A banked cartridge route can carry a translated low address.
-        // Play also certifies disc BIOS reads as linear cartridge cycles.
-        if self.pro_floats(route, req) {
-            return None;
-        }
-        if !req.kind.is_write() {
-            if route.target == Target::Float && self.selects_cd(route, req) {
-                let sample = self.cd.sample(req, at);
-                return if PRO {
-                    self.pro_contention(req, sample)
-                } else {
-                    sample
-                };
-            }
-            if (route.target == Target::Float
-                || (PLAY
-                    && self.slot != CartridgeSlot::Inserted
-                    && route.target == Target::Cartridge))
-                && self.cd.bios_route(route, req)
-            {
-                let sample = Some((self.cd.cd.bios().word(route.address), u16::MAX));
-                return if PRO {
-                    self.pro_contention(req, sample)
-                } else {
-                    sample
-                };
-            }
-        }
         if PRO && route.target == Target::Cartridge {
-            return self.window.pro_sample(self.chips, hooks, route, req, at);
+            return self.window.pro_sample(chips, hooks, route, req, at);
         }
-        if self.slot == CartridgeSlot::PagedRam && route.target == Target::Cartridge {
+        if self.held::<E>() == CartridgeSlot::PagedRam && route.target == Target::Cartridge {
             let offset = self.pcb_offset(route.address)?;
-            let cart = self
-                .chips
-                .slot
-                .pcb_ram_cart
-                .as_deref()
-                .expect("mounted PCB");
+            let cart = chips.slot.pcb_ram_cart.as_deref().expect("mounted PCB");
             return Some((
                 u16::try_from(cart.read(offset & !1, top_bus::Size::Word)).unwrap(),
                 u16::MAX,
             ));
         }
-        self.window.sample(self.chips, hooks, route, req, at)
+        self.window.sample(chips, hooks, route, req, at)
     }
-    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
-        if PRO && self.window.pro_apply(self.chips, hooks, route, req, at) {
-            return;
-        }
-        if route.target == Target::Float {
-            if self.selects_cd(route, req) {
-                self.cd.apply(req, at);
-                return;
-            }
-            if self.cd.bios_route(route, req) {
-                return;
-            }
-        }
-        if PLAY
-            && self.slot != CartridgeSlot::Inserted
-            && route.target == Target::Cartridge
-            && self.cd.bios_route(route, req)
-        {
-            return;
-        }
-        if self.slot == CartridgeSlot::PagedRam && req.kind.is_write() {
+    fn claim_apply(
+        &mut self,
+        chips: &mut Chips,
+        hooks: impl crate::profile::Hooks,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> bool {
+        PRO && self.window.pro_apply(chips, hooks, route, req, at)
+    }
+    fn apply<E: ExpansionHooks>(
+        &mut self,
+        chips: &mut Chips,
+        hooks: impl crate::profile::Hooks,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) {
+        if self.held::<E>() == CartridgeSlot::PagedRam && req.kind.is_write() {
             if route.target == Target::Cartridge {
                 // A lagging SH turn must observe the old SRAM and latches.
-                self.pcb_catch_up(hooks, at);
+                self.catch_up(chips, hooks, at);
                 let offset = self.pcb_offset(route.address);
-                let cart = self
-                    .chips
-                    .slot
-                    .pcb_ram_cart
-                    .as_deref_mut()
-                    .expect("mounted PCB");
+                let cart = chips.slot.pcb_ram_cart.as_deref_mut().expect("mounted PCB");
                 cart.write(req, route.address, offset);
                 return;
             }
             if matches!(route.address, 0xa1_5100..=0xa1_5101 | 0xa1_5106..=0xa1_5107) {
-                self.pcb_catch_up(hooks, at);
+                self.catch_up(chips, hooks, at);
             }
         }
-        self.window.apply(self.chips, hooks, route, req, at);
+        self.window.apply(chips, hooks, route, req, at);
     }
-    fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
-        // Stage FM/PSG through each forced CD edge before Sub changes a
-        // held sample. Combined mode defers PWM until the X tail arrives.
-        self.chips.advance_board::<_, PRO>(hooks, to);
+    fn response(
+        &self,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> Option<(Timing, u32, Option<u64>)> {
+        self.window.response(route, req, at)
+    }
+    fn adapter_effect<E: ExpansionHooks>(
+        &self,
+        route: Route,
+        req: &CycleReq,
+        bank: u16,
+    ) -> Option<top_bus::AdapterObservation> {
+        self.window
+            .adapter_effect(self.held::<E>(), route, req, bank)
+    }
+
+    fn md_wait<X: crate::Exec>(
+        &mut self,
+        chips: &mut Chips,
+        at: u64,
+        exec: &mut crate::Execution<'_, X>,
+    ) {
+        self.window.md_wait(chips, at, exec);
+    }
+    fn window_end(&self) -> u64 {
+        self.window.window_end()
+    }
+    fn ready_edge(&self) -> u64 {
+        self.window.ready_edge()
+    }
+    fn release_ready(&mut self, edges: &mut DeviceEdges<'_, 3>) {
+        self.window.release_ready(edges);
+    }
+    fn system_reset_level<E: ExpansionHooks>(
+        &mut self,
+        chips: &mut Chips,
+        button: bool,
+        at: u64,
+    ) -> Option<bool> {
+        if button && !self.window.map.button && (PRO || self.held::<E>().ram_board()) {
+            self.catch_up(chips, (), at);
+        }
+        self.window.system_reset_level(button, at)
+    }
+
+    fn before_samples(&mut self, chips: &mut Chips, hooks: impl crate::profile::Hooks, at: u64) {
+        chips.before_board_samples::<_, PRO>(hooks, at);
+    }
+    fn advance(&mut self, chips: &mut Chips, hooks: impl crate::profile::Hooks, to: u64) {
+        chips.advance_board::<_, PRO>(hooks, to);
+    }
+    fn render_tail(&mut self, chips: &mut Chips, hooks: impl crate::profile::Hooks, to: u64) {
+        chips.render_tail::<_, PRO>(hooks, to);
     }
 }
 
@@ -1146,14 +839,18 @@ impl super::MdMachine {
     ) -> u64 {
         let rv = window.map.aden && window.map.rv;
         self.with_adapter(exec, from, rv, |island, chips, exec| {
-            let mut devices = Devices32xCd::<PLAY, PRO> {
+            // The CD and X ports share exactly one set of host devices.
+            // Exact has neither an inline ROM path nor private lead on
+            // either link. The PAC does not take a 32X.
+            let mut devices = Attached {
                 chips,
-                window,
-                slot,
-                external_refresh: island.board.config.external_refresh,
-                cd: super::CdPort {
-                    window: cd.window,
-                    cd: cd.cd,
+                slot: AdapterEdge::<PLAY, PRO> { window, slot },
+                expansion: CdEdge::<PLAY, false> {
+                    port: super::CdPort {
+                        window: cd.window,
+                        cd: cd.cd,
+                    },
+                    external_refresh: island.board.config.external_refresh,
                 },
             };
             super::scheduler::Runtime::new(island, &mut devices, exec, from).run_window::<PLAY>()
@@ -1165,7 +862,6 @@ impl super::MdMachine {
 mod tests {
     use super::*;
     use crate::Resource;
-    use crate::mcd::Boot;
     use crate::md::decode::{MASTERS, RouteExt};
     use crate::md::{Board, MdMachine, MdOptions};
     use alloc::{boxed::Box, vec};
@@ -1567,7 +1263,11 @@ mod tests {
         let mut window = test_window(&mut map);
         let mut adapter = Devices32x::<false> {
             chips: &mut md.chips,
-            window: &mut window,
+            slot: AdapterEdge {
+                window: &mut window,
+                slot: CartridgeSlot::Inserted,
+            },
+            expansion: NoExpansion,
         };
         let read = CycleReq {
             master: super::super::SOUND,
@@ -1602,7 +1302,7 @@ mod tests {
             addr: comm.address,
             ..req
         };
-        adapter.window.effect = Some((posted, 0xabcd));
+        adapter.slot.window.effect = Some((posted, 0xabcd));
         assert_eq!(
             adapter.sample((), comm, &posted, 0),
             Some((0xabcd, u16::MAX))
@@ -1644,7 +1344,11 @@ mod tests {
         let mut window = test_window(&mut map);
         let mut adapter = Devices32x::<false> {
             chips: &mut md.chips,
-            window: &mut window,
+            slot: AdapterEdge {
+                window: &mut window,
+                slot: CartridgeSlot::Inserted,
+            },
+            expansion: NoExpansion,
         };
         let route = |adapter: &Devices32x<'_, '_>, req: &CycleReq| {
             adapter.route(

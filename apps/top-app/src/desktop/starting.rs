@@ -46,6 +46,17 @@ pub(super) struct Built {
     session: Result<(NewCore, Vec<Entry>), launch::Refusal>,
 }
 
+impl Built {
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        launch::Staged,
+        Result<(NewCore, Vec<Entry>), launch::Refusal>,
+    ) {
+        (self.staged, self.session)
+    }
+}
+
 /// What the helper thread needs besides the staged game.
 pub(super) struct Order {
     pub(super) clock: top_runtime::MonotonicClock,
@@ -108,6 +119,15 @@ impl Drop for NewCore {
         // Without patience: its thread ends by itself, if it can.
         let _ = runtime.shutdown_within(Duration::ZERO);
     }
+}
+
+/// A launch that waits until both games of a bench go on by themselves.
+pub(super) struct Queued {
+    pub(super) staged: launch::Staged,
+    pub(super) attachment: Option<Attachment>,
+    pub(super) notice: Option<String>,
+    pub(super) opened_whole: Option<PathBuf>,
+    pub(super) pending: Pending,
 }
 
 /// What the desktop still has to do once the game has started, or has not.
@@ -334,6 +354,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Start the launch that waited for a bench to end. Returns whether
+    /// anything changed.
+    pub(super) fn poll_queued(&mut self) -> bool {
+        if self.starting.is_some() || self.starting_two.is_some() {
+            return false;
+        }
+        let Some(queued) = self.queued.take() else {
+            return false;
+        };
+        self.opened_whole = queued.opened_whole;
+        if let Err(error) = self.switch(queued.staged, queued.attachment, queued.notice) {
+            self.report(error);
+        }
+        if let Some(starting) = &mut self.starting {
+            starting.pending = queued.pending;
+        }
+        true
+    }
+
     /// Give up a start that another launch replaces. The held game goes on.
     pub(super) fn discard_start(&mut self, reason: &'static str) {
         let Some(starting) = self.take_start(reason) else {
@@ -358,6 +397,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// it may own the bench that game is on.
     pub(super) fn take_start(&mut self, reason: &'static str) -> Option<Starting> {
         let starting = self.starting.take()?;
+        self.queued = None;
         self.load_trace.finish(reason);
         self.log_launch(format_args!(
             "Launch abandoned ({reason}): {}",

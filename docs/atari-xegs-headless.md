@@ -9,7 +9,7 @@ combined XEGS image supplies OS, BASIC and built-in game. With a standalone OS,
 accepts a project-authored 16 KiB test OS for local execution.
 
 `--video ntsc|pal` selects the television standard. `--port1` and `--port2`
-accept `empty`, `joystick` and `paddles`. The defaults are NTSC, joystick in
+accept `empty`, `joystick`, `paddles` and `lightgun`. The defaults are NTSC, joystick in
 port 1 and port 2 disconnected. `--boot normal|basic|game` selects the
 firmware boot path. Repeat `--boot-key start|select|option` for keys held at
 power-on, and release them through the input script. The default power-on seed
@@ -18,13 +18,16 @@ is fixed. Use `--seed host` to draw one or `--seed DECIMAL` to set its value.
 Use `--input-script FILE` with a JSON array of input reports. `frame` is
 zero-based within this run. Optional `tick` is an offset from that frame's
 starting cut. Report ports are zero-based. Joystick booleans omitted from a
-report are released.
+report are released. A `lightgun` report takes an optional `trigger` and an
+optional `aim`, a color clock from 34 to 222 and a scanline from 8 to 248.
+Without `aim` the gun points away from the screen.
 
 ```json
 [
   {"frame": 0, "op": "attach", "port": 1, "device": "paddles"},
   {"frame": 0, "op": "paddles", "port": 1, "positions": [30, 200], "buttons": [false, true]},
   {"frame": 1, "tick": 100, "op": "joystick", "port": 0, "left": true},
+  {"frame": 1, "op": "lightgun", "port": 0, "aim": [128, 128], "trigger": true},
   {"frame": 2, "op": "console", "key": "start", "pressed": false},
   {"frame": 3, "op": "reset"},
   {"frame": 4, "op": "power"}

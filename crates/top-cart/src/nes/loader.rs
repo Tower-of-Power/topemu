@@ -1031,6 +1031,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (97, _, _) => Mirroring::Horizontal,
         (95, _, _) => Mirroring::OneScreenLow,
         (210, 2, _) => Mirroring::OneScreenLow,
+        (177 | 227 | 242, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
@@ -1590,6 +1591,8 @@ fn tier2_legacy_memory(
         (105, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
         (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
+        (177 | 240 | 241, _) if legacy => split_memory(8 * KIB, battery),
+        (227 | 242, _) if legacy && battery => (0, 8 * KIB),
         _ => return None,
     };
     // These boards use specific chip capacities. iNES 1.0 units cannot

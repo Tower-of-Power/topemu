@@ -265,6 +265,8 @@ pub(crate) struct XbusDmaBeat {
     pub(crate) kind: CycleKind,
     pub(crate) addr: u32,
     pub(crate) word: u32,
+    /// Leading bytes of `word` that the beat moved.
+    pub(crate) count: usize,
     pub(crate) status: CycleStatus,
     pub(crate) grant: u64,
     pub(crate) end: u64,
@@ -556,6 +558,7 @@ impl TdoBus {
             kind,
             addr: phys_addr,
             word,
+            count,
             status: CycleStatus::Ok,
             grant: at,
             end: next_at,
