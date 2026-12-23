@@ -139,6 +139,11 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         195 => (1, (32, 8, 512), (1, 256, true)),
         199 => (1, (32, 8, 1024), (8, 0, false)),
         176 => (0x3f, (32, 16, 32768), (8, 32768, false)),
+        12 => (1, (32, 8, 512), (8, 512, true)),
+        187 => (1, (32, 16, 256), (8, 512, true)),
+        191 => (3, (32, 8, 256), (8, 256, true)),
+        194 => (1, (32, 8, 512), (1, 256, true)),
+        245 => (1, (32, 8, 1024), (8, 0, false)),
         115 => (1, (32, 16, 512), (8, 512, true)),
         114 => (3, (32, 16, 256), (8, 512, true)),
         224 => (1, (32, 16, 32768), (8, 0, false)),
@@ -234,6 +239,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             | (178, _)
             | (121 | 195 | 199, _)
             | (176, _)
+            | (12 | 187 | 191 | 194 | 245, _)
             | (224 | 268, _)
             | (137..=139 | 141 | 150 | 243, _)
     )
@@ -262,6 +268,7 @@ pub(in crate::nes) const fn memory_aperture(
         (195, _) => 8 * KIB,
         (156 | 518, _) => 8 * KIB,
         (176, _) => 8 * KIB,
+        (191 | 194 | 245, _) => 8 * KIB,
         (224 | 268, _) => 8 * KIB,
         (177, _) => 32 * KIB,
         (227 | 240 | 241 | 242, _) => 8 * KIB,
@@ -294,6 +301,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (156 | 518, _) => matches!(capacity, 0 | 8192),
         (176, 2) => matches!(capacity, 0 | 8192 | 32768),
         (176, _) => matches!(capacity, 0 | 8192),
+        (191 | 194 | 245, _) => matches!(capacity, 0 | 8192),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
@@ -321,6 +329,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (195, _) => ram == 8 * KIB,
         (176, 0) => matches!(ram, 0x2000 | 0x8000 | 0x2_0000 | 0x4_0000),
         (176, _) => matches!(ram, 0 | 8192),
+        (191 | 194, _) => ram == 2 * KIB,
         (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
