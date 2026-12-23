@@ -511,7 +511,7 @@ fn eeprom_file_retains_a_partial_transaction() {
 fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
     use core::num::NonZeroU64;
 
-    use super::{PowerOnError, board::Bios};
+    use super::{Bios, PowerOnError};
 
     let mut config = Config::default();
     let mut bytes = vec![0xff; super::EEPROM_LEN];
