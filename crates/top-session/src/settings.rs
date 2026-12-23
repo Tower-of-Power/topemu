@@ -954,7 +954,7 @@ impl MdSettings {
     }
 
     /// Make the converter's pad option name the pad in the first socket.
-    fn show_converter_pad(&mut self, attached: Accessory) {
+    pub(crate) fn show_converter_pad(&mut self, attached: Accessory) {
         if let Some(key) = self.index(PbcLaunch::PAD)
             && let Some(index) = PBC_PAD_KINDS.iter().position(|&kind| kind == attached)
         {
