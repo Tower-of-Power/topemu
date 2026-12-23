@@ -9,11 +9,13 @@ MEDIA is a folder. Without --list every file in it is one workload. A list has
 one JSON object per line, in the order to run:
 
     {"path": "relative/game.zip", "system": "sms", "input": "start.json",
-     "options": {"KEY": "value"}, "warmup": 900}
+     "options": {"KEY": "value"}, "warmup": 900, "scene": "in game"}
 
 Only `path` is required; it may hold a glob. `input` is relative to the list.
-`options` are per-game settings, by their settings-file keys. A zip with one
-file is unpacked first; any other zip is a set and stays whole.
+`scene` is what the measured fields show, for the reader of the table: the
+census cannot tell a game from a BIOS screen. `options` are per-game settings,
+by their settings-file keys. A zip with one file is unpacked first; any other
+zip is a set and stays whole.
 
 --copy copies one workload at a time to a scratch folder and deletes it after
 the run, for media on a network mount. The firmware folder may have subfolders
@@ -165,7 +167,7 @@ def measure(args, work, path, firmware):
             rows.append({"system": work.get("label", work.get("system", "?")),
                          "sha1": digest(media, "sha1"), "error": error})
         for row in rows:
-            for key in ("label", "note", "options", "input"):
+            for key in ("label", "note", "options", "input", "scene"):
                 if key in work:
                     row[key] = work[key]
         return rows
@@ -233,12 +235,12 @@ def size(count):
 
 def table(args):
     rows = [json.loads(line) for path in args.rows for line in path.read_text().splitlines()]
-    head = ["System", "Media SHA-1", "Warm-up", "Rewind", "Budget ms", "Field p50 ms", "p99", "worst",
+    head = ["System", "Media SHA-1", "On screen", "Warm-up", "Rewind", "Budget ms", "Field p50 ms", "p99", "worst",
             "Machine", "Disc reads", "Rewind capture", "Audio", "Other", "M instr p50", "p99", "worst",
             "Rewind M instr", "Other threads M instr", "PCM/field", "State KiB",
             "Rewind cut KiB", "Host load", "Verdict"]
     print("| " + " | ".join(head) + " |")
-    print("|---|---|---|---|" + "---:|" * (len(head) - 5) + "---|")
+    print("|---|---|---|---|---|" + "---:|" * (len(head) - 6) + "---|")
     failed = []
     split = []
     for row in rows:
@@ -255,7 +257,7 @@ def table(args):
         field, ms = row["field"], row["field"]["ms"]
         other = row["other_threads_instructions"]
         cells = [name, f"`{(row['data_sha1'] or row['sha1'])[:12]}`",
-                 f"{row['warmup']}" + (" + input" if "input" in row else ""),
+                 row.get("scene", "not checked"), f"{row['warmup']}" + (" + input" if "input" in row else ""),
                  "on" if row["rewind"] else "off",
                  f"{row['budget_ms']:.2f}", f"{ms['p50']:.2f}", f"{ms['p99']:.2f}",
                  f"{ms['worst']:.2f}", part(row["machine"]), decimal(row["disc_ms"]),
