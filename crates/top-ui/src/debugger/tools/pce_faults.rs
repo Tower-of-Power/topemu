@@ -47,6 +47,14 @@ pub(super) fn show(ui: &mut Ui, view: Option<&PceFaultsView>) -> Option<Action> 
                     address = format!("${:04X}", row.vram.unwrap_or_default()),
                     count = count
                 ),
+                PceFaultKind::EmptyBank => {
+                    let physical = row.physical.unwrap_or_default();
+                    top_i18n::t!(
+                        "debug-pce-fault-bank",
+                        address = format!("{:02X}:{:04X}", physical >> 13, physical & 0x1fff),
+                        count = count
+                    )
+                }
             };
             ui.label(label);
             if let Some(address) = row.instruction
