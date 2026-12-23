@@ -23,9 +23,9 @@
 //! # References
 //! - "The Quite OK Image Format", specification 1.0, 2022-01-05, qoiformat.org.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
-use top_host_api::StateError;
+use top_host_api::{PixelCode, StateError};
 
 type Pixel = [u8; 4];
 
@@ -36,6 +36,24 @@ const THREE: u8 = 0xfe;
 const FOUR: u8 = 0xff;
 /// Longest run. The next two codes are the literals.
 const LONGEST_RUN: u8 = 62;
+
+/// Colour codes as the four-byte pixels that [`pack`] takes.
+pub(crate) fn code_pixels(codes: &[PixelCode]) -> Vec<u8> {
+    let mut pixels = vec![0; codes.len() * 4];
+    for (pixel, code) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(codes) {
+        *pixel = code.0.to_le_bytes();
+    }
+    pixels
+}
+
+/// The colour codes that [`code_pixels`] wrote.
+pub(crate) fn pixel_codes(pixels: &[u8]) -> Vec<PixelCode> {
+    let (pixels, _) = pixels.as_chunks::<4>();
+    pixels
+        .iter()
+        .map(|&pixel| PixelCode(u32::from_le_bytes(pixel)))
+        .collect()
+}
 
 fn slot(pixel: Pixel) -> u8 {
     let sum = pixel

@@ -1750,6 +1750,36 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         }
     }
 
+    // Two pushes into one PWM FIFO on an edge apply in the lane order of
+    // `settle_comm_window`. No source gives the ASIC's order (U-0054).
+    fn report_tied_pwm_pushes<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        sh_beat: Option<CycleReq>,
+    ) {
+        let md = *self.comm_cycle.req();
+        if md.master == super::MasterSlot::M68000 as u8
+            && (0xa1_5134..=0xa1_5139).contains(&md.addr)
+            && (md.size != top_bus::Size::Byte || md.addr & 1 != 0)
+            && let Some(beat) = sh_beat.filter(|r| r.kind.is_write())
+            && (0x4034..=0x4039).contains(&(beat.addr & !0x2000_0000))
+        {
+            let ports = [md.addr, beat.addr].map(|a| ((a & 15) - 4) / 2);
+            if ports[0] == ports[1] || ports.contains(&2) {
+                exec.event(
+                    beat.master,
+                    &top_bus::Event::Adapter {
+                        strict: true,
+                        observation: top_bus::AdapterObservation::PwmTiming,
+                        addr: beat.addr,
+                        at: from,
+                    },
+                );
+            }
+        }
+    }
+
     fn settle_comm_window<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -1767,6 +1797,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         let sh_due = self.pair_comm_cycle.pending_effect() == Some(from);
         let md_write = self.comm_cycle.req().kind.is_write();
         let sh_write = self.pair_comm_cycle.req().kind.is_write();
+        if X::OBSERVED && effect == from && md_write {
+            self.report_tied_pwm_pushes(exec, from, sh_beat);
+        }
         // One result per source at this edge. Samples precede changes.
         // Tied writes follow the COMM lane priority (winner applies last).
         let md_first = effect == from

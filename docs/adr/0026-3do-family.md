@@ -30,7 +30,7 @@ by claim. The tie order below is a project rule for repeatable simulation.
 
 ### Family and device ownership
 
-Construct `System<Tdo>` with a static `Composition` in `top-core::tdo`. Run
+Construct `System<Tdo>` with a static `Composition` in `top-machine-tdo`. Run
 the selected native big-endian firmware from the reset vectors. The board owns
 reset overlays, physical storage, configuration and pin wiring. Chip crates
 depend only on `FOUNDATION` as defined in [architecture lint]. Each chip
@@ -44,7 +44,7 @@ scheduler. [ADR-0002], [ADR-0004].
 | `top-madam` | Memory cycle timing and page state, CCB fetch, CEL traversal, PIXC, matrix arithmetic, DMA including PBUS channel 8, arbitration, and SPORT/SAM transfer. Own the video and CLUT DMA stacks and MADAM's local H-counter. Supply committed RAM effects and timed data to the board. [MADAM] |
 | `top-clio` | VDLP, CLUTs and bypass, overlay, H/V interpolation, encoder-input digital scanout, counters and sync, timers, interrupt pending/enables and XBUS host transactions. Signal requests and `PCSC` to MADAM and coordinate audio control with DSPP via the board. [CLIO] |
 | `top-dspp` | Embedded DSP execution and pipeline, EI/EO FIFOs, `AUDLOCK` restart and DAC sample path. Publish FIFO requests and interrupt events through explicit interfaces. [DSPP] |
-| `top-core::tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
+| `top-machine-tdo` | Board decode, ARM60 strapping and reset, bounded views of DRAM/VRAM, 32 KiB NVRAM and Kanji ROM2. Own the XBUS fabric, drive mechanism/device protocol, PBUS chain and wiring, input queue and the live configuration. Wire CLIO host transactions to the XBUS device and MADAM grants to the corresponding endpoints. [board], [drive], [PBUS] |
 | `top-audio` | Deterministic integer DAC-to-48 kHz resampling with the stock input/output ratio `147/160`. The composition retains the converter's continuation. [DSPP], [ADR-0005] |
 | `top-content::firmware::tdo` | Model and role catalogue, accepted raw digests/lengths and normalization to guest byte order. Resolve before allocating the machine. [firmware] |
 | `top-content::disc::operafs` | Bounded Opera volume/root validation and filesystem evidence for the shared disc resolver and read-only tools. The guest mounts the disc and runs the boot software. [OperaFS] |
@@ -791,7 +791,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [ADR-0013]: 0013-debugger-stop-and-replay.md
 [ADR-0016]: 0016-neo-geo-cd-family.md
 [ADR-0025]: 0025-game-boy-family.md
-[board]: ../../crates/top-core/src/tdo/board.rs
+[board]: ../../crates/top-machine-tdo/src/board.rs
 [ARM60]: ../../crates/top-arm/src/armv3/mod.rs
 [MADAM]: ../../crates/top-madam/src/lib.rs
 [CLIO]: ../../crates/top-clio/src/lib.rs
@@ -799,9 +799,9 @@ the foundation ADRs continue to govern their shared boundaries.
 [CLIO lines 366–369]: ../../crates/top-clio/src/lib.rs#L366-L369
 [CLIO register map]: ../../crates/top-clio/src/lib.rs#L94-L97
 [DSPP Appendix I notes]: ../../crates/top-dspp/src/lib.rs#L248-L258
-[drive]: ../../crates/top-core/src/tdo/drive.rs
+[drive]: ../../crates/top-machine-tdo/src/drive.rs
 [OperaFS]: ../../crates/top-content/src/disc/operafs.rs
-[PBUS]: ../../crates/top-core/src/tdo/pbus.rs
+[PBUS]: ../../crates/top-machine-tdo/src/pbus.rs
 [firmware]: ../../crates/top-content/src/firmware/tdo.rs
 [top-time]: ../../crates/top-time/src/lib.rs
 [bus]: ../../crates/top-bus/src/lib.rs

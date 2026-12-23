@@ -428,19 +428,10 @@ fn build(
     })
 }
 
-/// Passes in a row without a drawable before the preset gives the window
-/// back: about two seconds at 60 Hz, longer than a change of Space or of
-/// display takes, short enough that a black window explains itself.
-#[cfg(target_os = "macos")]
-const MISSING_DRAWABLE_PASSES: u32 = 120;
-
 pub(crate) struct GlScreen {
     pub presenter: Presenter<GlBackend>,
     #[cfg(target_os = "macos")]
     drawable: Option<top_platform_sdl::CocoaDrawable>,
-    /// Passes in a row that found the window without a drawable.
-    #[cfg(target_os = "macos")]
-    missing: u32,
     pub preset: &'static str,
     /// The driver's `GL_RENDERER`, for the status bar and messages.
     pub driver: String,
@@ -505,8 +496,6 @@ impl GlScreen {
             vsync: Vsync::Off,
             #[cfg(target_os = "macos")]
             drawable,
-            #[cfg(target_os = "macos")]
-            missing: 0,
             watchdog: Watchdog::default(),
             failure,
         })
@@ -545,23 +534,13 @@ impl GlScreen {
         #[cfg(target_os = "macos")]
         let drawable_span = self.presenter.load_trace.step("window_drawable_update");
         #[cfg(target_os = "macos")]
-        if let Some(drawable) = &self.drawable {
-            match drawable.update() {
-                Ok(()) => self.missing = 0,
-                // An empty drawable is asked for again on the next pass
-                // (issue 234: one empty pass turned the preset off for
-                // good). This pass is drawn all the same, so the UI's
-                // textures stay current; nothing of it reaches the window.
-                Err(error) => {
-                    self.missing += 1;
-                    if self.missing >= MISSING_DRAWABLE_PASSES {
-                        return Drawn::Stop(format!(
-                            "The {} shader stopped: {error}. The picture is drawn plain.",
-                            self.preset
-                        ));
-                    }
-                }
-            }
+        if let Some(drawable) = &self.drawable
+            && let Err(error) = drawable.update()
+        {
+            return Drawn::Stop(format!(
+                "The {} shader stopped: {error}. The picture is drawn plain.",
+                self.preset
+            ));
         }
         #[cfg(target_os = "macos")]
         drop(drawable_span);

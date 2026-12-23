@@ -14,6 +14,7 @@ use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
     hosted_rewind::{HostedRewindPicture, PackedPicture},
+    sealed::{PackedField, SealedField, SealedPicture},
     state::positional_error,
 };
 
@@ -66,9 +67,35 @@ impl RewindCounters {
 pub struct RewindCapture {
     tag: Tag,
     raw: Arc<Box<[u8]>>,
-    /// Picture of a hosted machine, packed by the same job.
-    picture: Option<Arc<HostedRewindPicture>>,
+    /// Picture to pack in the same job.
+    picture: Option<RawPicture>,
     counters: RewindCounters,
+}
+
+/// A picture that the worker packs.
+pub(crate) enum RawPicture {
+    /// Drawn pixels.
+    Drawn(Arc<HostedRewindPicture>),
+    /// Mega Drive colour codes, shared with the presenter.
+    Sealed(Arc<SealedField>),
+}
+
+impl RawPicture {
+    /// `None` when packing saves no space.
+    fn pack(&self) -> Option<SmallPicture> {
+        match self {
+            Self::Drawn(picture) => PackedPicture::new(picture).map(SmallPicture::Drawn),
+            Self::Sealed(field) => PackedField::new(field)
+                .map(Box::new)
+                .map(SmallPicture::Sealed),
+        }
+    }
+}
+
+/// A picture that the worker has packed.
+pub(crate) enum SmallPicture {
+    Drawn(PackedPicture),
+    Sealed(Box<PackedField>),
 }
 
 impl RewindCapture {
@@ -82,7 +109,7 @@ impl RewindCapture {
         Self {
             tag: Tag { branch, cut },
             raw,
-            picture,
+            picture: picture.map(RawPicture::Drawn),
             counters,
         }
     }
@@ -102,7 +129,7 @@ impl RewindCapture {
     #[must_use]
     pub fn compress(self) -> Option<RewindResult> {
         let packed = pack(&self.raw);
-        let picture = self.picture.as_deref().and_then(PackedPicture::new);
+        let picture = self.picture.as_ref().and_then(RawPicture::pack);
         (packed.is_some() || picture.is_some()).then_some(RewindResult {
             tag: self.tag,
             packed,
@@ -115,12 +142,12 @@ impl RewindCapture {
 pub struct RewindResult {
     tag: Tag,
     packed: Option<Box<[u8]>>,
-    picture: Option<PackedPicture>,
+    picture: Option<SmallPicture>,
 }
 
 /// The cut a result belongs to, its packed payload and its packed picture.
 /// A part that did not shrink is absent.
-type ResultParts = (Time, Option<Box<[u8]>>, Option<PackedPicture>);
+type ResultParts = (Time, Option<Box<[u8]>>, Option<SmallPicture>);
 
 impl RewindResult {
     pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<ResultParts> {
@@ -171,25 +198,20 @@ pub(crate) trait RewindPicture {
     fn retained_bytes(&self) -> usize;
 
     /// Raw pixels that the worker packs in the same job as the state.
-    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+    fn unpacked(&self) -> Option<RawPicture> {
         None
     }
 
     /// This picture with the worker's packed pixels in place of its raw ones.
-    fn with_packed(&self, _packed: PackedPicture) -> Option<Self>
+    fn with_packed(&self, _packed: SmallPicture) -> Option<Self>
     where
         Self: Sized,
     {
         None
     }
 }
-impl RewindPicture for crate::SealedField {
-    fn retained_bytes(&self) -> usize {
-        self.retained_bytes()
-    }
-}
 
-pub(crate) struct Ring<P = crate::SealedField> {
+pub(crate) struct Ring<P = SealedPicture> {
     entries: VecDeque<Entry<P>>,
     cursor: Cursor,
     branch: Arc<()>,
@@ -476,7 +498,7 @@ impl NativeSession<Md> {
 
     /// Start a ring bounded by payload bytes and the number of older cuts.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>() > byte_limit
+        if self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
             || self.check_load().is_err()
         {
             return false;
@@ -546,7 +568,9 @@ impl NativeSession<Md> {
             return Ok(None);
         }
         let cut = self.cut();
-        let picture = self.sealed_video();
+        let picture = self
+            .sealed_video()
+            .map(|field| Arc::new(SealedPicture::Raw(field)));
         let len = self.positional_len();
         let states = &mut self.staging.states;
         let Some(ring) = &mut states.rewind else {
@@ -620,7 +644,10 @@ impl NativeSession<Md> {
             .decode(&image, &mut states.scratch)
             .map_err(positional_error)?;
         self.next_index = ring.entries[target].index;
-        let picture = ring.entries[target].picture.clone();
+        let picture = ring.entries[target]
+            .picture
+            .as_ref()
+            .and_then(|picture| picture.restore());
         ring.drop_newer(target);
         ring.fork();
         states.undo = None;
@@ -642,8 +669,7 @@ impl crate::NgcdSession {
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.integrity_claim.is_some()
             || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
+            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
         {
             self.disable_rewind();
             return false;
@@ -747,8 +773,7 @@ impl crate::NeoGeoSession {
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.integrity_claim.is_some()
             || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
+            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
         {
             self.disable_rewind();
             return false;
@@ -966,8 +991,7 @@ impl crate::GgPairSession {
     /// Start a fresh rewind ring budgeted for whole-pair checkpoints.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if self.gate.forced
-            || self.positional_len() + core::mem::size_of::<Entry<crate::SealedField>>()
-                > byte_limit
+            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
         {
             return false;
         }
