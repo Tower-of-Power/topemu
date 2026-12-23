@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Sharp SM85CPU: the 8-bit core of the SM8500 series and of the SM8521.
+//!
+//! # Used in
+//!
+//! Tiger Game.com and Game.com Pocket Pro, inside the Sharp SM8521
+//! single-chip microcomputer \[3]. The same core is in the SM8502..SM8506
+//! controllers, whose data book chapter \[1] is the manufacturer source
+//! for everything below marked `official (family)`.
+//!
+//! # Overview
+//!
+//! An 8-bit processor with a 16-bit address space, 67 instructions and 23
+//! addressing modes \[1] pp. 75..76. Its general registers are not inside
+//! the processor: R0..R15 are a 16-byte window of RAM that a pointer in
+//! PS0 moves in steps of eight bytes, so a subroutine or an interrupt
+//! gets fresh registers by changing one field. The core has unsigned
+//! multiply and divide, bit instructions that test and branch, and two
+//! standby modes.
+//!
+//! Clock. The system clock is the main oscillator divided by 2, 4, 8, 16
+//! or 32, or the 32,768 Hz oscillator divided by 2, selected by the clock
+//! register of the microcomputer; it is main/32 after reset \[1] p. 83.
+//! One memory access takes two system-clock cycles. The core fetches the
+//! next opcode while it executes the current instruction; the data
+//! book's example is a two-byte move in four cycles \[1] p. 83. This crate
+//! counts no time: the board owns the clock, and no per-instruction cycle
+//! table was found (U-4421).
+//!
+//! Evidence tags: `official (family)` = the Sharp data book for the
+//! sibling parts \[1]; `single-source` = the homebrew notes \[2];
+//! `inferred` = this crate's reading, a placeholder until a reference
+//! emulator is read by a research agent (plan D1).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Register   Bits    Notes
+//! R0..R7     7..0    general registers, in RAM at RP*8 + n
+//! R8..R15    7..0    usable only as pairs
+//! RR0..RR14  15..0   pairs; the even register is the high byte
+//! PS0        7..3    RP, register pointer (window start / 8)
+//!            2..0    IM, interrupt level mask
+//! PS1        7 C  6 Z  5 S  4 V  3 D  2 H  1 B  0 I
+//! SYS        6       SPC: 0 = stack pointer is SPL, 1 = SPH:SPL
+//!            2..0    MCNF, external memory mode (board concern)
+//! SPH, SPL   7..0    stack pointer
+//! PC         15..0   1020h after reset
+//!
+//! Register-file addresses on the SM8502..SM8506 (Layout::SM8500_SERIES)
+//! 0019h SYS   001Ch SPH   001Dh SPL   001Eh PS0   001Fh PS1 (expected)
+//!
+//! Interrupt vectors: two bytes each at 1000h + 2 * index, 16 entries
+//! ```
+//!
+//! All `official (family)` \[1] pp. 77..80 and the chapter's memory map.
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Registers are RAM.** A general register access is a memory
+//!    access at `(PS0 & F8h) + n`. The same bytes can be reached as
+//!    register-file operands and by any memory addressing mode, and the
+//!    program must keep them apart \[1] pp. 77, 82. This crate keeps no
+//!    copy (plan D3).
+//! 2. **Control registers live in the register file.** PS0, PS1, SYS,
+//!    SPH and SPL are readable and writable as register-file bytes \[1]
+//!    p. 78. The core owns them and answers their addresses itself; the
+//!    board never sees those accesses. The addresses are a [`Layout`].
+//! 3. **Stack.** PUSH decrements the stack pointer and then stores; POP
+//!    loads and then increments \[1] p. 135. SYS bit 6 selects an 8-bit
+//!    or a 16-bit pointer \[1] p. 79.
+//! 4. **Interrupt entry and return.** The core pushes PC and then PS1,
+//!    and IRET pops PS1 and then PC \[1] pp. 79, 135. PS0 is not saved.
+//! 5. **Opcode map.** The first byte selects the form. The byte values
+//!    and operand layouts are `single-source` \[2] and are in
+//!    [`table::TABLE`]. Forms the notes leave unfinished are marked
+//!    [`table::Evidence::Open`] and are not executed (U-4422).
+//! 6. **Flags.** PS1 bit meanings are `official (family)` \[1] p. 79. No
+//!    document read says which instruction changes which flag. The rules
+//!    in this crate are `inferred` (U-4423).
+//! 7. **Illegal instruction.** A byte that is no instruction raises a
+//!    non-maskable interrupt \[1] p. 75. [`Sm85::step`] reports it and the
+//!    board enters the interrupt.
+//! 8. **Standby.** HALT and STOP stop execution \[1] p. 75. The wake-up
+//!    rules are a board concern (U-4427).
+//! 9. **Reset.** PC = 1020h, I = 0; the general registers, SP, PS0 and
+//!    the rest of PS1 are undefined \[1] p. 90.
+//!
+//! # Known unknowns
+//!
+//! - U-4421: cycle count of each instruction.
+//! - U-4422: opcode forms the notes do not establish.
+//! - U-4423: flag results, byte orders and other inferred semantics.
+//! - U-4425: interrupt sources, vector order and entry details on the SM8521.
+//!
+//! # References
+//!
+//! 1. Sharp, *1996 Microcomputer Data Book*, chapter
+//!    "SM8502/SM8503/SM8504/SM8505/SM8506", printed pp. 64..137.
+//! 2. Blitpost, *Game.com assembly hexcode documentation V1*, in the
+//!    `GameComHDK` repository, <https://github.com/Tpot-SSL/GameComHDK>.
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
+//!    obtained; seen as a search snippet only.
+//! 4. Project research note, `docs/research/gamecom/README.md`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+mod alu;
+pub mod bus;
+mod exec;
+pub mod state;
+pub mod table;
+
+pub use bus::{Access, Bus};
+pub use exec::Step;
+pub use state::{Layout, Registers, Sm85, Snapshot, Standby, flag};

@@ -856,6 +856,9 @@ impl CoreSession for JagSession {
         let insert = self
             .events
             .partition_point(|(previous, _)| previous.edge <= at.edge);
+        if matches!(input, Input::Reset) {
+            self.debug.search = None;
+        }
         self.events.insert(insert, (at, input));
         self.debug.invalidate_resume();
         Ok(())

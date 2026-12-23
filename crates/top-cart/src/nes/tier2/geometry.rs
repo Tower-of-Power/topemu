@@ -46,7 +46,7 @@ impl Profile {
         let mirroring = board.mirroring.value;
         if (mirroring == Nametables::MapperControlled && !mapper_mirroring(mapper, submapper))
             || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
-                && !matches!(mapper, 75 | 137))
+                && !matches!(mapper, 75 | 77 | 137))
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
@@ -84,6 +84,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         36 => (1, (32, 32, 128), (8, 128, true)),
         132 => (1, (16, 16, 64), (8, 32, true)),
         136 => (1, (32, 32, 64), (8, 64, true)),
+        147 => (1, (32, 32, 128), (8, 128, true)),
         172 => (1, (32, 32, 32), (8, 32, true)),
         173 => (1, (16, 16, 32), (8, 32, true)),
         13 => (1, (32, 32, 32), (8, 0, false)),
@@ -97,6 +98,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         // Submappers 4..=7. The enable value of submapper 0 is not known.
         185 => (0xf0, (16, 16, 32), (8, 8, true)),
         113 => (1, (32, 32, 256), (8, 128, true)),
+        77 => (1, (32, 32, 512), (8, 32, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
         140 => (1, (32, 32, 128), (8, 128, true)),
         72 => (1, (32, 16, 128), (8, 128, true)),
@@ -111,6 +113,15 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         114 => (3, (32, 16, 256), (8, 512, true)),
         76 => (1, (32, 8, 128), (2, 128, true)),
         95 => (1, (32, 8, 128), (1, 64, true)),
+        162 => (1, (32, 32, 2048), (8, 0, false)),
+        163 => (1, (32, 32, 2048), (8, 0, false)),
+        178 => (1, (32, 32, 8192), (8, 0, false)),
+        551 => (1, (32, 32, 8192), (8, 2048, true)),
+        177 => (1, (32, 32, 1024), (8, 0, false)),
+        227 => (1, (128, 128, 1024), (8, 0, false)),
+        240 => (1, (32, 32, 512), (8, 128, true)),
+        241 => (1, (32, 32, 8192), (8, 0, false)),
+        242 => (1, (128, 128, 640), (8, 0, false)),
         93 => (1, (32, 16, 128), (8, 0, false)),
         94 => (7, (32, 16, 128), (8, 0, false)),
         184 => (1, (16, 16, 32), (4, 32, true)),
@@ -138,6 +149,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
         78 => true,
         92 => true,
         93 => true,
+        77 => true,
         148 => true,
         13 => true,
         89 => true,
@@ -178,8 +190,10 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             _
         ) | (32, 0)
             | (172, _)
+            | (177 | 227 | 242, _)
             | (210, 2)
             | (552, _)
+            | (178, _)
             | (74 | 114 | 115 | 189 | 192, _)
             | (137..=139 | 141 | 150 | 243, _)
     )
@@ -199,7 +213,11 @@ pub(in crate::nes) const fn memory_aperture(
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
         (105, _) => 8 * KIB,
+        (162 | 163 | 551, _) => 8 * KIB,
+        (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
+        (177, _) => 32 * KIB,
+        (227 | 240 | 241 | 242, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -221,6 +239,10 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (552, _) => capacity == 5 * KIB,
         (210, 1) => matches!(capacity, 0 | 2048),
+        (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
+        (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
     if !allowed || ram.min(nvram) != 0 {
@@ -241,6 +263,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (13, _) => ram == 16 * KIB,
         (28, 0) => matches!(ram, 8192 | 16384 | 32768),
         (74, _) => ram == 2 * KIB,
+        (77, _) => ram == 8 * KIB,
         (192, _) => ram == 4 * KIB,
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,

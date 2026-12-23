@@ -51,6 +51,14 @@ impl Sparta {
         self.mapping = Mapping::Local(0);
     }
 
+    /// The bank of its own ROM the cartridge maps now.
+    pub(super) const fn local_bank(&self) -> Option<usize> {
+        match self.mapping {
+            Mapping::Local(bank) => Some(bank),
+            Mapping::Downstream | Mapping::Off => None,
+        }
+    }
+
     pub(super) const fn latch(&self) -> u8 {
         match self.mapping {
             Mapping::Local(bank) => bank.to_le_bytes()[0],

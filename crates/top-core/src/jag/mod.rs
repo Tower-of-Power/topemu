@@ -28,6 +28,8 @@
 //! Console board, ROMs, DRAM     board, bus, firmware         Every unit
 //! Cartridge and its EEPROM      top-cart + cart              Cartridge bus, Jerry GPIO
 //! CD unit: Butch, drive, NVM    top-butch + cdunit, drive, nvm   Cartridge bus, Jerry serial
+//! Skunkboard cartridge          top-cart + cart              Cartridge bus
+//! GameDrive cartridge           top-cart + cart              Cartridge bus, Jerry GPIO
 //! Memory Track cartridge        nvm                          CD unit pass-through
 //! Controllers and adapters      ports                        Joystick ports
 //! Development upload            sideload                     Console board
@@ -323,7 +325,7 @@ mod stages;
 mod state;
 mod tom;
 
-pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
+pub use cart::{Cartridge, CartridgeBoard, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;

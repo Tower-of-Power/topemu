@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MPL-2.0
+//! A GDBIOS block written for TopEmu.
+//!
+//! The block of the real cartridge comes from its firmware and is not
+//! published. This one offers the same functions to a program and does their
+//! work through a service port that only this board model has. It stands in for
+//! firmware the user cannot supply and is no evidence about the hardware.
+//!
+//! ```text
+//! $F16008  Long: the argument before a call, the result after it
+//! $F1600C  Word: the number of the function to run
+//! ```
+//!
+//! 1. Every function stores D0, writes its number and loads D0. The board runs
+//!    it on the write, so a function never waits.
+//! 2. Functions 3 to 6 work as published. There is no memory card: function 9
+//!    returns 0, and the serial numbers and every file function fail with -1.
+//!    The others do nothing and return 0: the GPU read handler, the console
+//!    reset, the LED and the text for the host.
+//! 3. An entry of the table is taken to be code, a branch to the function.
+//!    `inference`, `U-3500`.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use super::GameDrive;
+
+pub(super) const ARGUMENT_HIGH: u32 = 0xf1_6008;
+pub(super) const ARGUMENT_LOW: u32 = 0xf1_600a;
+pub(super) const CALL: u32 = 0xf1_600c;
+
+const VERSION: u16 = 0x0100;
+const FUNCTIONS: u16 = 26;
+const TABLE_END: u16 = 4 * (FUNCTIONS + 1);
+const STUB_LEN: u16 = 22;
+
+/// The block that command `$80` returns.
+#[must_use]
+pub fn block() -> Box<[u8]> {
+    let mut words = Vec::from([VERSION, FUNCTIONS]);
+    for function in 1..=FUNCTIONS {
+        let stub = TABLE_END + (function - 1) * STUB_LEN;
+        // BRA.W, whose displacement counts from its second word.
+        words.extend([0x6000, stub - (4 * function + 2)]);
+    }
+    for function in 1..=FUNCTIONS {
+        words.extend([0x23c0, 0x00f1, 0x6008]); // MOVE.L D0,$F16008
+        words.extend([0x33fc, function, 0x00f1, 0x600c]); // MOVE.W #n,$F1600C
+        words.extend([0x2039, 0x00f1, 0x6008]); // MOVE.L $F16008,D0
+        words.push(0x4e75); // RTS
+    }
+    words.into_iter().flat_map(u16::to_be_bytes).collect()
+}
+
+impl GameDrive {
+    /// Run a function with its argument in the service port.
+    pub(super) fn call(&mut self, function: u16) {
+        let argument = self.state.service;
+        let [high, low] =
+            [argument >> 16, argument & 0xffff].map(|half| u16::try_from(half).unwrap_or_default());
+        self.state.service = match function {
+            3 => u32::from(VERSION),
+            4 => {
+                self.enable_writes(argument != 0);
+                0
+            }
+            5 => {
+                self.set_page(high, low);
+                0
+            }
+            6 => {
+                for page in 0..6 {
+                    let bank = (argument >> (4 * u32::from(page))) & 15;
+                    self.set_page(page, u16::try_from(bank).unwrap_or_default());
+                }
+                0
+            }
+            7 | 8 | 10..=17 | 20..=23 => u32::MAX,
+            _ => 0,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_entry_branches_to_its_own_function() {
+        let block = block();
+        let word = |at: usize| u16::from_be_bytes([block[at], block[at + 1]]);
+        assert_eq!(block.len(), 680);
+        assert_eq!([word(0), word(2)], [0x0100, 26]);
+        for function in 1..=26 {
+            let entry = 4 * function;
+            assert_eq!(word(entry), 0x6000);
+            let stub = entry + 2 + usize::from(word(entry + 2));
+            assert_eq!(usize::from(word(stub + 8)), function);
+            assert_eq!(word(stub + 20), 0x4e75);
+        }
+    }
+}

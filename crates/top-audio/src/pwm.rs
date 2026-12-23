@@ -780,11 +780,13 @@ mod coefficient_tests {
         taylor(x, x, 1)
     }
 
-    /// The generator computes in binary64 and then rounds to Q48. That is half a
-    /// unit for the rounding, plus three binary64 steps of 1/16 unit each (the
-    /// step of a value in 1..2) for the arithmetic before it. The committed
-    /// tables reach 0.652 unit.
-    const TOLERANCE: i128 = (1 << (BITS - 48)) * 11 / 16;
+    /// One Q48 unit at the scale of the reference values.
+    const Q48_UNIT: i128 = 1 << (BITS - 48);
+
+    /// The generator rounds each exact value to Q48 once, so a coefficient is
+    /// at most half a unit from it. The other 0.01 unit covers the truncations
+    /// in the reference values computed here.
+    const TOLERANCE: i128 = Q48_UNIT / 2 + Q48_UNIT / 100;
 
     #[test]
     fn all_sections_are_stable_and_match_the_exact_butterworth_filter() {
@@ -831,8 +833,8 @@ mod coefficient_tests {
     #[test]
     fn the_tables_are_the_generated_ones() {
         for (region, table, expected) in [
-            ("NTSC", &coefficients::NTSC[..], 0x4f97_00aa_340e_126f_u64),
-            ("PAL", &coefficients::PAL[..], 0x9fbf_5d58_5558_8892),
+            ("NTSC", &coefficients::NTSC[..], 0x9ecc_2026_f51a_5324_u64),
+            ("PAL", &coefficients::PAL[..], 0xc514_06e8_2a35_38ec),
         ] {
             let digest = table
                 .as_flattened()

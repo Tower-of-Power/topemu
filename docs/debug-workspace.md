@@ -100,14 +100,18 @@ and select **Start detectors**, then run or step. Each rule keeps one finding
 with a count and its worst measurement. **Copy prompt** includes the spec
 statement.
 
-### NES, SNES and 3DO guest-fault detectors
+### NES, SNES, 3DO and Neo Geo Pocket guest-fault detectors
 
-On the NES, Famicom, SNES and 3DO, opening **Guest faults** starts the detectors,
+On the NES, Famicom, SNES, 3DO and Neo Geo Pocket, opening **Guest faults** starts the detectors,
 and leaving the page or closing the debugger stops them and drops the findings.
 There is no start button. They are off in a new session, because observing every
 access slows the game down. The uninitialised-memory rule of the NES and SNES
 needs the detectors to run from power-on, so it stays off when the page opens
 later; the page says so.
+
+The Neo Geo Pocket has one rule: the watchdog ran out because the program did not
+restart it in time. It needs a console BIOS, because the detector recognises the
+watchdog by the handlers that the BIOS names.
 
 ## Connect a local debugger
 
@@ -215,6 +219,22 @@ the ADPCM decoder reads. Pick a field, hide groups, and click a mark or a row
 to select it. When an instruction had started, **Show in listing** opens it.
 The capture keeps the last complete field and the open one, up to 32,768
 events each, and reads retained execution only.
+
+## NES and Famicom Disk System
+
+Memory searches and freezes take installed RAM: work RAM, cartridge RAM, CHR
+RAM, the nametables, the palette and OAM. A freeze is put back when a field
+opens between two instructions, so a frozen byte can show another value until
+then.
+
+**Edit & freeze** lists neighbouring frozen bytes as one freeze. A memory
+write needs the processor between instructions, so step one instruction
+first. Edits have no undo, and the registers cannot be written.
+
+**Track last writer** names the instruction that was running when a byte of
+RAM was written. A byte that the PPU or a DMA stored during that instruction
+is charged to it too. Coverage starts where tracking was switched on, and
+starts again after a state load, a rewind or a step back.
 
 ## Game Boy Advance
 

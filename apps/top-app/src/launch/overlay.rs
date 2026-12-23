@@ -26,6 +26,8 @@ use crate::{folders::Folders, load_error};
 /// The image that a chain of overlays makes.
 pub(crate) struct Overlaid {
     pub image: Vec<u8>,
+    /// SHA-256 of the base, then the digest of each pack.
+    pub lineage: Vec<[u8; 32]>,
     /// The packs' names, in the order they apply.
     pub title: String,
     pub source: Source,
@@ -79,8 +81,9 @@ pub(crate) fn link(
     family: top_content::Family,
 ) -> io::Result<(Vec<u8>, Pack)> {
     let mut pack = crate::pack::open(path)?;
-    let image = rom_overlay::apply(&mut pack, beneath, family)
-        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+    let image = rom_overlay::apply(&mut pack, beneath, family).map_err(|error| {
+        io::Error::other(crate::pack::printable(&crate::patch_text::overlay(&error)))
+    })?;
     Ok((image, pack))
 }
 
@@ -97,13 +100,19 @@ pub(crate) fn apply(config: &Config, base: &Source, packs: &[PathBuf]) -> io::Re
         card,
     } = Base::read(config, base)?;
     let mut names = Vec::with_capacity(packs.len());
+    let mut lineage = vec![super::sha256(&image)];
     for path in packs {
-        let (result, pack) = link(path, &image, family)?;
+        let (result, mut pack) = link(path, &image, family)?;
         image = result;
+        let digest = pack
+            .digest()
+            .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+        lineage.push(digest.0);
         names.push(pack.manifest().name.clone());
     }
     Ok(Overlaid {
         image,
+        lineage,
         title: names.join(" + "),
         source,
         family,
@@ -126,6 +135,7 @@ pub(crate) fn stage(
     }
     let Overlaid {
         image,
+        lineage,
         title,
         source,
         family,
@@ -144,7 +154,7 @@ pub(crate) fn stage(
         ),
     };
     let mut staged = staged.map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-    staged.set_patch(title, image);
+    staged.set_patch(title, image, lineage);
     Ok(staged)
 }
 
@@ -259,6 +269,8 @@ mod tests {
         assert_eq!(staged.key, crate::game_key(&result));
         assert_eq!(staged.rom_sha1(), rom_sha1(&result));
         assert_eq!(staged.patch_title.as_deref(), Some("first + second"));
+        // The base, the two packs and the result.
+        assert_eq!(staged.content[0].digests.len(), 4);
         assert_ne!(staged.files.save, original.files.save);
         assert_eq!(staged.take_patch_bytes().as_deref(), Some(&result));
         assert_eq!(fs::read(&rom).unwrap(), base);
@@ -321,5 +333,49 @@ mod tests {
             .err()
             .expect("another disc's pack");
         assert!(error.to_string().starts_with("Boot: "), "{error}");
+    }
+
+    #[test]
+    fn overlaid_disc_starts_as_the_result_without_the_base_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().join("data"));
+        let mut config = Config::default();
+        let bios = dir.path().join("bios.bin");
+        fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        let write = |name: &str, image: &[u8]| {
+            let path = dir.path().join(name);
+            fs::write(&path, image).unwrap();
+            path
+        };
+        let mut image = [0; 2 * 2048];
+        image[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        let base = write("base.iso", &image);
+        image[2048..].fill(7);
+        let mastered = write("mastered.iso", &image);
+        let disc = top_content::import_cooked_iso(&fs::read(&base).unwrap()).unwrap();
+        let pack = dir.path().join("pack");
+        fs::create_dir(&pack).unwrap();
+        fs::write(pack.join("data.bin"), [7; 2048]).unwrap();
+        fs::write(
+            pack.join("pack.toml"),
+            format!(
+                "format = 1\nkind = \"overlay\"\n[pack]\nid = \"data\"\nname = \"Data\"\n\
+                 version = \"1\"\n[[game]]\ndisc = \"{}\"\n[overlay]\nform = \"sectors\"\n\
+                 [[sectors]]\nlba = 1\nmode = \"mode1\"\nfile = \"data.bin\"\n",
+                crate::pack::identity(&disc)
+            ),
+        )
+        .unwrap();
+
+        let plain = |path: &Path| {
+            super::super::stage_game(&config, &folders, &Source::file(path), None).unwrap()
+        };
+        let overlaid = stage(&config, &folders, &base, &[pack]).unwrap();
+        assert_eq!(overlaid.patch_title.as_deref(), Some("Data"));
+        assert_eq!(overlaid.key, plain(&mastered).key);
+        assert_ne!(overlaid.key, plain(&base).key);
+        assert!(plain(&base).achievement_media().is_some());
+        assert!(overlaid.achievement_media().is_none());
     }
 }

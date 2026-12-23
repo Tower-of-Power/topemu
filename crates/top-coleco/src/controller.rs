@@ -173,7 +173,7 @@ impl PortLines {
 }
 
 /// Stick, two side buttons and keypad of a hand controller.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HandController {
     directions: u8,
     keys: u16,
@@ -188,7 +188,21 @@ pod_struct!(HandController {
     4 => right_fire: bool,
 });
 
+impl Default for HandController {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl HandController {
+    /// Every contact open.
+    pub const RELEASED: Self = Self {
+        directions: 0,
+        keys: 0,
+        left_fire: false,
+        right_fire: false,
+    };
+
     /// Close or open one direction contact. Several may be closed together.
     pub const fn set_direction(&mut self, direction: Direction, pressed: bool) {
         let mask = 1 << direction as u8;
@@ -260,7 +274,7 @@ pub enum Pin9Edge {
 }
 
 /// Two-phase rotary encoder: speed roller, steering wheel or one ball axis.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Encoder {
     phase: u8,
 }
@@ -269,7 +283,17 @@ pod_struct!(Encoder {
     1 => phase: u8 => 0..4,
 });
 
+impl Default for Encoder {
+    fn default() -> Self {
+        Self::REST
+    }
+}
+
 impl Encoder {
+    /// The phase with both pins at the released level. The phase a real
+    /// encoder rests in is wherever it was left.
+    pub const REST: Self = Self { phase: 0 };
+
     /// Level of pin 7 for the current quadrature phase.
     #[must_use]
     pub const fn pin7(self) -> bool {
@@ -310,7 +334,7 @@ impl Encoder {
 /// Super Action Controller: a hand controller with two more triggers and a
 /// speed roller (note 3). Yellow and red are the hand controller's left and
 /// right fire.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SuperAction {
     pub hand: HandController,
     pub roller: Encoder,
@@ -325,7 +349,21 @@ pod_struct!(SuperAction {
     4 => blue: bool,
 });
 
+impl Default for SuperAction {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl SuperAction {
+    /// Every contact open and the roller at rest.
+    pub const RELEASED: Self = Self {
+        hand: HandController::RELEASED,
+        roller: Encoder::REST,
+        purple: false,
+        blue: false,
+    };
+
     /// Press or release the purple trigger.
     pub const fn set_purple(&mut self, pressed: bool) {
         self.purple = pressed;
@@ -353,7 +391,7 @@ impl SuperAction {
 }
 
 /// Expansion Module #2: steering wheel and accelerator pedal (note 4).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DrivingModule {
     pub wheel: Encoder,
     pedal: bool,
@@ -364,7 +402,19 @@ pod_struct!(DrivingModule {
     2 => pedal: bool,
 });
 
+impl Default for DrivingModule {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl DrivingModule {
+    /// Pedal up and the wheel at rest.
+    pub const RELEASED: Self = Self {
+        wheel: Encoder::REST,
+        pedal: false,
+    };
+
     /// Press or release the pedal.
     pub const fn set_pedal(&mut self, pressed: bool) {
         self.pedal = pressed;
@@ -421,7 +471,7 @@ pod_enum!(RollerSwitch: u8 { Roller = 0, Joystick = 1 });
 
 /// Roller Controller: a ball with two encoders, occupying both connectors
 /// and carrying two hand controllers (note 5).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Roller {
     pub switch: RollerSwitch,
     pub horizontal: Encoder,
@@ -436,7 +486,21 @@ pod_struct!(Roller {
     4 => hands: [HandController; 2],
 });
 
+impl Default for Roller {
+    fn default() -> Self {
+        Self::RELEASED
+    }
+}
+
 impl Roller {
+    /// Switch at ROLLER, the ball at rest and both hand controllers released.
+    pub const RELEASED: Self = Self {
+        switch: RollerSwitch::Roller,
+        horizontal: Encoder::REST,
+        vertical: Encoder::REST,
+        hands: [HandController::RELEASED; 2],
+    };
+
     /// Pin levels on one connector for the selected half. The axis per
     /// connector and the JOYSTICK position follow note 5 (U-4011).
     #[must_use]
@@ -461,7 +525,7 @@ pub enum ControllerBay {
 impl Default for ControllerBay {
     /// A hand controller in each connector, as the console was sold.
     fn default() -> Self {
-        Self::Separate([PortDevice::Hand(HandController::default()); 2])
+        Self::Separate([PortDevice::Hand(HandController::RELEASED); 2])
     }
 }
 
@@ -478,14 +542,148 @@ impl ControllerBay {
 
 const _: () = {
     // Two keys read as the AND of their codes: 1 and 2 give the code of 7.
-    let mut hand = HandController {
-        directions: 0,
-        keys: 0,
-        left_fire: false,
-        right_fire: false,
-    };
+    let mut hand = HandController::RELEASED;
     hand.set_key(Key::Digit1, true);
     hand.set_key(Key::Digit2, true);
     assert!(hand.key_code() == KEY_CODES[Key::Digit7 as usize]);
     assert!(PortLines::RELEASED.byte(true) == 0xff);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joystick_half_reads_directions_and_left_fire() {
+        let mut hand = HandController::default();
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xff);
+        hand.set_direction(Direction::Up, true);
+        hand.set_direction(Direction::Left, true);
+        hand.set_left_fire(true);
+        hand.set_right_fire(false);
+        // Up is D0, Left is D3, fire is D6, all low when closed.
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xb6);
+        // The keypad half does not see the stick or the left button.
+        assert_eq!(hand.lines(ControllerMode::Keypad).byte(true), 0xff);
+        hand.set_direction(Direction::Up, false);
+        assert_eq!(hand.lines(ControllerMode::Joystick).nibble, 0x7);
+    }
+
+    #[test]
+    fn keypad_half_reads_the_code_table_and_right_fire() {
+        let keys = [
+            Key::Digit0,
+            Key::Digit1,
+            Key::Digit2,
+            Key::Digit3,
+            Key::Digit4,
+            Key::Digit5,
+            Key::Digit6,
+            Key::Digit7,
+            Key::Digit8,
+            Key::Digit9,
+            Key::Star,
+            Key::Hash,
+        ];
+        for (index, key) in keys.into_iter().enumerate() {
+            let mut hand = HandController::default();
+            hand.set_key(key, true);
+            assert_eq!(hand.lines(ControllerMode::Keypad).nibble, KEY_CODES[index]);
+            hand.set_key(key, false);
+            assert_eq!(hand.key_code(), IDLE_CODE);
+        }
+        let mut hand = HandController::default();
+        hand.set_right_fire(true);
+        assert_eq!(hand.lines(ControllerMode::Keypad).byte(true), 0xbf);
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xff);
+    }
+
+    #[test]
+    fn every_code_is_distinct_and_never_idle() {
+        let mut codes = [PURPLE_CODE, BLUE_CODE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        codes[2..].copy_from_slice(&KEY_CODES);
+        for (index, code) in codes.iter().enumerate() {
+            assert!(*code < IDLE_CODE);
+            assert!(!codes[..index].contains(code));
+        }
+    }
+
+    #[test]
+    fn super_action_triggers_sit_on_the_keypad_lines() {
+        let mut unit = SuperAction::default();
+        unit.set_purple(true);
+        assert_eq!(unit.lines(ControllerMode::Keypad).nibble, PURPLE_CODE);
+        assert_eq!(unit.lines(ControllerMode::Joystick).nibble, IDLE_CODE);
+        unit.set_purple(false);
+        unit.set_blue(true);
+        assert_eq!(unit.lines(ControllerMode::Keypad).nibble, BLUE_CODE);
+    }
+
+    #[test]
+    fn encoder_walks_a_gray_code_and_reports_pin_nine_edges() {
+        let mut encoder = Encoder::default();
+        let mut seen = [(false, false); 4];
+        let mut edges = [Pin9Edge::None; 4];
+        for (levels, edge) in seen.iter_mut().zip(edges.iter_mut()) {
+            *levels = (encoder.pin7(), encoder.pin9());
+            *edge = encoder.step(true);
+        }
+        // One line changes per step and the cycle closes after four.
+        for step in 0..4 {
+            let (a, b) = (seen[step], seen[(step + 1) % 4]);
+            assert_eq!(u8::from(a.0 != b.0) + u8::from(a.1 != b.1), 1);
+        }
+        assert_eq!((encoder.pin7(), encoder.pin9()), seen[0]);
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|edge| **edge == Pin9Edge::Falling)
+                .count(),
+            1
+        );
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|edge| **edge == Pin9Edge::Rising)
+                .count(),
+            1
+        );
+        // A step back undoes a step forward.
+        let before = encoder;
+        let _ = encoder.step(true);
+        let _ = encoder.step(false);
+        assert_eq!(encoder, before);
+    }
+
+    #[test]
+    fn driving_module_pedal_answers_in_joystick_mode_only() {
+        let mut unit = DrivingModule::default();
+        unit.set_pedal(true);
+        assert!(!unit.lines(ControllerMode::Joystick).fire);
+        assert!(unit.lines(ControllerMode::Keypad).fire);
+        assert_eq!(unit.lines(ControllerMode::Joystick).nibble, IDLE_CODE);
+    }
+
+    #[test]
+    fn roller_puts_one_axis_on_each_connector_and_passes_the_hands_through() {
+        let mut unit = Roller::default();
+        let _ = unit.horizontal.step(true);
+        unit.hands[1].set_key(Key::Digit5, true);
+        let bay = ControllerBay::Roller(unit);
+        let one = bay.lines(ControllerPort::One, ControllerMode::Keypad);
+        let two = bay.lines(ControllerPort::Two, ControllerMode::Keypad);
+        assert_eq!((one.pin7, one.pin9), (false, true));
+        assert_eq!((two.pin7, two.pin9), (true, true));
+        assert_eq!(one.nibble, IDLE_CODE);
+        assert_eq!(two.nibble, KEY_CODES[Key::Digit5 as usize]);
+    }
+
+    #[test]
+    fn empty_connector_reads_all_ones() {
+        let bay = ControllerBay::Separate([PortDevice::Empty; 2]);
+        for port in ControllerPort::ALL {
+            assert_eq!(bay.lines(port, ControllerMode::Joystick).byte(true), 0xff);
+            assert_eq!(bay.lines(port, ControllerMode::Keypad).byte(false), 0x7f);
+        }
+    }
+}

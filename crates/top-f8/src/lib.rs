@@ -284,8 +284,8 @@
 //!    sequence; the core recognises the port number it fetched.
 //! 3. Ports 4 and above belong to memory devices. Each 3851 has four port
 //!    addresses chosen by its mask: two I/O ports, an interrupt control port
-//!    and a timer, the last two write-only. The 3853 uses `0C`–`0F`. The
-//!    3851/3853 timer and interrupt logic are not in this crate yet.
+//!    and a timer, the last two write-only: see [`Psu3851`]. The 3853 uses
+//!    `0C`–`0F`; it is not in this crate yet.
 //!
 //! # Known unknowns
 //!
@@ -294,6 +294,7 @@
 //! - U-4062 — Interrupt acknowledge: length of the state-10 cycle and the INT REQ sample instant. Use §6.1 and §6.3.
 //! - U-4063 — DC0 divergence between devices with and without DC1 after `XDC`, and the bus value when two devices answer. Use §2.4.
 //! - U-4064 — Power-on contents of the CPU and address registers, and the unused bits of `LR A,IS` and `LR J,W`. Use zero.
+//! - U-4065 — 3851 details (divider phase after a load, both latches set, reads of write-only ports, power-on). See the `psu` module.
 //!
 //! # References
 //!
@@ -320,6 +321,7 @@ mod alu;
 mod backplane;
 mod cpu;
 mod decode;
+mod psu;
 mod romc;
 mod sequence;
 
@@ -327,4 +329,5 @@ pub use alu::{ARITHMETIC, CARRY, ICB, OVERFLOW, SIGN, ZERO};
 pub use backplane::{AddressRegisters, BusUse};
 pub use cpu::{Bus, Cycle, F3850, Inputs, Registers, Snapshot};
 pub use decode::{DECODE, Op, Reg, decode};
+pub use psu::{Psu3851, PsuMask, PsuPins, PsuState, ROM_LEN};
 pub use romc::{CycleLength, Romc};
