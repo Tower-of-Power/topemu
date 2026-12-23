@@ -17,7 +17,9 @@ pub use top_core::{
     System,
     gb::{
         Gb, GbConfig, GbExt, GbPairExt, GbProfile,
-        pair::{Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, Phone, SerialTopology},
+        pair::{
+            Adapter, Fitting, GbPair, GbPairOptions, GbSeat, IrRoute, Phone, SerialTopology,
+        },
     },
 };
 use top_host_api::{
