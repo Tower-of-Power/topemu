@@ -379,7 +379,7 @@ impl Board {
                 } else {
                     None
                 };
-                flash.unwrap_or_else(|| if write { 0 } else { self.cart.read(beat, base) })
+                flash.unwrap_or_else(|| self.cart.access(beat, base, write, at))
             }
             Target::Expansion if !write => self.cd.as_ref().map_or_else(
                 || undriven(beat.len),
