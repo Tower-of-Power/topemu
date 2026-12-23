@@ -1439,6 +1439,18 @@ impl Sh7604 {
     pub fn state(&self) -> &Scalars {
         &self.s
     }
+    /// Instructions this instance has retired.
+    #[must_use]
+    #[inline]
+    pub fn retired(&self) -> u64 {
+        self.s.retired
+    }
+    /// Time of the last interrupt accepted.
+    #[must_use]
+    #[inline]
+    pub fn last_interrupt(&self) -> Option<u64> {
+        self.s.last_interrupt
+    }
     #[must_use]
     pub fn cache_data(&self) -> &[u8] {
         self.data.bytes()
