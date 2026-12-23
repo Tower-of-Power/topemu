@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 
+use top_bus::DeviceError;
 use top_core::run::{
     Hit, MAX_MASTERS, Pass, Receipts, RunMark, StopPlan, StopWorkspace, flatten, run_stoppable,
     site_order, take_ties, take_ties_by,
@@ -466,7 +467,7 @@ fn inspection_resumes_only_at_the_accepted_history() {
     };
     let stop = StopRequest {
         site: StopSite::Probe(pending),
-        source: Synthetic::device_stop_source(),
+        source: SourceId::Master(0),
         at: initial.cut(),
         occurrence: 0,
         rule_id: 0,
@@ -824,4 +825,58 @@ fn standard_driver_replays_the_prefix_and_recovers_ties() {
     )
     .unwrap();
     assert_eq!(stopped_bytes, straight_bytes);
+}
+
+/// Reports a later fault first. Its shorter replay then finds an earlier one.
+struct Faulty;
+
+impl Composition for Faulty {
+    type Machine = Machine;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        true
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        let ticks = (run.target() - from).to_le_bytes()[0];
+        machine.scalars.value += ticks;
+        if run.target() > 7 {
+            run.stop_device(7, SourceId::Device(1), DeviceError::Slot);
+        } else if run.target() > 4 {
+            run.stop_device(4, SourceId::Device(2), DeviceError::UnknownClock);
+        }
+    }
+}
+
+#[test]
+fn earlier_fault_replay_keeps_the_reporting_source() {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Faulty::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    let mut system = System::<Faulty>::from_synced(synced);
+    let mut slot = system.slot();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::DeviceStopped {
+            cut: time(4),
+            errors: vec![(SourceId::Device(2), DeviceError::UnknownClock)],
+            stops: Vec::new(),
+        }
+    );
+    assert_eq!(system.cut(), time(4));
+    assert_eq!(system.machine().scalars.value, 4);
 }

@@ -4,7 +4,8 @@
 use top_bus::av::{Fetch, FrameSink, LayerSink, PixelCode, Span};
 use top_state::Stateful;
 use top_vdp::{
-    Config, Level4Ack, PalInterlace, Ports, Region, RenderError, VideoCursor, VideoHacks, Width,
+    Config, Level4Ack, PalInterlace, Ports, Region, RenderError, VideoCursor, VideoHackDefaults,
+    VideoHacks, Width,
 };
 
 const PROVISIONAL: VideoHacks = VideoHacks::DEFAULT;

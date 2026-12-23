@@ -558,6 +558,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
         if exec.exact() && machine.x.pair.fast_cartridge_rom {
             exec.stop_device(
                 from,
+                crate::md::VDP_FAULT_SOURCE,
                 RenderError::DisabledHacks(
                     VideoHacks::STRICT.with(HackId::X32FastCartridgeRom, true),
                 ),
