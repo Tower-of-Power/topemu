@@ -21,15 +21,12 @@ pub mod a7800;
 mod access;
 #[doc(hidden)]
 pub mod atari8_bus;
-mod cd_layout;
-mod cdrom;
 mod contracts;
 pub mod cpu_identity;
 mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod gba;
-pub mod iso9660;
 pub mod jag;
 pub mod lynx;
 mod mcd;
@@ -51,11 +48,6 @@ mod scheduler_path;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
-pub use cd_layout::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
-pub use cdrom::{
-    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
-    SubcodeEvidence, q_position_index,
-};
 pub use mcd::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
     CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,
@@ -107,6 +99,12 @@ pub use top_bus::{
     InputKind, IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
     NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
     VdpDmaKind, VdpFifoEvent, VdpSpace,
+};
+pub(crate) use top_disc::cdrom;
+pub use top_disc::{
+    CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,
+    MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660,
+    q_position_index,
 };
 pub use top_huc6270::{Port as Huc6270Port, Vdc as Huc6270};
 pub use top_m68000::DebugRegister as M68kDebugRegister;
