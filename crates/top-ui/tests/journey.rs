@@ -3201,6 +3201,151 @@ fn library_view_switch_is_one_tab_stop_and_keeps_selection() {
 }
 
 #[test]
+fn a_header_name_finds_its_game_in_the_filter() {
+    let mut shelf = Shelf::default();
+    let game = |id, title: &str, header: Option<&str>| Game {
+        id: GameId(id),
+        details: top_ui::game_list::CartridgeDetails {
+            header_name: header.map(str::to_owned),
+            ..Default::default()
+        },
+        sha1: None,
+        title: title.into(),
+        system: Some("Mega Drive".into()),
+        catalogue_system: System::MegaDrive,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    shelf.list.set_games([
+        game(1, "track-04", Some("COPPERLINE RALLY")),
+        game(2, "Night Build", None),
+    ]);
+    let found = shelf.filter("copper rally");
+    assert_eq!(found.list_size(), 1);
+    assert_eq!(found.item("track-04").position_in_set(), Some(0));
+    assert_eq!(shelf.filter("mega").list_size(), 2);
+}
+
+#[test]
+fn a_sorted_table_with_a_hidden_column_launches_the_row_shown() {
+    let mut shelf = Shelf::japanese();
+    shelf.list.view.toggle(top_ui::game_list::Column::Region);
+    shelf.click(Role::Button, "Title");
+    let sorted = shelf.frame(vec![]).0;
+    assert!(sorted.find(Role::Button, "Region").is_none());
+    assert_eq!(
+        sorted.node(Role::Button, "Title").1.sort_direction(),
+        Some(SortDirection::Descending)
+    );
+    // Descending by title puts the hiragana and katakana names first.
+    assert_eq!(sorted.item("Bare Knuckle").position_in_set(), Some(3));
+    let focus = sorted.action(Role::Button, "Bare Knuckle", Action::Focus);
+    shelf.frame(vec![focus]);
+    let (_, command) = shelf.frame(key(Key::Enter, Modifiers::NONE).into());
+    assert_eq!(command, Some(GameListCommand::Launch(GameId(1))));
+}
+
+#[test]
+fn a_focused_header_opens_the_column_chooser_by_key_and_by_pad() {
+    let pad = |key| {
+        [true, false].map(|pressed| UiEvent::PadKey {
+            key,
+            pressed,
+            modifiers: Modifiers::COMMAND,
+        })
+    };
+    let ways: [Vec<UiEvent>; 2] = [key(Key::F10, Modifiers::SHIFT).into(), pad(Key::I).into()];
+    for open in ways {
+        let mut shelf = Shelf::japanese();
+        let first = shelf.frame(vec![]).0;
+        let details = shelf.list.view.details_open;
+        let header = first.action(Role::Button, "Title", Action::Focus);
+        let focused = shelf.frame(vec![header]).0;
+        assert_eq!(
+            focused.node(Role::Button, "Title").1.description(),
+            Some("Press Shift+F10 to choose the columns.")
+        );
+        shelf.frame(open);
+        // The menu measures itself, then takes the focus.
+        shelf.frame(vec![]);
+        let menu = shelf.frame(vec![]).0;
+        assert_eq!(shelf.list.view.details_open, details);
+        assert_eq!(menu.tree.focus, menu.node(Role::CheckBox, "System").0);
+
+        let next = shelf.frame(key(Key::ArrowDown, Modifiers::NONE).into()).0;
+        assert_eq!(next.tree.focus, next.node(Role::CheckBox, "Title").0);
+        shelf.frame(key(Key::ArrowDown, Modifiers::NONE).into());
+        shelf.frame(key(Key::Enter, Modifiers::NONE).into());
+        let shown = shelf.frame(vec![]).0;
+        assert!(shown.find(Role::Button, "Header name").is_some());
+
+        shelf.frame(key(Key::Escape, Modifiers::NONE).into());
+        let closed = shelf.frame(vec![]).0;
+        assert!(closed.find(Role::CheckBox, "Title").is_none());
+        assert_eq!(closed.tree.focus, closed.node(Role::Button, "Title").0);
+    }
+}
+
+#[test]
+fn a_click_on_a_column_edge_does_not_sort() {
+    let mut shelf = Shelf::japanese();
+    let first = shelf.frame(vec![]).0;
+    let title = first.node(Role::Button, "Title").1.bounds().unwrap();
+    for offset in [-2., 2.] {
+        #[allow(clippy::cast_possible_truncation)]
+        let pos = [(title.x1 + offset) as f32, (title.y0 + 10.) as f32];
+        shelf.frame(vec![UiEvent::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            shelf.frame(vec![UiEvent::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        let after = shelf.frame(vec![]).0;
+        // Still the sort the library starts with.
+        assert_eq!(
+            after.node(Role::Button, "Title").1.sort_direction(),
+            Some(SortDirection::Ascending)
+        );
+        assert_eq!(after.node(Role::Button, "Size").1.sort_direction(), None);
+    }
+}
+
+#[test]
+fn typing_behind_the_hacks_window_does_not_filter_the_library() {
+    let mut shelf = Shelf::japanese();
+    let mut hacks = top_ui::hacks::Browser::default();
+    let mut frame = |events: Vec<UiEvent>, window: bool| {
+        shelf.ui.frame([720, 340], events, |ui| {
+            let _ = shelf.list.show(ui);
+            if window {
+                let _ = hacks.show(ui, "Bare Knuckle", &[], "", false);
+            }
+        })
+    };
+    let first = frame(vec![], false);
+    assert!(first.text_input.is_some_and(|t| t.type_ahead));
+    let row = first.action(Role::Button, "Bare Knuckle", Action::Focus);
+    frame(vec![row], true);
+    let ready = frame(vec![], true);
+    assert_eq!(ready.text_input, None);
+    let typed = frame(vec![UiEvent::Commit("p".into())], true);
+    assert_eq!(typed.node(Role::TextInput, "Filter").1.value(), Some(""));
+
+    // The window closes and the list listens again.
+    frame(vec![], false);
+    let closed = frame(vec![], false);
+    assert!(closed.text_input.is_some_and(|t| t.type_ahead));
+    let typed = frame(vec![UiEvent::Commit("p".into())], false);
+    assert_eq!(typed.node(Role::TextInput, "Filter").1.value(), Some("p"));
+}
+
+#[test]
 fn library_views_share_sort_direction_and_column() {
     let mut shelf = Shelf::japanese();
     shelf.click(Role::Button, "Size");
