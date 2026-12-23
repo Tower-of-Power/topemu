@@ -24,7 +24,8 @@ pub struct PictureActivity {
     /// shared colour codes and is not copied.
     pub copied: u64,
     pub copied_bytes: u64,
-    /// Pictures that a newer one replaced before the shell took them.
+    /// Pictures that a newer one replaced before the shell took them. Two can
+    /// wait at once, so the older one counts when the shell takes the newer.
     pub displaced: u64,
 }
 
@@ -323,8 +324,8 @@ mod tests {
             video.post(Picture::Frame(FramePacket::Duplicate), None, Some(ticket));
         }
         assert_eq!(video.activity().posted, 2);
-        assert_eq!(video.activity().displaced, 1);
         assert!(matches!(receiver.take_for_present(), Some((_, Some(2)))));
+        assert_eq!(video.activity().displaced, 1);
         assert_eq!(
             receiver.timing.take().unwrap().emulation,
             Duration::from_millis(9)
