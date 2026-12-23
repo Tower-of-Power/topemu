@@ -4,6 +4,7 @@ extern crate std;
 use super::super::{Boot, MdCd, Mode1Config, WordRamProfile};
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent, TableKind, Time};
+use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU32, NonZeroU64};
 use top_bus::{CycleKind, Size};
 

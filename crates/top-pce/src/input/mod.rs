@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Controller socket and the devices behind it, board specification notes
-//! 10–13 in [`super::board`].
+//! 10–13 in `crates/top-core/src/pce/board.rs`.
 //!
 //! The one socket holds either the CORE1 switchless pad ([`PadState`], `PCIO`
 //! version 1) or a [`port::PortState`] topology (`PCIO` version 2): a single
@@ -11,16 +11,16 @@
 
 mod mouse;
 mod pad;
-pub(super) mod port;
+pub mod port;
 mod topology;
-pub(super) mod view;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
 
 use alloc::boxed::Box;
 
-pub(super) mod memory_base;
+pub mod memory_base;
 
 use top_state::Pod;
 
@@ -30,8 +30,11 @@ pub use topology::{
 
 use port::PortState;
 
-pub(super) const PATH: [u8; 4] = *b"INPT";
-pub(super) const CHUNK: [u8; 4] = *b"PCIO";
+/// Host events the board, the tray and the port hold together.
+pub const QUEUE: u16 = 64;
+
+pub const PATH: [u8; 4] = *b"INPT";
+pub const CHUNK: [u8; 4] = *b"PCIO";
 
 /// Pressed buttons. The low byte is the two-button pad's pair of four-bit
 /// groups in physical D0–D3 order. Bits 8–11 are the Avenue extra buttons.
@@ -51,18 +54,18 @@ impl PceButtons {
     pub const IV: u16 = 0x0200;
     pub const V: u16 = 0x0400;
     pub const VI: u16 = 0x0800;
-    pub(super) const ALL: u16 = 0x0fff;
+    pub const ALL: u16 = 0x0fff;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(super) struct PadState {
+pub struct PadState {
     #[id(1)]
     pub pins: u8,
     #[id(2)]
     pub pressed: u8,
 }
 
-pub(super) enum Input {
+pub enum Input {
     Pad(PadState),
     Port(Box<PortState>),
 }

@@ -187,7 +187,8 @@ fn symbols<const N: usize>(raw: &mut [u8; 2352], offsets: [usize; N]) -> bool {
     false
 }
 
-pub(crate) fn correct(raw: &mut [u8; 2352], p: bool, q: bool) -> bool {
+/// Apply one pass of P and/or Q correction. Return whether any byte changed.
+pub fn correct(raw: &mut [u8; 2352], p: bool, q: bool) -> bool {
     let mut changed = false;
     for lane in 0..2 {
         if p {
@@ -214,7 +215,9 @@ pub(crate) fn correct(raw: &mut [u8; 2352], p: bool, q: bool) -> bool {
     changed
 }
 
-pub(crate) fn edc(bytes: &[u8]) -> u32 {
+/// Mode 1 error detection code (ECMA-130) over these bytes.
+#[must_use]
+pub fn edc(bytes: &[u8]) -> u32 {
     let mut crc = 0u32;
     for &b in bytes {
         crc ^= u32::from(b);
@@ -223,40 +226,4 @@ pub(crate) fn edc(bytes: &[u8]) -> u32 {
         }
     }
     crc
-}
-
-// PC-FX sees logical block addresses; the shared media timeline includes the
-// 150-frame lead-in bias. The normalized frame supplies PCM/raw and P–W together.
-impl top_huc6272::scsi::CdDisc for crate::CdMedia {
-    type Fault = MediaFault;
-
-    fn last_track(&self) -> u8 {
-        u8::try_from(self.tracks().len()).unwrap_or_default()
-    }
-
-    fn track(&self, number: u8) -> Option<top_huc6272::scsi::Track> {
-        let track = self.tracks().get(usize::from(number.checked_sub(1)?))?;
-        Some(top_huc6272::scsi::Track {
-            lba: track.index_one - 150,
-            adr: 1,
-            control: if track.data { 4 } else { 0 },
-        })
-    }
-
-    fn lead_out(&self) -> u32 {
-        self.lead_out().saturating_sub(150)
-    }
-
-    fn read(
-        &self,
-        lba: u32,
-        raw: &mut [u8; 2352],
-        subcode: &mut [u8; 96],
-    ) -> Result<bool, MediaFault> {
-        let mut frame = crate::Frame::default();
-        self.read_normalized(lba.saturating_add(150), &mut frame)?;
-        *raw = frame.raw;
-        *subcode = frame.subcode;
-        Ok(frame.kind == crate::SectorKind::Mode1)
-    }
 }

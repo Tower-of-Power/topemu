@@ -390,6 +390,9 @@ impl Board for Machine {
         beam: Beam,
         (interrupt, instruction, returning, nmi_selected): Self::Completion,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         if !nmi_selected && self.cpu.debug_nmi_selected() {
             self.observe(run, at, beam, Detail::NmiAccepted);
         }
@@ -462,6 +465,9 @@ impl Board for Machine {
         beam: Beam,
         request: Proposal,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         self.debug_probe(
             run,
             ProbeEvent::Insn {
@@ -482,6 +488,9 @@ impl Board for Machine {
         beam: Beam,
         request: Proposal,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         self.debug_probe(
             run,
             ProbeEvent::Before {

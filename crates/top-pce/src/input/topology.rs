@@ -44,7 +44,7 @@ impl PceDevice {
         }
     }
 
-    pub(crate) const fn accepts(self, input: PceDeviceInput) -> bool {
+    pub const fn accepts(self, input: PceDeviceInput) -> bool {
         match input {
             PceDeviceInput::Buttons(buttons) => self.is_pad() && buttons.0 & !self.buttons() == 0,
             PceDeviceInput::Turbo { .. } => self.is_pad(),
@@ -68,12 +68,12 @@ pub enum PceController {
 }
 
 impl PceController {
-    pub(crate) const fn is_digital(self) -> bool {
+    pub const fn is_digital(self) -> bool {
         matches!(self, Self::Digital)
     }
 
     /// Identity and state code: CORE1 pad, single device, tap.
-    pub(crate) const fn code(self) -> u8 {
+    pub const fn code(self) -> u8 {
         match self {
             Self::Digital => 1,
             Self::Socket(_) => 2,

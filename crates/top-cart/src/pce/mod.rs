@@ -5,7 +5,7 @@
 //!
 //! `HuCard` and boot-card loading for the PC Engine family, through
 //! `top_content::pce`. Register decode, bank latches and card RAM live in
-//! `top_core::pce`, whose `board.rs` header is the hardware spec \[1].
+//! [`card`]. The `board.rs` header of `top_core::pce` is the hardware spec \[1].
 //!
 //! # Overview
 //!
@@ -75,6 +75,14 @@ pub use image::{
     Options, PrepareError, Prepared, encoding_from_reset_vector, known_dump, prepare, reverse_bits,
     strip_copier_header,
 };
+
+// The console side of the slot is in other crates, so the live cards are public.
+#[allow(
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::new_without_default
+)]
+pub mod card;
 
 /// One physical page, and the unit of every `HuCard` image.
 pub const PAGE_LEN: usize = 0x2000;
