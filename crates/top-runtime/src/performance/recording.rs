@@ -422,8 +422,17 @@ fn distributions(
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
             for (name, value) in fields {
-                // Sequence numbers have no distribution.
-                if ["input_publication", "input_change"].contains(&name.as_str()) {
+                // Sequence numbers have no distribution, and neither have
+                // points on the host clock: those two are set against the
+                // next presentation below.
+                if [
+                    "input_publication",
+                    "input_change",
+                    "present_submitted_ns",
+                    "vblank_estimate_ns",
+                ]
+                .contains(&name.as_str())
+                {
                     continue;
                 }
                 if let Some(value) = value.as_f64() {
@@ -431,6 +440,27 @@ fn distributions(
                 }
             }
         }
+    }
+    // Each estimate against the presentation it was made for, the next one:
+    // how long before the estimated boundary that picture was submitted
+    // (negative: after it), and how long after the boundary its present
+    // call came back. On a display the estimate is valid for, the second
+    // stays within an eighth of a refresh period while the first is
+    // positive (the header of `top_gfx::refresh` has the procedure).
+    for pair in frames.windows(2) {
+        let (Some(estimate), Some(submitted)) =
+            (pair[0].vblank_estimate_ns, pair[1].present_submitted_ns)
+        else {
+            continue;
+        };
+        columns
+            .entry("vblank_estimate.submit_margin_ms".into())
+            .or_default()
+            .push(signed_ms(estimate, submitted));
+        columns
+            .entry("vblank_estimate.return_after_ms".into())
+            .or_default()
+            .push(signed_ms(pair[1].host_ns, estimate));
     }
     for sample in samples {
         for (i, value) in sample.wall_ms.iter().copied().enumerate() {
@@ -490,6 +520,12 @@ fn distributions(
         )?;
     }
     Ok(())
+}
+
+/// `later - earlier` in milliseconds, for two points on the host clock.
+#[allow(clippy::cast_precision_loss)] // A difference of nearby clock readings.
+fn signed_ms(later: u64, earlier: u64) -> f64 {
+    (i128::from(later) - i128::from(earlier)) as f64 / 1_000_000.
 }
 
 /// The counts at the last recorded field.
@@ -598,6 +634,49 @@ fn incidents(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each vblank estimate is set against the next presentation: the
+    /// submit margin before it and the return after it. The points on the
+    /// host clock themselves get no distribution.
+    #[test]
+    fn the_summary_sets_a_vblank_estimate_against_the_next_presentation() {
+        const PERIOD: u64 = 16_666_666;
+        let mut recording = Vec::new();
+        let mut write = |row| write_row(&mut recording, &row).unwrap();
+        write(Row::Header {
+            version: 1,
+            metadata: serde_json::json!({}),
+        });
+        for index in 0..4_u64 {
+            // Returned half a millisecond after the grid; submitted four
+            // milliseconds before it. The first has no estimate yet.
+            let grid = 100_000_000 + index * PERIOD;
+            write(Row::Frame(Box::new(Frame {
+                host_ns: grid + 500_000,
+                present_submitted_ns: Some(grid - 4_000_000),
+                vblank_estimate_ns: (index > 0).then_some(grid + PERIOD),
+                ..Frame::default()
+            })));
+        }
+        write(Row::End { dropped_rows: 0 });
+        let mut out = Vec::new();
+        summarize(recording.as_slice(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(
+                "vblank_estimate.submit_margin_ms: p50=4.000 p95=4.000 p99=4.000 max=4.000"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "vblank_estimate.return_after_ms: p50=0.500 p95=0.500 p99=0.500 max=0.500"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("vblank_estimate_ns:"), "{text}");
+        assert!(!text.contains("present_submitted_ns:"), "{text}");
+    }
 
     #[test]
     fn full_channel_never_blocks_and_counts_loss() {
