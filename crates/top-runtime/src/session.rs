@@ -73,6 +73,14 @@ runtime_rewind!(
     const PEER: bool
 );
 runtime_rewind!(
+    top_session::NativeSession<top_core::MdCd>,
+    <top_session::NativeSession<top_core::MdCd>>::integrity_mode
+);
+runtime_rewind!(
+    top_session::NativeSession<top_core::S32xCd>,
+    <top_session::NativeSession<top_core::S32xCd>>::integrity_mode
+);
+runtime_rewind!(
     top_session::NgcdSession,
     top_session::NgcdSession::integrity_mode
 );
