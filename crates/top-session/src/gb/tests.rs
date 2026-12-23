@@ -813,3 +813,20 @@ fn every_session_option_has_a_class() {
         }
     }
 }
+
+/// The fixture's boot handover alters the machine by itself, so the classes
+/// are also checked without it.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    use top_host_api::EnhancementClass::{InformedPresentation, MachineAltering};
+    assert_eq!(
+        super::host::enhancements(false, true, false),
+        [InformedPresentation]
+    );
+    let mut session = boot(0, 0, false);
+    let mut expected = session.integrity().enhancements;
+    assert_eq!(expected, [MachineAltering], "the boot handover");
+    session.set_run_ahead(2).unwrap();
+    expected.insert(0, InformedPresentation);
+    assert_eq!(session.integrity().enhancements, expected);
+}

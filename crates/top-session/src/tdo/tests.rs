@@ -964,3 +964,21 @@ fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
         }
     }
 }
+
+/// A movie recorded with run-ahead on stays standard.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    let mut session = boot(0, None, None, 1);
+    session.set_run_ahead(NonZeroU8::new(1)).unwrap();
+    let entries = top_host_api::entry_list(&[], &session.integrity());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.class != top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
+    );
+}

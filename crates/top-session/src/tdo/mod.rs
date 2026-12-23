@@ -811,8 +811,7 @@ impl CoreSession for TdoSession {
         ));
         let mut machine_altering = self.settings.cd_speed.is_enhanced()
             || self.settings.multiplier.is_overclock()
-            || self.settings.cel_speed.is_fast()
-            || self.run_ahead.is_some();
+            || self.settings.cel_speed.is_fast();
         match self.firmware.class() {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => {
@@ -832,6 +831,9 @@ impl CoreSession for TdoSession {
             report
                 .options
                 .push(("tdo_run_ahead".into(), "enabled".into()));
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
         }
         if machine_altering {
             report.enhancements.push(EnhancementClass::MachineAltering);
