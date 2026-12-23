@@ -38,7 +38,8 @@ impl ObjectProcessor {
                 let Some((data, cost)) = transfer(phrase, remaining) else {
                     break;
                 };
-                remaining -= cost;
+                debug_assert!(cost <= remaining);
+                remaining = remaining.saturating_sub(cost);
                 clocks += cost;
                 if let Some(irq) = self.complete(data, hc) {
                     return (clocks, Some(irq));
