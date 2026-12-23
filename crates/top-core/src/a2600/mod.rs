@@ -727,8 +727,8 @@ impl A2600DebugExt for System<A2600> {
                 for change in &changes {
                     cpu.debug_poke(change.register, u32::from(change.after))?;
                 }
-                let changed = !changes.is_empty();
-                Ok((changes, changed))
+                let advance = !changes.is_empty();
+                Ok((changes, advance))
             },
         )
     }
