@@ -39,11 +39,11 @@ Crystals on the Marty main board, read from a board drawing in \[M-DRV] (`single
 |---|---|---|
 | 32 MHz | 32 000 000 Hz | Processor `CLK2`. The 386SX divides it by two inside: 16 000 000 Hz processor clock (`official` for the divide-by-two, \[I-SX]). |
 | 28.63636 MHz | 315/11 MHz (eight times the NTSC colour subcarrier) | Video. The exact rational is `inferred` from the nominal value. |
-| 4.9152 MHz | 4 915 200 Hz | Not confirmed. Candidate: serial port and interval timer clocks (`unknown`). |
+| 4.9152 MHz | 4 915 200 Hz | Candidate source of the interval timer clock: \[M-CLK] clocks timer channels 0 and 1 at 307 200 Hz, which is this crystal divided by 16 (`inferred` link, `single-source (MAME)` value). Serial port clock: `unknown`. |
 | 32.768 kHz | 32 768 Hz | Real-time clock (`single-source (MAME)`: the driver clocks its clock chip from this value; the board drawing shows an RTC58323). |
 
-Not established yet, all `unknown`: the interval timer input frequency; the FM
-chip clock; the PCM chip clock (\[WP] quotes a 19.6 kHz sample rate, which a
+Not established yet, all `unknown`: the FM chip clock and the PCM chip clock
+(\[M-CLK] uses 8 MHz for both and marks the real value as not known) (\[WP] quotes a 19.6 kHz sample rate, which a
 divide-by-384 chip would need about 7.5 MHz for); how the board produces the
 other three dot clocks listed in section 6 when only one video crystal is
 drawn; the CD drive controller clock. The plan must not fix time domains
@@ -147,7 +147,8 @@ serial port, printer port and keyboard port exist on each console model is
 
 `single-source (MAME)` \[M-DRV]: timer 0, keyboard 1, serial 2, floppy 6,
 cascade 7, SCSI 8 (absent here), CD-ROM 9, vertical blank 11, printer 12,
-sound and mouse 13. Edge or level mode, the priority set-up the system ROM
+sound and mouse 13. DMA channels: floppy on channel 0, SCSI on channel 1
+(absent here), CD-ROM on channel 3 \[M-CLK]. Edge or level mode, the priority set-up the system ROM
 programs, and the unused lines are not established here.
 
 ## 7. Video
@@ -324,6 +325,7 @@ Not decided. Candidates, with what is known from their own documentation:
 | \[M-DRV] | `ref: mame@938df4c2bfd607a4632619e2fa91a1e5145cda25:src/mame/fujitsu/fmtowns.cpp:1-222` (model table, port list, interrupt list, machine IDs, board drawing) and `:2854-2870` (console configuration). |
 | \[M-MAP] | Same file, `:2030-2052` (console memory map) and `:2152-2206` (16-bit I/O map). |
 | \[M-ROM] | Same file, `:2962-3008` (firmware sizes and hashes; media facts only). |
+| \[M-CLK] | Same file, `:2641-2670` (sound and timer clocks) and `:1192`, `:1776`, `:2706-2716` (DMA channel wiring). |
 | \[M-VID] | `ref: mame@938df4c2bfd607a4632619e2fa91a1e5145cda25:src/mame/fujitsu/fmtowns_v.cpp:1-60`. |
 | \[G-DOC] | Geartowns core documentation, <https://docs.libretro.com/library/geartowns/> (page dated 2026-12-01). |
 | \[G-README] | <https://github.com/drhelius/Geartowns/blob/main/README.md>. Known from a search summary only; not read. |
