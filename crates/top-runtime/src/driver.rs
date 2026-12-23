@@ -961,7 +961,7 @@ impl Driver<'_> {
     ///
     /// Every other session holds its patches outside the state, so a rewind
     /// step cannot change them. Those are not sent again on one: installing a
-    /// set clears the XEGS rewind history.
+    /// set clears the rewind history of the XEGS and the Game Boy.
     fn resend_cheats(&mut self, reason: Discontinuity) {
         match &self.cheats {
             Some(Cheats::Gba(program)) => {
