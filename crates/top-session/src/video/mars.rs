@@ -24,6 +24,38 @@ impl crate::rewind::RewindPicture for MarsSnapshot {
         core::mem::size_of::<Self>() + self.rgb.len()
     }
 }
+/// The first cell of each dot in a span, equal to [`cells`] at every tick.
+struct Edges {
+    cell: usize,
+    tick: usize,
+    dot: usize,
+    period: usize,
+    /// Cells per dot when dots fill whole cells. Past cell 0 the edges are
+    /// then evenly spaced, so only the first one needs a division.
+    step: Option<usize>,
+}
+impl Edges {
+    fn new(tick: usize, dot: usize, period: usize) -> Self {
+        let step = (dot.is_multiple_of(period) && tick >= period).then(|| dot / period);
+        Self {
+            cell: cells(tick, period),
+            tick,
+            dot,
+            period,
+            step,
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self) {
+        if let Some(step) = self.step {
+            self.cell = self.cell.saturating_add(step);
+        } else {
+            self.tick = self.tick.saturating_add(self.dot);
+            self.cell = cells(self.tick, self.period);
+        }
+    }
+}
 impl MarsPicture {
     pub(crate) fn digest(&self, profile: DacProfile) -> crate::SurfaceDigest {
         use top_state::{Pod, Xxh64};
@@ -233,17 +265,18 @@ impl MarsPicture {
                     .map_or(0, |cut| usize::try_from(cut.offset).unwrap_or(usize::MAX));
                 for span in &field.spans[line.spans.start as usize..line.spans.end as usize] {
                     let dot = usize::try_from(span.period).unwrap_or(0);
-                    let mut tick =
+                    let tick =
                         offset.saturating_add(usize::try_from(span.start).unwrap_or(usize::MAX));
-                    let edge = |tick| cells(tick, period).saturating_sub(x).min(width);
+                    let clip = |cell: usize| cell.saturating_sub(x).min(width);
                     // A dot starts where the one before it ends.
-                    let mut right = edge(tick);
+                    let mut edges = Edges::new(tick, dot, period);
+                    let mut right = clip(edges.cell);
                     for &code in &field.codes
                         [span.first as usize..span.first as usize + usize::from(span.count)]
                     {
                         let left = right;
-                        tick = tick.saturating_add(dot);
-                        right = edge(tick);
+                        edges.advance();
+                        right = clip(edges.cell);
                         let rgb = if u32::from(code.source_tag())
                             == top_core::av::SourceId::MarsVdp as u32
                         {
@@ -280,5 +313,29 @@ impl MarsPicture {
         self.height = u32::try_from(height).expect("one raster");
         self.aspect = Some(aspect);
         self.frame(info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edges, cells};
+
+    #[test]
+    fn stepped_edges_equal_a_division_at_every_dot() {
+        for period in [1, 2, 3, 4, 6, 8, 12, 24, 27, 30] {
+            for dot in 0..=60 {
+                for start in 0..=120 {
+                    let mut edges = Edges::new(start, dot, period);
+                    for i in 0..20 {
+                        assert_eq!(
+                            edges.cell,
+                            cells(start + i * dot, period),
+                            "period {period} dot {dot} start {start} edge {i}"
+                        );
+                        edges.advance();
+                    }
+                }
+            }
+        }
     }
 }
