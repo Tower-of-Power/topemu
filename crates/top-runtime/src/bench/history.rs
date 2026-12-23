@@ -153,9 +153,12 @@ impl History {
 
     /// Drop what is too old and what a machine no longer has.
     fn trim(&mut self, bench: &mut Bench<FieldSeat>, at: u64) {
-        let oldest = at.saturating_sub(u64::from(self.seconds) * 1_000_000_000);
-        while self.entries.get(1).is_some_and(|next| next.at <= oldest) {
-            self.entries.pop_front();
+        // Nothing is too old before the bench has run that long. Several cuts
+        // can share the first instant.
+        if let Some(oldest) = at.checked_sub(u64::from(self.seconds) * 1_000_000_000) {
+            while self.entries.get(1).is_some_and(|next| next.at <= oldest) {
+                self.entries.pop_front();
+            }
         }
         let seats: Vec<_> = bench.seats().map(|(seat, _)| seat).collect();
         for seat in seats {

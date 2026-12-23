@@ -13,11 +13,17 @@ use top_huc6270::{Vdc, vce::Vce, vpc::Vpc};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_hucpsg::{Psg, PsgScalars};
 use top_pce::{
+    cd::{
+        self, AdpcmView, BRAM_CHUNK, BRAM_PATH, BramState, CdBoard, SUPER_CHUNK, SUPER_PATH,
+        SUPER_RAM, SuperState, adpcm,
+    },
+    expansion::{CdExpansion, CdState, Expansion},
     input::{
         self, PadState, PceButtons,
         memory_base::{self, MemoryBaseState},
         port::PortState,
     },
+    ld::{self, PacState},
     profile::PceProfile,
     sound::{self, SoundState},
     video::{self, Clock, Raster, Saved, SavedSecondary, VceImage, VdcImage, Video},
@@ -34,13 +40,7 @@ use top_time::{PceTimebase as Grid, Time};
 use super::{
     PceController, PceStateExt,
     board::{self, MASTER, Machine, Pce, PceAccessories, PceError, PceHostInput, QUEUE},
-    cd::{
-        self, AdpcmView, CdBoard, adpcm,
-        board::{BRAM_CHUNK, BRAM_PATH, BramState, SUPER_CHUNK, SUPER_PATH, SUPER_RAM, SuperState},
-    },
     debug::cpu_timing,
-    expansion::{CdState, Expansion},
-    ld::{self, PacState},
 };
 use crate::System;
 
@@ -115,8 +115,7 @@ impl Parameters {
             return Err(PceError::CdMedia);
         }
         for disc in discs {
-            self.media
-                .push(cd::board::medium(disc).ok_or(PceError::CdMedia)?);
+            self.media.push(cd::medium(disc).ok_or(PceError::CdMedia)?);
         }
         self.cd = Some(board);
         Ok(())
@@ -588,7 +587,7 @@ impl Machine {
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
-            cd: cd.map(super::expansion::CdExpansion::save),
+            cd: cd.map(CdExpansion::save),
             pac: cd.and_then(|cd| cd.drive.pac.as_ref()).map(|pac| pac.state),
             bram: self.devices.expansion.bram().map(|(_, gate)| gate),
             adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
@@ -742,11 +741,11 @@ impl Stateful for Machine {
             MemId::ordered(&[
                 adpcm::RAM,
                 arcade::RAM,
-                cd::board::BRAM,
+                cd::BRAM,
                 mapper::RAM,
                 mapper::TENNOKOE_RAM,
-                cd::board::WORK,
-                cd::board::STAGED,
+                cd::WORK,
+                cd::STAGED,
                 memory_base::RAM,
                 board::WRAM,
                 sound::WAVE,
