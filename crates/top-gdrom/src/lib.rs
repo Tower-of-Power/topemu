@@ -18,8 +18,9 @@
 //! A GD-ROM disc has a single-density area that any CD drive reads and a
 //! high-density area that starts at frame address 45 150 (logical block
 //! 45 000 plus the 150-frame offset). Each area has its own table of
-//! contents; the host selects the area in the get-TOC packet. Official
-//! \[3], consensus \[4].
+//! contents; the host selects the area in the get-TOC packet. The two
+//! areas are consensus \[3]\[4]; the start address is recalled from \[3]
+//! and is not given by \[4].
 //!
 //! ## Register map
 //!
@@ -49,7 +50,8 @@
 //!    selects DMA for the data phase of that packet. Official \[2],
 //!    recalled.
 //! 4. After a reset the task file holds the packet-device signature (byte
-//!    count `EB14`). Consensus \[4]\[5], recalled.
+//!    count `EB14`). Recalled from \[2] and \[5]; not confirmed against
+//!    either in this run.
 //! 5. The table of contents reply always has 102 four-byte entries: 99
 //!    tracks, then the first-track, last-track and lead-out descriptors;
 //!    unused track entries are all ones. Official \[2], recalled.
@@ -71,7 +73,8 @@
 //!    documentation: task file, ATA commands, packet commands and replies.
 //! 3. Sega, *GD-ROM Format Basic Specifications*, developer documentation.
 //! 4. Marcus Comstedt, "Dreamcast Programming: GD-ROM",
-//!    <https://mc.pp.se/dc/gdrom.html>.
+//!    <https://mc.pp.se/dc/gdrom.html> (disc areas and their sizes only;
+//!    it documents no register or command).
 //! 5. KOS homebrew system library documentation, drive notes.
 //!
 //! Claims marked "recalled" were written from memory of the cited document
