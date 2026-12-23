@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact parity tests comparing `SnesAvStage` Play fast path (`&mut ()`)
-//! against the reference clock-by-clock slow path (`ForceSlow`).
+//! against the reference clock-by-clock slow path (`ForceSlow`). A coprocessor
+//! board takes the reference loop either way; there the pair compares a quiet
+//! run, which skips the per-edge observer hooks, with one that calls them.
 
-use core::num::NonZeroU64;
+use core::{cell::Cell, num::NonZeroU64};
 use top_core::{
     System,
     snes::{
-        Board, DebugObserver, DebugRequest, Snes, SnesAvStage, SnesExt, SnesInputExt, SnesStateExt,
-        StopOutcome,
+        Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, NecBoardSpec, NecBusMap,
+        NecChip, NecDataEncoding, NecFirmwareInput, NecProgramEncoding, Snes, SnesAvStage,
+        SnesDebugExt, SnesExt, SnesInputExt, SnesStateExt, SpcCycle, StopOutcome,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
+        nec_pack_program_word, snes_nec_digest_firmware_pair,
     },
 };
 use top_time::Time;
@@ -180,22 +184,25 @@ fn assert_fields_match(
     .unwrap();
     let _ = fast_sys.snes_pad(0, pad0);
     let _ = slow_sys.snes_pad(0, pad0);
+    assert_systems_match(&mut fast_sys, &mut slow_sys, fields);
+}
 
+fn assert_systems_match(fast_sys: &mut System<Snes>, slow_sys: &mut System<Snes>, fields: usize) {
     let mut fast_stage = SnesAvStage::new();
     let mut slow_stage = SnesAvStage::new();
     let mut slow_obs = ForceSlow;
 
     for idx in 0..fields {
         assert!(matches!(
-            fast_stage.run_field(&mut fast_sys, DebugRequest::default(), &mut ()),
+            fast_stage.run_field(fast_sys, DebugRequest::default(), &mut ()),
             StopOutcome::Reached(_)
         ));
         assert!(matches!(
-            slow_stage.run_field(&mut slow_sys, DebugRequest::default(), &mut slow_obs),
+            slow_stage.run_field(slow_sys, DebugRequest::default(), &mut slow_obs),
             StopOutcome::Reached(_)
         ));
-        let fast_pub = fast_stage.finish(&fast_sys).unwrap();
-        let slow_pub = slow_stage.finish(&slow_sys).unwrap();
+        let fast_pub = fast_stage.finish(fast_sys).unwrap();
+        let slow_pub = slow_stage.finish(slow_sys).unwrap();
         assert_eq!(fast_pub.video.info, slow_pub.video.info, "field {idx} info");
         assert_eq!(
             fast_pub.video_digest, slow_pub.video_digest,
@@ -207,8 +214,8 @@ fn assert_fields_match(
         );
         assert_eq!(fast_pub.audio, slow_pub.audio, "field {idx} pcm slice");
         assert_eq!(
-            positional_bytes(&fast_sys),
-            positional_bytes(&slow_sys),
+            positional_bytes(fast_sys),
+            positional_bytes(slow_sys),
             "field {idx} positional state"
         );
     }
@@ -594,4 +601,153 @@ fn play_fast_matches_slow_mode1_multilayer_mode7_flip_and_hirom() {
         4,
         Some(0),
     );
+}
+
+/// DSP-1 on the light fixture. The microprogram publishes a word and loops
+/// without the self-poll that the board skips, so every instruction executes.
+/// The S-CPU keeps reading the data port while it runs.
+fn boot_dsp1() -> System<Snes> {
+    let rom = build_rom_with(setup_mode1_dma, |code, _| {
+        for _ in 0..8 {
+            code.extend([0xaf, 0x00, 0x80, 0x30, 0x8d, 0x10, 0x00]); // LDA $308000 / STA $0010
+        }
+    });
+    let chip = NecChip::Dsp1;
+    let mut program = vec![0; chip.prog_bytes()];
+    // LD DR,#$1234 / NOP / NOP / JMP 0
+    let words = [
+        (3 << 22) | (0x1234 << 6) | 6,
+        0,
+        0,
+        (2 << 22) | (0x100 << 13),
+    ];
+    for (slot, word) in program.chunks_exact_mut(3).zip(words) {
+        slot.copy_from_slice(&nec_pack_program_word(word));
+    }
+    let data = vec![0; chip.data_bytes()];
+    let pair = snes_nec_digest_firmware_pair("mock", "mock-program", "mock-data", &program, &data);
+    let mut sys = System::snes_boot_with_nec_pair(
+        Board::Ntsc3Chip213,
+        NecBoardSpec {
+            chip,
+            bus_map: NecBusMap::LoRomUpper,
+            mapper: Mapper::LoRom {
+                lower_rom: false,
+                full_sram: false,
+            },
+            sram_bytes: 0,
+            pcb: None,
+        },
+        rom,
+        &pair,
+        NecFirmwareInput::Split {
+            program: Some(&program),
+            program_encoding: NecProgramEncoding::PackedLe,
+            data: Some(&data),
+            data_encoding: NecDataEncoding::PackedLe,
+        },
+        PowerOnPolicy::Zeroed,
+        INSTANCE,
+        IplRequest::OpenIpl,
+        BootMode::Play,
+    )
+    .unwrap();
+    let _ = sys.snes_pad(0, Some(0));
+    sys
+}
+
+#[test]
+fn quiet_coprocessor_run_matches_the_observed_loop() {
+    let (mut quiet, mut observed) = (boot_dsp1(), boot_dsp1());
+    assert_systems_match(&mut quiet, &mut observed, 4);
+    assert_eq!(quiet.snes_nec_registers().unwrap().dr, 0x1234);
+}
+
+/// Counts every hook that a quiet run skips.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Heard {
+    master_edges: u64,
+    apu_edges: u64,
+    strobes: u64,
+    accesses: u64,
+    apu_cycles: u64,
+    cpu_checks: Cell<u64>,
+    apu_checks: Cell<u64>,
+    nec_checks: Cell<u64>,
+}
+
+impl DebugObserver for Heard {
+    fn edge(&mut self, at: Time) {
+        if at.domain == top_time::DomainId::SnesMaster {
+            self.master_edges += 1;
+        } else {
+            self.apu_edges += 1;
+        }
+    }
+
+    fn bus(&mut self, _: BusBeat) {
+        self.strobes += 1;
+    }
+
+    fn cpu_access(&mut self, _: BusBeat) -> bool {
+        self.accesses += 1;
+        false
+    }
+
+    fn apu_cycle(&mut self, _: Time, _: SpcCycle) {
+        self.apu_cycles += 1;
+    }
+
+    fn cpu_execute(&self, _: u32) -> bool {
+        self.cpu_checks.set(self.cpu_checks.get() + 1);
+        false
+    }
+
+    fn apu_execute(&self, _: u16) -> bool {
+        self.apu_checks.set(self.apu_checks.get() + 1);
+        false
+    }
+
+    fn nec_execute(&self, _: u16) -> bool {
+        self.nec_checks.set(self.nec_checks.get() + 1);
+        false
+    }
+}
+
+/// A tool armed in the middle of a played field must hear everything from that
+/// cut on, whatever ran before it.
+#[test]
+fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
+    const CUT: u64 = 150_000;
+    const END: u64 = 170_000;
+    let listen = |before: &mut dyn DebugObserver| {
+        let mut sys = boot_dsp1();
+        let mut stage = SnesAvStage::new();
+        let mut run = |target, observer: &mut dyn DebugObserver| {
+            assert!(matches!(
+                stage.run_to(
+                    &mut sys,
+                    Time::snes_master(target),
+                    DebugRequest::default(),
+                    observer
+                ),
+                StopOutcome::Reached(_)
+            ));
+        };
+        run(CUT, before);
+        let mut heard = Heard::default();
+        run(END, &mut heard);
+        heard
+    };
+    let heard = listen(&mut ());
+    assert_eq!(heard, listen(&mut ForceSlow));
+    assert_eq!(heard.master_edges, END - CUT);
+    for count in [
+        heard.apu_edges,
+        heard.strobes,
+        heard.accesses,
+        heard.apu_cycles,
+    ] {
+        assert_ne!(count, 0, "{heard:?}");
+    }
 }

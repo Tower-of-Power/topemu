@@ -590,8 +590,9 @@ impl PpuCore {
             })
     }
 
-    /// Generic monomorphized counterpart to [`Self::tick_clock`], avoiding
-    /// per-pixel dynamic dispatch when the caller supplies a concrete sink.
+    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
+    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
+    /// The sink is a type parameter, so a pixel costs no indirect call.
     pub fn tick_clock_with<S: PixelSink + ?Sized>(
         &mut self,
         raster: &mut Raster,
@@ -613,18 +614,6 @@ impl PpuCore {
         if let Some(dot) = raster.dot_at_start() {
             self.tick_dot_with(*raster, ram, dot, now, sink);
         }
-    }
-
-    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
-    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
-    pub fn tick_clock(
-        &mut self,
-        raster: &mut Raster,
-        ram: &PpuRam,
-        now: u64,
-        sink: &mut dyn PixelSink,
-    ) {
-        self.tick_clock_with(raster, ram, now, sink);
     }
 
     /// Advance `self` and `raster` over `[*master, target_master)` by jumping
@@ -1176,7 +1165,7 @@ impl Ppu {
     }
 
     /// Execute `[self.master, target_master)` one master clock at a time (`Exact`).
-    pub fn advance_exact_to(&mut self, target_master: u64, sink: &mut dyn PixelSink) {
+    pub fn advance_exact_to(&mut self, target_master: u64, sink: &mut impl PixelSink) {
         while self.master < target_master {
             let now = self.master;
             if now != self.line_start {
@@ -1185,14 +1174,15 @@ impl Ppu {
                     self.line_start = now;
                 }
             }
-            self.core.tick_clock(&mut self.raster, &self.ram, now, sink);
+            self.core
+                .tick_clock_with(&mut self.raster, &self.ram, now, sink);
             self.master += 1;
         }
     }
 
     /// Execute `[self.master, target_master)` by jumping directly between
     /// autonomous PPU deadlines (`Play` catch-up), bit-identical to [`Self::advance_exact_to`].
-    pub fn advance_catch_up_to(&mut self, target_master: u64, sink: &mut dyn PixelSink) {
+    pub fn advance_catch_up_to(&mut self, target_master: u64, sink: &mut impl PixelSink) {
         self.core.catch_up_to(
             &mut self.raster,
             &self.ram,
@@ -1207,7 +1197,7 @@ impl Ppu {
     /// Consume a timed PPU write strobe at `write.master`: advance through
     /// `write.master` inclusive (applying due work with the old inputs), then
     /// apply the write (ADR-0028 §1).
-    pub fn apply_timed_write(&mut self, write: TimedWrite, sink: &mut dyn PixelSink) {
+    pub fn apply_timed_write(&mut self, write: TimedWrite, sink: &mut impl PixelSink) {
         if let Some(after) = write.master.checked_add(1) {
             self.advance_catch_up_to(after, sink);
         }
@@ -1230,7 +1220,7 @@ impl Ppu {
         reg: u16,
         cpu_mdr: u8,
         latch_enabled: bool,
-        sink: &mut dyn PixelSink,
+        sink: &mut impl PixelSink,
     ) -> u8 {
         if let Some(after) = at.checked_add(1) {
             self.advance_catch_up_to(after, sink);

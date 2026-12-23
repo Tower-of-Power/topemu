@@ -699,6 +699,10 @@ struct StageObserver<'a, 'w> {
 }
 
 impl DebugObserver for StageObserver<'_, '_> {
+    fn is_quiet(&self) -> bool {
+        self.inner.is_quiet()
+    }
+
     fn wants_raster_events(&self) -> bool {
         self.inner.wants_raster_events()
     }
