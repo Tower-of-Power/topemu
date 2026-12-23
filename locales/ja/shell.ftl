@@ -305,6 +305,8 @@ shell-menu-hide-interface-shortcut = Esc で解除
 shell-menu-hide-interface-description = キャプチャ用に UI を隠します。Esc キーで元に戻ります。
 # Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
 shell-menu-toolbar = ツールバー
+# Context: View menu, why the Toolbar check item is ticked and cannot be changed in fullscreen: tooltip and accessible description. Room: one line.
+shell-menu-toolbar-fullscreen = フルスクリーンでは、ツールバーは常にメニューバーと一緒に表示されます。
 # Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
 shell-menu-cheats = チート
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.

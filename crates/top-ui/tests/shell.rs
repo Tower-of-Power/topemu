@@ -4321,6 +4321,234 @@ fn player_menu_bar_hides_during_play_and_returns_at_the_top_edge() {
     shown.node(Role::Toolbar, "Emulator commands");
 }
 
+/// View → Toolbar from wherever the player is: brings the menu bar back at
+/// the top edge, checks the item's tick, clicks it when asked to, and leaves
+/// with the menu closed and the pointer off the bars.
+#[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
+fn toolbar_item(script: &mut UiScript, model: ShellModel<'_>, ticked: bool, click: bool) {
+    use egui::accesskit::Toggled;
+    let bar = script.frame(model, [UiEvent::PointerMoved([400., 1.])]);
+    script.frame(model, [bar.click("View")]);
+    let menu = script.frame(model, []);
+    let item = menu.node(Role::MenuItemCheckBox, "Toolbar").1;
+    assert_eq!(item.toggled(), Some(Toggled::from(ticked)));
+    if click {
+        script.frame(model, [menu.click("Toolbar")]);
+    } else {
+        script.press(model, Key::Escape);
+    }
+    script.frame(model, [UiEvent::PointerMoved([400., 400.])]);
+    script.tick += 150;
+}
+
+/// #2120: quiet play is the default, and the toolbar shows during play once
+/// the player asks for it, in a room of its own above the picture. The menu
+/// item's tick is what is on screen in each place.
+#[test]
+fn player_asks_for_the_toolbar_during_play() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let shown = |state: &State| state.find(Role::Toolbar, "Emulator commands").is_some();
+    let mut playing = running(&EMPTY);
+    playing.audience = Audience::Player;
+    playing.motion = top_ui::motion::Motion::REDUCED;
+    let mut paused = playing;
+    paused.game.as_mut().unwrap().paused = true;
+    let library = ShellModel {
+        game: None,
+        ..playing
+    };
+    let developer = ShellModel {
+        audience: Audience::Developer,
+        ..playing
+    };
+
+    // Never asked: no toolbar and no tick, though the library has both.
+    assert!(shown(&script.frame(library, [])));
+    toolbar_item(&mut script, library, true, false);
+    let quiet = script.frame(playing, []);
+    assert!(!shown(&quiet));
+    toolbar_item(&mut script, playing, false, true);
+
+    // Asked for: the picture and the game's input start below it, and the
+    // menu bar still steps aside.
+    let asked = script.frame(playing, []);
+    assert!(shown(&asked));
+    assert!(!asked.node(Role::Button, "Pause").1.is_disabled());
+    assert!(asked.find(Role::Button, "View").is_none());
+    let game = asked.output.game_rect.unwrap();
+    let button = asked.node(Role::Button, "Pause").1.bounds().unwrap();
+    assert!(f64::from(game.y) >= button.y1);
+    assert!(asked.output.video_rect.unwrap().y >= game.y);
+    // The menu bar comes back without moving the picture.
+    let revealed = script.frame(playing, [UiEvent::PointerMoved([400., 1.])]);
+    revealed.node(Role::Button, "View");
+    assert_eq!(revealed.output.video_rect, asked.output.video_rect);
+    script.frame(playing, [UiEvent::PointerMoved([400., 400.])]);
+
+    // It holds through a pause, the library and the next game.
+    assert!(shown(&script.frame(paused, [])));
+    assert!(shown(&script.frame(library, [])));
+    assert!(shown(&script.frame(playing, [])));
+
+    // Turned off again: quiet play, with the library's toolbar untouched.
+    toolbar_item(&mut script, playing, true, true);
+    assert!(!shown(&script.frame(playing, [])));
+    toolbar_item(&mut script, playing, false, false);
+    assert!(shown(&script.frame(library, [])));
+    assert!(shown(&script.frame(paused, [])));
+
+    // The Developer view follows its own choice, playing or not.
+    assert!(shown(&script.frame(developer, [])));
+    toolbar_item(&mut script, developer, true, true);
+    assert!(!shown(&script.frame(developer, [])));
+    assert!(!script.shell.library.view.toolbar_in_play);
+    toolbar_item(&mut script, developer, false, true);
+    assert!(shown(&script.frame(developer, [])));
+    assert!(!shown(&script.frame(playing, [])));
+}
+
+/// #2120: over a paused game the choice holds for play too, so a toolbar
+/// turned on there stays on Resume, and one the player keeps during play
+/// does not leave on Pause when the library's is off.
+#[test]
+fn a_toolbar_choice_over_a_paused_game_holds_on_resume() {
+    let mut script = UiScript::default();
+    let shown = |state: &State| state.find(Role::Toolbar, "Emulator commands").is_some();
+    let mut playing = running(&EMPTY);
+    playing.audience = Audience::Player;
+    playing.motion = top_ui::motion::Motion::REDUCED;
+    let mut paused = playing;
+    paused.game.as_mut().unwrap().paused = true;
+
+    script.shell.library.view.toolbar = false;
+    script.shell.library.view.toolbar_in_play = true;
+    assert!(shown(&script.frame(playing, [])));
+    assert!(shown(&script.frame(paused, [])));
+    toolbar_item(&mut script, paused, true, true);
+    assert!(!shown(&script.frame(paused, [])));
+    assert!(!shown(&script.frame(playing, [])));
+    toolbar_item(&mut script, paused, false, true);
+    assert!(shown(&script.frame(paused, [])));
+    assert!(shown(&script.frame(playing, [])));
+}
+
+/// #2120: the palette's command is the same choice, both ways.
+#[test]
+fn the_palette_shows_and_hides_the_toolbar_during_play() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    for expected in [true, false] {
+        script.frame(model, palette_events());
+        script.frame(model, []);
+        script.frame(model, [UiEvent::Text("toolbar".into())]);
+        script.press(model, Key::Enter);
+        let state = script.frame(model, []);
+        assert_eq!(
+            state.find(Role::Toolbar, "Emulator commands").is_some(),
+            expected
+        );
+        assert!(script.shell.library.view.toolbar);
+    }
+}
+
+/// #2120: a click on the bare part of the revealed menu bar is the bar's,
+/// never that of the toolbar button hidden under it.
+#[test]
+fn the_revealed_menu_bar_shields_the_toolbar_under_it() {
+    use egui::PointerButton;
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let mut model = running(&EMPTY);
+    model.audience = Audience::Player;
+    model.motion = top_ui::motion::Motion::REDUCED;
+    script.shell.library.view.toolbar_in_play = true;
+    script.frame(model, []);
+    script.tick += 150;
+    let click = |script: &mut UiScript, pos| {
+        script.frame(model, [UiEvent::PointerMoved(pos)]);
+        let mut commands = Vec::new();
+        for pressed in [true, false] {
+            let button = UiEvent::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            commands.extend(script.frame(model, [button]).output.commands);
+        }
+        commands
+    };
+    let state = script.frame(model, []);
+    assert!(state.find(Role::Button, "View").is_none());
+    let button = state
+        .node(Role::Button, "Open settings")
+        .1
+        .bounds()
+        .unwrap();
+    #[allow(clippy::cast_possible_truncation)] // Window coordinates.
+    let (x, top) = (
+        f64::midpoint(button.x0, button.x1) as f32,
+        button.y0 as f32 + 8.,
+    );
+
+    // With the menu bar away, the button's top acts.
+    assert_eq!(click(&mut script, [x, top]), [ShellCommand::OpenSettings]);
+    // Revealed, the bar covers it there and keeps the click.
+    let bar = script.frame(model, [UiEvent::PointerMoved([x, 1.])]);
+    let menus = bar.node(Role::Button, "Help").1.bounds().unwrap();
+    assert!(menus.x1 < f64::from(x) && menus.y1 > f64::from(top));
+    assert!(click(&mut script, [x, top]).is_empty());
+}
+
+/// #2120: fullscreen reveals both bars whatever the choice, so its item is
+/// ticked and locked, and the palette does not offer the command there.
+#[test]
+fn fullscreen_keeps_its_own_toolbar_rule() {
+    use egui::accesskit::Toggled;
+    use top_ui::shell::PaletteAction;
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        fullscreen: true,
+        ..running(&EMPTY)
+    };
+    for asked in [false, true] {
+        script.shell.library.view.toolbar_in_play = asked;
+        let away = script.frame(model, [UiEvent::PointerMoved([400., 400.])]);
+        let away = if asked { script.frame(model, []) } else { away };
+        assert!(away.find(Role::Toolbar, "Emulator commands").is_none());
+        script.frame(model, [UiEvent::PointerMoved([400., 1.])]);
+        let edge = script.frame(model, []);
+        edge.node(Role::Toolbar, "Emulator commands");
+        script.frame(model, [edge.click("View")]);
+        let menu = script.frame(model, []);
+        let item = menu.node(Role::MenuItemCheckBox, "Toolbar").1;
+        assert_eq!(item.toggled(), Some(Toggled::True));
+        assert!(item.is_disabled());
+        assert_eq!(
+            item.description(),
+            Some("Fullscreen always shows the toolbar with the menu bar.")
+        );
+        script.press(model, Key::Escape);
+    }
+    let offered = script
+        .shell
+        .palette_entries(&model, false)
+        .into_iter()
+        .find(|entry| entry.action == PaletteAction::ToggleToolbar)
+        .unwrap();
+    assert!(!offered.enabled);
+}
+
 /// UX-A3 (F3): the Player view's status bar lists only what is abnormal
 /// or active. The Developer view keeps every reading.
 #[test]
