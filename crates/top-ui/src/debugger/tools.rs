@@ -49,6 +49,7 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod watch_list;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
