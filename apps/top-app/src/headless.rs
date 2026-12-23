@@ -382,10 +382,13 @@ struct Runner<'a, B> {
 }
 
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
-    if prepared.manifest.provenance.files.iter().any(|f| {
-        f.audio
-            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
-    }) {
+    if prepared
+        .manifest
+        .provenance
+        .files
+        .iter()
+        .any(|f| f.audio.is_some_and(|a| a.trim.is_mp3()))
+    {
         eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
