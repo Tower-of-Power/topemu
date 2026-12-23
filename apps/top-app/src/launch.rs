@@ -2909,11 +2909,23 @@ impl Staged {
         }
     }
 
-    /// Keep a patched cartridge available to Tools while the session is running.
+    /// Mark this launch as the patched `image`. A family that hands its
+    /// cartridge over at staging kept no bytes here, so the image fills them.
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>) {
+        self.patch_title = Some(title);
+        if self.bytes.is_empty() {
+            self.bytes = image;
+        }
+    }
+
+    /// Keep a patched cartridge available to Tools while the session is
+    /// running. A titled disc has no such image.
     pub fn take_patch_bytes(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
         self.patch_title
             .as_ref()
-            .map(|_| std::sync::Arc::new(std::mem::take(&mut self.bytes)))
+            .map(|_| std::mem::take(&mut self.bytes))
+            .filter(|bytes| !bytes.is_empty())
+            .map(std::sync::Arc::new)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -4070,6 +4082,34 @@ pub(crate) mod tests {
             assert_eq!(enhanced_psg(&config, &other), second);
             assert_eq!(config.game_options[&key][ENHANCED_PSG_KEY], "on");
         }
+    }
+
+    #[test]
+    fn a_patched_launch_keeps_its_image_and_a_titled_disc_keeps_none() {
+        let scratch = Scratch::new("patch-image");
+        let cart = scratch.0.join("game.sms");
+        let image = vec![0; 0x8000];
+        fs::write(&cart, &image).unwrap();
+        let folders = crate::folders::Folders::legacy(scratch.0.join("data"));
+        let stage = || {
+            let source = Source::file(&cart);
+            stage_bytes(&Config::default(), &folders, source, image.clone(), None).unwrap()
+        };
+
+        let mut patched = stage();
+        patched.set_patch("Patch".into(), image.clone());
+        assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
+        // Jaguar staging hands the cartridge over and keeps no bytes.
+        let mut handed_over = stage();
+        handed_over.bytes.clear();
+        handed_over.set_patch("Patch".into(), image.clone());
+        assert_eq!(handed_over.take_patch_bytes().as_deref(), Some(&image));
+        // A LaserDisc title is named the same way and has no image.
+        let mut disc = stage();
+        disc.bytes.clear();
+        disc.patch_title = Some("Disc".into());
+        assert_eq!(disc.take_patch_bytes(), None);
+        assert_eq!(stage().take_patch_bytes(), None);
     }
 
     #[test]

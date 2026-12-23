@@ -45,6 +45,7 @@ mod lynx_link;
 mod mdplus;
 mod music;
 mod nav_sounds;
+mod patched_rom;
 mod pce_saves;
 mod performance;
 mod playback;
@@ -991,6 +992,8 @@ struct Desktop<I = SdlInput> {
     /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
+    /// The patched ROM being written for Tools → Export patched ROM.
+    patched_export: Option<patched_rom::Exported>,
     notice: Option<(String, f64)>,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
@@ -1220,6 +1223,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband_file_picker: None,
             tape_picker: None,
             recent_xband: HashMap::new(),
+            patched_export: None,
             notice: None,
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
@@ -1537,6 +1541,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_music_file();
         changed |= self.poll_libretro();
         changed |= self.poll_hacks();
+        changed |= self.poll_patched_export();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
@@ -1853,6 +1858,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
+            ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
