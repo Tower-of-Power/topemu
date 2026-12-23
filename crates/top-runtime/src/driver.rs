@@ -22,6 +22,8 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     io_worker::{self, SaveWorker},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
+    performance::latency::{FieldInput, InputTrace},
+    performance::recording::{Field as FieldRow, Row},
     rewind_worker::RewindWorker,
     video::FrameSender,
 };
@@ -496,6 +498,7 @@ fn setup<S: RuntimeSession + 'static>(
         performance: None,
         diagnostics: None,
         account: FieldAccount::default(),
+        counted: crate::RewindActivity::default(),
         recording: None,
         io: endpoints,
         fixed: session.fixed_vsync_field(),
@@ -522,6 +525,7 @@ fn setup<S: RuntimeSession + 'static>(
         ticket: 0,
         field_period,
         field_start: (Duration::ZERO, cut.edge),
+        input_trace: InputTrace::default(),
         anchored: Duration::ZERO,
         speed: SpeedMeter::default(),
         audio,
@@ -565,6 +569,8 @@ struct Driver<'a> {
     performance: Option<crate::performance::Live>,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
+    /// The rewind counts when the present field started.
+    counted: crate::RewindActivity,
     clock: &'a dyn Clock,
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
@@ -585,6 +591,8 @@ struct Driver<'a> {
     field_period: Duration,
     /// Host time and emulated edge at which the latest field started.
     field_start: (Duration, u64),
+    /// Host-only: which field latched the newest control change first.
+    input_trace: InputTrace,
     anchored: Duration,
     speed: SpeedMeter,
     audio: Audio,
@@ -638,6 +646,7 @@ impl Driver<'_> {
                     now,
                     speed,
                     self.audio.status(),
+                    (self.status.rewind_activity, self.io.video.activity()),
                 );
             }
             let retry = self.poll_save(now)?;
@@ -849,9 +858,8 @@ impl Driver<'_> {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
                 Ok(Message::Inspect(read)) => {
-                    let core = self.session.core();
-                    let integrity = core.integrity();
-                    read(core.probe().map(|probe| &*probe), integrity);
+                    let inspected = crate::Inspected::of(&mut *self.session);
+                    read(self.session.core().probe().map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
                     operation(self.session.mld());
@@ -1509,6 +1517,7 @@ impl Driver<'_> {
                 self.session.active_lines(),
                 ticket,
             );
+            self.status.pictures = self.io.video.activity();
         }
         if let Some(capture) = &mut self.diagnostics {
             if reset || port_change {
@@ -1750,6 +1759,7 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        self.input_trace.reset(now);
         self.account.reset();
         let old_rate = self.status.content_rate;
         if self.update_av_config() || reason != Discontinuity::PacingChanged {
@@ -1835,6 +1845,13 @@ impl Driver<'_> {
         let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
         self.latch_input();
+        let input = self
+            .io
+            .input
+            .as_ref()
+            .filter(|_| !single)
+            .and_then(crate::input::Input::stamp)
+            .map(|stamp| self.input_trace.latch(self.field_start.0, stamp));
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
         } else {
@@ -1872,6 +1889,11 @@ impl Driver<'_> {
             });
         match packet {
             Delivery::Packet(packet) => {
+                let measuring = self.recording.is_some() || self.diagnostics.is_some();
+                self.io.video.input = input.map(|input| FieldInput {
+                    posted: measuring.then(|| self.clock.now()),
+                    ..input
+                });
                 self.io
                     .video
                     .post(packet, self.session.active_lines(), ticket);
@@ -1899,6 +1921,7 @@ impl Driver<'_> {
         self.status.cut = self.session.cut();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         if self.report_core_shutdown() {
             return;
         }
@@ -1951,6 +1974,9 @@ impl Driver<'_> {
     /// Close the account of the previous field and open this one's. Plain
     /// Play, with neither a log nor the performance panel, keeps none.
     fn account_field(&mut self, single: bool) {
+        let rewind = self.status.rewind_activity;
+        let captured = rewind.captured_since(&self.counted);
+        self.counted = rewind;
         if single || (self.diagnostics.is_none() && self.performance.is_none()) {
             self.account.reset();
             return;
@@ -1958,6 +1984,15 @@ impl Driver<'_> {
         let closed = self.account.open(self.clock.now());
         if let (Some(capture), Some(parts)) = (&self.diagnostics, closed) {
             capture.note(&*self.session, self.field, Entry::Field(parts));
+        }
+        if let (Some(sink), Some(parts)) = (&self.recording, closed) {
+            sink.push(Row::Field(FieldRow::new(
+                self.clock.now(),
+                self.field,
+                &parts,
+                captured,
+                &self.status,
+            )));
         }
         if let Some(live) = &mut self.performance {
             live.closed = closed;
@@ -2110,9 +2145,7 @@ impl Driver<'_> {
         let Some(native) = self.session.rewind_session() else {
             return;
         };
-        if let Some(result) = worker.poll() {
-            native.accept_rewind(result);
-        }
+        worker.store(native);
         let capture = native.capture_rewind();
         match capture {
             Ok(Some(capture)) => worker.offer(capture),
@@ -2146,6 +2179,9 @@ impl Driver<'_> {
             self.capture_rewind();
         } else {
             native.disable_rewind();
+            if let Some(worker) = &mut self.rewind {
+                worker.reset_activity();
+            }
             self.set_rewinding(false);
             self.rewind_status();
         }
@@ -2173,6 +2209,15 @@ impl Driver<'_> {
             let (cuts, bytes, limited) = native.rewind_storage();
             self.status.rewind_storage = (cuts, bytes);
             self.status.rewind_memory_limited = limited;
+            self.status.rewind_activity = crate::RewindActivity {
+                cuts,
+                bytes,
+                ..self
+                    .rewind
+                    .as_ref()
+                    .map(RewindWorker::activity)
+                    .unwrap_or_default()
+            };
         }
     }
 
@@ -2225,6 +2270,7 @@ impl Driver<'_> {
         self.refresh_av();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
+        self.status.pictures = self.io.video.activity();
         self.rewind_status();
         Ok(())
     }
@@ -2922,7 +2968,7 @@ mod tests {
         );
     }
 
-    fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
+    pub(super) fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
         use top_host_api::{StateContext, StateError, StateSink};
 
         #[derive(Default)]
@@ -3651,6 +3697,8 @@ mod tests {
 mod achievement_tests;
 #[cfg(test)]
 mod cheat_tests;
+#[cfg(test)]
+mod history_bench;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

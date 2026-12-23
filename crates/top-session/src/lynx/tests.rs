@@ -1540,3 +1540,12 @@ fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
     assert!(!monitored.debugger_armed());
     assert!(monitored.lynx_audio_panel().unwrap().scope.is_none());
 }
+
+/// The schema the running session publishes, which the active-entry list
+/// reads, not the one of the settings page.
+#[test]
+fn every_session_option_has_a_class() {
+    for def in super::option_schema() {
+        assert!(def.enhancement.is_some(), "{} has no class", def.key);
+    }
+}

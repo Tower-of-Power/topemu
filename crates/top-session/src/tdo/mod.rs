@@ -20,16 +20,17 @@ use top_core::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoExecutionProfile,
         TdoFaultProbe, TdoFirmware, TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile,
         VRAM_LEN,
-        debug::{SwiResolver, SwiTrace},
+        debug::{Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
-    EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
-    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef,
-    OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, DebugStop,
+    EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory,
+    OptionDef, OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time,
+    VideoOut,
 };
 
 use crate::{
@@ -37,6 +38,7 @@ use crate::{
 };
 
 mod cheats;
+mod debug;
 mod faults;
 mod input;
 mod movie;
@@ -47,6 +49,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use debug::{ARM60, ARM60_BUS, DSPP, DSPP_DATA, DSPP_PROGRAM};
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
@@ -61,13 +64,14 @@ pub use options::{
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
 
+use debug::LiveDebug;
 use input::{Port, control_error, initial_ports, port_slot};
 use movie::Playback;
 use nvram::Nvram;
 use presentation::{ASPECT, Capture, dimensions, new_image};
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: true,
@@ -112,6 +116,7 @@ pub struct TdoSession {
     faults: Option<Box<TdoFaultProbe>>,
     portfolio_swi_resolver: Option<SwiResolver>,
     portfolio_swi: SwiTrace,
+    debug: LiveDebug,
 }
 
 struct Predictor {
@@ -181,6 +186,7 @@ impl TdoSession {
             faults: None,
             portfolio_swi_resolver: None,
             portfolio_swi: SwiTrace::default(),
+            debug: LiveDebug::new(settings.execution),
         })
     }
 
@@ -199,6 +205,7 @@ impl TdoSession {
             TdoReplayIdentity::from_parts(&self.system, &self.firmware, self.disc.as_ref());
         self.states = state::Tools::new(&self.system);
         self.portfolio_swi = SwiTrace::default();
+        self.debug.replaced();
         self.slots.clear();
         self.pending.clear();
         self.history.clear();
@@ -394,6 +401,7 @@ impl TdoSession {
         self.history.clear();
         self.portfolio_swi_resolver = None;
         self.portfolio_swi = SwiTrace::default();
+        self.debug = LiveDebug::new(self.settings.execution);
         self.gate.enter(claim);
         Ok(())
     }
@@ -446,13 +454,21 @@ impl TdoSession {
             return Err(StateError::Invalid);
         }
         if target != self.cut() {
+            self.debug.moved();
             self.open_capture();
-            self.advance(target, !self.private)?;
+            self.advance(target, !self.private, false)?;
         }
         Ok(())
     }
 
-    fn advance(&mut self, target: Time, record: bool) -> Result<(), StateError> {
+    /// Run to `target` and apply the input on the way. With `debug`, the
+    /// debugger can end the run earlier, and the stops it found come back.
+    fn advance(
+        &mut self,
+        target: Time,
+        record: bool,
+        debug: bool,
+    ) -> Result<Vec<Stop>, StateError> {
         let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Scheduler));
         while self.cut().edge < target.edge {
             let queued = self
@@ -466,49 +482,17 @@ impl TdoSession {
                 return Err(StateError::Invalid);
             }
             if stop != cut {
-                let (mut video, pcm) = self.capture.sinks();
-                let result = match (
-                    self.faults.as_deref_mut().filter(|_| record),
-                    self.portfolio_swi_resolver.filter(|_| record),
-                ) {
-                    (Some(faults), Some(resolve)) => {
-                        self.system.run_tdo_until_av_with_faults_and_swi(
-                            stop,
-                            &mut self.states.recovery,
-                            &mut video,
-                            pcm,
-                            faults,
-                            (&mut self.portfolio_swi, resolve),
-                        )
-                    }
-                    (Some(faults), None) => self.system.run_tdo_until_av_with_faults(
-                        stop,
-                        &mut self.states.recovery,
-                        &mut video,
-                        pcm,
-                        faults,
-                    ),
-                    (None, Some(resolve)) => self.system.run_tdo_until_av_with_swi(
-                        stop,
-                        &mut self.states.recovery,
-                        &mut video,
-                        pcm,
-                        &mut self.portfolio_swi,
-                        resolve,
-                    ),
-                    (None, None) => self.system.run_tdo_until_av(
-                        stop,
-                        &mut self.states.recovery,
-                        &mut video,
-                        pcm,
-                    ),
+                let stops = if debug {
+                    self.advance_debugged(stop, record)?
+                } else {
+                    self.advance_plain(stop, record)?;
+                    Vec::new()
                 };
-                if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
-                    return Err(StateError::Invalid);
-                }
-                self.capture.prefix = Some(video.prefix());
                 if let Some(hooks) = self.profiling {
-                    hooks.work(Stage::Scheduler, stop.edge - cut.edge);
+                    hooks.work(Stage::Scheduler, self.cut().edge - cut.edge);
+                }
+                if !stops.is_empty() {
+                    return Ok(stops);
                 }
             }
             if let Some(entry) = next {
@@ -523,13 +507,98 @@ impl TdoSession {
                 }
             }
         }
+        Ok(Vec::new())
+    }
+
+    fn advance_plain(&mut self, stop: Time, record: bool) -> Result<(), StateError> {
+        let (mut video, pcm) = self.capture.sinks();
+        let result = match (
+            self.faults.as_deref_mut().filter(|_| record),
+            self.portfolio_swi_resolver.filter(|_| record),
+        ) {
+            (Some(faults), Some(resolve)) => self.system.run_tdo_until_av_with_faults_and_swi(
+                stop,
+                &mut self.states.recovery,
+                &mut video,
+                pcm,
+                faults,
+                (&mut self.portfolio_swi, resolve),
+            ),
+            (Some(faults), None) => self.system.run_tdo_until_av_with_faults(
+                stop,
+                &mut self.states.recovery,
+                &mut video,
+                pcm,
+                faults,
+            ),
+            (None, Some(resolve)) => self.system.run_tdo_until_av_with_swi(
+                stop,
+                &mut self.states.recovery,
+                &mut video,
+                pcm,
+                &mut self.portfolio_swi,
+                resolve,
+            ),
+            (None, None) => {
+                self.system
+                    .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm)
+            }
+        };
+        if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
+            return Err(StateError::Invalid);
+        }
+        self.capture.prefix = Some(video.prefix());
         Ok(())
     }
 
-    fn finish_field(&mut self, show: bool, record: bool) -> Result<(), StateError> {
+    /// The same interval through the debugger. After a stop the cut stands
+    /// before `stop`, or on it when the event is due there.
+    fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
+        let mut issues = Vec::new();
+        let swi = match self.portfolio_swi_resolver {
+            Some(resolve) if record => Some((&mut self.portfolio_swi, resolve)),
+            _ => None,
+        };
+        let (mut video, pcm) = self.capture.sinks();
+        let outcome = self.debug.state.run_with_sinks(
+            &mut self.system,
+            stop,
+            &mut video,
+            pcm,
+            Taps {
+                instructions: self.debug.trace.is_some().then_some(&mut issues),
+                faults: self.faults.as_deref_mut().filter(|_| record),
+                swi,
+            },
+        );
+        let stops = match outcome {
+            Ok(Outcome::Reached(reached)) if reached == stop => Vec::new(),
+            Ok(Outcome::Stopped { stops, .. }) => stops,
+            _ => return Err(StateError::Invalid),
+        };
+        self.capture.prefix = Some(video.prefix());
+        if let Some(trace) = self.debug.trace.as_mut() {
+            for issue in issues {
+                debug::record(trace, issue);
+            }
+        }
+        Ok(stops)
+    }
+
+    /// Run to the end of the field and render it. With `debug`, a stop can
+    /// come first. The field stays open unless the stop stands on its end.
+    fn finish_field(
+        &mut self,
+        show: bool,
+        record: bool,
+        debug: bool,
+    ) -> Result<Vec<Stop>, StateError> {
         self.open_capture();
         let field = self.capture.field;
-        self.advance(field.target, record)?;
+        let stops = self.advance(field.target, record, debug)?;
+        if self.cut() != field.target {
+            return Ok(stops);
+        }
         self.capture_open = false;
         let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Video));
         let dot = u64::from(self.system.tdo_timebase().dot());
@@ -553,7 +622,7 @@ impl TdoSession {
         } else {
             self.picture = None;
         }
-        Ok(())
+        Ok(stops)
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> Result<bool, StateError> {
@@ -574,7 +643,7 @@ impl TdoSession {
         core::mem::swap(&mut self.capture, &mut predictor.capture);
         core::mem::swap(&mut self.picture, &mut self.predicted);
         let predicted = (0..depth.get()).all(|index| {
-            let result = self.finish_field(index + 1 == depth.get(), false);
+            let result = self.finish_field(index + 1 == depth.get(), false, false);
             if result.is_ok() {
                 self.nvram
                     .finish_frame(&self.system, TdoFrameDisposition::Speculative);
@@ -604,14 +673,14 @@ impl TdoSession {
         self.cadence = None;
     }
 
-    fn stopped(&self, field_target: Time) -> RunOutcome {
+    fn stopped(&self, field_target: Time, stops: Vec<DebugStop>) -> RunOutcome {
         RunOutcome::Stopped(StopReason {
             cut: self.cut(),
-            stops: Vec::new(),
             device_errors: Vec::new(),
-            step_pending: false,
+            step_pending: self.debug.state.step_pending(),
             field_target,
-            field_finalized: false,
+            field_finalized: !stops.is_empty() && self.cut() == field_target,
+            stops,
         })
     }
 }
@@ -721,7 +790,7 @@ impl CoreSession for TdoSession {
             || (self.integrity_mode() && ctl.phase != ExecutionPhase::Retained)
             || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
         {
-            return self.stopped(target);
+            return self.stopped(target, Vec::new());
         }
 
         // Any advancement on a caller's private timeline stays private until a
@@ -729,8 +798,23 @@ impl CoreSession for TdoSession {
         self.private |= ctl.phase != ExecutionPhase::Retained || self.playback.is_some();
         let confirmed = !self.private && self.gate.active_claim() != Some(IntegrityClaim::Verify);
         let show = ctl.video;
-        if self.finish_field(show, confirmed).is_err() {
-            return self.stopped(target);
+        // Only the retained timeline can stop. Anything else moves the machine
+        // away from the cut that the debugger knows.
+        let debug = ctl.phase == ExecutionPhase::Retained
+            && self.debug.active()
+            && self.admit_debug().is_ok();
+        if !debug {
+            self.debug.state.forget_cut();
+        }
+        let Ok(stops) = self.finish_field(show, confirmed, debug) else {
+            return self.stopped(target, Vec::new());
+        };
+        let mut stops = self.debug_stops(&stops);
+        if self.cut() != target {
+            return self.stopped(target, stops);
+        }
+        if debug {
+            stops.extend(self.step_limit());
         }
         let disposition = if confirmed {
             TdoFrameDisposition::Confirmed
@@ -743,9 +827,12 @@ impl CoreSession for TdoSession {
             out.audio.push(self.capture.pcm.batch());
         }
         let mut predicted = false;
-        if let Some(depth) = self.run_ahead.filter(|_| show && confirmed) {
+        if let Some(depth) = self
+            .run_ahead
+            .filter(|_| show && confirmed && stops.is_empty())
+        {
             let Ok(rendered) = self.predict(depth) else {
-                return self.stopped(target);
+                return self.stopped(target, Vec::new());
             };
             predicted = rendered;
         }
@@ -759,7 +846,11 @@ impl CoreSession for TdoSession {
                 VideoOut::Software(picture.frame())
             });
         }
-        RunOutcome::FrameDone
+        if stops.is_empty() {
+            RunOutcome::FrameDone
+        } else {
+            self.stopped(target, stops)
+        }
     }
 
     fn save_state(
@@ -824,8 +915,7 @@ impl CoreSession for TdoSession {
         let mut machine_altering = self.settings.cd_speed.is_enhanced()
             || self.settings.multiplier.is_overclock()
             || self.settings.cel_speed.is_fast()
-            || play
-            || self.run_ahead.is_some();
+            || play;
         match self.firmware.class() {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => {
@@ -845,6 +935,9 @@ impl CoreSession for TdoSession {
             report
                 .options
                 .push(("tdo_run_ahead".into(), "enabled".into()));
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
         }
         if machine_altering {
             report.enhancements.push(EnhancementClass::MachineAltering);
@@ -859,7 +952,7 @@ impl CoreSession for TdoSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

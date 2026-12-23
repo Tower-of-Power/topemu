@@ -414,14 +414,14 @@ fn every_discarded_hit_releases_its_kind_before_the_next_run() {
         let mut saved = machine.slot();
         machine.save(&mut saved).unwrap();
         run(&mut machine, END);
-        assert_eq!(machine.machine.sys.chips.guest.staged[0].kind, kind);
+        assert_eq!(machine.machine.sys.chips.console.guest.staged[0].kind, kind);
         machine.load(&mut saved).unwrap();
 
         // Run without draining at the restored cut. Ensure entry released the
         // first hit before the same program reaches it again.
         run(&mut machine, 1);
-        assert!(machine.machine.sys.chips.guest.wants(kind));
-        assert!(machine.machine.sys.chips.guest.staged.is_empty());
+        assert!(machine.machine.sys.chips.console.guest.wants(kind));
+        assert!(machine.machine.sys.chips.console.guest.staged.is_empty());
         let mut recovery = machine.slot();
         let mut inspect = Inspect::trace(Silent, TableKind::Exact);
         let target = Time::md(END);

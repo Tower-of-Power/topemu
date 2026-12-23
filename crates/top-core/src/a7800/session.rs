@@ -12,9 +12,9 @@ use top_time::{A7800Timebase, Time};
 use top_ym2151::Ym2151;
 
 use super::{
-    A7800, A7800Ext, BoardEvent, BusMaster, CartridgeInspect, Config, CpuWait, FrameBoundary,
-    HscMedia, Input, Machine, PowerOnError, Registers, RunError, SRAM_LEN, SaveMedia, System,
-    decode::Decode, live_target, owner, ports::Device, run_board, slots,
+    A7800, A7800Ext, BoardEvent, BupChip, BusMaster, CartridgeInspect, Config, CpuWait,
+    FrameBoundary, HscMedia, Input, Machine, PowerOnError, Registers, RunError, SRAM_LEN,
+    SaveMedia, System, decode::Decode, live_target, owner, ports::Device, run_board, slots,
 };
 use crate::SubmitError;
 
@@ -254,6 +254,10 @@ impl A7800Ext for System<A7800> {
 
     fn a7800_xm_pokey_audio(&self) -> Option<AudioOutput> {
         self.machine().bus.xm.as_ref().map(|xm| xm.pokey_audio())
+    }
+
+    fn a7800_bupchip(&self) -> Option<&BupChip> {
+        self.machine().bus.bupchip.as_deref()
     }
 
     fn a7800_console_switches(&self) -> u8 {

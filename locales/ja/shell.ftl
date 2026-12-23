@@ -60,6 +60,8 @@ shell-menu-living-room = リビング
 
 # Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
 shell-menu-rom-hacks = ROM ハック…
+# Context: Tools menu item and item of a library game's context menu. Asks for an IPS, BPS or UPS file and starts the game with it applied. Room: ~28 characters.
+shell-menu-apply-patch-file = パッチファイルを適用…
 # Context: Tools menu item, shown while a patched game runs. Asks where to write a copy of the patched ROM. Room: ~28 characters.
 shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 
@@ -91,6 +93,14 @@ shell-notice-lock-off = 時間の固定を解除しました。それぞれの�
 shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
 # Context: Short-lived notice; $slot is the slot's number. Room: one line.
 shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Notice when Apply patch file failed; $error is one sentence saying why, sometimes technical and in English. Room: one or two lines.
+shell-notice-patch-failed = パッチを適用できませんでした。{ $error }
+# Context: The reason in shell-notice-patch-failed when the game is a disc, a PC-FX program or a Neo Geo set. Room: one or two lines.
+shell-notice-patch-not-one-rom = 対象は 1 つの ROM ファイルのゲームです。ディスクや Neo Geo のセットには使えません。
+# Context: The reason in shell-notice-patch-failed when the patched ROM equals the original. "It" is the patch. Room: one line.
+shell-notice-patch-no-change = このゲームは変更されません。
+# Context: Notice after a game started with an IPS patch, a format without a checksum of the ROM. Room: two lines.
+shell-notice-patch-unchecked = IPS パッチは正しい ROM かどうかを確認できません。ゲームが正しく動かない場合は、別のバージョンを試してください。
 # Context: Short-lived notice after Export patched ROM wrote the file; $file is its name. Room: one line.
 shell-notice-patched-rom-exported = { $file } をエクスポートしました
 # Context: Notice when the file chosen for Export patched ROM is the unpatched game itself, which is never overwritten. Room: one or two lines.
@@ -1787,6 +1797,14 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 
 # Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = プログラムの不具合
+# Context: Guest faults debugger panel: button that empties the list and lets every rule report again. Room: ~24 characters.
+debug-guest-fault-again = 再検出を許可
+# Context: Guest faults debugger panel: note above the findings, on systems where the detectors have no start button. Room: one or two lines.
+debug-guest-fault-open = このページを開いている間だけ検出します。各ルールの報告は1回です。
+# Context: Guest faults debugger panel: note when reads of memory the game never wrote cannot be detected. Room: one or two lines.
+debug-guest-fault-no-ram = 未初期化メモリの検査は無効です。電源投入時から検出が動作している必要があります。
+# Context: Guest faults debugger panel: empty state while the detectors run. Room: one line.
+debug-guest-fault-empty = まだ検出されていません。
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
 # Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
@@ -2914,7 +2932,7 @@ gba-link-keys-hint-third = テンキー 8 4 6 2 · 0 . · 7 9 · + · Enter
 # Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
 shell-performance-jag-bus = プロセッサー別のメモリバス
 # Context: Performance panel note under the Jaguar bus heading. Room: two lines.
-shell-performance-jag-note = 各フィールドのうちバスを占有した割合です。このパネルを開いている間は、計測のぶん少し遅くなります。
+shell-performance-jag-note = 1フィールドのうちバスを占有した割合です。数秒ごとに1フィールドだけ計測します。
 # Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
 shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
 

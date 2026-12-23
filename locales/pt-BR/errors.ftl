@@ -443,7 +443,7 @@ jaguar-sideload-truncated = O arquivo executável é menor do que o cabeçalho i
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-layout = O executável usa um formato que não é suportado.
 # Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
-jaguar-sideload-range = O programa não cabe nos 2 MiB de DRAM do console.
+jaguar-sideload-range = O programa não cabe nos 2 MiB de DRAM do console nem no espaço do cartucho depois do cabeçalho de boot.
 # Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-entry = O endereço inicial do programa é ímpar ou está fora do programa carregado.
 # Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.

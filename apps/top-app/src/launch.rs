@@ -51,6 +51,7 @@ pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;
@@ -256,6 +257,16 @@ fn stage_tray(
         save_enabled: false,
         bytes: Vec::new(),
     })
+}
+
+/// Whether the game is one ROM image, which a cartridge patch can change: not
+/// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
+pub(crate) fn is_single_rom(source: &Source) -> bool {
+    source.member.is_some()
+        || !(mld::is_mmi(&source.path)
+            || pcfx::is_huexe(&source.path)
+            || disc_launch_path(&source.path)
+            || neogeo::scan_file(&source.path).is_some())
 }
 
 pub(crate) fn disc_launch_path(path: &Path) -> bool {
@@ -1715,6 +1726,7 @@ fn stage_bytes_with_key(
                     FamilyError::Foreign(
                         top_content::Foreign::OtherSystem(_)
                             | top_content::Foreign::NotCartridge
+                            | top_content::Foreign::NotJaguar
                             | top_content::Foreign::DiscFile(_)
                             | top_content::Foreign::Archive(_)
                     )
@@ -1773,7 +1785,9 @@ fn stage_bytes_with_key(
                     error,
                     FamilyError::Ambiguous { .. }
                         | FamilyError::AmbiguousAtari
-                        | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+                        | FamilyError::Foreign(
+                            top_content::Foreign::NotCartridge | top_content::Foreign::NotJaguar
+                        )
                 ),
                 ..refuse(Some(&key), load_error::family_problem(error))
             };
@@ -2691,11 +2705,7 @@ impl Staged {
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::NeoGeo(neogeo) => neogeo.cheat_program().unwrap_or(&[]),
-            Launch::Jag(jag) => jag
-                .launch
-                .cartridge
-                .as_ref()
-                .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
+            Launch::Jag(jag) => jag.program_bytes(),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)

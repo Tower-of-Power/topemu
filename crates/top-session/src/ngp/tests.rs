@@ -377,8 +377,10 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
         Err(StateError::Unsupported)
     );
 
-    // Another console, another cartridge and another clock origin are other
-    // machines: the identity check refuses them, in both forms.
+    // Another console, another cartridge and another firmware are other
+    // machines: the identity check refuses them, in both forms. The clock of
+    // the launch is not part of the identity
+    // (`a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock`).
     let others = vec![
         boot_with(Model::Ngp, bios(false), game(), RtcChoice::Fixed(CAL), None),
         boot_with(
@@ -386,24 +388,6 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
             bios(false),
             cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5))),
             RtcChoice::Fixed(CAL),
-            None,
-        ),
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            game(),
-            RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
-            None,
-        ),
-        // The same calendar under the other policy, and another firmware.
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            game(),
-            RtcChoice::Host {
-                now: NOW,
-                calendar: CAL,
-            },
             None,
         ),
         boot_with(
@@ -732,6 +716,9 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
+    // The field has captured itself; the worker gets those bytes.
+    let capture = s.capture_rewind().unwrap().unwrap();
+    assert!(s.accept_rewind(capture.compress().unwrap()));
     // A replayed field confirms nothing and takes no checkpoint, so the
     // writer holds exactly the image of the first cut. The guest RAM moves
     // between fields, so only this tail rewinds onto the confirmed timeline.
@@ -1014,6 +1001,85 @@ fn gates_are_closed(s: &mut NgpSession) {
     assert!(!s.apply_cheats_field());
 }
 
+/// A File of one launch loads in the next one, whose host date, console
+/// settings and cartridge save all differ (#2279).
+#[test]
+fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
+    let next = |now, calendar, loaded: Option<&Loaded>| {
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            game(),
+            RtcChoice::Host { now, calendar },
+            loaded,
+        )
+    };
+    let (mut store, loaded) = empty_store(&game());
+    let mut first = next(NOW, CAL, Some(&loaded));
+    retained(&mut first);
+    let file = save(&mut first, StateContext::File);
+    // The first launch publishes its console profile, so the second one starts
+    // from a retained profile with a day of off time.
+    let saves = first.saves_mut().unwrap();
+    assert_eq!(saves.writer().pump(&mut store), Ok(Pumped::Committed));
+    let key = cartridge_key(Some(&game())).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+    assert!(loaded.profile.is_some());
+
+    let later = [0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4];
+    for mut second in [
+        next(NOW + 86_400, later, Some(&loaded)),
+        next(NOW + 86_400, later, None),
+        boot_with(
+            Model::Ngpc,
+            bios(false),
+            game(),
+            RtcChoice::Fixed(later),
+            None,
+        ),
+    ] {
+        assert_ne!(
+            first.system.ngp_boot_record(),
+            second.system.ngp_boot_record()
+        );
+        second
+            .load_state(StateContext::File, StateSource::Bytes(&file))
+            .unwrap();
+        // The saved calendar, not this launch's.
+        let clock = |s: &NgpSession| [0x91, 0x92, 0x93].map(|at| s.system.ngp_peek(at));
+        assert_eq!(clock(&second), CAL[..3]);
+        if let Some(saves) = second.saves_mut() {
+            assert!(saves.detached());
+        }
+        let mut same = next(NOW, CAL, None);
+        same.load_state(StateContext::File, StateSource::Bytes(&file))
+            .unwrap();
+        for _ in 0..70 {
+            retained(&mut same);
+            retained(&mut second);
+        }
+        assert_eq!(same.state_hash().unwrap(), second.state_hash().unwrap());
+        // A file written after the load belongs to this machine too.
+        let again = save(&mut second, StateContext::File);
+        next(NOW, CAL, None)
+            .load_state(StateContext::File, StateSource::Bytes(&again))
+            .unwrap();
+    }
+
+    // Another cartridge is still another machine.
+    let mut other = boot_with(
+        Model::Ngpc,
+        bios(false),
+        cartridge(cart(b"TOPEMU GAME2", &writes(0, 0x5a))),
+        RtcChoice::Fixed(CAL),
+        None,
+    );
+    assert_eq!(
+        other.load_state(StateContext::File, StateSource::Bytes(&file)),
+        Err(StateError::Incompatible)
+    );
+}
+
 #[test]
 fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
     let mut a = session();
@@ -1038,7 +1104,8 @@ fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
     assert_eq!(cursor, 2);
     assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
 
-    // A movie from another clock origin does not start here.
+    // Its checkpoint holds the clock, so it replays the same in a launch with
+    // another one.
     let mut other = boot_with(
         Model::Ngpc,
         bios(false),
@@ -1046,10 +1113,13 @@ fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
         RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
         None,
     );
-    assert_eq!(
-        movie.restore_start(&mut other),
-        Err(StateError::Incompatible)
-    );
+    movie.restore_start(&mut other).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut other, &mut cursor).unwrap();
+        retained(&mut other);
+    }
+    assert_eq!(a.state_hash().unwrap(), other.state_hash().unwrap());
 
     // A load ends a recording in progress.
     let mut c = session();
@@ -1202,7 +1272,7 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     let s = session();
     assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
     assert_eq!(s.replay_identity().model, Model::Ngpc);
-    assert_eq!(s.replay_identity().behaviour_epoch, 8);
+    assert_eq!(s.replay_identity().behaviour_epoch, 9);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
     assert_eq!(NgpFirmwareClass::Hle.as_str(), "hle");
 }
@@ -1374,6 +1444,15 @@ fn power_switches_a_waiting_console_on_without_closing_it() {
     assert_eq!(s.saves_mut().unwrap().writer().fence().deadline(), None);
     assert_eq!(power_fields(&mut s, 60), (0..30).collect::<Vec<_>>());
     assert_eq!(s.ended(), None);
+}
+
+/// A running stock BIOS shuts down at the 31st `VBlank` with Power down.
+#[test]
+fn a_close_holds_power_past_the_shutdown_count() {
+    let mut s = session();
+    power_fields(&mut s, 130);
+    s.request_close().unwrap();
+    assert_eq!(power_fields(&mut s, 60), (0..40).collect::<Vec<_>>());
 }
 
 #[test]

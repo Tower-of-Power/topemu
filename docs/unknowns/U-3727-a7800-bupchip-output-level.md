@@ -4,7 +4,7 @@ component: "BupChip, Souper cartridge audio"
 question: "How does the BupChip turn the 16-bit stereo mix of its engine into 10-bit mono, and how loud is the result against the TIA at the console audio output?"
 impact: medium
 impact_note: "The balance between music and sound effects is audible all the time."
-filed_from: "[BupChip specification](../specs/a7800/bupchip.md) (issue #1746)"
+filed_from: "[BupChip specification](../../crates/top-a7800/src/bupchip/mod.rs) (issue #1746)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3727 — BupChip output format and level against the TIA
@@ -35,4 +35,4 @@ Record a cartridge with the factory knob position at the audio output: one BupCh
 
 ## Current implementation choice
 
-None yet. The specification proposes: the average of both sides at unity, 16 bits, with the TIA at the level it has on every other cartridge.
+[The implementation](../../crates/top-a7800/src/bupchip/mod.rs) uses the average of both sides at unity, 16 bits, with the TIA at the level it has on every other cartridge.

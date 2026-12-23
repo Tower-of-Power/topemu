@@ -413,10 +413,58 @@ const fn table() -> [Instruction; 65536] {
 }
 static TABLE: [Instruction; 65536] = table();
 const _: () = assert!(core::mem::size_of_val(&TABLE) == 64 * 1024);
+#[inline]
 #[must_use]
 pub const fn decode(word: u16) -> Instruction {
     TABLE[word as usize]
 }
+/// Facts the Play dispatch asks about every instruction, one bit each.
+pub(crate) mod class {
+    pub const REGISTER: u8 = 1;
+    pub const BRANCH: u8 = 2;
+    pub const LOAD: u8 = 4;
+    pub const STORE: u8 = 8;
+    pub const SYSTEM_TRANSFER: u8 = 16;
+}
+
+const fn class_of(op: Instruction) -> u8 {
+    let mut bits = 0;
+    if crate::isa::register_only(op) {
+        bits |= class::REGISTER;
+    }
+    if crate::isa::branch(op) {
+        bits |= class::BRANCH;
+    }
+    if crate::isa::Load::decode(op).is_some() {
+        bits |= class::LOAD;
+    }
+    if crate::isa::store(op) {
+        bits |= class::STORE;
+    }
+    if system_transfer(op) {
+        bits |= class::SYSTEM_TRANSFER;
+    }
+    bits
+}
+
+// Every decoded instruction appears in TABLE, so walking the words fills
+// every row that a lookup can reach.
+static CLASS: [u8; 256] = {
+    let mut rows = [0; 256];
+    let mut i = 0;
+    while i < TABLE.len() {
+        let op = TABLE[i];
+        rows[op as usize] = class_of(op);
+        i += 1;
+    }
+    rows
+};
+
+#[inline]
+pub(crate) const fn classes(op: Instruction) -> u8 {
+    CLASS[op as usize]
+}
+
 pub(crate) const fn system_transfer(op: Instruction) -> bool {
     matches!(
         op,
@@ -453,4 +501,17 @@ pub(crate) const fn product(op: Instruction) -> bool {
         op,
         I::Mulu | I::Muls | I::Mul | I::Dmulu | I::Dmuls | I::Macw | I::Macl
     )
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+
+    #[test]
+    fn class_rows_answer_the_same_as_their_predicates() {
+        for word in 0..=u16::MAX {
+            let op = decode(word);
+            assert_eq!(classes(op), class_of(op), "{word:04x}");
+        }
+    }
 }

@@ -39,6 +39,15 @@ pub trait DebugObserver {
     fn is_noop_play(&self) -> bool {
         false
     }
+    /// Whether this observer ignores every hook that fires per clock edge, bus
+    /// strobe, CPU cycle, instruction or execute check. A run reads it once, at
+    /// its start, and then skips those hooks; samples, PCM, video spans and
+    /// requested raster events still arrive. The answer must hold for the whole
+    /// run. Only an observer without those hooks may return `true`, and a
+    /// wrapper forwards the answer of the observer inside it.
+    fn is_quiet(&self) -> bool {
+        false
+    }
     /// Whether the observer consumes passive raster events.
     fn wants_raster_events(&self) -> bool {
         false
@@ -190,6 +199,10 @@ impl DebugObserver for () {
     fn is_noop_play(&self) -> bool {
         true
     }
+
+    fn is_quiet(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Default)]
@@ -217,6 +230,10 @@ struct VideoObserver<'a> {
 }
 
 impl DebugObserver for VideoObserver<'_> {
+    fn is_quiet(&self) -> bool {
+        self.inner.is_quiet()
+    }
+
     fn wants_raster_events(&self) -> bool {
         self.inner.wants_raster_events()
     }
@@ -524,6 +541,10 @@ impl Composition for Snes {
 struct ExecObserver<'a, 'b, X: Exec>(&'a mut Execution<'b, X>);
 
 impl<X: Exec> DebugObserver for ExecObserver<'_, '_, X> {
+    fn is_quiet(&self) -> bool {
+        !X::OBSERVED
+    }
+
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
         if X::OBSERVED
             && let Some(event) = super::logical_access(beat)
@@ -616,13 +637,14 @@ impl Machine {
         at: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
+        quiet: bool,
         suppress: &mut Option<(Time, u16)>,
     ) -> Option<(StopReasons, bool)> {
         let (Some(nec), Some(scalars)) = (&mut self.nec_dsp, &mut self.state.nec_dsp) else {
             return None;
         };
         let budget = instruction_budget(self.board, scalars.chip, scalars.epoch_master, at)?;
-        let trace = obs.wants_trace();
+        let trace = !quiet && obs.wants_trace();
         let debugging = request.nec_step || !request.nec_pcs.is_empty() || trace;
         while scalars.retired < budget {
             if !debugging && nec.is_rqm_self_loop(&scalars.core, &self.cart.sram) {
@@ -630,7 +652,7 @@ impl Machine {
                 break;
             }
             let pc = scalars.core.pc;
-            if request.nec_pcs.contains(&pc) || obs.nec_execute(pc) {
+            if request.nec_pcs.contains(&pc) || (!quiet && obs.nec_execute(pc)) {
                 if *suppress == Some((at, pc)) {
                     *suppress = None;
                 } else {
@@ -666,20 +688,21 @@ impl Machine {
         at: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
+        quiet: bool,
         suppress: &mut Option<(Time, u32)>,
     ) -> Option<(StopReasons, bool)> {
         let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4) else {
             return None;
         };
         let budget = cx4_cycle_budget(self.board, scalars.epoch_master, at)?;
-        let trace = obs.wants_trace();
+        let trace = !quiet && obs.wants_trace();
         while scalars.cycles < budget {
             if scalars.core.is_completely_idle() {
                 scalars.cycles = budget;
                 break;
             }
             if let Some(pc) = scalars.core.pending_pc()
-                && (request.cx4_pcs.contains(&pc) || obs.cx4_execute(pc))
+                && (request.cx4_pcs.contains(&pc) || (!quiet && obs.cx4_execute(pc)))
             {
                 if *suppress == Some((at, pc)) {
                     *suppress = None;
@@ -718,6 +741,7 @@ impl Machine {
         at: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
+        quiet: bool,
         suppress: &mut Option<(Time, u32)>,
     ) -> Option<(StopReasons, bool)> {
         let (Some(st018), Some(s)) = (&mut self.st018, &mut self.state.st018) else {
@@ -726,10 +750,10 @@ impl Machine {
         // At a canonical cut this is the first unprocessed master edge,
         // including a cut in the APU domain between two master edges.
         let budget = self.state.master;
-        let trace = obs.wants_trace();
+        let trace = !quiet && obs.wants_trace();
         while s.runnable(budget) {
             let pc = s.pc()?;
-            if (request.st018_pcs.contains(&pc) || obs.st018_execute(pc))
+            if (request.st018_pcs.contains(&pc) || (!quiet && obs.st018_execute(pc)))
                 && *suppress != Some((at, pc))
             {
                 return Some((
@@ -917,6 +941,10 @@ impl Machine {
     ) -> (Time, StopReasons, bool, Option<Msu1ReadError>) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
+        // An unobserved run of a board that `play_fast` refuses comes through
+        // here too, so the hooks that fire per edge must cost it no call.
+        let quiet = obs.is_quiet();
+        let watched = !quiet || !request.is_empty();
         let voice_mask = obs.audio_voice_mask();
         let mut monitor = (voice_mask != u8::MAX).then(|| {
             let held = self
@@ -926,7 +954,7 @@ impl Machine {
             top_audio::SnesMixer::from_hold(self.state.mixer.index(), held)
         });
         let mut capture_spc = obs.wants_spc_capture();
-        let trace = obs.wants_trace();
+        let trace = !quiet && obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
         let mut raster_events = obs.wants_raster_events().then(alloc::vec::Vec::new);
         let mut nec_suppress = request
@@ -953,22 +981,26 @@ impl Machine {
                 && self.state.reset == Some(self.state.master);
             if !resetting_now
                 && let Some((nec_reasons, nec_pending)) =
-                    self.advance_nec_to(at, request, obs, &mut nec_suppress)
+                    self.advance_nec_to(at, request, obs, quiet, &mut nec_suppress)
             {
                 return (at, nec_reasons, nec_pending, None);
             }
             if !resetting_now
                 && let Some((cx4_reasons, cx4_pending)) =
-                    self.advance_cx4_to(at, request, obs, &mut cx4_suppress)
+                    self.advance_cx4_to(at, request, obs, quiet, &mut cx4_suppress)
             {
                 return (at, cx4_reasons, cx4_pending, None);
             }
             if let Some((reasons, pending)) =
-                self.advance_st018_to(at, request, obs, &mut st018_suppress)
+                self.advance_st018_to(at, request, obs, quiet, &mut st018_suppress)
             {
                 return (at, reasons, pending, None);
             }
-            let mut reasons = self.pending_reasons(master, apu, request, &*obs);
+            let mut reasons = if watched {
+                self.pending_reasons(master, apu, request, &*obs)
+            } else {
+                StopReasons::default()
+            };
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
                 if reasons.master == resume.reasons.master {
                     reasons.master = None;
@@ -1027,7 +1059,9 @@ impl Machine {
             let mut apu_instruction_retired = None;
             let mut apu_access = None;
             if apu {
-                obs.edge(apu_at);
+                if !quiet {
+                    obs.edge(apu_at);
+                }
                 let apu_role = if trace {
                     self.apu.smp.cpu().next_cycle_role()
                 } else {
@@ -1071,7 +1105,9 @@ impl Machine {
                 }
                 self.sync_dsp_mute(audio, apu_at, obs, monitor.as_mut());
                 if let Some(cycle) = cycle {
-                    obs.apu_cycle(apu_at, cycle);
+                    if !quiet {
+                        obs.apu_cycle(apu_at, cycle);
+                    }
                     if let Some(pc) = event_pc
                         && let Some(event) = self.spc_port_event(apu_at, cycle, pc)
                     {
@@ -1113,35 +1149,34 @@ impl Machine {
                         && cycle.pins.addr & 1 == 1
                         && cycle.finishing()
                 });
-                obs.edge(master_at);
-                if let Some(cycle) = self.tick_sa1(edge) {
+                if !quiet {
+                    obs.edge(master_at);
+                }
+                if let Some(cycle) = self.tick_sa1(edge)
+                    && !quiet
+                {
                     obs.sa1_cycle(master_at, cycle);
                 }
                 let mut pixels = EdgePixels::default();
+                let mut strobe = |beat: BusBeat| {
+                    obs.bus(beat);
+                    if trace
+                        && !beat.dma
+                        && beat.kind == Some(CycleKind::ValidProgramFetch)
+                        && let Some(cycle) = prev_cycle
+                    {
+                        obs.cpu_fetch(beat.at, beat.address, beat.data, cycle.pins, prev_regs);
+                    }
+                    if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
+                        access = Some(beat);
+                    }
+                };
                 self.tick_master_video(
                     edge,
                     &mut BoardBus {
                         faults: faults.as_deref_mut(),
                         events: raster_events.as_mut(),
-                        strobe: &mut |beat| {
-                            obs.bus(beat);
-                            if trace
-                                && !beat.dma
-                                && beat.kind == Some(CycleKind::ValidProgramFetch)
-                                && let Some(cycle) = prev_cycle
-                            {
-                                obs.cpu_fetch(
-                                    beat.at,
-                                    beat.address,
-                                    beat.data,
-                                    cycle.pins,
-                                    prev_regs,
-                                );
-                            }
-                            if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
-                                access = Some(beat);
-                            }
-                        },
+                        strobe: (!quiet).then_some(&mut strobe as &mut dyn FnMut(BusBeat)),
                     },
                     &mut pixels,
                     hooks,
@@ -1225,7 +1260,7 @@ impl Machine {
                 let mut reasons = self.pending_reasons(master, apu, request, &*obs);
                 let mut pending = reasons != StopReasons::default();
                 if let Some((st018, st018_pending)) =
-                    self.advance_st018_to(cut, request, obs, &mut st018_suppress)
+                    self.advance_st018_to(cut, request, obs, quiet, &mut st018_suppress)
                 {
                     reasons.st018_pc = st018.st018_pc;
                     reasons.st018_instruction_retired = st018.st018_instruction_retired;
@@ -1248,18 +1283,18 @@ impl Machine {
         }
         if target != SnesTimebase::TERMINAL
             && let Some((nec_reasons, nec_pending)) =
-                self.advance_nec_to(target, request, obs, &mut nec_suppress)
+                self.advance_nec_to(target, request, obs, quiet, &mut nec_suppress)
         {
             return (target, nec_reasons, nec_pending, None);
         }
         if target != SnesTimebase::TERMINAL
             && let Some((cx4_reasons, cx4_pending)) =
-                self.advance_cx4_to(target, request, obs, &mut cx4_suppress)
+                self.advance_cx4_to(target, request, obs, quiet, &mut cx4_suppress)
         {
             return (target, cx4_reasons, cx4_pending, None);
         }
         if let Some((reasons, pending)) =
-            self.advance_st018_to(target, request, obs, &mut st018_suppress)
+            self.advance_st018_to(target, request, obs, quiet, &mut st018_suppress)
         {
             return (target, reasons, pending, None);
         }

@@ -274,7 +274,8 @@ impl NgpSession {
             return Ok(None);
         };
         if ring.ends_at(cut) {
-            return Ok(None);
+            // The field captured itself. The worker still wants its bytes.
+            return Ok(ring.latest_capture());
         }
         ring.capture(
             &mut self.system,
@@ -282,11 +283,6 @@ impl NgpSession {
             (cut.edge, len),
             None,
         )
-    }
-
-    /// The latest capture's bytes, for a worker to compress.
-    pub fn take_rewind_capture(&mut self) -> Option<RewindCapture> {
-        self.states.rewind.as_ref()?.latest_capture()
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {

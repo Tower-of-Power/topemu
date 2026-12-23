@@ -8,9 +8,10 @@ use alloc::{
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
-    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
-    JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
-    Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
+    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt, JagSaveDevice,
+    JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe,
+    ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
+    StepUnit, Time,
 };
 use top_probe::listing;
 
@@ -441,11 +442,21 @@ impl Probe for JagSession {
 
     fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
         self.admit_timing_debugger(page.is_some())?;
-        if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
+        if matches!(page, Some(JagDeviceCapture::Cd | JagDeviceCapture::CdBios))
+            && self.jag_devices() != Some(true)
+        {
             return Err(DebugError::Unsupported);
         }
         self.set_device_capture(page);
         Ok(())
+    }
+
+    fn jag_ext(&self) -> Option<&dyn JagProbeExt> {
+        Some(self)
+    }
+
+    fn jag_ext_mut(&mut self) -> Option<&mut dyn JagProbeExt> {
+        Some(self)
     }
 
     fn jag_audio_view(&self) -> Option<JagAudioView> {
