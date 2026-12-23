@@ -9,7 +9,7 @@ use crate::{
     alu,
     bus::{Access, Bus},
     state::{PORT_BASE, SHORT_CALL_BASE, Sm85, Standby, flag},
-    table::{Entry, Evidence, Mnemonic, Shape, TABLE, pair_register},
+    table::{Entry, Evidence, Mnemonic, Mode, Shape, TABLE, pair_register},
 };
 
 /// What a call to [`Sm85::step`] did.
@@ -82,6 +82,20 @@ impl Sm85 {
             self.store(bus, address, outcome.value, access);
         }
         true
+    }
+
+    /// Read a word of the register file: the high byte is at the lower
+    /// address \[1] Fig. 1.
+    fn load_pair<B: Bus>(&self, bus: &mut B, address: u16, access: Access) -> u16 {
+        let high = self.load(bus, address, access);
+        let low = self.load(bus, address.wrapping_add(1), access);
+        u16::from_be_bytes([high, low])
+    }
+
+    fn store_pair<B: Bus>(&mut self, bus: &mut B, address: u16, value: u16, access: Access) {
+        let [high, low] = value.to_be_bytes();
+        self.store(bus, address, high, access);
+        self.store(bus, address.wrapping_add(1), low, access);
     }
 
     /// Returns false, having changed nothing but the program counter, for
@@ -213,6 +227,134 @@ impl Sm85 {
                     value & !mask
                 };
                 self.store(bus, file, value, Access::File);
+            }
+            // INCW and DECW change no flag here (`inferred`, U-4423).
+            (M::Incw | M::Decw, S::FilePair) => {
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.load_pair(bus, file, Access::File);
+                let value = if entry.mnemonic == M::Incw {
+                    value.wrapping_add(1)
+                } else {
+                    value.wrapping_sub(1)
+                };
+                self.store_pair(bus, file, value, Access::File);
+            }
+            (M::Pushw, S::FilePair) => {
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.load_pair(bus, file, Access::File);
+                self.push_word(bus, value);
+            }
+            (M::Popw, S::FilePair) => {
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.pop_word(bus);
+                self.store_pair(bus, file, value, Access::File);
+            }
+            (M::Exts, S::FilePair) => {
+                // The low byte's sign fills the high byte (`inferred` from
+                // "sign-extend" on a pair, U-4423).
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let low = self.load(bus, file.wrapping_add(1), Access::File);
+                let high = if low & 0x80 == 0 { 0 } else { 0xff };
+                self.store(bus, file, high, Access::File);
+            }
+            (M::Movw, S::FilePairPair) => {
+                let src = u16::from(self.fetch(bus, Access::Operand));
+                let dst = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.load_pair(bus, src, Access::File);
+                self.store_pair(bus, dst, value, Access::File);
+            }
+            (M::Movw, S::FilePairImm16) => {
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.fetch_word(bus);
+                self.store_pair(bus, file, value, Access::File);
+            }
+            (M::Movm, S::Masked { immediate }) => {
+                // dst = (dst AND mask) OR src [1] p. 134.
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let mask = self.fetch(bus, Access::Operand);
+                let third = self.fetch(bus, Access::Operand);
+                let src = if immediate {
+                    third
+                } else {
+                    self.load(bus, u16::from(third), Access::File)
+                };
+                let value = (self.load(bus, file, Access::File) & mask) | src;
+                self.store(bus, file, value, Access::File);
+            }
+            (M::Btst, S::FileImm) => {
+                // AND for the flags only [1] p. 135. Z and S follow the
+                // result; whether B is involved is not documented (U-4423).
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let mask = self.fetch(bus, Access::Operand);
+                let value = self.load(bus, file, Access::File);
+                let Some(outcome) = alu::byte(M::And, value, mask, self.state.registers.ps1) else {
+                    return false;
+                };
+                self.state.registers.ps1 = outcome.ps1;
+            }
+            (operation, S::FilePairPair) => {
+                let src_file = u16::from(self.fetch(bus, Access::Operand));
+                let dst_file = u16::from(self.fetch(bus, Access::Operand));
+                let src = self.load_pair(bus, src_file, Access::File);
+                let dst = self.load_pair(bus, dst_file, Access::File);
+                // DIV shares this shape and is not written: its operand
+                // widths are ambiguous in the data book (U-4423).
+                let Some(outcome) = alu::word(operation, dst, src, self.state.registers.ps1) else {
+                    return false;
+                };
+                self.state.registers.ps1 = outcome.ps1;
+                if outcome.store {
+                    self.store_pair(bus, dst_file, outcome.value, Access::File);
+                }
+            }
+            (operation, S::File) => {
+                let file = u16::from(self.fetch(bus, Access::Operand));
+                let value = self.load(bus, file, Access::File);
+                let Some((value, ps1)) = alu::unary(operation, value, self.state.registers.ps1)
+                else {
+                    return false;
+                };
+                self.state.registers.ps1 = ps1;
+                self.store(bus, file, value, Access::File);
+            }
+            (operation, S::RegMemory { store }) => {
+                let operand = self.fetch(bus, Access::Operand);
+                let pointer = self.register_address(operand & 7);
+                let register = self.register_address((operand >> 3) & 7);
+                let mode = Mode::from_operand(operand);
+                // R0 cannot index [1] p. 77. What the encoding does then
+                // is not documented (U-4422).
+                if mode == Mode::Indexed && operand & 7 == 0 {
+                    return false;
+                }
+                let base = self.load(bus, pointer, Access::Register);
+                // The pointer is one byte, so the target is in page zero
+                // [1] Table 2, and the index wraps inside it.
+                let target = match mode {
+                    Mode::Indirect => base,
+                    Mode::PostIncrement => {
+                        self.store(bus, pointer, base.wrapping_add(1), Access::Register);
+                        base
+                    }
+                    Mode::PreDecrement => {
+                        let moved = base.wrapping_sub(1);
+                        self.store(bus, pointer, moved, Access::Register);
+                        moved
+                    }
+                    Mode::Indexed => base.wrapping_add(self.fetch(bus, Access::Operand)),
+                };
+                let target = u16::from(target);
+                if operation != M::Mov {
+                    let src = self.load(bus, target, Access::Data);
+                    return self.alu_at(bus, operation, register, Access::Register, src);
+                }
+                if store {
+                    let value = self.load(bus, register, Access::Register);
+                    self.store(bus, target, value, Access::Data);
+                } else {
+                    let value = self.load(bus, target, Access::Data);
+                    self.store(bus, register, value, Access::Register);
+                }
             }
             (operation, S::RegReg) => {
                 let operand = self.fetch(bus, Access::Operand);
