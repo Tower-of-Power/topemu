@@ -22,8 +22,7 @@ class `OpenFirmware`.
 | Reset, cause decode, overlay exit | §7.2, board notes 1 and 8 | Done |
 | Cold hardware state: interrupt enables, `AUDOUT`, `HDELAY`, `MSYSBits` | §8 | Done for the values our specifications give |
 | `MCTL` refresh bits, `SLTIME`, `ADBIO` pins, video encoder, display list | §8.1 to §8.3 | **Owed.** Stock values are U-3817 and U-3818; the ROM leaves the reset values |
-| Resident service table at `0x200`, 11 slots | §6 | Done. Slots 3 and 4 answer "unknown tag" for every tag |
-| Answers for tags `0x10001` and `0x30002`, result of slots 7 to 9 | §6 | **Owed**, [U-3889](../../docs/unknowns/U-3889-tdo-resident-service-reply-form.md) |
+| Resident service table at `0x200`, 11 slots | §6 | Done. Slot 3 answers 60 for tag `0x10001` and 0 for tag `0x30002`, and "unknown tag" for the others, as slot 4 does for every tag. Slots 7 to 9 return 0 |
 | Low words `0x28`, `0x2C`, `0x30`, `0x38` | §5.4 | Done |
 | Kernel entry, boot form by kernel version | §5.1 to §5.3 | Done as the routine `enter_kernel`. Nothing calls it yet |
 | Loader: file lists, structural checks, placement of fixed and relocatable systems, clearing, entry | §4.1 to §4.4, §4.7 | Done as the routine `load_system`, which works on components already in memory. Nothing in the ROM calls it yet; the tests enter it through a patched copy. Owed: the name check of a relocatable system |
@@ -78,7 +77,7 @@ for 2 MiB of DRAM only.
 The block between `res_start` and `res_end` is copied to `0x200` at cold boot
 and stays there for the session. It holds the service table, the services,
 the ROM's empty record table, the boot data, a 132-byte label buffer and a
-2 KiB stack. It ends at `0xB14`, below the `0xD800` limit of fixed kernels
+2 KiB stack. It ends at `0xB34`, below the `0xD800` limit of fixed kernels
 (§4.3). Its code is position independent.
 
 ## Build

@@ -98,7 +98,7 @@ res_start:
         b       res_dipir               @ slot 0: DIPIR entry
         b       res_valid               @ slot 1: check signature
         b       res_valid               @ slot 2: general signature check
-        b       res_default             @ slot 3: query system information
+        b       res_query               @ slot 3: query system information
         b       res_default             @ slot 4: set system information
         b       res_zero                @ slot 5: software sector correction
         .word   11                      @ slot 6: number of slots (data)
@@ -122,15 +122,26 @@ res_valid:
         mov     r0, #1
         mov     pc, lr
 
-@ Slots 3 and 4. 0xFFFFFFFF is "unknown tag": the kernel uses its defaults
-@ (spec 6). Owed: the answers for tags 0x10001 and 0x30002, whose reply form
-@ the spec does not give (U-3889).
+@ Slot 3 (spec 6): tag in R0, and the answer in R0. Two tags get an answer of
+@ this ROM: the field frequency is 60, and there is no ROM filesystem (0 is a
+@ real answer here). Neither writes the buffer. Only R0 changes.
+res_query:
+        sub     r0, r0, #0x10000
+        cmp     r0, #1                  @ tag 0x10001: field frequency
+        moveq   r0, #60
+        moveq   pc, lr
+        sub     r0, r0, #0x20000
+        cmp     r0, #2                  @ tag 0x30002: ROM filesystem
+        moveq   r0, #0
+        moveq   pc, lr
+@ Every other tag, and slot 4: 0xFFFFFFFF is "unknown tag", and the kernel
+@ uses its default (spec 6).
 res_default:
         mvn     r0, #0
         mov     pc, lr
 
 @ Slot 5: the drive of the first target corrects sectors itself (spec 6).
-@ Slots 7 to 9: the open ROM holds no components (U-3889 for the result).
+@ Slots 7 to 9: the open ROM holds no components, and 0 says so (spec 6).
 res_zero:
         mov     r0, #0
         mov     pc, lr
