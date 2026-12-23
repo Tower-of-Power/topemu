@@ -779,6 +779,25 @@ mod source_reuse_tests {
     use super::*;
     use top_gfx::Picture;
 
+    /// A surface in memory has no display to wait for. No interval is
+    /// granted and a presentation reports no swap plan, so a shell
+    /// validates no cadence from it and keeps its timer (issue 1011).
+    #[test]
+    fn a_surface_in_memory_reports_no_swap_plan() {
+        let mut backend = SdlBackend::default();
+        backend
+            .configure_surface(&SurfaceConfig { size: [2, 2] })
+            .unwrap();
+        assert!(!backend.caps().vsync.contains(&Vsync::On));
+        assert!(!backend.prepare_vsync(1));
+        assert_eq!(backend.synced_present(), None);
+        let frame = backend.begin_frame().unwrap();
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        assert_eq!(backend.synced_present(), None);
+    }
+
     #[test]
     fn same_format_frames_share_the_source_texture_until_surface_retirement() {
         let mut backend = SdlBackend::default();
