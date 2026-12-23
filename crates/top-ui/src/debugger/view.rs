@@ -47,6 +47,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_audio)
     }
 
+    /// Whether the Guest faults page is visible.
+    #[must_use]
+    pub fn guest_faults(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::guest_faults)
+    }
+
     /// Whether the Jaguar arbitration timeline is visible.
     #[must_use]
     pub fn jag_bus_timeline(&self) -> bool {
@@ -210,6 +218,7 @@ impl ViewRequest {
         View {
             tool_panels: super::tools::panels(probe),
             a5200_video_tracking: probe.a5200_video_tracking(),
+            fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -348,6 +357,8 @@ pub struct View {
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
     a5200_video_tracking: Option<bool>,
+    /// See [`Self::fault_switch`].
+    fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -384,6 +395,13 @@ pub struct View {
 }
 
 impl View {
+    /// The command that starts or stops the guest-fault detectors, for a session that
+    /// runs them only while the Guest faults page is open.
+    #[must_use]
+    pub const fn fault_switch(&self) -> Option<fn(bool) -> top_host_api::WorkspaceCommand> {
+        self.fault_switch
+    }
+
     /// Whether this workspace offers Jaguar capture tools.
     #[must_use]
     pub fn jag_capture_supported(&self) -> bool {

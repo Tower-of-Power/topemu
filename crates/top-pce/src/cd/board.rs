@@ -444,7 +444,7 @@ enum SuperGate {
     Enabled = 2,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct SuperState {
     #[id(1)]
     provider: u8,
@@ -452,7 +452,20 @@ pub struct SuperState {
     gate: SuperGate,
 }
 
+impl Default for SuperState {
+    fn default() -> Self {
+        Self::ABSENT
+    }
+}
+
 impl SuperState {
+    /// A board without the extension RAM. [`SuperRam::new`] states the
+    /// power-on gate of each fitted provider.
+    const ABSENT: Self = Self {
+        provider: 0,
+        gate: SuperGate::Locked,
+    };
+
     pub const fn present(self) -> bool {
         self.provider != 0
     }
