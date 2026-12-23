@@ -474,7 +474,7 @@ fn the_identity_cache_follows_the_chain() {
     let run = |bytes: &[u8]| {
         let pack = fixture.pack("pack", base, &tables, &[("a.bin", bytes)]);
         let passes = AtomicU32::new(0);
-        let progress = |done, total| {
+        let progress = |done: u32, total: u32| {
             if done == total {
                 passes.fetch_add(1, Ordering::Relaxed);
             }
@@ -516,7 +516,7 @@ fn a_cooked_and_a_raw_image_do_not_share_a_cache_entry() {
         ..StreamOptions::default()
     };
     let options = ImportOptions::new();
-    let run = |name, streaming| {
+    let run = |name: &str, streaming: &StreamOptions| {
         let disc = stream_disc(&dir.join(name), &options, &StreamOptions::default()).unwrap();
         let tables = table(1, "mode1", "a.bin");
         let pack = fixture.pack(

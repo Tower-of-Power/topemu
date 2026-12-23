@@ -21,7 +21,7 @@ pub struct OverlayError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OverlayProblem {
     /// A file of the pack cannot be read.
-    Pack(PackError),
+    Pack(Box<PackError>),
     /// The disc beneath cannot be read, or the work was cancelled.
     Disc(DiscError),
     /// A graphics pack.

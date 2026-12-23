@@ -92,7 +92,9 @@ use super::{
     model::{BuiltDisc, BuiltTrack},
     stream::{DataTrackHasher, DataTrackHashes},
 };
-use crate::pack::{Body, GameIdentity, Overlay, Pack, PackDigest, SectorMode, SectorRange};
+use crate::pack::{
+    Body, GameIdentity, Overlay, Pack, PackDigest, PackError, SectorMode, SectorRange,
+};
 
 /// Absolute frame of sector 0 of the program area.
 const PROGRAM: u32 = 150;
@@ -222,6 +224,17 @@ struct Chain<'a> {
 /// A problem and the manifest line it comes from.
 type Fault = (Option<u32>, OverlayProblem);
 
+/// A fault of no line in particular.
+fn whole(problem: impl Into<OverlayProblem>) -> Fault {
+    (None, problem.into())
+}
+
+impl From<PackError> for OverlayProblem {
+    fn from(error: PackError) -> Self {
+        Self::Pack(Box::new(error))
+    }
+}
+
 impl From<DiscError> for OverlayProblem {
     fn from(error: DiscError) -> Self {
         Self::Disc(error)
@@ -256,10 +269,9 @@ impl<'a> Chain<'a> {
     fn apply(&mut self, disc: ResidentDisc, pack: &mut Pack) -> Result<ResidentDisc, Fault> {
         let (ranges, expected) = sectors_form(pack, disc.fingerprint())?;
         let built = timeline(disc.manifest());
-        let unreadable = |error| (None, OverlayProblem::Pack(error));
-        let digest = pack.digest().map_err(unreadable)?;
+        let digest = pack.digest().map_err(whole)?;
         let layer = self.load(pack, &ranges, &built, disc.toc())?;
-        if pack.digest().map_err(unreadable)? != digest {
+        if pack.digest().map_err(whole)? != digest {
             return Err((None, OverlayProblem::Changed));
         }
         self.digests.push(digest);
@@ -270,9 +282,7 @@ impl<'a> Chain<'a> {
             layer,
             identity: Identity::default(),
         };
-        layered.identity = self
-            .identity(&layered, &built)
-            .map_err(|error| (None, error.into()))?;
+        layered.identity = self.identity(&layered, &built).map_err(whole)?;
         let found = layered.identity.fingerprint;
         if let Some(expected) = expected.filter(|expected| *expected != found) {
             return Err((None, OverlayProblem::Result { found, expected }));
@@ -285,7 +295,7 @@ impl<'a> Chain<'a> {
             .with_frame_source(layered.clone())
             .ok_or_else(|| {
                 let error = DiscError::new(ErrorKind::InvalidTimeline, "invalid overlay source");
-                (None, error.into())
+                whole(error)
             })?;
         if evidence {
             toc = toc.with_evidence(layered);
@@ -305,11 +315,11 @@ impl<'a> Chain<'a> {
     ) -> Result<Layer, Fault> {
         let mut layer = Layer::new();
         for range in ranges {
-            let fault = |problem| (Some(range.line), problem);
-            ensure_running(self.options).map_err(|error| (None, error.into()))?;
+            let fault = |problem: OverlayProblem| (Some(range.line), problem);
+            ensure_running(self.options).map_err(whole)?;
             let length = pack
                 .read_with(&range.file, |_, length| Ok(length))
-                .map_err(|error| fault(OverlayProblem::Pack(error)))?;
+                .map_err(|error| fault(error.into()))?;
             let frames = extent(range, length, built).map_err(fault)?;
             let bytes = u64::from(frames.end - frames.start) * SECTOR as u64;
             self.room = self.room.checked_sub(bytes).ok_or_else(|| {
@@ -338,7 +348,7 @@ impl<'a> Chain<'a> {
                 }
                 Ok(())
             })
-            .map_err(|error| fault(OverlayProblem::Pack(error)))?;
+            .map_err(|error| fault(error.into()))?;
         }
         Ok(layer)
     }
@@ -481,7 +491,7 @@ fn framed(reader: &mut dyn Read, mode: SectorMode, frame: u32) -> io::Result<Rep
         }
         SectorMode::Raw => {
             let mut raw = Box::new([0; SECTOR]);
-            reader.read_exact(&mut *raw)?;
+            reader.read_exact(raw.as_mut_slice())?;
             Replaced {
                 raw,
                 main: MainChannelEvidence::SuppliedRaw,

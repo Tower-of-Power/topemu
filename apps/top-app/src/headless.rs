@@ -499,6 +499,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 region,
                 overlays,
             } => {
+                let disc = base.join(disc);
                 let overlays: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
                 self.open_disc_boot(
                     Some(&base.join(bios)),
@@ -507,7 +508,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     profile,
                     config,
                     region,
-                    Some((&base.join(disc), &overlays)),
+                    Some((disc.as_path(), overlays.as_slice())),
                 )
             }
             Action::OpenMegaCd {

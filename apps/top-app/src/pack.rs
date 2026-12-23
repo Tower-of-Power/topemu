@@ -66,13 +66,9 @@ pub(crate) fn overlay(
     }
     let disc = top_content::overlay_disc(disc, &mut packs, options, streaming)
         .map_err(|error| io::Error::other(printable(&error.to_string())))?;
-    let identity: String = disc
-        .fingerprint()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let identity = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
     // Standard output belongs to the transcript of a headless run.
-    eprintln!("result {}: {identity}", disc.manifest().provenance.schema);
+    eprintln!("result {}: {identity:x}", disc.manifest().provenance.schema);
     Ok(disc)
 }
 
