@@ -455,7 +455,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
-    "crates/top-arm/src/gba/mod.rs": {"Continuation"},
     "crates/top-audio/src/pce.rs": {"PceMixState"},
     "crates/top-audio/src/pcm.rs": {"StereoBox"},
     "crates/top-audio/src/snes.rs": {"SnesMixer"},
