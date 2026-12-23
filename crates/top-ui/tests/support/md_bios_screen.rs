@@ -69,6 +69,7 @@ fn pick(chosen: Option<usize>, value: &str, scene: &str) -> Vec<SettingsEdit> {
         draw(vec![open.click(Role::Button, value)]);
         // The menu is closed and has the focus again.
         let after = draw(vec![]);
+        assert!(after.find(Role::Button, LABELS[0]).is_none());
         assert_eq!(after.tree.focus, after.node(Role::ComboBox, MENU).0);
     })
 }
@@ -93,10 +94,12 @@ fn with_page(
         ..Gallery::default()
     };
     let mut window = SettingsWindow::default();
+    let mut opened = false;
     let mut draw = |events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
             let opener = ui.button("Open");
-            if !window.is_open() {
+            // Once: a script that closes the window by mistake must fail.
+            if !std::mem::replace(&mut opened, true) {
                 window.open_bios_for(&opener, System::MegaDrive);
             }
             window.show(ui, &model);
@@ -155,9 +158,10 @@ fn the_focus_returns_after_a_candidate_menu_closes() {
         let edits = with_page(&bios, |draw| {
             let closed = draw(vec![]);
             draw(vec![closed.click(Role::ComboBox, CANDIDATES)]);
-            draw(vec![]);
+            draw(vec![]).node(Role::Button, "Synthetic 0");
             draw(press(Key::Escape).into());
             let cancelled = draw(vec![]);
+            assert!(cancelled.find(Role::Button, "Synthetic 0").is_none());
             let menu = cancelled.node(Role::ComboBox, CANDIDATES).0;
             assert_eq!(cancelled.tree.focus, menu, "Escape");
 
@@ -165,6 +169,7 @@ fn the_focus_returns_after_a_candidate_menu_closes() {
             let open = draw(vec![]);
             draw(vec![open.click(Role::Button, "Synthetic 0")]);
             let after = draw(vec![]);
+            assert!(after.find(Role::Button, "Synthetic 0").is_none());
             assert_eq!(after.tree.focus, after.node(back.0, back.1).0, "{files}");
         });
         assert!(
@@ -173,4 +178,19 @@ fn the_focus_returns_after_a_candidate_menu_closes() {
             "{edits:?}"
         );
     }
+}
+
+#[test]
+fn escape_closes_the_image_menu_and_returns_the_focus() {
+    let bios = page(None);
+    let edits = with_page(&bios, |draw| {
+        let closed = draw(vec![]);
+        draw(vec![closed.click(Role::ComboBox, MENU)]);
+        draw(vec![]).node(Role::Button, LABELS[0]);
+        draw(press(Key::Escape).into());
+        let after = draw(vec![]);
+        assert!(after.find(Role::Button, LABELS[0]).is_none());
+        assert_eq!(after.tree.focus, after.node(Role::ComboBox, MENU).0);
+    });
+    assert!(edits.is_empty(), "{edits:?}");
 }

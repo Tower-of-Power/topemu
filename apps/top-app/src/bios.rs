@@ -1159,7 +1159,7 @@ fn page_with_sms_rows(
             };
             if let Some(dump) = dump {
                 if let Err(error) = dump.check_cd_supported() {
-                    row.status = format!("Unavailable · {} · {error}", name(&dump.path));
+                    row.status = format!("Unavailable · {} · {error}", dump.path.display());
                     row.warning = true;
                 } else {
                     let identity = dump

@@ -121,12 +121,15 @@ pub(super) fn draw_rows(
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     }
     let mut rule_shown = false;
+    let widths = file_button_widths(ui);
+    let gap = ui.spacing().item_spacing.x;
+    let reserved = widths[0] + widths[1] + 2. * gap;
     for (index, row) in model.rows.iter().enumerate() {
         // The slot's name by its stable key (UX-B3), else the row's English.
         let label = super::option_text::keyed("settings-bios-slot", row.key, row.label);
         ui.push_id(row.key, |ui| {
             let choose = ui.horizontal_top(|ui| {
-                let text_width = (ui.available_width() - 180.).max(0.);
+                let text_width = (ui.available_width() - reserved).max(0.);
                 ui.allocate_ui_with_layout(
                     egui::vec2(text_width, 0.),
                     Layout::top_down(Align::Min),
@@ -144,7 +147,7 @@ pub(super) fn draw_rows(
                         });
                     },
                 );
-                let choose = file_buttons(ui, row, &label, &mut edit);
+                let choose = file_buttons(ui, row, &label, widths, &mut edit);
                 if focus_first && index == 0 {
                     choose.request_focus();
                 }
@@ -177,11 +180,10 @@ fn file_buttons(
     ui: &mut Ui,
     row: &BiosRow,
     slot: &str,
+    widths: [f32; 2],
     edit: &mut impl FnMut(BiosEdit),
 ) -> egui::Response {
-    let choose = t!("settings-bios-choose-file");
-    let folder = t!("settings-bios-use-folder");
-    let width = button_width(ui, &choose) + ui.spacing().item_spacing.x + button_width(ui, &folder);
+    let width = widths[0] + ui.spacing().item_spacing.x + widths[1];
     let mut area = ui.available_rect_before_wrap();
     area.min.x = area.max.x - width;
     let place = egui::UiBuilder::new()
@@ -190,14 +192,14 @@ fn file_buttons(
     ui.scope_builder(place, |ui| {
         let first = button_response(
             ui,
-            &choose,
+            sized(&t!("settings-bios-choose-file"), widths[0]),
             &t!("settings-bios-choose-file-for", slot = slot),
             true,
             || edit(BiosEdit::BrowseFile(row.key)),
         );
-        button(
+        button_response(
             ui,
-            &folder,
+            sized(&t!("settings-bios-use-folder"), widths[1]),
             &t!("settings-bios-use-folder-for", slot = slot),
             row.overridden,
             || edit(BiosEdit::UseFolder(row.key)),
@@ -205,6 +207,20 @@ fn file_buttons(
         first
     })
     .inner
+}
+
+/// A button of exactly this width. Left to itself, a focused button is
+/// narrower than the others, because its outline is thicker.
+fn sized(text: &str, width: f32) -> egui::Button<'static> {
+    egui::Button::new(text.to_owned()).min_size(egui::vec2(width, 0.))
+}
+
+/// The widths of the two buttons of [`file_buttons`], the same in every row.
+fn file_button_widths(ui: &Ui) -> [f32; 2] {
+    [
+        button_width(ui, &t!("settings-bios-choose-file")),
+        button_width(ui, &t!("settings-bios-use-folder")),
+    ]
 }
 
 /// The width [`egui::Button`] takes for a one-line label.
@@ -247,6 +263,8 @@ fn candidate_menu(
                 focus_ring(ui, &item);
                 if item.clicked() {
                     picked = true;
+                    // The popup closes itself on a pointer click only.
+                    ui.close();
                     edit(BiosEdit::ChooseCandidate(row.key, path.clone()));
                 }
             }
@@ -288,17 +306,23 @@ fn image_menu(
             let automatic = !row.overridden;
             let item = ui.selectable_label(automatic, &images.automatic);
             focus_ring(ui, &item);
-            closed |= item.clicked();
-            if item.clicked() && !automatic {
-                edit(BiosEdit::UseFolder(row.key));
+            if item.clicked() {
+                closed = true;
+                ui.close();
+                if !automatic {
+                    edit(BiosEdit::UseFolder(row.key));
+                }
             }
             for (at, image) in images.images.iter().enumerate() {
                 let selected = images.chosen == Some(at);
                 let item = ui.selectable_label(selected, &image.label);
                 focus_ring(ui, &item);
-                closed |= item.clicked();
-                if item.clicked() && !selected {
-                    edit(BiosEdit::ChooseCandidate(row.key, image.path.clone()));
+                if item.clicked() {
+                    closed = true;
+                    ui.close();
+                    if !selected {
+                        edit(BiosEdit::ChooseCandidate(row.key, image.path.clone()));
+                    }
                 }
             }
         })
@@ -347,17 +371,17 @@ fn boot_button(ui: &mut Ui, row: &BiosRow, boot: AlternativeBoot, edit: &mut imp
 }
 
 fn button(ui: &mut Ui, text: &str, name: &str, enabled: bool, action: impl FnOnce()) {
-    let _ = button_response(ui, text, name, enabled, action);
+    let _ = button_response(ui, egui::Button::new(text), name, enabled, action);
 }
 
 fn button_response(
     ui: &mut Ui,
-    text: &str,
+    button: egui::Button<'_>,
     name: &str,
     enabled: bool,
     action: impl FnOnce(),
 ) -> egui::Response {
-    let response = ui.add_enabled(enabled, egui::Button::new(text));
+    let response = ui.add_enabled(enabled, button);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(name));
     focus_ring(ui, &response);

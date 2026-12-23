@@ -270,7 +270,7 @@ impl Inventory {
                         ),
                         false,
                     ),
-                    Some((path, Err(error))) => (format!("{} · {error}", filename(path)), true),
+                    Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
                     None => (format!("Missing · {}", slot.files()), true),
                 };
                 BiosRow {

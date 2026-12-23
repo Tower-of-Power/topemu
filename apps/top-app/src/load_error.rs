@@ -970,11 +970,8 @@ impl fmt::Display for SvpIromFile {
     }
 }
 
-impl std::error::Error for SvpIromFile {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.cause)
-    }
-}
+// The message has the cause, so `source` does not repeat it.
+impl std::error::Error for SvpIromFile {}
 
 pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
     match foreign {

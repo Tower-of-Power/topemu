@@ -316,7 +316,7 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> Vec<BiosRow> {
                 Some(path) => match inspect_slot(card, path) {
                     Ok(dump) => (format!("{} · {}", file_name(path), dump.name), false),
                     Err(fault) => (
-                        format!("{} · {}", file_name(path), fault.message(card)),
+                        format!("{} · {}", path.display(), fault.message(card)),
                         true,
                     ),
                 },
