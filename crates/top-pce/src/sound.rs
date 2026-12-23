@@ -41,7 +41,7 @@ pub const WAVE: MemId = MemId {
 pub const POLICY: &[u8] = b"PSG 1; mixer 1; card output";
 
 /// Saved continuation of the board sound path besides the chip itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct SoundState {
     #[id(1)]
     mix: PceMixState,

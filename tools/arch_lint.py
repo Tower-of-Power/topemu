@@ -374,8 +374,7 @@ DYN_ALLOWLIST: dict[str, str] = {
     "GbaProbeSink": "stop rules of an observed run; a plain run has none",
     "A7800Probe": "captured page view, built for a debugger event",
     "CartridgeInspect": "cartridge view for the debugger, outside the bus path",
-    "DebugObserver": "SNES run observer, bypassed by the Play fast path (#1919)",
-    "PixelSink": "SNES reference pixel path (#1919)",
+    "DebugObserver": "SNES run observer; a quiet run skips its per-edge hooks",
 }
 
 # Trait objects allowed in one file only: callbacks, and trait names too
@@ -395,7 +394,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
     "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
     "crates/top-core/src/md/scheduler.rs": {"FnMut": "bus and interrupt events of an observed run"},
     "crates/top-core/src/ngcd/drive.rs": {"FnMut": "diagnostic drain, once per host poll"},
-    "crates/top-core/src/pcfx/bus.rs": {"Device": "one call per I/O device access (#1919)"},
     "crates/top-core/src/snes/apu.rs": {
         "Aram": "echo writes, only while an observer asks for them",
         "FnMut": "echo writes, only while an observer asks for them",
@@ -409,7 +407,6 @@ DYN_SITES: dict[str, dict[str, str]] = {
         "Fn": "board factory, once per cartridge mount",
         "M92Host": "M92 board behind a cartridge window",
     },
-    "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
     "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
     "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
@@ -449,32 +446,20 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
-    "crates/top-audio/src/pce.rs": {"PceMixState"},
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
-    "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
-    "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
     "crates/top-core/src/ngp/mcu/adc.rs": {"Adc"},
     "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
     "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
     "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
-    "crates/top-core/src/pce/state.rs": {"StampedInput"},
     "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-huc6280/src/cpu.rs": {"Block", "Snapshot"},
-    "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
     "crates/top-k2ge/src/chip.rs": {"Sprite"},
     "crates/top-v810/src/cache.rs": {"Entry"},
     "crates/top-v810/src/cpu.rs": {"InterruptLines"},
     "crates/top-v810/src/state.rs": {"Frame"},
     "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
-    "crates/top-pce/src/cd/adpcm.rs": {"AdpcmView"},
-    "crates/top-pce/src/cd/board.rs": {"SuperState"},
-    "crates/top-pce/src/input/mod.rs": {"PadState"},
-    "crates/top-pce/src/input/port.rs": {"PortEvent", "SlotState"},
-    "crates/top-pce/src/sound.rs": {"SoundState"},
-    "crates/top-pce/src/video/mod.rs": {"Raster"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
