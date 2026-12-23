@@ -2539,7 +2539,7 @@ impl Stateful for CdMachine {
             || s.board
                 .inserted
                 .is_some_and(|i| i as usize >= config.discs.len())
-            || config.media(s.board.inserted).tracks.is_empty()
+            || config.media(s.board.inserted).tracks().is_empty()
                 && (!s.board.cdd.valid_without_disc()
                     || s.board.stream.next.is_some()
                     || s.board.stream.held != [0; 2])
@@ -3497,7 +3497,7 @@ impl System<MdCd> {
         let (boot, set, mut inserted) = media;
         let (cd_board, discs, sides, disc_set_digest, authored) = match set {
             DiscSet::Cd(mut discs) => {
-                if discs.is_empty() && (!toc.tracks.is_empty() || toc.fingerprint().is_some()) {
+                if discs.is_empty() && (!toc.tracks().is_empty() || toc.fingerprint().is_some()) {
                     discs.push(toc);
                     inserted = Some(0);
                 }
