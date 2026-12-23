@@ -11,7 +11,7 @@ impact_note: "required for accurate Japanese FZ-10JA (Anvil) and Sanyo TRY Kanji
 - System — `tdo`
 - Component — Kanji ROM / CLIO `ADBIO` / MADAM `AnvilFeature`
 - Impact — **medium** — required for accurate Japanese FZ-10JA (Anvil) and Sanyo TRY Kanji rendering
-- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-core/src/tdo/pbus.rs`), S-3DO-IO #448, M-3DO epic #422; cross-reference #427 and #433
+- Source keys and contract — 3DO Control Port / PBUS specification (`crates/top-machine-tdo/src/pbus.rs`), S-3DO-IO #448, M-3DO epic #422; cross-reference #427 and #433
 
 ## Question
 
@@ -33,4 +33,4 @@ Run a ROM-bank read probe on a Japanese `FZ-1J` (Green), `FZ-10JA` (Anvil), a no
 
 ## Current implementation choice
 
-Follow `crates/top-core/src/tdo/pbus.rs` §10: implement CLIO `ADBIO` bit-2 bank-switching at `0x0300_0000` on Green profiles (Opera/MAME consensus), and wire Anvil profiles to also decode `0x0380_0000` when `MADAM+0x44` bit 5 is set once S-3DO-SYS (#433) settles the Anvil memory map.
+Follow `crates/top-machine-tdo/src/pbus.rs` §10: implement CLIO `ADBIO` bit-2 bank-switching at `0x0300_0000` on Green profiles (Opera/MAME consensus), and wire Anvil profiles to also decode `0x0380_0000` when `MADAM+0x44` bit 5 is set once S-3DO-SYS (#433) settles the Anvil memory map.

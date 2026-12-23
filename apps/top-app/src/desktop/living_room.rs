@@ -42,10 +42,7 @@
 //! living room asks about. Their edits and changes take the settings
 //! window's path, applied live; captures, test presses and their notes go
 //! to the living room instead of the window (`controls`).
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use top_platform_sdl::Window;
 use top_runtime::{config::Config, input};
@@ -63,9 +60,6 @@ use top_ui::{
 
 use super::{CartridgeChoice, Desktop, visual};
 use crate::shading;
-
-/// How often the progress of a disc search is drawn.
-const SEARCH_REPAINT: Duration = Duration::from_millis(200);
 
 /// Whether the desktop starts in the living room: the `--living-room`
 /// flag or the "Start in living room" setting.
@@ -296,7 +290,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         events: Vec<UiEvent>,
     ) -> (UiFrame, ShellOutput, Vec<SettingsChange>) {
         self.sync_cheats();
-        self.disc_search_to_recovery();
         self.dialog_to_recovery();
         let cheats = self.cheats.index_enabled().to_vec();
         // Settings and Controllers: the settings window's model for the
@@ -364,14 +357,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ..self.living_room_model()
         };
         let mut result = LivingRoomOutput::default();
-        let searching = self.disc_search.is_some();
         let shell = &mut self.shell;
         let frame = self.bridge.run(input, events, |ui| {
             result = shell.show_living_room(ui, &model);
-            if searching {
-                // The search advances without input.
-                ui.ctx().request_repaint_after(SEARCH_REPAINT);
-            }
         });
         let mut changes = result.changes;
         crate::shading::scope_shader_changes(&mut changes, shader_key);
@@ -452,18 +440,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.request_open(&path);
                 None
             }
-            LivingRoomHook::FindDisc => {
-                if let Some(source) = self.dialog.take().and_then(|dialog| dialog.find_disc) {
-                    self.find_moved_disc(source);
-                }
-                None
-            }
             LivingRoomHook::RecoveryClosed
             | LivingRoomHook::MediaChosen(_)
             | LivingRoomHook::MediaCancelled => {
                 self.dialog = None;
-                // Leaving the progress screen cancels the search.
-                self.disc_search = None;
                 None
             }
             LivingRoomHook::AssignPad { port, device } => {
@@ -531,21 +511,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         (self.integer_scaling, shader)
     }
 
-    /// Shows a running search for a moved disc as a progress screen, and
-    /// closes that screen when the search ends.
-    fn disc_search_to_recovery(&mut self) {
-        if let Some(search) = &self.disc_search {
-            self.shell
-                .living_room
-                .set_working(top_i18n::t!("md-find-disc-title"), search.label());
-        } else if matches!(
-            self.shell.living_room.recovery(),
-            Some(Recovery::Working { .. })
-        ) {
-            self.shell.living_room.close_recovery();
-        }
-    }
-
     /// Shows a launch-failure dialog as a recovery screen, worded in the
     /// interface language of this pass (`Dialog::text`). Other dialogs are
     /// not launch failures and stay for the desktop.
@@ -581,7 +546,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             None => Recovery::LaunchError {
                 game: self.living_room_launch,
                 message,
-                find_disc: dialog.find_disc.is_some(),
             },
         };
         self.shell.living_room.open_recovery(recovery);

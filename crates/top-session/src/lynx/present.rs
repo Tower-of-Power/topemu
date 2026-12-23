@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, sync::Arc, vec};
 use top_core::{
     av,
     cartridge::lynx::Rotation,
     lynx::{LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_WIDTH},
 };
-use top_host_api::{FieldInfo, FrameRef, PixelFormat};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, StateError};
 
 use super::ratio;
+use crate::{HostedRewindPicture, hosted_rewind};
 
 /// Provisional linear 4-to-8-bit DAC profile (ADR-0027 §11.1, U-2268).
 pub const LYNX_DAC_REVISION: u8 = 1;
@@ -68,6 +69,10 @@ impl LynxPresentation {
 
 const PIXELS: usize = LYNX_WIDTH * LYNX_HEIGHT;
 
+/// The shown picture of a rewind cut, with its field and the options it was
+/// drawn with. The ghosting history is left out, because it starts over.
+pub(super) type StoredPicture = hosted_rewind::StoredPicture<(FieldInfo, LynxPresentation)>;
+
 #[derive(Clone)]
 pub(super) struct Picture {
     pixels: Box<[u8]>,
@@ -90,12 +95,36 @@ impl Picture {
         }
     }
 
-    pub(super) fn retained_bytes(&self) -> usize {
-        core::mem::size_of::<Self>() + self.pixels.len() + core::mem::size_of_val(&*self.history)
+    /// The picture for the rewind history. `None` before the first field.
+    pub(super) fn store(&self) -> Option<StoredPicture> {
+        let frame = self.frame()?;
+        let pixels = HostedRewindPicture {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            format: frame.format,
+            aspect: frame.aspect,
+            pixels: self.pixels.clone(),
+        };
+        Some(StoredPicture::new(
+            Arc::new(pixels),
+            (*frame.field?, self.options),
+        ))
     }
 
-    pub(super) fn matches(&self, options: LynxPresentation) -> bool {
-        self.options == options
+    /// Show a stored picture again. The ghosting history starts over.
+    ///
+    /// # Errors
+    /// Refuses malformed packed pixels, without changing the picture.
+    pub(super) fn restore(&mut self, stored: &StoredPicture) -> Result<(), StateError> {
+        let stored_pixels = stored.pixels()?;
+        let (info, options) = stored.about;
+        self.pixels.clone_from(&stored_pixels.pixels);
+        self.size = (stored_pixels.width, stored_pixels.height);
+        self.info = Some(info);
+        self.options = options;
+        self.invalidate_history();
+        Ok(())
     }
 
     pub(super) fn invalidate(&mut self) {

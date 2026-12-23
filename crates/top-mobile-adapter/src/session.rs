@@ -91,22 +91,6 @@ pub struct ServiceRequest<'a> {
     pub data: &'a [u8],
 }
 
-/// Something the adapter did that its phone must know.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Signal<'a> {
-    /// A command now waits for the service.
-    Request(ServiceRequest<'a>),
-    /// The adapter closed the line or gave up a request.
-    HungUp,
-}
-
-/// What [`MobileAdapter::signal`] compares with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Mark {
-    ticket: u32,
-    busy: bool,
-}
-
 /// What the outside service tells the adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceEvent {
@@ -486,24 +470,6 @@ impl MobileAdapter {
         })
     }
 
-    #[must_use]
-    pub fn mark(&self) -> Mark {
-        Mark {
-            ticket: self.ticket,
-            busy: self.line != Line::Idle || self.service_request().is_some(),
-        }
-    }
-
-    /// What one call of [`Self::advance`] or [`Self::shift`] did, from the
-    /// mark taken before it.
-    #[must_use]
-    pub fn signal(&self, before: Mark) -> Option<Signal<'_>> {
-        if before.ticket != self.ticket {
-            return self.service_request().map(Signal::Request);
-        }
-        (before.busy && !self.mark().busy).then_some(Signal::HungUp)
-    }
-
     /// Take an event of the outside service at `at`.
     ///
     /// # Errors
@@ -693,7 +659,7 @@ fn dotted_address(name: &[u8]) -> Option<[u8; 4]> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     extern crate std;
 
     use std::{vec, vec::Vec};
@@ -710,14 +676,14 @@ pub(crate) mod tests {
     };
     const LOGIN: &[u8] = &[2, b'm', b'e', 3, b'k', b'e', b'y', 0, 0, 0, 0, 192, 0, 2, 9];
 
-    pub(crate) struct Console {
-        pub(crate) device: MobileAdapter,
+    struct Console {
+        device: MobileAdapter,
         fitting: Fitting,
-        pub(crate) at: u64,
+        at: u64,
     }
 
     impl Console {
-        pub(crate) fn new(fitting: Fitting) -> Self {
+        fn new(fitting: Fitting) -> Self {
             Self {
                 device: MobileAdapter::COLD,
                 fitting,
@@ -725,7 +691,7 @@ pub(crate) mod tests {
             }
         }
 
-        pub(crate) fn open(fitting: Fitting) -> Self {
+        fn open(fitting: Fitting) -> Self {
             let mut console = Self::new(fitting);
             assert_eq!(console.call(0x10, BEGIN_TEXT), (0x90, BEGIN_TEXT.to_vec()));
             console
@@ -742,7 +708,7 @@ pub(crate) mod tests {
         }
 
         /// Send a command up to its start byte.
-        pub(crate) fn send(&mut self, command: u8, data: &[u8]) -> u8 {
+        fn send(&mut self, command: u8, data: &[u8]) -> u8 {
             let length = u8::try_from(data.len()).unwrap();
             let mut bytes = vec![command, 0, 0, length];
             bytes.extend_from_slice(data);
@@ -761,7 +727,7 @@ pub(crate) mod tests {
         }
 
         /// Read the reply packet and acknowledge it.
-        pub(crate) fn receive(&mut self) -> (u8, Vec<u8>) {
+        fn receive(&mut self) -> (u8, Vec<u8>) {
             let limit = self.at + 2 * EMPTY_TRANSFER_TICKS;
             while self.byte(0x4b) != 0x99 {
                 assert!(self.at < limit, "no reply");

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
-//! empty `DebugRequest`, no cartridge clock chip, overlay, or media device,
-//! and no external latch).
+//! empty `DebugRequest`, no MSU-1, no Super Game Boy, and no external latch).
 //!
-//! Combines five semantics-preserving optimizations:
+//! Combines six semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
 //!    `dyn DebugObserver` / `FieldWriter::span` dispatch).
 //! 2. Lazy PPU catch-up via monomorphized `PpuCore::catch_up_to`, synchronized
@@ -21,6 +20,8 @@
 //!    meets the console only at host accesses, so it runs up to the edge of such
 //!    an access, to the last edge before a warm reset, and to the exit cut. The
 //!    Cx4 also drives `/IRQ`, so it runs before every interrupt sample.
+//! 6. Lazy counting of the S-RTC and the RTC-4513 in closed form, up to and
+//!    including the edge of each access to their ports and of a warm reset.
 
 use alloc::vec::Vec;
 use top_time::{SnesTimebase, Time};
@@ -30,7 +31,7 @@ use super::{
     SnesSample,
     audio::AudioClock,
     board::{BusSpeed, CpuStepping},
-    chips::{cx4::is_host_window as cx4_host_window, misc::MiscScalars},
+    chips::cx4::is_host_window as cx4_host_window,
     dma::Phase,
     fault_probe::{BusAccess, FaultEvent},
     machine::{
@@ -44,6 +45,8 @@ struct PlayBus<'a, 'b, 'w> {
     grid: SnesTimebase,
     audio: AudioClock,
     pal: bool,
+    /// The first master edge that the cartridge clock has not counted.
+    clock_master: u64,
     ppu_master: u64,
     ppu_raster: top_sppu::Raster,
     ppu_line_start: u64,
@@ -116,9 +119,25 @@ impl PlayBus<'_, '_, '_> {
         }
     }
 
+    /// Count the cartridge clock over every master edge before `end`.
+    fn catch_up_clock(&mut self, m: &mut Machine, end: u64) {
+        if let Some(chip) = &mut m.state.misc {
+            chip.advance(m.board, end - self.clock_master);
+        }
+        self.clock_master = end;
+    }
+
     /// Bring the chip that answers `address` to master edge `edge`. The ST018
     /// catches itself up inside the host access.
-    fn catch_up_chip(m: &mut Machine, address: u32, edge: u64) {
+    fn catch_up_chip(&mut self, m: &mut Machine, address: u32, edge: u64) {
+        if m.state
+            .misc
+            .as_ref()
+            .is_some_and(|chip| chip.clock_answers(address))
+        {
+            self.catch_up_clock(m, edge + 1);
+            return;
+        }
         if m.cart.nec_target(address).is_some() {
             m.catch_up_nec(Time::snes_master(edge));
         } else if cx4_host_window(address) {
@@ -144,7 +163,7 @@ impl BusAccess for PlayBus<'_, '_, '_> {
                 return value;
             }
         }
-        Self::catch_up_chip(m, beat.address, beat.at.edge);
+        self.catch_up_chip(m, beat.address, beat.at.edge);
         m.read_from(beat.address, beat.at.edge, beat.source)
     }
 
@@ -180,7 +199,7 @@ impl BusAccess for PlayBus<'_, '_, '_> {
                 return;
             }
         }
-        Self::catch_up_chip(m, beat.address, beat.at.edge);
+        self.catch_up_chip(m, beat.address, beat.at.edge);
         let _ = m.write_from(
             beat.address,
             beat.data,
@@ -200,16 +219,7 @@ const CO_CX4: u8 = 3;
 
 impl Machine {
     pub(super) fn can_run_play_fast(&self) -> bool {
-        self.sgb.is_none()
-            && self.msu1.is_none()
-            && self.xband.is_none()
-            && self.state.xband.is_none()
-            && self.bsx.is_none()
-            && self.state.bsx.is_none()
-            && self.sufami_turbo.is_none()
-            && self.state.sufami_turbo.is_none()
-            && !self.state.misc.as_ref().is_some_and(MiscScalars::has_clock)
-            && !self.state.ppu.has_external_latch()
+        self.sgb.is_none() && self.msu1.is_none() && !self.state.ppu.has_external_latch()
     }
 
     /// Run the chips with their own oscillator to the last edge before the warm
@@ -224,6 +234,24 @@ impl Machine {
             self.catch_up_cx4(at);
         }
         self.catch_up_st018_master(reset_at);
+    }
+
+    /// Whether another board decodes the cartridge bus ahead of the plain ROM.
+    fn has_cartridge_overlay(&self) -> bool {
+        self.xband.is_some() || self.bsx.is_some() || self.sufami_turbo.is_some()
+    }
+
+    /// A CPU read in the upper half of a bank through the Satellaview or the
+    /// Sufami Turbo. Neither decodes by the clock. `None` leaves the read to
+    /// the full decode, which the XBAND always takes.
+    fn read_cartridge_overlay(&mut self, address: u32) -> Option<u8> {
+        if offset(address) < 0x8000 {
+            return None;
+        }
+        if let (Some(scalars), Some(bsx)) = (&mut self.state.bsx, &self.bsx) {
+            return bsx.read_cart(scalars, &self.cart, address);
+        }
+        self.sufami_turbo.as_ref()?.peek_cart(&self.cart, address)
     }
 
     fn next_master_event(&self, now: u64, target_master: u64, pal: bool) -> u64 {
@@ -386,6 +414,7 @@ impl Machine {
         let mut synced_h = h0;
         let mut t = now;
         let mut co_t = now;
+        let overlay = self.has_cartridge_overlay();
         let sync_at = |s: &mut super::machine::Scalars, synced_h: &mut u16, edge: u64| {
             let new_h = h0 + u16::try_from(edge - m0).unwrap_or(0) + 1;
             if new_h != *synced_h {
@@ -424,6 +453,8 @@ impl Machine {
                             .sa1
                             .as_ref()
                             .and_then(|sa1| sa1.host_read_plain_rom(&self.cart, pins.addr))
+                    } else if overlay {
+                        self.read_cartridge_overlay(pins.addr)
                     } else {
                         self.cart.read_plain_rom(pins.addr, self.state.gsu.as_ref())
                     };
@@ -603,6 +634,7 @@ impl Machine {
             grid,
             audio: AudioClock::new(self.board),
             pal,
+            clock_master: self.state.master,
             ppu_master: self.state.master,
             ppu_raster: self.state.raster.inner(),
             ppu_line_start: self.state.line_start,
@@ -617,6 +649,7 @@ impl Machine {
                 bus.catch_up_ppu(self, now);
                 let tied = bus.catch_up_apu_strict_before_master(self, now);
                 self.catch_up_chips_before_reset(now);
+                bus.catch_up_clock(self, now + 1);
                 let at = Time::snes_master(now);
                 bus.audio
                     .publish(&mut self.state.mixer, at, true, &mut |sample| {
@@ -789,6 +822,7 @@ impl Machine {
             }
             self.state.master += 1;
         }
+        bus.catch_up_clock(self, target_master);
         self.catch_up_nec(target);
         self.catch_up_cx4(target);
         self.catch_up_st018_master(target_master);

@@ -503,7 +503,6 @@ fn launch_errors_and_media_choices_answer_by_pad() {
     room.shell.living_room.open_recovery(Recovery::LaunchError {
         game: Some(GameId(2)),
         message: "The file could not be read.".into(),
-        find_disc: false,
     });
     let out = room.press(&[PadAction::Confirm]);
     assert_eq!(out.commands, [ShellCommand::Launch(GameId(2))], "Try again");
@@ -521,30 +520,6 @@ fn launch_errors_and_media_choices_answer_by_pad() {
     });
     let out = room.press(&[PadAction::Back]);
     assert_eq!(out.hooks, [LivingRoomHook::MediaCancelled]);
-    assert_eq!(room.screen(), Screen::Home);
-}
-
-#[test]
-fn a_moved_disc_is_searched_for_and_cancelled_by_pad() {
-    let mut room = Room::new(library());
-    room.pass(&[]);
-    room.shell.living_room.open_recovery(Recovery::LaunchError {
-        game: Some(GameId(2)),
-        message: "Disc 1 could not be found.".into(),
-        find_disc: true,
-    });
-    let out = room.press(&[PadAction::Confirm]);
-    assert_eq!(out.hooks, [LivingRoomHook::FindDisc]);
-
-    for percent in ["10%", "20%"] {
-        room.shell
-            .living_room
-            .set_working("Searching".into(), percent.into());
-        room.pass(&[]);
-        assert_eq!(room.screen(), Screen::Recovery);
-    }
-    let out = room.press(&[PadAction::Confirm]);
-    assert_eq!(out.hooks, [LivingRoomHook::RecoveryClosed], "Cancel");
     assert_eq!(room.screen(), Screen::Home);
 }
 
@@ -638,7 +613,6 @@ fn choosing_another_file_lists_files_and_opens_one() {
     room.shell.living_room.open_recovery(Recovery::LaunchError {
         game: None,
         message: "The file is damaged.".into(),
-        find_disc: false,
     });
     room.pass(&[]);
     room.press(&[PadAction::Confirm]);

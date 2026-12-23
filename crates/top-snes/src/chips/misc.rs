@@ -2113,6 +2113,19 @@ impl RtcBattery {
         true
     }
 
+    /// Master edges up to and including the next crystal edge.
+    fn edges_to_crystal(&self, board: Board) -> u64 {
+        let (rate, scale) = clock_ratio(board);
+        u64::from((rate - self.fraction).div_ceil(CRYSTAL_HZ * scale))
+    }
+
+    /// Count `edges` master edges, all of them before the next crystal edge.
+    fn count(&mut self, board: Board, edges: u64) {
+        debug_assert!(edges < self.edges_to_crystal(board));
+        let step = u64::from(CRYSTAL_HZ * clock_ratio(board).1);
+        self.fraction += u32::try_from(edges * step).unwrap_or(0);
+    }
+
     fn record(self, chip: RtcChipKind) -> RtcPersistRecord {
         RtcPersistRecord {
             version: RTC_VERSION,
@@ -2361,6 +2374,16 @@ impl SharpRtc {
         }
     }
 
+    /// The same as `edges` calls of [`Self::tick`].
+    fn advance_edges(&mut self, board: Board, mut edges: u64) {
+        while edges != 0 {
+            let step = edges.min(self.battery.edges_to_crystal(board));
+            self.battery.count(board, step - 1);
+            self.tick(board);
+            edges -= step;
+        }
+    }
+
     fn valid(&self, board: Board) -> bool {
         self.mode < 4
             && (-1..=13).contains(&self.cursor)
@@ -2585,6 +2608,31 @@ impl Rtc4513 {
                     self.battery.change(previous);
                 }
             }
+        }
+    }
+
+    /// The same as `edges` calls of [`Self::tick`]. Between crystal edges and
+    /// the end of the 30-second adjustment, a tick only counts.
+    fn advance_edges(&mut self, board: Board, mut edges: u64) {
+        let scale = u64::from(SERIAL_HZ * clock_ratio(board).1);
+        while edges != 0 {
+            let mut step = edges;
+            if !self.stopped() {
+                step = step.min(self.battery.edges_to_crystal(board));
+            }
+            if self.adjust != 0 {
+                step = step.min(self.adjust.div_ceil(scale));
+            }
+            let counted = step - 1;
+            self.busy = self.busy.saturating_sub(scale.saturating_mul(counted));
+            if self.adjust != 0 {
+                self.adjust -= scale * counted;
+            }
+            if !self.stopped() {
+                self.battery.count(board, counted);
+            }
+            self.tick(board);
+            edges -= step;
         }
     }
 
@@ -2818,11 +2866,24 @@ impl MiscScalars {
         }
     }
 
-    /// Whether the board carries a clock chip, which counts on every master
-    /// edge. The other chips here only answer host accesses.
+    /// Whether the clock chip of the board answers `address`. The clock counts
+    /// on every master edge; the other chips here only answer host accesses.
     #[must_use]
-    pub const fn has_clock(&self) -> bool {
-        self.epson.is_some() || self.sharp.is_some()
+    pub fn clock_answers(&self, address: u32) -> bool {
+        self.rtc_port(address).is_some()
+            || (self.sharp.is_some()
+                && system_bank(address)
+                && matches!(address_parts(address).1, 0x2800 | 0x2801))
+    }
+
+    /// The same as `edges` calls of [`Self::tick`].
+    pub fn advance(&mut self, board: Board, edges: u64) {
+        if let Some(rtc) = &mut self.epson {
+            rtc.advance_edges(board, edges);
+        }
+        if let Some(rtc) = &mut self.sharp {
+            rtc.advance_edges(board, edges);
+        }
     }
 
     pub fn tick(&mut self, board: Board) {
