@@ -436,6 +436,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 key: staged.key.clone(),
                 machine_key: staged.machine_key.clone(),
                 region: staged.automatic_region(),
+                cd: staged.automatic_region().is_some()
+                    && (cd.is_some() || staged.sega_cd().is_some()),
             },
         );
         Running {

@@ -631,6 +631,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         key,
                         machine_key: None,
                         region,
+                        cd: false,
                     };
                     (console, source)
                 });

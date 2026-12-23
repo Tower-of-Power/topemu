@@ -170,7 +170,7 @@ pub(crate) fn no_disc_media(
         .ok_or_else(|| io::Error::other("The selected machine region has no Mega CD BIOS slot."))?;
     let path = match explicit_bios {
         Some(path) => path.to_owned(),
-        None => crate::bios::MdFirmware::resolve(config, Path::new(""), default_bios)
+        None => crate::bios::MdFirmware::resolve(config, key, Path::new(""), default_bios)
             .cd_path(&settings)?,
     };
     top_runtime::mdcd::NoDiscMedia::prepare(&settings, &path, strict)
@@ -1359,6 +1359,15 @@ pub(crate) struct GameConsole {
     /// [`DiscGame::key`], when it is not `key`.
     pub machine_key: Option<String>,
     pub region: Option<top_session::CdRegion>,
+    /// Whether the game runs with the CD unit, and so with its BIOS.
+    pub cd: bool,
+}
+
+impl GameConsole {
+    /// The key of the choices that decide the console and its BIOS.
+    pub fn settings_key(&self) -> &str {
+        self.machine_key.as_ref().unwrap_or(&self.key)
+    }
 }
 
 /// The settings of a Mega CD or 32X CD game that is not running. A disc that
@@ -1376,6 +1385,7 @@ pub(crate) fn sega_disc_console(
                 region: staged.automatic_region(),
                 key: staged.key,
                 machine_key: staged.machine_key,
+                cd: true,
             });
         }
         Err(refusal) => refusal,
@@ -1391,6 +1401,7 @@ pub(crate) fn sega_disc_console(
         key,
         machine_key: None,
         region: Some(set.region.unwrap_or(top_session::CdRegion::Usa)),
+        cd: true,
     })
 }
 
@@ -1424,6 +1435,7 @@ fn stage_sega_disc_set(
         settings.detect_region(region);
         let (firmware, dump) = match crate::bios::x32cd_firmware(
             config,
+            &key,
             &folders.default_bios(),
             &settings,
         ) {
@@ -1891,7 +1903,7 @@ fn stage_bytes_with_key(
     let span = trace.step("firmware_scan");
     // The same build the runtime makes, so its refusal arrives now.
     let firmware =
-        crate::bios::MdFirmware::resolve(Some(config), rom, Some(&folders.default_bios()));
+        crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
     drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if resolution.family == Family::S32x {
@@ -4927,6 +4939,113 @@ pub(crate) mod no_disc_tests {
                 .summary
                 .contains("Duplicate disc playlist member")
         );
+    }
+
+    /// Two images of one region: both listed, and the disc starts with the
+    /// one chosen for all games or for itself.
+    #[test]
+    fn a_disc_starts_with_the_bios_chosen_from_two_of_its_region() {
+        use top_runtime::firmware::Slot;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let bios = folders.default_bios();
+        fs::create_dir_all(&bios).unwrap();
+        let first = stand_in();
+        let mut second = stand_in();
+        *second.last_mut().unwrap() = 1;
+        fs::write(bios.join("first.bin"), &first).unwrap();
+        fs::write(bios.join("second.bin"), &second).unwrap();
+        let sha1 = |name: &str| Slot::CdUsa.inspect(&bios.join(name)).unwrap().sha1;
+        let (first, second) = (sha1("first.bin"), sha1("second.bin"));
+
+        for enhanced in [false, true] {
+            let (cue, _) = crate::disc_target::tests::cue(dir.path(), "Game", enhanced);
+            let source = Source::file(&cue);
+            let mut config = Config::default();
+            if enhanced {
+                x32cd_bios(&mut config, dir.path());
+                for name in ["first.bin", "second.bin"] {
+                    fs::copy(bios.join(name), dir.path().join(name)).unwrap();
+                }
+                config.bios.remove(Slot::CdUsa.key());
+            }
+            // The image the disc starts with, or the reason it does not.
+            let launch = |config: &Config| {
+                let staged = stage_game(config, &folders, &source, None)
+                    .map_err(|refusal| refusal.problem.summary)?;
+                Ok::<_, String>(staged.sega_cd().unwrap().status().to_owned())
+            };
+            let console = sega_disc_console(&config, &folders, &source).unwrap();
+            let settings_key = console.settings_key().to_owned();
+            let desktop = crate::shading::DesktopOptions::default();
+            let row = |config: &Config| {
+                let page = crate::bios::Settings::new(config, bios.clone()).page;
+                let console = sega_disc_console(config, &folders, &source).unwrap();
+                assert_eq!(console.settings_key(), settings_key);
+                crate::bios::cd_option(config, &page, &console, desktop.region_option()).unwrap()
+            };
+
+            // Unverified images are listed as such, and never automatic.
+            let listed = row(&config);
+            assert_eq!(listed.key, "mega_cd_usa");
+            assert_eq!(listed.default, "auto");
+            assert!(listed.takes_effect_on_load);
+            let mut keys: Vec<_> = listed.values.iter().map(|value| &*value.key).collect();
+            assert_eq!(keys.remove(0), "auto");
+            assert!(keys.contains(&&*first) && keys.contains(&&*second));
+            let label = &listed
+                .values
+                .iter()
+                .find(|value| value.key == second)
+                .unwrap()
+                .label;
+            assert!(
+                label.contains("Unverified") && label.contains("second.bin"),
+                "{label}"
+            );
+            assert!(launch(&config).is_err());
+
+            let folder = if enhanced { dir.path() } else { bios.as_path() };
+            crate::bios::set_path(
+                &mut config,
+                Slot::CdUsa.key(),
+                folder.join("second.bin").to_str(),
+            );
+            assert_eq!(row(&config).default, second);
+            let status = launch(&config).unwrap();
+            assert!(status.contains(&second[..8]), "{status}");
+
+            let choose = |config: &mut Config, value: &str| {
+                config
+                    .game_options
+                    .entry(settings_key.clone())
+                    .or_default()
+                    .insert(Slot::CdUsa.key().into(), value.into());
+            };
+            choose(&mut config, &first);
+            let status = launch(&config).unwrap();
+            assert!(status.contains(&first[..8]), "{status}");
+            choose(&mut config, "auto");
+            assert!(launch(&config).is_err());
+
+            // A choice that is gone is refused by name, not replaced.
+            let gone = "0123456789abcdef0123456789abcdef01234567";
+            choose(&mut config, gone);
+            let refusal = launch(&config).unwrap_err();
+            assert!(refusal.contains("01234567"), "{refusal}");
+            let missing = row(&config).values.pop().unwrap();
+            assert_eq!(missing.key, gone);
+            assert!(missing.label.contains("Missing"), "{}", missing.label);
+
+            // Another region does not see the choice.
+            config
+                .game_options
+                .get_mut(&settings_key)
+                .unwrap()
+                .insert("md_region".into(), "europe".into());
+            assert!(launch(&config).unwrap_err().contains("Europe"));
+        }
     }
 
     #[test]

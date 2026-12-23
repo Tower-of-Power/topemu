@@ -1254,7 +1254,16 @@ fn cartridge_launch_options(
 
 /// The choices that decide which machine a Mega CD disc runs on. The game's
 /// key follows that machine, so they are kept under the disc's own key.
-pub(super) const MACHINE_KEYS: [&str; 2] = [top_session::MD_REGION_KEY, top_session::MD_BOARD_KEY];
+pub(super) const MACHINE_KEYS: [&str; 5] = {
+    use top_runtime::firmware::Slot;
+    [
+        top_session::MD_REGION_KEY,
+        top_session::MD_BOARD_KEY,
+        Slot::CdUsa.key(),
+        Slot::CdJapan.key(),
+        Slot::CdEurope.key(),
+    ]
+};
 
 type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 

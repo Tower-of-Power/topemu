@@ -1032,6 +1032,18 @@ impl Dump {
         Ok(())
     }
 
+    /// Where a list of Mega CD images for one region puts this one: the
+    /// automatic rule's order, then the images it never picks, then the
+    /// unverified ones.
+    #[must_use]
+    pub fn cd_order(&self) -> (u8, u8) {
+        match self.cd_revision().map(|cd| cd.selection) {
+            Some(CdSelection::Automatic(rank)) => (0, rank),
+            Some(_) => (1, 0),
+            None => (2, 0),
+        }
+    }
+
     #[must_use]
     pub fn cd_revision(&self) -> Option<CdRevision> {
         self.known.and_then(|entry| entry.cd)
@@ -1640,6 +1652,16 @@ mod tests {
         assert_eq!(
             scan().detected(Slot::CdUsa).unwrap().path,
             scratch.0.join("e-rank-1")
+        );
+        let folder = scan();
+        let mut listed: Vec<_> = folder.candidates(Slot::CdUsa).collect();
+        listed.sort_by_key(|dump| dump.cd_order());
+        assert_eq!(
+            listed
+                .iter()
+                .map(|dump| dump.path.file_name().unwrap().to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["e-rank-1", "a-rank-3", "b-cdx", "g-xeye", "unknown"]
         );
         fs::remove_file(scratch.0.join("e-rank-1")).unwrap();
         assert_eq!(
