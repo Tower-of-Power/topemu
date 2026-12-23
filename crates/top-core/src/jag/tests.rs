@@ -207,17 +207,19 @@ fn play_names_exact_for_an_earlier_exact_file() {
 #[test]
 fn legacy_play_file_names_the_older_build_in_both_profiles() {
     let file = super::state::file_at_epoch(play_system(), 19);
-    for mut sys in [system(0), play_system()] {
+    let check = |sys: &mut System<Jag>| {
         let mut tools = sys.jag_file_tools().unwrap();
-        let initial = position(&sys);
+        let initial = position(sys);
         assert_eq!(
             sys.jag_load_file(&file, &mut tools),
             Err(top_state::file::Error::Scalar(
                 top_state::StateError::IncompatibleOption(super::STATE_REQUIRES_OLDER_PLAY),
             )),
         );
-        assert_eq!(position(&sys), initial);
-    }
+        assert_eq!(position(sys), initial);
+    };
+    check(&mut system(0));
+    check(&mut play_system());
 }
 
 #[test]

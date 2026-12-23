@@ -17,7 +17,7 @@ use top_ui::{
     shell::ShellCommand,
 };
 
-use super::{Desktop, Running, playback};
+use super::{Desktop, Running, playback, recent_saves::ContinuePlaying};
 use crate::{launch, load_error, settings, shading};
 
 fn cartridge_board(
@@ -995,7 +995,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if changed_key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
             self.invalidate_library_details();
-            self.continue_playing = Default::default();
+            self.continue_playing = ContinuePlaying::default();
             self.shell.library.set_recent_saves([]);
         }
         if scope.is_none()
