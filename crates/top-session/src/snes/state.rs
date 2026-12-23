@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 use top_core::{
     Slot, System,
-    snes::{Machine, Snes},
+    snes::{Machine, Snes, SnesExt, SnesRunExt, SnesStateExt},
 };
 use top_host_api::{StateContext, StateError, StateSink};
 use top_state::{HashCache, Scratch, StateHash, file::Directory};
@@ -66,7 +66,7 @@ impl SnesSession {
 
     /// Fixed byte length of one Positional image of this machine configuration.
     #[must_use]
-    pub const fn positional_len(&self) -> usize {
+    pub fn positional_len(&self) -> usize {
         self.system.snes_positional_len()
     }
 

@@ -9,9 +9,10 @@ use top_time::Time;
 
 use super::{
     Board, BootError, BootMode, CX4_DATA_ROM_BYTES, CX4_DUAL_ROM_BYTES, CX4_SINGLE_ROM_MAX_BYTES,
-    Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, DebugRequest, IplRequest, Snes, StopOutcome,
-    board::PowerOnPolicy, cart::Mapper, cx4_pack_data_rom_word, cx4_unpack_data_rom_word,
-    snes_cx4_cycle_budget, snes_cx4_synthetic_data_rom,
+    Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, DebugRequest, IplRequest, Snes, SnesDebugExt,
+    SnesExt, SnesRunExt, SnesStateExt, StopOutcome, board::PowerOnPolicy, cart::Mapper,
+    cx4_pack_data_rom_word, cx4_unpack_data_rom_word, snes_cx4_cycle_budget,
+    snes_cx4_synthetic_data_rom,
 };
 use crate::System;
 

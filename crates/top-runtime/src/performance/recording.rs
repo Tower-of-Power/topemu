@@ -506,7 +506,7 @@ mod snes_tests {
     use core::num::NonZeroU64;
     use top_core::{
         System, Time,
-        snes::{Board, Snes, board::PowerOnPolicy, cart::Mapper},
+        snes::{Board, Snes, SnesExt, board::PowerOnPolicy, cart::Mapper},
     };
 
     #[test]

@@ -97,6 +97,7 @@
 //! 8. `crates/top-cart/src/sms/mod.rs:150-172` (`SgWiring::ram` decode).
 
 use top_core::ngcd::prelude::*;
+use top_core::snes::{SnesDebugExt, SnesExt};
 use top_core::{
     Md, MdCd, MdMemoryRegion, S32xCd, S32xProfile, cartridge::sms::Mapper, sms::GgSeat,
 };

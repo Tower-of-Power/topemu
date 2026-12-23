@@ -2,6 +2,7 @@
 
 extern crate std;
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 
 use sha2::{Digest, Sha256};
@@ -10,7 +11,7 @@ use top_time::Time;
 
 use super::{
     Board, BootError, BootMode, BusBeat, DebugObserver, DebugRequest, IplError, IplRequest, Memory,
-    Snes, SnesSample, StopOutcome,
+    Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesSample, SnesStateExt, StopOutcome,
     board::PowerOnPolicy,
     ipl::OPEN_IPL,
     tests::{INSTANCE, LOROM, fixture},
@@ -145,7 +146,7 @@ impl DebugObserver for Trace {
 }
 
 fn run(sys: &mut System<Snes>, target: Time, trace: &mut impl DebugObserver) {
-    let target = sys.machine.sys.board.clocks().normalize(target).unwrap();
+    let target = sys.machine().board.clocks().normalize(target).unwrap();
     assert_eq!(
         sys.run_snes(target, DEFAULT, trace),
         StopOutcome::Reached(target)
@@ -229,9 +230,9 @@ fn irregular_cuts_and_mid_slot_restore_keep_order_and_state() {
 }
 
 fn port(sys: &mut System<Snes>, address: u32, byte: u8) {
-    let now = sys.machine.sys.state.master;
+    let now = sys.machine().state.master;
     run(sys, Time::snes_master(now), &mut ());
-    sys.machine.sys.write(address, byte, now, false);
+    sys.with_machine(|m| m.write(address, byte, now, false));
 }
 
 fn wait(sys: &mut System<Snes>, address: u32, byte: u8) {
@@ -239,7 +240,7 @@ fn wait(sys: &mut System<Snes>, address: u32, byte: u8) {
         if sys.snes_peek(address) == Some(byte) {
             return;
         }
-        let target = Time::snes_master(sys.machine.sys.state.master + 32);
+        let target = Time::snes_master(sys.machine().state.master + 32);
         run(sys, target, &mut ());
     }
     panic!("timeout waiting for {byte:02x} at {address:04x}");
@@ -267,7 +268,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
     }
     wait(&mut sys, 0x2141, 0xbb);
     assert_eq!(sys.snes_peek(0x2140), Some(0xaa));
-    assert!((1600 * 24..=2000 * 24).contains(&sys.machine.sys.state.apu));
+    assert!((1600 * 24..=2000 * 24).contains(&sys.machine().state.apu));
     assert_eq!(&sys.snes_memory(Memory::Aram)[..0xf0], &[0; 0xf0]);
 
     send_header(&mut sys, 0x02fe, 2, 0xcc);
@@ -297,7 +298,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
     port(&mut sys, 0x2141, 0);
     port(&mut sys, 0x2140, 16);
     let StopOutcome::Stopped(entry) = sys.run_snes(
-        Time::snes_master(sys.machine.sys.state.master + 50_000),
+        Time::snes_master(sys.machine().state.master + 50_000),
         DebugRequest {
             apu_pcs: &[0x0500, 0x0503],
             ..DEFAULT
@@ -319,7 +320,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
         }
     );
     let StopOutcome::Stopped(unmapped) = sys.run_snes(
-        Time::snes_master(sys.machine.sys.state.master + 50_000),
+        Time::snes_master(sys.machine().state.master + 50_000),
         DebugRequest {
             apu_pcs: &[0x0500, 0x0503],
             resume: entry.resume,
@@ -335,7 +336,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
     assert_eq!(sys.snes_spc_peek(0xffc0), OPEN_IPL[0]);
     assert_eq!(sys.snes_memory(Memory::Aram)[0xffc0], 0x37);
 
-    let reset = Time::snes_master(sys.machine.sys.state.master);
+    let reset = Time::snes_master(sys.machine().state.master);
     assert!(sys.snes_reset_at(reset));
     let after = Board::default().clocks().successor(reset).unwrap();
     run(&mut sys, after, &mut ());
@@ -432,25 +433,26 @@ fn mirrored_dma_ports_share_latches_and_exact_strobe_timing() {
     let mut sys = fixture(LOROM);
     wait(&mut sys, 0x2141, 0xbb);
     for (direction, address, value) in [(0, 0x10, 0x53), (0x80, 0x11, 0xaa)] {
-        let now = sys.machine.sys.state.master;
+        let now = sys.machine().state.master;
         run(&mut sys, Time::snes_master(now), &mut ());
-        let machine = &mut sys.machine.sys;
-        if direction == 0 {
-            machine.write(address, value, now, false);
-        }
-        for (reg, byte) in [
-            (0x4300, direction),
-            (0x4301, 0x7c),
-            (0x4302, address.to_le_bytes()[0]),
-            (0x4303, 0),
-            (0x4304, 0),
-            (0x4305, 1),
-            (0x4306, 0),
-            (0x420b, 1),
-        ] {
-            machine.write(reg, byte, now, false);
-        }
-        machine.state.dma.start(now, 8);
+        sys.with_machine(|machine| {
+            if direction == 0 {
+                machine.write(address, value, now, false);
+            }
+            for (reg, byte) in [
+                (0x4300, direction),
+                (0x4301, 0x7c),
+                (0x4302, address.to_le_bytes()[0]),
+                (0x4303, 0),
+                (0x4304, 0),
+                (0x4305, 1),
+                (0x4306, 0),
+                (0x420b, 1),
+            ] {
+                machine.write(reg, byte, now, false);
+            }
+            machine.state.dma.start(now, 8);
+        });
         let mut trace = Trace::default();
         run(&mut sys, Time::snes_master(now + 128), &mut trace);
         assert!(

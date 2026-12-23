@@ -19,7 +19,8 @@ use crate::{
     System,
     snes::{
         Board, BootError, BootMode, DebugObserver, DebugRequest, IplRequest, Memory, NecRegisters,
-        Snes, StopOutcome, board::PowerOnPolicy, chips::nec_dsp,
+        Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt, StopOutcome, board::PowerOnPolicy,
+        chips::nec_dsp,
     },
 };
 

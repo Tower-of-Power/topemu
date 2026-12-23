@@ -26,8 +26,9 @@ use top_core::{
     gb::{BootSource, sgb::SgbClock},
     snes::{
         Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, Memory,
-        PRESENTATION_RGB8_LUT_V1, SNES_PRESENT_WIDTH, SgbBiosInput, SgbModel, StopOutcome,
-        board::PowerOnPolicy, snes_sgb_digest_bios, snes_sgb_synthetic_bios,
+        PRESENTATION_RGB8_LUT_V1, SNES_PRESENT_WIDTH, SgbBiosInput, SgbModel, SnesDebugExt,
+        SnesExt, SnesRunExt, StopOutcome, board::PowerOnPolicy, snes_sgb_digest_bios,
+        snes_sgb_synthetic_bios,
     },
 };
 use top_host_api::{

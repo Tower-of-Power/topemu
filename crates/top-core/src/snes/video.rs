@@ -14,7 +14,8 @@ use top_sppu::{
 use top_time::{DomainId, SnesTimebase, Time};
 
 use super::{
-    DebugObserver, DebugRequest, SNES_VIDEO_SOURCE, Snes, SnesSample, StopOutcome, machine::BusBeat,
+    DebugObserver, DebugRequest, SNES_VIDEO_SOURCE, Snes, SnesDebugExt, SnesRunExt, SnesSample,
+    StopOutcome, machine::BusBeat, scheduler::run_play_fast,
 };
 use crate::System;
 use top_sdsp::SampleStems;
@@ -340,7 +341,7 @@ impl SnesAvStage {
     /// marked incomplete (`field.complete == false`), matching ADR-0028 §5.
     #[must_use]
     pub fn begin_field(&mut self, sys: &System<Snes>) -> SnesField {
-        let field = sys.snes_predict_field();
+        let field = predict_field(sys);
         self.pcm.clear();
         self.pcm_stereo.clear();
         self.video_prefix =
@@ -432,10 +433,9 @@ impl SnesAvStage {
             Some(field) => field,
             None => self.begin_field(sys),
         };
-        let pending_reset = sys.machine.sys.state.reset;
+        let pending_reset = sys.machine().state.reset;
         let field_start_master = sys
-            .machine
-            .sys
+            .machine()
             .board
             .clocks()
             .frontiers(field.start)
@@ -451,11 +451,11 @@ impl SnesAvStage {
             && hooks.is_noop()
             && request.is_empty()
             && target != SnesTimebase::TERMINAL
-            && sys.machine.sys.can_run_play_fast()
+            && sys.machine().can_run_play_fast()
         {
             let mut sink =
                 DirectVideoSink::new(&mut writer, &mut first_line_origin, cut_line_origin);
-            sys.run_snes_play_fast(target, &mut sink, &mut self.pcm, &mut self.pcm_stereo)
+            run_play_fast(sys, target, &mut sink, &mut self.pcm, &mut self.pcm_stereo)
         } else {
             let mut stage_obs = StageObserver {
                 inner: observer,
@@ -470,7 +470,7 @@ impl SnesAvStage {
         self.video_prefix = writer.prefix();
         self.first_line_origin = first_line_origin;
         self.active_cut = sys.cut();
-        if pending_reset.is_some_and(|at| at < sys.machine.sys.state.master) {
+        if pending_reset.is_some_and(|at| at < sys.machine().state.master) {
             self.spanned_reset = true;
         }
         outcome
@@ -512,9 +512,9 @@ impl SnesAvStage {
     #[must_use]
     pub fn finish(&mut self, sys: &System<Snes>) -> Option<SnesPublishedField<'_>> {
         let field = self.field.take()?;
-        let raster = sys.machine.sys.state.raster;
+        let raster = sys.machine().state.raster;
         let end_cut = sys.cut();
-        let grid = sys.machine.sys.board.clocks();
+        let grid = sys.machine().board.clocks();
         let start_master = grid
             .convert(field.start, DomainId::SnesMaster)
             .map_or(field.start.edge, |(q, _)| q);
@@ -522,7 +522,7 @@ impl SnesAvStage {
             .convert(end_cut, DomainId::SnesMaster)
             .map_or(end_cut.edge, |(q, _)| q);
 
-        let end_at_boundary = sys.snes_at_field_boundary();
+        let end_at_boundary = at_field_boundary(sys);
         let aligned = field.predicted
             && field.opened_on_edge
             && end_at_boundary
@@ -801,123 +801,118 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.cpu_access(beat)
     }
 }
+/// Whether the current cut lies on an exact physical raster wrap boundary
+/// (`V=0, H=0` on `DomainId::SnesMaster`).
+pub(super) fn at_field_boundary(system: &System<Snes>) -> bool {
+    let cut = system.cut();
+    if cut.domain != DomainId::SnesMaster {
+        return false;
+    }
+    let state = &system.machine().state;
+    if state.master == 0 {
+        return state.raster.v == 0 && state.raster.h == 0;
+    }
+    let mut next = state.raster.inner();
+    next.advance(system.machine().board.pal());
+    next.v == 0 && next.h == 0
+}
 
-impl System<Snes> {
-    /// Whether the current cut lies on an exact physical raster wrap boundary
-    /// (`V=0, H=0` on `DomainId::SnesMaster`).
-    #[must_use]
-    pub fn snes_at_field_boundary(&self) -> bool {
-        let cut = self.cut();
-        if cut.domain != DomainId::SnesMaster {
-            return false;
+/// Predict the next physical SNES field wrap from the current cut, assuming
+/// no subsequent guest register writes (ADR-0028 §5).
+pub(super) fn predict_field(system: &System<Snes>) -> SnesField {
+    let start = system.cut();
+    let board = system.machine().board;
+    let pal = board.pal();
+    let grid = board.clocks();
+    let state = &system.machine().state;
+    let opened_on_edge = at_field_boundary(system);
+    let cap = if pal { PAL_FIELD_CAP } else { NTSC_FIELD_CAP };
+    let master_floor = grid
+        .convert(start, DomainId::SnesMaster)
+        .map_or(state.master, |(q, _)| q);
+
+    let mut r = state.raster.inner();
+    if state.master > 0 {
+        r.advance(pal);
+    }
+    let open_frame = r.frame;
+    let open_field = r.field;
+    let open_interlace = if r.v == 0 {
+        r.setini & 1 != 0
+    } else {
+        r.interlace
+    };
+    let open_overscan = if r.v == 0 {
+        r.setini & 4 != 0
+    } else {
+        r.display_end == 240
+    };
+    let start_cut = if opened_on_edge {
+        None
+    } else {
+        Some(FieldCut {
+            raster: r.v,
+            offset: u64::from(r.h),
+            line_ticks: u64::from(r.line_clocks(pal)),
+        })
+    };
+
+    let mut delta: u64 = 0;
+    let mut predicted = false;
+    for _ in 0..320 {
+        if !pal && r.field && r.v == 240 && r.h <= 1292 {
+            r.short_line = r.setini & 1 == 0;
         }
-        let state = &self.machine.sys.state;
-        if state.master == 0 {
-            return state.raster.v == 0 && state.raster.h == 0;
+        let rem = u64::from(r.line_clocks(pal) - r.h);
+        delta = delta.saturating_add(rem);
+        if delta > cap {
+            break;
         }
-        let mut next = state.raster.inner();
-        next.advance(self.machine.sys.board.pal());
-        next.v == 0 && next.h == 0
+        r.h = 0;
+        r.short_line = false;
+        if r.v == 0 {
+            r.interlace = r.setini & 1 != 0;
+            r.display_end = if r.setini & 4 != 0 { 240 } else { 225 };
+        }
+        r.v += 1;
+        if r.v == r.lines(pal) {
+            predicted = true;
+            break;
+        }
     }
 
-    /// Predict the next physical SNES field wrap from the current cut, assuming
-    /// no subsequent guest register writes (ADR-0028 §5).
-    #[must_use]
-    pub fn snes_predict_field(&self) -> SnesField {
-        let start = self.cut();
-        let board = self.machine.sys.board;
-        let pal = board.pal();
-        let grid = board.clocks();
-        let state = &self.machine.sys.state;
-        let opened_on_edge = self.snes_at_field_boundary();
-        let cap = if pal { PAL_FIELD_CAP } else { NTSC_FIELD_CAP };
-        let master_floor = grid
-            .convert(start, DomainId::SnesMaster)
-            .map_or(state.master, |(q, _)| q);
+    let candidate = if predicted {
+        state.master.checked_add(delta)
+    } else {
+        master_floor.checked_add(cap)
+    };
+    let target = candidate
+        .map(Time::snes_master)
+        .filter(|&t| grid.is_live(t))
+        .unwrap_or(SnesTimebase::TERMINAL);
 
-        let mut r = state.raster.inner();
-        if state.master > 0 {
-            r.advance(pal);
-        }
-        let open_frame = r.frame;
-        let open_field = r.field;
-        let open_interlace = if r.v == 0 {
-            r.setini & 1 != 0
-        } else {
-            r.interlace
-        };
-        let open_overscan = if r.v == 0 {
-            r.setini & 4 != 0
-        } else {
-            r.display_end == 240
-        };
-        let start_cut = if opened_on_edge {
-            None
-        } else {
-            Some(FieldCut {
-                raster: r.v,
-                offset: u64::from(r.h),
-                line_ticks: u64::from(r.line_clocks(pal)),
-            })
-        };
+    let parity = if !open_interlace {
+        Parity::Progressive
+    } else if open_field {
+        Parity::Odd
+    } else {
+        Parity::Even
+    };
 
-        let mut delta: u64 = 0;
-        let mut predicted = false;
-        for _ in 0..320 {
-            if !pal && r.field && r.v == 240 && r.h <= 1292 {
-                r.short_line = r.setini & 1 == 0;
-            }
-            let rem = u64::from(r.line_clocks(pal) - r.h);
-            delta = delta.saturating_add(rem);
-            if delta > cap {
-                break;
-            }
-            r.h = 0;
-            r.short_line = false;
-            if r.v == 0 {
-                r.interlace = r.setini & 1 != 0;
-                r.display_end = if r.setini & 4 != 0 { 240 } else { 225 };
-            }
-            r.v += 1;
-            if r.v == r.lines(pal) {
-                predicted = true;
-                break;
-            }
-        }
-
-        let candidate = if predicted {
-            state.master.checked_add(delta)
+    SnesField {
+        start,
+        target,
+        index: open_frame,
+        parity,
+        standard: if pal {
+            VideoStandard::Pal
         } else {
-            master_floor.checked_add(cap)
-        };
-        let target = candidate
-            .map(Time::snes_master)
-            .filter(|&t| grid.is_live(t))
-            .unwrap_or(SnesTimebase::TERMINAL);
-
-        let parity = if !open_interlace {
-            Parity::Progressive
-        } else if open_field {
-            Parity::Odd
-        } else {
-            Parity::Even
-        };
-
-        SnesField {
-            start,
-            target,
-            index: open_frame,
-            parity,
-            standard: if pal {
-                VideoStandard::Pal
-            } else {
-                VideoStandard::Ntsc
-            },
-            overscan: open_overscan,
-            opened_on_edge,
-            predicted,
-            complete: opened_on_edge,
-            start_cut,
-        }
+            VideoStandard::Ntsc
+        },
+        overscan: open_overscan,
+        opened_on_edge,
+        predicted,
+        complete: opened_on_edge,
+        start_cut,
     }
 }

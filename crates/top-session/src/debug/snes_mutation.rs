@@ -8,7 +8,8 @@
 
 use alloc::vec::Vec;
 use top_core::snes::{
-    CpuRegisters, Memory, SnesLogicalTarget, SnesMemoryWrite, SnesMutationError, SpcRegisters,
+    CpuRegisters, Memory, SnesDebugExt, SnesLogicalTarget, SnesMemoryWrite, SnesMutationError,
+    SpcRegisters,
 };
 use top_host_api::{
     AddressSpace, AppliedWrite, DebugError, MutationChange, MutationOrigin, RegisterPoke, Time,

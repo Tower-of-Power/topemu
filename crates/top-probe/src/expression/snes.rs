@@ -3,7 +3,7 @@
 
 use top_core::{
     System,
-    snes::{Memory, Snes},
+    snes::{Memory, Snes, SnesDebugExt},
 };
 
 /// SNES CPU context for unqualified register names and the `pc` field.

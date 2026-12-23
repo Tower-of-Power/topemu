@@ -59,8 +59,8 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     Scratch, Slot, StateError, Time,
     snes::{
-        BusBeat, CpuCycleKind, FaultCell, FaultEvent, FaultProbe, Machine, Memory, SpcCycle,
-        SpcCycleRole, witness::BusSource,
+        BusBeat, CpuCycleKind, FaultCell, FaultEvent, FaultProbe, Machine, Memory, SnesDebugExt,
+        SnesExt, SnesStateExt, SpcCycle, SpcCycleRole, witness::BusSource,
     },
 };
 use top_host_api::guest::{

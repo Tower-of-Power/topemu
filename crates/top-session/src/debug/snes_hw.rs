@@ -19,8 +19,8 @@ use alloc::{format, vec, vec::Vec};
 use top_core::{
     System,
     snes::{
-        DebugObserver, EnvelopeMode, Memory, RasterEvent, Snes, SnesSample, SpcCaptureError,
-        SpcSnapshot, decode_brr_block,
+        DebugObserver, EnvelopeMode, Memory, RasterEvent, Snes, SnesDebugExt, SnesSample,
+        SpcCaptureError, SpcSnapshot, decode_brr_block,
     },
 };
 use top_host_api::{

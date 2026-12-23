@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_time::Time;
@@ -7,8 +8,9 @@ use top_time::Time;
 use crate::{
     System,
     snes::{
-        Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, Machine, RtcBootPolicy,
-        RtcChipKind, RtcPersistRecord, Snes, StopOutcome, board::PowerOnPolicy, cart::Mapper,
+        Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, RtcBootPolicy,
+        RtcChipKind, RtcPersistRecord, Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesStateExt,
+        StopOutcome, board::PowerOnPolicy, cart::Mapper,
     },
 };
 
@@ -28,20 +30,16 @@ fn boot(board: Board, mapper: Mapper, rom: Vec<u8>, rtc: RtcBootPolicy) -> Syste
         rtc,
     )
     .unwrap();
-    system.machine.sys.state.startup = u64::MAX;
+    system.with_machine(|m| m.state.startup = u64::MAX);
     system
 }
 
-fn machine(sys: &mut System<Snes>) -> &mut Machine {
-    &mut sys.machine.sys
-}
-
 fn out(sys: &mut System<Snes>, reg: u32, data: u8) {
-    machine(sys).write(reg, data, 0, false);
+    sys.with_machine(|m| m.write(reg, data, 0, false));
 }
 
 fn input(sys: &mut System<Snes>, reg: u32) -> u8 {
-    machine(sys).read(reg)
+    sys.with_machine(|m| m.read(reg))
 }
 
 fn run(sys: &mut System<Snes>, edge: u64, observer: &mut impl DebugObserver) {
@@ -146,9 +144,10 @@ fn program_dma(sys: &mut System<Snes>, channel: u8, address: u32, length: u16, f
 }
 
 fn start_dma(sys: &mut System<Snes>, channel: u8, edge: u64) {
-    let machine = machine(sys);
-    machine.write(0x420b, 1 << channel, edge, false);
-    machine.state.dma.start(edge, 8);
+    sys.with_machine(|m| {
+        m.write(0x420b, 1 << channel, edge, false);
+        m.state.dma.start(edge, 8);
+    });
 }
 
 // Goldens from a separate bit-at-a-time evaluation of Stage 1 note 3, with
@@ -561,16 +560,11 @@ fn rtc_lifecycle_determinism_and_persistence() {
             out(&mut replay, 0x2801, 14);
             out(&mut replay, 0x2801, 4);
         } else {
-            let rtc = machine(&mut replay)
-                .state
-                .misc
-                .as_mut()
-                .unwrap()
-                .epson
-                .as_mut()
-                .unwrap();
-            rtc.index = 0;
-            rtc.write_register(board, 9);
+            replay.with_machine(|m| {
+                let rtc = m.state.misc.as_mut().unwrap().epson.as_mut().unwrap();
+                rtc.index = 0;
+                rtc.write_register(board, 9);
+            });
         }
         let (before_reset, current) = replay.snes_rtc_persistence().unwrap();
         assert_eq!(current.generation, generation.generation + 1);

@@ -11,8 +11,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     System, Time,
     snes::{
-        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, SnesPeripheral,
-        SnesPresentBuffer, board::PowerOnPolicy, cart::Mapper,
+        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, SnesDebugExt, SnesExt,
+        SnesPeripheral, SnesPresentBuffer, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{

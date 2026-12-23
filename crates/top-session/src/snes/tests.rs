@@ -15,9 +15,10 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
-    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, StopOutcome,
-    XBAND_SRAM_BYTES, XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec,
-    board::PowerOnPolicy, cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
+    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, SnesDebugExt, SnesExt,
+    SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES, XbandFirmwareInput,
+    XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
+    snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AchievementConsole, AchievementMemory, AudioSink, CoreSession, DebugError, Effect, EffectSink,

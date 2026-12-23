@@ -6,9 +6,9 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     System,
     snes::{
-        BgTileFormat, LayerMask, Memory, PRESENTATION_RGB8_LUT_V1, Snes, TileBpp, TilemapEntry,
-        WindowLogic, WindowTargetView, bg_pixel_bgr555, decode_mode7_tile, decode_tile_2bpp,
-        decode_tile_4bpp, decode_tile_8bpp, decode_tile_entry_pixel,
+        BgTileFormat, LayerMask, Memory, PRESENTATION_RGB8_LUT_V1, Snes, SnesDebugExt, TileBpp,
+        TilemapEntry, WindowLogic, WindowTargetView, bg_pixel_bgr555, decode_mode7_tile,
+        decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, decode_tile_entry_pixel,
     },
 };
 use top_host_api::{

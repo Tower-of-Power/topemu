@@ -4,6 +4,7 @@
 
 extern crate std;
 
+use crate::snes::WithMachine;
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use std::{
     collections::BTreeSet,
@@ -23,7 +24,8 @@ use top_time::Time;
 
 use super::{
     Board, BootError, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, Memory,
-    Msu1Resume, Msu1Scalars, Snes, SnesSample, StopOutcome,
+    Msu1Resume, Msu1Scalars, Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesSample, SnesStateExt,
+    StopOutcome,
     board::PowerOnPolicy,
     chips::{msu1::mix_stereo, nec_dsp},
     tests::{INSTANCE, LOROM},
@@ -261,9 +263,9 @@ fn signature_post_power_status_bank_mirrors_and_peek_purity() {
     assert_eq!(sys_no_t0.snes_peek(0x00_2000), Some(0x0A));
     assert_eq!(sys_no_t0.snes_peek(0x80_2002), Some(b'S'));
 
-    assert_eq!(sys.machine.sys.read(0x00_2001), 0x10);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), 0x10);
     assert_eq!(sys.snes_peek(0x00_2001), Some(0));
-    assert_eq!(sys.machine.sys.read(0x80_2001), 0x20);
+    assert_eq!(sys.with_machine(|m| m.read(0x80_2001)), 0x20);
     assert_eq!(with_t0.data_reads.load(Ordering::SeqCst), 2);
 }
 
@@ -275,37 +277,37 @@ fn seek_latches_eof_reseek_empty_data_and_fixed_dma() {
     let mut sys = boot_msu1(LOROM, make_lorom(&[0xDB]), 0, src);
 
     // $2000-$2002 modify seek latch ONLY without disturbing live cursor 0.
-    sys.machine.sys.write(0x00_2000, 0x05, 0, false);
-    sys.machine.sys.write(0x00_2001, 0x00, 0, false);
-    sys.machine.sys.write(0x00_2002, 0x00, 0, false);
-    assert_eq!(sys.machine.sys.read(0x00_2001), payload[0]);
+    sys.with_machine(|m| m.write(0x00_2000, 0x05, 0, false));
+    sys.with_machine(|m| m.write(0x00_2001, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0x00_2002, 0x00, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), payload[0]);
     assert_eq!(sys.snes_msu1_state().unwrap().data_cursor, 1);
 
     // $2003 commits full 32-bit seek to offset 5; busy clears immediately.
-    sys.machine.sys.write(0x00_2003, 0x00, 0, false);
-    assert_eq!(sys.machine.sys.read(0x00_2000) & 0x80, 0);
-    assert_eq!(sys.machine.sys.read(0x00_2001), payload[5]);
-    assert_eq!(sys.machine.sys.read(0x00_2001), payload[6]);
+    sys.with_machine(|m| m.write(0x00_2003, 0x00, 0, false));
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2000)) & 0x80, 0);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), payload[5]);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), payload[6]);
 
     // Seek to offset 15: one byte left, then EOF reads 0 without advancing cursor.
     for (reg, byte) in [(0x2000, 15u8), (0x2001, 0), (0x2002, 0), (0x2003, 0)] {
-        sys.machine.sys.write(reg, byte, 0, false);
+        sys.with_machine(|m| m.write(reg, byte, 0, false));
     }
-    assert_eq!(sys.machine.sys.read(0x00_2001), payload[15]);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), payload[15]);
     assert_eq!(sys.snes_msu1_state().unwrap().data_cursor, 16);
-    assert_eq!(sys.machine.sys.read(0x00_2001), 0);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), 0);
     assert_eq!(sys.snes_msu1_state().unwrap().data_cursor, 16);
 
     // Seeking back into range restores normal reads.
     for (reg, byte) in [(0x2000, 2u8), (0x2001, 0), (0x2002, 0), (0x2003, 0)] {
-        sys.machine.sys.write(reg, byte, 0, false);
+        sys.with_machine(|m| m.write(reg, byte, 0, false));
     }
-    assert_eq!(sys.machine.sys.read(0x00_2001), payload[2]);
+    assert_eq!(sys.with_machine(|m| m.read(0x00_2001)), payload[2]);
 
     // Empty data object reads 0 and consumes nothing.
     let empty_src = Arc::new(ResidentMsu1Source::from_raw(Box::new([]), vec![]).unwrap());
     let mut empty_sys = boot_msu1(LOROM, make_lorom(&[0xDB]), 0, empty_src);
-    assert_eq!(empty_sys.machine.sys.read(0x00_2001), 0);
+    assert_eq!(empty_sys.with_machine(|m| m.read(0x00_2001)), 0);
     assert_eq!(empty_sys.snes_msu1_state().unwrap().data_cursor, 0);
 
     // Fixed-address A-bus MDMA from $00:$2001 into WRAM via $2180.
@@ -350,30 +352,30 @@ fn missing_track_play_repeat_and_one_shot_eof() {
     let mut sys = boot_msu1(LOROM, make_lorom(&[0xDB]), 0, src);
 
     // Select missing track $1234 with high byte last: low byte alone does not commit.
-    sys.machine.sys.write(0x00_2004, 0x34, 0, false);
+    sys.with_machine(|m| m.write(0x00_2004, 0x34, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x02));
-    sys.machine.sys.write(0x00_2005, 0x12, 0, false);
+    sys.with_machine(|m| m.write(0x00_2005, 0x12, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x0A));
-    sys.machine.sys.write(0x00_2007, 0x03, 0, false);
+    sys.with_machine(|m| m.write(0x00_2007, 0x03, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x0A));
 
     // Select valid track 0 -> clears track error ($02); play+repeat -> $32.
-    sys.machine.sys.write(0x00_2004, 0x00, 0, false);
-    sys.machine.sys.write(0x00_2005, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0x00_2004, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0x00_2005, 0x00, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x02));
-    sys.machine.sys.write(0x00_2007, 0x03, 0, false);
+    sys.with_machine(|m| m.write(0x00_2007, 0x03, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x32));
 
     // Selecting track 1 clears both playing and repeat ($02).
-    sys.machine.sys.write(0x00_2004, 0x01, 0, false);
-    sys.machine.sys.write(0x00_2005, 0x00, 0, false);
+    sys.with_machine(|m| m.write(0x00_2004, 0x01, 0, false));
+    sys.with_machine(|m| m.write(0x00_2005, 0x00, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x02));
 
     // Re-select track 0 and start one-shot playback ($12).
-    sys.machine.sys.write(0x00_2004, 0x00, 0, false);
-    sys.machine.sys.write(0x00_2005, 0x00, 0, false);
-    sys.machine.sys.write(0x00_2006, 0xFF, 0, false);
-    sys.machine.sys.write(0x00_2007, 0x01, 0, false);
+    sys.with_machine(|m| m.write(0x00_2004, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0x00_2005, 0x00, 0, false));
+    sys.with_machine(|m| m.write(0x00_2006, 0xFF, 0, false));
+    sys.with_machine(|m| m.write(0x00_2007, 0x01, 0, false));
     assert_eq!(sys.snes_peek(0x00_2000), Some(0x12));
 
     // Advance past 3 frames at 44,100 Hz: playing clears ($02) and cursor rewinds to 0.
@@ -514,7 +516,7 @@ fn seek_and_play_fixture(data: &[u8], track0: &[u8]) -> System<Snes> {
     );
     let mut sys = boot_msu1(LOROM, make_lorom(&prog), 0, src);
     // Unmute S-DSP DAC so MSU-1 audio appears on the canonical 48 kHz stream.
-    sys.machine.sys.apu.dsp.write_register(0x6C, 0x20);
+    sys.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
     sys
 }
 
@@ -660,7 +662,7 @@ fn warm_vs_cold_cache_gate_and_midrun_rebind() {
             .unwrap(),
     );
     let mut warm_sys = boot_msu1(LOROM, rom.clone(), 0, warm_src.clone());
-    warm_sys.machine.sys.apu.dsp.write_register(0x6C, 0x20);
+    warm_sys.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
     let mut warm_cap = Capture::default();
     assert_eq!(
         warm_sys.run_snes(end, DebugRequest::default(), &mut warm_cap),
@@ -672,7 +674,7 @@ fn warm_vs_cold_cache_gate_and_midrun_rebind() {
             .unwrap(),
     ));
     let mut cold_sys = boot_msu1(LOROM, rom.clone(), 0, cold_src.clone());
-    cold_sys.machine.sys.apu.dsp.write_register(0x6C, 0x20);
+    cold_sys.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
     let mut cold_cap = Capture::default();
     let misses = run_with_cold_retries(&mut cold_sys, &cold_src, end, &mut cold_cap);
     assert!(misses >= 9, "expected both data and audio cache misses");
@@ -687,7 +689,7 @@ fn warm_vs_cold_cache_gate_and_midrun_rebind() {
     // Rebind from warm to cold provider at an identical mid-run cut.
     let mid = Time::snes_master(2000);
     let mut rebind_sys = boot_msu1(LOROM, rom, 0, warm_src);
-    rebind_sys.machine.sys.apu.dsp.write_register(0x6C, 0x20);
+    rebind_sys.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
     let mut rebind_cap = Capture::default();
     assert_eq!(
         rebind_sys.run_snes(mid, DebugRequest::default(), &mut rebind_cap),
@@ -723,8 +725,8 @@ fn warm_vs_cold_empty_data_and_deterministic_io_fault() {
     ));
     let mut ao_warm = boot_msu1(LOROM, rom.clone(), 0, ao_warm_src);
     let mut ao_cold = boot_msu1(LOROM, rom.clone(), 0, ao_cold_src.clone());
-    ao_warm.machine.sys.apu.dsp.write_register(0x6C, 0x20);
-    ao_cold.machine.sys.apu.dsp.write_register(0x6C, 0x20);
+    ao_warm.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
+    ao_cold.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
     let mut ao_wcap = Capture::default();
     let mut ao_ccap = Capture::default();
     assert_eq!(
@@ -766,7 +768,7 @@ fn sa1_and_superfx_coexist_with_msu1() {
     );
     assert_eq!(sa1_sys.snes_peek(0x00_2000), Some(0x02));
     assert_eq!(sa1_sys.snes_peek(0x00_2002), Some(b'S'));
-    assert_eq!(sa1_sys.machine.sys.read(0x00_2001), 0x5A);
+    assert_eq!(sa1_sys.with_machine(|m| m.read(0x00_2001)), 0x5A);
 
     let mut gsu_sys = boot_msu1(
         Mapper::SuperFx {
@@ -779,7 +781,7 @@ fn sa1_and_superfx_coexist_with_msu1() {
     );
     assert_eq!(gsu_sys.snes_peek(0x00_2000), Some(0x02));
     assert_eq!(gsu_sys.snes_peek(0x00_303B), Some(4));
-    assert_eq!(gsu_sys.machine.sys.read(0x00_2001), 0x5A);
+    assert_eq!(gsu_sys.with_machine(|m| m.read(0x00_2001)), 0x5A);
 }
 
 #[test]

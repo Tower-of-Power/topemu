@@ -6,8 +6,8 @@ use core::num::NonZeroU64;
 use top_core::{
     System, Time,
     snes::{
-        Board, BootMode, Cx4BoardSpec, Cx4FirmwareInput, IplRequest, Snes, board::PowerOnPolicy,
-        snes_cx4_synthetic_data_rom,
+        Board, BootMode, Cx4BoardSpec, Cx4FirmwareInput, IplRequest, Snes, SnesExt,
+        board::PowerOnPolicy, snes_cx4_synthetic_data_rom,
     },
 };
 use top_host_api::{

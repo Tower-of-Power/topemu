@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic ST018 CPU, bridge, firmware and continuation fixtures.
 
+use crate::snes::WithMachine;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_state::file::Directory;
@@ -8,9 +9,9 @@ use top_time::Time;
 
 use super::{
     Board, BootError, BootMode, DebugRequest, IplRequest, ST018_CART_ROM_BYTES,
-    ST018_DATA_ROM_BYTES, ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, Snes, St018FirmwareError,
-    St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests, StopOutcome,
-    board::PowerOnPolicy, cart::Mapper,
+    ST018_DATA_ROM_BYTES, ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, Snes, SnesDebugExt, SnesExt,
+    SnesRunExt, SnesStateExt, St018FirmwareError, St018FirmwareInput, St018FirmwareRole,
+    St018FirmwareSpec, St018RomDigests, StopOutcome, board::PowerOnPolicy, cart::Mapper,
 };
 use crate::System;
 
@@ -167,11 +168,12 @@ fn st018_header_resolution_and_cartridge_decode() {
     assert!(resolve_header_fallback(&rom).is_err());
 
     let mut system = boot(&[0xdb], MAILBOX, 0);
-    let m = &mut system.machine.sys;
-    assert_eq!(m.peek(0x40_0000), 0xdb);
-    assert_eq!(m.peek(0xc0_8000), 0xdb);
-    m.write(0x70_a000, 0x6a, 0, false);
-    assert_eq!(m.peek(0xff_0000), 0x6a);
+    system.with_machine(|m| {
+        assert_eq!(m.peek(0x40_0000), 0xdb);
+        assert_eq!(m.peek(0xc0_8000), 0xdb);
+        m.write(0x70_a000, 0x6a, 0, false);
+        assert_eq!(m.peek(0xff_0000), 0x6a);
+    });
     assert_eq!(system.snes_st018_ram().unwrap()[0], 0);
 }
 
@@ -181,26 +183,28 @@ fn mailbox_mirrors_open_bus_and_reset_preserve_latches() {
     run_to(&mut system, 100);
     for value in 0..16 {
         let start = 100 + u64::from(value) * 100;
-        let m = &mut system.machine.sys;
-        m.write(0x00_3802, 0xfe, start, false);
-        m.write(0x80_3883, value, start, false);
-        assert_eq!(m.peek(0xbf_38fd), 0x88);
+        system.with_machine(|m| {
+            m.write(0x00_3802, 0xfe, start, false);
+            m.write(0x80_3883, value, start, false);
+            assert_eq!(m.peek(0xbf_38fd), 0x88);
+        });
         run_to(&mut system, start + 80);
-        let m = &mut system.machine.sys;
-        for mirror in [0x00_3800, 0x00_3801, 0x3f_38f8, 0x80_3800, 0xbf_3801] {
-            assert_eq!(m.peek(mirror), value ^ 0x5a);
-        }
-        let now = m.state.master;
-        m.write(0x00_3805, 0xff, now, false);
-        assert_eq!(m.peek(0x3804), 0x05);
-        assert_eq!(m.peek(0x3806), 0xff);
-        assert_eq!(m.read(0x3801), value ^ 0x5a);
-        assert_eq!(m.peek(0x3804), 0x04);
-        assert_eq!(m.read(0x3882), value ^ 0x5a); // current S-CPU MDR
-        assert_eq!(m.peek(0x3804), 0);
-        assert_eq!(m.read(0x3800), value ^ 0x5a); // empty reads retain the latch
-        m.write(0x3804, 0, now, false);
-        assert_eq!(m.peek(0x3804), 0x80);
+        system.with_machine(|m| {
+            for mirror in [0x00_3800, 0x00_3801, 0x3f_38f8, 0x80_3800, 0xbf_3801] {
+                assert_eq!(m.peek(mirror), value ^ 0x5a);
+            }
+            let now = m.state.master;
+            m.write(0x00_3805, 0xff, now, false);
+            assert_eq!(m.peek(0x3804), 0x05);
+            assert_eq!(m.peek(0x3806), 0xff);
+            assert_eq!(m.read(0x3801), value ^ 0x5a);
+            assert_eq!(m.peek(0x3804), 0x04);
+            assert_eq!(m.read(0x3882), value ^ 0x5a); // current S-CPU MDR
+            assert_eq!(m.peek(0x3804), 0);
+            assert_eq!(m.read(0x3800), value ^ 0x5a); // empty reads retain the latch
+            m.write(0x3804, 0, now, false);
+            assert_eq!(m.peek(0x3804), 0x80);
+        });
         assert_eq!(system.snes_st018_pc(), Some(0));
         assert_eq!(system.snes_st018_registers().unwrap().cpsr, 0xd3);
         run_to(&mut system, start + 100);
@@ -239,10 +243,10 @@ fn arm_reads_data_rom_aligns_word_store_and_executes_from_ram() {
     ] {
         assert_eq!(system.snes_st018_peek(unmapped), Some(0));
     }
-    system.machine.sys.write(0x3804, 0x80, 100, false);
+    system.with_machine(|m| m.write(0x3804, 0x80, 100, false));
     run_to(&mut system, 400);
     assert_eq!(system.snes_st018_registers(), Some(regs));
-    system.machine.sys.write(0x3804, 0, 400, false);
+    system.with_machine(|m| m.write(0x3804, 0, 400, false));
     assert_eq!(system.snes_st018_pc(), Some(0));
     assert_eq!(system.snes_st018_peek(0xe000_0000), Some(0xfe));
     assert!(system.snes_reset_at(Time::snes_master(500)));
@@ -268,10 +272,10 @@ fn armv4_encodings_trap_and_armv3_multiply_uses_booth_timing() {
     let program = [0xe3a0_10ff, 0xe3a0_2002, 0xe003_0192, 0xeaff_fffe];
     let mut system = boot(&[0xdb], &program, 0);
     run_to(&mut system, 4);
-    let before = system.machine.sys.state.st018.unwrap().next_cycle;
+    let before = system.machine().state.st018.unwrap().next_cycle;
     assert_eq!(before, 4); // two refill cycles plus the two MOVs
     run_to(&mut system, 5);
-    let after = system.machine.sys.state.st018.unwrap().next_cycle;
+    let after = system.machine().state.st018.unwrap().next_cycle;
     assert_eq!(after - before, 6); // 1S + 5I for multiplier $ff
     assert_eq!(system.snes_st018_registers().unwrap().r[3], 510);
 }

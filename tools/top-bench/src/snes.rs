@@ -13,7 +13,8 @@ use std::{
 use top_core::{
     System,
     snes::{
-        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, StopOutcome,
+        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, SnesDebugExt, SnesExt,
+        SnesInputExt, StopOutcome,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
     },

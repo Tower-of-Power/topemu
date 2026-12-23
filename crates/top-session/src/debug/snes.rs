@@ -19,9 +19,9 @@ use top_core::{
     snes::{
         BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters,
         CpuWidthFlags, DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent,
-        Memory, Resume, Snes, SnesAddressMap, SnesPresentBuffer, SnesPresentationInfo, SpcCycle,
-        SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome, SufamiSlotId, logical_access,
-        spc_disassemble,
+        Memory, Resume, Snes, SnesAddressMap, SnesDebugExt, SnesPresentBuffer,
+        SnesPresentationInfo, SnesRunExt, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
+        StopOutcome, SufamiSlotId, logical_access, spc_disassemble,
     },
 };
 use top_host_api::{
