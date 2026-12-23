@@ -10,13 +10,10 @@ copied into this repository.
 
 ## Clean-room boundary
 
-- **Research-side only (Stage 1).** Only Stage 1 research tasks and offline
-  corpus-generation scripts build or execute the oracle.
-- **Stage 2 isolation.** Implementation agents writing `top-6502`, `top-mikey`,
-  `top-suzy`, `top-cart`, or `top-core` **never** inspect Gearlynx (or Felix,
-  Holani, Mednafen, or MAME) source code and **never** run the oracle during
-  implementation. They work strictly from the `//!` hardware specification
-  headers, committed tests, and pre-recorded digests.
+- **A research tool.** Research tasks and offline corpus-generation scripts
+  build and execute the oracle. Anyone may read its output and the reference
+  sources to learn; nothing from them is copied into this repository
+  ([clean-room rule](../process/CLEAN-ROOM.md)).
 - **No media in the repository.** The stock 512-byte Atari Lynx boot ROM and
   commercial or third-party ROMs stay in the external corpus under
   `$TOP_CORPUS_DIR` and are identified by hash only.

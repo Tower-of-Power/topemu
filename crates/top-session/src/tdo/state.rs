@@ -131,11 +131,22 @@ impl TdoSession {
     /// # Panics
     /// Never panics; the output buffer is resized past `from` before slicing.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        self.save_into(context, Vec::new())
+    }
+
+    /// Like [`Self::save_bytes`], in the memory of a buffer that is no longer
+    /// needed.
+    fn save_into(
+        &mut self,
+        context: StateContext,
+        mut bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, StateError> {
         let form = form(context)?;
         if self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        let mut bytes = STATE_MAGIC.to_vec();
+        bytes.clear();
+        bytes.extend_from_slice(STATE_MAGIC);
         bytes.extend_from_slice(&[form, u8::from(self.private)]);
         bytes.extend_from_slice(&self.cut().edge.to_be_bytes());
         for port in self.attached {
@@ -308,10 +319,11 @@ impl TdoSession {
         if !self.rewind_enabled {
             return Ok(None);
         }
-        let image = self.save_bytes(StateContext::SameBinary)?;
+        let buffer = self.history.image_buffer();
+        let image = self.save_into(StateContext::SameBinary, buffer)?;
         let cut = self.cut();
         let picture = self.picture.as_ref().map(|picture| picture.image.clone());
-        Ok(self.history.capture(cut, &image, picture))
+        Ok(self.history.capture_image(cut, image, picture))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {

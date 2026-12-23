@@ -554,3 +554,15 @@ fn a_pair_refuses_service_events_that_it_does_not_wait_for() {
     let mut bare = GbPairSession::from_gb_pair_system(bare);
     assert!(bare.push_service_event(answer(0)).is_err());
 }
+
+#[test]
+fn a_telephone_line_ends_the_rewind_history() {
+    let mut session = online_session();
+    assert!(session.configure_rewind(16 << 20, 8));
+    session.capture_rewind().unwrap().unwrap();
+    run_retained(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    session.connect_line().unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    assert!(!session.configure_rewind(16 << 20, 8));
+}
