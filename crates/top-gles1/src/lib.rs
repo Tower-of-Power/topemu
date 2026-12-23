@@ -48,6 +48,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 #![allow(
+    clippy::struct_excessive_bools,
+    reason = "each enable flag of the specification is its own boolean state variable"
+)]
+#![allow(
     clippy::cast_possible_wrap,
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
