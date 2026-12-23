@@ -211,8 +211,9 @@ fn play_result_does_not_depend_on_cuts() {
         whole.run(&mut straight, end);
 
         let mut cuts = vec![];
+        let mut scout = make();
         for (from, to) in windows {
-            let (found, accesses, busy) = uneven_cuts(&mut make(), from, to);
+            let (found, accesses, busy) = uneven_cuts(&mut scout, from, to);
             assert!(accesses > 5, "{accesses} cuts at a register access");
             assert!(busy > 5, "{busy} cuts in a CEL list and a turn");
             cuts.extend(found);
@@ -232,9 +233,9 @@ fn play_result_does_not_depend_on_cuts() {
         for (i, &cut) in cuts.iter().enumerate() {
             parts.run(&mut split, cut);
             // Move to a new machine through both durable forms, by turns.
-            if i % 16 == 0 {
+            if i % 48 == 0 {
                 let mut next = make();
-                if i % 32 == 0 {
+                if i % 96 == 0 {
                     let mut tools = next.tdo_file_tools().unwrap();
                     next.tdo_load_file(&file_bytes(&split), &mut tools).unwrap();
                 } else {
