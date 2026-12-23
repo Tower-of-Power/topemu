@@ -408,7 +408,8 @@ impl Shell {
             View,
             Audience::Player,
             t!("shell-palette-toolbar"),
-            true,
+            // Fullscreen reveals it with the menu bar, whatever the choice.
+            !model.fullscreen_view(),
             PaletteAction::ToggleToolbar,
         );
         list.add(
