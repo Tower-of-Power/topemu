@@ -255,6 +255,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (33, _) => "Taito TC0190",
         (48, _) => "Taito TC0690",
         (64, _) => "RAMBO-1",
+        (105, _) => "NES-EVENT",
         (65, _) => "Irem H3001",
         (68, _) => "Sunsoft-4",
         (70, _) => "Bandai 74x161",

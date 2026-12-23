@@ -75,6 +75,12 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 255,
             counter: 256,
         },
+        105 => Limits {
+            flags: PENDING,
+            latch: 0,
+            counter: 0,
+            ..Limits::M2
+        },
         65 => Limits::M2,
         _ => return None,
     })
@@ -265,6 +271,16 @@ impl Irq {
             }
             0xe001 => self.enable(true),
             _ => {}
+        }
+    }
+
+    /// Drive the request of the `NES-EVENT` timer, which has no other state
+    /// here.
+    pub(super) fn set_event(&mut self, pending: bool) {
+        if pending {
+            self.flags |= PENDING;
+        } else {
+            self.flags &= !PENDING;
         }
     }
 
