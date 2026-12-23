@@ -6,7 +6,7 @@ use top_bus::{CycleKind, CycleReq, Device, Size};
 use top_cart::{
     Board, CartScalars, Cartridge, Driven, Eeprom, Flash, FlashBank, Format, HeaderRule, Image,
     ImageError, Lane, Mapper, ParallelKind, ParallelSave, Part, Provenance, Save, SaveGate,
-    SectorRegion, Selection, Wiring,
+    SectorRegion, Selection, SlotPath, Wiring,
 };
 use top_state::{Form, MachineIdentity, Scratch, Stateful, Synced, decode, encode, size_bound};
 use top_time::Time;
@@ -174,7 +174,10 @@ fn xband_pass_through_keeps_the_game_save_and_modem_sram_independent() {
     assert_eq!(read_word(&mut cart, RAM), 0x5678);
     assert_eq!(&cart.export_save()[..2], &[0x12, 0x34]);
     assert_eq!(cart.export_save().len(), 0x10000);
-    assert_eq!(cart.xband_game_save().unwrap(), &[0x56, 0x78, 0, 0]);
+    assert_eq!(
+        cart.unit_save(SlotPath::THROUGH).unwrap(),
+        &[0x56, 0x78, 0, 0]
+    );
     byte(&mut cart, 0x3b_fe03, 4);
     assert_eq!(read_word(&mut cart, 0), 0x1234);
     assert_eq!(
@@ -194,11 +197,17 @@ fn xband_pass_through_keeps_the_game_save_and_modem_sram_independent() {
     assert_eq!(read(&strict, 0x3b_c1bd, Size::Byte).mask, 0);
     assert_eq!(read(&strict, 0x3b_c197, Size::Byte).mask, 0);
     strict
-        .import_xband_game_save(cart.xband_game_save().unwrap())
+        .import_unit_save(
+            SlotPath::THROUGH,
+            cart.unit_save(SlotPath::THROUGH).unwrap(),
+        )
         .unwrap();
     strict.import_save(standalone.export_save()).unwrap();
     assert_eq!(strict.export_save(), standalone.export_save());
-    assert_eq!(strict.xband_game_save(), cart.xband_game_save());
+    assert_eq!(
+        strict.unit_save(SlotPath::THROUGH),
+        cart.unit_save(SlotPath::THROUGH)
+    );
     strict.reset();
     assert_eq!(read_word(&mut strict, RAM), 0x1234);
     byte(&mut strict, 0x3b_fe03, 0);
@@ -1146,9 +1155,9 @@ fn xband_game_eeprom_finishes_programming_while_deselected() {
     let done = cart.next_output_change();
     assert_ne!(done.edge, u64::MAX);
     cart.advance_to(Time::md(done.edge - 1));
-    assert_eq!(cart.xband_game_save().unwrap()[0x12], 0xff);
+    assert_eq!(cart.unit_save(SlotPath::THROUGH).unwrap()[0x12], 0xff);
     cart.advance_to(done);
-    assert_eq!(cart.xband_game_save().unwrap()[0x12], 0x34);
+    assert_eq!(cart.unit_save(SlotPath::THROUGH).unwrap()[0x12], 0x34);
     assert_eq!(read_word(&mut cart, 0), 0x1234);
 }
 
