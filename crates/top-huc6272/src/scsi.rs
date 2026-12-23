@@ -196,7 +196,7 @@ pod_struct!(DriveState {
 impl DriveState {
     /// Full chip power-on: bus free with no handshake, tray closed, no command,
     /// sense or sector queued, audio stopped with cleared filters, empty Q
-    /// caches and the default mode pages (KING specification notes 7 and 9–13).
+    /// caches and the default mode pages (KING specification notes 7 and 9–12).
     fn idle() -> Self {
         Self {
             phase: ScsiPhase::BusFree as u8,

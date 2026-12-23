@@ -11,7 +11,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    /// Reset and CHCW clear invalidate both sub-blocks (spec §5). The tag and
+    /// Reset and CHCW clear invalidate both sub-blocks (register map, §5). The tag and
     /// words of an invalid entry are only visible through a cache dump. Zero
     /// keeps that dump deterministic; the raw payload is open (U-1702).
     const EMPTY: Self = Self {

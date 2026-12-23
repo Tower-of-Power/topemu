@@ -108,7 +108,7 @@ pub struct Registers {
 impl Registers {
     const RESET: Self = Self {
         // Reset clears HSCROLL, CONTROL and the three null registers (crate
-        // header, "Register map"), so decoding starts disabled.
+        // header, "Ports"), so decoding starts disabled.
         hscroll: 0,
         control: 0,
         null_yuv: [0; 3],
