@@ -78,7 +78,8 @@
 //!     by itself and treats Power as "off", so it gets neither press. The
 //!     player still answers the first-boot setup screens.
 //!     [`NGP_POWER_KEY`] switches on a console that waits, without a fence,
-//!     and closes one that is on.
+//!     and closes one that is on. A close holds Power for 40 fields, because a
+//!     running BIOS shuts down only at the 31st VBlank with the button down.
 //!
 //! # Known unknowns
 //!
@@ -814,7 +815,10 @@ impl NgpSession {
                 .submit_ngp(Time::ngp(at), Input::Power(true))
                 .map_err(event_error)?;
             self.system
-                .submit_ngp(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))
+                .submit_ngp(
+                    Time::ngp(at + persist::CLOSE_HOLD_TICKS),
+                    Input::Power(false),
+                )
                 .map_err(event_error)?;
         }
         self.cold_boot_invalidated = true;

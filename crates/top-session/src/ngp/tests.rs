@@ -1376,6 +1376,15 @@ fn power_switches_a_waiting_console_on_without_closing_it() {
     assert_eq!(s.ended(), None);
 }
 
+/// A running stock BIOS shuts down at the 31st `VBlank` with Power down.
+#[test]
+fn a_close_holds_power_past_the_shutdown_count() {
+    let mut s = session();
+    power_fields(&mut s, 130);
+    s.request_close().unwrap();
+    assert_eq!(power_fields(&mut s, 60), (0..40).collect::<Vec<_>>());
+}
+
 #[test]
 fn the_hle_bios_gets_no_launch_press_and_power_closes_it() {
     let mut s = NgpSession::boot(NgpBoot {
