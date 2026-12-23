@@ -4,7 +4,18 @@
 use sha2::{Digest, Sha256};
 use top_agb_ppu::{AgbPpu, AgbPpuState};
 use top_arm::gba::{GbaCpu, GbaState};
+use top_cart::gba::cart::{
+    CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState,
+};
 use top_gb_apu::AgbApu;
+use top_gba::{
+    dma::Dma,
+    firmware::Firmware,
+    log_ports::LogPortsState,
+    sio::Sio,
+    sound::{Sound, SoundState},
+    timers::Timers,
+};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
     file::{
@@ -19,15 +30,8 @@ use super::{
     BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, MasterCycle,
     System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState},
     cheats::Cheats,
-    dma::Dma,
-    firmware::Firmware,
-    log_ports::LogPortsState,
     multiboot::GbaMultibootState,
-    sio::Sio,
-    sound::{Sound, SoundState},
-    timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
@@ -425,7 +429,7 @@ impl Stateful for Machine {
         }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
-            cart.install_overlay(&self.cheats.active);
+            cart.install_overlay(self.cheats.active.rom_patches());
         }
         self.mutation_admitted = false;
     }

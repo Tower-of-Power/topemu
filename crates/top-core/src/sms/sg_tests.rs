@@ -10,11 +10,12 @@ use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
 use top_bus::{CycleKind, Event};
 use top_cart::sms::{Board, SgWiring};
 use top_psg::Psg;
+use top_state::PageImportError;
 use top_time::PalScClock;
 
 use super::tests::{Entry, Trace};
 use super::*;
-use crate::{Inspect, Play};
+use crate::{Inspect, Play, RunOutcome};
 
 const SG: SmsBoard = SmsBoard::Sg1000Ntsc;
 const II: SmsBoard = SmsBoard::Sg1000IiNtsc;

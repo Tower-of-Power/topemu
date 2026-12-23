@@ -472,8 +472,8 @@ const PAYLOAD: [u8; 7480] = [
     0xe3, 0xd2, 0x8c, 0x87, 0x83, 0xa7, 0x94, 0x87,
 ];
 
-pub(super) static IMAGE: [u8; super::firmware::BIOS_LEN] = {
-    let mut image = [0; super::firmware::BIOS_LEN];
+pub static IMAGE: [u8; crate::firmware::BIOS_LEN] = {
+    let mut image = [0; crate::firmware::BIOS_LEN];
     let mut i = 0;
     while i < PAYLOAD.len() {
         image[i] = PAYLOAD[i];

@@ -8,7 +8,8 @@ use top_bus::{Apply, Event, Flow, Observer, ProbeEvent, Reservation, SourceId};
 use top_state::MemId;
 use top_state::file::{Compatibility, Error as FileError};
 
-use crate::sms::{FIELD_TICKS, GgRxErrorClear, HOST_CAPACITY, VideoSignal, tests};
+use crate::sms::{FIELD_TICKS, GgRxErrorClear, HOST_CAPACITY, tests};
+use top_vdp::sms::VideoSignal;
 
 const WIRING: cart::Board = cart::Board::sega(cart::SegaWiring::Pages3, Some(cart::SramSize::KiB8));
 const LABELS: [u8; 2] = [3, 5];
