@@ -18,8 +18,9 @@
 //!
 //! This crate is a skeleton: the register model, CP0 with its write masks and
 //! timer, the exception entry rule, the translation-buffer structures and the
-//! instruction decode table. Instruction execution, address translation, the
-//! caches and the floating-point unit are later tickets of the family plan
+//! instruction decode table, and the integer instructions (module `alu`).
+//! Branches, loads and stores, address translation, the caches and the
+//! floating-point unit are later tickets of the family plan
 //! (`docs/research/n64/plan.md`, group CPU).
 //!
 //! Evidence labels: `official-recalled` means NEC's manual \[1], stated from
@@ -95,6 +96,8 @@
 //! - U-5100: operand classes that raise the unimplemented-operation exception.
 //! - U-5101: latency of each CP0 write as software observes it.
 //! - U-5102: `Random` sequence relative to instruction timing.
+//! - U-5105: results the manual leaves undefined (divide by zero, 32-bit
+//!   operations on operands that are not sign-extended).
 //! - U-5104: behaviour of reserved encodings (coprocessor 2, coprocessor 1
 //!   branches with upper condition bits, reads of reserved CP0 registers).
 //!
@@ -114,6 +117,7 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+pub mod alu;
 pub mod cp0;
 mod decode;
 mod exception;
