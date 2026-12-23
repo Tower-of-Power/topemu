@@ -28,6 +28,8 @@ extern crate alloc;
 
 pub mod media;
 pub mod picture;
+#[cfg(test)]
+mod test_media;
 pub mod transport;
 pub mod vbi;
 

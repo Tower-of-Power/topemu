@@ -8,7 +8,8 @@ short=${commit:0:7}
 archive=cc65-$commit.tar.gz
 sha256=62c77f00ef4141153a0ddecef06ca086c11c68f14d022beadeaf353d1d833ff1
 url=https://codeload.github.com/cc65/cc65/tar.gz/$commit
-prefix=$(realpath -m "${1:-${TOP_LYNX_CC65:-$HOME/.local/opt/top-cc65-$short}}")
+prefix=${1:-${TOP_LYNX_CC65:-$HOME/.local/opt/top-cc65-$short}}
+[[ $prefix == /* ]] || prefix=$PWD/$prefix
 data=$prefix/share/cc65
 
 for need in gcc ar make curl tar sha256sum; do

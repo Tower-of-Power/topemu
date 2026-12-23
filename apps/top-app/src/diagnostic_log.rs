@@ -20,7 +20,7 @@ use std::{
 
 use field_time::FieldTimes;
 use sha2::{Digest, Sha256};
-use top_content::Source;
+use top_content::{Source, firmware::images};
 use top_runtime::{
     Command, Event, Status,
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
@@ -542,6 +542,7 @@ pub(crate) fn recent(dir: &Path) -> HashMap<String, PathBuf> {
 #[derive(Default)]
 pub(crate) struct Media {
     pub system: &'static str,
+    pub execution_profile: Option<&'static str>,
     pub region: Option<String>,
     pub firmware: Vec<Firmware>,
     pub discs: Vec<Disc>,
@@ -671,7 +672,7 @@ impl Media {
                     log.detail(format_args!("BIOS / firmware: {name} | {identity}"));
                 }
                 Firmware::File(name, path) => {
-                    let hash = File::open(path).and_then(|mut file| {
+                    let hash = images::open(path).and_then(|mut file| {
                         let mut hash = Sha256::new();
                         let mut buffer = [0; 8192];
                         loop {

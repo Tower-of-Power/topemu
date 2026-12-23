@@ -8,14 +8,12 @@
 
 use std::{
     fmt::{self, Write},
-    fs,
-    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
-use super::{Folder, Known, Slot};
+use super::{Folder, Known, Slot, images};
 
 pub use top_cart::nes::fds::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
 
@@ -162,15 +160,14 @@ pub fn resolve_fds_bios_with_expected(
 }
 
 fn scan_folder_for_sha256(bios_dir: &Path, expected_sha256: [u8; 32]) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = fs::read_dir(bios_dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    candidates.sort_unstable();
-    candidates
-        .into_iter()
-        .find(|path| load_verified_bios_file(path, expected_sha256).is_ok())
+    images::scan(
+        bios_dir,
+        |len| len == FDS_BIOS_SIZE,
+        |bytes| (Sha256::digest(bytes)[..] == expected_sha256).then_some(()),
+    )
+    .into_iter()
+    .next()
+    .map(|((), path)| path)
 }
 
 fn load_verified_bios_file(
@@ -178,7 +175,7 @@ fn load_verified_bios_file(
     expected_sha256: [u8; 32],
 ) -> Result<ResolvedFdsBios, FdsFirmwareError> {
     let (bytes, file_len) =
-        read_bios_bytes(path).map_err(|error| FdsFirmwareError::Unreadable {
+        images::read(path, FDS_BIOS_SIZE + 1).map_err(|error| FdsFirmwareError::Unreadable {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
@@ -212,23 +209,11 @@ fn load_verified_bios_file(
     })
 }
 
-fn read_bios_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
-    let file = fs::File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::other("Choose a regular file."));
-    }
-    let file_len = meta.len();
-    let cap = FDS_BIOS_SIZE.saturating_add(1);
-    let mut bytes = Vec::with_capacity(FDS_BIOS_LEN);
-    file.take(cap).read_to_end(&mut bytes)?;
-    Ok((bytes, file_len))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::firmware::{Dump, Folder};
+    use std::fs;
 
     #[test]
     fn fds_bios_slot_checks_exact_length_and_sha256() {
