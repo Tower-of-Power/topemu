@@ -9,6 +9,14 @@ The MAME `xegs` driver requires the combined game, BASIC and OS ROM listed in
 [A8.md](A8.md). Earlier oracle work did not have that image. Record the OS,
 built-in firmware and cartridge identities by hash when qualifying a capture.
 
+## Acid800
+
+[Acid800 1.2](a8-acid800-1.2.sha1) covers the CPU, ANTIC, GTIA, POKEY, PIA and
+XL banking. It has no cartridge edition, and the product loads neither disks
+nor executables. A run needs a test harness that copies the segments of one
+standalone test into RAM and starts it. Tests that need SIO hardware, a 65C816
+or VBXE do not apply to the XEGS. No run is recorded yet.
+
 ## References
 
 - [Altirra 4.40 and Altirra Hardware Reference Manual](https://virtualdub.org/altirra.html),

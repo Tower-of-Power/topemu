@@ -19,8 +19,10 @@ memory debugging.
 
 D3 and D4 now specify the XEGS with 64 KiB and keyboard detached by
 default. D1 keeps Altirra and its manual as the reference. The disk-based
-Atari800, MAME and Acid800 recipes from the wider computer scope are
-retired. D7 (SIO), D8 (disk/tape loading), D10 (XEX) and D11 (writable
+Atari800 and MAME recipes from the wider computer scope are retired.
+Acid800 stays as an external oracle by hash. It ships as a disk and
+executables, which the product does not load, so only a test harness may
+place a standalone test in RAM. D7 (SIO), D8 (disk/tape loading), D10 (XEX) and D11 (writable
 media) no longer apply. D9 keeps the XEGS firmware identified by hash.
 A future test or free OS must serve the XEGS. A free BASIC implementation
 is outside scope.
