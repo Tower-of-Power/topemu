@@ -1354,6 +1354,168 @@ fn sleep_materializes_timer_on_each_side_of_a_clock_edge() {
     }
 }
 
+/// A `Ram` that keeps every probe.
+struct ProbedRam {
+    ram: Ram,
+    probes: Vec<top_bus::ProbeEvent>,
+    /// Clocks past the abandon at which the revoked occupancy ends.
+    tail: u64,
+}
+impl ProbedRam {
+    fn new(ram: Ram, tail: u64) -> Self {
+        Self {
+            ram,
+            probes: Vec::new(),
+            tail,
+        }
+    }
+    /// The accepts so far, and whether an instruction ended just before.
+    fn accepts(&self) -> Vec<(top_bus::InputKind, u64, bool)> {
+        let mut after_end = false;
+        let mut found = Vec::new();
+        for probe in &self.probes {
+            if let top_bus::ProbeEvent::Accept { master, kind, at } = *probe {
+                assert_eq!(master, CONFIG.master);
+                found.push((kind, at, after_end));
+            }
+            after_end = matches!(probe, top_bus::ProbeEvent::InsnEnd { .. });
+        }
+        found
+    }
+}
+impl Bus for ProbedRam {
+    const OBSERVED: bool = true;
+    fn until(&self) -> u64 {
+        self.ram.until()
+    }
+    fn charge(&mut self, n: u16) -> u32 {
+        self.ram.charge(n)
+    }
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.ram.abandon(master, at) + self.tail
+    }
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.ram.dismiss(master, at);
+    }
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.ram.granted(master, seq)
+    }
+    fn cycle(&mut self, r: &CycleReq) -> Access {
+        self.ram.cycle(r)
+    }
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.ram.finish(master, seq)
+    }
+    fn probe(&mut self, event: &top_bus::ProbeEvent) {
+        self.probes.push(*event);
+    }
+}
+
+#[test]
+fn sleep_reset_and_release_are_probed_once_each() {
+    use top_bus::InputKind::{Dormant, Reset, Wake};
+    let mut bus = ProbedRam::new(Ram::program(&[0x001b], false), 21);
+    let mut cpu = chip(true);
+    let limit = Limit {
+        until: u64::MAX,
+        steps: 1,
+    };
+    // Many returns while asleep: still one entry.
+    for _ in 0..64 {
+        cpu.run(&mut bus, &INPUTS, limit);
+    }
+    let asleep = cpu.now();
+    assert_eq!(bus.accepts(), [(Dormant, asleep, true)]);
+
+    let captured = asleep + 700;
+    let mut pins = INPUTS;
+    pins.reset = AsyncIn {
+        level: 1,
+        since: captured,
+        edge_id: 1,
+        released: None,
+    };
+    for _ in 0..4 {
+        cpu.run(&mut bus, &pins, limit);
+    }
+    // The decision edge, not the edge at which the bus is free.
+    assert_eq!(cpu.now(), captured + 21);
+    assert_eq!(bus.accepts()[1..], [(Reset, captured, false)]);
+
+    let released = captured + 1400;
+    pins.reset.level = 0;
+    pins.reset.released = Some(released);
+    cpu.run(&mut bus, &pins, limit);
+    assert_eq!(bus.accepts()[2..], [(Wake, released, false)]);
+}
+
+#[test]
+fn an_interrupt_wakes_sleep_and_a_running_core_reports_no_wake() {
+    use top_bus::InputKind::{Dormant, Interrupt, Wake};
+    let pins = Inputs {
+        irl: top_bus::Received {
+            level: 8,
+            since: 0,
+            edge_id: 1,
+        },
+        ..INPUTS
+    };
+    let limit = |steps| Limit {
+        until: u64::MAX,
+        steps,
+    };
+    for asleep in [true, false] {
+        let word = if asleep { 0x001b } else { 0x0009 };
+        let mut bus = ProbedRam::new(Ram::program(&[word, 0xaffe, 0x0009], false), 0);
+        let mut cpu = chip(true);
+        let mut s = *cpu.state();
+        s.regs.sr = 0; // IMASK 0
+        cpu.load_scalars(&s);
+        cpu.run(&mut bus, &INPUTS, limit(64));
+        let before = bus.accepts().len();
+        assert_eq!(before, usize::from(asleep));
+        for _ in 0..16 {
+            cpu.run(&mut bus, &pins, limit(1));
+        }
+        let accepts: Vec<_> = bus.accepts().iter().map(|a| (a.0, a.1)).collect();
+        if asleep {
+            let [(first, _), (second, taken), (third, woke)] = accepts[..] else {
+                panic!("{accepts:?}")
+            };
+            assert_eq!([first, second, third], [Dormant, Interrupt, Wake]);
+            assert_eq!(taken, woke);
+        } else {
+            assert!(matches!(accepts[..], [(Interrupt, _)]), "{accepts:?}");
+        }
+    }
+}
+
+/// Probes observe only: the same program ends in the same state without them.
+#[test]
+fn run_state_probes_leave_the_state_alone() {
+    let ram = Ram::program(&[0x7101, 0x001b], false);
+    let mut probed = ProbedRam::new(ram.clone(), 0);
+    let mut plain = ram;
+    let (mut a, mut b) = (chip(true), chip(true));
+    let mut pins = INPUTS;
+    pins.reset = AsyncIn {
+        level: 0,
+        since: 2100,
+        edge_id: 1,
+        released: Some(2800),
+    };
+    for (inputs, until) in [(INPUTS, 2100), (pins, 4200)] {
+        for steps in [1, 7, 64, 64] {
+            let limit = Limit { until, steps };
+            a.run(&mut probed, &inputs, limit);
+            b.run(&mut plain, &inputs, limit);
+            assert_eq!(a.now(), b.now());
+            assert_eq!(hash(&a), hash(&b));
+        }
+    }
+    assert!(probed.accepts().len() >= 3);
+}
+
 #[test]
 fn reset_takes_an_intervening_grant_before_abandoning() {
     #[derive(Default)]
@@ -1490,7 +1652,9 @@ fn watchdog_reset_inside_a_run_observes_held_irl() {
     s.regs.r[1..7].copy_from_slice(&[0xffff_fe82, 0x5a60, 0xffff_fe80, 0x5aff, 0xa560, 0]);
     cpu.load_scalars(&s);
     let mut reference = copy_chip(&cpu);
+    let mut start = copy_chip(&cpu);
     let mut peer = bus.clone();
+    let start_bus = bus.clone();
     let pins = Inputs {
         irl: top_bus::Received {
             level: 8,
@@ -1512,6 +1676,23 @@ fn watchdog_reset_inside_a_run_observes_held_irl() {
     assert_eq!(cpu.state().regs.pc, 0x182);
     assert_eq!(hash(&cpu), hash(&reference));
     assert_eq!(bus.bytes, peer.bytes);
+    // The internal reset is probed at its decision edge, and has no wake.
+    let mut probed = ProbedRam::new(start_bus, 0);
+    for _ in 0..80 {
+        start.run(&mut probed, &pins, limit(1));
+    }
+    assert_eq!(hash(&cpu), hash(&start));
+    let resets: Vec<_> = probed
+        .accepts()
+        .into_iter()
+        .filter(|a| a.0 == top_bus::InputKind::Reset)
+        .collect();
+    let [(_, at, _)] = resets[..] else {
+        panic!("{resets:?}")
+    };
+    assert!(at < 512 * 7);
+    let first = probed.accepts()[0].0;
+    assert_eq!(first, top_bus::InputKind::Reset);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
