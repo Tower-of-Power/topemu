@@ -496,6 +496,15 @@ on native MD and cartridge 32X. It reads the v6 payload as-is and reports
 which already uses both timing rules, and the Z80-only Power Base
 Converter use MACH v6.
 
+MACH v8 appends the board output filter to the timing block: the selected
+board, a `seeded` flag and 13 signed 64-bit history values
+(`crates/top-audio/src/md/filter.rs`). Native MD and cartridge 32X, which
+were one revision ahead, write the same layout as v9. Mega CD, 32X CD, Mega
+LD and the Power Base Converter write v8. Revisions 6 and 7 load with the
+bypass and an unseeded history, report `Migrated`, and go on with the sound
+they were saved with. No behaviour epoch changes: the chunk revision and
+the Positional descriptor, which includes the timing layout, both move.
+
 Mega CD's `mcd-cd-boot-nonstrict-v2` / `msu-md-physical-nonstrict-v2`
 reset and CDD contract advances its behaviour epoch to **15**, after the
 reference-level audio epoch above. MCD v8 removes the RES0 busy deadline and

@@ -54,7 +54,14 @@ fn result(path: PathBuf, base: &Path) -> io::Result<()> {
     let options = ImportOptions::new();
     let streaming = StreamOptions::default();
     let disc = top_content::stream_disc(base, &options, &streaming).map_err(io::Error::other)?;
-    let disc = overlay_disc(disc, &[path], &options, &streaming)?;
+    let (disc, reports) =
+        top_content::overlay_disc_with_report(disc, &mut [pack], &options, &streaming)
+            .map_err(|error| io::Error::other(printable(&error.to_string())))?;
+    for report in reports {
+        for line in report.to_string().lines() {
+            println!("{}", printable(line));
+        }
+    }
     println!("disc identity of the result: {}", identity(&disc));
     Ok(())
 }
@@ -69,7 +76,7 @@ pub(crate) fn open(path: &Path) -> io::Result<Pack> {
 }
 
 /// The value of `disc` in a `[[game]]` table.
-fn identity(disc: &ResidentDisc) -> String {
+pub(crate) fn identity(disc: &ResidentDisc) -> String {
     let hash = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
     format!("{hash:x}")
 }

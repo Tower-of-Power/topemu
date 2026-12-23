@@ -635,26 +635,30 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
             || exec.device_stop.is_some()
         {
             Some("play.decline.execution")
-        } else if !GRID || SCI || !self.x.pair.released || self.x.pair.fixture {
+        } else if !GRID || SCI || !self.slot.island.pair.released || self.slot.island.pair.fixture {
             Some("play.decline.profile")
-        } else if self.x.pair.records[2..]
+        } else if self.slot.island.pair.records[2..]
             .iter()
             .any(|r| r.phase() != RecordPhase::Idle)
         {
             Some("play.decline.dmac")
-        } else if self.x.pair.outward.is_some() || self.x.pair.returned.is_some() {
+        } else if self.slot.island.pair.outward.is_some()
+            || self.slot.island.pair.returned.is_some()
+        {
             Some("play.decline.exchange")
         } else if self
-            .x
+            .slot
+            .island
             .pair
             .records
             .iter()
             .any(|r| r.is_abandoned() || r.phase() == RecordPhase::Effected)
         {
             Some("play.decline.abandoned")
-        } else if (0..2)
-            .any(|i| self.x.pair.cpu[i].external_reset_pending(&self.x.pair.lines[i].inputs()))
-        {
+        } else if (0..2).any(|i| {
+            self.slot.island.pair.cpu[i]
+                .external_reset_pending(&self.slot.island.pair.lines[i].inputs())
+        }) {
             Some("play.decline.reset")
         } else {
             None
@@ -666,33 +670,38 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         let (end, horizon) = [
             (exec.target, "play.leave.horizon.target"),
             (input::boundary(from), "play.leave.horizon.grid"),
-            (self.x.receiver.deadline(), "play.leave.horizon.receiver"),
             (
-                self.x.receiver.views[0].pwm.deadline(),
+                self.slot.island.receiver.deadline(),
+                "play.leave.horizon.receiver",
+            ),
+            (
+                self.slot.island.receiver.views[0].pwm.deadline(),
                 "play.leave.horizon.pwm.master",
             ),
             (
-                self.x.receiver.views[1].pwm.deadline(),
+                self.slot.island.receiver.views[1].pwm.deadline(),
                 "play.leave.horizon.pwm.slave",
             ),
             (
-                self.x.receiver.views[0].raster.edge(from),
+                self.slot.island.receiver.views[0].raster.edge(from),
                 "play.leave.horizon.raster.master",
             ),
             (
-                self.x.receiver.views[1].raster.edge(from),
+                self.slot.island.receiver.views[1].raster.edge(from),
                 "play.leave.horizon.raster.slave",
             ),
             (
-                self.x.video.calendar_raster_edge(from),
+                self.slot.island.video.calendar_raster_edge(from),
                 "play.leave.horizon.raster",
             ),
             (
-                self.x.fifo.deadline().unwrap_or(NEVER),
+                self.slot.island.fifo.deadline().unwrap_or(NEVER),
                 "play.leave.horizon.fifo",
             ),
             (
-                self.irq_edges
+                self.slot
+                    .link
+                    .irq_edges
                     .iter()
                     .flatten()
                     .copied()
@@ -701,30 +710,40 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
                 "play.leave.horizon.submitted",
             ),
             (
-                self.m.board.census_reset_deadline(),
+                self.md.census_reset_deadline(),
                 "play.leave.horizon.host-reset",
             ),
             (
-                self.x.pair.input_frontier(),
+                self.slot.island.pair.input_frontier(),
                 "play.leave.horizon.line-input",
             ),
         ]
         .into_iter()
         .min_by_key(|&(at, _)| at)
         .unwrap();
-        if self.x.pair.cpu_frontiers().into_iter().min().unwrap() >= end {
+        if self
+            .slot
+            .island
+            .pair
+            .cpu_frontiers()
+            .into_iter()
+            .min()
+            .unwrap()
+            >= end
+        {
             count(exec, "play.decline.no-room", 1);
             return from;
         }
         let mut targets = Targets {
-            mirror: &mut self.pair_comm_cycle,
-            video: &mut self.x.video,
-            receiver: &mut self.x.receiver,
-            pwm: &mut self.x.pwm,
-            fifo: &mut self.x.fifo,
-            map: &mut self.map,
+            mirror: &mut self.slot.link.pair_comm_cycle,
+            video: &mut self.slot.island.video,
+            receiver: &mut self.slot.island.receiver,
+            pwm: &mut self.slot.island.pwm,
+            fifo: &mut self.slot.island.fifo,
+            map: &mut self.slot.link.map,
         };
-        self.x
+        self.slot
+            .island
             .pair
             .play_window(exec, from, end, horizon, &mut targets)
     }

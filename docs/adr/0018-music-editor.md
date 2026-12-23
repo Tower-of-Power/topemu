@@ -182,6 +182,33 @@ VGM 1.71 export emits the `4,194,304 Hz` DMG clock at `$80` (`0x84` header)
 and `0xB3` register writes. The target adds no music-editor code to
 `top-core`. Schema 9.
 
+### D13 — Atari 7800 POKEY and TIA stream
+
+As of 2026-12-23 the engine has a chip-level target for Atari 7800 programs
+(issue #814). It is not a tracker target yet: there is no `System` variant,
+no `pokey` instrument kind and no schema change. What exists is the part a
+program needs to play music and the part the editor will build on:
+
+- The pitch model. `compiler::pokey::tuning` maps a note to the divider of a
+  channel under an AUDCTL setting (15 kHz, 64 kHz or 1.79 MHz clock, 8-bit
+  or joined 16-bit) and returns the tuning error in 1/256 semitones, to be
+  shown to the user. The periods are read from the decoder in `top-pokey`.
+  The TIA keeps the Atari 2600 model and gains its pitch set and error
+  (`compiler::tia::sounding_pitch`, `tuning_error`).
+- The export. It is a per-frame register stream and a relocatable 0BSD
+  replay routine that the user's program links and calls once per frame
+  (`firmware/a7800-sound`), not a standalone cartridge: a 7800 program owns
+  its display list and interrupts, and music is one call in its frame. The
+  routine costs 67 + 29p + 28t CPU cycles for p POKEY and t TIA writes. The
+  same source assembles for the POKEY of a 5200 or an XEGS.
+- The rig. `top_sound_rig::pokey::PokeyRig` replays timed register writes
+  through `top-pokey` per half clock. It has no 48 kHz projection yet,
+  because the cartridge and console couplings belong to their boards.
+
+Open: the tracker target and its schema, the 48 kHz preview, a run of the
+routine on the 7800 core, and the nominal pitch of the gated and polynomial
+POKEY distortions, which is not known here and is not guessed.
+
 ## Rejected alternatives
 
 - A separate desktop binary would duplicate packaging across five platforms

@@ -304,6 +304,7 @@ impl GbProfiler {
                     functions,
                     resets: self.resets,
                     loss: self.loss.clone(),
+                    ..ProfileCpu::default()
                 },
             )],
         }

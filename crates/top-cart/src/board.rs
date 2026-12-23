@@ -201,7 +201,7 @@
 //!     bytes remain unverified.
 //!   - **Known collisions (§5 and `board-profiles.csv`):** *NBA Jam* (Acclaim Type #1, `Wiring::Acclaim16`,
 //!     `Part::X24c02`, `role=exception`) and *College Slam* (Acclaim Type #2,
-//!     disputed 256 B vs 8 KiB Mode 3, `role=unresolved` → follows the header default).
+//!     `Part::C24c65`, `role=exception`; the size is disputed, see `profiles`).
 //! - **Two-byte even-to-odd span (`$200000–$200001`):**
 //!   - **Wiring evidence:** every shipped title declaring `$200000–$200001` uses
 //!     `Wiring::Acclaim32` (`LZ95A53`, even byte SCL / odd byte SDA).
@@ -256,17 +256,16 @@
 //!
 //! The loader uses the inferred mapper with `Save::None` and
 //! `Provenance::SaveDisabled`. A supplied board can select a verified flash
-//! descriptor.
+//! descriptor, and the Cartridge board menu offers the one of
+//! `Header::flash_save`.
 //!
 //! Rationale: `top_cart::Flash` requires a concrete NOR descriptor carrying
 //! manufacturer/device autoselect IDs, CFI query table words, unlock addresses,
 //! and exact sector/aperture geometry (4 MiB linear vs 8 MiB `Flatmap64`). The
 //! `FL` header carries only `\[save_start, save_end\]`, and \[34\] documents example
 //! sector layouts without supplying autoselect IDs or CFI query tables. An `FL`
-//! default cannot be built cleanly until
-//! [U-0265] supplies verified
-//! chip IDs, CFI query tables, and aperture rules from manufacturer datasheets and
-//! bus captures.
+//! default therefore stays off while [U-0265] is open. The data-sheet values of
+//! one part are in `flash`, rule 2, with the costs that also speak against it.
 //!
 //!
 //! **2.3 Odd or malformed `RA` ranges**

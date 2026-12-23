@@ -43,13 +43,21 @@ fn request(a: u32, data: u8, write: bool) -> CycleReq {
     }
 }
 fn write(s: &mut System<MdCd>, a: u32, b: u8, edge: u64) {
-    let c = &mut s.machine.sys.c;
+    let c = &mut s.machine.sys.expansion.island.c;
     c.pcm
         .access(&request(a, b, true), edge, false, 0, &mut c.wave)
         .unwrap();
 }
 fn voice(s: &mut System<MdCd>, n: u8, b: u8, env: u8, pan: u8, fd: u16, edge: u64) {
-    assert!(s.machine.sys.c.wave.set(usize::from(n) * 256, b));
+    assert!(
+        s.machine
+            .sys
+            .expansion
+            .island
+            .c
+            .wave
+            .set(usize::from(n) * 256, b)
+    );
     write(s, 7, 0xc0 | n, edge);
     write(s, 0, env, edge);
     write(s, 1, pan, edge);
@@ -76,8 +84,8 @@ fn inject(s: &mut System<MdCd>, req: CycleReq, edge: u64) {
         request: cd(edge.saturating_sub(16)),
         ..req
     };
-    s.machine.sys.c.cycle = Transaction::posted(req);
-    assert!(s.machine.sys.c.cycle.grant(
+    s.machine.sys.expansion.island.c.cycle = Transaction::posted(req);
+    assert!(s.machine.sys.expansion.island.c.cycle.grant(
         0,
         Timing {
             grant: edge.saturating_sub(16),
@@ -130,7 +138,7 @@ fn r1_r11_real_frames_and_exclusive_cut_gate() {
                     );
                     assert_eq!(tests::digest(&mut a), tests::digest(&mut b));
                     if (1537..=3072).contains(&cut) {
-                        assert_eq!(a.machine.sys.c.pcm.held, expected);
+                        assert_eq!(a.machine.sys.expansion.island.c.pcm.held, expected);
                     }
                 }
             }
@@ -142,7 +150,7 @@ fn r1_r11_real_frames_and_exclusive_cut_gate() {
         }
         write(&mut s, 8, 0, 4);
         run(&mut s, 1537);
-        assert_eq!(s.machine.sys.c.pcm.held, [32767; 2]);
+        assert_eq!(s.machine.sys.expansion.island.c.pcm.held, [32767; 2]);
     }
 }
 
@@ -169,11 +177,11 @@ fn r5_same_edge_parameter_write_is_after_frame_sample() {
         }
         pair(&mut a, &mut b, &mut exact, 1537);
         assert_eq!(
-            a.machine.sys.c.pcm.held,
+            a.machine.sys.expansion.island.c.pcm.held,
             if edge == 1536 { [0; 2] } else { [15060; 2] }
         );
         pair(&mut a, &mut b, &mut exact, 3073);
-        assert_eq!(a.machine.sys.c.pcm.held, [15060; 2]);
+        assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [15060; 2]);
     }
 }
 
@@ -190,11 +198,13 @@ fn r6_res0_clears_live_pcm_sres_and_front_reset_retain_it() {
     let mut exact = Inspect::trace(Silent, TableKind::Exact);
     exact.steps = NonZeroU32::MIN;
     pair(&mut a, &mut b, &mut exact, 1537);
-    let wave_before = a.machine.sys.c.wave.bytes().to_vec();
-    let before = top_state::scalar_hash(*b"test", *b"PCM ", &a.machine.sys.c.pcm);
+    let wave_before = a.machine.sys.expansion.island.c.wave.bytes().to_vec();
+    let before = top_state::scalar_hash(*b"test", *b"PCM ", &a.machine.sys.expansion.island.c.pcm);
     for s in [&mut a, &mut b] {
         s.machine
             .sys
+            .expansion
+            .island
             .c
             .gate
             .register(
@@ -214,10 +224,10 @@ fn r6_res0_clears_live_pcm_sres_and_front_reset_retain_it() {
     pair(&mut a, &mut b, &mut exact, 2000);
     assert_eq!(
         before,
-        top_state::scalar_hash(*b"test", *b"PCM ", &a.machine.sys.c.pcm)
+        top_state::scalar_hash(*b"test", *b"PCM ", &a.machine.sys.expansion.island.c.pcm)
     );
     for s in [&mut a, &mut b] {
-        assert_eq!(s.machine.sys.c.wave.bytes(), wave_before);
+        assert_eq!(s.machine.sys.expansion.island.c.wave.bytes(), wave_before);
         inject(
             s,
             CycleReq {
@@ -228,11 +238,21 @@ fn r6_res0_clears_live_pcm_sres_and_front_reset_retain_it() {
         );
     }
     pair(&mut a, &mut b, &mut exact, 2001);
-    assert_eq!(a.machine.sys.c.pcm.held, [0; 2]);
-    assert_eq!(a.machine.sys.c.pcm.bank, 0);
-    assert!(a.machine.sys.c.wave.bytes().iter().all(|v| *v == 0));
+    assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [0; 2]);
+    assert_eq!(a.machine.sys.expansion.island.c.pcm.bank, 0);
+    assert!(
+        a.machine
+            .sys
+            .expansion
+            .island
+            .c
+            .wave
+            .bytes()
+            .iter()
+            .all(|v| *v == 0)
+    );
     pair(&mut a, &mut b, &mut exact, 3073);
-    assert_eq!(a.machine.sys.c.pcm.held, [0; 2]);
+    assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [0; 2]);
 }
 
 #[test]
@@ -254,7 +274,7 @@ fn r8_strict_accesses_replay_before_effect() {
                 4 => &[0x10, 0x39, 0, 0xff, 0, 0],
                 _ => &[0x30, 0x39, 0, 0xff, 0, 0],
             };
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
             assert!(c.ram.write(0x80, program));
             assert!(c.ram.write(0x80 + program.len(), &[0x60, 0xfe]));
@@ -275,7 +295,7 @@ fn r8_strict_accesses_replay_before_effect() {
         assert_eq!(evidence, Unknown::PcmWave.evidence());
         assert_eq!(s.cut(), cut);
         assert_eq!(
-            s.machine.sys.c.wave.bytes()[0],
+            s.machine.sys.expansion.island.c.wave.bytes()[0],
             if case == 2 { 0x33 } else { 0 }
         );
         let stopped = tests::digest(&mut s);
@@ -288,7 +308,10 @@ fn r8_strict_accesses_replay_before_effect() {
         let mut playable = setup(false);
         run(&mut playable, 5000);
         if case == 2 {
-            assert_eq!(&playable.machine.sys.c.wave.bytes()[..2], &[0x33, 0x44]);
+            assert_eq!(
+                &playable.machine.sys.expansion.island.c.wave.bytes()[..2],
+                &[0x33, 0x44]
+            );
         }
     }
 }
@@ -303,7 +326,7 @@ fn r9_dma_captures_bank_at_each_effect_while_other_bank_plays() {
         voice(s, 0, 0xfe, 255, 255, 0, 4);
         write(s, 8, 254, 4);
         write(s, 7, 0x83, 4);
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         assert!(c.buffer.write(0, &[0x11, 0x22, 0x33]));
         for (offset, data) in [
             (4, 0x401),
@@ -349,9 +372,12 @@ fn r9_dma_captures_bank_at_each_effect_while_other_bank_plays() {
             }
         }
     }
-    assert_eq!(a.machine.sys.c.wave.bytes()[0x3000], 0x11);
-    assert_eq!(&a.machine.sys.c.wave.bytes()[0x4001..0x4003], &[0x22, 0x33]);
-    assert_eq!(a.machine.sys.c.pcm.held, [15060; 2]);
+    assert_eq!(a.machine.sys.expansion.island.c.wave.bytes()[0x3000], 0x11);
+    assert_eq!(
+        &a.machine.sys.expansion.island.c.wave.bytes()[0x4001..0x4003],
+        &[0x22, 0x33]
+    );
+    assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [15060; 2]);
 }
 
 #[test]
@@ -491,10 +517,21 @@ fn r7_sub_bus_effects_select_the_low_lane_once() {
         }
         pair(&mut a, &mut b, &mut exact, edge + 1);
         for s in [&mut a, &mut b] {
-            assert_eq!(s.machine.sys.c.cycle.retire().unwrap().data, expected);
+            assert_eq!(
+                s.machine
+                    .sys
+                    .expansion
+                    .island
+                    .c
+                    .cycle
+                    .retire()
+                    .unwrap()
+                    .data,
+                expected
+            );
         }
     }
-    assert_eq!(a.machine.sys.c.wave.bytes()[0], 0x34);
+    assert_eq!(a.machine.sys.expansion.island.c.wave.bytes()[0], 0x34);
 }
 
 /// The C7 unity-gain profile is single-source (G); calibration is U-0232.
@@ -507,7 +544,7 @@ fn r10_pcm_and_cdda_use_unity_gain_before_the_final_clip() {
             run(s, 1);
             voice(s, 0, 0xfe, 255, 255, 0, 0);
             write(s, 8, 254, 0);
-            s.machine.sys.c.stream.held = [cdda; 2];
+            s.machine.sys.expansion.island.c.stream.held = [cdda; 2];
             let epoch = s.machine.sys.config.drive.0;
             let mut input = top_audio::PcmInput::SILENT;
             input.change(0, epoch, [cdda; 2]);
@@ -544,6 +581,8 @@ fn r2_r3_r4_r11_loop_resume_and_retrigger_on_exact_cuts() {
         assert!(
             s.machine
                 .sys
+                .expansion
+                .island
                 .c
                 .wave
                 .write(0, &[0x81, 255, 0x82, 255, 0x83, 0x84, 255, 255])
@@ -571,7 +610,7 @@ fn r2_r3_r4_r11_loop_resume_and_retrigger_on_exact_cuts() {
             assert_eq!(tests::digest(&mut a), tests::digest(&mut b));
         }
         for s in [&mut a, &mut b] {
-            let c = &mut s.machine.sys.c;
+            let c = &mut s.machine.sys.expansion.island.c;
             assert_eq!(c.pcm.held, [held; 2]);
             let read = |a| request(a, 0, false);
             let lo = c
@@ -593,7 +632,7 @@ fn r2_r3_r4_r11_loop_resume_and_retrigger_on_exact_cuts() {
                     write(s, 8, 255, edge);
                 }
                 6 => {
-                    assert!(s.machine.sys.c.wave.set(0, 255));
+                    assert!(s.machine.sys.expansion.island.c.wave.set(0, 255));
                     write(s, 8, 254, edge);
                 }
                 7 => {
@@ -626,7 +665,7 @@ fn silent_windows_preserve_exact_cursors_across_cuts_and_restart() {
             write(s, 8, 254, 20000);
         }
         pair(&mut a, &mut b, &mut exact, 21505);
-        assert_eq!(a.machine.sys.c.pcm.held, [15060; 2]);
+        assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [15060; 2]);
         for s in [&mut a, &mut b] {
             write(s, 7, 0x40, 21505);
         }
@@ -634,7 +673,7 @@ fn silent_windows_preserve_exact_cursors_across_cuts_and_restart() {
         for cut in [23040, 23041, 23100, 26000, 40000] {
             pair(&mut a, &mut b, &mut exact, cut);
         }
-        assert_eq!(a.machine.sys.c.pcm.held, [0; 2]);
+        assert_eq!(a.machine.sys.expansion.island.c.pcm.held, [0; 2]);
     }
 }
 
@@ -656,7 +695,7 @@ fn res0_wave_clear_publishes_all_physical_writes() {
     for table in [TableKind::Fast, TableKind::Exact] {
         let mut s = power(false, 1);
         run(&mut s, 1);
-        assert!(s.machine.sys.c.wave.fill(0, 65536, 0x5a));
+        assert!(s.machine.sys.expansion.island.c.wave.fill(0, 65536, 0x5a));
         inject(
             &mut s,
             CycleReq {
@@ -684,7 +723,17 @@ fn res0_wave_clear_publishes_all_physical_writes() {
             assert_eq!(event.class, top_bus::Class::Change);
             assert_eq!(event.source, top_bus::SourceId::Master(sub::SUB));
         }
-        assert!(s.machine.sys.c.wave.bytes().iter().all(|v| *v == 0));
+        assert!(
+            s.machine
+                .sys
+                .expansion
+                .island
+                .c
+                .wave
+                .bytes()
+                .iter()
+                .all(|v| *v == 0)
+        );
     }
 }
 
@@ -692,7 +741,7 @@ fn res0_wave_clear_publishes_all_physical_writes() {
 fn r7_even_byte_open_bus_and_ignored_write_through_the_sub_cpu() {
     for table in [TableKind::Fast, TableKind::Exact] {
         let mut s = power(false, 1);
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
         // MOVE.B #$55,$FF2000 (ignored); MOVE.B $FF2000,D0.
         // The last prefetch at the read is the $60FE loop: high byte $60.
@@ -708,7 +757,7 @@ fn r7_even_byte_open_bus_and_ignored_write_through_the_sub_cpu() {
             s.run_until(&mut inspect, cd(5000), &mut s.slot()),
             RunOutcome::Reached(cd(5000))
         );
-        assert_eq!(s.machine.sys.c.wave.bytes()[0], 0x34);
+        assert_eq!(s.machine.sys.expansion.island.c.wave.bytes()[0], 0x34);
         let trace = inspect.obs;
         let reads: Vec<_> = trace
             .1
@@ -749,7 +798,7 @@ fn authored_res0_grant_effect_file_restore_matches_exact() {
         move_b(&mut program, 0xff_8001, 0x400);
         move_b(&mut program, 0xff_800f, 0x401);
         program.extend_from_slice(&[0x60, 0xfe]);
-        let c = &mut s.machine.sys.c;
+        let c = &mut s.machine.sys.expansion.island.c;
         assert!(c.ram.write(0, &[0, 7, 0xff, 0xf0, 0, 0, 0, 0x80]));
         assert!(c.ram.write(0x80, &program));
         assert!(c.wave.fill(0, 65536, 0x5a));
@@ -781,7 +830,7 @@ fn authored_res0_grant_effect_file_restore_matches_exact() {
         .unwrap();
     assert!(grant < effect);
     assert_eq!(
-        &baseline.machine.sys.c.ram.bytes()[0x400..0x402],
+        &baseline.machine.sys.expansion.island.c.ram.bytes()[0x400..0x402],
         &[1, 0x5a]
     );
     let expected = tests::digest(&mut baseline);
@@ -795,7 +844,7 @@ fn authored_res0_grant_effect_file_restore_matches_exact() {
     for cut in cuts {
         pair(&mut play, &mut exact, &mut inspect, cut);
         assert_eq!(
-            play.machine.sys.c.wave.bytes()[0],
+            play.machine.sys.expansion.island.c.wave.bytes()[0],
             if cut <= effect { 0x5a } else { 0 }
         );
         let mut tools = play.cd_file_tools().unwrap();

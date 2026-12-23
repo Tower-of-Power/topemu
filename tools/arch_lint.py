@@ -105,6 +105,9 @@ Hack-registry rule:
   * Every `id` in docs/hacks/REGISTRY.toml has exactly one
     docs/hacks/HACK-NNNN-*.md file, and every such file (except
     TEMPLATE.md) is registered. An empty registry passes.
+  * Every entry has a boolean `default` and a `status` of active,
+    enhancement, replaced-by-model or removed. An `enhancement` (an
+    intentional user option, docs/process/HACKS.md) has `default = false`.
 
 Unknowns-ledger rule (docs/unknowns/README.md, tools/unknowns_index.py):
   * Every docs/unknowns/U-NNNN-*.md file has a valid metadata header and a
@@ -448,10 +451,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-v810/src/cache.rs": {"Entry"},
-    "crates/top-v810/src/cpu.rs": {"InterruptLines"},
-    "crates/top-v810/src/state.rs": {"Frame"},
-    "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
@@ -481,6 +480,9 @@ ACTION_SCRUTINEE_RE = re.compile(r"\b(?:act|action|Act|Action)\b")
 
 HACK_ID_RE = re.compile(r"^HACK-\d{4}$")
 HACK_FILE_RE = re.compile(r"^(HACK-\d{4})-.+\.md$")
+#: `enhancement` is an intentional user option, not debt: docs/process/HACKS.md,
+#: "Optional enhancements".
+HACK_STATUSES = ("active", "enhancement", "replaced-by-model", "removed")
 
 
 def load_toml(path: Path) -> dict:
@@ -2525,6 +2527,13 @@ def check_hacks(root: Path, errors: list[str]) -> None:
         hack_id = str(entry["id"])
         if not isinstance(entry.get("default"), bool):
             errors.append(f"{hack_id}: default must be a TOML boolean")
+        status = entry.get("status")
+        if status not in HACK_STATUSES:
+            errors.append(
+                f"{hack_id}: status must be one of {', '.join(HACK_STATUSES)}, not {status!r}"
+            )
+        elif status == "enhancement" and entry.get("default") is not False:
+            errors.append(f"{hack_id}: an enhancement is off by default (default = false)")
         if not HACK_ID_RE.match(hack_id):
             errors.append(f"docs/hacks/REGISTRY.toml: invalid hack id '{hack_id}' (want HACK-NNNN)")
         if hack_id in registered:

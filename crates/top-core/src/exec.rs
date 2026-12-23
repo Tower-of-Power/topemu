@@ -2104,6 +2104,16 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
+    /// Lend the presentation observer to `f` (ADR-0044). Unlike
+    /// [`Self::observe`] this also reaches the observer of [`Tapped`], whose
+    /// `OBSERVED` is false. The caller guards the call with the subscription
+    /// constant it serves (`X::Obs::DRAW_LIST`), so that it folds away under
+    /// [`Play`].
+    #[inline]
+    pub fn present<T>(&mut self, f: impl FnOnce(&mut X::Obs) -> T) -> Option<T> {
+        self.exec.observer().map(f)
+    }
+
     /// Lend the enabled observer to `f`, for a board-specific notification.
     /// Returns `None` without calling `f` when the policy has no observer.
     #[inline]

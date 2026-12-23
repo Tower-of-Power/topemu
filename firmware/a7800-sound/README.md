@@ -44,8 +44,9 @@ One record starts every frame.
 | `$FE l h` | jump: continue at `$hl` in the same frame. Never twice in a row |
 | `$FF` | stop: idle frames forever, registers as the last frame left them |
 
-The jump holds an absolute address, so the stream is packed for the address
-the program gives it.
+The jump holds an absolute address, so the binary stream is packed for the
+address the program gives it. The source form of the stream writes the jump
+as a label plus an offset and leaves the address to the linker.
 
 ## Cost
 

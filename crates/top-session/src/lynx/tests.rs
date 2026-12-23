@@ -403,17 +403,26 @@ fn lynx_rewind_and_run_ahead_match_the_retained_timeline() {
     predicted.set_run_ahead(NonZeroU8::new(2)).unwrap();
     assert!(predicted.configure_rewind(4 * 1024 * 1024, 8));
     let mut trace = Vec::new();
+    let mut shown = Vec::new();
     for _ in 0..4 {
         field(&mut straight, &mut Output::default());
         field(&mut predicted, &mut Output::default());
         let hash = predicted.state_hash().unwrap();
         assert_eq!(hash, straight.state_hash().unwrap());
         assert_eq!(predicted.digests(), straight.digests());
-        assert!(predicted.capture_rewind().unwrap().is_some());
+        let job = predicted.capture_rewind().unwrap().unwrap();
+        // The worker packs every other cut.
+        if trace.len() % 2 == 1 {
+            let raw = predicted.rewind_storage().1;
+            assert!(predicted.accept_rewind(job.compress().unwrap()));
+            assert!(predicted.rewind_storage().1 < raw);
+        }
+        shown.push(predicted.retained_picture().unwrap().pixels.to_vec());
         trace.push(hash);
     }
     predicted.rewind(2).unwrap();
     assert_eq!(predicted.state_hash().unwrap(), trace[1]);
+    assert!(predicted.retained_picture().unwrap().pixels == shown[1].as_slice());
     for expected in &trace[2..] {
         field(&mut predicted, &mut Output::default());
         assert_eq!(predicted.state_hash().unwrap(), *expected);
