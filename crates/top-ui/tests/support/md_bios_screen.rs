@@ -94,12 +94,12 @@ fn with_page(
         ..Gallery::default()
     };
     let mut window = SettingsWindow::default();
-    let mut opened = false;
+    let mut shown = false;
     let mut draw = |events: Vec<UiEvent>| {
         gallery.see().page(events, |ui| {
             let opener = ui.button("Open");
             // Once: a script that closes the window by mistake must fail.
-            if !std::mem::replace(&mut opened, true) {
+            if !std::mem::replace(&mut shown, true) {
                 window.open_bios_for(&opener, System::MegaDrive);
             }
             window.show(ui, &model);
