@@ -333,7 +333,7 @@ pub struct Vdp {
 // existing state remain the same in the current schema.
 macro_rules! scalar_schemas {
     ($( $id:literal => $field:ident : $ty:ty $(=> $lo:tt .. $hi:tt)? ),+ $(,)?) => {
-        #[derive(Clone, Copy, Default)]
+        #[derive(Clone, Copy)]
         pub struct Scalars {
             $($field: $ty,)+
             legacy: legacy::Picture,
@@ -475,12 +475,11 @@ impl Vdp {
 
     fn direct_boot_state(revision: Revision) -> Scalars {
         let registers = revision.boot_registers();
-        Scalars {
+        Scalars::cold(
             registers,
-            raster: Raster::new(registers[10]),
-            sprite_status: revision.idle_status(),
-            ..Scalars::default()
-        }
+            Raster::new(registers[10]),
+            revision.idle_status(),
+        )
     }
 
     /// Reapply the direct-boot preset through the existing stamped blocks.
@@ -526,6 +525,14 @@ impl Vdp {
     }
 }
 
+impl Default for Scalars {
+    /// Blank target for a state decoder, which overwrites every field. Not a
+    /// machine state: a chip starts from its revision's registers and status.
+    fn default() -> Self {
+        Self::cold([0; 11], Raster::new(0), 0)
+    }
+}
+
 impl Default for Vdp {
     fn default() -> Self {
         Self::new()
@@ -533,6 +540,36 @@ impl Default for Vdp {
 }
 
 impl Scalars {
+    /// Cold state around the values that depend on the revision. Sega's GG
+    /// manual gives cleared status flags and a command port that expects its
+    /// first byte (\[2] pp. 21-24, `official` for GG). No capture of the
+    /// other latches exists, so they are zero-filled (U-0403).
+    const fn cold(registers: [u8; 11], raster: Raster, sprite_status: u8) -> Self {
+        Self {
+            registers,
+            raster,
+            // Unspecified address, code, read buffer and colour latch: seeds.
+            address: 0,
+            code: 0,
+            read_buffer: 0,
+            colour_latch: 0,
+            // The command port expects its first byte.
+            second_command_byte: false,
+            // No CPU access is waiting for a memory slot.
+            transfer: None,
+            // $7F reads $00 until a TH edge captures the counter: a seed.
+            h_latch: 0,
+            // Idle low bits. Overflow and collision are clear.
+            sprite_status,
+            // No interrupt request is pending.
+            frame_irq: FrameIrq::Clear,
+            line_pending: false,
+            // Nothing has been fetched or evaluated.
+            picture: Picture::POWER_ON,
+            legacy: legacy::Picture::POWER_ON,
+        }
+    }
+
     /// Visit the SMS/GG VDP File chunk, migrating states without legacy latches.
     ///
     /// # Errors

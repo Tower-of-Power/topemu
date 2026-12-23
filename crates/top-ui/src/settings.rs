@@ -274,11 +274,12 @@ pub enum DataFolder {
     Logs,
     Performance,
     Bios,
+    Packs,
     Roms,
 }
 
 impl DataFolder {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Root,
         Self::Config,
         Self::Saves,
@@ -287,6 +288,7 @@ impl DataFolder {
         Self::Logs,
         Self::Performance,
         Self::Bios,
+        Self::Packs,
         Self::Roms,
     ];
 
@@ -303,6 +305,7 @@ impl DataFolder {
             Self::Logs => "settings-folder-logs",
             Self::Performance => "settings-folder-performance",
             Self::Bios => "settings-folder-bios",
+            Self::Packs => "settings-folder-packs",
             Self::Roms => "settings-folder-roms",
         };
         t!(id)
@@ -319,6 +322,7 @@ impl DataFolder {
             Self::Logs => "Logs",
             Self::Performance => "Performance",
             Self::Bios => "BIOS",
+            Self::Packs => "Packs",
             Self::Roms => "ROMs",
         }
     }

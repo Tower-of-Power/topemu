@@ -583,6 +583,21 @@ pub fn resolve_with_expansion(
     choice: BoardChoice,
     expansion_override: Option<Expansion>,
 ) -> Result<Resolution<'_>, ResolveError> {
+    resolve_with_music(bytes, choice, expansion_override, false)
+}
+
+/// Resolve content that may come with the music data of its `BupChip`.
+/// Without the data, a catalogued cartridge that carries the device is
+/// unsupported media: its game would run without music.
+///
+/// # Errors
+/// Returns the same media and board errors as [`resolve_with_expansion`].
+pub fn resolve_with_music(
+    bytes: &[u8],
+    choice: BoardChoice,
+    expansion_override: Option<Expansion>,
+    music: bool,
+) -> Result<Resolution<'_>, ResolveError> {
     let image = Image::parse(bytes).map_err(|e| ResolveError::Header(e.into()))?;
     let payload = image.payload;
     let (role, facts) = if catalogue_size(payload.len() as u64) {
@@ -590,7 +605,7 @@ pub fn resolve_with_expansion(
     } else {
         (MediaRole::Game, Facts::default())
     };
-    resolve_with_evidence(image, role, facts, choice, expansion_override)
+    resolve_with_evidence(image, role, facts, choice, expansion_override, music)
 }
 
 fn resolve_with_evidence(
@@ -599,6 +614,7 @@ fn resolve_with_evidence(
     facts: Facts,
     choice: BoardChoice,
     expansion_override: Option<Expansion>,
+    music: bool,
 ) -> Result<Resolution<'_>, ResolveError> {
     let payload = image.payload;
     if let MediaRole::Firmware(firmware) = role {
@@ -607,7 +623,8 @@ fn resolve_with_evidence(
     let header = image
         .header
         .zip(image.header_board().map_err(ResolveError::Header)?);
-    if matches!(role, MediaRole::DevelopmentRamCard | MediaRole::BupChip)
+    if role == MediaRole::DevelopmentRamCard
+        || role == MediaRole::BupChip && !music
         || matches!(role, MediaRole::Monitor | MediaRole::DiagnosticPrototype)
             && header.is_none()
             && !matches!(choice, BoardChoice::Explicit(_))
@@ -672,7 +689,7 @@ mod tests {
                 ..Facts::default()
             };
             let image = Image::parse(&bytes).unwrap();
-            resolve_with_evidence(image, MediaRole::Game, facts, choice, None)
+            resolve_with_evidence(image, MediaRole::Game, facts, choice, None, false)
                 .unwrap()
                 .forced_region()
         };
@@ -869,7 +886,8 @@ mod tests {
             for bytes in [&legacy, &v4] {
                 let image = Image::parse(bytes).unwrap();
                 let resolved =
-                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None).unwrap();
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None, false)
+                        .unwrap();
                 assert_eq!(*resolved.board(), raw);
             }
         }
@@ -898,12 +916,18 @@ mod tests {
             for bytes in [&wrapped[HEADER_BYTES..], wrapped.as_slice()] {
                 let image = Image::parse(bytes).unwrap();
                 assert_eq!(
-                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None),
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None, false),
                     Err(ResolveError::UnsupportedMedia {
                         role: MediaRole::BupChip,
                         requested: Some(requested),
                     })
                 );
+                let resolved =
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None, true)
+                        .unwrap();
+                assert_eq!(resolved.board(), &requested);
+                assert_eq!(resolved.role, MediaRole::BupChip);
+                assert!(!resolved.is_catalogued_game());
             }
         }
         assert_eq!(known_revisions, 3);

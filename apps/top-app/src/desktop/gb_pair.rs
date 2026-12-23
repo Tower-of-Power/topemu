@@ -8,6 +8,7 @@ use std::{
 };
 
 use top_host_api::{EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind};
+use top_i18n::t;
 use top_platform_sdl::{SdlAudio, Window};
 use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
@@ -15,9 +16,9 @@ use top_runtime::{
     input::{Binding, Button, Control, Input, InputProvider, Port},
 };
 use top_session::gb_pair::{
-    GB_AUDIO_FOCUS_KEY, Gb, GbConfig, GbExt, GbPair, GbPairExt, GbPairOptions, GbPairSession,
-    GbProfile, GbSeat, IrRoute, SerialTopology, System, gb_seat_save_filename, printed_page_png,
-    printer_paper,
+    Adapter, GB_AUDIO_FOCUS_KEY, Gb, GbConfig, GbExt, GbPair, GbPairExt, GbPairOptions,
+    GbPairSession, GbProfile, GbSeat, IrRoute, Phone, SerialTopology, System,
+    gb_seat_save_filename, mobile_save_filename, printed_page_png, printer_paper,
 };
 use top_session::gb_quad::{
     Dmg07Options, GB_QUAD_CABLE_KEYS, GbQuad, GbQuadExt, GbQuadSeat, GbQuadSession,
@@ -373,10 +374,36 @@ impl LinkDesk {
                 SerialTopology::Disconnected,
                 SerialTopology::Printer(GbSeat::A),
                 SerialTopology::Printer(GbSeat::B),
+                SerialTopology::MobileAdapter(GbSeat::A),
+                SerialTopology::MobileAdapter(GbSeat::B),
             ] {
                 ui.selectable_value(&mut self.options.serial, mode, serial_label(mode));
             }
         });
+        if matches!(self.options.serial, SerialTopology::MobileAdapter(_)) {
+            let mobile = &mut self.options.mobile;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t!("gb-mobile-adapter-model"));
+                for adapter in Adapter::ALL {
+                    let label = t!(match adapter {
+                        Adapter::Blue => "gb-mobile-adapter-blue",
+                        Adapter::Yellow => "gb-mobile-adapter-yellow",
+                        Adapter::Green => "gb-mobile-adapter-green",
+                        Adapter::Red => "gb-mobile-adapter-red",
+                    });
+                    ui.selectable_value(&mut mobile.adapter, adapter, label);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t!("gb-mobile-phone"));
+                for (phone, label) in [
+                    (Phone::None, "gb-mobile-phone-none"),
+                    (Phone::NoService, "gb-mobile-phone-no-service"),
+                ] {
+                    ui.selectable_value(&mut mobile.phone, phone, t!(label));
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Infrared");
             for mode in [IrRoute::Disconnected, IrRoute::PairFacing] {
@@ -642,7 +669,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     boot_seat(a, GbSeat::A, &folder, epoch)?,
                     boot_seat(b, GbSeat::B, &folder, epoch)?,
                 ];
-                let system = System::<GbPair>::gb_pair_from_seats(
+                let mut system = System::<GbPair>::gb_pair_from_seats(
                     seats,
                     self.gb_pair.options,
                     NonZeroU64::MIN,
@@ -650,6 +677,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .map_err(|error| {
                     io::Error::other(format!("Could not join the two consoles. {error:?}"))
                 })?;
+                load_mobile_memory(&mut system, &folder)?;
                 let mut pair = GbPairSession::from_gb_pair_system(system);
                 pair.set_save_epoch(epoch);
                 pair.set_audio_focus(self.gb_pair.focus);
@@ -657,9 +685,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     self.input.clone(),
                     bindings(self.gb_pair.swap_pads),
                 ));
-                let (runtime, frames) =
+                let (runtime, frames, notices) =
                     Runtime::spawn_gb_pair(MonotonicClock::default(), pair, &folder, options)?;
-                (runtime, frames, None)
+                (runtime, frames, Some(notices))
             }
             LinkTopology::Quad => {
                 let quad = boot_quad(&self.gb_pair.quad, &folder, epoch)?;
@@ -693,13 +721,15 @@ const fn seat_label(seat: GbSeat) -> &'static str {
     }
 }
 
-const fn serial_label(mode: SerialTopology) -> &'static str {
+fn serial_label(mode: SerialTopology) -> String {
     match mode {
-        SerialTopology::PeerConsole => "Link cable",
-        SerialTopology::Disconnected => "Cable disconnected",
-        SerialTopology::Printer(GbSeat::A) => "Printer on Seat A",
-        SerialTopology::Printer(GbSeat::B) => "Printer on Seat B",
-        SerialTopology::FourPlayerAdapter => "DMG-07 Four-Player Adapter",
+        SerialTopology::PeerConsole => "Link cable".into(),
+        SerialTopology::Disconnected => "Cable disconnected".into(),
+        SerialTopology::Printer(GbSeat::A) => "Printer on Seat A".into(),
+        SerialTopology::Printer(GbSeat::B) => "Printer on Seat B".into(),
+        SerialTopology::MobileAdapter(GbSeat::A) => t!("gb-serial-mobile-adapter-a"),
+        SerialTopology::MobileAdapter(GbSeat::B) => t!("gb-serial-mobile-adapter-b"),
+        SerialTopology::FourPlayerAdapter => "DMG-07 Four-Player Adapter".into(),
     }
 }
 
@@ -744,6 +774,22 @@ fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result
         }
     }
     Ok(system)
+}
+
+/// Give an attached Mobile Adapter GB the memory that its save file holds.
+fn load_mobile_memory(system: &mut System<GbPair>, folder: &Path) -> io::Result<()> {
+    if system.gb_pair_mobile().is_none() {
+        return Ok(());
+    }
+    let adapter = system.gb_pair_identity().options.mobile.adapter;
+    let Some(image) = read_save(&folder.join(mobile_save_filename(adapter)))? else {
+        return Ok(());
+    };
+    let refused = || io::Error::other(t!("gb-mobile-memory-unreadable"));
+    let memory = image.try_into().map_err(|_| refused())?;
+    system
+        .gb_pair_load_mobile_memory(memory)
+        .map_err(|_| refused())
 }
 
 #[expect(

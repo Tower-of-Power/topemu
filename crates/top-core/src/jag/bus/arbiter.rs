@@ -6,7 +6,10 @@ use top_bus::{
 use top_state::Pod;
 use top_time::Time;
 
-use crate::exec::{Exec, Execution, Resource};
+use crate::{
+    exec::{Exec, Execution, Resource},
+    profile::{Hooks, Stage},
+};
 
 use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
@@ -302,6 +305,11 @@ impl Arbiter {
         self.state.receipts[usize::from(owner)]
             .filter(|r| r.req.seq == seq)
             .map(|r| (r.end - r.grant) / self.period)
+    }
+
+    /// Whether this master has a completed transfer to collect.
+    pub fn dma_result_ready(&self, owner: u8) -> bool {
+        self.state.receipts[usize::from(owner)].is_some()
     }
 
     pub fn drop_pending_op(&mut self) -> bool {
@@ -853,14 +861,15 @@ fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &m
     }
 }
 
-pub(in crate::jag) struct Port<'a, D> {
+pub(in crate::jag) struct Port<'a, D, H> {
     pub bus: &'a mut Arbiter,
     pub at: u64,
     pub debug: &'a mut D,
     pub pc: Option<u32>,
+    pub hooks: H,
 }
 
-impl<D: Capture> Bus for Port<'_, D> {
+impl<D: Capture, H: Hooks> Bus for Port<'_, D, H> {
     const OBSERVED: bool = D::ENABLED;
     const RULE_REGISTERS: bool = D::ENABLED;
 
@@ -870,6 +879,10 @@ impl<D: Capture> Bus for Port<'_, D> {
 
     fn pc_registers(&mut self, sample: RegisterSample) {
         self.debug.registers(sample);
+    }
+
+    fn instruction_retired(&mut self, _: u64) {
+        self.hooks.work(Stage::M68000, 1);
     }
 
     fn fold_start(&self) -> bool {
@@ -995,14 +1008,14 @@ impl<D: Capture> Bus for Port<'_, D> {
 
 /// [`Port`] that stops the 68000 before the instruction at `ready_pc`.
 /// An interrupt or trace taken at that boundary is served first.
-pub(in crate::jag) struct ReadyPort<'a, D> {
-    port: Port<'a, D>,
+pub(in crate::jag) struct ReadyPort<'a, D, H> {
+    port: Port<'a, D, H>,
     ready_pc: u32,
     reached: bool,
 }
 
-impl<'a, D> ReadyPort<'a, D> {
-    pub fn new(port: Port<'a, D>, ready_pc: u32) -> Self {
+impl<'a, D, H> ReadyPort<'a, D, H> {
+    pub fn new(port: Port<'a, D, H>, ready_pc: u32) -> Self {
         Self {
             port,
             ready_pc,
@@ -1015,7 +1028,7 @@ impl<'a, D> ReadyPort<'a, D> {
     }
 }
 
-impl<D: Capture> Bus for ReadyPort<'_, D> {
+impl<D: Capture, H: Hooks> Bus for ReadyPort<'_, D, H> {
     const OBSERVED: bool = true;
     const ACCESS_PROBES: bool = D::ENABLED;
     const RULE_REGISTERS: bool = D::ENABLED;
@@ -1026,6 +1039,10 @@ impl<D: Capture> Bus for ReadyPort<'_, D> {
 
     fn pc_registers(&mut self, sample: RegisterSample) {
         self.port.pc_registers(sample);
+    }
+
+    fn instruction_retired(&mut self, at: u64) {
+        self.port.instruction_retired(at);
     }
 
     fn fold_start(&self) -> bool {

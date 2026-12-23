@@ -228,7 +228,8 @@ No client was run for this record. The claims come from reading GNU GDB 16.3
 
 - **Registers.** Read only. `P` and `G` answer `E30`.
 - **Memory.** Reads are side-effect-free and see the selected processor's
-  cache. The frame buffer cannot be read. Writes answer `E30`.
+  cache. `M`/`X` write SDRAM and the frame buffer page being drawn, and
+  update any cached copy in both processors. Other addresses answer `E30`.
 - **Breakpoints.** `Z0`/`Z1` with kind `2` at an even address.
 - **Watchpoints.** `Z2`/`Z3`/`Z4` match each byte that the selected processor
   transfers on its bus. DMA is not reported. **A read that hits the on-chip

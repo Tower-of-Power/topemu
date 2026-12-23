@@ -201,6 +201,23 @@ pub trait FrameSink {
     fn positioned_span(&mut self, _x: u16, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// Deliver evenly spaced spans of one line. `codes` holds `group` codes
+    /// for each span and the last one may be shorter. The spans differ from
+    /// `first` only in their start, `step` ticks after the one before.
+    fn positioned_groups(
+        &mut self,
+        mut x: u16,
+        mut first: Span,
+        step: u64,
+        group: u16,
+        codes: &[PixelCode],
+    ) {
+        for codes in codes.chunks(usize::from(group.max(1))) {
+            self.positioned_span(x, first, codes);
+            x = x.wrapping_add(group);
+            first.start = first.start.wrapping_add(step);
+        }
+    }
     /// Deliver a span with the physical line origin, even when a capture
     /// opens after its first pixel.
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
@@ -263,6 +280,15 @@ pub trait FrameSink {
         false
     }
     fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
+    /// What the sink needs from accesses that the board answers in a batch.
+    /// `None` asks for every access as a [`crate::guest::GbaGuestFact`],
+    /// which costs a full bus transfer for each.
+    ///
+    /// Methods for one family on this shared trait are a known debt. New
+    /// ones should wait for a family extension.
+    fn gba_memory_watch(&mut self) -> Option<crate::guest::GbaMemoryWatch<'_>> {
+        None
+    }
 
     /// Atari 7800 listening channels. TIA occupies bits 0–1, cartridge
     /// POKEYs bits 2–9, XM POKEY bits 10–13 and YM2151 bits 14–21.
@@ -313,6 +339,16 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
         self.video.positioned_span(x, span, codes);
+    }
+    fn positioned_groups(
+        &mut self,
+        x: u16,
+        first: Span,
+        step: u64,
+        group: u16,
+        codes: &[PixelCode],
+    ) {
+        self.video.positioned_groups(x, first, step, group, codes);
     }
     fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
         self.video.a7800_raster(origin, span, codes, selected);
@@ -612,6 +648,65 @@ impl<'a> FieldWriter<'a> {
         field
     }
 
+    /// Append whole groups that cannot merge, to a line already open.
+    /// Returns false, with nothing written, if any of that does not hold.
+    fn append_groups(&mut self, first: Span, step: u64, group: u16, codes: &[PixelCode]) -> bool {
+        let size = usize::from(group);
+        // A span merges with one that ends where it starts.
+        let length = first.period.checked_mul(u64::from(group));
+        if size == 0 || codes.len() % size != 0 || length.is_none_or(|length| length == step) {
+            return false;
+        }
+        let count = codes.len() / size;
+        let (Some(line), Some(last)) = (
+            self.nl.checked_sub(1).map(|line| self.lines[line]),
+            self.spans[..self.ns].last(),
+        ) else {
+            return false;
+        };
+        let Some(start) = first.start.checked_sub(line.origin) else {
+            return false;
+        };
+        let follows = last.period == first.period
+            && last
+                .period
+                .checked_mul(u64::from(last.count))
+                .and_then(|length| last.start.checked_add(length))
+                == Some(start);
+        let fits = u32::try_from(self.nc + codes.len()).is_ok()
+            && step
+                .checked_mul(count as u64)
+                .and_then(|length| first.start.checked_add(length))
+                .is_some();
+        if line.raster != first.raster || follows || !fits {
+            return false;
+        }
+        let (Some(spans), Some(dst), Ok(code), Ok(added)) = (
+            self.spans.get_mut(self.ns..self.ns + count),
+            self.codes.get_mut(self.nc..self.nc + codes.len()),
+            u32::try_from(self.nc),
+            u32::try_from(count),
+        ) else {
+            return false;
+        };
+        dst.copy_from_slice(codes);
+        let mut at = SourceSpan {
+            start,
+            period: first.period,
+            count: group,
+            first: code,
+        };
+        for span in spans {
+            *span = at;
+            at.start = at.start.wrapping_add(step);
+            at.first = at.first.wrapping_add(u32::from(group));
+        }
+        self.lines[self.nl - 1].span_count += added;
+        self.ns += count;
+        self.nc += codes.len();
+        true
+    }
+
     fn append(&mut self, s: Span, c: &[PixelCode], line_origin: Option<u64>) -> Option<()> {
         let n = u16::try_from(c.len()).ok()?;
         let end = self.nc.checked_add(c.len())?;
@@ -675,6 +770,27 @@ impl FrameSink for FieldWriter<'_> {
     fn raster_span(&mut self, origin: u64, s: Span, c: &[PixelCode]) {
         if self.complete && !c.is_empty() {
             self.complete = self.append(s, c, Some(origin)).is_some();
+        }
+    }
+
+    fn positioned_groups(
+        &mut self,
+        _: u16,
+        mut first: Span,
+        step: u64,
+        group: u16,
+        mut codes: &[PixelCode],
+    ) {
+        let size = usize::from(group.max(1));
+        while self.complete && !codes.is_empty() {
+            if self.append_groups(first, step, group, codes) {
+                return;
+            }
+            // The first group may open the line or merge with the last span.
+            let (head, rest) = codes.split_at(size.min(codes.len()));
+            self.span(first, head);
+            first.start = first.start.wrapping_add(step);
+            codes = rest;
         }
     }
 }
@@ -920,8 +1036,98 @@ pub enum RumbleMotor {
 
 #[cfg(test)]
 mod tests {
+    use alloc::{vec, vec::Vec};
+
     use super::*;
     use top_state::{Put, Xxh64};
+
+    /// Only the default bodies of the trait on top of a writer.
+    struct OneByOne<'a>(FieldWriter<'a>);
+
+    impl FrameSink for OneByOne<'_> {
+        fn span(&mut self, span: Span, codes: &[PixelCode]) {
+            self.0.span(span, codes);
+        }
+    }
+
+    type Arenas = (Vec<SourceLine>, Vec<SourceSpan>, Vec<PixelCode>);
+
+    fn arenas(lines: usize, spans: usize, codes: usize) -> Arenas {
+        (
+            vec![SourceLine::default(); lines],
+            vec![SourceSpan::default(); spans],
+            vec![PixelCode(0); codes],
+        )
+    }
+
+    #[test]
+    fn grouped_spans_equal_single_spans() {
+        // Raster, start, period, step, group and code count of each call.
+        let calls: [(u16, u64, u64, u64, u16, u16); 12] = [
+            (0, 1_000, 0, 1_500, 2, 40),
+            (0, 31_000, 0, 1_500, 2, 200),
+            (1, 400_000, 0, 1_500, 2, 2),
+            (1, 401_500, 0, 1_500, 2, 6),
+            // Groups that end where the next one starts merge.
+            (2, 800_000, 5, 10, 2, 12),
+            (2, 800_060, 5, 10, 2, 4),
+            // A last group that is not full, and an empty call.
+            (3, 900_000, 3, 100, 4, 10),
+            (3, 901_000, 3, 100, 4, 0),
+            // Equal starts, and a line that opens again.
+            (4, 950_000, 0, 0, 2, 6),
+            (3, 990_000, 1, 50, 3, 9),
+            // Before the origin of its line.
+            (3, 980_000, 1, 50, 3, 9),
+            (5, 999_999, 0, 1_500, 2, 8),
+        ];
+        let codes: Vec<_> = (0..200).map(PixelCode).collect();
+        for (lines, spans, room) in [(8, 200, 400), (2, 200, 400), (8, 30, 400), (8, 200, 45)] {
+            // `cut` calls run before the writer is dropped and resumed.
+            for cut in 0..=calls.len() {
+                for used in 0..=calls.len() {
+                    let (mut a, mut b) = (arenas(lines, spans, room), arenas(lines, spans, room));
+                    let mut prefixes = None;
+                    for part in [&calls[..cut.min(used)], &calls[cut.min(used)..used]] {
+                        let mut grouped = FieldWriter::new(&mut a.0, &mut a.1, &mut a.2);
+                        let mut single = OneByOne(FieldWriter::new(&mut b.0, &mut b.1, &mut b.2));
+                        if let Some((left, right)) = prefixes {
+                            grouped.resume(left);
+                            single.0.resume(right);
+                        }
+                        for &(raster, start, period, step, group, count) in part {
+                            let first = Span {
+                                raster,
+                                start,
+                                period,
+                            };
+                            let codes = &codes[..usize::from(count)];
+                            grouped.positioned_groups(0, first, step, group, codes);
+                            single.positioned_groups(0, first, step, group, codes);
+                        }
+                        prefixes = Some((grouped.prefix(), single.0.prefix()));
+                    }
+                    assert!(a == b, "{lines} {spans} {room} {cut} {used}");
+                    let (left, right) = prefixes.unwrap();
+                    let parts = |prefix: FieldPrefix| {
+                        (
+                            (prefix.lines, prefix.spans, prefix.codes),
+                            (prefix.last_line_spans, prefix.last_span_count),
+                            prefix.complete,
+                        )
+                    };
+                    assert_eq!(parts(left), parts(right));
+                    let digest = |arenas: &mut Arenas, prefix| {
+                        let mut writer =
+                            FieldWriter::new(&mut arenas.0, &mut arenas.1, &mut arenas.2);
+                        writer.resume(prefix);
+                        writer.finish(INFO).digest()
+                    };
+                    assert_eq!(digest(&mut a, left), digest(&mut b, right));
+                }
+            }
+        }
+    }
 
     #[test]
     fn pixel_tags_and_rgb_blanking_are_disjoint() {

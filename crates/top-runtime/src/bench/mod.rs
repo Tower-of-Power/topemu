@@ -347,7 +347,8 @@ impl BenchRuntime {
 
     /// The place of the next seat. `system` names the machine, and the digests
     /// name its media and firmware and the options that change its state: they
-    /// are the identity that a bench file is checked against.
+    /// are the identity that a bench file is checked against. A session that
+    /// gives a manifest names itself, and its digests replace these two.
     #[must_use]
     pub fn place(&self, system: String, media: [u8; 32], options: [u8; 32]) -> Option<Place> {
         Some(Place {
