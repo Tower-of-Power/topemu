@@ -611,9 +611,8 @@
 //!    - start `$FF0000` → `Save::None` (unchanged).
 //! 6. When the mapper can address the image and the save device is the only
 //!    unsupported part, the loader selects that mapper with `Save::None` and
-//!    `Provenance::SaveDisabled` ("save hardware unknown — saves disabled"). This
-//!    also covers parallel-EEPROM exception rows pending timing evidence in
-//!    U-0018. A supplied board can override the fallback.
+//!    `Provenance::SaveDisabled` ("save hardware unknown — saves disabled"). A
+//!    supplied board can override the fallback.
 //!
 //!
 //! 13. **Types to build and not to build.**
@@ -621,8 +620,9 @@
 //! - **Build:**
 //!   - `Mapper::Flatmap64` (8 MiB flat linear `$000000–$7FFFFF`, `#CART` tied to
 //!     `A22`)
-//!   - `ParallelKind::ParallelEeprom` (its write-cycle timing stays `unknown`, so
-//!     any modeled timing default must be registered in `docs/hacks/REGISTRY.toml`)
+//!   - `ParallelKind::ParallelEeprom` (built, see `eeprom::parallel`. Its write
+//!     cycle uses the maxima of the Samsung data books, so it needs no entry in
+//!     `docs/hacks/REGISTRY.toml`; the measured time is [U-3630])
 //!   - `Mapper::Codemasters2In1` (for paired `SR16V7-2` profiles). Two-chip boards
 //!     (`Codemasters2In1`, Sonic & Knuckles `LockOn`) are selectable **only** through
 //!     explicit board metadata or a revision profile, never from a CSV row: the
@@ -652,6 +652,7 @@
 //! - [U-0265] — FL CFI part tables.
 //! - [U-0266] — SEGA MEGAWIFI window and NOR descriptor.
 //! - [U-0262] — cartridge save access from the 32X side.
+//! - [U-3630] — parallel EEPROM write time and untraced boards.
 //!
 //! # References
 //!
@@ -748,6 +749,7 @@
 //! [U-0263]: archived source
 //! [U-0265]: archived source
 //! [U-0266]: archived source
+//! [U-3630]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-3630-md-parallel-eeprom-write-cycle.md
 
 use core::num::NonZeroU32;
 use top_bus::MasterId;
@@ -835,6 +837,8 @@ pub enum Lane {
 pub enum ParallelKind {
     Sram = 0,
     Fram = 1,
+    /// 2 KiB part with a timed page write (`crates/top-cart/src/eeprom/parallel.rs`).
+    ParallelEeprom = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -869,6 +873,10 @@ impl ParallelSave {
                 Lane::Odd => (self.start & self.end) & 1 == 1,
                 Lane::Both => true,
             }
+            && (self.kind != ParallelKind::ParallelEeprom
+                || self.bytes == crate::eeprom::parallel::CAPACITY
+                    && self.retained
+                    && self.lane != Lane::Both)
     }
 
     pub(crate) fn index(self, addr: u32) -> Option<usize> {
