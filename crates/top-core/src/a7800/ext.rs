@@ -23,9 +23,10 @@ use top_ym2151::Ym2151;
 
 use super::{
     A7800FileTools, A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError,
-    A7800RegisterChange, BoardEvent, BusMaster, CartridgeInspect, Config, CpuWait, DebugObserver,
-    DebugRegister, DebugRun, DebugWorkspace, FrameBoundary, HscMedia, Input, InputPins, Machine,
-    MemoryLocation, MemoryRegion, PowerOnError, Registers, RunError, SaveMedia, TiaSoundView,
+    A7800RegisterChange, BoardEvent, BupChip, BusMaster, CartridgeInspect, Config, CpuWait,
+    DebugObserver, DebugRegister, DebugRun, DebugWorkspace, FrameBoundary, HscMedia, Input,
+    InputPins, Machine, MemoryLocation, MemoryRegion, PowerOnError, Registers, RunError, SaveMedia,
+    TiaSoundView,
 };
 use crate::SubmitError;
 
@@ -250,6 +251,10 @@ pub trait A7800Ext: Sized {
     /// Inspect the XM POKEY's channel and pin levels.
     #[must_use]
     fn a7800_xm_pokey_audio(&self) -> Option<AudioOutput>;
+
+    /// Inspect the fitted `BupChip`: its music data and held stereo frame.
+    #[must_use]
+    fn a7800_bupchip(&self) -> Option<&BupChip>;
 
     /// Port B of the console switches, active low: Reset bit 0, Select bit 1
     /// and Pause bit 3; the left and right difficulty A positions are bits 6

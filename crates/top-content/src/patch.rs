@@ -79,6 +79,9 @@
 //!    binary `[u8; 20]` values. All outputs are limited to 64 MiB.
 //!    Checked arithmetic, bounded reads, fallible reservation and
 //!    copy-range checks reject malformed input.
+//! 5. **The image that patches change.** [`base_image`] alone decides it, so
+//!    the hacks library and ROM overlays (ADR-0043 §2.3) name a game by the
+//!    same SHA-1.
 //!
 //! # Known unknowns
 //!
@@ -92,7 +95,9 @@
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use std::fmt;
+use std::{fmt, sync::Arc};
+
+use crate::{Family, pce};
 
 /// Maximum size of a returned patched image.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
@@ -236,6 +241,41 @@ pub fn apply_verified_sha256(
     Ok(result)
 }
 
+/// The unpatched image of a cartridge, as patches change it and as its SHA-1
+/// names it.
+#[derive(Clone, Debug)]
+pub struct BaseImage {
+    pub bytes: Arc<Vec<u8>>,
+    /// How a PC Engine card made from `bytes` has to start.
+    pub card: Option<pce::Options>,
+}
+
+/// Get the image that patches change from a file's bytes, after extraction
+/// from an archive. Those bytes are the image, except for a PC Engine card:
+/// its image is without the copier header and in CPU order, and the mapper is
+/// read from the unpatched card, so that a patched copy keeps it.
+///
+/// # Errors
+/// Returns why a PC Engine card cannot be prepared.
+pub fn base_image(
+    bytes: Arc<Vec<u8>>,
+    family: Family,
+    card: pce::Options,
+) -> Result<BaseImage, pce::HuCardError> {
+    if !family.is_pc_engine() {
+        return Ok(BaseImage { bytes, card: None });
+    }
+    let prepared = pce::prepare_hucard(&bytes, card, &[])?;
+    let card = pce::Options {
+        encoding: Some(pce::Encoding::CpuOrder),
+        mapper: prepared.mapper().into(),
+    };
+    Ok(BaseImage {
+        bytes: Arc::new(prepared.rom),
+        card: Some(card),
+    })
+}
+
 fn check_sha1(bytes: &[u8], expected: [u8; 20], subject: HashSubject) -> Result<(), PatchError> {
     if <[u8; 20]>::from(Sha1::digest(bytes)) != expected {
         return Err(PatchError::Sha1Mismatch(subject));
@@ -265,7 +305,8 @@ fn size(value: u64) -> Result<usize, PatchError> {
     Ok(value)
 }
 
-fn grow(output: &mut Vec<u8>, len: usize) -> Result<(), PatchError> {
+/// Lengthen with zeros, up to the limit.
+pub(crate) fn grow(output: &mut Vec<u8>, len: usize) -> Result<(), PatchError> {
     size(len as u64)?;
     if len > output.len() {
         output

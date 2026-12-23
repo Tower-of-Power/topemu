@@ -750,7 +750,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 8);
+    assert_eq!(system.ngp_state_identity().1, 9);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
@@ -2401,6 +2401,7 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7EX", 1),
             (*b"A7XM", 1),
             (*b"A7AC", 1),
+            (*b"A7BC", 1),
         ]
     );
     for (tag, version, layout) in layouts {

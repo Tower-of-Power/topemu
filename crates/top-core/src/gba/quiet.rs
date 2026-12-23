@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use top_arm::gba::{GbaInputs, GbaState};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
-    Received, SampleAt, Size, Timing, av::FrameSink,
+    Received, SampleAt, Size, Timing, av::FrameSink, guest::GbaMemoryWatch,
 };
 use top_state::{MemBlock, Stateful};
 use top_time::gba::MasterCycle;
@@ -104,7 +104,7 @@ impl Machine {
     /// Run toward `end` as far as the CPU and memory go without any device.
     /// Returns false if the next edge has a bus effect of its own.
     pub(in crate::gba) fn advance_alone(&mut self, end: u64, undo: &mut Vec<Overwritten>) -> bool {
-        if self.cpu_alone() && self.run_cpu(end, Some(undo)) {
+        if self.cpu_alone() && self.run_cpu(end, Some(undo), GbaMemoryWatch::default()) {
             return true;
         }
         let next = self.idle_until(end);
@@ -129,9 +129,16 @@ impl Machine {
             return;
         }
         let deadline = self.devices.cart.next_deadline();
-        let batches = !out.wants_gba_guest_facts();
+        let facts = out.wants_gba_guest_facts();
         while self.board.tick < end {
-            if batches && self.cpu_alone() && self.run_cpu(end, None) {
+            if self.cpu_alone()
+                && let Some(watch) = if facts {
+                    out.gba_memory_watch()
+                } else {
+                    Some(GbaMemoryWatch::default())
+                }
+                && self.run_cpu(end, None, watch)
+            {
                 if self.stays_quiet(deadline) {
                     continue;
                 }
@@ -286,7 +293,12 @@ impl Machine {
     /// Run the CPU ahead to `end`, or to the first access that memory alone
     /// cannot answer before it. That access is left granted. Returns false
     /// if it is the one already held.
-    fn run_cpu(&mut self, end: u64, undo: Option<&mut Vec<Overwritten>>) -> bool {
+    fn run_cpu(
+        &mut self,
+        end: u64,
+        undo: Option<&mut Vec<Overwritten>>,
+        watch: GbaMemoryWatch<'_>,
+    ) -> bool {
         let inputs = GbaInputs {
             irq: Received {
                 level: u8::from(self.board.irq.pin),
@@ -300,6 +312,7 @@ impl Machine {
             direct: false,
             result: None,
             undo,
+            watch,
             prefetched: self.board.tick - 1,
             power: self.firmware.power,
             console: self.identity.console,
@@ -401,6 +414,8 @@ struct MemoryPort<'a> {
     result: Option<(u32, Cycle)>,
     /// Collects overwritten RAM for a seat that may have to fall back.
     undo: Option<&'a mut Vec<Overwritten>>,
+    /// Accesses that must go through the whole bus decode to be reported.
+    watch: GbaMemoryWatch<'a>,
     /// The last cycle whose prefetch clock has run.
     prefetched: u64,
     power: Power,
@@ -450,6 +465,39 @@ impl MemoryPort<'_> {
             }
         }
         ram_access(ram, addr, size, write)
+    }
+
+    /// Whether a RAM access raises a guest fact, as in
+    /// [`Machine::observe_guest_access`]. Records the bytes it writes.
+    fn reports_ram(&mut self, iwram: bool, req: &CycleReq) -> bool {
+        if self.reports_misaligned(req) {
+            return true;
+        }
+        let Some(written) = &mut self.watch.written else {
+            return false;
+        };
+        let addr = aligned(req.addr, req.size);
+        let offset = if iwram {
+            0x40000 + (addr & 0x7fff)
+        } else {
+            addr & 0x3ffff
+        } as usize;
+        // An aligned access stays inside one byte of the bitmap.
+        let mask = ((1_u8 << req.size as u8) - 1) << (offset & 7);
+        let bits = &mut written[offset / 8];
+        if req.kind.is_write() {
+            *bits |= mask;
+            false
+        } else {
+            req.kind != CycleKind::Fetch && *bits & mask != mask
+        }
+    }
+
+    fn reports_misaligned(&self, req: &CycleReq) -> bool {
+        self.watch.misaligned_word
+            && req.addr & 3 != 0
+            && req.size == Size::Long
+            && matches!(req.kind, CycleKind::Read | CycleKind::Write)
     }
 
     /// An opcode fetch that the prefetch unit does not have, as in
@@ -520,6 +568,9 @@ impl MemoryPort<'_> {
                 if at + 1 < self.end
                     && !matches!(req.kind, CycleKind::RmwRead | CycleKind::RmwWrite) =>
             {
+                if self.reports_ram(true, req) {
+                    return None;
+                }
                 let write = req.kind.is_write().then_some(req.data);
                 (1, self.ram(true, addr, size, write))
             }
@@ -530,7 +581,8 @@ impl MemoryPort<'_> {
                 } else {
                     clocks
                 };
-                if clocks == 0 || at + u64::from(clocks) >= self.end {
+                if clocks == 0 || at + u64::from(clocks) >= self.end || self.reports_ram(false, req)
+                {
                     return None;
                 }
                 let write = req.kind.is_write().then_some(req.data);
@@ -572,7 +624,20 @@ impl MemoryPort<'_> {
         let size = tx.req.size;
         let addr = aligned(tx.req.addr, size);
         let write = tx.req.kind.is_write().then_some(tx.req.data);
-        let data = match tx.region() {
+        let region = tx.region();
+        let reported = match region {
+            Region::Iwram | Region::Ewram => self.reports_ram(region == Region::Iwram, &tx.req),
+            Region::Bios => {
+                self.reports_misaligned(&tx.req)
+                    || self.watch.protected_bios
+                        && Region::at(tx.context.pc, tx.wram) != Region::Bios
+            }
+            _ => !tx.prefetch && self.reports_misaligned(&tx.req),
+        };
+        if reported {
+            return None;
+        }
+        let data = match region {
             Region::Iwram => self.ram(true, addr, size, write),
             Region::Ewram => self.ram(false, addr, size, write),
             Region::Bios if write.is_none() => read_bios(self.bios, self.protected, tx, addr, size),

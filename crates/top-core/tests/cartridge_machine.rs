@@ -958,6 +958,80 @@ fn svp_media_routes_host_dram_and_is_part_of_snapshot_identity() {
     );
 }
 
+/// A state records which program started the SSP1601: the internal ROM or the
+/// cartridge boot used in its absence. Neither machine takes the other's.
+#[test]
+fn svp_states_do_not_cross_between_internal_rom_and_cartridge_boot() {
+    use top_core::cartridge::{Board as CartBoard, Format, Mapper};
+
+    let mut rom = header();
+    emit(&mut rom, &[0x4e72, 0x2700]);
+    // The cartridge boot enters at word $0400, a branch to itself.
+    rom.resize(0x1000, 0);
+    rom[0x1c8..0x1d0].copy_from_slice(&[b'S', b'V', 0, 1, 0, 0, 0x04, 0]);
+    rom[0x800..0x804].copy_from_slice(&[0x4c, 0, 0x04, 0]);
+    let open = |irom: &[u8], instance| {
+        System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            Format::Raw,
+            Box::new([]),
+            irom,
+            MdOptions {
+                cartridge_board: Some(CartBoard {
+                    mapper: Mapper::Svp,
+                    ..CartBoard::linear(161_079)
+                }),
+                ..MdOptions::default()
+            },
+            NonZeroU64::new(instance).unwrap(),
+        )
+        .unwrap()
+    };
+    // Synthetic internal ROM: only the reset vector, to the same loop.
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&[0x04, 0]);
+    let irom = &irom[..];
+    for (with, without) in [(irom, &[][..]), (&[][..], irom)] {
+        let mut writer = open(with, 1);
+        let mut reader = open(without, 2);
+        assert_ne!(
+            writer.using_svp_cartridge_boot(),
+            reader.using_svp_cartridge_boot()
+        );
+        assert_eq!(
+            writer.run_until(&mut Play, Time::md(10_000), &mut writer.slot()),
+            RunOutcome::Reached(Time::md(10_000))
+        );
+        let before = machine_hash(&mut reader);
+
+        let mut tools = writer.file_tools(0).unwrap();
+        let mut file = vec![0; tools.size_bound()];
+        let used = writer.save_file(&mut file, &mut tools).unwrap();
+        let mut tools = reader.file_tools(0).unwrap();
+        assert_eq!(
+            reader.load_file(&file[..used], &mut tools),
+            Err(top_core::FileError::Identity("manifest length"))
+        );
+        assert_eq!(machine_hash(&mut reader), before);
+
+        let mut scratch = writer.state_scratch();
+        let mut positional = vec![0; writer.positional_len()];
+        writer.encode(&mut positional, &mut scratch).unwrap();
+        assert_eq!(
+            reader.decode(&positional, &mut scratch),
+            Err(top_core::StateError::Identity)
+        );
+        assert_eq!(machine_hash(&mut reader), before);
+
+        let mut slot = writer.slot();
+        writer.save(&mut slot).unwrap();
+        assert_eq!(reader.load(&mut slot), Err(top_core::StateError::Identity));
+        assert_eq!(machine_hash(&mut reader), before);
+        assert_eq!(reader.cut(), Time::md(0));
+    }
+}
+
 #[test]
 fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
     let mut rom = header();

@@ -10,6 +10,8 @@ use super::PceCdTrack;
 pub enum JagDeviceCapture {
     Audio,
     Cd,
+    /// CD BIOS calls, with the drive traffic they cause.
+    CdBios,
 }
 
 /// A bounded history in chronological order.

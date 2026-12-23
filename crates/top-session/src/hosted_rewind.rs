@@ -89,21 +89,21 @@ impl PackedPicture {
     }
 }
 
-enum Picture {
+pub(crate) enum Picture {
     /// Shared with the worker until it has packed the picture.
     Raw(Arc<HostedRewindPicture>),
     Packed(Box<PackedPicture>),
 }
 
 impl Picture {
-    fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         match self {
             Self::Raw(picture) => picture.retained_bytes(),
             Self::Packed(picture) => picture.retained_bytes(),
         }
     }
 
-    fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
+    pub(crate) fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         match self {
             Self::Raw(picture) => Ok(HostedRewindPicture::clone(picture)),
             Self::Packed(picture) => picture.unpack(),
@@ -143,17 +143,16 @@ impl<T: Copy> RewindPicture for StoredPicture<T> {
         size_of::<Self>() + self.pixels.retained_bytes()
     }
 
-    fn raw_pixels(&self) -> Option<&Arc<HostedRewindPicture>> {
+    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
         match &self.pixels {
-            Picture::Raw(picture) => Some(picture),
+            Picture::Raw(picture) => Some(Arc::clone(picture)),
             Picture::Packed(_) => None,
         }
     }
 
-    fn with_packed(&self, pixels: PackedPicture) -> Option<Self> {
-        self.raw_pixels()?;
-        Some(Self {
-            pixels: Picture::Packed(Box::new(pixels)),
+    fn with_packed(&self, packed: PackedPicture) -> Option<Self> {
+        matches!(self.pixels, Picture::Raw(_)).then(|| Self {
+            pixels: Picture::Packed(Box::new(packed)),
             about: self.about,
         })
     }

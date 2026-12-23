@@ -510,6 +510,21 @@ impl Cpu {
         cpu
     }
 
+    /// Start at the instruction `pc` with this stack once the board releases
+    /// RESET, without a reset-vector fetch. A board uses it to continue with
+    /// firmware that never lost its RAM.
+    #[must_use]
+    pub fn power_on_at(release: u64, gear: u8, pc: u32, stack: u32) -> Self {
+        let mut regs = Registers::COLD;
+        regs.pc = pc & 0xff_ffff;
+        regs.index[3] = stack;
+        let mut cpu = Self::new(regs);
+        cpu.0.time = release;
+        cpu.0.anchor = release;
+        cpu.set_gear(gear);
+        cpu
+    }
+
     /// Next finite phase, excluding DMA and the board's asynchronous wake.
     #[must_use]
     pub fn next_phase(&self) -> Option<u64> {

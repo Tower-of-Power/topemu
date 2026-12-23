@@ -470,6 +470,8 @@ pub struct MdCdStaging {
     pub(crate) partial: Option<(FieldInterval, top_core::av::FieldPrefix)>,
     pub(crate) missing_prefix: bool,
     pub(crate) hd: Option<alloc::boxed::Box<crate::hd::Hd>>,
+    /// Picture recovered by a rewind, shown until the next field runs.
+    pub(crate) rewound: Option<crate::HostedRewindPicture>,
     pub(crate) debug: Option<alloc::boxed::Box<crate::mdcd::debug::McdDebugger>>,
 }
 
@@ -559,6 +561,7 @@ impl SessionSystem for System<MdCd> {
                     .predict_field()
                     .is_some_and(|p| !p.starts_at_field_edge()),
             hd: None,
+            rewound: None,
             debug: None,
         }
     }

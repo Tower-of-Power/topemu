@@ -8,6 +8,9 @@ use top_bus::av::{FrameSink, PcmBatch};
 
 pub(super) use top_a7800::audio::Mixer;
 
+/// Bit of the listening mask above the TIA, POKEY and YM2151 lanes.
+const BUPCHIP_LANE: u32 = 1 << 22;
+
 impl Machine {
     pub(super) fn audio_edge(
         &mut self,
@@ -32,6 +35,10 @@ impl Machine {
                     rate: RATE,
                     frames: &[sample],
                 });
+            }
+            // The device's frames coincide with the board's (BupChip §13).
+            if let Some(chip) = &mut self.bus.bupchip {
+                chip.clock();
             }
         }
         if at == *xm_edge
@@ -70,6 +77,12 @@ impl Machine {
                             sink.a7800_listening_ym(),
                         )
                     })
+                    + self
+                        .bus
+                        .bupchip
+                        .as_ref()
+                        .filter(|_| mask & BUPCHIP_LANE != 0)
+                        .map_or(0, |chip| chip.level())
             };
             sink.a7800_listening_interval(
                 at - self.mixer.at,
@@ -80,7 +93,9 @@ impl Machine {
         let connector = if self.bus.control.fallback() {
             0
         } else {
-            self.bus.sound.level() + self.bus.xm.as_ref().map_or(0, |xm| xm.level())
+            self.bus.sound.level()
+                + self.bus.xm.as_ref().map_or(0, |xm| xm.level())
+                + self.bus.bupchip.as_ref().map_or(0, |chip| chip.level())
         };
         self.mixer.integrate(at, connector);
     }

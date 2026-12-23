@@ -3,7 +3,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use top_core::nes::NesFaultProbe;
-use top_host_api::{DebugError, GuestFaultsView, guest::GuestDiagnostic};
+use top_host_api::{DebugError, GuestFaultsView, NesProbeExt, guest::GuestDiagnostic};
 
 use crate::NesSession;
 
@@ -68,5 +68,24 @@ impl NesSession {
                 probe.clear();
             }
         }
+    }
+}
+
+/// The debugger page starts and stops the detectors through the inherent methods.
+impl NesProbeExt for NesSession {
+    fn nes_faults_tracking(&self) -> bool {
+        self.nes_faults_enabled()
+    }
+
+    fn set_nes_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_nes_faults(self, enabled)
+    }
+
+    fn nes_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Self::nes_faults_view(self)
+    }
+
+    fn clear_nes_faults(&mut self) -> Result<(), DebugError> {
+        Self::clear_nes_faults(self)
     }
 }

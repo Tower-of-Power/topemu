@@ -61,6 +61,7 @@ impl Mixer {
         (first, [sample; 2])
     }
 
+    /// `pokeys` and `stereo` count the fitted sources of each kind.
     pub fn valid(
         self,
         hz: u64,
@@ -68,7 +69,7 @@ impl Mixer {
         consumed_through: u64,
         tia_level: u16,
         pokeys: u8,
-        xm: bool,
+        stereo: u8,
     ) -> bool {
         // Bound index before using it as a successor.
         let expected = (u128::from(consumed_through) * u128::from(RATE)).div_ceil(u128::from(hz));
@@ -80,10 +81,10 @@ impl Mixer {
             return false;
         }
         let width = i64::try_from(cut - start).unwrap_or_default();
-        let ym_peak = i64::from(xm) * 65_536;
-        let positive_peak = i64::from(top_tia::audio::FULL_SCALE)
-            + i64::from(pokeys + u8::from(xm)) * 32_768
-            + ym_peak;
-        (-width * ym_peak..=width * positive_peak).contains(&self.area)
+        // A stereo source adds both of its 16-bit sides.
+        let stereo_peak = i64::from(stereo) * 65_536;
+        let positive_peak =
+            i64::from(top_tia::audio::FULL_SCALE) + i64::from(pokeys) * 32_768 + stereo_peak;
+        (-width * stereo_peak..=width * positive_peak).contains(&self.area)
     }
 }

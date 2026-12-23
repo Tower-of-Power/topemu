@@ -72,6 +72,16 @@ impl ObjectProcessor {
         self.engine.idle()
     }
 
+    /// Whether a phrase is posted and not collected yet.
+    pub fn waits_for_bus(&self) -> bool {
+        self.posted_at.is_some()
+    }
+
+    /// Number of the next bus request, one more for each collected phrase.
+    pub fn sequence(&self) -> u32 {
+        self.seq
+    }
+
     pub fn can_skip_clocks(&self, raster: &Raster, at: u64) -> bool {
         let pass = raster.pass();
         self.idle()

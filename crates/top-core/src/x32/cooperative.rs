@@ -201,6 +201,11 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
         }
         self.dev.cursor = self.dev.cursor.max(to);
     }
+    /// No event is due before this edge, and [`Self::clock`] up to it is idle.
+    #[inline]
+    pub fn quiet_until(&self) -> u64 {
+        self.dev.next
+    }
     #[inline(never)]
     fn dispatch(&mut self, to: u64) {
         let _devices = self.hooks.scope(Stage::XDevices);
@@ -431,14 +436,23 @@ impl XIsland {
             video: &mut self.video,
             dev: &mut self.cooperative.devices,
         };
+        // Only these turns run the two CPUs until this returns, so each keeps
+        // its last fetched line from turn to turn, and none outlives the call.
+        let mut lines = [top_sh7604::FetchLine::default(); 2];
         self.cooperative
             .turns
             .catch_up(at, |chip, state, start, end| {
                 board.dev.turn_cursor = start;
                 board.clock(start);
-                let outcome = self
-                    .pair
-                    .direct_turn(chip, state, start, end, &mut board, probes);
+                let outcome = self.pair.direct_turn(
+                    chip,
+                    state,
+                    &mut lines[chip],
+                    start,
+                    end,
+                    &mut board,
+                    probes,
+                );
                 board.debit(outcome);
                 outcome
             });

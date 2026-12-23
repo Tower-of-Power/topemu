@@ -97,6 +97,9 @@ enum Action {
         disc: PathBuf,
         bios: PathBuf,
         region: Option<MegaCdRegion>,
+        /// Overlay packs, laid over the disc in this order.
+        #[serde(default)]
+        overlays: Vec<PathBuf>,
     },
     Tray {
         open: bool,
@@ -117,6 +120,9 @@ enum Action {
         xband_keyboard: bool,
         #[serde(default)]
         xband_no_offline_modem: bool,
+        /// ROM overlay packs, in the order they apply.
+        #[serde(default)]
+        overlays: Vec<PathBuf>,
     },
     VideoView {
         view: String,
@@ -429,8 +435,25 @@ impl<B: GfxBackend> Runner<'_, B> {
                 xband_game,
                 xband_keyboard,
                 xband_no_offline_modem,
+                overlays,
             } => {
                 let path = base.join(rom);
+                if !overlays.is_empty() {
+                    if xband_game.is_some()
+                        || adapter.is_some()
+                        || symbols.is_some()
+                        || device.is_some()
+                        || cue.is_some()
+                        || firmware.is_some()
+                        || profile.is_some()
+                    {
+                        return Err(io::Error::other(
+                            "Overlays cannot be combined with xband_game, adapter, device, cue, firmware, symbols, or synthetic_dac.",
+                        ));
+                    }
+                    let packs: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
+                    return self.open_overlaid(&path, &packs, config);
+                }
                 if let Some(game) = xband_game {
                     if adapter.is_some()
                         || symbols.is_some()
@@ -490,15 +513,24 @@ impl<B: GfxBackend> Runner<'_, B> {
                 }
             }
             Action::OpenA8 { options } => self.open_a8(*options, base, config),
-            Action::OpenDisc { disc, bios, region } => self.open_disc_boot(
-                Some(&base.join(bios)),
-                None,
-                false,
-                profile,
-                config,
+            Action::OpenDisc {
+                disc,
+                bios,
                 region,
-                Some(&base.join(disc)),
-            ),
+                overlays,
+            } => {
+                let disc = base.join(disc);
+                let overlays: Vec<_> = overlays.iter().map(|pack| base.join(pack)).collect();
+                self.open_disc_boot(
+                    Some(&base.join(bios)),
+                    None,
+                    false,
+                    profile,
+                    config,
+                    region,
+                    Some((disc.as_path(), overlays.as_slice())),
+                )
+            }
             Action::OpenMegaCd {
                 region,
                 bios,
@@ -825,6 +857,42 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
+    /// A cartridge under a chain of overlay packs, staged as a patched game.
+    fn open_overlaid(
+        &mut self,
+        rom: &Path,
+        packs: &[PathBuf],
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let defaults = top_runtime::config::Config::default();
+        let folders = crate::folders::headless_folders()?;
+        let mut staged =
+            crate::launch::overlay::stage(config.unwrap_or(&defaults), &folders, rom, packs)?;
+        if let Some(saves) = &self.saves
+            && let Some(name) = staged.files.save.file_name()
+        {
+            staged.files.save = saves.join(name);
+        }
+        self.game = Some(
+            staged
+                .spawn(
+                    MonotonicClock::default(),
+                    RuntimeOptions {
+                        audio_device: Box::new(NullAudioDevice::default()),
+                        ..RuntimeOptions::default()
+                    },
+                )
+                .map_err(|refusal| io::Error::other(refusal.problem.summary))?,
+        );
+        self.field_step_only = staged.family != top_content::Family::MegaDrive;
+        Ok(())
+    }
+
     fn open_pocket(
         &mut self,
         config: &top_runtime::config::Config,
@@ -944,7 +1012,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.game = Some(GameRuntime::new(runtime));
         self.breakpoint = None;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.transcript.a8_frames.extend(frames);
         self.field_step_only = true;
@@ -1135,7 +1203,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         profile: Option<DacProfile>,
         config: Option<&top_runtime::config::Config>,
         region: Option<MegaCdRegion>,
-        disc: Option<&Path>,
+        disc: Option<(&Path, &[PathBuf])>,
     ) -> io::Result<()> {
         if self.shutdown {
             return Err(io::Error::other("open_mega_cd after quit"));
@@ -1144,18 +1212,25 @@ impl<B: GfxBackend> Runner<'_, B> {
         let streaming = top_content::StreamOptions::default();
         // The disc chooses the console only when the script leaves both the
         // region and the BIOS to its settings file.
-        let selected = disc
-            .filter(|_| config.is_some() && region.is_none() && bios.is_none())
-            .map(|path| -> io::Result<_> {
+        let automatic = config.is_some() && region.is_none() && bios.is_none();
+        let prepared = disc
+            .filter(|(_, overlays)| automatic || !overlays.is_empty())
+            .map(|(path, overlays)| -> io::Result<_> {
                 let path = top_runtime::mdcd::disc_image_path(path)?;
                 let disc = top_content::stream_disc(&path, &options, &streaming)
                     .map_err(io::Error::other)?;
-                let evidence = top_content::identify_disc(Some(&disc)).map_err(io::Error::other)?;
-                let game = crate::launch::DiscGame::new([&disc], evidence.sega_region);
-                Ok((game, disc))
+                // The selected disc of a set takes the overlays. A refusal
+                // ends the launch: the base disc never starts in its place.
+                crate::pack::overlay_disc(disc, overlays, &options, &streaming)
             })
             .transpose()?;
-        let (game, prepared) = selected.unzip();
+        let game = match &prepared {
+            Some(disc) if automatic => {
+                let evidence = top_content::identify_disc(Some(disc)).map_err(io::Error::other)?;
+                Some(crate::launch::DiscGame::new([disc], evidence.sega_region))
+            }
+            _ => None,
+        };
         let media = crate::launch::no_disc_media(
             config,
             None,
@@ -1164,7 +1239,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             game.as_ref(),
             strict,
         )?;
-        let media = if let Some(path) = disc {
+        let media = if let Some((path, _)) = disc {
             media.with_prepared_discs(path, &options, &streaming, prepared)?
         } else {
             media
@@ -1216,7 +1291,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1335,7 +1410,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = false;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         Ok(())
     }
 
@@ -1423,7 +1498,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         self.breakpoint = None;
         self.field_step_only = true;
         self.mars_view = None;
-        self.presenter.picture = None;
+        self.presenter.picture.set(None);
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         Ok(())
     }
@@ -1848,6 +1923,120 @@ pub(crate) fn run_mega_cd(
     )
 }
 
+/// `--headless-disc DISC BIOS [FIELDS] [--region R] [--overlay PACK]...`
+pub(crate) fn run_disc(args: &[std::ffi::OsString]) -> io::Result<()> {
+    let args = DiscArgs::parse(args)?;
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::OpenDisc {
+                    disc: args.disc,
+                    bios: args.bios,
+                    region: args.region,
+                    overlays: args.overlays,
+                },
+                Action::Play {
+                    fields: args.fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+struct DiscArgs {
+    disc: PathBuf,
+    bios: PathBuf,
+    fields: u32,
+    region: Option<MegaCdRegion>,
+    overlays: Vec<PathBuf>,
+}
+
+impl DiscArgs {
+    fn parse(args: &[std::ffi::OsString]) -> io::Result<Self> {
+        let usage = || {
+            io::Error::other(
+                "Expected DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]...",
+            )
+        };
+        let [disc, bios, rest @ ..] = args else {
+            return Err(usage());
+        };
+        let mut parsed = Self {
+            disc: disc.into(),
+            bios: bios.into(),
+            fields: 3,
+            region: None,
+            overlays: Vec::new(),
+        };
+        let options = match rest {
+            [fields, options @ ..] if !fields.to_string_lossy().starts_with("--") => {
+                parsed.fields = fields
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| io::Error::other("FIELDS must be a number"))?;
+                options
+            }
+            options => options,
+        };
+        for option in options.chunks(2) {
+            match option {
+                [key, pack] if key == "--overlay" => parsed.overlays.push(pack.into()),
+                [key, region] if key == "--region" => {
+                    parsed.region = Some(MegaCdRegion::parse(&region.to_string_lossy())?);
+                }
+                _ => return Err(usage()),
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod disc_args_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> io::Result<DiscArgs> {
+        DiscArgs::parse(&args.iter().map(Into::into).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn overlay_options_keep_their_order() {
+        let args = parse(&[
+            "a.cue",
+            "bios",
+            "7",
+            "--overlay",
+            "one",
+            "--region",
+            "japan",
+            "--overlay",
+            "two",
+        ])
+        .unwrap();
+        assert_eq!(args.fields, 7);
+        assert!(matches!(args.region, Some(MegaCdRegion::Japan)));
+        assert_eq!(args.overlays, ["one", "two"].map(PathBuf::from));
+        assert_eq!(parse(&["a.cue", "bios"]).unwrap().fields, 3);
+        for bad in [
+            &["a.cue"][..],
+            &["a.cue", "bios", "--overlay"],
+            &["a.cue", "bios", "many"],
+            &["a.cue", "bios", "--unknown", "x"],
+        ] {
+            assert!(parse(bad).is_err());
+        }
+    }
+}
+
 fn check_stop(stop: &StopReason, rule: RuleId) -> io::Result<()> {
     if stop.stops.iter().any(|hit| hit.rule_id == rule) && stop.device_errors.is_empty() {
         Ok(())
@@ -2071,6 +2260,41 @@ pub(crate) fn run_cartridge_device(
                     xband_game: None,
                     xband_keyboard: false,
                     xband_no_offline_modem: false,
+                    overlays: Vec::new(),
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// Command-line launch of a cartridge under a chain of ROM overlay packs.
+pub(crate) fn run_overlay(rom: &Path, packs: Vec<PathBuf>, fields: u32) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: rom.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: None,
+                    cue: None,
+                    firmware: None,
+                    xband_game: None,
+                    xband_keyboard: false,
+                    xband_no_offline_modem: false,
+                    overlays: packs,
                 },
                 Action::Play {
                     fields,
@@ -2110,6 +2334,7 @@ pub(crate) fn run_snes_xband(
                     xband_game: Some(game.into()),
                     xband_keyboard: keyboard,
                     xband_no_offline_modem: !offline_modem,
+                    overlays: Vec::new(),
                 },
                 Action::Play {
                     fields,

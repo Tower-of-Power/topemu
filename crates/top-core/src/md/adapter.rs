@@ -25,10 +25,13 @@ macro_rules! forward_md_host {
         const HOST_RESET_EXTRAS: bool = false;
         const LIVE_CROSSINGS: bool = true;
         fn take_dma(&mut self) -> super::chips::Dma {
-            core::mem::replace(&mut self.chips.timing.dma, super::chips::Dma::POWER_ON)
+            core::mem::replace(
+                &mut self.chips.console.timing.dma,
+                super::chips::Dma::POWER_ON,
+            )
         }
         fn put_dma(&mut self, dma: super::chips::Dma) {
-            self.chips.timing.dma = dma;
+            self.chips.console.timing.dma = dma;
         }
         fn selects_cartridge_save(&self, address: u32, req: &top_bus::CycleReq) -> bool {
             self.chips.selects_cartridge_save(address, req)
@@ -184,8 +187,8 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             ),
             _ => return,
         };
-        if chips.guest.wants(kind) {
-            chips.guest.found(kind, cpu, access, req.addr, at);
+        if chips.console.guest.wants(kind) {
+            chips.console.guest.found(kind, cpu, access, req.addr, at);
         }
     }
     pub(super) fn md_wait<X: crate::Exec>(
@@ -316,23 +319,23 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         if req.kind.is_write() {
             return None;
         }
-        let word = if (0xa1_3000..=0xa1_30ff).contains(&route.address) {
-            chips.pro.as_deref_mut()?.time_read(route.address)?
-        } else {
-            let offset = self.pro_offset(route.address) & !1;
-            if chips.pro.as_deref()?.m92_mapped(offset)
-                && let Some(x) = self.cooperative.as_deref_mut()
-            {
-                x.catch_up(self.map, chips, at, hooks, &mut ());
-            }
-            u16::try_from(
-                chips
-                    .pro
-                    .as_deref_mut()?
-                    .read_at(offset, top_bus::Size::Word, at),
-            )
-            .unwrap()
-        };
+        let word =
+            if (0xa1_3000..=0xa1_30ff).contains(&route.address) {
+                chips.slot.pro.as_deref_mut()?.time_read(route.address)?
+            } else {
+                let offset = self.pro_offset(route.address) & !1;
+                if chips.slot.pro.as_deref()?.m92_mapped(offset)
+                    && let Some(x) = self.cooperative.as_deref_mut()
+                {
+                    x.catch_up(self.map, chips, at, hooks, &mut ());
+                }
+                u16::try_from(chips.slot.pro.as_deref_mut()?.read_at(
+                    offset,
+                    top_bus::Size::Word,
+                    at,
+                ))
+                .unwrap()
+            };
         Some((word, u16::MAX))
     }
 
@@ -355,7 +358,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         {
             x.catch_up(self.map, chips, at, hooks, &mut ());
         }
-        let cart = chips.pro.as_deref_mut().unwrap();
+        let cart = chips.slot.pro.as_deref_mut().unwrap();
         if conflict {
             cart.main_write(
                 &CycleReq {
@@ -402,7 +405,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             MdSelect::X32(Select::Float)
                 if req.master == MAIN
                     && map.native_wide_ssf_sram_window(route.address)
-                    && chips.cart.native().is_some_and(|cart| {
+                    && chips.slot.cart.native().is_some_and(|cart| {
                         cart.selects_wide_ssf_32x_sram(&CycleReq {
                             addr: route.address,
                             ..*req
@@ -506,7 +509,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             let rv = self.map.rv;
             if x.md_access(hooks, self.map, chips, &mapped, at).is_some() {
                 if rv != self.map.rv {
-                    chips.diagnostics.rv_toggle();
+                    chips.console.diagnostics.rv_toggle();
                     self.changes.map_changed = Some(at);
                 }
                 return;
@@ -536,10 +539,13 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             }
             let window_changed = old_window != (self.map.bank, self.map.aden);
             if rv != self.map.rv {
-                chips.diagnostics.rv_toggle();
+                chips.console.diagnostics.rv_toggle();
             }
             if window_changed {
-                chips.diagnostics.push(self.map.diagnostic_controls());
+                chips
+                    .console
+                    .diagnostics
+                    .push(self.map.diagnostic_controls());
                 self.changes.map_changed = Some(at);
             }
             if route.address == 0xa1_5100 {
@@ -567,7 +573,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
                 && req.kind.is_write()
                 && (matches!(req.data & 0xff00, 0x8100 | 0x8c00)
                     || (req.data & 0xff00 == 0x8000
-                        && chips.vdp.raster().observed_position().mode[1] & 4 == 0))
+                        && chips.console.vdp.raster().observed_position().mode[1] & 4 == 0))
             {
                 self.changes.timing_changed = true;
                 self.changes.map_changed = Some(at);
@@ -772,7 +778,7 @@ impl<const DIRECT: bool, const PRO: bool> Devices<3> for Devices32x<'_, '_, DIRE
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         let route = route.expansion_bus(req);
         if PRO
-            && let Some(cart) = self.chips.pro.as_deref()
+            && let Some(cart) = self.chips.slot.pro.as_deref()
             && let Some(route) = self.window.pro_route(route, req, cart.bootable(), false)
         {
             return route;
@@ -847,6 +853,7 @@ impl<const PLAY: bool, const PRO: bool> Devices32xCd<'_, '_, '_, PLAY, PRO> {
             && self.cd.cd.boot() == crate::mcd::Boot::Cartridge
             && self
                 .chips
+                .slot
                 .pro
                 .as_deref()
                 .is_some_and(|cart| !cart.bootable())
@@ -857,7 +864,7 @@ impl<const PLAY: bool, const PRO: bool> Devices32xCd<'_, '_, '_, PLAY, PRO> {
             && self.window.map.aden
             && self.window.map.rv
             && (0x40_0000..=0x7f_ffff).contains(&req.addr)
-            && let Some(cart) = self.chips.pro.as_deref().filter(|c| c.bootable())
+            && let Some(cart) = self.chips.slot.pro.as_deref().filter(|c| c.bootable())
         {
             let word = u16::try_from(cart.read(req.addr & 0x3f_fffe, top_bus::Size::Word)).unwrap();
             return sample.map(|(data, mask)| (data & word, mask));
@@ -972,7 +979,7 @@ impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, 
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         let mut route = route.expansion_bus(req);
         if PRO {
-            let cart = self.chips.pro.as_deref().expect("mounted PRO");
+            let cart = self.chips.slot.pro.as_deref().expect("mounted PRO");
             let bootable = cart.bootable();
             if let Some(pro) = self.window.pro_route(route, req, bootable, true) {
                 return pro;
@@ -1061,7 +1068,12 @@ impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, 
         }
         if self.slot == CartridgeSlot::PagedRam && route.target == Target::Cartridge {
             let offset = self.pcb_offset(route.address)?;
-            let cart = self.chips.pcb_ram_cart.as_deref().expect("mounted PCB");
+            let cart = self
+                .chips
+                .slot
+                .pcb_ram_cart
+                .as_deref()
+                .expect("mounted PCB");
             return Some((
                 u16::try_from(cart.read(offset & !1, top_bus::Size::Word)).unwrap(),
                 u16::MAX,
@@ -1094,7 +1106,12 @@ impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, 
                 // A lagging SH turn must observe the old SRAM and latches.
                 self.pcb_catch_up(hooks, at);
                 let offset = self.pcb_offset(route.address);
-                let cart = self.chips.pcb_ram_cart.as_deref_mut().expect("mounted PCB");
+                let cart = self
+                    .chips
+                    .slot
+                    .pcb_ram_cart
+                    .as_deref_mut()
+                    .expect("mounted PCB");
                 cart.write(req, route.address, offset);
                 return;
             }
@@ -1363,7 +1380,7 @@ mod tests {
             options,
         )
         .unwrap();
-        md.chips.cart.native_mut().unwrap().apply(
+        md.chips.slot.cart.native_mut().unwrap().apply(
             &CycleReq {
                 addr: 0xa1_30f1,
                 kind: CycleKind::Write,
@@ -1577,7 +1594,7 @@ mod tests {
         let mut md = md_with_save_lane(MdOptions::default());
         let wide = CartBoard {
             mapper: Mapper::SsfWide8,
-            ..md.chips.cart.native().unwrap().board()
+            ..md.chips.slot.cart.native().unwrap().board()
         };
         let mut map = Map::POWER;
         map.aden = true;
