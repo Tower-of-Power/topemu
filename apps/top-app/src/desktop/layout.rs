@@ -115,6 +115,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .game()
                 .is_some_and(|key| crate::pairing::Mode1::exists(&self.config.settings, key)),
         );
+        let cd_bios = self.shown_console().and_then(|console| {
+            crate::bios::cd_option(
+                &self.config.settings,
+                &self.bios.page,
+                console,
+                self.options.region_option(),
+            )
+        });
+        self.options.set_cd_bios(cd_bios);
         let controls = self.controls_page();
         let hotkeys = self.hotkey_rows();
         let locations =

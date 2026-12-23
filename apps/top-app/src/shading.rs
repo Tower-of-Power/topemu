@@ -292,6 +292,8 @@ pub(crate) struct DesktopOptions {
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
+    /// The row [`Self::set_cd_bios`] added to the three pages above.
+    cd_bios: Option<OptionDef>,
     sms: VideoOptions,
     gg: VideoOptions,
     sg1000: VideoOptions,
@@ -430,6 +432,7 @@ impl Default for DesktopOptions {
         };
         Self {
             x32cd: x32cd_options(&shader),
+            cd_bios: None,
             md: MdDesktopOptions {
                 categories: md.categories().to_vec(),
                 md,
@@ -740,6 +743,37 @@ impl DesktopOptions {
             .rposition(|option| option.category == row.category)
             .map_or(schema.len(), |last| last + 1);
         schema.insert(at, row);
+    }
+
+    pub fn region_option(&self) -> &OptionDef {
+        self.md
+            .schema
+            .iter()
+            .find(|option| option.key == top_session::MD_REGION_KEY)
+            .expect("Mega Drive has a region option")
+    }
+
+    /// Show the Mega CD BIOS of the game whose settings are open, below its
+    /// region. The images come from the BIOS folder, so the row is not part
+    /// of the fixed schema.
+    pub fn set_cd_bios(&mut self, row: Option<OptionDef>) {
+        if self.cd_bios == row {
+            return;
+        }
+        for page in [&mut self.md, &mut self.mars, &mut self.x32cd] {
+            if let Some(old) = &self.cd_bios {
+                page.schema.retain(|option| option.key != old.key);
+            }
+            if let Some(row) = &row
+                && let Some(region) = page
+                    .schema
+                    .iter()
+                    .position(|option| option.key == top_session::MD_REGION_KEY)
+            {
+                page.schema.insert(region + 1, row.clone());
+            }
+        }
+        self.cd_bios = row;
     }
 
     pub fn set_ngcd_status(&mut self, status: &crate::launch::ngcd::ProfileStatus) {

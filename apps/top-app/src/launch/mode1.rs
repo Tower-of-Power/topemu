@@ -367,6 +367,7 @@ fn mode1_label(pro: bool, model: Option<ProFpgaModel>) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One preflight from the settings to the staged tower.
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -401,13 +402,21 @@ pub(super) fn stage(
     let model = board_model(config, source, &cart_key, &bytes, &tray)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let discs = load_discs(source, tray, &streaming)?;
-    let (firmware, dump) =
-        crate::bios::attached_x32cd_firmware(config, &folders.default_bios(), &mut settings)
-            .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
-    let tmss =
-        crate::bios::MdFirmware::resolve(Some(config), &source.path, Some(&folders.default_bios()))
-            .tmss(&settings)
-            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+    let (firmware, dump) = crate::bios::attached_x32cd_firmware(
+        config,
+        &cart_key,
+        &folders.default_bios(),
+        &mut settings,
+    )
+    .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
+    let tmss = crate::bios::MdFirmware::resolve(
+        Some(config),
+        &cart_key,
+        &source.path,
+        Some(&folders.default_bios()),
+    )
+    .tmss(&settings)
+    .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let mut files = match fallback {
         Some((running, files)) if running == cart_key => files.clone(),
         _ => folders

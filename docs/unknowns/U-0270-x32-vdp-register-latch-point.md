@@ -35,4 +35,4 @@ Self-measuring ROM on real 32X hardware: during a known line, write a visibly di
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour). The spec keeps R4's printed 668 M clocks as the nominal latch and records jgenesis's 608 M clocks and ares's HBlank-end latch as divergences; a write between 608 and 668 M clocks after HBlank start must not be asserted to either line until this is measured.
+The current choice is implemented in `crates/top-core/src/x32/video.rs` (`latch_edge`). The spec keeps R4's printed 668 M clocks as the nominal latch and records jgenesis's 608 M clocks and ares's HBlank-end latch as divergences; a write between 608 and 668 M clocks after HBlank start must not be asserted to either line until this is measured.
