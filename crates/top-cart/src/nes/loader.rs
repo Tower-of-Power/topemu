@@ -1023,6 +1023,8 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
         (152, _, _) => Mirroring::OneScreenLow,
         (154, _, _) => Mirroring::OneScreenLow,
+        (89, _, _) => Mirroring::OneScreenLow,
+        (97, _, _) => Mirroring::Horizontal,
         (210, 2, _) => Mirroring::OneScreenLow,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
@@ -1364,7 +1366,11 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && (input.chips.chr_len() == 0 || mapper.value == 119)
     {
-        8 * KIB
+        if mapper.value == 13 {
+            16 * KIB
+        } else {
+            8 * KIB
+        }
     } else {
         0
     };
@@ -1647,6 +1653,9 @@ const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
     if mapper == 32 && submapper == 1 {
         return Nametables::Fixed(Mirroring::OneScreenLow);
     }
+    if mapper == 13 {
+        return Nametables::Fixed(Mirroring::Vertical);
+    }
     if super::tier2::geometry::mapper_mirroring(mapper, submapper) {
         return Nametables::MapperControlled;
     }
@@ -1811,6 +1820,7 @@ fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
         | "SMROM" | "SNROM" | "SOROM" | "SUROM" | "SXROM" => (1, 0),
         "UNROM" | "UOROM" => (2, 0),
         "CNROM" => (3, 0),
+        "CPROM" => (13, 0),
         "HKROM" => (4, 1),
         "MC-ACC" | "ACCLAIM-MC-ACC" => (4, 3),
         "MMC3A" => (4, 4),

@@ -18,6 +18,7 @@ TIMINGS = ("NTSC", "PAL", "Multi-region", "Dendy")
 CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206}
 EXPANSION_AUDIO = {5, 19, 24, 26, 85}
 IMPLEMENTED_TIER_2 = {
+    13,
     16,
     18,
     28,
@@ -34,8 +35,10 @@ IMPLEMENTED_TIER_2 = {
     80,
     87,
     88,
+    89,
     93,
     94,
+    97,
     113,
     118,
     119,
@@ -47,6 +50,7 @@ IMPLEMENTED_TIER_2 = {
     159,
     180,
     184,
+    185,
     207,
     210,
     232,
@@ -77,6 +81,7 @@ UNIF_BOARDS = {
         (1, 5): "SEROM SHROM SH1ROM",
         (2, 0): "UNROM UOROM",
         (3, 0): "CNROM",
+        (13, 0): "CPROM",
         (4, 0): "TBROM TCROM TEROM TFROM TGROM TKROM TLROM TL1ROM TL2ROM TNROM TR1ROM TSROM TVROM",
         (7, 0): "ANROM AMROM AOROM",
         (9, 0): "PNROM PEEOROM",
