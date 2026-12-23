@@ -181,6 +181,7 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+pub mod skunkboard;
 mod slot;
 pub mod sms;
 pub mod snes;
