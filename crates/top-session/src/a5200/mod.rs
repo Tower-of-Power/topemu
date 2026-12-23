@@ -25,6 +25,9 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 use present::Picture;
+#[cfg(test)]
+pub(crate) use present::colour;
+pub(crate) use present::{matrix, signal, uncorrected};
 
 mod debug;
 mod display_list;
