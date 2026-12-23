@@ -420,9 +420,12 @@ impl MdFirmware {
             && settings
                 .cd_region()
                 .is_some_and(|region| self.cd_for(region) == Ok(None))
-            && let Some(region) = CD_REGIONS
-                .into_iter()
-                .find(|&region| matches!(self.cd_for(region), Ok(Some(_))))
+            && let Some(region) = CD_REGIONS.into_iter().find(|&region| {
+                // A chosen console board can keep the console in another region.
+                let mut moved = settings.clone();
+                moved.detect_region(Some(region));
+                moved.cd_region() == Some(region) && matches!(self.cd_for(region), Ok(Some(_)))
+            })
         {
             settings.detect_region(Some(region));
         }

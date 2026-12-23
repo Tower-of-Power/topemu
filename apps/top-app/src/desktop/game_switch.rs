@@ -430,6 +430,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
         let gba_game_id = staged.gba_game_id();
+        if let Some(disc) = &staged.machine_key {
+            super::settings_ui::adopt_disc_options(
+                &mut self.config.settings.game_options,
+                disc,
+                &staged.key,
+            );
+        }
         self.consoles.insert(
             staged.key.clone(),
             launch::GameConsole {

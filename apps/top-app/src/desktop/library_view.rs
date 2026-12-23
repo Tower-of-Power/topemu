@@ -512,6 +512,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let source = game.source.clone();
         let disc = game.disc;
+        let regional = disc.is_none()
+            && matches!(
+                game.family,
+                Some(top_content::Family::Md | top_content::Family::X32)
+            );
         if let Some(key) = self
             .game
             .as_ref()
@@ -524,6 +529,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.library_data
                     .local(id)
                     .map(|game| game.save_key.to_string())
+                    // The worker reads the region the header declares.
+                    .filter(|key| !regional || self.consoles.contains_key(key))
             })
         {
             self.show_library_settings(opener, id, key, source);

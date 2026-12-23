@@ -12,7 +12,8 @@ runs on.
 | Europe | Export | 50 Hz |
 
 The global choice applies to every game, and a game's own settings can replace
-it. To go back, choose **Automatic** again or remove the game's override.
+it. In a game's settings, **Automatic** reads the region from the game, even when
+the global choice is another one. **Use global** follows the global choice again.
 A change applies the next time the game starts.
 
 ## How Automatic chooses
@@ -30,8 +31,9 @@ The settings name the region found for the running game, such as
 
 A Mega CD or 32X CD game needs a BIOS of the same region. If it is missing, the
 game does not start and the message names the region. A cartridge that uses the
-CD unit for its music is more flexible: under Automatic, the whole console moves
-to a region that has a BIOS, in the order above. A region you choose yourself
+CD unit for its music is more flexible. Under Automatic it stays in its own
+region when that region has a BIOS. When it has none, the whole console moves to
+a region that does, in the order above. A region you choose yourself
 never moves.
 
 ## Mega CD BIOS

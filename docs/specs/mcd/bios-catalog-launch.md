@@ -180,8 +180,9 @@ Add an action next to `open_cd` (`headless.rs` `Action`):
 
 - `region` is optional: `usa`, `europe` or `japan`. An explicit region selects
   the machine straps and matching BIOS slot, exactly like the desktop regional
-  entries. Omission uses the machine region of the settings file. Under Automatic that is
-  the disc's own region, unless `bios` is given. Without a settings file it is USA.
+  entries. Omission uses the machine region of the settings file. An empty tray
+  declares nothing, so under Automatic that is USA, also when `bios` is given.
+  Without a settings file it is USA too.
   The BIOS does not override the selected region; a verified mismatch is refused.
   The trace CLI accepts `--headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]`.
 - No `rom` and no `cue`. M2 adds an optional `cue` or `chd`.

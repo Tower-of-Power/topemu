@@ -4893,6 +4893,16 @@ pub(crate) mod no_disc_tests {
         config.options.clear();
         crate::bios::set_path(&mut config, "mega_cd_europe", bios.to_str());
         assert_eq!(region(&config), CdRegion::Europe);
+
+        // An export board cannot be a Japanese console, so its BIOS is no way out.
+        crate::bios::set_path(&mut config, "mega_cd_usa", None);
+        config.options.insert("md_board".into(), "export".into());
+        bytes[0x1f0] = b'J';
+        fs::write(&path, &bytes).unwrap();
+        let mut staged = stage_game(&config, &folders, &Source::file(&path), None).unwrap();
+        staged.fit_attached_cd();
+        let settings = &staged.md().unwrap().settings;
+        assert_eq!(settings.cd_region(), Some(CdRegion::Europe));
     }
 
     #[test]

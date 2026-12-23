@@ -1267,6 +1267,29 @@ pub(super) const MACHINE_KEYS: [&str; 5] = {
 
 type GameOptions = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 
+/// A disc without a BIOS has its settings open before its machine, and so its
+/// own key, is known. What was changed then moves to the game when it starts.
+/// [`MACHINE_KEYS`] stay with the disc.
+pub(super) fn adopt_disc_options(options: &mut GameOptions, disc: &str, game: &str) {
+    let Some(kept) = options.get_mut(disc) else {
+        return;
+    };
+    let (stay, moved): (
+        std::collections::BTreeMap<_, _>,
+        std::collections::BTreeMap<_, _>,
+    ) = std::mem::take(kept)
+        .into_iter()
+        .partition(|(name, _)| MACHINE_KEYS.contains(&name.as_str()));
+    if stay.is_empty() {
+        options.remove(disc);
+    } else {
+        *kept = stay;
+    }
+    if !moved.is_empty() {
+        options.entry(game.to_owned()).or_default().extend(moved);
+    }
+}
+
 /// Per-game options as the settings window reads them, by the game's key.
 pub(super) fn per_game_options<'a>(
     options: &'a GameOptions,
