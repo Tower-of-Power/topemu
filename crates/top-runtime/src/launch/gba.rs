@@ -550,6 +550,8 @@ pub struct GbaDesktop {
     saves: Option<GbaSaves>,
     /// A cheat list waiting for an earlier one to take effect.
     queued_cheats: Option<Program>,
+    /// The host's cheat list, in effect or waiting.
+    cheats: Program,
     /// Write identity of the clock record; `None` when nothing is stored.
     clock_record: Option<u64>,
 }
@@ -606,6 +608,7 @@ impl GbaDesktop {
             session,
             saves,
             queued_cheats: None,
+            cheats: Program::default(),
             clock_record,
         };
         desktop.session.set_presentation(params.presentation);
@@ -638,6 +641,7 @@ impl GbaDesktop {
             session,
             saves: None,
             queued_cheats: None,
+            cheats: Program::default(),
             clock_record: None,
         })
     }
@@ -819,20 +823,26 @@ impl RuntimeSession for GbaDesktop {
         self.queued_cheats = None;
         // Installing nothing over nothing would still end the cold boot.
         if program.operations().len() == 0 && !self.session.live_cheats() {
+            self.cheats = Program::default();
             return Ok(());
         }
         match self.queue_cheats(program) {
             // The earlier list takes effect in the next field; this one
             // follows it.
-            Err(GbaCheatError::AlreadyQueued) => {
-                self.queued_cheats = Some(program.clone());
-                Ok(())
+            Err(GbaCheatError::AlreadyQueued) => self.queued_cheats = Some(program.clone()),
+            Err(GbaCheatError::TooMany) => return Err(DebugError::QueueFull),
+            Err(GbaCheatError::List(error)) => {
+                return Err(DebugError::RefusedBecause(error.reason));
             }
-            Err(GbaCheatError::TooMany) => Err(DebugError::QueueFull),
-            Err(GbaCheatError::List(error)) => Err(DebugError::RefusedBecause(error.reason)),
-            Err(_) => Err(DebugError::Refused),
-            Ok(()) => Ok(()),
+            Err(_) => return Err(DebugError::Refused),
+            Ok(()) => (),
         }
+        self.cheats = program.clone();
+        Ok(())
+    }
+
+    fn cheat_texts(&self) -> Vec<String> {
+        self.cheats.operations().map(|op| op.to_string()).collect()
     }
 
     fn swipe_gba_cards(&mut self, cards: &[Swipe]) -> Result<(), DebugError> {
@@ -1190,6 +1200,10 @@ mod tests {
         desktop.set_gba_cheats(&second).unwrap();
         assert!(desktop.session().live_cheats());
         assert_eq!(desktop.queued_cheats, Some(second));
+        // The list of the active entries has the newest one already.
+        assert_eq!(desktop.cheat_texts(), ["gba:1200000000000002"]);
+        desktop.set_gba_cheats(&Program::default()).unwrap();
+        assert!(desktop.cheat_texts().is_empty());
     }
 
     #[test]
