@@ -224,17 +224,17 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-1848](../../../../docs/unknowns/U-1848-a78-xm-revision-and-clocks.md):
+//! - [U-1848](../../../docs/unknowns/U-1848-a78-xm-revision-and-clocks.md):
 //!   which register map and clocks a real XM has.
-//! - [U-1849](../../../../docs/unknowns/U-1849-a78-hsc-bankset-conflict.md):
+//! - [U-1849](../../../docs/unknowns/U-1849-a78-hsc-bankset-conflict.md):
 //!   `$3000` bus behaviour with `BankSet` carts.
-//! - [U-1850](../../../../docs/unknowns/U-1850-a78-xm-undocumented-bits.md):
+//! - [U-1850](../../../docs/unknowns/U-1850-a78-xm-undocumented-bits.md):
 //!   inert control bits and "ROF".
-//! - [U-1851](../../../../docs/unknowns/U-1851-a78-xm-write-protect-and-pal-hsc.md):
+//! - [U-1851](../../../docs/unknowns/U-1851-a78-xm-write-protect-and-pal-hsc.md):
 //!   write protect, and the HSC on PAL consoles.
-//! - [U-1852](../../../../docs/unknowns/U-1852-a78-xm-ram-power-on.md):
+//! - [U-1852](../../../docs/unknowns/U-1852-a78-xm-ram-power-on.md):
 //!   XM RAM contents at power-on and retention.
-//! - [U-1853](../../../../docs/unknowns/U-1853-a78-xm-audio-and-irq.md):
+//! - [U-1853](../../../docs/unknowns/U-1853-a78-xm-audio-and-irq.md):
 //!   audio levels and interrupt wiring.
 //!
 //! # Tests the implementation needs
@@ -276,14 +276,14 @@
 //!   `8a88014287c7a01cd568067e5a557d0a2b2a051f`: no HSC or XM code in `core/`.
 
 use alloc::boxed::Box;
-use top_cart::a7800::Firmware;
-use top_pokey::{AudioOutput, Pokey, PokeyState};
+use top_cart::a7800::{Firmware, mapper::BusMaster};
+use top_pokey::{AudioOutput, DebugView, Pokey, PokeyState};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 use top_ym2151::Ym2151;
 
-use super::{A7800, BusMaster, PowerOnError, System};
+use crate::launch::PowerOnError;
 
-pub(super) const HSC_PATH: [u8; 4] = [7, 0, 0, 0];
+pub const HSC_PATH: [u8; 4] = [7, 0, 0, 0];
 const SRAM_LEN: usize = 2048;
 
 /// Launch media for the High Score Cartridge.
@@ -293,13 +293,13 @@ pub struct HscMedia<'a> {
     pub sram: Option<&'a [u8]>,
 }
 
-pub(super) struct HighScore {
+pub struct HighScore {
     rom: Option<Box<[u8]>>,
-    pub(super) sram: MemBlock,
+    pub sram: MemBlock,
 }
 
 impl HighScore {
-    pub(super) fn new(media: HscMedia<'_>, required: bool) -> Result<Self, PowerOnError> {
+    pub fn new(media: HscMedia<'_>, required: bool) -> Result<Self, PowerOnError> {
         if let Some(rom) = media.rom {
             if !Firmware::HighScore.matches(rom) {
                 return Err(PowerOnError::HscRomWrong);
@@ -312,7 +312,7 @@ impl HighScore {
 
     // The production path validates firmware in new(); synthetic fixtures
     // use this constructor with their own ROM.
-    pub(super) fn with_sram(media: HscMedia<'_>) -> Result<Self, PowerOnError> {
+    pub fn with_sram(media: HscMedia<'_>) -> Result<Self, PowerOnError> {
         let bytes = media.sram.unwrap_or(&[0xff; SRAM_LEN]);
         if bytes.len() != SRAM_LEN {
             return Err(PowerOnError::HscSramSize(bytes.len()));
@@ -332,24 +332,24 @@ impl HighScore {
         })
     }
 
-    pub(super) fn rom(&self) -> Option<&[u8]> {
+    pub fn rom(&self) -> Option<&[u8]> {
         self.rom.as_deref()
     }
 
-    pub(super) fn read_sram(&self, address: u16) -> u8 {
+    pub fn read_sram(&self, address: u16) -> u8 {
         self.sram.bytes()[usize::from(address & 0x07ff)]
     }
 
-    pub(super) fn read_rom(&self, address: u16) -> u8 {
+    pub fn read_rom(&self, address: u16) -> u8 {
         self.rom()
             .map_or(0xff, |rom| rom[usize::from(address & 0x0fff)])
     }
 
-    pub(super) fn write_sram(&mut self, address: u16, data: u8) {
+    pub fn write_sram(&mut self, address: u16, data: u8) {
         assert!(self.sram.set(usize::from(address & 0x07ff), data));
     }
 
-    pub(super) fn read(&self, address: u16) -> Option<u8> {
+    pub fn read(&self, address: u16) -> Option<u8> {
         match address {
             0x1000..=0x17ff => Some(self.read_sram(address)),
             0x3000..=0x3fff => Some(self.read_rom(address)),
@@ -357,7 +357,7 @@ impl HighScore {
         }
     }
 
-    pub(super) fn write(&mut self, address: u16, data: u8) -> bool {
+    pub fn write(&mut self, address: u16, data: u8) -> bool {
         match address {
             0x1000..=0x17ff => self.write_sram(address, data),
             0x3000..=0x3fff => {}
@@ -367,21 +367,21 @@ impl HighScore {
     }
 }
 
-pub(super) const XM_PATH: [u8; 4] = [7, 2, 0, 0];
+pub const XM_PATH: [u8; 4] = [7, 2, 0, 0];
 const PAGE: usize = 0x2000;
 const CRYSTAL_NUMERATOR: u128 = 315_000_000;
 const CRYSTAL_DENOMINATOR: u128 = 88;
 
-pub(super) struct Xm {
+pub struct Xm {
     controls: [u8; 5],
-    pub(super) ram: MemBlock,
+    pub ram: MemBlock,
     pokey: Pokey,
     ym: Ym2151,
     stereo: [i16; 2],
 }
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct XmState {
+pub struct XmState {
     #[id(1)]
     controls: [u8; 5],
     #[id(2)]
@@ -392,8 +392,14 @@ pub(super) struct XmState {
     stereo: [i16; 2],
 }
 
+impl Default for Xm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Xm {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             controls: [0; 5],
             ram: MemBlock::new(
@@ -437,7 +443,7 @@ impl Xm {
         Some(page * PAGE + (usize::from(address & 0x1fff) | rof))
     }
 
-    pub(super) fn read(&self, hsc: &HighScore, address: u16, master: BusMaster) -> Option<u8> {
+    pub fn read(&self, hsc: &HighScore, address: u16, master: BusMaster) -> Option<u8> {
         let enable = self.controls[0];
         Some(match address {
             0x0450..=0x045f if enable & 0x10 != 0 => self.pokey.read(address.to_le_bytes()[0] & 15),
@@ -449,7 +455,7 @@ impl Xm {
         })
     }
 
-    pub(super) fn write(&mut self, hsc: &mut HighScore, address: u16, data: u8) -> bool {
+    pub fn write(&mut self, hsc: &mut HighScore, address: u16, data: u8) -> bool {
         let enable = self.controls[0];
         match address {
             0x0450..=0x045f if enable & 0x10 != 0 => {
@@ -476,14 +482,14 @@ impl Xm {
         true
     }
 
-    pub(super) fn next_edge(&self, hz: u64) -> u64 {
+    pub fn next_edge(&self, hz: u64) -> u64 {
         // Each crystal edge advances one POKEY half-clock. Its saved edge
         // count retains the exact oscillator phase on both timebases.
         let edge = (u128::from(self.pokey.half_clock()) + 1) * u128::from(hz) * CRYSTAL_DENOMINATOR;
         u64::try_from(edge.div_ceil(CRYSTAL_NUMERATOR)).unwrap_or(u64::MAX)
     }
 
-    pub(super) fn clock(
+    pub fn clock(
         &mut self,
         mask: Option<u8>,
         output: &mut Option<&mut dyn top_bus::av::FrameSink>,
@@ -500,7 +506,7 @@ impl Xm {
         }
     }
 
-    pub(super) fn listening_level(&self, pokey: u16, ym: u8, held: Option<[i16; 2]>) -> i32 {
+    pub fn listening_level(&self, pokey: u16, ym: u8, held: Option<[i16; 2]>) -> i32 {
         let [left, right] = match ym {
             0 => [0; 2],
             u8::MAX => self.stereo,
@@ -509,11 +515,47 @@ impl Xm {
         i32::from(left) + i32::from(right) - i32::from(self.pokey.audio().mixed_with_mask(pokey))
     }
 
-    pub(super) fn level(&self) -> i32 {
+    pub fn level(&self) -> i32 {
         i32::from(self.stereo[0]) + i32::from(self.stereo[1]) - i32::from(self.pokey.audio().mixed)
     }
 
-    pub(super) fn snapshot(&self) -> XmState {
+    /// One physical 8 KiB RAM page, independent of window decode.
+    pub fn ram_page(&self, page: u8) -> Option<&[u8]> {
+        let start = usize::from(page) * PAGE;
+        self.ram.bytes().get(start..start + PAGE)
+    }
+
+    /// Both RAM page selectors in low-window, high-window order.
+    pub fn ram_pages(&self, master: BusMaster) -> [u8; 2] {
+        let pages = self.controls[if matches!(master, BusMaster::Maria) {
+            2
+        } else {
+            1
+        }];
+        [pages & 15, pages >> 4]
+    }
+
+    pub const fn ym2151(&self) -> &Ym2151 {
+        &self.ym
+    }
+
+    /// The held YM2151 stereo frame, before the board sums its lanes.
+    pub const fn ym2151_audio(&self) -> [i16; 2] {
+        self.stereo
+    }
+
+    /// The POKEY view and its fixed input clock in millihertz.
+    pub fn pokey_debug(&self) -> Option<(DebugView, u64)> {
+        // Each crystal edge advances half a POKEY input clock.
+        let rate = CRYSTAL_NUMERATOR * 1000 / (2 * CRYSTAL_DENOMINATOR);
+        Some((self.pokey.debug_view(), u64::try_from(rate).ok()?))
+    }
+
+    pub fn pokey_audio(&self) -> AudioOutput {
+        self.pokey.audio()
+    }
+
+    pub fn snapshot(&self) -> XmState {
         let mut pokey = PokeyState::default();
         self.pokey.save_scalars(&mut pokey);
         XmState {
@@ -524,7 +566,7 @@ impl Xm {
         }
     }
 
-    pub(super) fn restore(&mut self, state: &XmState) {
+    pub fn restore(&mut self, state: &XmState) {
         self.controls = state.controls;
         self.pokey.load_scalars(&state.pokey);
         self.ym = state.ym;
@@ -533,7 +575,7 @@ impl Xm {
 }
 
 impl XmState {
-    pub(super) fn validate(&self) -> Result<(), StateError> {
+    pub fn validate(&self) -> Result<(), StateError> {
         Pokey::validate(&self.pokey, &())?;
         if !self.ym.valid() {
             return Err(StateError::InvalidScalar);
@@ -541,7 +583,7 @@ impl XmState {
         Ok(())
     }
 
-    pub(super) fn valid_clock(&self, hz: u64, consumed_through: u64) -> bool {
+    pub fn valid_clock(&self, hz: u64, consumed_through: u64) -> bool {
         let mut pokey = Pokey::new();
         pokey.load_scalars(&self.pokey);
         let expected = u128::from(consumed_through.saturating_sub(1)) * CRYSTAL_NUMERATOR
@@ -549,60 +591,5 @@ impl XmState {
         u128::from(pokey.half_clock()) == expected
             && u64::from(self.ym.frame_phase())
                 == pokey.half_clock() % u64::from(top_ym2151::CLOCKS_PER_FRAME)
-    }
-}
-
-impl System<A7800> {
-    /// Inspect one physical 8 KiB XM RAM page, independent of window decode.
-    #[must_use]
-    pub fn a7800_xm_ram_page(&self, page: u8) -> Option<&[u8]> {
-        let start = usize::from(page) * PAGE;
-        self.machine
-            .sys
-            .bus
-            .xm
-            .as_ref()?
-            .ram
-            .bytes()
-            .get(start..start + PAGE)
-    }
-
-    /// Inspect both XM RAM page selectors in low-window, high-window order.
-    #[must_use]
-    pub fn a7800_xm_ram_pages(&self, master: BusMaster) -> Option<[u8; 2]> {
-        let controls = &self.machine.sys.bus.xm.as_ref()?.controls;
-        let pages = controls[if matches!(master, BusMaster::Maria) {
-            2
-        } else {
-            1
-        }];
-        Some([pages & 15, pages >> 4])
-    }
-
-    /// Inspect the installed XM's YM2151 without performing a bus access.
-    #[must_use]
-    pub fn a7800_xm_ym2151(&self) -> Option<&Ym2151> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| &xm.ym)
-    }
-
-    /// Inspect the held YM2151 stereo frame, before the board sums its lanes.
-    #[must_use]
-    pub fn a7800_xm_ym2151_audio(&self) -> Option<[i16; 2]> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| xm.stereo)
-    }
-
-    /// Inspect the fitted XM POKEY and its fixed input clock in millihertz.
-    #[must_use]
-    pub fn a7800_xm_pokey_debug(&self) -> Option<(top_pokey::DebugView, u64)> {
-        let xm = self.machine.sys.bus.xm.as_ref()?;
-        // Each crystal edge advances half a POKEY input clock.
-        let rate = CRYSTAL_NUMERATOR * 1000 / (2 * CRYSTAL_DENOMINATOR);
-        Some((xm.pokey.debug_view(), u64::try_from(rate).ok()?))
-    }
-
-    /// Inspect the XM POKEY's channel and pin levels.
-    #[must_use]
-    pub fn a7800_xm_pokey_audio(&self) -> Option<AudioOutput> {
-        self.machine.sys.bus.xm.as_ref().map(|xm| xm.pokey.audio())
     }
 }

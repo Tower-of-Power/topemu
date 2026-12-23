@@ -442,6 +442,10 @@ ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
 # Bound state structs that still derive Default (ADR-0007 section 9, #1919).
 # Only shrink this list: state each power-on value and delete the entry.
 DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-a7800/src/audio.rs": {"Mixer"},
+    "crates/top-a7800/src/decode.rs": {"Control"},
+    "crates/top-a7800/src/gun.rs": {"Gun"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
     "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
     "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
@@ -455,10 +459,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
     "crates/top-cart/src/pce/card/arcade.rs": {"PceArcadePort", "PceArcadeView"},
     "crates/top-cart/src/pce/card/mod.rs": {"CardState"},
-    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
-    "crates/top-core/src/a7800/decode.rs": {"Control"},
-    "crates/top-core/src/a7800/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
     "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},

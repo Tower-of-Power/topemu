@@ -283,7 +283,7 @@
 //! 23. **Clock.** Every CPU cycle is slow, 12 master periods or three colour
 //!     clocks, as on a 2600 (high, consensus \[1]\[6]\[9]).
 //! 24. **Decode.** The effective bus is A12-A0 and matches the 2600 board in
-//!     [`crate::a2600`]: A12 high is the cartridge; A12 and A7 low is the TIA;
+//!     `top_core::a2600`: A12 high is the cartridge; A12 and A7 low is the TIA;
 //!     A12 low and A7 high is the RIOT, A9 choosing registers or RAM. A13-A15
 //!     do not decode (high, consensus \[6]\[15];
 //!     `rtl/Maria/control.sv:97-102`). The cartridge's A12 is gated by bit 2,
@@ -421,72 +421,30 @@
 
 use alloc::boxed::Box;
 
-use sha1::{Digest, Sha1};
 use top_bus::av::VideoStandard;
 use top_riot::Riot;
 use top_state::Pod;
 use top_tia::{Revision, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
-use super::{BiosRole, PowerOnError, cart::Slot, decode::Control, ports::Ports};
-
-pub(super) struct Bios(Box<[u8]>);
-
-impl Bios {
-    pub(super) fn resolve(
-        region: A7800TimingProfile,
-        candidates: &[&[u8]],
-    ) -> Result<Self, PowerOnError> {
-        let role = BiosRole::for_region(region);
-        let mut matching = candidates
-            .iter()
-            .copied()
-            .filter(|bytes| bytes.len() == role.len() && Sha1::digest(bytes)[..] == role.sha1());
-        let Some(bytes) = matching.next() else {
-            return Err(if candidates.is_empty() {
-                PowerOnError::BiosMissing(role)
-            } else {
-                PowerOnError::BiosWrong(role)
-            });
-        };
-        if matching.next().is_some() {
-            return Err(PowerOnError::BiosAmbiguous(role));
-        }
-        Ok(Self(Box::from(bytes)))
-    }
-
-    pub(super) fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    pub(super) fn read(&self, address: u16) -> u8 {
-        let start = 0x1_0000 - self.0.len();
-        usize::from(address)
-            .checked_sub(start)
-            .and_then(|offset| self.0.get(offset).copied())
-            .unwrap_or(0xff)
-    }
-
-    #[cfg(any(test, feature = "native-bench"))]
-    pub(super) fn synthetic(bytes: &[u8]) -> Self {
-        Self(Box::from(bytes))
-    }
-}
+use crate::{
+    bios::Bios, cart::Slot, decode::Control, eeprom, expansion, ports, ports::Ports, sound,
+};
 
 #[derive(Clone, Copy, Pod)]
-pub(super) struct Tia {
+pub struct Tia {
     #[id(1)]
-    pub(super) video: top_tia::Tia,
+    pub video: top_tia::Tia,
     #[id(2)]
-    pub(super) audio: Audio,
+    pub audio: Audio,
     #[id(3)]
-    pub(super) pending: Option<[u8; 2]>,
+    pub pending: Option<[u8; 2]>,
     #[id(4)]
-    pub(super) trigger: TriggerInputs,
+    pub trigger: TriggerInputs,
 }
 
 impl Tia {
-    pub(super) const COLD: Self = Self {
+    pub const COLD: Self = Self {
         video: top_tia::Tia::COLD,
         audio: Audio::COLD,
         pending: None,
@@ -497,13 +455,13 @@ impl Tia {
         },
     };
 
-    pub(super) fn next_boundary(self, at: u64) -> Option<top_tia::FieldBoundary> {
+    pub fn next_boundary(self, at: u64) -> Option<top_tia::FieldBoundary> {
         let mut timing = self.video.timing;
         let write = self.pending.map(|[register, value]| (register, value));
         timing.end_clock(at, write)
     }
 
-    pub(super) fn clock(&mut self, at: u64) -> top_bus::av::PixelCode {
+    pub fn clock(&mut self, at: u64) -> top_bus::av::PixelCode {
         let write = self
             .pending
             .take()
@@ -519,53 +477,47 @@ impl Tia {
     }
 }
 
-pub(super) struct Bus {
-    pub(super) control: Control,
-    pub(super) residue: u8,
-    pub(super) ram: top_state::MemBlock,
-    pub(super) riot: Riot,
-    pub(super) tia: Tia,
-    pub(super) ports: Ports,
-    pub(super) serial: super::eeprom::Serial,
-    pub(super) eeprom: Option<top_state::MemBlock>,
+/// Everything on the console bus except the two bus masters.
+pub struct Bus {
+    pub control: Control,
+    pub residue: u8,
+    pub ram: top_state::MemBlock,
+    pub riot: Riot,
+    pub tia: Tia,
+    pub ports: Ports,
+    pub serial: eeprom::Serial,
+    pub eeprom: Option<top_state::MemBlock>,
     /// Fixed by the cartridge region; times the paddle capacitors.
-    pub(super) standard: VideoStandard,
-    pub(super) cart: Slot,
-    pub(super) compat_cart: Option<top_a2600::cart::Mapper>,
-    pub(super) hsc: Option<super::expansion::HighScore>,
-    pub(super) xm: Option<Box<super::expansion::Xm>>,
-    pub(super) sound: super::sound::ConnectorSound,
-    pub(super) bios: Bios,
-    #[cfg(test)]
-    pub(super) test_pokey: Option<(top_pokey::Pokey, bool)>,
+    pub standard: VideoStandard,
+    pub cart: Slot,
+    pub compat_cart: Option<top_a2600::cart::Mapper>,
+    pub hsc: Option<expansion::HighScore>,
+    pub xm: Option<Box<expansion::Xm>>,
+    pub sound: sound::ConnectorSound,
+    pub bios: Bios,
 }
 
 impl Bus {
-    pub(super) fn swcha(&self) -> u8 {
+    pub fn swcha(&self) -> u8 {
         self.ports.swcha() & self.serial.pins()
     }
 
     /// Apply a queued input. Unplugging the save device resets its interface,
     /// and plugging it back sees the lines as the guest holds them.
-    pub(super) fn apply_input(&mut self, edge: super::ports::InputEdge) {
+    pub fn apply_input(&mut self, edge: ports::InputEdge) {
         let held = self.ports.holds_eeprom();
         let outputs = self.riot.port_a_outputs();
         self.ports.apply(edge, outputs);
         if held != self.ports.holds_eeprom() {
             self.serial = if held {
-                super::eeprom::Serial::COLD
+                eeprom::Serial::COLD
             } else {
-                super::eeprom::Serial::attached(outputs)
+                eeprom::Serial::attached(outputs)
             };
         }
     }
 
-    pub(super) fn port_a_changed(
-        &mut self,
-        before: u8,
-        at: u64,
-        timebase: top_time::A7800Timebase,
-    ) {
+    pub fn port_a_changed(&mut self, before: u8, at: u64, timebase: top_time::A7800Timebase) {
         let after = self.riot.port_a_outputs();
         if before == after {
             return;
@@ -575,33 +527,20 @@ impl Bus {
             && let Some(image) = &mut self.eeprom
         {
             self.serial
-                .publish(after, at, super::eeprom::busy_ticks(timebase), image);
+                .publish(after, at, eeprom::busy_ticks(timebase), image);
         }
         self.publish_jacks(at);
     }
 
     // The slot calendar visits both connector edges in granted and held slots.
-    pub(super) fn clock_connector_half(&mut self) {
+    pub fn clock_connector_half(&mut self) {
         if self.control.fallback() {
             return;
         }
         self.sound.clock_half();
-        #[cfg(test)]
-        if let Some((pokey, _)) = &mut self.test_pokey {
-            pokey.clock_half(|_| (false, false));
-        }
     }
 
-    #[cfg(test)]
-    pub(super) fn connector_irq(&self) -> bool {
-        let asserted = self
-            .test_pokey
-            .as_ref()
-            .is_some_and(|(pokey, connected)| *connected && pokey.irq_asserted());
-        self.control.maria() && asserted
-    }
-
-    pub(super) fn publish_triggers(&mut self) {
+    pub fn publish_triggers(&mut self) {
         self.tia.trigger.publish(
             self.ports
                 .trigger_pins(self.riot.registers, self.control.tia_video()),
@@ -610,7 +549,7 @@ impl Bus {
     }
 
     /// One TIA colour clock, with the jacks following a VBLANK dump change.
-    pub(super) fn clock_tia(&mut self, at: u64) -> top_bus::av::PixelCode {
+    pub fn clock_tia(&mut self, at: u64) -> top_bus::av::PixelCode {
         let blank = self.tia.video.timing.vblank_pins();
         let code = self.tia.clock(at);
         if (blank ^ self.tia.video.timing.vblank_pins()) & 0x80 != 0 {
@@ -620,13 +559,13 @@ impl Bus {
     }
 
     /// Follow a jack input or a VBLANK dump change.
-    pub(super) fn publish_jacks(&mut self, at: u64) {
+    pub fn publish_jacks(&mut self, at: u64) {
         let dumped = self.tia.video.timing.vblank_pins() & 0x80 != 0;
         self.ports
             .publish(self.riot.port_a_outputs(), dumped, at, self.standard);
     }
 
-    pub(super) fn tia_read(&self, address: u16, at: u64) -> u8 {
+    pub fn tia_read(&self, address: u16, at: u64) -> u8 {
         let register = address.to_le_bytes()[0] & 15;
         let vblank = self.tia.video.timing.vblank_pins();
         if register < 8 {
@@ -641,7 +580,7 @@ impl Bus {
     }
 }
 
-pub(super) const fn maria_region(profile: A7800TimingProfile) -> top_maria::Region {
+pub const fn maria_region(profile: A7800TimingProfile) -> top_maria::Region {
     match profile {
         A7800TimingProfile::Ntsc => top_maria::Region::Ntsc,
         A7800TimingProfile::Pal => top_maria::Region::Pal,

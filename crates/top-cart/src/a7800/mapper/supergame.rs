@@ -55,7 +55,7 @@ pub(super) fn select(address: u16, data: u8, low: LowRom, len: usize) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use crate::{BANK, BusMaster, LowRom, Rom, Scheme};
+    use super::super::{BANK, BusMaster, LowRom, Rom, Scheme};
 
     #[test]
     fn exrom_cold_bank_and_hotspot_dma_order() {

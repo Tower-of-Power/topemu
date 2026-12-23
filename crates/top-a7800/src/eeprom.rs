@@ -6,20 +6,19 @@
 use top_state::{MemBlock, MemClass, MemId};
 use top_time::A7800Timebase;
 
-pub use top_a2600::eeprom::EEPROM_LEN;
-pub(super) use top_a2600::eeprom::Serial;
+pub use top_a2600::eeprom::{EEPROM_LEN, Serial};
 
-pub(super) const PATH: [u8; 4] = [7, 1, 0, 0];
+pub const PATH: [u8; 4] = [7, 1, 0, 0];
 
-pub(super) fn image(
+pub fn image(
     fitted: bool,
     initial: Option<&[u8]>,
-) -> Result<Option<MemBlock>, super::PowerOnError> {
+) -> Result<Option<MemBlock>, crate::launch::PowerOnError> {
     let expected = fitted.then_some(EEPROM_LEN);
     if let Some(bytes) = initial
         && Some(bytes.len()) != expected
     {
-        return Err(super::PowerOnError::EepromSize {
+        return Err(crate::launch::PowerOnError::EepromSize {
             expected,
             actual: bytes.len(),
         });
@@ -37,6 +36,6 @@ pub(super) fn image(
 
 /// The 7800's variable CPU-cycle length does not clock the internal write
 /// timer. Round the 5 ms delay up to the next tick of the board oscillator.
-pub(super) const fn busy_ticks(timebase: A7800Timebase) -> u64 {
+pub const fn busy_ticks(timebase: A7800Timebase) -> u64 {
     timebase.ticks_per_second().div_ceil(200)
 }

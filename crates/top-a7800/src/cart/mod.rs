@@ -274,13 +274,15 @@
 use alloc::vec;
 
 use sha2::{Digest, Sha256};
-use top_a7800::{BankSet, BusMaster, Latches, LowRom, RamDecode, Rom, Scheme};
-use top_cart::a7800::{BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window};
+use top_cart::a7800::{
+    BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window,
+    mapper::{self, BankSet, BusMaster, Latches, LowRom, RamDecode, Rom, Scheme},
+};
 use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
-use super::PowerOnError;
+use crate::{board::Bus, launch::PowerOnError};
 
-pub(super) const CART_PATH: [u8; 4] = [5, 0, 0, 0];
+pub const CART_PATH: [u8; 4] = [5, 0, 0, 0];
 
 /// Passive cartridge inspection for debugger clients. ROM offsets are
 /// relative to the stripped payload. BIOS and expansions can overlay these
@@ -315,7 +317,7 @@ pub fn cartridge_battery_key(config: BoardConfig, payload: &[u8]) -> Option<[u8;
 
 /// The tier-1 Atari 2600 cartridge schemes use the same physical bus protocol
 /// on either console. Coprocessor and tape launches have separate requirements.
-pub(super) fn compatibility_cart(
+pub fn compatibility_cart(
     scheme: top_cart::A2600Scheme,
     payload: &[u8],
     power: PowerOn,
@@ -353,14 +355,14 @@ pub(super) fn compatibility_cart(
         .map_err(PowerOnError::CompatibilityCart)
 }
 
-pub(super) struct Slot {
+pub struct Slot {
     config: BoardConfig,
     rom: Rom,
     ram: Option<(RamDecode, MemBlock)>,
 }
 
 impl Slot {
-    pub(super) fn new(
+    pub fn new(
         config: BoardConfig,
         payload: &[u8],
         power: PowerOn,
@@ -425,7 +427,7 @@ impl Slot {
         Ok(Self { config, rom, ram })
     }
 
-    pub(super) fn read(&self, master: BusMaster, address: u16) -> Option<u8> {
+    pub fn read(&self, master: BusMaster, address: u16) -> Option<u8> {
         self.ram
             .as_ref()
             .and_then(|(decode, block)| {
@@ -434,7 +436,7 @@ impl Slot {
             .or_else(|| self.rom.read(master, address))
     }
 
-    pub(super) fn sally_rom_windows(&self) -> Option<top_a7800::SallyRomWindows> {
+    pub fn sally_rom_windows(&self) -> Option<mapper::SallyRomWindows> {
         self.ram
             .is_none()
             .then(|| self.rom.sally_rom_windows())
@@ -442,15 +444,11 @@ impl Slot {
     }
 
     #[inline]
-    pub(super) fn read_sally_window(
-        &self,
-        windows: &top_a7800::SallyRomWindows,
-        address: u16,
-    ) -> Option<u8> {
+    pub fn read_sally_window(&self, windows: &mapper::SallyRomWindows, address: u16) -> Option<u8> {
         self.rom.read_sally_window(windows, address)
     }
 
-    pub(super) fn mapped_rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+    pub fn mapped_rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
         if self.ram.as_ref().is_some_and(|(decode, block)| {
             self.rom
                 .ram_read_offset(*decode, master, address)
@@ -462,18 +460,18 @@ impl Slot {
         }
     }
 
-    pub(super) fn ram_read_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+    pub fn ram_read_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
         let (decode, block) = self.ram.as_ref()?;
         let offset = self.rom.ram_read_offset(*decode, master, address)?;
         block.get(offset).map(|_| offset)
     }
 
-    pub(super) fn ram_write_offset(&self, address: u16) -> Option<usize> {
+    pub fn ram_write_offset(&self, address: u16) -> Option<usize> {
         let (decode, _) = self.ram.as_ref()?;
         self.rom.ram_write_offset(*decode, address)
     }
 
-    pub(super) fn debug_ram_offset(
+    pub fn debug_ram_offset(
         &self,
         master: BusMaster,
         address: u16,
@@ -489,7 +487,7 @@ impl Slot {
         Some((offset, block.class() == MemClass::Volatile))
     }
 
-    pub(super) fn write(&mut self, address: u16, data: u8) {
+    pub fn write(&mut self, address: u16, data: u8) {
         if let Some((decode, block)) = &mut self.ram {
             if let Some(offset) = self.rom.ram_write_offset(*decode, address) {
                 assert!(block.set(offset, data));
@@ -498,29 +496,29 @@ impl Slot {
         self.rom.write(address, data);
     }
 
-    pub(super) fn memory(&self) -> Option<&MemBlock> {
+    pub fn memory(&self) -> Option<&MemBlock> {
         self.ram.as_ref().map(|(_, block)| block)
     }
 
-    pub(super) fn memory_mut(&mut self) -> Option<&mut MemBlock> {
+    pub fn memory_mut(&mut self) -> Option<&mut MemBlock> {
         self.ram.as_mut().map(|(_, block)| block)
     }
 
-    pub(super) fn battery(&self) -> Option<&[u8]> {
+    pub fn battery(&self) -> Option<&[u8]> {
         self.memory()
             .filter(|block| block.class() == MemClass::Durable)
             .map(MemBlock::bytes)
     }
 
-    pub(super) const fn latches(&self) -> Latches {
+    pub const fn latches(&self) -> Latches {
         self.rom.latches()
     }
 
-    pub(super) fn restore_latches(&mut self, latches: Latches) {
+    pub fn restore_latches(&mut self, latches: Latches) {
         assert!(self.rom.restore_latches(latches));
     }
 
-    pub(super) fn irq_low(&self, asserted: Irq) -> bool {
+    pub fn irq_low(&self, asserted: Irq) -> bool {
         let route = self.config.irq;
         (route.pokey_1 && asserted.pokey_1)
             || (route.pokey_2 && asserted.pokey_2)
@@ -550,7 +548,7 @@ impl CartridgeInspect for Slot {
     }
 }
 
-impl CartridgeInspect for super::board::Bus {
+impl CartridgeInspect for Bus {
     fn configuration(&self) -> BoardConfig {
         self.cart.configuration()
     }
@@ -585,15 +583,15 @@ impl CartridgeInspect for super::board::Bus {
     }
 }
 
-impl super::board::Bus {
-    pub(super) fn cart_memory(&self) -> Option<&MemBlock> {
+impl Bus {
+    pub fn cart_memory(&self) -> Option<&MemBlock> {
         self.compat_cart
             .as_ref()
             .and_then(|cart| cart.ram.as_ref())
             .or_else(|| self.cart.memory())
     }
 
-    pub(super) fn cart_memory_mut(&mut self) -> Option<&mut MemBlock> {
+    pub fn cart_memory_mut(&mut self) -> Option<&mut MemBlock> {
         self.compat_cart
             .as_mut()
             .and_then(|cart| cart.ram.as_mut())
@@ -601,7 +599,7 @@ impl super::board::Bus {
     }
 }
 
-pub(super) const fn scheme(config: BoardConfig) -> Option<Scheme> {
+pub const fn scheme(config: BoardConfig) -> Option<Scheme> {
     if config.ym2151 && !matches!(config.expansion, top_cart::a7800::Expansion::Xm) {
         return None;
     }

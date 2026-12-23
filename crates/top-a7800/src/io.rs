@@ -16,8 +16,8 @@
 //!
 //! - jack pin map, SWCHA/SWACNT resolution, timestamped inputs, joystick,
 //!   paddle RC model, the INPT4/5 latch, driving wheel, keypad, Trak-Ball,
-//!   mice and the other 2600 devices: [`crate::a2600`] I/O header
-//!   (`a2600/io.rs` §1–§13, "2600-IO" below) \[5\];
+//!   mice and the other 2600 devices: [`top_a2600::io`]
+//!   (`top-a2600/src/io.rs` §1–§13, "2600-IO" below) \[5\];
 //! - RIOT registers and port read rules: `top-riot` (behaviours 3 and 4);
 //! - INPT read bits, VBLANK D7 dump and D6 latch: `top-tia` §9.
 //!
@@ -315,7 +315,7 @@
 //!    `src/js/prosystem/ProSystem.js:157-171,271-276`,
 //!    `src/js/prosystem/Cartridge.js:1056-1057`,
 //!    `src/js/web/mouse.js:28-30,53-77`, `src/js/web/input.js:17-45`.
-//! 5. Tower of Power shared contracts: `crates/top-core/src/a2600/io.rs`,
+//! 5. Tower of Power shared contracts: `crates/top-a2600/src/io.rs`,
 //!    `crates/top-riot/src/lib.rs`, `crates/top-tia/src/lib.rs` §9.
 //! 6. 7800 Development Wiki,
 //!    [SNES2Atari](https://7800.8bitdev.org/index.php/SNES2Atari),

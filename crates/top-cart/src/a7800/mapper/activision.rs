@@ -27,7 +27,7 @@ pub(super) fn select(address: u16) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BusMaster, Rom, Scheme};
+    use super::super::{BusMaster, Rom, Scheme};
 
     #[test]
     fn address_drives_the_latch_and_fixed_windows_keep_payload_order() {

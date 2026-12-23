@@ -10,7 +10,7 @@ use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
-    BusMaster, CartridgeInspect, Machine, Stop,
+    BusMaster, CartridgeInspect, DmaTarget, Machine, Stop,
     decode::{Control, Decode, Target},
     guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
@@ -91,13 +91,21 @@ pub(super) struct BoardState {
     pub(super) handoff: Option<u64>,
 }
 
-/// Resolved DMA target and optional offset into the stripped cartridge payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DmaTarget {
-    pub device: Target,
-    pub device_address: u16,
-    pub cart_rom: Option<usize>,
-    pub memory: Option<super::MemoryLocation>,
+impl BoardState {
+    pub(super) fn end_frame(&mut self, end: u64, reason: FrameEnd, aligned: bool, tia: bool) {
+        let (sequence, start) = self.boundary.map_or((1, 0), |b| (b.sequence + 1, b.end));
+        self.boundary = Some(FrameBoundary {
+            sequence,
+            start,
+            end,
+            reason,
+            tia_selected: self.tia_selected,
+            mixed: self.maria_selected && self.tia_selected,
+            aligned,
+        });
+        self.tia_selected = tia;
+        self.maria_selected = !tia;
+    }
 }
 
 /// Timestamped bus, raster and pin activity for board observers.
@@ -614,7 +622,7 @@ impl Machine {
     ) -> Option<(Proposal, u8, u16, Option<super::MemoryLocation>)> {
         let mut slot = self.board.slot?;
         if at == slot.half_clock() {
-            self.bus.clock_connector_half();
+            self.clock_connector_half();
             return None;
         }
         if at == slot.end {
@@ -665,7 +673,7 @@ impl Machine {
             return None;
         }
 
-        self.bus.clock_connector_half();
+        self.clock_connector_half();
         self.bus.riot.clock(self.bus.swcha());
         if slot.wait.is_some() {
             self.hold_pins(self.board.nmi_edge);
@@ -730,10 +738,36 @@ impl Machine {
         lines
     }
 
+    /// The slot calendar visits both connector edges in granted and held slots.
+    fn clock_connector_half(&mut self) {
+        self.bus.clock_connector_half();
+        #[cfg(test)]
+        if !self.bus.control.fallback()
+            && let Some((pokey, _)) = &mut self.test_pokey
+        {
+            pokey.clock_half(|_| (false, false));
+        }
+    }
+
+    #[cfg(test)]
+    fn connector_irq(&self) -> bool {
+        let asserted = self
+            .test_pokey
+            .as_ref()
+            .is_some_and(|(pokey, connected)| *connected && pokey.irq_asserted());
+        self.bus.control.maria() && asserted
+    }
+
+    pub(super) fn cartridge_irq_low(&self) -> bool {
+        self.bus.sound.fitted()
+            && !self.bus.control.fallback()
+            && self.bus.cart.irq_low(self.bus.sound.irq())
+    }
+
     fn lines(&self, nmi: bool) -> Lines {
         let irq_low = self.cartridge_irq_low();
         #[cfg(test)]
-        let irq_low = irq_low || self.bus.connector_irq();
+        let irq_low = irq_low || self.connector_irq();
         Lines {
             irq_low,
             nmi_low: nmi,

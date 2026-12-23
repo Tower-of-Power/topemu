@@ -26,7 +26,7 @@ pub(super) const fn select(address: u16, data: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BANK, BusMaster, Rom, Scheme};
+    use super::super::{BANK, BusMaster, Rom, Scheme};
 
     #[test]
     fn exact_hotspot_and_bit_zero_priority() {
