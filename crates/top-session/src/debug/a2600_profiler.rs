@@ -33,6 +33,8 @@ use top_host_api::{
     ProfileAddress, ProfileCost, ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc, Time,
 };
 
+use super::call_paths::CallPaths;
+
 /// Instructions staged per pass.
 pub(crate) const MAX_STAGED: usize = 1 << 18;
 
@@ -151,6 +153,8 @@ pub(crate) struct Profiler {
     pcs: BTreeMap<ProfileAddress, Cost>,
     functions: BTreeMap<ProfileAddress, Function>,
     stack: Vec<Frame>,
+    /// The call tree: every retired instruction charged to its live chain.
+    calls: CallPaths,
     loss: ProfileLoss,
     resets: u64,
     interrupts: BTreeMap<(Interrupt, ProfileAddress), (u64, Cost)>,
@@ -166,6 +170,7 @@ impl Profiler {
             pcs: BTreeMap::new(),
             functions: BTreeMap::new(),
             stack: Vec::new(),
+            calls: CallPaths::default(),
             loss: ProfileLoss::default(),
             resets: 0,
             interrupts: BTreeMap::new(),
@@ -268,6 +273,8 @@ impl Profiler {
                 }
             }
         }
+        self.calls
+            .charge(frames.iter().map(|frame| frame.entry), ticks);
         self.stack = frames;
         match flow {
             Flow::Plain => {}
@@ -365,9 +372,9 @@ impl Profiler {
                 total: self.total.view(),
                 pcs,
                 functions,
+                calls: self.calls.view(),
                 resets: self.resets,
                 loss: self.loss.clone(),
-                ..ProfileCpu::default()
             },
         }
     }

@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Command opcodes, lengths and field layouts (`doc-recalled` \[1], section
+//! "RDP commands").
+
+/// Command opcode, bits 61..56 of the first word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Opcode {
+    NoOp = 0x00,
+    /// Triangles. Bit 0 adds depth, bit 1 texture, bit 2 shade coefficients.
+    Triangle = 0x08,
+    TriangleZ = 0x09,
+    TriangleTexture = 0x0a,
+    TriangleTextureZ = 0x0b,
+    TriangleShade = 0x0c,
+    TriangleShadeZ = 0x0d,
+    TriangleShadeTexture = 0x0e,
+    TriangleShadeTextureZ = 0x0f,
+    TextureRectangle = 0x24,
+    TextureRectangleFlip = 0x25,
+    SyncLoad = 0x26,
+    SyncPipe = 0x27,
+    SyncTile = 0x28,
+    SyncFull = 0x29,
+    SetKeyGb = 0x2a,
+    SetKeyR = 0x2b,
+    SetConvert = 0x2c,
+    SetScissor = 0x2d,
+    SetPrimDepth = 0x2e,
+    SetOtherModes = 0x2f,
+    LoadTlut = 0x30,
+    SetTileSize = 0x32,
+    LoadBlock = 0x33,
+    LoadTile = 0x34,
+    SetTile = 0x35,
+    FillRectangle = 0x36,
+    SetFillColor = 0x37,
+    SetFogColor = 0x38,
+    SetBlendColor = 0x39,
+    SetPrimColor = 0x3a,
+    SetEnvColor = 0x3b,
+    SetCombine = 0x3c,
+    SetTextureImage = 0x3d,
+    SetMaskImage = 0x3e,
+    SetColorImage = 0x3f,
+    /// No documented command (quirk 5, U-5138).
+    Rsvd = 0xff,
+}
+
+impl Opcode {
+    /// Decodes bits 61..56 of the first command word.
+    #[must_use]
+    pub const fn decode(word: u64) -> Self {
+        match (word >> 56) & 0x3f {
+            0x00 => Self::NoOp,
+            0x08 => Self::Triangle,
+            0x09 => Self::TriangleZ,
+            0x0a => Self::TriangleTexture,
+            0x0b => Self::TriangleTextureZ,
+            0x0c => Self::TriangleShade,
+            0x0d => Self::TriangleShadeZ,
+            0x0e => Self::TriangleShadeTexture,
+            0x0f => Self::TriangleShadeTextureZ,
+            0x24 => Self::TextureRectangle,
+            0x25 => Self::TextureRectangleFlip,
+            0x26 => Self::SyncLoad,
+            0x27 => Self::SyncPipe,
+            0x28 => Self::SyncTile,
+            0x29 => Self::SyncFull,
+            0x2a => Self::SetKeyGb,
+            0x2b => Self::SetKeyR,
+            0x2c => Self::SetConvert,
+            0x2d => Self::SetScissor,
+            0x2e => Self::SetPrimDepth,
+            0x2f => Self::SetOtherModes,
+            0x30 => Self::LoadTlut,
+            0x32 => Self::SetTileSize,
+            0x33 => Self::LoadBlock,
+            0x34 => Self::LoadTile,
+            0x35 => Self::SetTile,
+            0x36 => Self::FillRectangle,
+            0x37 => Self::SetFillColor,
+            0x38 => Self::SetFogColor,
+            0x39 => Self::SetBlendColor,
+            0x3a => Self::SetPrimColor,
+            0x3b => Self::SetEnvColor,
+            0x3c => Self::SetCombine,
+            0x3d => Self::SetTextureImage,
+            0x3e => Self::SetMaskImage,
+            0x3f => Self::SetColorImage,
+            _ => Self::Rsvd,
+        }
+    }
+
+    /// Whether the command is one of the eight triangles.
+    #[must_use]
+    pub const fn is_triangle(self) -> bool {
+        (self as u8) & 0xf8 == 0x08
+    }
+
+    /// Length of the command in 64-bit words (quirk 1).
+    #[must_use]
+    pub const fn words(self) -> usize {
+        if self.is_triangle() {
+            let code = self as u8;
+            let shade = if code & 4 != 0 { 8 } else { 0 };
+            let texture = if code & 2 != 0 { 8 } else { 0 };
+            let depth = if code & 1 != 0 { 2 } else { 0 };
+            return 4 + shade + texture + depth;
+        }
+        match self {
+            Self::TextureRectangle | Self::TextureRectangleFlip => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// Longest command, in words: a triangle with shade, texture and depth.
+pub const MAX_WORDS: usize = 22;
+
+/// Pipeline selected by bits 53..52 of the mode word (quirk 3).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CycleType {
+    #[default]
+    OneCycle = 0,
+    TwoCycle = 1,
+    Copy = 2,
+    Fill = 3,
+}
+
+impl CycleType {
+    /// The cycle type of a mode word.
+    #[must_use]
+    pub const fn of(other_modes: u64) -> Self {
+        match (other_modes >> 52) & 3 {
+            0 => Self::OneCycle,
+            1 => Self::TwoCycle,
+            2 => Self::Copy,
+            _ => Self::Fill,
+        }
+    }
+}
+
+/// Bit fields of the mode word (`SetOtherModes`).
+pub mod other_modes {
+    pub const CYCLE_TYPE_SHIFT: u32 = 52;
+    pub const PERSPECTIVE: u64 = 1 << 51;
+    pub const DETAIL_TEXTURE: u64 = 1 << 50;
+    pub const SHARPEN_TEXTURE: u64 = 1 << 49;
+    pub const TEXTURE_LOD: u64 = 1 << 48;
+    pub const TLUT_ENABLE: u64 = 1 << 47;
+    /// Palette entries are intensity-alpha instead of RGBA.
+    pub const TLUT_TYPE: u64 = 1 << 46;
+    /// Four-texel sampling instead of point sampling.
+    pub const SAMPLE_TYPE: u64 = 1 << 45;
+    pub const MID_TEXEL: u64 = 1 << 44;
+    pub const BI_LERP_0: u64 = 1 << 43;
+    pub const BI_LERP_1: u64 = 1 << 42;
+    pub const CONVERT_ONE: u64 = 1 << 41;
+    pub const KEY_ENABLE: u64 = 1 << 40;
+    pub const RGB_DITHER_SHIFT: u32 = 38;
+    pub const ALPHA_DITHER_SHIFT: u32 = 36;
+    /// Blender selectors, two bits each, first and second cycle: the
+    /// multiplicand colours and factors of the two terms.
+    pub const BLEND_M1A_0_SHIFT: u32 = 30;
+    pub const BLEND_M1A_1_SHIFT: u32 = 28;
+    pub const BLEND_M1B_0_SHIFT: u32 = 26;
+    pub const BLEND_M1B_1_SHIFT: u32 = 24;
+    pub const BLEND_M2A_0_SHIFT: u32 = 22;
+    pub const BLEND_M2A_1_SHIFT: u32 = 20;
+    pub const BLEND_M2B_0_SHIFT: u32 = 18;
+    pub const BLEND_M2B_1_SHIFT: u32 = 16;
+    pub const FORCE_BLEND: u64 = 1 << 14;
+    pub const ALPHA_COVERAGE_SELECT: u64 = 1 << 13;
+    pub const COVERAGE_TIMES_ALPHA: u64 = 1 << 12;
+    pub const Z_MODE_SHIFT: u32 = 10;
+    pub const COVERAGE_DEST_SHIFT: u32 = 8;
+    pub const COLOR_ON_COVERAGE: u64 = 1 << 7;
+    pub const IMAGE_READ: u64 = 1 << 6;
+    pub const Z_UPDATE: u64 = 1 << 5;
+    pub const Z_COMPARE: u64 = 1 << 4;
+    pub const ANTIALIAS: u64 = 1 << 3;
+    /// Depth comes from the primitive depth register, not the pixel.
+    pub const Z_SOURCE: u64 = 1 << 2;
+    pub const DITHER_ALPHA: u64 = 1 << 1;
+    pub const ALPHA_COMPARE: u64 = 1 << 0;
+}
+
+/// Selector fields of the combiner word (`SetCombine`): `(shift, bits)`.
+/// The combiner computes `(A - B) * C + D` for colour and for alpha, in each
+/// of two cycles.
+pub mod combine {
+    pub const COLOR_A_0: (u32, u32) = (52, 4);
+    pub const COLOR_C_0: (u32, u32) = (47, 5);
+    pub const ALPHA_A_0: (u32, u32) = (44, 3);
+    pub const ALPHA_C_0: (u32, u32) = (41, 3);
+    pub const COLOR_A_1: (u32, u32) = (37, 4);
+    pub const COLOR_C_1: (u32, u32) = (32, 5);
+    pub const COLOR_B_0: (u32, u32) = (28, 4);
+    pub const COLOR_B_1: (u32, u32) = (24, 4);
+    pub const ALPHA_A_1: (u32, u32) = (21, 3);
+    pub const ALPHA_C_1: (u32, u32) = (18, 3);
+    pub const COLOR_D_0: (u32, u32) = (15, 3);
+    pub const ALPHA_B_0: (u32, u32) = (12, 3);
+    pub const ALPHA_D_0: (u32, u32) = (9, 3);
+    pub const COLOR_D_1: (u32, u32) = (6, 3);
+    pub const ALPHA_B_1: (u32, u32) = (3, 3);
+    pub const ALPHA_D_1: (u32, u32) = (0, 3);
+
+    /// Extracts one selector from the combiner word.
+    #[must_use]
+    pub const fn field(word: u64, selector: (u32, u32)) -> u32 {
+        ((word >> selector.0) & ((1 << selector.1) - 1)) as u32
+    }
+}
+
+/// Bits `high..=low` of a command word.
+#[must_use]
+pub(crate) const fn bits(word: u64, high: u32, low: u32) -> u32 {
+    ((word >> low) & ((1 << (high - low + 1)) - 1)) as u32
+}
+
+/// A screen rectangle in unsigned 10.2 fixed point (quirk 2). `xh`, `yh` is
+/// the upper-left corner and `xl`, `yl` the lower-right one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Rectangle {
+    pub xl: u16,
+    pub yl: u16,
+    pub xh: u16,
+    pub yh: u16,
+}
+
+/// Fields of `FillRectangle` and of the first word of the texture
+/// rectangles.
+#[must_use]
+pub const fn rectangle(word: u64) -> Rectangle {
+    Rectangle {
+        xl: bits(word, 55, 44) as u16,
+        yl: bits(word, 43, 32) as u16,
+        xh: bits(word, 23, 12) as u16,
+        yh: bits(word, 11, 0) as u16,
+    }
+}
+
+/// Fields of `SetScissor`: the corners are stored the other way round, with
+/// the upper-left corner in the high half.
+#[must_use]
+pub const fn scissor(word: u64) -> Rectangle {
+    Rectangle {
+        xh: bits(word, 55, 44) as u16,
+        yh: bits(word, 43, 32) as u16,
+        xl: bits(word, 23, 12) as u16,
+        yl: bits(word, 11, 0) as u16,
+    }
+}
+
+/// `SetScissor` bit 25: skip one field of an interlaced frame.
+pub const SCISSOR_FIELD: u64 = 1 << 25;
+/// `SetScissor` bit 24: with bit 25, keep odd lines instead of even ones.
+pub const SCISSOR_ODD: u64 = 1 << 24;
+
+/// Tile index (bits 26..24) of the tile, load and texture-rectangle commands.
+#[must_use]
+pub const fn tile_index(word: u64) -> usize {
+    bits(word, 26, 24) as usize
+}
+
+/// Second word of a texture rectangle: start coordinates (signed 10.5) and
+/// steps per pixel (signed 5.10).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TextureStep {
+    pub s: i16,
+    pub t: i16,
+    pub dsdx: i16,
+    pub dtdy: i16,
+}
+
+/// Fields of the second word of a texture rectangle.
+#[must_use]
+pub const fn texture_step(word: u64) -> TextureStep {
+    TextureStep {
+        s: bits(word, 63, 48) as i16,
+        t: bits(word, 47, 32) as i16,
+        dsdx: bits(word, 31, 16) as i16,
+        dtdy: bits(word, 15, 0) as i16,
+    }
+}
+
+/// Fields of `SetColorImage` and `SetTextureImage`. `SetMaskImage` uses the
+/// address only.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Image {
+    /// Pixel format: 0 RGBA, 1 YUV, 2 colour-indexed, 3 intensity-alpha,
+    /// 4 intensity.
+    pub format: u8,
+    /// Pixel size: 0 for 4 bits, 1 for 8, 2 for 16, 3 for 32.
+    pub size: u8,
+    /// Width in pixels (the field holds width minus one).
+    pub width: u16,
+    /// Address in main memory, 26 bits as written.
+    pub address: u32,
+}
+
+/// Fields of an image command.
+#[must_use]
+pub const fn image(word: u64) -> Image {
+    Image {
+        format: bits(word, 55, 53) as u8,
+        size: bits(word, 52, 51) as u8,
+        width: bits(word, 41, 32) as u16 + 1,
+        address: bits(word, 25, 0),
+    }
+}
+
+/// Fields of the first triangle word. Heights are signed 11.2 (quirk 2).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TriangleHeader {
+    /// The major edge is on the left.
+    pub left_major: bool,
+    /// Number of mip levels minus one.
+    pub level: u8,
+    pub tile: u8,
+    pub yl: i16,
+    pub ym: i16,
+    pub yh: i16,
+}
+
+/// Sign-extends a 14-bit height field.
+const fn height(field: u32) -> i16 {
+    (((field & 0x3fff) ^ 0x2000) as i32 - 0x2000) as i16
+}
+
+/// Fields of the first word of a triangle.
+#[must_use]
+pub const fn triangle_header(word: u64) -> TriangleHeader {
+    TriangleHeader {
+        left_major: bits(word, 55, 55) != 0,
+        level: bits(word, 53, 51) as u8,
+        tile: bits(word, 50, 48) as u8,
+        yl: height(bits(word, 45, 32)),
+        ym: height(bits(word, 29, 16)),
+        yh: height(bits(word, 13, 0)),
+    }
+}
+
+/// One edge of a triangle: position and slope, signed 16.16. Words 1, 2 and
+/// 3 of a triangle hold the low, high (major) and middle edges in that order,
+/// position in the upper half and slope in the lower half.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Edge {
+    pub x: i32,
+    pub dxdy: i32,
+}
+
+/// Fields of an edge word.
+#[must_use]
+pub const fn edge(word: u64) -> Edge {
+    Edge {
+        x: (word >> 32) as i32,
+        dxdy: word as i32,
+    }
+}

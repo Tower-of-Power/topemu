@@ -668,6 +668,38 @@ fn pcfx_guest_detector_requires_fatal_exception_entry() {
     assert!(session.pcfx_faults_view().unwrap().found.is_empty());
 }
 
+#[test]
+fn pcfx_guest_detector_reports_an_access_no_device_answers() {
+    use top_host_api::guest::{GuestAccess, GuestDetail, GuestDiagnosticKind};
+
+    let mut session = program(|asm| {
+        asm.op32(0x2f, 0, 3, 0x0078); // MOVHI 0x78, r0, r3: the SCSI adapter's ports.
+        asm.op32(0x38, 3, 5, 0); // IN.B 0[r3], r5: a probe for optional hardware.
+        asm.op32(0x2f, 0, 1, 0x0020); // MOVHI 0x20, r0, r1: the end of main DRAM.
+        asm.op16(0x10, 7, 2); // MOV 7, r2
+        asm.op32(0x37, 1, 2, 0); // ST.W r2, 0[r1]
+        asm.op16(0x1a, 0, 0); // HALT
+    });
+    session.set_pcfx_faults(true).unwrap();
+    let _ = field(&mut session);
+    let found = session.pcfx_faults_view().unwrap().found;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, GuestDiagnosticKind::PcfxUnansweredAccess);
+    assert_eq!(
+        (found[0].access, found[0].address),
+        (GuestAccess::Write, 0x20_0000)
+    );
+    assert_eq!(
+        found[0].detail,
+        GuestDetail::PcfxUnanswered {
+            pc: Some(BASE + 14),
+            io: false
+        }
+    );
+    assert_eq!(session.take_guest_diagnostics(), found);
+    assert!(session.take_guest_diagnostics().is_empty());
+}
+
 #[path = "../../../../top-probe/tests/v810_elf/mod.rs"]
 mod v810_elf;
 
