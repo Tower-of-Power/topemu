@@ -19,13 +19,19 @@
 //!    half-clock of that edge. Accumulated charge and completed `POTn`
 //!    latches stay (`top-pokey` note 9). Unplugging stops the charge current
 //!    in the same way.
+//! 7. A light gun holds its trigger on Up and its sensor on pin 6. The jack
+//!    keeps the aim and the contact. The board that sees the picture keeps the
+//!    sensor and joins it to the device (controller peripherals §2).
 //!
 //! References: ADR-0039 §3 and the PORTB inputs and controllers note in
 //! `top-machine-a8/src/lib.rs`.
 
 use top_state::{StateError, pod_enum, pod_struct};
 
-use crate::controller_peripherals::{trackball::Trackball, xg1::Xg1};
+use crate::controller_peripherals::{
+    trackball::Trackball,
+    xg1::{Xg1, Xg1Levels, Xg1Sensor},
+};
 
 /// Digital joystick direction and its bit position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,9 +170,11 @@ pub enum ControllerKind {
     Empty = 0,
     Joystick = 1,
     Paddles = 2,
+    /// Atari XG-1.
+    LightGun = 3,
 }
 
-pod_enum!(ControllerKind: u8 { Empty = 0, Joystick = 1, Paddles = 2 });
+pod_enum!(ControllerKind: u8 { Empty = 0, Joystick = 1, Paddles = 2, LightGun = 3 });
 
 /// The fitted device of one jack and its held levels, in a fixed layout for
 /// saved state. Fields that the fitted device lacks hold their zero value.
@@ -175,12 +183,14 @@ pub struct ControllerPort {
     kind: ControllerKind,
     stick: Joystick,
     paddles: [Paddle; 2],
+    gun: Xg1Levels,
 }
 
 pod_struct!(ControllerPort {
     1 => kind: ControllerKind,
     2 => stick: Joystick,
     3 => paddles: [Paddle; 2],
+    4 => gun: Xg1Levels,
 });
 
 const NO_PADDLE: Paddle = Paddle {
@@ -194,6 +204,7 @@ impl ControllerPort {
         kind: ControllerKind::Empty,
         stick: Joystick::RELEASED,
         paddles: [NO_PADDLE; 2],
+        gun: Xg1Levels::RELEASED,
     };
 
     /// A newly plugged device, with every contact open.
@@ -215,13 +226,24 @@ impl ControllerPort {
         self.kind
     }
 
-    /// The physical device that drives the jack's pins.
+    /// Where the fitted light gun points, if it sees the screen.
+    #[must_use]
+    pub const fn gun_aim(self) -> Option<[u8; 2]> {
+        self.gun.aim()
+    }
+
+    /// The physical device that drives the jack's pins. A light gun comes
+    /// with an idle sensor.
     #[must_use]
     pub const fn device(self) -> ControllerDevice {
         match self.kind {
             ControllerKind::Empty => ControllerDevice::Empty,
             ControllerKind::Joystick => ControllerDevice::Joystick(self.stick),
             ControllerKind::Paddles => ControllerDevice::Paddles(self.paddles),
+            ControllerKind::LightGun => ControllerDevice::Xg1(Xg1 {
+                levels: self.gun,
+                sensor: Xg1Sensor::IDLE,
+            }),
         }
     }
 
@@ -240,11 +262,14 @@ impl ControllerPort {
     pub fn validate(self) -> Result<(), StateError> {
         let stick_clear = self.stick == Self::EMPTY.stick;
         let paddles_clear = self.paddles == Self::EMPTY.paddles;
+        let gun_clear = self.gun == Self::EMPTY.gun;
         let canonical = self.stick.directions < 16
+            && self.gun.valid()
             && match self.kind {
-                ControllerKind::Empty => stick_clear && paddles_clear,
-                ControllerKind::Joystick => paddles_clear,
-                ControllerKind::Paddles => stick_clear,
+                ControllerKind::Empty => stick_clear && paddles_clear && gun_clear,
+                ControllerKind::Joystick => paddles_clear && gun_clear,
+                ControllerKind::Paddles => stick_clear && gun_clear,
+                ControllerKind::LightGun => stick_clear && paddles_clear,
             };
         if canonical {
             Ok(())
@@ -296,6 +321,20 @@ impl ControllerChange {
         let mut port = ControllerPort::fitted(ControllerKind::Paddles);
         port.paddles = paddles;
         Self { swap: false, port }
+    }
+
+    /// Set the aim and trigger of the fitted light gun.
+    #[must_use]
+    pub const fn light_gun(levels: Xg1Levels) -> Self {
+        let mut port = ControllerPort::fitted(ControllerKind::LightGun);
+        port.gun = levels;
+        Self { swap: false, port }
+    }
+
+    /// Whether this change replaces the device.
+    #[must_use]
+    pub const fn swaps(self) -> bool {
+        self.swap
     }
 
     /// Refuse a change that no constructor can build.
@@ -417,15 +456,16 @@ mod tests {
         assert_eq!(port.device().direction_levels(), 0b1010);
         assert!(!port.device().trigger_level());
 
-        for kind in [
-            ControllerKind::Empty,
-            ControllerKind::Joystick,
-            ControllerKind::Paddles,
+        for (kind, levels) in [
+            (ControllerKind::Empty, 0b1111),
+            (ControllerKind::Joystick, 0b1111),
+            (ControllerKind::Paddles, 0b1111),
+            (ControllerKind::LightGun, 0b1110), // Its trigger opens when pulled.
         ] {
             let mut swapped = port;
             swapped.apply(ControllerChange::attach(kind));
             assert_eq!(swapped, ControllerPort::fitted(kind));
-            assert_eq!(swapped.device().direction_levels(), 0b1111);
+            assert_eq!(swapped.device().direction_levels(), levels);
             assert!(swapped.device().trigger_level());
         }
 
@@ -446,16 +486,21 @@ mod tests {
     fn saved_levels_of_an_unfitted_device_are_refused() {
         let joystick = ControllerChange::joystick(held_stick()).port;
         let paddles = ControllerPort::fitted(ControllerKind::Paddles);
-        for good in [ControllerPort::EMPTY, joystick, paddles] {
+        let aimed = Xg1Levels::new(Some([128, 128]), true).unwrap();
+        let gun = ControllerChange::light_gun(aimed).port;
+        for good in [ControllerPort::EMPTY, joystick, paddles, gun] {
             assert!(good.validate().is_ok());
         }
-        let mut hostile = [ControllerPort::EMPTY; 4];
+        let mut hostile = [ControllerPort::EMPTY; 6];
         hostile[0].stick = held_stick();
         hostile[1].paddles = paddles.paddles;
         hostile[2] = joystick;
         hostile[2].paddles = paddles.paddles;
         hostile[3] = paddles;
         hostile[3].stick = held_stick();
+        hostile[4].gun = aimed;
+        hostile[5] = gun;
+        hostile[5].stick = held_stick();
         for port in hostile {
             assert!(port.validate().is_err(), "{port:?}");
         }

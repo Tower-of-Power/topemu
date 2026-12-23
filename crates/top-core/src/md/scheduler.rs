@@ -258,6 +258,23 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 
 /// Device-side hooks. A device publishes its next change before any batch
 /// and may ready transactions or acquire/release ownership at that change.
+///
+/// Each hook has one class (ADR-0041, section 2.3). `attached::Attached`
+/// implements the trait once for every console with a unit on an edge, and
+/// follows this table. A new hook gets a row here first.
+///
+/// | Class | Hooks and constants |
+/// |---|---|
+/// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` |
+/// | Slot | `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL` |
+/// | Expansion | `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` |
+/// | Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change`, `next_change_with_queries`, `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` |
+///
+/// `storage_backdoor` exists only in tests and has no class. Three entries
+/// are one connector's, but the other edge can switch them off:
+/// `DEFER_TAIL`, `HAS_CD_WORD_RAM` and, through the execution split of the
+/// expansion edge, `play_dma_request`. With a unit attached, `irq_sources`,
+/// `observe_open_main` and `observe_sound_denial` keep the defaults below.
 pub(super) trait Devices<const N: usize>: MdExt {
     fn md_wait<X: Exec>(&mut self, _at: u64, _exec: &mut Execution<'_, X>) {}
     const RECEIVERS: [Receiver; N];
