@@ -1139,7 +1139,7 @@ impl System<Ngp> {
             tables: TABLE.fingerprint(),
             continuations: &[
                 Cpu::continuation_digest(),
-                crate::md::continuation_identity()[1],
+                crate::cpu_identity::z80_continuations(),
             ],
             host_event_capacity: u16::try_from(CAPACITY).map_err(|_| StateError::Layout)?,
         };

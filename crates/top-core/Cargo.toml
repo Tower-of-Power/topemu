@@ -42,6 +42,7 @@ top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
+top-pce = { path = "../top-pce" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
@@ -93,10 +94,12 @@ top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
 top-ngcd = { path = "../top-ngcd" }
 top-ngp = { path = "../top-ngp" }
-top-pce = { path = "../top-pce" }
+top-gba = { path = "../top-gba" }
 top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
+top-mcd = { path = "../top-mcd" }
 top-a2600 = { path = "../top-a2600" }
+top-a5200 = { path = "../top-a5200" }
 top-a8 = { path = "../top-a8" }
 top-tdo = { path = "../top-tdo" }
 top-a7800 = { path = "../top-a7800" }
@@ -108,6 +111,3 @@ tempfile = "3"
 top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 top-sound-rig = { path = "../top-sound-rig" }
-
-[build-dependencies]
-sha2 = { version = "0.10", default-features = false }
