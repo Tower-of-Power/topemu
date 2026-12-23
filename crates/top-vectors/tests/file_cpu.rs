@@ -29,7 +29,7 @@ fn roundtrip<S: FileMachine>(cpu: S, seed: S::Scalars) -> Vec<u8> {
     let mut s = Scratch::new(seed);
     let mut cache = HashCache::new(&cpu, &mut s);
     let root = hash(&mut cpu, &mut cache, &mut s).unwrap();
-    let mut bytes = vec![0; file::size_bound(&cpu, &id, &mut s).unwrap()];
+    let mut bytes = vec![0; file::buffer_requirements(&cpu, &id, &mut s).unwrap().0];
     let digest = file::layout::<CpuImage<S::Scalars>>();
     let used = file::encode(&cpu, &id, &mut bytes, &mut s)
         .unwrap_or_else(|e| panic!("{e:?}, expected layout {digest:016x}"));

@@ -23,6 +23,10 @@ pub enum FileError {
     Malformed,
     /// A host event, or a value inside one, that this build does not know.
     UnknownEvent(u16),
+    /// An active entry of a kind or class that this build does not know.
+    UnknownEntry(u16),
+    /// A binding section of a movie that this build does not know.
+    UnknownSection([u8; 4]),
 }
 
 pub(crate) fn put_len(out: &mut Vec<u8>, len: usize) {
@@ -32,6 +36,16 @@ pub(crate) fn put_len(out: &mut Vec<u8>, len: usize) {
 pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     put_len(out, bytes.len());
     out.extend(bytes);
+}
+
+pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
+    put_bytes(out, text.as_bytes());
+}
+
+/// `0 | 1 value:u64`.
+pub(crate) fn put_option(out: &mut Vec<u8>, value: Option<u64>) {
+    out.push(u8::from(value.is_some()));
+    out.extend(value.iter().flat_map(|value| value.to_be_bytes()));
 }
 
 /// `magic version body checksum`.
@@ -46,19 +60,29 @@ pub(crate) fn seal(magic: [u8; 4], version: u16, body: &[u8]) -> Vec<u8> {
 
 /// Check the frame and return its body.
 pub(crate) fn open(magic: [u8; 4], version: u16, bytes: &[u8]) -> Result<Reader<'_>, FileError> {
+    open_one_of(magic, &[version], bytes).map(|(_, body)| body)
+}
+
+/// Check the frame of a container that this build reads in several versions.
+/// Returns the version and the body.
+pub(crate) fn open_one_of<'a>(
+    magic: [u8; 4],
+    versions: &[u16],
+    bytes: &'a [u8],
+) -> Result<(u16, Reader<'a>), FileError> {
     let mut head = Reader(bytes);
     if head.array().ok() != Some(magic) {
         return Err(FileError::WrongKind);
     }
     let found = u16::from_be_bytes(head.array()?);
-    if found != version {
+    if !versions.contains(&found) {
         return Err(FileError::Version(found));
     }
     let (body, sum) = head.0.split_last_chunk().ok_or(FileError::Truncated)?;
     if xxh64(&bytes[..bytes.len() - 8]) != u64::from_be_bytes(*sum) {
         return Err(FileError::Checksum);
     }
-    Ok(Reader(body))
+    Ok((found, Reader(body)))
 }
 
 pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
@@ -91,6 +115,17 @@ impl<'a> Reader<'a> {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(FileError::Malformed),
+        }
+    }
+
+    pub(crate) fn option<T>(
+        &mut self,
+        item: impl FnOnce(&mut Self) -> Result<T, FileError>,
+    ) -> Result<Option<T>, FileError> {
+        if self.flag()? {
+            item(self).map(Some)
+        } else {
+            Ok(None)
         }
     }
 

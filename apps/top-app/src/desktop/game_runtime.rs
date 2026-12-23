@@ -261,6 +261,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let guest_faults = request.as_ref().is_some_and(ViewRequest::guest_faults);
+        if !status.rewinding
+            && guest_faults != game.guest_faults_capture.is_some()
+            && let Some(switch) = game.guest_faults_capture.or(game.view.fault_switch())
+        {
+            match game.core.send(Command::Workspace(switch(guest_faults))) {
+                Ok(_) => {
+                    game.guest_faults_capture = guest_faults.then_some(switch);
+                    game.refresh = true;
+                }
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
