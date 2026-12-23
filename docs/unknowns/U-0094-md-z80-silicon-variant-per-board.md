@@ -45,6 +45,6 @@ Package photos, one per remaining board, naming the Z80 or the ASIC. For `Z08400
 
 ## Current implementation choice
 
-none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
+The current choice is implemented in `crates/top-core/src/md/mod.rs` (`Silicon::Nmos`).
 
 Spec interim (`crates/top-z80/src/lib.rs` §20 D-1 and D-3): pattern A, and the NMOS A-10/A-13 defaults, on every board whose listed CPU is a Z08400. Pattern A, and the CMOS A-10/A-13 defaults, on every board whose listed CPU is a `Z84C0006FEC`. Expose NEC always-from-`A` as a variant. Do not ship the MAME AND formula or jgenesis's preserve-X/Y behaviour as that variant. Do not model an NEC D780C on a Mega Drive from the Master System part. The ASIC dies and the unopened service-manual alternates stay open here.
