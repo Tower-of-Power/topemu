@@ -697,6 +697,46 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
 }
 
 #[test]
+fn mounted_boards_have_no_refusal_name() {
+    use alloc::{format, string::ToString};
+    for mapper in 0..=4095 {
+        if super::tier2::geometry::profile(mapper).is_some() {
+            let refusal = LoadError::UnsupportedBoard {
+                mapper,
+                submapper: 0,
+            };
+            assert_eq!(
+                refusal.to_string(),
+                format!("NES cartridge refused: mapper {mapper}.0 is unsupported")
+            );
+        }
+    }
+}
+
+#[test]
+fn unlicensed_unif_board_names_resolve_and_mount() {
+    for (name, mapper, submapper) in [
+        ("UNL-Sachen-8259A", 141, 0),
+        ("UNL-Sachen-8259B", 138, 0),
+        ("UNL-Sachen-8259C", 139, 0),
+        ("UNL-Sachen-8259D", 137, 0),
+        ("UNL-8237", 215, 0),
+        ("UNL-8237A", 215, 1),
+    ] {
+        let mut image = unif();
+        let mut board = name.as_bytes().to_vec();
+        board.push(0);
+        chunk(&mut image, *b"MAPR", &board);
+        chunk(&mut image, *b"PRG0", &vec![0; 32 * KIB]);
+        chunk(&mut image, *b"CHR0", &[0; 8 * KIB]);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert_eq!(resolved.board.mapper.value, mapper, "{name}");
+        assert_eq!(resolved.board.submapper.value, submapper, "{name}");
+        assert!(resolved.to_tier2().is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn unknown_board_unknown_submapper_and_invalid_override_are_distinct() {
     let mut image = ines(true);
     image[8] = 4;
