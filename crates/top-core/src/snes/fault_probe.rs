@@ -75,6 +75,21 @@ pub enum FaultEvent {
         board: Board,
     },
     ManualJoyRead(BusBeat),
+    /// A result read, or a write that should have started an operation, with
+    /// `remaining` cycles of the running one left at the access.
+    MathBusy {
+        beat: BusBeat,
+        dividing: bool,
+        remaining: u8,
+    },
+    /// The DMA dropped the A-bus side of a byte, because the address decodes to
+    /// the B bus or to its own registers.
+    DmaForbidden {
+        at: Time,
+        source: BusSource,
+        a: u32,
+        reverse: bool,
+    },
     EchoWrite {
         at: Time,
         address: u16,
@@ -139,6 +154,10 @@ enum Sample {
     },
     Joy,
     DmaRejected,
+    Math {
+        dividing: bool,
+        remaining: u8,
+    },
 }
 
 fn io(beat: BusBeat) -> Option<u16> {
@@ -199,6 +218,13 @@ impl FaultProbe {
             (true, 0x420b) if beat.data != 0 && m.state.dma.inidisp_pending() => {
                 Sample::DmaRejected
             }
+            (true, 0x4203 | 0x4206) | (false, 0x4214..=0x4217) => {
+                let (dividing, remaining) = m.state.math.busy_state();
+                Sample::Math {
+                    dividing,
+                    remaining,
+                }
+            }
             _ => Sample::None,
         }
     }
@@ -258,6 +284,21 @@ impl FaultProbe {
                     beat,
                     board: m.board,
                 });
+                None
+            }
+            Sample::Math {
+                dividing,
+                remaining,
+            } => {
+                // A write on the last cycle finds no cycle left and still starts nothing.
+                let refused = beat.write && m.state.math.busy_state().1 == 0;
+                if remaining != 0 || refused {
+                    self.events.push(FaultEvent::MathBusy {
+                        beat,
+                        dividing,
+                        remaining,
+                    });
+                }
                 None
             }
             Sample::None => {

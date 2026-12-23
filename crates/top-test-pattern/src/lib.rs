@@ -45,6 +45,11 @@ const FPS: Ratio = Ratio {
 pub const SOURCE: SourceId = SourceId(0);
 pub const RAM: AddressSpace = AddressSpace(0);
 
+/// The behaviour epoch of the fixture, for tests of recordings.
+pub const EPOCH: u32 = 1;
+/// Stands for the digest of a state schema: the state is the field counter.
+pub const SCHEMA: u64 = u64::from_be_bytes(*b"FIELDS64");
+
 /// Generates a moving checkerboard, a 400 Hz square wave, and an eight-byte
 /// big-endian field counter in read-only RAM. A field rule uses the
 /// completed-field count: a rule for 1 stops at the end of the first frame.
@@ -82,6 +87,14 @@ impl TestPatternSession {
             step: None,
             next_rule_id: 1,
         }
+    }
+
+    /// A hash of the whole state, which is the field counter (FNV-1a).
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        self.ram.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
     }
 
     fn set_fields(&mut self, fields: u64) {
