@@ -531,8 +531,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-sdsp/src/dsp.rs": {"Pipeline", "SampleStems"},
     "crates/top-sdsp/src/echo.rs": {"Echo"},
     "crates/top-sdsp/src/voice.rs": {"Envelope"},
-    "crates/top-sh7604/src/isa.rs": {"Operand"},
-    "crates/top-sh7604/src/play.rs": {"PlayState"},
     "crates/top-spc700/src/cpu.rs": {"Registers"},
     "crates/top-spc700/src/smp.rs": {"Timer"},
     "crates/top-sppu/src/ppu.rs": {
