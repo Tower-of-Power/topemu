@@ -25,7 +25,7 @@ impl Fm {
     #[must_use]
     pub fn power_on(at: u64) -> Self {
         Self {
-            chip: Ym2413::default(),
+            chip: Ym2413::COLD,
             last_edge: at,
             partial: 0,
             level: 0,

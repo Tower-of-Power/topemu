@@ -161,8 +161,8 @@ settings-video-renderer-help = TopEmu wählt den Renderer: OpenGL, solange ein S
 settings-video-vsync = VSync
 # Context: Video settings page, help line under the VSync toggle. Room: one line.
 settings-video-vsync-help = Koppelt das Bild an die Bildwiederholrate des Displays, um Tearing zu vermeiden. Gilt sofort.
-# Context: Video settings page, note under VSync while a shader preset or compare mode paces the picture with a timer instead. Room: one line.
-settings-video-vsync-timer = Ein Timer taktet das Bild, solange ein Shader-Preset oder ein Vergleich aktiv ist.
+# Context: Video settings page, note under VSync while compare mode paces the picture with a timer instead. Room: one line.
+settings-video-vsync-timer = Ein Timer taktet das Bild, solange ein Vergleich aktiv ist.
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = Dieser Anzeigetreiber hat VSync nicht angenommen, daher taktet ein Timer das Bild.
 # Context: Video settings page, heading of the custom shader preset section. Room: ~32 characters.

@@ -57,6 +57,9 @@ impl NativeSession<Md> {
                 crate::settings::md_port_choice(key, value),
             );
         }
+        if key == crate::settings::PbcLaunch::PAD && self.is_pbc() {
+            return crate::settings::swap_converter_pad(self, value);
+        }
         if self
             .settings
             .definition(key)

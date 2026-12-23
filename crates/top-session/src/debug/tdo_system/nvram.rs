@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded `LinkedMem` inspection from the layout in `top-core/src/tdo/pbus.rs` §§6, 9.
+//! Bounded `LinkedMem` inspection from the layout in `top-machine-tdo/src/pbus.rs` §§6, 9.
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 

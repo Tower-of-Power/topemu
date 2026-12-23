@@ -899,7 +899,8 @@ pub fn guarded_load(
 use top_core::sms::{Sms, SmsExt, SmsFileTools, SmsMachine, SmsStateExt};
 
 pub(crate) struct SmsStates {
-    scratch: Scratch<SmsMachine>,
+    pub(crate) scratch: Scratch<SmsMachine>,
+    pub(crate) rewind: Option<crate::sms::SmsRing>,
     file: Option<SmsFileTools>,
     bytes: Vec<u8>,
 }
@@ -908,6 +909,7 @@ impl SmsStates {
     pub(crate) fn new(system: &System<Sms>) -> Self {
         Self {
             scratch: system.state_scratch(),
+            rewind: None,
             file: None,
             bytes: Vec::new(),
         }
@@ -927,7 +929,7 @@ impl crate::SmsSession {
         self.slot_field().is_some()
     }
 
-    fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
+    pub(crate) fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
             .filter(|info| info.complete && info.end == self.cut())
     }
@@ -938,7 +940,7 @@ impl crate::SmsSession {
     /// Refuses a cut without a complete picture or an unencodable core state.
     pub fn save_named_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         let info = self.slot_field().ok_or(StateError::Invalid)?;
-        let thumb = thumbnail(self.surface.frame(&info));
+        let thumb = thumbnail(self.shown_frame(&info));
         let tools = self.staging.states.tools(&self.system)?;
         encode_slot(
             info.index,
@@ -1002,11 +1004,18 @@ impl crate::SmsSession {
         self.system.sms_positional_len()
     }
 
+    /// Start a new timeline here, without the rewind history.
     pub(crate) fn sms_discard_output(&mut self) {
+        self.clear_rewind();
+        self.sms_restored();
+    }
+
+    pub(crate) fn sms_restored(&mut self) {
         self.sync_port_settings();
         self.staging.debug.loaded();
         self.staging.speaker = crate::sms::speaker_level(&self.system);
         self.staging.partial = None;
+        self.staging.rewound = None;
         self.field_info = None;
         self.digests = None;
         self.surface.clear();
@@ -1105,7 +1114,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring>,
+    pub(crate) rewind: Option<crate::rewind::PairRing>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,
@@ -1260,7 +1269,7 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::video::MarsSnapshot>>,
+    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,

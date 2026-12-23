@@ -46,7 +46,6 @@ pub mod run;
 mod scheduler_path;
 pub mod sms;
 pub mod snes;
-pub mod tdo;
 pub use mcd::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
     CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,

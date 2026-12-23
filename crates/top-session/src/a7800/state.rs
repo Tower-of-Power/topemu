@@ -16,7 +16,7 @@ use crate::{
     state::{file_error, positional_error},
 };
 
-use super::{A7800Session, Capture, Picture};
+use super::{A7800Session, Capture, Picture, presentation::StoredPicture};
 
 const MAGIC: [u8; 8] = [b'A', b'7', b'8', b'0', b'S', 1, super::FRAME_CUT, 0];
 
@@ -24,7 +24,7 @@ pub(super) struct States {
     scratch: Scratch<Machine>,
     hash: Option<HashCache>,
     file: Option<A7800FileTools>,
-    history: Option<Ring<Picture>>,
+    history: Option<Ring<StoredPicture>>,
     prediction: Option<Slot<Machine>>,
 }
 
@@ -330,7 +330,7 @@ impl A7800Session {
         if history.ends_at(cut) {
             return Ok(None);
         }
-        let picture = (!self.picture.codes.is_empty()).then(|| Arc::new(self.picture.clone()));
+        let picture = self.picture.store().map(Arc::new);
         history.capture(
             &mut self.system,
             &mut self.states.scratch,
@@ -362,7 +362,10 @@ impl A7800Session {
         self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
         self.after_restore();
-        self.picture = picture.as_deref().cloned().unwrap_or_default();
+        // A damaged picture loses only itself: the machine state is intact.
+        self.picture = picture
+            .and_then(|stored| Picture::restore(&stored).ok())
+            .unwrap_or_default();
         self.picture.render(&self.presentation, self.region());
         Ok(())
     }

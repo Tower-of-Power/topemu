@@ -112,7 +112,10 @@ mod mpeg;
 mod normalize;
 pub mod operafs;
 mod overlay;
-pub use overlay::{OverlayError, OverlayProblem, overlay_disc};
+pub use overlay::{
+    FilesReport, OverlayError, OverlayProblem, PlacedFile, Placement, overlay_disc,
+    overlay_disc_with_report,
+};
 mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;

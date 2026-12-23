@@ -299,9 +299,13 @@ pub enum GuestDiagnosticKind {
     SnesMathBusy = 118,
     /// An SNES DMA channel used an A-bus address that the DMA cannot reach.
     SnesDmaForbidden = 119,
+    /// OAMADDR, OAMDATA or OAM DMA written on a line with rendering active.
+    NesOamWriteWhileRendering = 120,
+    /// Rendering turned off while the PPU evaluated sprites.
+    NesRenderingOffInEvaluation = 121,
 }
 
-const _: () = assert!((GuestDiagnosticKind::SnesDmaForbidden as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::NesRenderingOffInEvaluation as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule belongs to the Jaguar detector set.
@@ -438,6 +442,8 @@ impl GuestDiagnosticKind {
                 | Self::NesMmc3InvertedPatternTables
                 | Self::NesSpriteZeroMiss
                 | Self::NesBatteryRamWriteBlocked
+                | Self::NesOamWriteWhileRendering
+                | Self::NesRenderingOffInEvaluation
         )
     }
 
@@ -588,6 +594,8 @@ impl GuestDiagnosticKind {
             Self::JagEepromProtected => "jag-eeprom-protected",
             Self::SnesMathBusy => "snes-math-busy",
             Self::SnesDmaForbidden => "snes-dma-forbidden",
+            Self::NesOamWriteWhileRendering => "nes-oam-write-while-rendering",
+            Self::NesRenderingOffInEvaluation => "nes-rendering-off-in-evaluation",
         }
     }
 

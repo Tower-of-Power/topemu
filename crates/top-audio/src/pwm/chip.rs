@@ -39,7 +39,12 @@
 //!    count is `W−1` S clocks. \[1] calls zero the maximum positive setting
 //!    (4095 clocks in the 12-bit width domain). The physical comparator's
 //!    output when that count exceeds `P`, including `W=0` with a shortened
-//!    cycle, is U-0054.
+//!    cycle, is U-0054. The MD reset button (VRES) and an adapter RES write
+//!    do not reach this block: queues, held widths, programming and timer
+//!    phase are kept, as the DREQ FIFO is. VRES is only an SH-2 interrupt
+//!    request in \[1] (pp. 29, 83–87, `official`), and A leaves PWM alone on a
+//!    RES write (`single-source`, composition note 6 in
+//!    `crates/top-core/src/x32cd/mod.rs`). Hardware retention is U-0205.
 //!    (\[1] pp. 26–27, 57–59, `official`; above-period waveform `unknown`.)
 //! 2. **Timer, DREQ1, byte pairing and period edges.** Every `TM` periods, or
 //!    16 when `TM=0`, the timer produces a PWM interrupt event and requests
@@ -53,7 +58,11 @@
 //!    MD byte writes pair in high-then-low order. The later ares byte-write
 //!    model latches the high nibble, committing only on a low-byte write even
 //!    from SH-2. Control and cycle accept byte writes on both sides. At a
-//!    period edge the scheduler supplies pre-pop occupancy for reads. Timer
+//!    period edge the scheduler supplies pre-pop occupancy for reads. A push
+//!    on a period edge lands after that edge's pop, and two pushes into one
+//!    FIFO on the same edge (one from each side) apply in the board's lane
+//!    order; strict inspection reports both cases, since no source gives
+//!    the ASIC's order. Timer
 //!    phase after a rewrite, DREQ1 request duration and receiver arbitration,
 //!    and out-of-range routing/waveform remain in U-0054.
 //!    (\[1] pp. 34, 58–59, 86 and \[2] item 19, `official`; \[5]
@@ -361,6 +370,9 @@ impl Pwm {
     }
 
     /// Access one of the PWM ports selected by [`Self::md`] or [`Self::sh`].
+    /// `sampled` is the occupancy from before a period edge at `at`, or `None`
+    /// away from one. A read reports it; a push on that edge is reported as a
+    /// timing unknown.
     /// # Panics
     /// Panics if the request does not address a PWM port.
     pub fn access(
@@ -415,6 +427,11 @@ impl Pwm {
                     None
                 };
                 if let Some(word) = word {
+                    // The caller popped at this edge before the push. No
+                    // source orders the two on the ASIC (U-0054).
+                    if sampled.is_some() && unknown.is_none() {
+                        unknown = Some(Unknown::PwmTiming);
+                    }
                     for i in 0..2 {
                         if port == 2 || port == i {
                             self.push(i, word);
@@ -566,6 +583,80 @@ mod tests {
         let mut empty = Pwm::POWER;
         assert_eq!(port(&mut empty, 0x4034, None, Some([3, 0])).0, 0x80);
         assert_eq!(port(&mut empty, 0x4036, None, Some([3, 0])).0, 0x40);
+    }
+
+    // A push on a period edge lands after that edge's pop and is reported
+    // (U-0054). Away from an edge the same push is silent.
+    #[test]
+    fn push_on_a_period_edge_follows_the_pop_and_is_reported() {
+        let mut p = Pwm::POWER;
+        port(&mut p, 0x4032, Some(5), None);
+        port(&mut p, 0x4030, Some(0x105), None);
+        for word in [10, 20, 30] {
+            assert_eq!(port(&mut p, 0x4034, Some(word), None).1, None);
+        }
+        let edge = p.deadline();
+        let sampled = p.occupancy();
+        assert_eq!(sampled, [3, 0]);
+        p.tick(edge);
+        assert_eq!(
+            port(&mut p, 0x4034, Some(40), Some(sampled)).1,
+            Some(Unknown::PwmTiming)
+        );
+        // The pop made room, so nothing was evicted.
+        assert_eq!((p.len, p.held), ([3, 0], [10, 0]));
+        assert_eq!(p.queue[0], [20, 30, 40]);
+        // A status read on the edge still reports the occupancy before the pop.
+        assert_eq!(port(&mut p, 0x4036, None, Some(sampled)), (0x40, None));
+    }
+
+    // A cycle write of 1 stops the timer (R4 pp. 58-59). The queues and the
+    // held widths stay, and a later cycle write resumes the drain in order.
+    // The divider after a restart is the provisional U-0054 choice and is
+    // left unpinned on purpose: TM=1 fires on every period either way.
+    #[test]
+    fn stop_mid_stream_keeps_queue_and_width_until_restart() {
+        let write = |p: &mut Pwm, addr: u32, word: u16, at: u64| {
+            p.access(
+                &CycleReq {
+                    addr,
+                    kind: Write,
+                    size: Size::Word,
+                    data: u32::from(word),
+                    ..CycleReq::default()
+                },
+                at,
+                None,
+            )
+            .1
+        };
+        let mut p = Pwm::POWER;
+        write(&mut p, 0x4032, 5, 0);
+        write(&mut p, 0x4030, 0x105, 0);
+        for word in [10, 20, 30] {
+            write(&mut p, 0x4034, word, 0);
+        }
+        let first = p.deadline();
+        assert_eq!(first, 4 * S);
+        p.tick(first);
+        assert_eq!((p.len, p.held), ([2, 0], [10, 0]));
+
+        // Stop two SH clocks into the second period.
+        let stop = first + 2 * S;
+        assert_eq!(write(&mut p, 0x4032, 1, stop), Some(Unknown::PwmTiming));
+        assert!(!p.running() && p.valid(stop));
+        assert_eq!(p.deadline(), u64::MAX);
+        assert!(!p.period_due(first + 4 * S));
+        assert_eq!((p.len, p.held), ([2, 0], [10, 0]));
+        assert_eq!(p.audio_source(), [10, 0]);
+
+        let restart = stop + 100 * S;
+        write(&mut p, 0x4032, 5, restart);
+        assert!(p.running() && p.valid(restart));
+        let next = p.deadline();
+        assert_eq!(next, restart + 4 * S);
+        p.tick(next);
+        assert_eq!((p.len, p.held), ([1, 0], [20, 0]));
     }
 
     // Every TM periods, or 16 when TM=0, the timer fires (R4 pp. 26, 34).

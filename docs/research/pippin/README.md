@@ -1,0 +1,275 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Apple Pippin: hardware research
+
+- **Date:** 2026-12-23
+- **Slug:** `pippin`. Unknown range: U-5000..U-5099.
+- **Status:** research note for a planned system. No code. The plan is in [plan.md](plan.md).
+- **Scope:** the consoles only (Bandai Pippin Atmark, Bandai Pippin @WORLD, Katz Media KMP 2000). No Macintosh model is in scope.
+
+**Provenance.** Documentation-class sources only. The author opened no emulator
+source, no vendor source and no firmware disassembly. In this session the
+Pippin developer documents on the usual archive mirrors and the community wiki
+refused automated fetches (HTTP 402, 403, 404), so only the encyclopedia
+article \[R1] was re-read. Claims about the PowerPC 603 are recalled from the
+manufacturer manuals \[R2]\[R3]. Claims about the board are recalled from the
+Apple developer notes and community hardware write-ups \[R4]\[R5]\[R6] and
+are marked `recalled`. **A first-hand re-read of \[R4] and \[R5] is the first
+research ticket of the plan (R-DOCS)**, and every `recalled` row is an input
+to it.
+
+Confidence levels used below:
+
+- `manual`: stated by a manufacturer manual the author has read before (section given).
+- `secondary`: stated by an encyclopedia or community page read in this session.
+- `recalled`: remembered from documentation, not re-read in this session. Treat as a lead.
+- `unknown`: not known. An unknown number is proposed; the file is written when code reaches it.
+
+## 1. What the machine is
+
+A PowerPC Macintosh without a keyboard, built into a console case. It runs a
+cut-down System 7.5.2 from each game disc \[R1] (`secondary`). The ROM is a
+4 MB Macintosh Toolbox ROM with the 68k emulator, as on the Power Macintosh
+models of the same period (`recalled` \[R5]). A title is a Macintosh
+application on a bootable HFS disc that carries its own System Folder. There
+is no console-specific game API to imitate at a high level: the Toolbox, the
+68k emulator and QuickDraw run as guest code. **The machine must be emulated at
+hardware level with the real ROM.**
+
+**Correction to the planning notes.** The notes described the board as
+"PCI-less, derived from the Power Macintosh 6100". The evidence points the
+other way: the docking connector is a PCI riser \[R1] (`secondary`), and the
+"Grand Central" I/O controller exists only on the PCI generation of Power
+Macintosh boards (`recalled` \[R5]). The plan treats the board as a cut-down
+**PCI-generation** design with no PCI slots inside the console: host bridge
+and memory controller, one I/O controller behind it, on-board video. No PCI
+card is in scope, but the configuration-space accesses that the ROM makes at
+boot are.
+
+## 2. Inventory
+
+### 2.1 Processor
+
+| Item | Value | Confidence |
+|---|---|---|
+| Part | PowerPC 603 (MPC603 / PPC603, the original part, not the 603e) | `secondary` \[R1] |
+| Core clock | 66 MHz nominal. The exact crystal and PLL ratio are not known: U-5020 | `secondary` \[R1]; ratio `unknown` |
+| Bus clock | Not stated. 33 MHz (2:1) is the likely strap: U-5020 | `unknown` |
+| Architecture | 32-bit PowerPC, big-endian operation; user, supervisor and virtual-environment levels | `manual` \[R3] ch. 1 |
+| Registers | 32 GPR, 32 FPR (64-bit), CR, XER, LR, CTR, FPSCR, MSR, PVR, SRR0/1, SPRG0–3, DSISR, DAR, SDR1, DEC, TBL/TBU, EAR, 4 IBAT + 4 DBAT pairs, 16 segment registers | `manual` \[R3] ch. 2 |
+| 603-specific registers | HID0, IABR, and the table-search registers DMISS, DCMP, HASH1, HASH2, IMISS, ICMP, RPA | `manual` \[R2] ch. 2 |
+| MMU | Block translation (BAT), segmented pages with a hashed page table in memory, 64-entry two-way instruction and data TLBs. The 603 does **not** walk the page table in hardware: a TLB miss raises one of three exceptions and system software loads the TLB with `tlbld` / `tlbli`. `MSR[TGPR]` swaps GPR0–3 for four temporaries during the handler | `manual` \[R2] ch. 5 |
+| Caches | 8 KiB instruction and 8 KiB data, two-way, 32-byte lines | `manual` \[R2] ch. 3 |
+| FPU | IEEE 754 single and double, with `fmadd`-class fused operations and the optional `fres`, `frsqrte`, `fsel`, `stfiwx`. No `fsqrt` | `manual` \[R2] ch. 2 |
+| Timers | 64-bit time base and 32-bit decrementer, both stepped once per four bus clocks | `manual` \[R2] ch. 2; divider recalled |
+| Exceptions | Vectors at `0x00100`..`0x01400` with prefix `0xFFF` when `MSR[IP]` is set: reset, machine check, DSI, ISI, external, alignment, program, FP unavailable, decrementer, system call, trace, and the 603 additions (ITLB miss `0x1000`, DTLB load miss `0x1100`, DTLB store miss `0x1200`, instruction address breakpoint `0x1300`, system management `0x1400`) | `manual` \[R2] ch. 4 |
+| Version | `PVR` upper half `0x0003` for the 603. The revision half of the fitted part is not known: U-5001 | `manual` \[R2]; revision `unknown` |
+
+This is a new processor family for TopEmu. Nothing in `crates/` decodes
+PowerPC.
+
+### 2.2 Memory
+
+| Item | Value | Confidence |
+|---|---|---|
+| RAM | 6 MB on the Atmark, shared by system and video. The article gives 8 MB for the @WORLD in one place; the KMP 2000 has more on board, figure not given: U-5022 | `secondary` \[R1] |
+| Video memory | 1 MB of the on-board RAM | `secondary` (search extract of the community wiki) |
+| Expansion | Memory modules of 2, 4, 8 and 16 MB. The chipset limits the total to 32 MB; the system software addresses up to 37 MB | `secondary` \[R1] |
+| ROM | 4 MB, on a 120-pin plug-in board. Early boards use flash, later ones mask ROM | `secondary` (search extract of the community wiki) |
+| Non-volatile storage | 128 KB of flash for settings and saved data. The part, its command set and its address are not known: U-5080 | `secondary` \[R1]; details `unknown` |
+| Parameter RAM and clock | Held by the Cuda microcontroller, as on other Macintosh boards of the generation | `recalled` \[R5] |
+
+### 2.3 Board and memory map
+
+| Block | What is believed | Confidence |
+|---|---|---|
+| Host bridge and memory controller | An Apple ASIC that decodes RAM and ROM and gives configuration-space access to the I/O controller. Community write-ups name it "Aspen" | `recalled` \[R6] |
+| I/O controller | A "Grand Central"-class ASIC: interrupt controller, descriptor-based DMA channels, and chip selects for SCSI, SCC, VIA/Cuda, audio and floppy | `recalled` \[R5]\[R6] |
+| Video | "Taos": frame buffer in main memory, RGB and encoded television output, convolution filter | `recalled` \[R6] |
+| ROM address | Top of the address space, `0xFFC00000`..`0xFFFFFFFF` for 4 MB, so that the reset vector `0xFFF00100` falls inside it | `manual` for the vector \[R3]; placement `recalled` |
+| RAM address | From `0x00000000` | `recalled` |
+| I/O base, register offsets, interrupt numbers | Not known in this session. U-5021 (map), U-5023 (interrupt sources and numbers), U-5024 (DMA channel assignment) | `unknown` |
+
+The memory map is the largest hole of this note. The plan does not let the
+board crate guess it: the decode is written as a table whose rows are filled
+by R-DOCS, and each missing row is an explicit unmapped access that the
+machine reports.
+
+### 2.4 Video
+
+| Item | Value | Confidence |
+|---|---|---|
+| Resolution | 640×480 | `secondary` \[R1] |
+| Depth | 8 bits (indexed, with a colour table) and 16 bits (5-5-5 direct) | `secondary` \[R1]; pixel format `recalled` |
+| Outputs | VGA, S-Video and composite; NTSC and PAL selected by a switch | `secondary` \[R1] |
+| Convolution | For interlaced television output the video chip blends adjacent lines to reduce flicker. The kernel weights and whether 16-bit modes use it are not known: U-5041 | `recalled` \[R4]; weights `unknown` |
+| Timing, VGA | 640×480 at about 60 Hz. The standard dot clock for that mode is 25.175 MHz with 800×525 total; whether the Pippin uses the VGA or the Macintosh 66.67 Hz timing is not known: U-5040 | `unknown` |
+| Timing, NTSC | 525 lines per frame, two fields, field rate 60000/1001 Hz, colour subcarrier 315/88 MHz | standard |
+| Timing, PAL | 625 lines per frame, two fields, field rate 50 Hz, colour subcarrier 4.43361875 MHz | standard |
+| Dot clocks for television output, active window and overscan | Not known: U-5040 | `unknown` |
+| Vertical-blank interrupt | Delivered through the I/O controller; the source number is part of U-5023 | `recalled` |
+
+There is no sprite or tile hardware and no 3D chip. Every pixel is written by
+guest code. The video device is a frame-buffer scan-out plus a colour table,
+a mode register set and the filter.
+
+### 2.5 Audio
+
+| Item | Value | Confidence |
+|---|---|---|
+| Format | 16-bit stereo at 44.1 kHz, line outputs and a headphone jack | `secondary` \[R1] |
+| Codec | An AWACS-class serial codec fed by a DMA channel of the I/O controller; a second channel carries input | `recalled` \[R5] |
+| Sample clock source, other rates, the control and status word layout | U-5050 | `unknown` |
+| CD audio | Analogue from the drive, mixed by the codec's input path | `recalled` |
+
+### 2.6 Disc drive and media
+
+| Item | Value | Confidence |
+|---|---|---|
+| Drive | 4× CD-ROM | `secondary` \[R1] |
+| Interface | SCSI, internal. The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] for the external port; internal SCSI `recalled` |
+| Controller | A 53C9x-family SCSI chip selected by the I/O controller | `recalled` \[R5] |
+| Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056 | `unknown` |
+| Disc format | Mode 1 data track with an Apple partition map and an HFS volume that holds a System Folder; optional audio tracks | `recalled` \[R4] |
+| Protection | No physical protection. Retail ROMs verify a signature carried on the disc before booting it; see 2.9 | `secondary` |
+
+### 2.7 Controllers and ports
+
+| Item | Value | Confidence |
+|---|---|---|
+| Controller bus | Apple Desktop Bus on a console-specific connector; two ports | `secondary` \[R1] |
+| Standard controller | "AppleJack": direction pad, trackball (a relative pointing device), face and shoulder buttons. A wireless version exists | `secondary` \[R1]; button count and the ADB handler ID and register layout are U-5066 |
+| Other ADB devices | Keyboard and mouse work as on a Macintosh; several titles expect a keyboard or accept one | `recalled` |
+| ADB transceiver | The Cuda microcontroller, reached through a VIA shift register and three handshake lines | `recalled` \[R5] |
+| Serial | Two ports on an SCC (8530 family); one is GeoPort-capable and carries the modem (14.4 kbit/s, later 33.6 kbit/s) | `secondary` \[R1]; chip `recalled` |
+| Expansion | PCI riser on the underside for docking stations; the floppy drive exists only in a dock | `secondary` \[R1] |
+
+### 2.8 Interrupts
+
+One external interrupt line into the processor, driven by the I/O
+controller's interrupt controller (mask, pending and level registers).
+Sources expected: SCSI, the DMA channels, the SCC channels, the VIA (Cuda),
+audio, video blanking, and the expansion connector. The decrementer is
+internal to the processor. Numbers and polarities: U-5023 (`recalled` for the
+shape, `unknown` for the numbers).
+
+### 2.9 Firmware
+
+| Item | Value | Confidence |
+|---|---|---|
+| Required | One 4 MB ROM image. There is no free replacement and writing one is out of the question: it would be a Macintosh Toolbox | certain |
+| Revisions | Developer ROMs; a pre-release "Golden Master" ROM (500 units, flash); retail 1.0, 1.2 and 1.3 | `secondary` (community wiki extract) |
+| Disc authentication | Developer and 1.3 ROMs boot any disc. 1.0 and 1.2 check the disc; a dongle makes 1.2 skip the check | `secondary` |
+| How the check works | Signature algorithm, where the signature lives on the disc and what it covers: U-5082 | `unknown` |
+| Identity | By SHA-1 only. No hash is recorded here: no dump was opened in this session. The firmware table is filled by the ticket that adds the family to the content registry | — |
+
+The emulator never patches the ROM. A disc that a retail ROM refuses is
+refused in TopEmu too; the user can choose a ROM revision without the check.
+Signed retail discs pass the check on their own, so no bypass is needed for
+the retail library.
+
+### 2.10 Models, regions and library
+
+| Model | Region | Notes | Confidence |
+|---|---|---|---|
+| Bandai Pippin Atmark | Japan, 1996 | 6 MB, white or black case | `secondary` \[R1] |
+| Bandai Pippin @WORLD | United States, 1996 | Same board; the article gives 8 MB in one place | `secondary` \[R1] |
+| Katz Media KMP 2000 | Europe and Canada, 1997 | ROM 1.3, optional external SCSI | `secondary` \[R1] |
+
+About 42,000 consoles were sold \[R1]. The library is under one hundred
+titles and the published counts disagree (U-5090 asks for a title list by
+disc hash). Many titles are multimedia discs, and many are hybrid discs that
+also run on a Macintosh. No title needs special hardware beyond the modem
+(network titles) and, for some, a keyboard.
+
+## 3. What TopEmu already has
+
+| Need | Existing crate | Fit |
+|---|---|---|
+| Time base, scheduler, savestates | `top-time`, `top-state`, `top-state-derive` | Reused as they are. A new time domain is needed |
+| Bus and observation interfaces | `top-bus` | Reused. A PowerPC bus needs a fault result (machine check, DSI); see KERNEL-GAP in the plan |
+| Disc images and CD-ROM sectors | `top-disc` (`cdrom`, `layout`, `media`, `iso9660`) | Sector access is reused. There is no HFS or partition-map reader |
+| SCSI | `top-huc6272` (`scsi`, PC-FX) | A SCSI target for a CD drive exists inside one chip crate. It is not shared |
+| Audio output and resampling | `top-audio` | Reused |
+| Deterministic floating point | `top-v810` (`float`, single precision only) | Not enough: PowerPC needs double precision and fused multiply-add |
+| 32-bit RISC cores with caches | `top-sh7604`, `top-arm`, `top-v810` | Patterns to follow (table decode, state structs). No code is shared |
+| Machine assembly pattern | `top-a8` + `top-machine-a8` | The model for `top-pippin` + `top-machine-pippin` |
+| Modem and serial line | The XBAND and bench line abstraction | To be reused for the GeoPort modem |
+
+New: the PowerPC core, soft-float for doubles, the host bridge, the I/O
+controller with its DMA engine, the 53C9x SCSI chip, the SCC, the VIA and
+Cuda, ADB and its devices, the audio codec, the video chip, the flash, and
+HFS identification for the library.
+
+## 4. Test material
+
+| Suite | What it covers | Licence | Note |
+|---|---|---|---|
+| Our own instruction vectors | Each PowerPC instruction form against the manual's definition | ours | Must be written; there is no public single-step vector set for PowerPC that the author knows of (U-5002) |
+| Hardware test programs for later PowerPC consoles | Integer and floating-point instruction results | to be checked | Different processor (750 class); usable only for the common user-level instruction set. R-TESTS decides |
+| The ROM's own power-on self test | RAM sizing, checksum, device probing | — | A boot milestone, not a test suite |
+| Apple diagnostics discs | Board devices | proprietary | Named only; not distributed |
+
+No Pippin-specific test ROM suite is known. Bring-up evidence will be the
+ROM's boot progress, then comparison with the reference emulator at the
+device-register level.
+
+## 5. Reference emulator candidates
+
+Named from their documentation only. None was opened.
+
+| Emulator | Licence | Trusted for | Note |
+|---|---|---|---|
+| DingusPPC | GPL-3.0 | Old World PowerPC Macintosh hardware at device level, including a Pippin machine | Proposed reference for the board. R-REF confirms its Pippin state |
+| MAME (`pippin`) | BSD-3-Clause for most of the tree (per file) | Device inventory and ROM set naming | Its documentation lists the driver as not working. Comparison only |
+| QEMU (`ppc`) | GPL-2.0 | PowerPC instruction and MMU semantics across many processors | Comparison for the core; it has no Pippin board |
+| SheepShaver, PearPC | GPL-2.0 | — | Not hardware-level for this generation. Not used |
+
+The reference is read by a research agent, never by an implementer
+([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). The author of this note and of
+the phase-3 skeleton has not read any of them.
+
+## 6. Cost against value, stated plainly
+
+- The cost is a Macintosh: a new processor family with an MMU and an FPU, and
+  about ten board devices. The plan counts about 110 tickets.
+- The direct value is small: under a hundred titles, many of them not games,
+  on a console that sold about 42,000 units, with a ROM few people have.
+- The indirect value is the PowerPC core. The same core family, extended,
+  serves three later planned console generations, and the board devices (SCC,
+  SCSI, VIA, ADB) are standard parts.
+- The plan therefore builds in an order that pays even if the Pippin is
+  never finished: the core and soft-float first, as shared crates with their
+  own tests.
+- Unavoidable Macintosh pieces: the host bridge, the I/O controller with its
+  DMA, SCSI with a CD-ROM target, the VIA and Cuda with ADB, the SCC at least
+  as a quiet device, the audio codec, the video chip. Avoidable in the first
+  product: the floppy controller, the modem, PCI cards, external SCSI.
+
+## 7. Open questions
+
+| Unknown | Question | Blocks |
+|---|---|---|
+| U-5001 | Which PowerPC 603 revision is fitted, and what does `PVR` read? | Nothing; the ROM may branch on it |
+| U-5002 | Is there a public per-instruction test vector set for the PowerPC 603? | Test plan of the core |
+| U-5020 | Exact crystal frequencies and the processor-to-bus clock ratio | Time base and decrementer rate |
+| U-5021 | The physical memory map: I/O base, device offsets, ROM and RAM mirrors | Bus decode |
+| U-5022 | On-board RAM per model and how the ROM sizes memory | Machine models |
+| U-5023 | Interrupt sources, numbers and polarities at the I/O controller | Interrupts |
+| U-5024 | DMA channel assignment and the command descriptor format details | SCSI, audio |
+| U-5040 | Video timing per output (VGA, NTSC, PAL): dot clocks, totals, active window | Video |
+| U-5041 | Convolution filter: weights, which depths, how it is switched | Video |
+| U-5050 | Audio codec: clock source, rates, control and status words | Audio |
+| U-5056 | CD drive identity and vendor commands the ROM and driver rely on | Boot from disc |
+| U-5066 | AppleJack: ADB handler ID, register 0 layout, trackball resolution | Input |
+| U-5080 | Flash storage: part, command set, address, how the system software uses it | Saves |
+| U-5082 | Disc authentication: algorithm, location and coverage of the signature | Explaining a refused disc |
+| U-5090 | Title list by disc hash, with the titles that need a keyboard or the modem | Compatibility page |
+
+## References
+
+- \[R1] "Apple Pippin", Wikipedia, <https://en.wikipedia.org/wiki/Apple_Pippin>, read 2026-12-23 (partially: the first part verbatim, the rest through a summary).
+- \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Recalled.
+- \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Recalled.
+- \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). Not fetched in this session.
+- \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
+- \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.

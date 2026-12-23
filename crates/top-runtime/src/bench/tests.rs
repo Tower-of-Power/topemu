@@ -575,3 +575,58 @@ fn slots_belong_to_one_bench() {
         Err(BenchCommandError::Load(LoadError::Identity(_)))
     ));
 }
+
+fn native_seat(save: Option<&[u8]>) -> FieldSeat {
+    let opened = driver::Opened {
+        session: Box::new(crate::tests::native(save)),
+        saves: Vec::new(),
+        pce_save_dir: None,
+        refused: Vec::new(),
+    };
+    let (seat, _) = FieldSeat::open(opened, "md".into(), [1; 32], [2; 32]).unwrap();
+    seat
+}
+
+#[test]
+fn a_mega_drive_seat_names_its_cartridge_save_and_straps() {
+    use top_workbench::Seat;
+
+    let mut session = crate::tests::native(None);
+    let fresh = session.persisted_save().to_vec();
+    assert!(!fresh.is_empty(), "the fixture has a battery");
+    let mut played = fresh.clone();
+    played[0] ^= 0xff;
+
+    let seat = native_seat(Some(&played));
+    let row = seat.manifest().unwrap();
+    assert_eq!(row.law.epoch, session.behaviour_epoch());
+    assert_eq!(row.law.schema, session.schema_digest());
+    let [console] = &row.consoles[..] else {
+        panic!("one console")
+    };
+    assert_eq!(console.media[0].size, 0x800);
+    assert_eq!(console.durable[0].bytes, played);
+    let keys: Vec<_> = console.boot.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["cartridge_board", "straps"]);
+    // The list has the whole schema, not only what the report names.
+    for option in top_host_api::CoreSession::options(&mut session).schema() {
+        assert!(row.entries.iter().any(|entry| entry.id == option.key));
+    }
+
+    // Another save is another machine to replay, with the same law.
+    let other = native_seat(None);
+    assert_ne!(other.identity().media, seat.identity().media);
+    assert_eq!(other.identity().options, seat.identity().options);
+    assert_eq!(other.identity().law, seat.identity().law);
+}
+
+#[test]
+fn a_mega_drive_hash_follows_the_state() {
+    let mut session = crate::tests::native(None);
+    let start = RuntimeSession::state_hash(&mut session).unwrap();
+    assert_eq!(RuntimeSession::state_hash(&mut session), Ok(start));
+    let mut save = session.persisted_save().to_vec();
+    save[0] ^= 0xff;
+    let mut other = crate::tests::native(Some(&save));
+    assert_ne!(RuntimeSession::state_hash(&mut other), Ok(start));
+}
