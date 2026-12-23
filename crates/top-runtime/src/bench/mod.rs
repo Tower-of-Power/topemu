@@ -51,6 +51,7 @@ use crate::{
     thread_priority,
 };
 
+mod gb_phone;
 mod history;
 mod input;
 mod port;
@@ -58,6 +59,7 @@ mod seat;
 mod slots;
 mod stage;
 
+pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
 
 use seat::FieldSeat;

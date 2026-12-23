@@ -24,10 +24,10 @@ use top_ui::game_list::GameId;
 pub(super) type Choice = Receiver<io::Result<Option<Applied>>>;
 
 pub(super) struct Applied {
-    patched: Patched,
-    key: String,
+    pub patched: Patched,
+    pub key: String,
     /// IPS has no checksum, so a wrong base goes unnoticed.
-    unchecked: bool,
+    pub unchecked: bool,
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {

@@ -1,0 +1,189 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Tiger Game.com: implementation plan
+
+- Date: 2026-12-23
+- Slug: `gamecom`
+- Input: [the research note](README.md)
+- Unknown range: U-4420..U-4479
+- Status: proposed. No issue or epic exists yet; the architecture guardian creates them from §4.
+
+## 1. Decisions
+
+| # | Decision | Rejected alternative |
+|---|---|---|
+| D1 | The reference emulator is MAME's driver for this console, adopted as `single-source (MAME)` wherever documents are silent. A research agent that does not implement reads it and writes the spec into the module headers. | Wait for the datasheet or for hardware. Policy says an unknown never blocks. |
+| D2 | The processor core is its own chip crate, `top-sm85`. The on-chip peripherals are a second chip crate, `top-sm8521`. | One crate for the whole microcontroller. The core is common to a Sharp series and is testable alone; the peripherals are specific to this part. |
+| D3 | The general registers are not CPU state. The core reads and writes them through its bus, at `RP * 8 + n`, on every use. | A cached copy in the CPU with write-through. It goes stale when the program changes the register pointer or writes the same RAM by address, and both are normal on this core. |
+| D4 | The core runs one instruction per step and reports each memory access to the board in order, with the instruction's cycle count. | A per-cycle proposal machine as in `top-sm83`. No document gives bus-level timing inside an instruction, so there is nothing exact to model. Revisit if the DMA unit turns out to steal cycles mid-instruction (U-4433). |
+| D5 | One tick of the family clock domain is one period of the main oscillator. A system-clock cycle is 2, 4, 8, 16 or 32 ticks, chosen at run time by the clock register. The 32,768 Hz sub-clock is a rational against the main clock. | Tick = system-clock cycle. The divider changes while the program runs, so the tick would change length. |
+| D6 | The main crystal is one named constant, taken from the reference until U-4420 is measured. | Hard-code a frequency in several places. |
+| D7 | The decode table starts from the community first-byte map, marked `single-source`. A form whose operands are not established decodes to an explicit `Undocumented` entry, which stops with a diagnostic. It is never guessed. | Fill the gaps by analogy with other rows. |
+| D8 | An opcode with no instruction raises the illegal-instruction non-maskable interrupt, as the data book says the core does. | Treat it as a no-operation. |
+| D9 | Both firmware images are required and identified by SHA-1. There is no high-level replacement. | A replacement kernel. The system calls are not documented. |
+| D10 | One machine with a model option: `Original` (two slots) or `PocketPro` (one slot). The light of the lit Pocket Pro is a presentation option. | Two families. Nothing found says the electronics differ (U-4460). |
+| D11 | A cartridge is plain ROM mirrored up to 2 MiB. Each slot is a connector of the same type. Cartridges change only with the power off, until a document says the console allows more. | Hot swap by default. |
+| D12 | The touch panel is a pointer input that the board turns into one of 12 x 10 zones. The host side uses the project's shared pointer mapping (KERNEL-GAP 1). | Map zones to keys only. Several built-in applications need a position. |
+| D13 | Video output is the exact 200 x 160 picture in four shade indices. The LCD tint and any ghosting are presentation options applied by the host. | Bake a blur or a tint into the core's output. |
+| D14 | Audio is mono. Writes to the sound registers and to the DAC register are time-stamped in ticks and resampled by `top-audio`. | Sample once per frame. Most titles play samples through the DAC register, so write timing is the sound. |
+| D15 | The UART is modelled to its pins. Two consoles link through the multi-machine bench later. The modem and the PC kit are not emulated; their cartridges start and find nothing connected. | A fake modem or a text gateway. |
+| D16 | Console RAM kept by the lithium cell is saved per console, not per cartridge. | Lose high scores and the phone book between sessions. |
+| D17 | The calendar runs from the emulated sub-clock. The core never reads host time; the user sets the date in the firmware, and it persists with D16. | Seed from the host clock inside the core, which breaks determinism. |
+| D18 | Only the Exact profile. An 8-bit core at about 5.5 MHz with a 200 x 160 screen costs little; a Play profile is added only if measurement asks for one. | Design a fast engine now. |
+| D19 | With no test ROM in existence, the project writes its own instruction tests from the data book's semantics, and a non-implementing agent compares traces with the reference. A program for a flash cartridge follows for a hardware owner. | Rely on games booting. |
+
+## 2. Crate map
+
+| Crate | Layer | Content | Depends on |
+|---|---|---|---|
+| `top-sm85` | chip | SM85CPU: state, register window access, addressing modes, decode table, execution, interrupts, standby, disassembler. | `top-state` |
+| `top-sm8521` | chip | Register file `0010h..007Fh`, clock control and prescalers, interrupt controller, MMU, timers, clock timer, watchdog, LCD controller, DMA, sound generator, UART, ports. | `top-state` |
+| `top-gamecom` | family | Board: memory map and bus decode, internal and external ROM, slots and cartridges, keys, touch grid, battery RAM, serial connector, model profiles, `MACHINE_TAG`. | `top-sm85`, `top-sm8521`, `top-cart`, `top-state` |
+| `top-machine-gamecom` | machine | Assembly: run loop, video and audio out, state chunks, session hooks. | the three above, `top-core`, `top-audio`, `top-bus`, `top-time`, `top-state` |
+
+The pattern is the newest family: `top-a8` (family) and `top-machine-a8` (machine), with
+`[package.metadata.top-arch]` at the end of each `Cargo.toml` and consumers importing through
+`top-systems` (kernel public API plan, ADR-0041 for typed connectors). During the skeleton phase
+the crates stay out of the workspace `members` list. Integration (members, `DomainId`, schema
+lock, facade, locales, lint table) is one later ticket with numbers the guardian assigns.
+
+## 3. Unknown numbers
+
+| Range | Component |
+|---|---|
+| U-4420..U-4429 | Clock and core: 4420 crystal and selected divider; 4421 instruction cycle counts; 4422 opcode forms not established; 4423 flag results of DA, MULT, DIV and word operations; 4424 illegal-instruction trap details; 4425 interrupt sources, vectors, priority and the mask table; 4426 register-file layout and RAM size of this part; 4427 HALT and STOP wake-up. |
+| U-4430..U-4439 | Video: 4430 LCD timing and refresh; 4431 frame-buffer layout; 4432 grey generation and contrast; 4433 DMA modes and cycle stealing. |
+| U-4440..U-4444 | Audio: 4440 wave channels and frequency formula; 4441 noise generator; 4442 DAC level, mixer and output filter. |
+| U-4445..U-4449 | Input: 4445 touch grid scan; 4446 key matrix. |
+| U-4450..U-4454 | Media: 4450 slot select, header and validation; 4451 battery RAM size and mapping; 4452 contents of the serial-kit cartridges. |
+| U-4455..U-4459 | Serial: 4455 UART settings, link wiring and protocols. |
+| U-4460..U-4469 | Models and firmware: 4460 Pocket Pro differences; 4465 firmware revisions. |
+| U-4470..U-4479 | Free. |
+
+## 4. Work breakdown
+
+In dependency order. Sizes: S (a session), M (a day of agent work), L (several). `needs` names
+the tickets that must be merged first.
+
+### Research
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| R-DS | Obtain the SM8521 datasheet and the SM8500 instruction manual; write the peripheral register map and the official opcode map into the two chip headers. | M | - |
+| R-REF | Reference read by a research agent: confirm the opcode map, cycle counts, flag rules and each peripheral against the reference; record divergences from the data book. | L | - |
+| R-BOARD | Board spec: key matrix, touch scan, slot select, banking, cartridge header and validation, battery RAM. | M | R-REF |
+| R-FW | Firmware entries by hash in the firmware pool manifest and the family firmware class. | S | - |
+
+### Processor (`top-sm85`)
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| CPU0 | Skeleton: state, register window, bus trait, flags, decode table. | M | - |
+| CPU1 | Addressing modes, byte moves and byte arithmetic and logic. | M | CPU0 |
+| CPU2 | Word arithmetic and logic, MULT, DIV, DA, EXTS. | M | CPU1 |
+| CPU3 | Bit instructions, bit branches, rotates and shifts. | M | CPU1, R-REF |
+| CPU4 | Control flow, stack, interrupts, HALT, STOP, the illegal-instruction trap. | M | CPU1 |
+| CPU5 | Cycle counts and the prefetch overlap. | M | CPU4, R-REF |
+| CPU6 | Disassembler. | S | CPU0 |
+| CPU7 | Instruction tests written from the data book semantics, with a generator. | M | CPU2, CPU3, CPU4 |
+
+### Microcontroller peripherals (`top-sm8521`)
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| MCU0 | Skeleton: register file map and state. | M | R-DS or R-REF |
+| MCU1 | Clock control and the two prescalers. | S | MCU0 |
+| MCU2 | Interrupt controller: enables, flags, levels, vectors. | S | MCU0 |
+| MCU3 | MMU. | S | MCU0 |
+| MCU4 | Timers, clock timer, watchdog. | M | MCU1, MCU2 |
+| MCU5 | LCD controller: timing and scan-out of the frame buffer. | L | MCU1, MCU2 |
+| MCU6 | DMA unit. | M | MCU5 |
+| MCU7 | Sound generator: wave channels, noise, DAC register. | M | MCU1 |
+| MCU8 | UART. | S | MCU1, MCU2 |
+| MCU9 | Parallel ports. | S | MCU0 |
+
+### Board (`top-gamecom`)
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| BRD0 | Skeleton: memory map, bus decode, model profiles, slots. | M | CPU0, MCU0 |
+| BRD1 | Cartridge: mirroring, header, icon, validation facts. | S | BRD0, R-BOARD |
+| BRD2 | Keys and the touch grid. | S | BRD0, R-BOARD |
+| BRD3 | Battery RAM and its persistence. | S | BRD0 |
+| BRD4 | Serial connector. | S | BRD0, MCU8 |
+
+### Machine, session, desktop
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| MAC0 | Assembly: run loop, video out, audio out. | L | BRD0, CPU5, MCU5, MCU7 |
+| MAC1 | Savestate identity: chunks, schema lock, standalone ids. | M | MAC0 |
+| MAC2 | Integration: workspace members, `DomainId`, facade, lint table. Numbers from the guardian. | S | MAC0 |
+| MAC3 | Milestone: the firmware reaches its menu. | M | MAC2, R-FW, BRD1, BRD2 |
+| SES0 | Session and content identification (`.tgc`, `.bin`, hash). | M | MAC2 |
+| SES1 | Input mapping, with the pointer driving the touch grid. | M | SES0, KERNEL-GAP 1 |
+| DESK0 | Desktop entry, library, `gamecom.ftl`, settings (model, LCD tint). | M | SES0 |
+| DESK1 | Second cartridge slot in the interface. | S | DESK0, KERNEL-GAP 3 |
+| DBG0 | Family debugger extension: CPU with its register window, register file, memory, breakpoints, trace. | M | SES0, CPU6 |
+| DBG1 | Viewers: frame-buffer pages, MMU map, sound channels and DAC. | M | DBG0 |
+
+### Later
+
+| Id | Ticket | Size | Needs |
+|---|---|---|---|
+| LINK | Two consoles on the bench through the serial port. | M | BRD4, ADR-0040, U-4455 |
+| PERF | Measure the Exact profile; decide whether Play is needed. | S | MAC3 |
+| HW | Test program for a flash cartridge: instruction timing, LCD rate, touch grid, key matrix. | M | CPU7 |
+
+40 tickets.
+
+## 5. Foundations needed from the shared architecture
+
+- **KERNEL-GAP 1: pointer input as a machine port.** The touch panel needs "pressed at (x, y)
+  in screen pixels, or not pressed". The project already carries that shape as
+  `top_host_api::GunInput` (`x`, `y`, `offscreen`, `buttons`), filled from the host pointer in
+  `top-runtime`'s input module and consumed by the Mega Drive, 8-bit Sega and SNES light guns.
+  This plan asks for that mapping to be the one shared pointer contract, with a name that is not
+  gun-specific and a declared surface (the emulated picture), so that light guns, the graphics
+  tablet the 8-bit Sega peripherals work adds, and this touch panel all use it. This family does
+  not invent a second mapping: SES1 waits for it.
+- **KERNEL-GAP 2: console memory that outlives the cartridge.** Save data sits in the console,
+  not in a cartridge. The session needs a persistent block keyed by the machine, not by the
+  content. The Neo Geo Pocket persistence is the nearest existing case and should be generalised
+  instead of copied.
+- **KERNEL-GAP 3: several media slots of one kind on one machine.** The first model takes two
+  cartridges at once and the firmware lets the user choose. Content launch, the library and the
+  session identity assume one cartridge.
+- Not gaps, only integration numbers: a `DomainId`, a machine tag, a schema lock family, a
+  firmware class for an internal MCU ROM plus an external system ROM.
+
+## 6. Execution profiles
+
+Exact only (D18). The time base is the main oscillator (D5). The picture rate is whatever the
+LCD controller is programmed to, not 60 Hz; pacing follows the emitted frames as the other
+handhelds do.
+
+## 7. Debugger and desktop
+
+- CPU view that shows R0..R15 through the current register pointer, PS0 fields and PS1 flags by
+  name, and the 8- or 16-bit stack.
+- Register-file view with names; memory views per space (RAM, video RAM, each ROM, each slot).
+- MMU window map; frame-buffer pages as pictures; wave memory and the DAC stream.
+- Desktop: one sidebar entry with a model setting; a stylus cursor over the picture; a touch-zone
+  overlay as a developer option; LCD tint presets; firmware prompts by hash.
+
+## 8. Risks
+
+1. **The documents are missing.** The datasheet of the exact part and the instruction manual
+   were not obtained. The contract will be one emulator whose timing, sound and serial port are
+   reported as unresolved. A wrong cycle table gives wrong pitch on every title, because sound
+   is software-timed DAC output.
+2. **Nothing can measure correctness.** No test ROM exists. Without a hardware owner and a flash
+   cartridge, the result is "matches the reference", not "matches the console".
+3. **Booting depends on undocumented firmware behaviour.** The launcher validates cartridges,
+   scans the touch panel and uses the timers and the LCD controller in ways no document
+   describes. MAC3 may stall on a single missing peripheral detail.
+
+## 9. What needs a hardware owner
+
+The eleven measurements in §17 of the research note. The first three in value: the crystal
+(U-4420), instruction timing by a timer-based program (U-4421), and the LCD frame rate (U-4430).

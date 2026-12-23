@@ -29,7 +29,7 @@ use top_upd77c25::{SR_RQM, pack_program_word};
 use crate::{
     System,
     snes::{
-        Board, BootError, BootMode, DebugRequest, IplRequest, Snes, SnesDebugExt, SnesExt,
+        Board, BootError, BootMode, DebugRequest, IplRequest, Memory, Snes, SnesDebugExt, SnesExt,
         SnesInputExt, SnesRunExt, SnesStateExt, StopOutcome, XBAND_KEYBOARD_ID,
         XBAND_MAP_FIXED_INTERNAL, XBAND_MAP_INTERNAL_REGS, XBAND_MAP_SNES_EXCEPTIONS,
         XBAND_PATCH_ENABLE_TRANSITION, XBAND_TRANSITION_FORCE, XBAND_TRANSITION_HIDE_GAME,
@@ -951,4 +951,86 @@ fn xband_header_fingerprint_and_stock_firmware_admission_diagnostics() {
         snes_xband_admit_stock_firmware(XbandFirmwareInput::StockBytes(&[0; 32])),
         Err(XbandFirmwareError::UnrecognizedStockFirmware { .. })
     ));
+}
+
+/// The XBAND program uses its SRAM, the ports and the expansion bit, then hands
+/// the bus to the game, which goes on at the next address.
+#[test]
+fn play_fast_matches_the_reference_across_the_slot_transition() {
+    let xband_code = [
+        0x78,
+        0xd8, // SEI / CLD
+        0xa9,
+        0x9b,
+        0x8f,
+        0x42,
+        0x00,
+        0xe0, // LDA #$9b / STA $e00042
+        0xaf,
+        0x42,
+        0x00,
+        0xe0,
+        0x85,
+        0x10, // LDA $e00042 / STA $10
+        0xa9,
+        0x01,
+        0x8d,
+        0x16,
+        0x40, // LDA #1 / STA $4016
+        0x9c,
+        0x16,
+        0x40, // STZ $4016
+        0x9c,
+        0x01,
+        0x42, // STZ $4201
+        0xad,
+        0x17,
+        0x40,
+        0x85,
+        0x11, // LDA $4017 / STA $11
+        0xad,
+        0x17,
+        0x40,
+        0x85,
+        0x12, // LDA $4017 / STA $12
+        0xa9,
+        0xff,
+        0x8d,
+        0x01,
+        0x42, // LDA #$ff / STA $4201
+        0xa9,
+        XBAND_TRANSITION_FORCE,
+        0x8f,
+        0x00,
+        0xfe,
+        0xfb, // STA $fbfe00
+    ];
+    let game_code = [
+        0xad, 0x10, 0x90, 0x85, 0x13, // LDA $9010 / STA $13
+        0xe6, 0x14, // INC $14
+        0x80, 0xf7, // BRA -9
+    ];
+    let xband = snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &xband_code, 0x8000, 0x10);
+    let (mut game, sram_len) = synthetic_lorom_game(0x9000, 0x62, 0x2000);
+    game[xband_code.len()..][..game_code.len()].copy_from_slice(&game_code);
+    let boot = || {
+        boot_synth_xband(
+            XbandFirmwareProfile::UsaV101,
+            &xband,
+            true,
+            LOROM,
+            game.clone(),
+            sram_len,
+        )
+        .unwrap()
+    };
+    let mut sys = boot();
+    run_to(&mut sys, 160_000);
+    let wram = sys.snes_memory(Memory::Wram);
+    assert_eq!((wram[0x10], wram[0x13]), (0x9b, 0x62));
+    assert_ne!(wram[0x14], 0);
+
+    for reset_at in [None, Some(25_001), Some(39_375)] {
+        super::assert_play_matches_reference(boot, reset_at);
+    }
 }

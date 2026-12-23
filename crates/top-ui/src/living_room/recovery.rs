@@ -40,14 +40,6 @@ pub enum Recovery {
     LaunchError {
         game: Option<GameId>,
         message: String,
-        /// The game's paired disc is gone and the host can search for it.
-        find_disc: bool,
-    },
-    /// The host is searching for a moved disc. It updates the message with
-    /// [`super::LivingRoom::set_working`]; leaving the screen cancels.
-    Working {
-        title: String,
-        message: String,
     },
     /// Continue started the game but its save state could not be loaded.
     ContinueFailed {
@@ -66,7 +58,6 @@ pub(super) enum Choice {
     Done,
     Media(usize),
     Launch(GameId),
-    FindDisc,
     Back,
 }
 
@@ -117,15 +108,11 @@ pub(super) fn choices(recovery: &Recovery) -> Vec<(String, Choice)> {
             .map(|(index, option)| (option.clone(), Choice::Media(index)))
             .chain(std::iter::once(back))
             .collect(),
-        Recovery::LaunchError {
-            game, find_disc, ..
-        } => find_disc
-            .then(|| (t!("md-find-disc"), Choice::FindDisc))
+        Recovery::LaunchError { game, .. } => game
+            .map(|game| (t!("living-room-retry"), Choice::Launch(game)))
             .into_iter()
-            .chain(game.map(|game| (t!("living-room-retry"), Choice::Launch(game))))
             .chain([(t!("living-room-choose-file"), Choice::File), back])
             .collect(),
-        Recovery::Working { .. } => vec![(t!("dialog-cancel"), Choice::Back)],
         Recovery::ContinueFailed { game, .. } => vec![
             (t!("living-room-play-from-start"), Choice::Launch(*game)),
             back,
@@ -160,7 +147,6 @@ pub(super) fn words(recovery: &Recovery) -> (String, String) {
         Recovery::LaunchError { message, .. } => {
             (t!("living-room-launch-error-title"), message.clone())
         }
-        Recovery::Working { title, message } => (title.clone(), message.clone()),
         Recovery::ContinueFailed { message, .. } => {
             (t!("living-room-continue-failed-title"), message.clone())
         }
