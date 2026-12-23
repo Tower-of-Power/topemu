@@ -1287,6 +1287,7 @@ mod event;
 pub(super) mod geometry;
 mod irq;
 mod jaleco;
+mod latch_boards;
 mod licensed;
 mod mmc3_clones;
 mod namco;
@@ -1489,7 +1490,7 @@ impl Registers {
                     && self.ram_control <= u8::from(submapper == 1)
             }
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
-            _ => simple,
+            _ => simple && self.valid_latch_board(mapper),
         }
     }
 
@@ -1894,6 +1895,7 @@ impl Tier2Board {
             }
             76 => [false, false, true, true],
             95 => [false, false, true, true],
+            177 | 227 | 240 | 241 | 242 => [false, false, false, false],
             180 => [true, true, false, false],
             _ => [false, false, false, true],
         }
@@ -1959,6 +1961,7 @@ impl Tier2Board {
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
             162 | 163 | 178 | 551 => true,
+            177 | 227 | 240 | 241 | 242 => true,
             118 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
             210 => !write || control != 0,
@@ -1966,6 +1969,7 @@ impl Tier2Board {
         };
         let bank = match self.config.mapper {
             178 => usize::from(self.state.regs.select),
+            177 => usize::from(self.state.regs.outer),
             _ => 0,
         };
         enabled.then(|| (bank * 8 * KIB + usize::from(addr - 0x6000)) % self.config.prg_ram)
@@ -2134,6 +2138,8 @@ impl NesBoardTrait for Tier2Board {
             74 | 114 | 115 | 189 | 192 => self.write_mmc3_clone(addr, value),
             76 => self.write_namco_tengen(addr, value),
             95 => self.write_namco_tengen(addr, value),
+            177 | 240 | 241 => self.write_data_latch(addr, value),
+            227 | 242 => self.write_address_latch(addr),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -2194,6 +2200,9 @@ impl NesBoardTrait for Tier2Board {
         }
         if matches!(self.config.mapper, 162 | 163) {
             self.reset_waixing();
+        }
+        if matches!(self.config.mapper, 227 | 242) {
+            self.reset_address_latch();
         }
     }
 
@@ -2274,7 +2283,8 @@ impl NesBoardTrait for Tier2Board {
             }
         } else {
             self.chr_location(usize::from(addr14 >> 10))
-                .and_then(|(ram, base)| ram.then_some(base + usize::from(addr14 & 0x03ff)))
+                .filter(|&(ram, _)| ram && !self.chr_ram_locked())
+                .map(|(_, base)| base + usize::from(addr14 & 0x03ff))
         };
         if let Some((offset, ram)) = offset.zip(self.chr_ram.as_mut()) {
             let _ = ram.set(offset, value);

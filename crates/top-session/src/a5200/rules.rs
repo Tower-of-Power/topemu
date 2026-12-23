@@ -1,28 +1,73 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 5200 rule validation and matching at synchronous SALLY probes.
+//! Rule validation and matching at synchronous SALLY probes, for the Atari 5200
+//! and the Atari XEGS. The boards differ in what a condition can name.
 
-use alloc::vec::Vec;
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use top_core::{
-    CycleKind, ProbeEvent, Time,
+    CycleKind, ProbeEvent, RuleMatch, Time,
     a5200::debug_bus::{Context, Interrupt},
 };
 use top_host_api::{
     A5200_IRQ_POKEY, A5200_NMI, A5200_NMI_DLI, A5200_NMI_VBI, AccessFilter, AccessKind,
-    AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleId, RuleOptions, RuleSelector,
-    RuleTrigger, StepUnit, StopDetail,
+    AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
+    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, StepUnit, StopDetail,
 };
 use top_probe::{
     a5200::A5200Symbols,
     expression::{
-        Diagnostic, Unavailable,
+        Diagnostic, ParseError, Unavailable,
         a5200::{A5200Expression, ExpressionContext},
     },
 };
 
 use super::debug::{BUS, SALLY};
 
+const MAX_HITS: usize = 128;
+
+/// The condition language of one board.
+pub(crate) trait Condition: Sized {
+    fn compile(text: &str) -> Result<Self, Diagnostic<ParseError>>;
+    fn evaluate(
+        &self,
+        sample: &Sample,
+        bus: &Context<impl Fn(u16) -> u8>,
+    ) -> Result<i64, Diagnostic<Unavailable>>;
+}
+
+/// The operands both boards share.
+pub(crate) fn sally_context<'a>(
+    sample: &Sample,
+    bus: &'a Context<impl Fn(u16) -> u8>,
+) -> ExpressionContext<'a> {
+    ExpressionContext {
+        registers: bus.registers,
+        position: bus.position,
+        peek: &bus.peek,
+        tick: sample.at,
+        address: sample.address.or(sample.pc),
+        value: sample.value,
+    }
+}
+
+impl Condition for A5200Expression {
+    fn compile(text: &str) -> Result<Self, Diagnostic<ParseError>> {
+        Self::compile(text)
+    }
+
+    fn evaluate(
+        &self,
+        sample: &Sample,
+        bus: &Context<impl Fn(u16) -> u8>,
+    ) -> Result<i64, Diagnostic<Unavailable>> {
+        self.evaluate(sally_context(sample, bus))
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum Goal {
+pub(crate) enum Goal {
     Instruction,
     AtPc {
         pc: u16,
@@ -45,7 +90,7 @@ pub(super) enum Goal {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PendingStep {
+pub(crate) struct PendingStep {
     pub id: RuleId,
     pub unit: StepUnit,
     pub goal: Goal,
@@ -54,7 +99,7 @@ pub(super) struct PendingStep {
 }
 
 impl PendingStep {
-    pub(super) fn matches(
+    pub(crate) fn matches(
         self,
         sample: &Sample,
         ctx: &Context<impl Fn(u16) -> u8>,
@@ -102,7 +147,7 @@ impl PendingStep {
 
 /// An instruction a label or source-line breakpoint stops at.
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Code {
+pub(crate) struct Code {
     pub address: u16,
     /// Payload offset of the byte: it must be the one mapped.
     pub image: Option<u32>,
@@ -131,16 +176,16 @@ enum Selector {
     Event(u16),
 }
 
-pub(super) struct ArmedRule {
+pub(crate) struct ArmedRule<C = A5200Expression> {
     pub original: Rule,
     selector: Selector,
     options: RuleOptions,
-    condition: Option<A5200Expression>,
+    condition: Option<C>,
 }
 
-impl ArmedRule {
+impl<C: Condition> ArmedRule<C> {
     /// A rule bound to code a symbol table named.
-    pub(super) fn at(original: Rule, code: Vec<Code>) -> Result<Self, DebugError> {
+    pub(crate) fn at(original: Rule, code: Vec<Code>) -> Result<Self, DebugError> {
         if original.source != SALLY || code.is_empty() {
             return Err(DebugError::InvalidTarget);
         }
@@ -152,7 +197,7 @@ impl ArmedRule {
         })
     }
 
-    pub(super) fn new(original: Rule) -> Result<Self, DebugError> {
+    pub(crate) fn new(original: Rule) -> Result<Self, DebugError> {
         if original.source != SALLY {
             return Err(DebugError::InvalidTarget);
         }
@@ -223,7 +268,7 @@ impl ArmedRule {
         let condition = options
             .condition
             .as_deref()
-            .map(A5200Expression::compile)
+            .map(C::compile)
             .transpose()
             .map_err(|error| DebugError::InvalidCondition {
                 offset: error.offset,
@@ -237,23 +282,23 @@ impl ArmedRule {
     }
 
     /// Whether a symbol table gave the addresses.
-    pub(super) const fn uses_symbols(&self) -> bool {
+    pub(crate) const fn uses_symbols(&self) -> bool {
         matches!(self.selector, Selector::Code(_))
     }
 
-    pub(super) const fn action(&self) -> RuleAction {
+    pub(crate) const fn action(&self) -> RuleAction {
         self.options.action
     }
-    pub(super) const fn once(&self) -> bool {
+    pub(crate) const fn once(&self) -> bool {
         self.options.once
     }
-    pub(super) fn acts_on(&self, matches: u64) -> bool {
+    pub(crate) fn acts_on(&self, matches: u64) -> bool {
         self.options
             .every
             .is_none_or(|n| matches % u64::from(n.get()) == 0)
     }
 
-    pub(super) fn matches(&self, sample: &Sample) -> Option<StopDetail> {
+    pub(crate) fn matches(&self, sample: &Sample) -> Option<StopDetail> {
         match &self.selector {
             Selector::Code(code) => {
                 let pc = sample.pc?;
@@ -303,27 +348,133 @@ impl ArmedRule {
         }
     }
 
-    pub(super) fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         sample: &Sample,
         bus: &Context<impl Fn(u16) -> u8>,
     ) -> Result<bool, Diagnostic<Unavailable>> {
         self.condition.as_ref().map_or(Ok(true), |condition| {
-            condition
-                .evaluate(ExpressionContext {
-                    registers: bus.registers,
-                    position: bus.position,
-                    peek: &bus.peek,
-                    tick: sample.at,
-                    address: sample.address.or(sample.pc),
-                    value: sample.value,
-                })
-                .map(|value| value != 0)
+            condition.evaluate(sample, bus).map(|value| value != 0)
         })
     }
 }
 
-pub(super) struct Sample {
+/// Evaluate every armed rule at one sample. Keeps the counts and hits, and
+/// adds the rules that stop to `stops`.
+pub(crate) fn match_rules<C: Condition>(
+    (rules, statuses, hits): (
+        &BTreeMap<RuleId, ArmedRule<C>>,
+        &mut BTreeMap<RuleId, RuleStatus>,
+        &mut VecDeque<RuleHit>,
+    ),
+    sample: &Sample,
+    ctx: &Context<impl Fn(u16) -> u8>,
+    waived: &[u64],
+    stops: &mut Vec<RuleMatch<StopDetail>>,
+) {
+    for (&id, rule) in rules {
+        if waived.contains(&id) {
+            continue;
+        }
+        let Some(detail) = rule.matches(sample) else {
+            continue;
+        };
+        let status = statuses.entry(id).or_default();
+        if status.disabled {
+            continue;
+        }
+        let action = match rule.evaluate(sample, ctx) {
+            Ok(false) => continue,
+            Ok(true) => {
+                status.matches = status.matches.saturating_add(1);
+                if !rule.acts_on(status.matches) {
+                    continue;
+                }
+                match rule.action() {
+                    RuleAction::Stop => RuleHitCategory::Stop,
+                    RuleAction::Mark => RuleHitCategory::Mark,
+                }
+            }
+            Err(error) => {
+                status.unavailable = status.unavailable.saturating_add(1);
+                RuleHitCategory::Unavailable {
+                    offset: error.offset,
+                    reason: match error.reason {
+                        Unavailable::DivisionByZero => "division by zero",
+                        Unavailable::ByteBudget => "peek byte budget",
+                        _ => "operand unavailable",
+                    },
+                }
+            }
+        };
+        let hit = RuleHit {
+            rule_id: id,
+            source: u16::try_from(SALLY.0).unwrap_or_default(),
+            at: Time::md(sample.at),
+            occurrence: 0,
+            category: action,
+        };
+        record(status, hits, hit, rule.once());
+        if action == RuleHitCategory::Stop {
+            stops.push(RuleMatch {
+                rule_id: id,
+                reason: detail,
+            });
+        }
+    }
+}
+
+pub(crate) fn record(
+    status: &mut RuleStatus,
+    hits: &mut VecDeque<RuleHit>,
+    hit: RuleHit,
+    once: bool,
+) {
+    if matches!(hit.category, RuleHitCategory::Stop | RuleHitCategory::Mark) {
+        status.actions = status.actions.saturating_add(1);
+        status.disabled = once;
+    } else {
+        // A condition that cannot be evaluated switches its rule off.
+        status.disabled = true;
+    }
+    status.last = Some(hit);
+    if hits.len() == MAX_HITS {
+        hits.pop_front();
+    }
+    hits.push_back(hit);
+}
+
+/// Frontier probes are evaluated on a disposable cut. Commit their stop
+/// action here, and let the one-use receipt suppress it on the next run.
+pub(crate) fn commit_pending<C: Condition>(
+    (rules, statuses, hits): (
+        &BTreeMap<RuleId, ArmedRule<C>>,
+        &mut BTreeMap<RuleId, RuleStatus>,
+        &mut VecDeque<RuleHit>,
+    ),
+    id: RuleId,
+    at: Time,
+    occurrence: u64,
+) {
+    if let Some(rule) = rules.get(&id) {
+        let status = statuses.entry(id).or_default();
+        status.matches = status.matches.saturating_add(1);
+        record(
+            status,
+            hits,
+            RuleHit {
+                rule_id: id,
+                source: 0,
+                at,
+                occurrence,
+                category: RuleHitCategory::Stop,
+            },
+            rule.once(),
+        );
+    }
+}
+
+pub(crate) struct Sample {
     pub at: u64,
     pub retired: bool,
     pub pc: Option<u16>,
@@ -337,7 +488,7 @@ pub(super) struct Sample {
 }
 
 impl Sample {
-    pub(super) fn new(
+    pub(crate) fn new(
         event: &ProbeEvent,
         interrupt: Option<Interrupt>,
         window: Option<(u8, u32)>,

@@ -504,6 +504,9 @@ impl NativeSession<Md> {
 
     fn loaded_inner(&mut self, check_prefix: bool, rewind: bool) {
         self.port_movie = None;
+        // A converter's pad is state: its option names the pad just loaded.
+        self.settings
+            .show_converter_pad(self.system.accessory(top_core::PortId::One));
         self.staging.missing_prefix = check_prefix
             && self.cut().edge != 0
             && self

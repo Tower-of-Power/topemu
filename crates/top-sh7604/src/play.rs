@@ -445,12 +445,16 @@ impl Sh7604 {
                     let op = decode(s.word);
                     let kind = classes(op);
                     let pc = s.regs.pc;
+                    // A pass that stays asleep is no instruction boundary
+                    // (ADR-0013: a step on a sleeping CPU stays pending).
+                    let mut asleep = false;
                     if kind & class::REGISTER != 0 {
                         s.regs.register_effect(op, s.word);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else if matches!(op, crate::decode::Instruction::Sleep) && s.slot.is_none() {
                         // Repeat the cached instruction until an IRQ is sampled.
                         // Every issue still clocks peripherals and offers the peer.
+                        asleep = !p.irq;
                         if p.irq {
                             s.regs.pc = pc.wrapping_add(2);
                         }
@@ -524,6 +528,7 @@ impl Sh7604 {
                                 continue;
                             }
                             Action::Sleep => {
+                                asleep = !p.irq;
                                 if !p.irq {
                                     s.regs.pc = pc;
                                 }
@@ -533,7 +538,7 @@ impl Sh7604 {
                     }
                     s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     self.retired = self.retired.wrapping_add(1);
-                    if P::OBSERVED {
+                    if P::OBSERVED && !asleep {
                         port.retired(s.now);
                     }
                     if !s.peripherals.dma.play_enabled() && !s.peripherals.play_interrupts_enabled()
@@ -655,6 +660,12 @@ impl Sh7604 {
             }
             Phase::Issue => {
                 s.regs.pc = value;
+                // The vector fetch ends an exception entry, synchronous or
+                // not. Reporting the boundary here stops a step before the
+                // handler's first instruction (ADR-0013).
+                if P::OBSERVED {
+                    port.retired(s.now);
+                }
                 if p.service != 0 {
                     self.play_service(p);
                 }

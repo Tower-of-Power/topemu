@@ -44,6 +44,8 @@ mod drive_tests;
 #[cfg(test)]
 mod gameplay_tests;
 #[cfg(test)]
+mod open_rom_tests;
+#[cfg(test)]
 mod opt_tests;
 #[cfg(test)]
 mod pbus_tests;
