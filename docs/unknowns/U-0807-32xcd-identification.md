@@ -33,8 +33,8 @@ separates every 32X CD disc in the survey from its Mega-CD release.
 ## What is still unknown
 
 - Pressings outside the survey: prototypes, regional variants without a
-  public image and later revisions. Fahrenheit (Brazil) is reported as a
-  release by a public list and was not read.
+  public image and later revisions. Wikipedia's list of 32X games dates a
+  Fahrenheit release in Brazil, which was not read.
 - Homebrew. A disc built with a usual CD loader has no 32X mark in the boot
   area, so it cannot be told from a Mega-CD disc.
 

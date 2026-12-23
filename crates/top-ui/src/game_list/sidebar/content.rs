@@ -75,7 +75,8 @@ impl Panel<'_> {
         let mut select_version = None;
         match tab {
             Tab::Details => {
-                command = command.or_else(|| self.disc_system(ui, model.game));
+                let target = self.disc_system(ui, model.game);
+                command = command.or(target);
                 select_version = self.details(ui, model);
             }
             Tab::Soundtrack => self.soundtrack(ui, model),

@@ -75,7 +75,8 @@
 //! read on 2026-12-23 from 60 images, 20 of them 32X CD. Source: the Redump
 //! image names say which release each one is. Digits in parentheses count
 //! discs with the same fields. `MD` is `SEGA MEGA DRIVE`, `GEN` is
-//! `SEGA GENESIS`. Codes omit the leading `GM`.
+//! `SEGA GENESIS`. Dates omit the `(C)` and company field, so they start at
+//! `$118`. Codes omit the leading `GM`, so they start at `$183`.
 //!
 //! ```text
 //! Release                         $100      Date $110  Code $180    Volume $010
@@ -400,7 +401,8 @@ pub enum SegaDiscTargetHint {
 struct X32CdRelease {
     /// Product code after the `GM ` prefix at `$183`, without the revision.
     code: &'static [u8],
-    /// Volume name at `$010`, up to its terminator.
+    /// Volume name at `$010`. Every surveyed disc ends the 11 characters with
+    /// a zero byte.
     volume: &'static [u8],
     /// Release date after the company at `$118`.
     date: &'static [u8],
