@@ -48,6 +48,15 @@ TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
 deferred. See the [libretro host spec](docs/specs/libretro-host.md) for
 compatibility, discovery and save behaviour.
 
+## Mega CD and 32X CD discs
+
+TopEmu starts a Sega disc on a 32X CD when the disc asks for one, and on a
+Mega CD otherwise. A disc announces itself as 32X CD with `SEGA 32X`, space
+padded to 16 bytes, at offset `$100` of its first sector. TopEmu also knows
+the retail 32X CD releases that leave this out. Homebrew often has no mark.
+For those discs, select the game in the library and set **Disc system** under
+**Details**. Your choice always wins over detection.
+
 ## Listen to a game soundtrack
 
 Select a game in the library and open **Music** between **Details** and
