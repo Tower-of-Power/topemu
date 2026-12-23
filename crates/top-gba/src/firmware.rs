@@ -241,7 +241,7 @@ impl GbaBoot {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Firmware {
     #[id(1)]
     pub protected_word: u32,
@@ -252,10 +252,20 @@ pub struct Firmware {
 }
 
 impl Firmware {
+    /// Latches before the first BIOS fetch.
+    const COLD: Self = Self {
+        // Zero in the baseline (board note 5). The hardware latch before the
+        // first BIOS read is U-2670.
+        protected_word: 0,
+        // POSTFLG is zero at power-on (note 1).
+        post: false,
+        power: crate::power::Power::COLD,
+    };
+
     /// Boot latches and the CPU at its entry. `cpu` is the board's bus master.
     pub fn boot(cpu: ArmConfig, boot: GbaBoot, at: u64) -> (Self, GbaCpu) {
         let Some((entry, _)) = boot.entry() else {
-            return (Self::default(), GbaCpu::new(cpu, at));
+            return (Self::COLD, GbaCpu::new(cpu, at));
         };
         let mut regs = State::reset();
         regs.slot = 0;
@@ -277,7 +287,7 @@ impl Firmware {
                     _ => 0,
                 },
                 post: true,
-                ..Self::default()
+                ..Self::COLD
             },
             GbaCpu::boot(cpu, at, entry, regs),
         )

@@ -146,7 +146,7 @@ const TIMER: u8 = top_bus::neo_irq::TIMER;
 const COMM: u8 = top_bus::neo_irq::COMMUNICATION;
 const DECODER: u8 = top_bus::neo_irq::DECODER;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Irq {
     pub cd_mask: u16,
     vblank_mask: u16,
@@ -161,7 +161,24 @@ pod_struct!(Irq {
     4 => comm_enabled: bool, 5 => status: u8, 6 => pending: u8,
 });
 
+impl Default for Irq {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Irq {
+    /// A cold start clears the board masks and latches (board spec section 3.1,
+    /// U-0704).
+    const POWER_ON: Self = Self {
+        cd_mask: 0,
+        vblank_mask: 0,
+        vblank_latched: false,
+        comm_enabled: false,
+        status: 0,
+        pending: 0,
+    };
+
     pub const fn vblank_mask(self) -> u16 {
         self.vblank_mask
     }

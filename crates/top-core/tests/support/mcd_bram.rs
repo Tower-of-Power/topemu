@@ -9,7 +9,7 @@ use crate::{Inspect, Play, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{CycleKind, CycleReq, Size};
 
-fn build(sub: &[u8], disc: bool, strict: bool, id: u64) -> System<MdCd> {
+pub(super) fn build(sub: &[u8], disc: bool, strict: bool, id: u64) -> System<MdCd> {
     build_with_main(sub, disc, strict, id, &[])
 }
 fn build_with_main(sub: &[u8], disc: bool, strict: bool, id: u64, extra: &[u8]) -> System<MdCd> {
