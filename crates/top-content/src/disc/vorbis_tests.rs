@@ -437,30 +437,3 @@ fn declaration_cap_and_cancellation_fail_closed() {
         ErrorKind::Cancelled
     );
 }
-
-/// LOCAL ONLY
-#[test]
-fn zz_local_encoders() {
-    let dir = TempDir::new().unwrap();
-    let mut files: Vec<_> = fs::read_dir(std::env::var_os("VQ").unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "ogg"))
-        .collect();
-    files.sort();
-    for f in files {
-        let cue = sheet(dir.path(), "a.ogg", "OGG", &fs::read(&f).unwrap());
-        match import_cue(&cue, &ImportOptions::new()) {
-            Ok(d) => {
-                println!("{} {:?}", f.display(), counts(&d));
-                fs::write(f.with_extension("pcm"), raw(&d)).unwrap();
-            }
-            Err(e) => println!("{} {e}", f.display()),
-        }
-    }
-    fs::write(
-        std::path::PathBuf::from(std::env::var_os("VQ").unwrap()).join("authored.bin"),
-        pages(44_100, 2, &[(3, yielded(3)), (12, yielded(12))]).concat(),
-    )
-    .unwrap();
-}
