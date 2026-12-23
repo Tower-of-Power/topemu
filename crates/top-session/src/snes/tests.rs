@@ -1714,3 +1714,56 @@ fn live_state_load_keeps_rules_and_drops_the_step() {
     assert_eq!(stops[0].stops[0].rule_id, rule);
     assert!(session.digests().is_some());
 }
+
+/// Guest-fault detectors run only while asked for: a new session has them off, and
+/// stopping them returns it to the unobserved run.
+#[test]
+fn guest_fault_detectors_are_off_until_asked_for() {
+    let boot = || {
+        let mut rom = vec![0; 0x8000];
+        // Display on, then a write to the high VRAM lane outside vertical blank.
+        let program = [
+            0xa9, 0x0f, 0x8d, 0x00, 0x21, 0xa9, 0x80, 0x8d, 0x15, 0x21, 0xa9, 0xc3, 0x8d, 0x19,
+            0x21, 0xdb,
+        ];
+        rom[..program.len()].copy_from_slice(&program);
+        rom[0x7ffd] = 0x80;
+        boot_session(
+            Board::Ntsc3Chip213,
+            LOROM,
+            rom.into_boxed_slice(),
+            0,
+            false,
+            false,
+        )
+    };
+    let mut plain = boot();
+    let mut watched = boot();
+    let probe = watched.probe().unwrap();
+    assert!(!probe.armed());
+    let snes = probe.snes_ext_mut().unwrap();
+    assert!(!snes.snes_faults_tracking());
+    assert_eq!(snes.snes_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(snes.clear_snes_faults(), Err(DebugError::Unavailable));
+
+    snes.set_snes_faults(true).unwrap();
+    assert!(watched.probe().unwrap().armed());
+    assert!(assert_same_field(&mut watched, &mut plain).is_empty());
+    let blocked = top_host_api::guest::GuestDiagnosticKind::SnesVramBlocked;
+    assert_eq!(watched.take_guest_diagnostics()[0].kind, blocked);
+    let probe = watched.probe().unwrap();
+    let snes = probe.snes_ext_mut().unwrap();
+    let view = snes.snes_faults_view().unwrap();
+    assert!(view.ram_armed);
+    assert_eq!(
+        view.found[0].kind, blocked,
+        "delivery keeps the page's list"
+    );
+    snes.clear_snes_faults().unwrap();
+    assert!(snes.snes_faults_view().unwrap().found.is_empty());
+
+    snes.set_snes_faults(false).unwrap();
+    assert!(!snes.snes_faults_tracking());
+    assert!(!watched.probe().unwrap().armed());
+    assert!(plain.take_guest_diagnostics().is_empty());
+}

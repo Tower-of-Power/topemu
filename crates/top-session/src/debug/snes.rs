@@ -227,6 +227,7 @@ impl SnesDebugSession {
     /// frames and last writers no longer describe it.
     fn lose_coverage(&mut self) {
         self.invalidate_cpu_context(true, true);
+        self.lose_initialisation();
         let cut = self.system.cut();
         if let Some(writers) = &mut self.tools.writers {
             writers.reset(cut);
@@ -279,6 +280,7 @@ impl SnesDebugSession {
         if let Some(report) = &mut report {
             if completed {
                 // Sound and coprocessors still owe the work up to this cut.
+                self.lose_initialisation();
                 let request = DebugRequest {
                     resume: self.resume,
                     ..DebugRequest::default()
@@ -2703,6 +2705,14 @@ const XBAND_NEC_SPACES: &[(AddressSpace, &str)] = &[
 ];
 
 impl Probe for SnesDebugSession {
+    fn snes_ext(&self) -> Option<&dyn top_host_api::SnesProbeExt> {
+        Some(self)
+    }
+
+    fn snes_ext_mut(&mut self) -> Option<&mut dyn top_host_api::SnesProbeExt> {
+        Some(self)
+    }
+
     fn snes_hw_supported(&self) -> bool {
         true
     }
