@@ -154,7 +154,7 @@ impl Picture {
             av::VideoStandard::Pal => {
                 self.pal.render(field, crop);
             }
-            _ => {}
+            av::VideoStandard::Secam => {}
         }
     }
 
@@ -365,7 +365,14 @@ impl A8Session {
 
     #[must_use]
     pub const fn ticks_per_second(&self) -> NonZeroU64 {
-        NonZeroU64::new(self.staging.identity.video.ticks_per_second()).unwrap()
+        match self.staging.identity.video {
+            VideoStandard::Ntsc => {
+                const { NonZeroU64::new(VideoStandard::Ntsc.ticks_per_second()).unwrap() }
+            }
+            VideoStandard::Pal => {
+                const { NonZeroU64::new(VideoStandard::Pal.ticks_per_second()).unwrap() }
+            }
+        }
     }
 
     #[must_use]

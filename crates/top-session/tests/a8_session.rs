@@ -492,18 +492,19 @@ fn replay_reproduces_reset_power_cycle_and_event_admission_after_a_split() {
     assert_eq!(replay.save_bytes(FILE).unwrap(), saved);
 }
 
+fn refusal(claim: IntegrityClaim, reason: A8RefusalReason) -> Result<(), A8Refusal> {
+    Err(A8Refusal {
+        claim: Some(claim),
+        reason,
+    })
+}
+
 #[test]
-fn verify_checks_dispatch_and_claim_entry_is_atomic() {
+fn claim_entry_refusals_leave_the_machine_unchanged() {
     let mut boot = config(VideoStandard::Ntsc);
     boot.seed = A8Seed::User(123);
-    let mut machine = build(boot, STOCK, 0, Some(0x40), false);
+    let machine = build(boot, STOCK, 0, Some(0x40), false);
     let before = machine.save_bytes(FILE).unwrap();
-    let refusal = |claim, reason| {
-        Err(A8Refusal {
-            claim: Some(claim),
-            reason,
-        })
-    };
     assert_eq!(
         machine.enter_integrity_claim(IntegrityClaim::Hardcore),
         refusal(
@@ -534,7 +535,14 @@ fn verify_checks_dispatch_and_claim_entry_is_atomic() {
         refusal(IntegrityClaim::Verify, A8RefusalReason::Firmware)
     );
     assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+}
 
+#[test]
+fn verify_checks_dispatch_and_movie_entry_is_atomic() {
+    let mut boot = config(VideoStandard::Ntsc);
+    boot.seed = A8Seed::User(123);
+    let mut machine = build(boot, STOCK, 0, Some(0x40), false);
+    let before = machine.save_bytes(FILE).unwrap();
     let mut recorder = build(boot, STOCK, 0, Some(0x40), false);
     recorder.begin_movie().unwrap();
     recorder
