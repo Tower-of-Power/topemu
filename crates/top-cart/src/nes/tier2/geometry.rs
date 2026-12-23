@@ -49,7 +49,7 @@ impl Profile {
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
-        if board.bus_conflicts.value && !matches!(mapper, 70 | 78 | 93 | 94 | 152 | 180) {
+        if board.bus_conflicts.value && !matches!(mapper, 70 | 78 | 93 | 94 | 148 | 152 | 180) {
             return Err(LoadError::Geometry(GeometryError::BusConflicts));
         }
         Ok(())
@@ -75,7 +75,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         68 => (3, (32, 16, 256), (2, 512, false)),
         70 | 152 => (1, (32, 16, 128), (8, 128, true)),
         75 => (1, (32, 8, 2048), (4, 128, false)),
-        79 => (1, (32, 32, 64), (8, 64, true)),
+        79 | 148 => (1, (32, 32, 64), (8, 64, true)),
         113 => (1, (32, 32, 256), (8, 128, true)),
         87 => (1, (16, 16, 32), (8, 32, true)),
         140 => (1, (32, 32, 128), (8, 128, true)),

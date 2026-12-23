@@ -407,6 +407,58 @@ board_case!(mapper_079_ave_address_decode, (79, 0, 4, 8, 0, 0), |cart| {
     assert_eq!(cart.peek_ppu(0, &CIRAM), 24);
 });
 
+board_case!(
+    mapper_148_rom_latch_and_bus_conflict,
+    (148, 0, 4, 8, 0, 0),
+    |cart| {
+        // The latch is in ROM space, not at the Mapper 79 address.
+        write(cart, 0x4100, 0x0f);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The high data bits are not connected.
+        write(cart, 0x8000, 0xfd);
+        assert_prg(cart, 0x8001, 4);
+        assert_prg(cart, 0xe001, 7);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 40);
+        assert_eq!(cart.peek_ppu(0x1c00, &CIRAM), 47);
+        // PRG page 5 drives $05 at $A001: $0A AND $05 clears both fields.
+        write(cart, 0xa001, 0x0a);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The whole ROM window decodes; page 3 drives $03 at $E001.
+        write(cart, 0xe001, 0x0e);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 16);
+        write(cart, 0xffff, 0x0f);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 56);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+#[test]
+fn mapper_148_wraps_small_roms_and_keeps_the_mirroring_pads() {
+    let mut rom = Image {
+        mapper: 148,
+        submapper: 0,
+        prg_16k: 2,
+        chr_8k: 2,
+        prg_memory: 0,
+        chr_ram: 0,
+    }
+    .bytes();
+    rom[6] |= 1;
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        write(cart, 0x8000, 0x0f);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 8);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+    });
+    round_trip_and_refuse_corruption(&mut sys, &rom);
+}
+
 board_case!(mapper_113_hes_latch, (113, 0, 16, 16, 0, 0), |cart| {
     write(cart, 0x4100, 0xd3);
     assert_prg(cart, 0x8001, 8);

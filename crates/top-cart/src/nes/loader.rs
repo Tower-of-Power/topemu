@@ -31,6 +31,8 @@ use super::{
     vrc24::{Vrc24Board, Vrc24Config, Vrc24LoadError, Vrc24Variant},
 };
 
+mod families;
+
 const KIB: usize = 1024;
 
 /// Where a resolved field came from.
@@ -170,6 +172,23 @@ impl fmt::Display for LoadError {
                 out.write_str("Nintendo PlayChoice-10 is unsupported (#316)")
             }
             Self::Nrom(error) => fmt::Display::fmt(error, out),
+            Self::UnsupportedBoard { mapper, submapper } => {
+                out.write_str("NES cartridge refused: ")?;
+                if let Some(name) = families::unsupported_board(*mapper) {
+                    write!(out, "{name}, ")?;
+                }
+                write!(out, "mapper {mapper}.{submapper} is unsupported")
+            }
+            Self::UnsupportedSubmapper { mapper, submapper } => {
+                out.write_str("NES cartridge refused: ")?;
+                if let Some(name) = families::unsupported_variant(*mapper, *submapper) {
+                    write!(out, "{name}, ")?;
+                }
+                write!(
+                    out,
+                    "submapper {submapper} of mapper {mapper} is unsupported"
+                )
+            }
             other => write!(out, "NES cartridge refused: {other:?}"),
         }
     }
@@ -1585,7 +1604,7 @@ const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
 }
 
 fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
-    if matches!(mapper, 70 | 78 | 93 | 152) {
+    if matches!(mapper, 70 | 78 | 93 | 148 | 152) {
         return Resolved::new(true, Provenance::Default);
     }
     if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 94 | 180)
