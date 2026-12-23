@@ -177,6 +177,9 @@ pub struct SeatState {
     /// The machine is on the bench. A closed one keeps its number.
     pub present: bool,
     pub held: bool,
+    /// Where the machine stands on the bench timeline. The seats of a paused
+    /// bench are up to a field apart (§2.9).
+    pub at: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq)]

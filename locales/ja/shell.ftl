@@ -81,6 +81,24 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+# Context: Short-lived notice after the player locked time in the compare view. Room: one or two lines.
+shell-notice-lock-on = 時間を固定しました。両方のゲームは、実行、一時停止、巻き戻し、セーブを一緒に行います。
+# Context: Short-lived notice after time was unlocked in the compare view. Room: one line.
+shell-notice-lock-off = 時間の固定を解除しました。それぞれのゲームが独立して動きます。
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-saved = 両方の画面: スロット { $slot } にセーブしました
+# Context: Short-lived notice; $slot is the slot's number. Room: one line.
+shell-notice-both-loaded = 両方の画面: スロット { $slot } をロードしました
+# Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
+shell-notice-both-failed = 両方の画面: 実行できませんでした。{ $error }
+# Context: Title of a dialog: locking or unlocking time was not possible. Room: one line.
+shell-notice-lock-refused-title = 時間の固定を切り替えられませんでした
+# Context: Dialog text: why time cannot be locked. Hardcore is the achievements mode without save states. Room: one or two lines.
+shell-notice-lock-hardcore = 先に Hardcore をオフにしてください。同じ時間軸の 2 つのゲームは実績の対象になりません。
+# Context: Dialog text: why time cannot be locked; $title is a game's name. Room: one or two lines.
+shell-notice-lock-media = 「{ $title }」は、このモードでは再起動できないメディアまたはコアを使用しています。
+# Context: Dialog text: why time cannot be locked or unlocked now; $title is a game's name. Room: one or two lines.
+shell-notice-lock-no-state = 「{ $title }」の現在の位置を保持できませんでした。少し動かしてから、もう一度お試しください。
 # Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
@@ -495,6 +513,14 @@ shell-hotkey-neogeo-coin2 = Neo Geo コイン 2
 shell-hotkey-neogeo-test = Neo Geo テストスイッチ
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's Service button. Room: ~32 characters.
 shell-hotkey-neogeo-service = Neo Geo サービスボタン
+# Context: Hotkey action: makes screen 1 of the compare view wait while the other plays, or lets it play again. Room: ~32 characters.
+shell-hotkey-compare-hold-one = 比較: 画面 1 を待たせる
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-hold-two = 比較: 画面 2 を待たせる
+# Context: Hotkey action: runs one frame of screen 1 of the compare view while paused. Room: ~32 characters.
+shell-hotkey-compare-advance-one = 比較: 画面 1 を進める
+# Context: Hotkey action: the same for screen 2. Room: ~32 characters.
+shell-hotkey-compare-advance-two = 比較: 画面 2 を進める
 # Context: Hotkey action: enters or leaves fullscreen. Room: ~32 characters.
 shell-hotkey-fullscreen = フルスクリーン
 
@@ -804,6 +830,48 @@ shell-compare-change-game = 画面 2 の別のゲームを選ぶ…
 shell-compare-leave = 比較を終了: 画面 2 を閉じる
 # Context: Tooltip of a disabled compare Rewind button. Room: one line.
 shell-compare-no-rewind = このセッションにはまだ巻き戻しの履歴がありません。
+# Context: Name and tooltip of the Lock time button while it is on. While locked, both games run on one shared timeline and pause, rewind and save together. Room: one line.
+shell-compare-lock-on = 時間を固定: 両方のゲームが同じ時間軸で動きます
+# Context: Name and tooltip of the Lock time button while it is off. Room: one line.
+shell-compare-lock-off = 時間を固定: それぞれのゲームが独立して動きます
+# Context: Name and tooltip of the screen button of the screen that has the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-takes-pads = 画面 { $screen }: コントローラーを使用中
+# Context: Name and tooltip of the screen button that gives that screen the controllers, while time is locked; $screen is 1 or 2. Room: one line.
+shell-compare-give-pads = 画面 { $screen }: コントローラーを割り当てる
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is on. Room: one line.
+shell-compare-each-on = コントローラーを 1 台ずつ: プレイヤー 1 は画面 1、プレイヤー 2 は画面 2
+# Context: Name and tooltip of the button that gives each screen a player of its own, while it is off. Room: one line.
+shell-compare-each-off = コントローラーを 1 台ずつ: 画面 2 をプレイヤー 2 に割り当てる
+# Context: Name and tooltip of the button that makes one screen wait while the other plays, to line both games up; $screen is 1 or 2. Room: one line.
+shell-compare-hold = 画面 { $screen }: もう一方が動く間は待つ
+# Context: Name and tooltip of the same button while that screen waits; $screen is 1 or 2. Room: one line.
+shell-compare-release = 画面 { $screen }: 待機中、再び動かす
+# Context: Name and tooltip of the button that runs one frame of one screen while the other stands still; $screen is 1 or 2. Room: one line.
+shell-compare-advance = 画面 { $screen }: この画面だけ 1 フレーム進める
+# Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
+shell-compare-needs-pause = 先に一時停止してください。
+# Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
+shell-compare-both-pause = 両方の画面: 一時停止
+# Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
+shell-compare-both-resume = 両方の画面: 再開
+# Context: Name and tooltip of a button held to rewind both games together. Room: one line.
+shell-compare-both-rewind = 両方の画面: 巻き戻し（長押し）
+# Context: Name and tooltip of the button that loads both games from one slot; $slot is its number. Room: one line.
+shell-compare-both-load = 両方の画面: スロット { $slot } からステートロード
+# Context: Name and tooltip of the button that saves both games to one slot; $slot is its number. Room: one line.
+shell-compare-both-save = 両方の画面: スロット { $slot } にステートセーブ
+# Context: Tooltip of the disabled load button: the two games have no save together in that slot. Room: one line.
+shell-compare-slot-empty = このスロットには、この 2 つのゲームを合わせたセーブがありません。
+# Context: Label over the picture of a screen that waits while the other one plays. Room: ~12 characters.
+shell-compare-waiting = 待機中
+# Context: Label and accessible name of the slider that fades between the sound of the two screens. Room: ~20 characters.
+shell-compare-balance = 音のバランス
+# Context: Label at the slider end where only screen 1 is heard. Room: ~12 characters.
+shell-compare-balance-one = 画面 1
+# Context: Label at the slider end where only screen 2 is heard. Room: ~12 characters.
+shell-compare-balance-two = 画面 2
+# Context: Button that puts the sound slider back in the middle: screen 1 in the left speaker, screen 2 in the right one. Room: ~12 characters.
+shell-compare-balance-split = 左右に分ける
 
 ## Performance panel, Developer view (UX-B1). Numbers arrive formatted.
 
