@@ -1,4 +1,54 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Mega Drive / Genesis assembly: scheduled buses, state wiring and `System<Md>`.
+//!
+//! The hardware notes live with each unit: board, arbitration and TMSS in
+//! `crates/top-core/src/md/board.rs`, address decode in
+//! `crates/top-md/src/decode.rs`, the cartridge connector in
+//! `crates/top-cart/src/lib.rs`, controller ports in `crates/top-io/src/lib.rs`
+//! and the VDP in `crates/top-vdp/src/lib.rs`.
+//!
+//! # Physical units
+//!
+//! | Physical unit | Implementation | Needs the kernel? |
+//! | --- | --- | --- |
+//! | Console board straps, refresh profile, TMSS firmware image | `top_md::board` | No |
+//! | Address decode of the board and system ASIC | `top_md::decode`; resource masks in `decode` | No; masks yes |
+//! | Bus arbiter, Z80 bridge, TMSS latches, work and sound RAM | `board::BoardState`, `scheduler`, `play`, `effects` | Yes |
+//! | 68000 and Z80 | `top_m68000`, `top_z80`; clocks and entry state in this module | Chips no; wiring yes |
+//! | VDP and its DMA bus master | `top_vdp`; `chips::Dma`, `chips::Dots` | Chip no; bus master and output yes |
+//! | YM2612 / YM3438, PSG and analogue mix | `top_opn2`, `top_psg`, `top_audio::md`; mix cursor in `chips` | Devices no; cursor yes |
+//! | I/O controller and its UARTs | `top_io::{Io, uart}` | No |
+//! | Pads, mice, taps, keyboards, light guns, XBAND keyboard | `top_io` (`pad`, `nibble`, `keyboard`, `gun`, `xband`) | No |
+//! | Cartridge boards, mappers, saves and flash cartridges | `top_cart` (`board`, `mapper`, `eeprom`, `flash`, `transport`, `megasd`) | No |
+//! | Sega Virtua Processor cartridge | `top_svp`; its bus grants in `chips` and `scheduler` | Chip no; grants yes |
+//! | Sonic & Knuckles lock-on cartridge | `top_cart::Mapper::LockOn`, over one combined image | No |
+//! | XBAND modem cartridge | `top_cart` (`xband`, `xband_asic`) | No |
+//! | Mega Net cartridge | `top_cart` (`meganet`); its host modem is in `top-runtime` | No |
+//! | Power Base Converter | `top_md::pbc`; Z80-only run profile in `scheduler` | Unit no; run profile yes |
+//!
+//! `guest` (guest diagnostics), `debugger`, `benchmark` and the file schema in
+//! `machine::file` are host tooling over the assembly, not physical units.
+//!
+//! # Connectors
+//!
+//! | Connector | What plugs in | Selected by |
+//! | --- | --- | --- |
+//! | Cartridge slot | Native cartridge or Power Base Converter | `pbc::Media` |
+//! | Cartridge slot | 32X adapter, `crate::x32` | `adapter::AdapterWindow` and the `S32x` composition |
+//! | 32X cartridge slot (pass-through) | Native cartridge, Mega `EverDrive` PRO, paged RAM board, or nothing | `crate::x32::map::CartridgeSlot`; the medium is held by `chips::Chips` (`cart`, `pro`, `pcb_ram_cart`) |
+//! | XBAND cartridge slot (pass-through) | One native game cartridge | `top_cart::Cartridge::new_xband` |
+//! | Lock-on slot (pass-through) | One native cartridge, already joined into the image | `top_cart::Mapper::LockOn { top_present, .. }` |
+//! | Power Base Converter slots (pass-through) | One SMS cartridge or Sega Card | `top_md::pbc::PbcMedia` |
+//! | Expansion port | Mega CD, `crate::mcd`; `crate::mld` adds the Sega PAC to it | `CdPort` (`crates/top-core/src/mcd/adapter.rs`) and the `MdCd` composition; the PAC sound tracks cross as `crate::mld::{Tracks, Levels}` |
+//! | Expansion port and cartridge slot together | Mega CD plus 32X, `crate::x32cd` | `adapter` with both `CdPort` and `AdapterWindow` |
+//! | Controller ports 1 and 2 | `top_io::Accessory` through `top_io::Attachment` | `top_io::PortId::{One, Two}`; the XBAND keyboard fits port 2 only |
+//! | Team Player sockets | `top_io::Socket` | `top_io::Attachment::sockets` |
+//! | EXT port | The same `top_io` port model; no EXT-only unit is implemented | `top_io::PortId::Ext` |
+//!
+//! The `Md` composition covers the console with a native cartridge or the
+//! Power Base Converter. The add-ons are separate hand-written compositions
+//! that own an [`MdMachine`]: `S32x`, `MdCd` and `S32xCd`.
+
 mod adapter;
 #[cfg(any(test, feature = "md-bench"))]
 pub(super) mod benchmark;
@@ -9,7 +59,6 @@ pub(crate) use cd_adapter::CdPort;
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
-pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
@@ -20,6 +69,20 @@ mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
     top_bus::SourceId::Device(decode::Target::VdpData as u16);
+
+/// Starts a pass on the Mega Drive grid from a bare edge. Every Sega machine
+/// in the kernel runs on this grid.
+pub(crate) trait MdPass<'a, X> {
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self;
+}
+
+impl<'a, X: crate::Exec> MdPass<'a, X> for Execution<'a, X> {
+    #[inline]
+    fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
+        Self::new_reference(exec, Time::md(target), table)
+    }
+}
+
 mod effects;
 mod guest;
 mod machine;
@@ -27,7 +90,7 @@ mod pbc;
 pub use machine::{
     FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
     MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
-    VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
 };
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;
@@ -51,6 +114,7 @@ use crate::{MasterSlot, Resource, ResourceTable};
 
 use board::BoardState;
 pub use board::{Board, Refresh};
+pub use top_md::board::OPEN_TMSS_ROM;
 
 /// Scalar image of the plain Mega Drive composition.
 #[cfg(test)]
@@ -150,7 +214,7 @@ const FAST: ResourceTable = ResourceTable {
     touchers: &[3, 3, 3, 3, 3, 0],
     influencers: [1 << SOUND, 1 << MAIN, 0, 0, 0, 0, 0, 0],
     global: false,
-    x32_cart_trace: false,
+    serial_stream: false,
     audit: false,
     describe: effects::fingerprint,
 };
@@ -172,7 +236,7 @@ const MACHINE_FAST: ResourceTable = ResourceTable {
     touchers: &[7, 3, 3, 3, 3, 0],
     influencers: [6, 5, 3, 0, 0, 0, 0, 0],
     global: false,
-    x32_cart_trace: false,
+    serial_stream: false,
     audit: false,
     describe: effects::fingerprint,
 };
@@ -207,6 +271,7 @@ pub struct Md;
 
 impl Composition for Md {
     type Machine = MdMachine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
         match kind {
@@ -233,6 +298,7 @@ impl Composition for Md {
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
                 from,
+                VDP_FAULT_SOURCE,
                 RenderError::DisabledHacks(
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
@@ -252,7 +318,7 @@ impl Composition for Md {
             machine.island.run(&mut machine.chips, exec, from);
         }
         if let Some((at, error)) = machine.device_error() {
-            exec.stop_device(at, error);
+            exec.stop_device(at, VDP_FAULT_SOURCE, error);
         }
     }
 }
@@ -538,9 +604,6 @@ impl<const N: usize> Stateful for MdIsland<N> {
 #[cfg(test)]
 #[path = "../../tests/support/scheduler.rs"]
 mod tests;
-
-/// Project-authored 68000 boot firmware, assembled for the 2 KiB TMSS overlay.
-pub const OPEN_TMSS_ROM: &[u8; 2048] = include_bytes!(concat!(env!("OUT_DIR"), "/md-tmss.bin"));
 
 #[cfg(test)]
 #[path = "../../tests/support/tmss.rs"]

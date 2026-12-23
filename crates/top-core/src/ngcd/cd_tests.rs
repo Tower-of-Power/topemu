@@ -62,7 +62,7 @@ fn mode1() -> [u8; 2352] {
     let mut raw = [0; 2352];
     raw[1..11].fill(0xff);
     raw[12..18].copy_from_slice(&[0, 2, 0, 1, 0x56, 0x78]);
-    let edc = crate::cdrom::edc(&raw[..2064]).to_le_bytes();
+    let edc = top_disc::cdrom::edc(&raw[..2064]).to_le_bytes();
     raw[2064..2068].copy_from_slice(&edc);
     raw
 }
@@ -148,9 +148,10 @@ fn diagnostics_accept_invalid_play_and_seek_below_the_program_area() {
         let mut replies = Vec::new();
         for logging in [false, true] {
             system.set_diagnostics(logging);
-            let m = &mut system.machine.sys;
-            send(m, [op, 0, 0, 0, 0, 1, 0, 0, 0, 0], 0);
-            replies.push(receive(m));
+            tamper(&mut system, |m| {
+                send(m, [op, 0, 0, 0, 0, 1, 0, 0, 0, 0], 0);
+                replies.push(receive(m));
+            });
             let mut events = Vec::new();
             assert_eq!(system.drain_diagnostics(&mut |event| events.push(event)), 0);
             if logging {
@@ -176,9 +177,10 @@ fn diagnostics_count_repeated_status_polls() {
     let (mut system, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
     system.set_diagnostics(true);
     for _ in 0..3 {
-        let m = &mut system.machine.sys;
-        send(m, [0; 10], 0);
-        receive(m);
+        tamper(&mut system, |m| {
+            send(m, [0; 10], 0);
+            receive(m);
+        });
     }
     let mut events = Vec::new();
     assert_eq!(system.drain_diagnostics(&mut |event| events.push(event)), 0);
@@ -293,34 +295,36 @@ fn toc_packets_are_indexed_and_a_partial_exchange_survives_restore() {
     // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.3, including Geolith's absolute report 1.
     let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, true);
     let mut slot = sys.slot();
-    let m = &mut sys.machine.sys;
-    assert_eq!(query(m, 4, 0, 0), [9, 4, 0, 1, 0, 2, 0, 0, 0, 10]);
-    assert_eq!(&query(m, 3, 0, 0)[2..8], &[0, 0, 0, 5, 1, 5]);
-    assert_eq!(&query(m, 5, 1, 0)[1..9], &[5, 0, 0, 0, 2, 8, 0, 1]);
-    assert_eq!(&query(m, 5, 2, 0)[1..9], &[5, 0, 0, 0, 3, 4, 5, 2]);
-    assert_eq!(&query(m, 0, 0, 0)[2..9], &[0, 0, 0, 2, 0, 0, 4]);
-    assert_eq!(&query(m, 1, 0, 0)[2..9], &[0, 0, 0, 2, 0, 0, 4]);
-    assert_eq!(&query(m, 2, 0, 0)[1..9], &[2, 0, 1, 0, 1, 0, 0, 4]);
+    tamper(&mut sys, |m| {
+        assert_eq!(query(m, 4, 0, 0), [9, 4, 0, 1, 0, 2, 0, 0, 0, 10]);
+        assert_eq!(&query(m, 3, 0, 0)[2..8], &[0, 0, 0, 5, 1, 5]);
+        assert_eq!(&query(m, 5, 1, 0)[1..9], &[5, 0, 0, 0, 2, 8, 0, 1]);
+        assert_eq!(&query(m, 5, 2, 0)[1..9], &[5, 0, 0, 0, 3, 4, 5, 2]);
+        assert_eq!(&query(m, 0, 0, 0)[2..9], &[0, 0, 0, 2, 0, 0, 4]);
+        assert_eq!(&query(m, 1, 0, 0)[2..9], &[0, 0, 0, 2, 0, 0, 4]);
+        assert_eq!(&query(m, 2, 0, 0)[1..9], &[2, 0, 1, 0, 1, 0, 0, 4]);
 
-    for nibble in [0xb, 0, 0] {
-        write(m, 0xff_0163, Size::Byte, nibble);
-        write(m, 0xff_0165, Size::Byte, 1);
-    }
+        for nibble in [0xb, 0, 0] {
+            write(m, 0xff_0163, Size::Byte, nibble);
+            write(m, 0xff_0165, Size::Byte, 1);
+        }
+    });
     sys.save(&mut slot).unwrap();
     for restore in [false, true] {
         if restore {
             sys.load(&mut slot).unwrap();
         }
-        let m = &mut sys.machine.sys;
-        // MOVE TO TRACK 02 with a valid checksum.
-        for nibble in [2, 0, 0, 0, 0, 0, 13] {
-            write(m, 0xff_0163, Size::Byte, nibble);
-            write(m, 0xff_0165, Size::Byte, 1);
-        }
-        assert_eq!(receive(m), [1, 2, 0, 2, 0, 0, 0, 0, 0, 5]);
-        send(m, [3, 0, 0, 0, 0, 8, 7, 5, 0, 0], 0);
-        assert_eq!(&receive(m)[..3], &[1, 0, 0]); // Frame 75 is invalid.
-        assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        tamper(&mut sys, |m| {
+            // MOVE TO TRACK 02 with a valid checksum.
+            for nibble in [2, 0, 0, 0, 0, 0, 13] {
+                write(m, 0xff_0163, Size::Byte, nibble);
+                write(m, 0xff_0165, Size::Byte, 1);
+            }
+            assert_eq!(receive(m), [1, 2, 0, 2, 0, 0, 0, 0, 0, 5]);
+            send(m, [3, 0, 0, 0, 0, 8, 7, 5, 0, 0], 0);
+            assert_eq!(&receive(m)[..3], &[1, 0, 0]); // Frame 75 is invalid.
+            assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        });
     }
 }
 
@@ -334,9 +338,10 @@ fn native_board_cadence_uses_the_same_address_grid_and_independent_audio_rate() 
     ] {
         let (mut sys, _) = cd_boot(board, &STOP_CPU, true);
         let mut slot = sys.slot();
-        let m = &mut sys.machine.sys;
-        dec_write(m, 10, 0x84);
-        send(m, track_cmd(1), 0);
+        tamper(&mut sys, |m| {
+            dec_write(m, 10, 0x84);
+            send(m, track_cmd(1), 0);
+        });
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
         run(&mut sys, &mut trace, 2 * data_period + 1, &mut slot);
         assert_eq!(
@@ -359,8 +364,9 @@ fn native_board_cadence_uses_the_same_address_grid_and_independent_audio_rate() 
 
         if matches!(board, Board::Front | Board::Cdz) {
             let at = sys.cut().edge;
-            let m = &mut sys.machine.sys;
-            send(m, track_cmd(2), at);
+            tamper(&mut sys, |m| {
+                send(m, track_cmd(2), at);
+            });
             trace.obs.0.clear();
             run(&mut sys, &mut trace, at + Grid::TICKS_PER_SECOND, &mut slot);
             let audio: Vec<_> = trace
@@ -407,29 +413,31 @@ fn audio_disc_probe_is_silent_until_the_player_starts_track_one() {
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
         let mut pcm = AudioFrames::default();
-        let m = &mut sys.machine.sys;
-        dec_write(m, 1, 0xe2);
-        dec_write(m, 10, 0xa7);
-        dec_write(m, 11, 0xf0);
-        send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0); // Play at LBA 13
-        assert_eq!(&receive(m)[..4], &[1, 2, 0, 1]);
+        tamper(&mut sys, |m| {
+            dec_write(m, 1, 0xe2);
+            dec_write(m, 10, 0xa7);
+            dec_write(m, 11, 0xf0);
+            send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0); // Play at LBA 13
+            assert_eq!(&receive(m)[..4], &[1, 2, 0, 1]);
+        });
         let at = 2 * Grid::CDDA_SECTOR + 1;
         pcm_to(&mut sys, &mut trace, &mut slot, at, &mut pcm);
-        let m = &mut sys.machine.sys;
-        // The silent probe still advances at 75 Hz and reports audio Q.
-        assert_eq!(&query(m, 0, 0, at)[..9], &[1, 0, 0, 0, 0, 2, 1, 5, 0]);
-        assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-        // Front and Top can send a queued Play retry after decoder
-        // teardown. It must neither unmute the tail nor publish a block.
-        dec_write(m, 10, 0);
-        send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], at);
+        tamper(&mut sys, |m| {
+            // The silent probe still advances at 75 Hz and reports audio Q.
+            assert_eq!(&query(m, 0, 0, at)[..9], &[1, 0, 0, 0, 0, 2, 1, 5, 0]);
+            assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+            // Front and Top can send a queued Play retry after decoder
+            // teardown. It must neither unmute the tail nor publish a block.
+            dec_write(m, 10, 0);
+            send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], at);
+        });
         let mut saved = sys.slot();
         sys.save(&mut saved).unwrap();
-        send(&mut sys.machine.sys, track_cmd(1), at);
+        tamper(&mut sys, |m| send(m, track_cmd(1), at));
         sys.load(&mut saved).unwrap();
         let stop = at + Grid::CDDA_SECTOR;
         pcm_to(&mut sys, &mut trace, &mut slot, stop, &mut pcm);
-        send(&mut sys.machine.sys, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], stop);
+        tamper(&mut sys, |m| send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], stop));
         let press = stop + Grid::CDDA_SECTOR;
         pcm_to(&mut sys, &mut trace, &mut slot, press, &mut pcm);
         assert!(pcm.0.iter().all(|&pair| pair == [0; 2]));
@@ -466,50 +474,53 @@ fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
         let (mut sys, _) = cd_boot(board, &STOP_CPU, false);
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
-        let m = &mut sys.machine.sys;
-        write(m, 0xff_0002, Size::Word, 0x0550);
-        dec_write(m, 1, 0xe2);
-        dec_write(m, 10, 0xa7);
-        send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0);
+        tamper(&mut sys, |m| {
+            write(m, 0xff_0002, Size::Word, 0x0550);
+            dec_write(m, 1, 0xe2);
+            dec_write(m, 10, 0xa7);
+            send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0);
+        });
         for (n, ctrl1) in [(1, 0x70), (2, 0xb0)] {
-            dec_write(&mut sys.machine.sys, 11, ctrl1);
+            tamper(&mut sys, |m| dec_write(m, 11, ctrl1));
             let at = n * Grid::CDDA_SECTOR;
             run(&mut sys, &mut trace, at + 1, &mut slot);
-            let m = &mut sys.machine.sys;
-            assert_eq!(dec_read(m, 1), 0xfd, "CTRL1={ctrl1:#04x}");
-            assert_eq!([8, 9].map(|i| dec_read(m, i)), [0, 0], "CTRL1={ctrl1:#04x}");
+            tamper(&mut sys, |m| {
+                assert_eq!(dec_read(m, 1), 0xfd, "CTRL1={ctrl1:#04x}");
+                assert_eq!([8, 9].map(|i| dec_read(m, i)), [0, 0], "CTRL1={ctrl1:#04x}");
+            });
         }
-        dec_write(&mut sys.machine.sys, 11, 0xf0);
+        tamper(&mut sys, |m| dec_write(m, 11, 0xf0));
         for n in 3..=4 {
             let at = n * Grid::CDDA_SECTOR;
             run(&mut sys, &mut trace, at, &mut slot);
-            assert_eq!(dec_read(&mut sys.machine.sys, 1), 0xfd);
+            assert_eq!(tamper(&mut sys, |m| dec_read(m, 1)), 0xfd);
             run(&mut sys, &mut trace, at + 1, &mut slot);
-            let m = &mut sys.machine.sys;
-            assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
-            assert_eq!(dec_read(m, 1), 0xdd);
-            assert_eq!(dec_read(m, 12), 0x21); // NOSYNC + UCEBLK, no ILSYNC or CRCOK
-            let pt = u16::from_le_bytes([dec_read(m, 8), dec_read(m, 9)]);
-            assert_eq!(pt, u16::try_from(n - 2).unwrap() * 2352);
-            let frame = FIRST + 12 + u32::try_from(n).unwrap();
-            let [left, right] = audio_at(frame, 3);
-            // ECMA-130 Annex B starts with 01 80 00 60 at byte 12.
-            let [left_lo, left_hi] = left.to_le_bytes();
-            let [right_lo, right_hi] = right.to_le_bytes();
-            let header = [left_lo ^ 1, left_hi ^ 0x80, right_lo, right_hi ^ 0x60];
-            assert_eq!([4, 5, 6, 7].map(|i| dec_read(m, i)), header);
-            let start = usize::from(pt);
-            assert_eq!(
-                &m.memory.ram[board::DECODER_RAM].bytes()[start..start + 4],
-                &header
-            );
-            dec_read(m, 15);
-            assert_eq!(dec_read(m, 1), 0xfd);
-            write(m, 0xff_000f, Size::Byte, 0x20);
+            tamper(&mut sys, |m| {
+                assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
+                assert_eq!(dec_read(m, 1), 0xdd);
+                assert_eq!(dec_read(m, 12), 0x21); // NOSYNC + UCEBLK, no ILSYNC or CRCOK
+                let pt = u16::from_le_bytes([dec_read(m, 8), dec_read(m, 9)]);
+                assert_eq!(pt, u16::try_from(n - 2).unwrap() * 2352);
+                let frame = FIRST + 12 + u32::try_from(n).unwrap();
+                let [left, right] = audio_at(frame, 3);
+                // ECMA-130 Annex B starts with 01 80 00 60 at byte 12.
+                let [left_lo, left_hi] = left.to_le_bytes();
+                let [right_lo, right_hi] = right.to_le_bytes();
+                let header = [left_lo ^ 1, left_hi ^ 0x80, right_lo, right_hi ^ 0x60];
+                assert_eq!([4, 5, 6, 7].map(|i| dec_read(m, i)), header);
+                let start = usize::from(pt);
+                assert_eq!(
+                    &m.memory.ram[board::DECODER_RAM].bytes()[start..start + 4],
+                    &header
+                );
+                dec_read(m, 15);
+                assert_eq!(dec_read(m, 1), 0xfd);
+                write(m, 0xff_000f, Size::Byte, 0x20);
+            });
         }
-        dec_write(&mut sys.machine.sys, 10, 0);
+        tamper(&mut sys, |m| dec_write(m, 10, 0));
         run(&mut sys, &mut trace, 5 * Grid::CDDA_SECTOR + 1, &mut slot);
-        assert_eq!(dec_read(&mut sys.machine.sys, 1), 0xfd);
+        assert_eq!(tamper(&mut sys, |m| dec_read(m, 1)), 0xfd);
 
         let publications: Vec<_> = trace
             .obs
@@ -543,29 +554,32 @@ fn cdz_resumes_audio_from_the_retained_position_after_recognition_stop() {
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
         let mut pcm = AudioFrames::default();
-        let m = &mut sys.machine.sys;
-        dec_write(m, 1, 0xe2);
-        dec_write(m, 10, 0xa7);
-        dec_write(m, 11, 0xf0);
-        send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0); // Probe at LBA 13
-        let at = 2 * Grid::CDDA_SECTOR + 1;
+        let at = tamper(&mut sys, |m| {
+            dec_write(m, 1, 0xe2);
+            dec_write(m, 10, 0xa7);
+            dec_write(m, 11, 0xf0);
+            send(m, [3, 0, 0, 0, 0, 2, 1, 3, 0, 0], 0); // Probe at LBA 13
+            2 * Grid::CDDA_SECTOR + 1
+        });
         pcm_to(&mut sys, &mut trace, &mut slot, at, &mut pcm);
         assert!(pcm.0.iter().all(|&pair| pair == [0; 2]));
 
-        let m = &mut sys.machine.sys;
-        dec_write(m, 10, 0);
-        send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], at);
-        assert_eq!(receive(m)[0], 0);
-        assert_eq!(m.controls.drive.audio_cursor(), None);
-        // The recognition probe advanced two sectors.
-        assert_eq!(&query(m, 0, 0, at)[..8], &[9, 0, 0, 0, 0, 2, 1, 5]);
+        tamper(&mut sys, |m| {
+            dec_write(m, 10, 0);
+            send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], at);
+            assert_eq!(receive(m)[0], 0);
+            assert_eq!(m.controls.drive.audio_cursor(), None);
+            // The recognition probe advanced two sectors.
+            assert_eq!(&query(m, 0, 0, at)[..8], &[9, 0, 0, 0, 0, 2, 1, 5]);
+        });
 
         if board == Board::Cdz {
             for offset in 0..2 {
                 let start = at + u64::from(offset) * Grid::CDDA_SECTOR;
-                let m = &mut sys.machine.sys;
-                send(m, resume, start);
-                assert_eq!(&receive(m)[..2], &[1, 0]);
+                tamper(&mut sys, |m| {
+                    send(m, resume, start);
+                    assert_eq!(&receive(m)[..2], &[1, 0]);
+                });
                 trace.obs.0.clear();
                 pcm.0.clear();
                 pcm_to(
@@ -589,11 +603,13 @@ fn cdz_resumes_audio_from_the_retained_position_after_recognition_stop() {
                 assert!(pcm.0.iter().any(|&[left, right]| left > 0 && right < 0));
             }
         } else {
-            send(m, resume, at);
-            assert_eq!(receive(m)[0], 9);
-            assert_eq!(m.controls.drive.audio_cursor(), None);
-            send(m, track_cmd(1), at);
-            assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
+            tamper(&mut sys, |m| {
+                send(m, resume, at);
+                assert_eq!(receive(m)[0], 9);
+                assert_eq!(m.controls.drive.audio_cursor(), None);
+                send(m, track_cmd(1), at);
+                assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
+            });
         }
     }
 }
@@ -605,8 +621,9 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
     let mut scratch = sys.state_scratch();
     let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
     let mut pcm = AudioFrames::default();
-    let m = &mut sys.machine.sys;
-    send(m, track_cmd(1), 0);
+    tamper(&mut sys, |m| {
+        send(m, track_cmd(1), 0);
+    });
     pcm_to(
         &mut sys,
         &mut trace,
@@ -614,16 +631,17 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
         Grid::CDDA_PAIR + 1,
         &mut pcm,
     );
-    let m = &mut sys.machine.sys;
-    let [l, r] = audio_at(FIRST, 0);
-    assert_eq!(
-        read(m, 0xff_0188, Size::Word),
-        u32::from(u16::from_ne_bytes(l.to_ne_bytes()).reverse_bits())
-    );
-    assert_eq!(
-        read(m, 0xff_018a, Size::Word),
-        u32::from(u16::from_ne_bytes(r.to_ne_bytes()).reverse_bits())
-    );
+    tamper(&mut sys, |m| {
+        let [l, r] = audio_at(FIRST, 0);
+        assert_eq!(
+            read(m, 0xff_0188, Size::Word),
+            u32::from(u16::from_ne_bytes(l.to_ne_bytes()).reverse_bits())
+        );
+        assert_eq!(
+            read(m, 0xff_018a, Size::Word),
+            u32::from(u16::from_ne_bytes(r.to_ne_bytes()).reverse_bits())
+        );
+    });
     let cut = sys.cut().edge;
     let mut file = vec![0; 9 * 1024 * 1024];
     let len = sys.save_ngcd_file(&mut file, &mut scratch).unwrap();
@@ -646,14 +664,15 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
     assert_eq!(events, trace.obs.0);
     assert_eq!(hash(&mut sys), fingerprint);
 
-    let m = &mut sys.machine.sys;
-    send(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
-    assert_eq!(receive(m)[0], 4);
-    assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-    send(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
-    assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
-    send(m, [4, 0, 0, 0, 0, 3, 4, 5, 0, 0], end);
-    assert_eq!(&receive(m)[..2], &[2, 0]);
+    tamper(&mut sys, |m| {
+        send(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
+        assert_eq!(receive(m)[0], 4);
+        assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+        send(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
+        assert_eq!(m.controls.drive.audio_cursor(), Some((FIRST, 0)));
+        send(m, [4, 0, 0, 0, 0, 3, 4, 5, 0, 0], end);
+        assert_eq!(&receive(m)[..2], &[2, 0]);
+    });
     let mut positional = vec![0; sys.ngcd_positional_size()];
     sys.positional_checkpoint(&mut positional, &mut scratch)
         .unwrap();
@@ -661,14 +680,15 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
         if restore {
             sys.load_ngcd_positional(&positional, &mut scratch).unwrap();
         }
-        let m = &mut sys.machine.sys;
-        send(m, [0; 10], end);
-        assert_eq!(&receive(m)[..2], &[4, 0]);
-        assert_eq!(&query(m, 2, 0, end)[..6], &[4, 2, 0, 2, 0, 1]);
-        send(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
-        assert_eq!(m.controls.drive.audio_cursor(), None);
-        send(m, track_cmd(2), end);
-        assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        tamper(&mut sys, |m| {
+            send(m, [0; 10], end);
+            assert_eq!(&receive(m)[..2], &[4, 0]);
+            assert_eq!(&query(m, 2, 0, end)[..6], &[4, 2, 0, 2, 0, 1]);
+            send(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
+            assert_eq!(m.controls.drive.audio_cursor(), None);
+            send(m, track_cmd(2), end);
+            assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        });
     }
 }
 
@@ -682,26 +702,28 @@ fn mode1_publication_is_independent_of_sync_insertion() {
     for ctrl1 in [0x30, 0x70, 0xf0] {
         let (mut sys, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
         let mut slot = sys.slot();
-        let m = &mut sys.machine.sys;
-        dec_write(m, 1, 0xe2);
-        dec_write(m, 10, 0xa7);
-        dec_write(m, 11, ctrl1);
-        send(m, track_cmd(1), 0);
+        tamper(&mut sys, |m| {
+            dec_write(m, 1, 0xe2);
+            dec_write(m, 10, 0xa7);
+            dec_write(m, 11, ctrl1);
+            send(m, track_cmd(1), 0);
+        });
         run(&mut sys, &mut Play, Grid::DATA_SECTOR + 1, &mut slot);
 
-        let m = &mut sys.machine.sys;
-        assert_eq!(
-            m.memory.ram[board::DECODER_RAM].bytes(),
-            expected_ram.as_slice(),
-            "CTRL1={ctrl1:#04x}"
-        );
-        assert_eq!(dec_read(m, 1), 0xdd); // Active-low DECI before reading STAT3.
-        assert_eq!([4, 5, 6, 7].map(|i| dec_read(m, i)), [0, 2, 0, 1]);
-        assert_eq!([8, 9].map(|i| dec_read(m, i)), [0x30, 0x09]);
-        assert_eq!([10, 11].map(|i| dec_read(m, i)), [0x60, 0x12]);
-        let status = [12, 13, 14, 15].map(|i| dec_read(m, i));
-        assert_eq!(status, [0x80, 0, 0x10, 0]);
-        assert_eq!(dec_read(m, 1), 0xfd);
+        tamper(&mut sys, |m| {
+            assert_eq!(
+                m.memory.ram[board::DECODER_RAM].bytes(),
+                expected_ram.as_slice(),
+                "CTRL1={ctrl1:#04x}"
+            );
+            assert_eq!(dec_read(m, 1), 0xdd); // Active-low DECI before reading STAT3.
+            assert_eq!([4, 5, 6, 7].map(|i| dec_read(m, i)), [0, 2, 0, 1]);
+            assert_eq!([8, 9].map(|i| dec_read(m, i)), [0x30, 0x09]);
+            assert_eq!([10, 11].map(|i| dec_read(m, i)), [0x60, 0x12]);
+            let status = [12, 13, 14, 15].map(|i| dec_read(m, i));
+            assert_eq!(status, [0x80, 0, 0x10, 0]);
+            assert_eq!(dec_read(m, 1), 0xfd);
+        });
     }
 }
 
@@ -709,54 +731,58 @@ fn mode1_publication_is_independent_of_sync_insertion() {
 fn decoder_owns_wrapped_publication_transfer_and_irq_lifetimes() {
     let (mut sys, _) = cd_boot(Board::Cdz, &STOP_CPU, true);
     let mut slot = sys.slot();
-    let m = &mut sys.machine.sys;
-    dec_write(m, 1, 0x22);
-    dec_write(m, 8, 0xfe);
-    dec_write(m, 9, 0xff);
-    dec_write(m, 10, 0x84);
-    write(m, 0xff_0002, Size::Word, 0x0550);
-    write(m, 0xff_0181, Size::Byte, 1);
-    assert_eq!(dec_read(m, 1), 0xfd);
-    send(m, track_cmd(1), 0);
+    tamper(&mut sys, |m| {
+        dec_write(m, 1, 0x22);
+        dec_write(m, 8, 0xfe);
+        dec_write(m, 9, 0xff);
+        dec_write(m, 10, 0x84);
+        write(m, 0xff_0002, Size::Word, 0x0550);
+        write(m, 0xff_0181, Size::Byte, 1);
+        assert_eq!(dec_read(m, 1), 0xfd);
+        send(m, track_cmd(1), 0);
+    });
     run(&mut sys, &mut Play, Grid::CDZ_DATA_SECTOR + 1, &mut slot);
-    let m = &mut sys.machine.sys;
-    assert_eq!(read(m, 0xff_000f, Size::Byte), 0x30);
-    assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
-    assert_eq!(m.controls.irq.acknowledge(2), Some(0x16));
-    assert_eq!(dec_read(m, 1), 0xdd);
-    write(m, 0xff_0101, Size::Byte, 4);
-    assert_eq!(
-        core::array::from_fn::<_, 8, _>(|_| u8::try_from(read(m, 0xff_0103, Size::Byte)).unwrap()),
-        [0, 2, 0, 1, 0xfe, 0xff, 0x2e, 9]
-    );
-    assert_eq!(dec_read(m, 12), 0x80);
-    assert_eq!(
-        &m.memory.ram[board::DECODER_RAM].bytes()[2..4],
-        &[0x56, 0x78]
-    );
-    dec_read(m, 15);
-    assert_eq!(read(m, 0xff_0103, Size::Byte), 0xfd); // AR wraps F → 1.
-    assert_eq!(read(m, 0xff_000f, Size::Byte), 0x30);
-    write(m, 0xff_000f, Size::Byte, 0x30);
+    tamper(&mut sys, |m| {
+        assert_eq!(read(m, 0xff_000f, Size::Byte), 0x30);
+        assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
+        assert_eq!(m.controls.irq.acknowledge(2), Some(0x16));
+        assert_eq!(dec_read(m, 1), 0xdd);
+        write(m, 0xff_0101, Size::Byte, 4);
+        assert_eq!(
+            core::array::from_fn::<_, 8, _>(
+                |_| u8::try_from(read(m, 0xff_0103, Size::Byte)).unwrap()
+            ),
+            [0, 2, 0, 1, 0xfe, 0xff, 0x2e, 9]
+        );
+        assert_eq!(dec_read(m, 12), 0x80);
+        assert_eq!(
+            &m.memory.ram[board::DECODER_RAM].bytes()[2..4],
+            &[0x56, 0x78]
+        );
+        dec_read(m, 15);
+        assert_eq!(read(m, 0xff_0103, Size::Byte), 0xfd); // AR wraps F → 1.
+        assert_eq!(read(m, 0xff_000f, Size::Byte), 0x30);
+        write(m, 0xff_000f, Size::Byte, 0x30);
 
-    dec_write(m, 2, 1);
-    dec_write(m, 4, 2);
-    dec_write(m, 6, 0);
-    assert_eq!(dec_read(m, 1), 0xf5);
-    dma_tests::program(m, 0xffc5, 0x0400, 0, 1);
-    let start = dma::Dma::prepare(&m.controls, m.memory.video.bank());
-    start.commit(&mut m.memory, &mut m.controls, Grid::CDZ_DATA_SECTOR + 1);
-    assert_eq!(read(m, 0x0400, Size::Word), 0x5678);
-    assert_eq!(m.controls.decoder.transfer.dac, 4);
-    assert_eq!(dec_read(m, 1), 0xbd);
-    assert_eq!(read(m, 0xff_000f, Size::Byte), 0);
-    dec_write(m, 7, 0);
-    assert_eq!(dec_read(m, 1), 0xfd);
-    dec_write(m, 15, 0);
-    assert_eq!(read(m, 0xff_0103, Size::Byte), 0);
-    assert_eq!(dec_read(m, 10), 0x30);
-    assert_eq!(dec_read(m, 1), 0xff);
-    assert_eq!(m.memory.ram[board::DECODER_RAM].bytes()[2], 0);
+        dec_write(m, 2, 1);
+        dec_write(m, 4, 2);
+        dec_write(m, 6, 0);
+        assert_eq!(dec_read(m, 1), 0xf5);
+        dma_tests::program(m, 0xffc5, 0x0400, 0, 1);
+        let start = dma::Dma::prepare(&m.controls, m.memory.video.bank());
+        start.commit(&mut m.memory, &mut m.controls, Grid::CDZ_DATA_SECTOR + 1);
+        assert_eq!(read(m, 0x0400, Size::Word), 0x5678);
+        assert_eq!(m.controls.decoder.transfer.dac, 4);
+        assert_eq!(dec_read(m, 1), 0xbd);
+        assert_eq!(read(m, 0xff_000f, Size::Byte), 0);
+        dec_write(m, 7, 0);
+        assert_eq!(dec_read(m, 1), 0xfd);
+        dec_write(m, 15, 0);
+        assert_eq!(read(m, 0xff_0103, Size::Byte), 0);
+        assert_eq!(dec_read(m, 10), 0x30);
+        assert_eq!(dec_read(m, 1), 0xff);
+        assert_eq!(m.memory.ram[board::DECODER_RAM].bytes()[2], 0);
+    });
 }
 
 #[test]
@@ -765,7 +791,7 @@ fn media_fault_retains_the_exclusive_cut_and_returns_a_retryable_prefix() {
     let mut slot = sys.slot();
     let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
     let at = Grid::CDDA_PAIR;
-    send(&mut sys.machine.sys, track_cmd(1), 0);
+    tamper(&mut sys, |m| send(m, track_cmd(1), 0));
     source.unavailable.store(true, Ordering::Relaxed);
     let mut pcm = AudioFrames::default();
     assert!(matches!(
@@ -794,9 +820,10 @@ fn open_wins_over_sector_and_sample_with_ordered_manifest_swaps() {
         for open in [t - 1, t, t + 1] {
             let build = || {
                 let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, data);
-                let m = &mut sys.machine.sys;
-                dec_write(m, 10, 0x84);
-                send(m, track_cmd(1), 0);
+                tamper(&mut sys, |m| {
+                    dec_write(m, 10, 0x84);
+                    send(m, track_cmd(1), 0);
+                });
                 assert_eq!(
                     sys.submit_ngcd(Time::ngcd(open), Input::Insert(0)),
                     Err(SubmitError::Invalid)
@@ -847,11 +874,12 @@ fn open_wins_over_sector_and_sample_with_ordered_manifest_swaps() {
                 });
                 assert_eq!(event_on_t, open > t);
                 pcm_to(&mut sys, &mut trace, &mut slot, t + 2, &mut pcm);
-                let m = &mut sys.machine.sys;
-                assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-                assert_eq!(&query(m, 4, 0, t + 2)[..6], &[0, 4, 0, 1, 0, 0]);
-                assert_eq!(m.controls.drive.inserted, Some(0));
-                query(&mut large.machine.sys, 4, 0, t + 2);
+                tamper(&mut sys, |m| {
+                    assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+                    assert_eq!(&query(m, 4, 0, t + 2)[..6], &[0, 4, 0, 1, 0, 0]);
+                    assert_eq!(m.controls.drive.inserted, Some(0));
+                });
+                tamper(&mut large, |m| query(m, 4, 0, t + 2));
                 // Restore the uninterrupted side's link before doing another report.
                 assert_eq!(hash(&mut sys), hash(&mut large));
                 assert_eq!(pcm, expected);
@@ -881,20 +909,21 @@ fn real_decoder_publication_at_dma_start_is_visible_before_the_strobe() {
     for publication in [t - 1, t, t + 1] {
         let build = || {
             let (mut sys, _) = cd_boot(Board::Cdz, &code, true);
-            let m = &mut sys.machine.sys;
-            send(m, track_cmd(1), 0);
-            write(m, 0xff_0002, Size::Word, 0x0550);
-            write(m, 0xff_0181, Size::Byte, 1);
-            dec_write(m, 1, 0x22);
-            dec_write(m, 10, 0x84);
-            dec_write(m, 2, 1);
-            dec_write(m, 4, 0x34);
-            dec_write(m, 5, 9);
-            dec_write(m, 6, 0);
-            assert!(m.memory.ram[board::DECODER_RAM].write(0x934, &[0x12, 0x34]));
-            dma_tests::program(m, 0xffc5, 0x0400, 0, 1);
-            delay_main(m, delay);
-            drive_service_at(m, publication);
+            tamper(&mut sys, |m| {
+                send(m, track_cmd(1), 0);
+                write(m, 0xff_0002, Size::Word, 0x0550);
+                write(m, 0xff_0181, Size::Byte, 1);
+                dec_write(m, 1, 0x22);
+                dec_write(m, 10, 0x84);
+                dec_write(m, 2, 1);
+                dec_write(m, 4, 0x34);
+                dec_write(m, 5, 9);
+                dec_write(m, 6, 0);
+                assert!(m.memory.ram[board::DECODER_RAM].write(0x934, &[0x12, 0x34]));
+                dma_tests::program(m, 0xffc5, 0x0400, 0, 1);
+                delay_main(m, delay);
+                drive_service_at(m, publication);
+            });
             sys
         };
         let mut baseline = build();
@@ -929,10 +958,10 @@ fn real_decoder_publication_at_dma_start_is_visible_before_the_strobe() {
                 pcm_to(&mut sys, &mut trace, &mut slot, cut, &mut pcm);
             }
             assert_eq!(
-                read(&mut sys.machine.sys, 0x0400, Size::Word),
+                tamper(&mut sys, |m| read(m, 0x0400, Size::Word)),
                 if publication <= t { 0x5678 } else { 0x1234 }
             );
-            assert_eq!(read(&mut sys.machine.sys, 0xff_000f, Size::Byte), 0x30);
+            assert_eq!(tamper(&mut sys, |m| read(m, 0xff_000f, Size::Byte)), 0x30);
             assert_eq!(hash(&mut sys), hash(&mut baseline));
             assert_eq!(pcm, baseline_pcm);
             assert_eq!(trace.obs.events, baseline_trace.obs.events);
@@ -948,48 +977,49 @@ fn decoder_error_flags_and_capture_preserve_the_bypassed_bytes() {
     let mut raw = [0; 2352];
     raw[16] = 0x47;
     let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, true);
-    let m = &mut sys.machine.sys;
-    for (ctrl0, ctrl1, flags, stat3, visible) in [
-        (0x84, 0x00, 0x20, 0, 0x47),
-        (0xa5, 0x00, 0x20, 0x20, 0x47),
-        (0xa5, 0x10, 0x20, 0x20, 0),
-    ] {
-        dec_write(m, 8, 0);
-        dec_write(m, 9, 0);
-        dec_write(m, 10, ctrl0);
-        dec_write(m, 11, ctrl1);
-        assert!(
-            !m.controls
-                .decoder
-                .publish(&raw, &mut m.memory.ram[board::DECODER_RAM])
-        );
-        assert_eq!(dec_read(m, 12), flags);
-        assert_eq!(dec_read(m, 15), stat3);
-        assert_eq!(m.memory.ram[board::DECODER_RAM].bytes()[4], visible);
-        assert_eq!(raw[16], 0x47);
-    }
-    dec_write(m, 10, 0x80);
-    dec_write(m, 8, 0x34);
-    dec_write(m, 9, 0x12);
-    m.controls
-        .decoder
-        .publish(&mode1(), &mut m.memory.ram[board::DECODER_RAM]);
-    assert_eq!(dec_read(m, 8), 0);
-    assert_eq!(dec_read(m, 9), 0);
-    assert_eq!(dec_read(m, 10), 0x34);
-    assert_eq!(dec_read(m, 11), 0x12);
-    assert_eq!(dec_read(m, 12), 0x80);
-    assert_eq!(dec_read(m, 15), 0);
+    tamper(&mut sys, |m| {
+        for (ctrl0, ctrl1, flags, stat3, visible) in [
+            (0x84, 0x00, 0x20, 0, 0x47),
+            (0xa5, 0x00, 0x20, 0x20, 0x47),
+            (0xa5, 0x10, 0x20, 0x20, 0),
+        ] {
+            dec_write(m, 8, 0);
+            dec_write(m, 9, 0);
+            dec_write(m, 10, ctrl0);
+            dec_write(m, 11, ctrl1);
+            assert!(
+                !m.controls
+                    .decoder
+                    .publish(&raw, &mut m.memory.ram[board::DECODER_RAM])
+            );
+            assert_eq!(dec_read(m, 12), flags);
+            assert_eq!(dec_read(m, 15), stat3);
+            assert_eq!(m.memory.ram[board::DECODER_RAM].bytes()[4], visible);
+            assert_eq!(raw[16], 0x47);
+        }
+        dec_write(m, 10, 0x80);
+        dec_write(m, 8, 0x34);
+        dec_write(m, 9, 0x12);
+        m.controls
+            .decoder
+            .publish(&mode1(), &mut m.memory.ram[board::DECODER_RAM]);
+        assert_eq!(dec_read(m, 8), 0);
+        assert_eq!(dec_read(m, 9), 0);
+        assert_eq!(dec_read(m, 10), 0x34);
+        assert_eq!(dec_read(m, 11), 0x12);
+        assert_eq!(dec_read(m, 12), 0x80);
+        assert_eq!(dec_read(m, 15), 0);
 
-    // Bytes in the sync field are outside the P/Q correction words.
-    let mut missing_sync = [0; 2352];
-    missing_sync[1] = 1;
-    dec_write(m, 10, 0xa5);
-    m.controls
-        .decoder
-        .publish(&missing_sync, &mut m.memory.ram[board::DECODER_RAM]);
-    assert_eq!(dec_read(m, 12), 0x21);
-    assert_eq!(dec_read(m, 15), 0);
+        // Bytes in the sync field are outside the P/Q correction words.
+        let mut missing_sync = [0; 2352];
+        missing_sync[1] = 1;
+        dec_write(m, 10, 0xa5);
+        m.controls
+            .decoder
+            .publish(&missing_sync, &mut m.memory.ram[board::DECODER_RAM]);
+        assert_eq!(dec_read(m, 12), 0x21);
+        assert_eq!(dec_read(m, 15), 0);
+    });
 }
 
 const FINAL_NIBBLE: [u16; 6] = [0x13fc, 1, 0x00ff, 0x0165, 0x4e72, 0x2700];
@@ -1074,10 +1104,11 @@ fn legal_seek_strobe_orders_sector_service_and_audio_across_the_cut() {
     let unshifted = final_nibble_strobe();
     for (comm, seek) in [(t - 1, t), (t, t), (t + 1, t), (t, t - cpu), (t, t + cpu)] {
         let (mut sys, _) = cd_boot(Board::Front, &FINAL_NIBBLE, false);
-        let m = &mut sys.machine.sys;
-        send(m, track_cmd(1), 0);
-        stage_command(m, [4, 0, 0, 0, 0, 3, 4, 5, 0, 0], seek, unshifted);
-        drive_service_at(m, comm);
+        tamper(&mut sys, |m| {
+            send(m, track_cmd(1), 0);
+            stage_command(m, [4, 0, 0, 0, 0, 3, 4, 5, 0, 0], seek, unshifted);
+            drive_service_at(m, comm);
+        });
         let events = replay_cd_edges(sys, [t - 1, t, t + 1, t + Grid::CDDA_PAIR + 1]);
         let relevant: Vec<_> = events
             .into_iter()
@@ -1117,11 +1148,12 @@ fn command_on_shortened_cdz_period_drains_elapsed_time_after_the_strobe() {
     let unshifted = final_nibble_strobe();
     for second_due in [t - 1, t, t + 1] {
         let (mut sys, _) = cd_boot(Board::Cdz, &FINAL_NIBBLE, true);
-        let m = &mut sys.machine.sys;
-        dec_write(m, 10, 0x84);
-        stage_command(m, track_cmd(1), t, unshifted);
-        let origin = second_due - 2 * Grid::CDZ_DATA_SECTOR;
-        drive_service_at(m, origin + Grid::IDLE_COMM);
+        tamper(&mut sys, |m| {
+            dec_write(m, 10, 0x84);
+            stage_command(m, track_cmd(1), t, unshifted);
+            let origin = second_due - 2 * Grid::CDZ_DATA_SECTOR;
+            drive_service_at(m, origin + Grid::IDLE_COMM);
+        });
         let trace = replay_cd_edges(sys, [t - 1, t, t + 1, t + 2]);
         let second = second_due.max(t);
         assert_eq!(
@@ -1179,66 +1211,69 @@ fn stops_mute_audio_and_allow_play_after_an_idle_exchange() {
         let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, false);
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
-        send(&mut sys.machine.sys, track_cmd(1), 0);
+        tamper(&mut sys, |m| send(m, track_cmd(1), 0));
         let stop = Grid::CDDA_PAIR + 1;
         run(&mut sys, &mut trace, stop, &mut slot);
-        let m = &mut sys.machine.sys;
-        assert_ne!(read(m, 0xff_0188, Size::Word), 0);
-        if serial {
-            send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], stop);
-            assert_eq!(receive(m), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa]);
-        } else {
-            cpu_access(m, 0xff_0000, CycleKind::Write, Size::Word, 0, stop);
-            send(m, [0; 10], stop);
-            assert_eq!(&receive(m)[..4], &[0, 2, 0, 1]);
-        }
-        assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-        assert_eq!(read(m, 0xff_018a, Size::Word), 0);
-        assert_eq!(m.controls.drive.audio_cursor(), None);
+        tamper(&mut sys, |m| {
+            assert_ne!(read(m, 0xff_0188, Size::Word), 0);
+            if serial {
+                send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], stop);
+                assert_eq!(receive(m), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa]);
+            } else {
+                cpu_access(m, 0xff_0000, CycleKind::Write, Size::Word, 0, stop);
+                send(m, [0; 10], stop);
+                assert_eq!(&receive(m)[..4], &[0, 2, 0, 1]);
+            }
+            assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+            assert_eq!(read(m, 0xff_018a, Size::Word), 0);
+            assert_eq!(m.controls.drive.audio_cursor(), None);
+        });
         let idle = Grid::IDLE_COMM;
         trace.obs.0.clear();
         run(&mut sys, &mut trace, idle + 1, &mut slot);
         assert_eq!(trace.obs.0, [Event::NgcdCommunication { at: idle }]);
-        let m = &mut sys.machine.sys;
-        send(m, track_cmd(2), idle + 1);
-        assert_eq!(&receive(m)[..4], &[1, 2, 0, 2]);
-        assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        tamper(&mut sys, |m| {
+            send(m, track_cmd(2), idle + 1);
+            assert_eq!(&receive(m)[..4], &[1, 2, 0, 2]);
+            assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        });
     }
 }
 
 #[test]
 fn scans_clamp_to_the_program_area_and_retain_the_selected_stream() {
     let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, false);
-    let m = &mut sys.machine.sys;
-    let forward = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let backward = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    send(m, track_cmd(2), 0);
-    send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0);
-    send(m, backward, 0);
-    assert_eq!(receive(m)[0], 3);
-    assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 2, 4, 5]);
-    send(m, backward, 0);
-    assert_eq!(receive(m)[0], 3);
-    assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 2, 0, 0]);
-    assert_eq!(m.controls.drive.audio_cursor(), None);
-    assert_eq!(m.controls.next_comm, Grid::IDLE_COMM);
+    tamper(&mut sys, |m| {
+        let forward = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let backward = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        send(m, track_cmd(2), 0);
+        send(m, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0);
+        send(m, backward, 0);
+        assert_eq!(receive(m)[0], 3);
+        assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 2, 4, 5]);
+        send(m, backward, 0);
+        assert_eq!(receive(m)[0], 3);
+        assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 2, 0, 0]);
+        assert_eq!(m.controls.drive.audio_cursor(), None);
+        assert_eq!(m.controls.next_comm, Grid::IDLE_COMM);
 
-    send(m, [4, 0, 0, 0, 0, 4, 0, 0, 0, 0], 0);
-    assert_eq!(receive(m)[0], 2);
-    send(m, forward, 0);
-    assert_eq!(receive(m)[0], 3);
-    assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 5, 0, 0]);
-    assert_eq!(m.controls.drive.audio_cursor(), None);
-    assert_eq!(m.controls.next_comm, Grid::IDLE_COMM);
-    send(m, forward, 0);
-    assert_eq!(receive(m)[0], 3);
-    assert_eq!(&query(m, 0, 0, 0)[..8], &[0xc, 0, 0, 0, 0, 5, 1, 4]);
+        send(m, [4, 0, 0, 0, 0, 4, 0, 0, 0, 0], 0);
+        assert_eq!(receive(m)[0], 2);
+        send(m, forward, 0);
+        assert_eq!(receive(m)[0], 3);
+        assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 5, 0, 0]);
+        assert_eq!(m.controls.drive.audio_cursor(), None);
+        assert_eq!(m.controls.next_comm, Grid::IDLE_COMM);
+        send(m, forward, 0);
+        assert_eq!(receive(m)[0], 3);
+        assert_eq!(&query(m, 0, 0, 0)[..8], &[0xc, 0, 0, 0, 0, 5, 1, 4]);
 
-    send(m, track_cmd(2), 0);
-    send(m, forward, 0);
-    assert_eq!(receive(m)[0], 3);
-    assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 4, 4, 5]);
-    assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+        send(m, track_cmd(2), 0);
+        send(m, forward, 0);
+        assert_eq!(receive(m)[0], 3);
+        assert_eq!(&query(m, 0, 0, 0)[..8], &[1, 0, 0, 0, 0, 4, 4, 5]);
+        assert_eq!(m.controls.drive.audio_cursor(), Some((SECOND, 0)));
+    });
 }
 
 #[test]
@@ -1254,9 +1289,10 @@ fn data_and_audio_end_at_lead_out_and_report_six_sets_end() {
             }]),
             FIRST + 1,
         );
-        let m = &mut sys.machine.sys;
-        dec_write(m, 10, 0x84);
-        send(m, track_cmd(1), 0);
+        tamper(&mut sys, |m| {
+            dec_write(m, 10, 0x84);
+            send(m, track_cmd(1), 0);
+        });
         let mut slot = sys.slot();
         let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
         let end = Grid::CDDA_SECTOR + Grid::CDDA_PAIR + 1;
@@ -1283,27 +1319,29 @@ fn data_and_audio_end_at_lead_out_and_report_six_sets_end() {
             e,
             Event::NgcdSector { lba: 1.., .. } | Event::NgcdCdda { lba: 1.., .. }
         )));
-        let m = &mut sys.machine.sys;
-        send(m, [0; 10], end);
-        assert_eq!(receive(m)[0], 0xc);
-        assert_eq!(read(m, 0xff_0188, Size::Word), 0);
-        send(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
-        assert_eq!(receive(m)[0], 4);
-        assert_eq!(
-            &query(m, 6, 0, end)[..9],
-            &[0xc, 6, 0, 0, 0, 0, 0, 0, u8::from(data) * 4]
-        );
+        tamper(&mut sys, |m| {
+            send(m, [0; 10], end);
+            assert_eq!(receive(m)[0], 0xc);
+            assert_eq!(read(m, 0xff_0188, Size::Word), 0);
+            send(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], end);
+            assert_eq!(receive(m)[0], 4);
+            assert_eq!(
+                &query(m, 6, 0, end)[..9],
+                &[0xc, 6, 0, 0, 0, 0, 0, 0, u8::from(data) * 4]
+            );
+        });
     }
 }
 
 #[test]
 fn final_data_sector_switches_to_audio_at_the_next_track_boundary() {
     let (mut sys, _) = cd_boot(Board::Cdz, &STOP_CPU, true);
-    let m = &mut sys.machine.sys;
-    dec_write(m, 10, 0x84);
-    // 00:03:44 is the last absolute sector of track one.
-    send(m, [3, 0, 0, 0, 0, 3, 4, 4, 0, 0], 0);
-    assert_eq!(&receive(m)[..4], &[1, 2, 0, 1]);
+    tamper(&mut sys, |m| {
+        dec_write(m, 10, 0x84);
+        // 00:03:44 is the last absolute sector of track one.
+        send(m, [3, 0, 0, 0, 0, 3, 4, 4, 0, 0], 0);
+        assert_eq!(&receive(m)[..4], &[1, 2, 0, 1]);
+    });
     let at = Grid::CDZ_DATA_SECTOR;
     let mut slot = sys.slot();
     let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
@@ -1324,9 +1362,10 @@ fn final_data_sector_switches_to_audio_at_the_next_track_boundary() {
             },
         ]
     );
-    let m = &mut sys.machine.sys;
-    assert_eq!(&query(m, 2, 0, at + 1)[..6], &[1, 2, 0, 2, 0, 1]);
-    assert_eq!(m.controls.next_comm, at + Grid::CDDA_SECTOR);
+    tamper(&mut sys, |m| {
+        assert_eq!(&query(m, 2, 0, at + 1)[..6], &[1, 2, 0, 2, 0, 1]);
+        assert_eq!(m.controls.next_comm, at + Grid::CDDA_SECTOR);
+    });
 }
 
 #[test]
@@ -1335,25 +1374,26 @@ fn inconsistent_drive_deadlines_are_refused_in_every_state_form() {
     let mut slot = sys.slot();
     run(&mut sys, &mut Play, 2 * Grid::IDLE_COMM + 1, &mut slot);
     let before = hash(&mut sys);
-    let c = sys.machine.sys.controls;
+    let c = sys.machine().controls;
     let mut scratch = sys.state_scratch();
     let mut positional = vec![0; sys.ngcd_positional_size()];
     let mut file = vec![0; 9 * 1024 * 1024];
     let mut directory = top_state::file::Directory::new(32);
     for forge_origin in [false, true] {
-        let m = &mut sys.machine.sys;
-        if forge_origin {
-            // Both timestamps still bound the cut, but hundreds of periods
-            // could otherwise be drained from an old origin at a far cut.
-            m.controls.drive.last_service = 0;
-        } else {
-            m.controls.next_comm += 1;
-        }
+        tamper(&mut sys, |m| {
+            if forge_origin {
+                // Both timestamps still bound the cut, but hundreds of periods
+                // could otherwise be drained from an old origin at a far cut.
+                m.controls.drive.last_service = 0;
+            } else {
+                m.controls.next_comm += 1;
+            }
+        });
         sys.save(&mut slot).unwrap();
         sys.positional_checkpoint(&mut positional, &mut scratch)
             .unwrap();
         let len = sys.save_ngcd_file(&mut file, &mut scratch).unwrap();
-        sys.machine.sys.controls = c;
+        tamper(&mut sys, |m| m.controls = c);
 
         assert_eq!(sys.load(&mut slot), Err(StateError::InvalidScalar));
         assert_eq!(
@@ -1414,9 +1454,10 @@ fn an_observer_is_told_where_each_sector_landed_in_the_decoder_buffer() {
 
     let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, true);
     let mut slot = sys.slot();
-    let m = &mut sys.machine.sys;
-    dec_write(m, 10, 0x84);
-    send(m, track_cmd(1), 0);
+    tamper(&mut sys, |m| {
+        dec_write(m, 10, 0x84);
+        send(m, track_cmd(1), 0);
+    });
     let mut trace = Inspect::trace(BufferFacts::default(), TableKind::Fast);
     run(&mut sys, &mut trace, 2 * Grid::DATA_SECTOR + 1, &mut slot);
     let [

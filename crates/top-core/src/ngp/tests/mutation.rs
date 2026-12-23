@@ -21,7 +21,8 @@ fn boundary(pc: u32, bytes: &[u8]) -> System<Ngp> {
         pc,
         ..Registers::COLD
     };
-    s.machine.sys.cpu = Cpu::queued(regs, bytes).unwrap();
+    s.access(&KEY)
+        .with_auxiliary(|m| m.cpu = Cpu::queued(regs, bytes).unwrap());
     s
 }
 
@@ -93,8 +94,8 @@ fn an_aliasing_write_is_refused_only_while_a_fetch_is_in_flight() {
         run(&mut s, end);
         let before = s.ngp_memory(NgpMemory::Work)[..8].to_vec();
         let epoch = s.ngp_debug_epoch();
-        let in_flight = s.machine.sys.cpu.debug_fetch_in_flight();
-        let (head, _) = s.machine.sys.cpu.debug_queue();
+        let in_flight = s.machine().cpu.debug_fetch_in_flight();
+        let (head, _) = s.machine().cpu.debug_queue();
         let at = u64::from(head.wrapping_sub(0x4000) & 0xff_ffff);
         if at >= 4 {
             // The program counter left the aliased window, so nothing can alias.
@@ -269,8 +270,8 @@ fn sound_registers_poke_between_instructions_once_the_gate_is_open() {
     let (mut admitted, mut refused) = (0, 0);
     for end in 1..400 {
         let mut s = fixture(Model::Ngpc);
-        let m = &mut s.machine.sys;
-        m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0);
+        s.access(&KEY)
+            .with_auxiliary(|m| m.board.gate(&mut m.mcu, &mut m.sound, 0x55, 0));
         run(&mut s, end);
         let before = s.ngp_sound_registers();
         let epoch = s.ngp_debug_epoch();

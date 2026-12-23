@@ -3,15 +3,15 @@
 //! audio invariance, copy-protection rules, evidence diagnostics, and state identity).
 
 use super::*;
-use crate::cdrom::{
-    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
-    SubcodeEvidence,
-};
 use crate::{CdMedia, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
 use alloc::sync::Arc;
 use sha2::{Digest, Sha256};
 use top_bus::av::{AudioSink, PcmBatch};
 use top_bus::{HackId, NgcdProtectionLayer, NgcdProtectionReason};
+use top_disc::cdrom::{
+    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
+    SubcodeEvidence,
+};
 
 const FIRST: u32 = 150;
 const DATA_LEN: u32 = 400; // Covers LBA 0..400 (crosses 300-sector position-index step)
@@ -26,7 +26,7 @@ fn make_mode1_sector(lba: u32, payload: &[u8; 2048]) -> [u8; 2352] {
     let bcd = |n: u32| u8::try_from(((n / 10) << 4) + n % 10).unwrap();
     raw[12..16].copy_from_slice(&[bcd(abs / 4500), bcd((abs / 75) % 60), bcd(abs % 75), 1]);
     raw[16..2064].copy_from_slice(payload);
-    let edc = crate::cdrom::edc(&raw[..2064]).to_le_bytes();
+    let edc = top_disc::cdrom::edc(&raw[..2064]).to_le_bytes();
     raw[2064..2068].copy_from_slice(&edc);
     raw
 }
@@ -337,7 +337,7 @@ fn send_obs(m: &mut NgcdMachine, exec: &mut Inspect<Trace>, mut bytes: [u8; 10],
             at,
             m.audio.mixer.cdda(),
         );
-        let mut ctx = crate::Execution::new(exec, at, Ngcd::table(TableKind::Fast));
+        let mut ctx = Execution::new_reference(exec, Time::ngcd(at), Ngcd::table(TableKind::Fast));
         m.drive_strobe(&mut ctx, req_clk, at).unwrap();
     }
 }
@@ -448,13 +448,12 @@ fn unpaced_overrun_coalesces_pt_and_recovers_on_reread() {
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
 
     // Enable decoder write + decode (CTRL0 = $A4 = DECEN | ECOR | WRRQ), CPU stopped (IRQs masked).
-    {
-        let m = &mut sys.machine.sys;
+    tamper(&mut sys, |m| {
         dec_write(m, 1, 0x20);
         dec_write(m, 10, 0xa4);
         // Play MSF 00:02:00 (LBA 0).
         send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
-    }
+    });
 
     // Advance 4 data periods (+1 for exclusive cut) with IRQs unserviced -> 4 sectors published unpaced.
     let period = CdSpeed::X1_5.data_period(Board::EarlyTop);
@@ -476,8 +475,8 @@ fn unpaced_overrun_coalesces_pt_and_recovers_on_reread() {
     );
     let latest_lba = *sectors.last().unwrap();
     assert!(latest_lba >= 3);
-    let pt = dec_read_pt(&mut sys.machine.sys);
-    let dec_ram = sys.machine.sys.memory.ram[super::board::DECODER_RAM].bytes();
+    let pt = tamper(&mut sys, dec_read_pt);
+    let dec_ram = sys.machine().memory.ram[super::board::DECODER_RAM].bytes();
     let payload_lba = u32::from_be_bytes([
         dec_ram[usize::from(pt.wrapping_add(4))],
         dec_ram[usize::from(pt.wrapping_add(5))],
@@ -487,12 +486,9 @@ fn unpaced_overrun_coalesces_pt_and_recovers_on_reread() {
     assert_eq!(payload_lba, latest_lba);
 
     // Explicit seek/reread of LBA 0 recovers cleanly.
-    send_obs(
-        &mut sys.machine.sys,
-        &mut exec,
-        [3, 0, 0, 0, 0, 2, 0, 0, 0, 0],
-        at,
-    );
+    tamper(&mut sys, |m| {
+        send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], at);
+    });
     at += period;
     run(&mut sys, &mut exec, at, &mut slot);
     let recovered = exec
@@ -519,15 +515,16 @@ fn fast_speeds_wait_for_ack_and_dma_without_losing_or_bursting_sectors() {
         let mut sys = boot_opt(Board::Cdz, disc.clone(), options, false).unwrap();
         let mut slot = sys.slot();
         let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-        let m = &mut sys.machine.sys;
-        // Poll the decoder with CPU interrupts masked.
-        dec_write(m, 1, 0x02);
-        dec_write(m, 10, 0x84);
-        send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+        tamper(&mut sys, |m| {
+            // Poll the decoder with CPU interrupts masked.
+            dec_write(m, 1, 0x02);
+            dec_write(m, 10, 0x84);
+            send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+        });
         let native = Grid::CDZ_DATA_SECTOR;
         let period = speed.data_period(Board::Cdz).max(native / 16);
         run(&mut sys, &mut exec, period, &mut slot);
-        assert_eq!(sys.machine.sys.controls.drive.data_frame(), Some(FIRST));
+        assert_eq!(sys.machine().controls.drive.data_frame(), Some(FIRST));
         run(&mut sys, &mut exec, native + 1, &mut slot);
         assert!(
             exec.obs
@@ -535,13 +532,14 @@ fn fast_speeds_wait_for_ack_and_dma_without_losing_or_bursting_sectors() {
                 .iter()
                 .any(|(_, e)| matches!(e, Event::NgcdCommunication { .. }))
         );
-        let m = &mut sys.machine.sys;
-        assert_eq!(m.controls.drive.data_frame(), Some(FIRST + 1));
-        assert_eq!(dec_read_pt(m), 2352);
-        // An armed source still owns its bytes after STAT3.
-        dec_write(m, 6, 0);
-        write(m, 0xff_0101, Size::Byte, 15);
-        read(m, 0xff_0103, Size::Byte);
+        tamper(&mut sys, |m| {
+            assert_eq!(m.controls.drive.data_frame(), Some(FIRST + 1));
+            assert_eq!(dec_read_pt(m), 2352);
+            // An armed source still owns its bytes after STAT3.
+            dec_write(m, 6, 0);
+            write(m, 0xff_0101, Size::Byte, 15);
+            read(m, 0xff_0103, Size::Byte);
+        });
         run(&mut sys, &mut exec, native + period, &mut slot);
         let pending = save_file_bytes(&mut sys);
         let mut expected = None;
@@ -549,19 +547,20 @@ fn fast_speeds_wait_for_ack_and_dma_without_losing_or_bursting_sectors() {
             if replay {
                 load_file_bytes(&mut sys, &pending).unwrap();
             }
-            let m = &mut sys.machine.sys;
-            assert_eq!(m.controls.drive.data_frame(), Some(FIRST + 1));
-            assert!(m.controls.valid(Board::Cdz, speed));
-            let mut invalid = m.controls;
-            invalid.next_data = 2 * period + 1;
-            assert!(!invalid.valid(Board::Cdz, speed));
-            invalid.next_data = period + native + CdSpeed::BUS_CYCLE;
-            assert!(!invalid.valid(Board::Cdz, speed));
-            m.controls.decoder.end_transfer();
-            let next = m.controls.next_data;
+            let next = tamper(&mut sys, |m| {
+                assert_eq!(m.controls.drive.data_frame(), Some(FIRST + 1));
+                assert!(m.controls.valid(Board::Cdz, speed));
+                let mut invalid = m.controls;
+                invalid.next_data = 2 * period + 1;
+                assert!(!invalid.valid(Board::Cdz, speed));
+                invalid.next_data = period + native + CdSpeed::BUS_CYCLE;
+                assert!(!invalid.valid(Board::Cdz, speed));
+                m.controls.decoder.end_transfer();
+                m.controls.next_data
+            });
             run(&mut sys, &mut Play, next + 1, &mut slot);
-            assert_eq!(sys.machine.sys.controls.drive.data_frame(), Some(FIRST + 2));
-            assert_eq!(sys.machine.sys.controls.next_data, next + period);
+            assert_eq!(sys.machine().controls.drive.data_frame(), Some(FIRST + 2));
+            assert_eq!(sys.machine().controls.next_data, next + period);
             let digest = hash(&mut sys);
             assert_eq!(*expected.get_or_insert(digest), digest);
         }
@@ -595,12 +594,13 @@ fn polling_guest(speed: CdSpeed, sr: u16, mask: u32, ifctrl: u8) -> System<Ngcd>
         },
     )
     .unwrap();
-    let m = &mut sys.machine.sys;
-    write(m, 0xff_0002, Size::Word, mask);
-    dec_write(m, 1, ifctrl);
-    dec_write(m, 10, 0x84);
-    let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+    tamper(&mut sys, |m| {
+        write(m, 0xff_0002, Size::Word, mask);
+        dec_write(m, 1, ifctrl);
+        dec_write(m, 10, 0x84);
+        let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
+        send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+    });
     sys
 }
 
@@ -613,7 +613,7 @@ fn chip_irq_enabled_polling_cannot_stall_behind_board_or_cpu_mask() {
             let native = Grid::CDZ_DATA_SECTOR;
             for n in 1..=2 {
                 run(&mut sys, &mut Play, n * native, &mut slot);
-                assert_eq!(sys.machine.sys.controls.next_data, n * native);
+                assert_eq!(sys.machine().controls.next_data, n * native);
                 run(&mut sys, &mut Play, n * native + 300_000, &mut slot);
                 assert_eq!(
                     sys.ngcd_ram_slice(0).unwrap()[0x800],
@@ -630,12 +630,14 @@ fn fast_sector_does_not_preempt_vblank() {
     let mut slot = sys.slot();
     let due = Grid::CDZ_DATA_SECTOR / 2;
     run(&mut sys, &mut Play, due, &mut slot);
-    let c = &mut sys.machine.sys.controls;
-    assert_eq!(c.next_data, due);
-    c.irq.set_vblank_mask(0x30);
-    c.irq.vblank();
+    tamper(&mut sys, |m| {
+        let c = &mut m.controls;
+        assert_eq!(c.next_data, due);
+        c.irq.set_vblank_mask(0x30);
+        c.irq.vblank();
+    });
     run(&mut sys, &mut Play, due + 1, &mut slot);
-    let c = &sys.machine.sys.controls;
+    let c = &sys.machine().controls;
     assert_eq!(c.drive.data_frame(), Some(FIRST));
     assert_eq!(c.next_data, due + Grid::CDZ_DATA_SECTOR / 16);
 }
@@ -647,7 +649,7 @@ fn max_polling_preserves_pt_after_stat3() {
     let interval = Grid::CDZ_DATA_SECTOR / 16;
     run(&mut sys, &mut Play, interval + 300_000, &mut slot);
     assert_eq!(sys.ngcd_ram_slice(0).unwrap()[0x800], 0x30);
-    let next = sys.machine.sys.controls.next_data;
+    let next = sys.machine().controls.next_data;
     assert!(next > 2 * interval && next < 3 * interval);
     run(&mut sys, &mut Play, next + 300_000, &mut slot);
     assert_eq!(sys.ngcd_ram_slice(0).unwrap()[0x800], 0x60);
@@ -686,31 +688,33 @@ fn fast_interrupt_delivery_requires_an_open_mask_and_finishes_decoder_dma() {
     .unwrap();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    let m = &mut sys.machine.sys;
-    dma_tests::program(m, 0xffc5, 0x800, 0, 1024);
-    for (reg, value) in [(1, 0x22), (2, 0xff), (3, 7), (4, 0x34), (5, 9), (10, 0x84)] {
-        dec_write(m, reg, value);
-    }
-    send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+    tamper(&mut sys, |m| {
+        dma_tests::program(m, 0xffc5, 0x800, 0, 1024);
+        for (reg, value) in [(1, 0x22), (2, 0xff), (3, 7), (4, 0x34), (5, 9), (10, 0x84)] {
+            dec_write(m, reg, value);
+        }
+        send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+    });
     let period = Grid::CDZ_DATA_SECTOR;
     run(&mut sys, &mut exec, period, &mut slot);
-    let m = &mut sys.machine.sys;
-    assert_eq!(m.controls.drive.data_frame(), Some(FIRST));
-    write(m, 0xff_0002, Size::Word, 0x0550);
+    tamper(&mut sys, |m| {
+        assert_eq!(m.controls.drive.data_frame(), Some(FIRST));
+        write(m, 0xff_0002, Size::Word, 0x0550);
+    });
     run(&mut sys, &mut exec, period + 1_000_000, &mut slot);
-    let c = &sys.machine.sys.controls;
+    let c = &sys.machine().controls;
     let release = c.dma.release.unwrap();
     assert!(c.next_data >= 2 * period);
     assert_eq!(sys.ngcd_ram_slice(0).unwrap()[0x804], 0x33);
     run(&mut sys, &mut exec, release, &mut slot);
-    assert_eq!(sys.machine.sys.controls.drive.data_frame(), Some(FIRST + 1));
+    assert_eq!(sys.machine().controls.drive.data_frame(), Some(FIRST + 1));
     run(
         &mut sys,
         &mut exec,
         release + period / 16 + 100_000,
         &mut slot,
     );
-    assert_eq!(sys.machine.sys.controls.drive.data_frame(), Some(FIRST + 2));
+    assert_eq!(sys.machine().controls.drive.data_frame(), Some(FIRST + 2));
 }
 
 #[test]
@@ -730,12 +734,11 @@ fn guest_backpressure_pause_drain_and_resume() {
     .unwrap();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    {
-        let m = &mut sys.machine.sys;
+    tamper(&mut sys, |m| {
         dec_write(m, 1, 0x20);
         dec_write(m, 10, 0xa4);
         send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
-    }
+    });
     let period = CdSpeed::X1_5.data_period(Board::EarlyTop);
     let mut at = period * 2;
     run(&mut sys, &mut exec, at, &mut slot);
@@ -751,12 +754,9 @@ fn guest_backpressure_pause_drain_and_resume() {
     assert!(!before_pause.is_empty());
 
     // Pause ($6) -> no further sectors publish during drain window.
-    send_obs(
-        &mut sys.machine.sys,
-        &mut exec,
-        [6, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        at,
-    );
+    tamper(&mut sys, |m| {
+        send_obs(m, &mut exec, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], at);
+    });
     let count_at_pause = exec
         .obs
         .events
@@ -774,12 +774,9 @@ fn guest_backpressure_pause_drain_and_resume() {
     assert_eq!(count_at_pause, count_after_drain);
 
     // Resume ($7) -> continues from next sequential LBA with no gap or duplicate.
-    send_obs(
-        &mut sys.machine.sys,
-        &mut exec,
-        [7, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        at,
-    );
+    tamper(&mut sys, |m| {
+        send_obs(m, &mut exec, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], at);
+    });
     at += period * 2;
     run(&mut sys, &mut exec, at, &mut slot);
     let all_lbas: Vec<u32> = exec
@@ -820,12 +817,9 @@ fn audio_only_cdda_pcm_invariant_across_speeds() {
         let mut slot = sys.slot();
         let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
         // Play track 2 (audio) at MSF 00:07:25 (frame 550 = AUDIO_START).
-        send_obs(
-            &mut sys.machine.sys,
-            &mut exec,
-            [3, 0, 0, 0, 0, 7, 2, 5, 0, 0],
-            0,
-        );
+        tamper(&mut sys, |m| {
+            send_obs(m, &mut exec, [3, 0, 0, 0, 0, 7, 2, 5, 0, 0], 0);
+        });
         let mut audio = CaptureAudio::default();
         let end = Time::ngcd(Grid::FIELD * 4);
         assert!(matches!(
@@ -852,7 +846,7 @@ fn protection_recognition_off_override_and_on_unavailable() {
         .ok()
         .unwrap();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    let resp = query_obs(&mut sys_off.machine.sys, &mut exec, 7, 0);
+    let resp = tamper(&mut sys_off, |m| query_obs(m, &mut exec, 7, 0));
     assert_eq!(resp[0], 9);
     assert_eq!(resp[1], 7);
     assert_eq!((resp[2] << 4) | resp[3], 0x02);
@@ -893,7 +887,7 @@ fn protection_recognition_off_override_and_on_unavailable() {
     .ok()
     .unwrap();
     let mut exec_ovr = Inspect::trace(Trace::default(), TableKind::Fast);
-    let resp_ovr = query_obs(&mut sys_ovr.machine.sys, &mut exec_ovr, 7, 0);
+    let resp_ovr = tamper(&mut sys_ovr, |m| query_obs(m, &mut exec_ovr, 7, 0));
     assert_eq!((resp_ovr[2] << 4) | resp_ovr[3], 0x0f);
 
     // 3) Protection On -> $00 payload + PhysicalRecognition evidence unavailable
@@ -910,7 +904,7 @@ fn protection_recognition_off_override_and_on_unavailable() {
     .ok()
     .unwrap();
     let mut exec_on = Inspect::trace(Trace::default(), TableKind::Fast);
-    let resp_on = query_obs(&mut sys_on.machine.sys, &mut exec_on, 7, 0);
+    let resp_on = tamper(&mut sys_on, |m| query_obs(m, &mut exec_on, 7, 0));
     assert_eq!((resp_on[2] << 4) | resp_on[3], 0x00);
     assert!(sys_on.ngcd_protection_status().any_evidence_unavailable());
     assert!(exec_on.obs.events.iter().any(|&(_, e)| matches!(
@@ -926,7 +920,7 @@ fn protection_recognition_off_override_and_on_unavailable() {
         .ok()
         .unwrap();
     let mut exec_top = Inspect::trace(Trace::default(), TableKind::Fast);
-    let resp_top = query_obs(&mut sys_top.machine.sys, &mut exec_top, 7, 0);
+    let resp_top = tamper(&mut sys_top, |m| query_obs(m, &mut exec_top, 7, 0));
     assert_eq!((resp_top[2] << 4) | resp_top[3], 0x00);
     assert_eq!(sys_top.ngcd_protection_status().fired_reasons, 0);
     assert!(!exec_top.obs.events.iter().any(|&(_, e)| matches!(
@@ -999,12 +993,11 @@ fn firmware_classification_builtin_rules_binding_and_unknown_evidence_fallback()
     .unwrap();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    {
-        let m = &mut sys.machine.sys;
+    tamper(&mut sys, |m| {
         dec_write(m, 1, 0x20);
         dec_write(m, 10, 0x84);
         send_obs(m, &mut exec, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
-    }
+    });
     let at = CdSpeed::Native.data_period(Board::Cdz) + 1;
     run(&mut sys, &mut exec, at, &mut slot);
     assert!(exec.obs.events.iter().any(|&(_, e)| matches!(
@@ -1069,8 +1062,8 @@ fn protection_position_index_evidence_precedence_and_on_vs_off() {
     .ok()
     .unwrap();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    send_obs(&mut sys_off.machine.sys, &mut exec, seek_lba305, 0);
-    let resp = query_obs(&mut sys_off.machine.sys, &mut exec, 2, 0);
+    tamper(&mut sys_off, |m| send_obs(m, &mut exec, seek_lba305, 0));
+    let resp = tamper(&mut sys_off, |m| query_obs(m, &mut exec, 2, 0));
     assert_eq!(
         (resp[4] << 4) | resp[5],
         0x02,
@@ -1098,8 +1091,8 @@ fn protection_position_index_evidence_precedence_and_on_vs_off() {
     .ok()
     .unwrap();
     let mut exec_on = Inspect::trace(Trace::default(), TableKind::Fast);
-    send_obs(&mut sys_on.machine.sys, &mut exec_on, seek_lba305, 0);
-    let resp_on = query_obs(&mut sys_on.machine.sys, &mut exec_on, 2, 0);
+    tamper(&mut sys_on, |m| send_obs(m, &mut exec_on, seek_lba305, 0));
+    let resp_on = tamper(&mut sys_on, |m| query_obs(m, &mut exec_on, 2, 0));
     assert_eq!((resp_on[4] << 4) | resp_on[5], 0x01);
     assert!(exec_on.obs.events.iter().any(|&(_, e)| matches!(
         e,
@@ -1135,8 +1128,8 @@ fn protection_position_index_evidence_precedence_and_on_vs_off() {
     .ok()
     .unwrap();
     let mut exec_q = Inspect::trace(Trace::default(), TableKind::Fast);
-    send_obs(&mut sys_q.machine.sys, &mut exec_q, seek_lba305, 0);
-    let resp_q = query_obs(&mut sys_q.machine.sys, &mut exec_q, 2, 0);
+    tamper(&mut sys_q, |m| send_obs(m, &mut exec_q, seek_lba305, 0));
+    let resp_q = tamper(&mut sys_q, |m| query_obs(m, &mut exec_q, 2, 0));
     assert_eq!(
         (resp_q[4] << 4) | resp_q[5],
         0x07,
@@ -1176,8 +1169,8 @@ fn protection_position_index_evidence_precedence_and_on_vs_off() {
     .ok()
     .unwrap();
     let mut exec_cue = Inspect::trace(Trace::default(), TableKind::Fast);
-    send_obs(&mut sys_cue.machine.sys, &mut exec_cue, seek_lba305, 0);
-    let resp_cue = query_obs(&mut sys_cue.machine.sys, &mut exec_cue, 2, 0);
+    tamper(&mut sys_cue, |m| send_obs(m, &mut exec_cue, seek_lba305, 0));
+    let resp_cue = tamper(&mut sys_cue, |m| query_obs(m, &mut exec_cue, 2, 0));
     assert_eq!((resp_cue[4] << 4) | resp_cue[5], 0x05);
 }
 
@@ -1269,43 +1262,45 @@ fn read_iso_record(
     .unwrap();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
-    let m = &mut sys.machine.sys;
-    if probe {
-        query_obs(m, &mut exec, 7, 0);
-    }
-    dec_write(m, 1, 0x20);
-    dec_write(m, 10, ctrl0);
-    let seconds = (lba + FIRST) / 75;
-    let frames = (lba + FIRST) % 75;
-    let digit = |n| u8::try_from(n).unwrap();
-    send_obs(
-        m,
-        &mut exec,
-        [
-            3,
+    tamper(&mut sys, |m| {
+        if probe {
+            query_obs(m, &mut exec, 7, 0);
+        }
+        dec_write(m, 1, 0x20);
+        dec_write(m, 10, ctrl0);
+        let seconds = (lba + FIRST) / 75;
+        let frames = (lba + FIRST) % 75;
+        let digit = |n| u8::try_from(n).unwrap();
+        send_obs(
+            m,
+            &mut exec,
+            [
+                3,
+                0,
+                0,
+                0,
+                digit(seconds / 10),
+                digit(seconds % 10),
+                digit(frames / 10),
+                digit(frames % 10),
+                0,
+                0,
+            ],
             0,
-            0,
-            0,
-            digit(seconds / 10),
-            digit(seconds % 10),
-            digit(frames / 10),
-            digit(frames % 10),
-            0,
-            0,
-        ],
-        0,
-    );
+        );
+    });
     run(
         &mut sys,
         &mut exec,
         CdSpeed::Native.data_period(board) + 1,
         &mut slot,
     );
-    let m = &mut sys.machine.sys;
-    let offset = usize::from(dec_read_pt(m).wrapping_add(4));
-    let payload = m.memory.ram[board::DECODER_RAM].bytes()[offset..offset + 2048]
-        .try_into()
-        .unwrap();
+    let payload = tamper(&mut sys, |m| {
+        let offset = usize::from(dec_read_pt(m).wrapping_add(4));
+        m.memory.ram[board::DECODER_RAM].bytes()[offset..offset + 2048]
+            .try_into()
+            .unwrap()
+    });
     let applied = exec.obs.events.iter().any(|&(_, event)| {
         matches!(
             event,
@@ -1441,18 +1436,17 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
                            slot: &mut Slot<NgcdMachine>,
                            at: &mut u64|
      -> u8 {
-        {
-            let m = &mut sys.machine.sys;
+        tamper(sys, |m| {
             dec_write(m, 1, 0x20);
             dec_write(m, 10, 0xa7);
             // Seek/Play LBA 10 (frame 160 = 00:02:10).
             send_obs(m, exec, [3, 0, 0, 0, 0, 2, 1, 0, 0, 0], *at);
-        }
+        });
         *at += CdSpeed::Native.data_period(Board::Cdz) + 1;
         run(sys, exec, *at, slot);
-        let pt = dec_read_pt(&mut sys.machine.sys);
+        let pt = tamper(sys, dec_read_pt);
         let off = usize::from(pt.wrapping_add(4 + 0x7ff));
-        sys.machine.sys.memory.ram[super::board::DECODER_RAM].bytes()[off]
+        sys.machine().memory.ram[super::board::DECODER_RAM].bytes()[off]
     };
 
     // 1) Positive case: recognition probed + Off -> first read applies overlay, second read does NOT.
@@ -1471,7 +1465,7 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(Trace::default(), TableKind::Fast);
     let mut at = 0u64;
-    let _ = query_obs(&mut sys.machine.sys, &mut exec, 7, 0);
+    let _ = tamper(&mut sys, |m| query_obs(m, &mut exec, 7, 0));
     assert_eq!(
         read_lba10_byte(&mut sys, &mut exec, &mut slot, &mut at),
         0x01
@@ -1495,9 +1489,9 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
     );
 
     sys.load(&mut saved_slot).unwrap();
-    assert!(sys.machine.sys.controls.decoder.boot_overlay_consumed);
+    assert!(sys.machine().controls.decoder.boot_overlay_consumed);
     load_file_bytes(&mut sys, &saved_file).unwrap();
-    assert!(sys.machine.sys.controls.decoder.boot_overlay_consumed);
+    assert!(sys.machine().controls.decoder.boot_overlay_consumed);
 
     // 2) Negative twin: Protection On does NOT modify byte.
     let mut sys_on = boot_opt(
@@ -1515,7 +1509,7 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
     let mut slot_on = sys_on.slot();
     let mut exec_on = Inspect::trace(Trace::default(), TableKind::Fast);
     let mut at_on = 0u64;
-    let _ = query_obs(&mut sys_on.machine.sys, &mut exec_on, 7, 0);
+    let _ = tamper(&mut sys_on, |m| query_obs(m, &mut exec_on, 7, 0));
     assert_eq!(
         read_lba10_byte(&mut sys_on, &mut exec_on, &mut slot_on, &mut at_on),
         0x00
@@ -1543,7 +1537,7 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
     let mut slot_bad = sys_bad.slot();
     let mut exec_bad = Inspect::trace(Trace::default(), TableKind::Fast);
     let mut at_bad = 0u64;
-    let _ = query_obs(&mut sys_bad.machine.sys, &mut exec_bad, 7, 0);
+    let _ = tamper(&mut sys_bad, |m| query_obs(m, &mut exec_bad, 7, 0));
     assert_eq!(
         read_lba10_byte(&mut sys_bad, &mut exec_bad, &mut slot_bad, &mut at_bad),
         0x00
@@ -1567,12 +1561,11 @@ fn protection_boot_record_overlay_one_shot_negative_twins_restore_and_cooked_on(
     .unwrap();
     let mut slot_c = sys_cooked.slot();
     let mut exec_c = Inspect::trace(Trace::default(), TableKind::Fast);
-    {
-        let m = &mut sys_cooked.machine.sys;
+    tamper(&mut sys_cooked, |m| {
         dec_write(m, 1, 0x20);
         dec_write(m, 10, 0x84); // DECEN | WRRQ, ECOR=0 (correction bypassed)
         send_obs(m, &mut exec_c, [3, 0, 0, 0, 0, 2, 1, 0, 0, 0], 0);
-    }
+    });
     let at_c = CdSpeed::Native.data_period(Board::Cdz) + 1;
     run(&mut sys_cooked, &mut exec_c, at_c, &mut slot_c);
     assert!(exec_c.obs.events.iter().any(|&(_, e)| matches!(

@@ -4,7 +4,18 @@
 use sha2::{Digest, Sha256};
 use top_agb_ppu::{AgbPpu, AgbPpuState};
 use top_arm::gba::{GbaCpu, GbaState};
+use top_cart::gba::cart::{
+    CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState,
+};
 use top_gb_apu::AgbApu;
+use top_gba::{
+    dma::Dma,
+    firmware::Firmware,
+    log_ports::LogPortsState,
+    sio::Sio,
+    sound::{Sound, SoundState},
+    timers::Timers,
+};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
     file::{
@@ -16,18 +27,11 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, MasterCycle,
-    System,
+    BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaStateExt,
+    MasterCycle, OWNER, System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState},
     cheats::Cheats,
-    dma::Dma,
-    firmware::Firmware,
-    log_ports::LogPortsState,
     multiboot::GbaMultibootState,
-    sio::Sio,
-    sound::{Sound, SoundState},
-    timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
@@ -425,7 +429,7 @@ impl Stateful for Machine {
         }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
-            cart.install_overlay(&self.cheats.active);
+            cart.install_overlay(self.cheats.active.rom_patches());
         }
         self.mutation_admitted = false;
     }
@@ -748,49 +752,36 @@ fn instance<T: Pod, V: Visitor>(
 pub type GbaSlot = Slot<Machine>;
 pub type GbaStateScratch = Scratch<Machine>;
 
-impl System<Gba> {
-    #[must_use]
-    pub fn gba_slot(&self) -> GbaSlot {
-        Slot::new(&self.machine, self.machine.sys.scalars())
+impl GbaStateExt for System<Gba> {
+    fn gba_slot(&self) -> GbaSlot {
+        Slot::new(self.state(), self.machine().scalars())
     }
 
-    #[must_use]
-    pub fn gba_state_scratch(&self) -> GbaStateScratch {
-        Scratch::new(self.machine.sys.scalars())
+    fn gba_state_scratch(&self) -> GbaStateScratch {
+        Scratch::new(self.machine().scalars())
     }
 
-    /// # Errors
-    /// The slot must have a compatible allocation.
-    pub fn save_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
-        top_state::save(&mut self.machine, slot)
+    fn save_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
+        self.save(slot)
     }
 
-    /// # Errors
-    /// Empty and incompatible slots leave the current cut untouched.
-    pub fn load_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
-        top_state::load(&mut self.machine, slot)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    fn load_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
+        self.load(slot)
     }
 
-    #[must_use]
-    pub const fn gba_positional_size(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn gba_positional_size(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// # Errors
-    /// Reports short buffers and provisional states.
-    pub fn save_gba_positional(
+    fn save_gba_positional(
         &self,
         out: &mut [u8],
         scratch: &mut GbaStateScratch,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// # Errors
-    /// Invalid or incompatible images leave the current cut untouched.
-    pub fn load_gba_positional(
+    fn load_gba_positional(
         &mut self,
         bytes: &[u8],
         scratch: &mut GbaStateScratch,
@@ -798,47 +789,33 @@ impl System<Gba> {
         if bytes.len() != self.gba_positional_size() {
             return Err(StateError::Envelope);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&OWNER).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                Machine::validate_cut,
+            )
+        })
     }
 
-    /// # Errors
-    /// Reports size overflow or layout errors.
-    pub fn gba_file_requirements(
+    fn gba_file_requirements(
         &self,
         scratch: &mut GbaStateScratch,
     ) -> Result<(usize, usize), Error> {
-        file_identity(
-            self.machine.sys.identity,
-            &self.machine.sys.fingerprint,
-            |id| file::buffer_requirements(&self.machine, id, scratch),
-        )
+        file_identity(self.machine().identity, &self.machine().fingerprint, |id| {
+            file::buffer_requirements(self.state(), id, scratch)
+        })
     }
 
-    /// # Errors
-    /// Reports short buffers or incompatible layouts.
-    pub fn save_gba_file(
-        &self,
-        out: &mut [u8],
-        scratch: &mut GbaStateScratch,
-    ) -> Result<usize, Error> {
-        file_identity(
-            self.machine.sys.identity,
-            &self.machine.sys.fingerprint,
-            |id| file::encode(&self.machine, id, out, scratch),
-        )
+    fn save_gba_file(&self, out: &mut [u8], scratch: &mut GbaStateScratch) -> Result<usize, Error> {
+        file_identity(self.machine().identity, &self.machine().fingerprint, |id| {
+            file::encode(self.state(), id, out, scratch)
+        })
     }
 
-    /// # Errors
-    /// Invalid images leave the current cut and dirty lineage untouched.
-    pub fn load_gba_file(
+    fn load_gba_file(
         &mut self,
         bytes: &[u8],
         scratch: &mut GbaStateScratch,
@@ -846,19 +823,12 @@ impl System<Gba> {
     ) -> Result<LoadReport, Error> {
         // The small identity records are copied separately so the decoder
         // can stage values through the mutable machine.
-        let identity = self.machine.sys.identity;
-        let fingerprint = self.machine.sys.fingerprint;
-        let report = file_identity(identity, &fingerprint, |id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                scratch,
-                directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+        let identity = self.machine().identity;
+        let fingerprint = self.machine().fingerprint;
+        self.access(&OWNER).replace_state(|machine| {
+            file_identity(identity, &fingerprint, |id| {
+                file::decode(machine, id, bytes, scratch, directory, MediaPolicy::Require)
+            })
+        })
     }
 }

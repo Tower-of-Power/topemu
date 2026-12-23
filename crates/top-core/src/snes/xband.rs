@@ -313,7 +313,7 @@
 //! \[5] Tower of Power, [MD XBAND][md], `crates/top-cart/src/xband.rs:47–196,290–308,675–800`,
 //! `crates/top-cart/src/mapper.rs:916–928` and [HACK-0022][hack].
 //!
-//! \[6] Tower of Power, [SNES system][sys], `crates/top-core/src/snes/sys.rs:524–531`
+//! \[6] Tower of Power, [SNES system][sys], `crates/top-snes/src/sys.rs:524–531`
 //! and [SNES CPU][cpu], `crates/top-w65c816/src/lib.rs:132–149,606–620`.
 //!
 //! \[7] Martin Korth and skaman, [NESdev, “X-Band Game Titles – Need Help on Checksums”](https://forums.nesdev.org/viewtopic.php?t=11458),
@@ -354,7 +354,7 @@
 //! gameplay support list (modern service).
 //!
 //! \[17] Tower of Power, [SNES NEC DSP and SETA specification][dsp],
-//! `crates/top-core/src/snes/chips/nec_dsp.rs:106–129,358–366`.
+//! `crates/top-snes/src/chips/nec_dsp.rs:106–129,358–366`.
 //!
 //! [U-3060]: ../../../../docs/unknowns/U-3060-snes-xband-decode-reset.md
 //! [U-3061]: ../../../../docs/unknowns/U-3061-snes-xband-exceptions.md

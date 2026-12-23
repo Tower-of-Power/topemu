@@ -4,14 +4,14 @@ component: "Expansion port"
 question: "How do `EXPAND` (pin 24) sense, shared `/IRQ` (pin 26), and `SL-IN`/`SR-IN` Soundlink analogue mixing gains behave across retail boards?"
 impact: low
 impact_note: "interface contract for S-SNES-BSX-ST (#918) and offline Satellaview (#935)."
-filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+filed_from: "[SNES system specification](../../crates/top-snes/src/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1596 — Expansion port EXPAND sense, /IRQ sharing, and Soundlink analogue audio mixing
 
 - System — `snes`
 - Impact — low
-- Source keys and contract — [SNES system specification](../../crates/top-core/src/snes/sys.rs), S-SNES-SYS #865, M-SNES epic #651, S-SNES-BSX-ST #918
+- Source keys and contract — [SNES system specification](../../crates/top-snes/src/sys.rs), S-SNES-SYS #865, M-SNES epic #651, S-SNES-BSX-ST #918
 
 ## Question
 

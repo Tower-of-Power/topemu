@@ -13,9 +13,6 @@ pub enum Foreign {
     NotCartridge,
     Firmware,
     InvalidImage(ImageError),
-    UnsupportedExtension {
-        extension: &'static str,
-    },
     Archive(&'static str),
     MegaCdDisc,
     /// A `.cue`, `.m3u` or `.chd`: a disc, or a description of one.
@@ -41,8 +38,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "atr", "xfd", "atx", "cas", "xex", "obx", "exe",
-    "com",
+    "sgx", "gba", "agb", "mb", "j64", "jag",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -121,7 +117,6 @@ impl From<MdEvidenceError> for Foreign {
 /// # Errors
 /// Returns the identified reason when the file is not a Mega Drive cartridge.
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
-    unsupported_a8_extension(name)?;
     let hints = a7800::hints(head, len);
     if matches!(hints.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(Foreign::Firmware);
@@ -132,17 +127,11 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     if known_board(head, len) {
         return Ok(None);
     }
-    if let Some(family) = a8_family_header(name, head, len) {
+    if let Some(family) = cart_header_family(name, head, len) {
         return Err(Foreign::OtherSystem(family.label()));
-    }
-    if a8_media_extension(name).is_some() {
-        return Err(Foreign::OtherSystem(Family::Atari8Bit.label()));
     }
     if a5200_extension(name) {
         return Err(Foreign::OtherSystem(Family::Atari5200.label()));
-    }
-    if name.has_extension("car") {
-        return Err(Foreign::OtherSystem("Atari 5200 or Atari 8-bit"));
     }
     if gba_extension(name) {
         return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
@@ -476,9 +465,6 @@ impl core::fmt::Display for FamilyError {
             Self::AmbiguousAtari => {
                 out.write_str("Choose a cartridge system for this possible Atari image.")
             }
-            Self::Foreign(Foreign::UnsupportedExtension { extension }) => {
-                write!(out, "Unsupported extension: .{extension}")
-            }
             Self::Foreign(reason) => write!(out, "Unidentified cartridge: {reason:?}"),
         }
     }
@@ -525,9 +511,8 @@ pub struct FamilyCandidates {
     a7800_footer: bool,
     md_error: Option<MdEvidenceError>,
     gba_explicit_name: bool,
-    atari8_header: Option<Family>,
-    shared_atari_raw: bool,
-    shared_cart_extension: bool,
+    /// The family named by a `CART` envelope, for either Atari cartridge line.
+    cart_header: Option<Family>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -561,16 +546,6 @@ impl FamilyCandidates {
         self.known_md_board
     }
 
-    /// The Atari 5200 and A8 routes for a shared raw size or envelope suffix.
-    #[must_use]
-    pub const fn shared_atari_candidates(self) -> &'static [Family] {
-        if self.atari8_header.is_none() && (self.shared_atari_raw || self.shared_cart_extension) {
-            &[Family::Atari5200, Family::Atari8Bit]
-        } else {
-            &[]
-        }
-    }
-
     /// Select a host while retaining the SMS payload family for the converter.
     ///
     /// # Errors
@@ -581,14 +556,8 @@ impl FamilyCandidates {
         pbc: bool,
     ) -> Result<CartridgeLaunch, FamilyError> {
         let payload = if pbc {
-            if let Some(family) = self.atari8_header {
+            if let Some(family) = self.cart_header {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem(family.label())));
-            }
-            if self.shared_cart_extension {
-                let resolved = self.resolve(FamilyChoice::Auto)?;
-                return Err(FamilyError::Foreign(Foreign::OtherSystem(
-                    resolved.family.label(),
-                )));
             }
             let foreign = [
                 (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
@@ -801,17 +770,6 @@ impl FamilyCandidates {
         {
             return Err(FamilyError::AmbiguousAtari);
         }
-        if choice == FamilyChoice::Auto
-            && (self.shared_cart_extension
-                || self.shared_atari_raw
-                    && legacy == Err(FamilyError::Foreign(Foreign::NotCartridge)))
-            && legacy.is_err()
-        {
-            return Err(FamilyError::Ambiguous {
-                first: Family::Atari5200,
-                second: Family::Atari8Bit,
-            });
-        }
         legacy.map(|mut resolution| {
             resolution.conflicting_hints |= self.a7800.is_some();
             resolution
@@ -822,16 +780,15 @@ impl FamilyCandidates {
         let a8 = Family::Atari8Bit;
         let (family, provenance) = match choice {
             FamilyChoice::Explicit(family) if family == a8 => (family, FamilyProvenance::Explicit),
-            FamilyChoice::Auto => match (self.atari8_header, self.extension, self.declaration) {
-                (Some(header), _, _) => (header, FamilyProvenance::Header),
-                (_, Some(family), _) if family == a8 => (family, FamilyProvenance::Extension),
-                (_, _, Some(family)) if family == a8 => (family, FamilyProvenance::Declaration),
+            FamilyChoice::Auto => match (self.cart_header, self.declaration) {
+                (Some(header), _) => (header, FamilyProvenance::Header),
+                (_, Some(family)) if family == a8 => (family, FamilyProvenance::Declaration),
                 _ => return Ok(None),
             },
             FamilyChoice::Explicit(_) => return Ok(None),
         };
         let mut conflicts = [
-            self.atari8_header,
+            self.cart_header,
             self.extension,
             self.declaration,
             self.strong_family_hint(),
@@ -1517,64 +1474,7 @@ impl FamilyCandidates {
     }
 }
 
-/// Non-cartridge formats routed to the Atari 8-bit family.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum A8MediaFormat {
-    Atr,
-    Xfd,
-    Atx,
-    Cas,
-    Xex,
-}
-
-/// Identify Atari 8-bit SIO media or executable format from name and prefix.
-/// Format recognition leaves geometry and payload validation to the loader.
-///
-/// # Errors
-/// Returns the canonical extension for a known excluded format.
-pub fn identify_a8_media(
-    name: FileName<'_>,
-    head: &[u8],
-    len: u64,
-) -> Result<Option<A8MediaFormat>, Foreign> {
-    use A8MediaFormat::{Atr, Atx, Cas, Xex, Xfd};
-    unsupported_a8_extension(name)?;
-    let extension = a8_media_extension(name);
-    let kind = if extension == Some(Xfd) {
-        Some(Xfd)
-    } else if head.starts_with(b"\xff\xff") {
-        Some(Xex)
-    } else if head.starts_with(b"AT8X") {
-        Some(Atx)
-    } else if head.starts_with(b"\x96\x02") {
-        Some(Atr)
-    } else if head.starts_with(b"FUJI") {
-        Some(Cas)
-    } else if extension == Some(Atr) && len != 0 && len % 128 == 0 {
-        Some(Xfd)
-    } else {
-        extension
-    };
-    Ok(kind)
-}
-
-fn a8_media_extension(name: FileName<'_>) -> Option<A8MediaFormat> {
-    use A8MediaFormat::{Atr, Atx, Cas, Xex, Xfd};
-    [
-        ("atr", Atr),
-        ("xfd", Xfd),
-        ("atx", Atx),
-        ("cas", Cas),
-        ("xex", Xex),
-        ("obx", Xex),
-        ("exe", Xex),
-        ("com", Xex),
-    ]
-    .into_iter()
-    .find_map(|(ext, kind)| name.has_extension(ext).then_some(kind))
-}
-
-fn a8_raw_name(name: FileName<'_>) -> bool {
+fn cart_raw_name(name: FileName<'_>) -> bool {
     name.extension.is_none() || name.has_extension("bin") || name.has_extension("rom")
 }
 
@@ -1595,34 +1495,12 @@ fn cart_family(head: &[u8], len: u64) -> Option<Family> {
     )
 }
 
-fn a8_family_header(name: FileName<'_>, head: &[u8], len: u64) -> Option<Family> {
-    if name.has_extension("car") || a8_raw_name(name) {
-        if let Some(family) = cart_family(head, len) {
-            return Some(family);
-        }
-        // Unnamed XEX starts with the same two bytes as some padded ROMs.
-        // Leave that case to the executable extension or a media-kind choice.
-        if head.starts_with(b"AT8X") || head.starts_with(b"\x96\x02") || head.starts_with(b"FUJI") {
-            return Some(Family::Atari8Bit);
-        }
+fn cart_header_family(name: FileName<'_>, head: &[u8], len: u64) -> Option<Family> {
+    if name.has_extension("car") || cart_raw_name(name) {
+        cart_family(head, len)
+    } else {
+        None
     }
-    None
-}
-
-fn a8_shared_raw_size(len: u64) -> bool {
-    matches!(
-        len,
-        0x1000 | 0x2000 | 0x4000 | 0x8000 | 0xa000 | 0x1_0000 | 0x2_0000 | 0x4_0000 | 0x8_0000
-    )
-}
-
-fn unsupported_a8_extension(name: FileName<'_>) -> Result<(), Foreign> {
-    for extension in ["pro", "dcm", "scp", "flux", "raw"] {
-        if name.has_extension(extension) {
-            return Err(Foreign::UnsupportedExtension { extension });
-        }
-    }
-    Ok(())
 }
 
 fn gba_extension(name: FileName<'_>) -> bool {
@@ -1630,7 +1508,7 @@ fn gba_extension(name: FileName<'_>) -> bool {
 }
 
 fn a5200_extension(name: FileName<'_>) -> bool {
-    name.has_extension("a52")
+    name.has_extension("a52") || name.has_extension("car")
 }
 
 fn jaguar_extension(name: FileName<'_>) -> bool {
@@ -1644,8 +1522,6 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::Atari2600)
             } else if a5200_extension(name) {
                 Some(Family::Atari5200)
-            } else if a8_media_extension(name).is_some() {
-                Some(Family::Atari8Bit)
             } else if ext.eq_ignore_ascii_case("a78") {
                 Some(Family::Atari7800)
             } else if ext.eq_ignore_ascii_case("32x") {
@@ -1704,7 +1580,6 @@ pub fn identify_family(
     len: u64,
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
-    unsupported_a8_extension(name).map_err(FamilyError::Foreign)?;
     let a7800 = a7800::hints(head, len);
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
@@ -1757,15 +1632,14 @@ pub fn identify_family(
     {
         extension = Some(Family::Lynx);
     }
+    // `.car` names the 5200 unless the envelope says which line it is for.
+    let cart_header = cart_header_family(name, head, len);
+    if cart_header.is_some() && name.has_extension("car") {
+        extension = None;
+    }
     Ok(FamilyCandidates {
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
-        atari8_header: a8_family_header(name, head, len),
-        shared_atari_raw: a8_raw_name(name)
-            && a8_shared_raw_size(len)
-            && head
-                .first()
-                .is_some_and(|first| head.iter().any(|byte| byte != first)),
-        shared_cart_extension: name.has_extension("car"),
+        cart_header,
         extension,
         sega_header,
         md_header,

@@ -545,7 +545,7 @@ fn named_raster_profiles_have_the_expected_exceptional_lines() {
 
     let field_len = |board, interlace| {
         let mut raster = Raster::cold();
-        raster.write(0x2133, u8::from(interlace));
+        raster.setini = u8::from(interlace);
         let mut fields = [0; 2];
         for duration in &mut fields {
             let field = raster.field;

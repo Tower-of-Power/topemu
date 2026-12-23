@@ -1,0 +1,6 @@
+# Containers of the multi-machine bench (ADR-0040 §2.10): magic number, version
+# and XXH64 of the layout string in crates/top-workbench/src/{file,movie}.rs.
+# Append only, checked with the other rows by tools/check_schema_history.py.
+# No machine state has a chunk with these names.
+544f5042 1 042e9679ee1beeab
+544f504d 1 e56b6e8e37eb46b8

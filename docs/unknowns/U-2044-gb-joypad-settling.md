@@ -21,7 +21,7 @@ Programs often insert repeated P1 reads before using the result. Homebrew that s
 
 ## What the references say
 
-[R-SYS joypad](../../crates/top-core/src/gb/joypad.rs) notes 1–4 cite Pan Docs for the matrix and settling warning. SameBoy uses separate DMG and MGB select delays and immediate settling on CGB and SGB (single-source (SameBoy)). mGBA computes the falling edges from the polled matrix. The SM83 STOP path and the IME-dependent corner are tracked in U-2000.
+[R-SYS joypad](../../crates/top-gb/src/joypad.rs) notes 1–4 cite Pan Docs for the matrix and settling warning. SameBoy uses separate DMG and MGB select delays and immediate settling on CGB and SGB (single-source (SameBoy)). mGBA computes the falling edges from the polled matrix. The SM83 STOP path and the IME-dependent corner are tracked in U-2000.
 
 ## How it could be settled
 

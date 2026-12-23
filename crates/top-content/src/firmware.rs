@@ -454,7 +454,9 @@ impl Slot {
         }
     }
 
-    const fn is_a8(self) -> bool {
+    /// A role of the Atari 8-bit family, which has no machine to launch yet.
+    #[must_use]
+    pub const fn is_a8(self) -> bool {
         matches!(
             self,
             Self::A8EarlyOs
@@ -1373,7 +1375,7 @@ impl Folder {
         allow_c2: bool,
     ) -> Result<(top_core::S32xCdFirmware, Dump), S32xCdFirmwareError> {
         use S32xCdFirmwareError::{InvalidDump, Missing, UnsupportedBoard};
-        let region = CdRegion::from_board(board).ok_or(UnsupportedBoard)?;
+        let region = top_core::cd_region_from_board(board).ok_or(UnsupportedBoard)?;
         let resolve = |slot| {
             self.resolve(slot, override_path(slot).as_deref(), None)
                 .ok_or(Missing(slot))

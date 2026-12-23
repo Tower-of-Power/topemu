@@ -672,13 +672,13 @@ canonical ordering or projection require a versioned decision.
 [3DO]: 0026-3do-family.md
 [Atari Lynx]: 0027-atari-lynx-family.md
 [CPU]: ../../crates/top-w65c816/src/lib.rs
-[5A22]: ../../crates/top-core/src/snes/board.rs
+[5A22]: ../../crates/top-snes/src/board.rs
 [PPU]: ../../crates/top-sppu/src/lib.rs
 [S-SMP]: ../../crates/top-spc700/src/lib.rs
 [S-DSP]: ../../crates/top-sdsp/src/lib.rs
 [cartridge resolution]: ../../crates/top-cart/src/snes/mod.rs
-[cartridge bus]: ../../crates/top-core/src/snes/cart.rs
-[system rows]: ../../crates/top-core/src/snes/sys.rs
+[cartridge bus]: ../../crates/top-snes/src/cart.rs
+[system rows]: ../../crates/top-snes/src/sys.rs
 [Domain tags]: ../../crates/top-time/src/lib.rs
 [AV tags]: ../../crates/top-bus/src/av.rs
 [guest CPU types]: ../../crates/top-bus/src/guest.rs

@@ -38,8 +38,36 @@ use crate::{
         Composition, DebugHistory, Execution, Pass, ResourceTable, RunMark, flatten, site_order,
         take_ties,
     },
-    profile::{Hooks, Stage},
+    profile::{Callbacks, Hooks, Stage},
 };
+
+/// Profiling of the PC Engine scheduler.
+trait PceHooks: Exec {
+    #[inline]
+    fn pce_hooks(&self) -> impl Hooks + '_ {
+        self.run_hooks()
+    }
+}
+impl<X: Exec> PceHooks for X {}
+
+/// The PC Engine spelling of [`Inspect::with_profiling`].
+pub trait PceInspectExt {
+    /// Attach host profiling to a PC Engine command.
+    fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R;
+}
+impl<O: Observer> PceInspectExt for Inspect<O> {
+    fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_profiling(callbacks, run)
+    }
+}
 
 impl Composition for Pce {
     type Machine = Machine;
@@ -358,7 +386,8 @@ impl Machine {
                 _ => None,
             };
             if due {
-                self.devices.video.service_raster(at, sink, observe, pac)
+                let line = pac.map(|pac| move |raster| pac.line(raster));
+                self.devices.video.service_raster(at, sink, observe, line)
             } else {
                 (None, [0; 2])
             }
