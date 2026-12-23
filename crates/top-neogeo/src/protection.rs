@@ -208,7 +208,7 @@ const fn pro_ct0_parallel_input(addr: u32, data: u16) -> u32 {
 
 /// `PRO-CT0` (`ALPHA-8921`, `SNK-9201`) challenge-response security mode
 /// (S-NG-PROT R4, quirks 39–43, U-2435).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProCt0 {
     sr: u32,
     load: bool,
@@ -222,6 +222,12 @@ pod_struct!(ProCt0 {
     3 => even: bool,
     4 => h: bool,
 });
+
+impl Default for ProCt0 {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
 
 impl ProCt0 {
     /// Power-on state: shift register and input pins all zero (quirk 39).
@@ -365,7 +371,7 @@ pod_enum!(Kof98OverlayState: u8 {
 
 /// KOF98 `$000100..=$000103` header overlay device (S-NG-PROT R3, quirks 36–38,
 /// U-2434).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Kof98Overlay {
     state: Kof98OverlayState,
 }
@@ -373,6 +379,12 @@ pub struct Kof98Overlay {
 pod_struct!(Kof98Overlay {
     1 => state: Kof98OverlayState,
 });
+
+impl Default for Kof98Overlay {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
 
 impl Kof98Overlay {
     /// First overlaid fixed-window byte address.
@@ -437,7 +449,7 @@ impl Kof98Overlay {
 }
 
 /// Metal Slug X serial protection device (S-NG-PROT R5, quirks 44–48, U-2436).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MslugxSerial {
     command: u16,
     counter: u16,
@@ -449,6 +461,12 @@ pod_struct!(MslugxSerial {
     2 => counter: u16,
     3 => workram_hack_fired: bool,
 });
+
+impl Default for MslugxSerial {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
 
 impl MslugxSerial {
     /// First byte of the protection port range in `$200000..=$2FFFEF`.
@@ -1159,7 +1177,7 @@ impl PvcDevice {
 /// time; inactive devices remain at their power-on state and [`Self::valid_for`]
 /// enforces that invariant on state restore. `NEO-PVC`'s 8 KiB volatile RAM
 /// lives in the slot's `NCS0` memory block key 1 in `top-core`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProtectionState {
     pub pro_ct0: ProCt0,
     pub kof98: Kof98Overlay,

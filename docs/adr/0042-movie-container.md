@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
-- Status: Accepted
+- Status: Accepted. Amended 2026-12-23 in §2.3: no section count, and in §2.4:
+  the class of an option's value
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
   2026-12-23 after one read-only review, confirming decisions 3, 13 and 14
-  of §6. Implementation threads are launched from §4. §2.3 is amended in
-  place (2026-12-23): no section count
+  of §6. Implementation threads are launched from §4
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md) §3.6 and §7,
   [ADR-0003](0003-state-model.md) §5.4, §6.3, §7 and §10,
   [ADR-0005](0005-presentation-enhancement-integrity.md) §6, §8 and §10,
@@ -462,6 +462,23 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     packs. An option without a class is a defect of its schema; the step that
     lands the list gives every hack option a class (configuration at its
     default, machine-altering away from it, as ADR-0005 §8.2 says).
+
+    Amendment, guardian decision of 2026-12-23. The class of an option's row
+    is that of the value in use, from the class its schema gives the option:
+
+    | Class in the schema | At its default | Away from it |
+    |---|---|---|
+    | content, configuration, final presentation | the same | the same |
+    | machine-altering | configuration | machine-altering |
+    | informed presentation | final presentation | informed presentation |
+    | none | configuration | machine-altering |
+
+    An informed option at its default shows the native picture, so it neither
+    binds a replay nor refuses a claim. An option without a class fails
+    closed. A class that the report raises and no row explains, such as that
+    of a debugger write, is listed as a row with the id `unlisted:<class>`
+    (`unlisted:machine-altering`, for example), kind 1, value `on`, not at
+    its default. The list so never admits what the report refuses.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal

@@ -18,6 +18,13 @@
 //!    the bus and the protection latch remains writable with the master off.
 //! 3. `DxROM` implements only the `$8000` pair, with narrower bank registers
 //!    and fixed layout. Four-screen boards use the PPU's selected CIRAM window.
+//! 4. Mapper 206.1 is the Namcot `3407`, `3417` and `3451` boards. They carry the
+//!    same chip as `DxROM` and 32 KiB of PRG-ROM, with PRG A13 and A14 wired
+//!    straight to the CPU. PRG-ROM is not banked: page n of the ROM answers at
+//!    $8000 + n × $2000. The chip still accepts writes to bank registers 6 and 7,
+//!    and they select nothing. CHR banking, mirroring by pads, and the missing
+//!    IRQ and PRG-RAM are those of `DxROM` (`consensus`, references 1 to 3).
+//!    Any other PRG-ROM size is refused.
 //!
 //! Known unknowns are the exact M2 phase and double-reload glitch (U-1141),
 //! `MMC6` disabled-half readback (U-1142), and silicon power-on state (U-1146,
@@ -27,6 +34,18 @@
 //! and consensus, except the Mesen2 choices noted in U-1141 and U-1142).
 //! Stage 1 source references include Mesen2 `MMC3.h:142-175,215-250,298-334`,
 //! `McAcc.h:22-52`, and ares `namco-118.cpp:52-70`.
+//!
+//! For mapper 206.1:
+//!
+//! 1. `NESdev` wiki, iNES Mapper 206, section "Submappers", revision 23830,
+//!    <https://www.nesdev.org/wiki/INES_Mapper_206>.
+//! 2. `NESdev` wiki, NES 2.0 submappers, section "206: 1", revision 24451,
+//!    <https://www.nesdev.org/wiki/NES_2.0_submappers>.
+//! 3. `NESdev` wiki, `DxROM`, table of Namco boards, revision 1989,
+//!    <https://www.nesdev.org/wiki/DxROM>.
+//!
+//! Provenance of the mapper 206.1 text and code: written by Claude Opus 5.6 from
+//! these three public documents. No emulator source was opened.
 
 #![deny(clippy::float_arithmetic)]
 
@@ -59,12 +78,20 @@ pub enum Mmc3Revision {
     Alternate = 4,
     /// Mapper 206, `DxROM`/Namco 108.
     DxRom = 5,
+    /// Mapper 206.1, the `DxRom` chip on a board with unbanked 32 KiB PRG-ROM.
+    DxRomFixed = 6,
 }
 
 impl Mmc3Revision {
+    /// Whether the chip is a Namco 108: bank registers only, no IRQ or PRG-RAM.
+    #[must_use]
+    pub const fn is_namco108(self) -> bool {
+        matches!(self, Self::DxRom | Self::DxRomFixed)
+    }
+
     const fn select_mask(self) -> u8 {
         match self {
-            Self::DxRom => 0x07,
+            Self::DxRom | Self::DxRomFixed => 0x07,
             Self::Mmc6 => 0xe7,
             _ => 0xc7,
         }
@@ -72,14 +99,14 @@ impl Mmc3Revision {
 
     const fn protect_mask(self) -> u8 {
         match self {
-            Self::DxRom => 0,
+            Self::DxRom | Self::DxRomFixed => 0,
             Self::Mmc6 => 0xf0,
             _ => 0xc0,
         }
     }
 
     const fn bank_mask(self, register: usize) -> u8 {
-        let dxrom = matches!(self, Self::DxRom);
+        let dxrom = self.is_namco108();
         match (register, dxrom) {
             (0 | 1, true) => 0x3e,
             (0 | 1, false) => 0xfe,
@@ -232,7 +259,7 @@ impl Mmc3State {
         value: u8,
     ) {
         let register = addr & 0xe001;
-        if revision == Mmc3Revision::DxRom && register >= 0xa000 {
+        if revision.is_namco108() && register >= 0xa000 {
             return;
         }
         match register {
@@ -279,7 +306,7 @@ impl Mmc3State {
     }
 
     pub(super) fn observe_a12(&mut self, revision: Mmc3Revision, addr14: u16) {
-        if revision == Mmc3Revision::DxRom {
+        if revision.is_namco108() {
             return;
         }
         let high = addr14 & 0x1000 != 0;
@@ -355,10 +382,11 @@ impl Mmc3Board {
     }
 
     fn validate_geometry(config: Mmc3Config, prg: usize, chr: usize) -> Result<(), Mmc3LoadError> {
-        let dxrom = config.revision == Mmc3Revision::DxRom;
+        let dxrom = config.revision.is_namco108();
         let (prg_limit, chr_limit) = if dxrom { (16, 64) } else { (64, 256) };
         if !(4 * PRG_BANK_BYTES..=prg_limit * PRG_BANK_BYTES).contains(&prg)
             || prg % (PRG_BANK_BYTES) != 0
+            || (config.revision == Mmc3Revision::DxRomFixed && prg != 4 * PRG_BANK_BYTES)
         {
             return Err(Mmc3LoadError::PrgRom);
         }
@@ -367,7 +395,7 @@ impl Mmc3Board {
         }
         let prg_ram = config.prg_ram_len;
         let valid_prg_ram = match config.revision {
-            Mmc3Revision::DxRom => prg_ram == 0,
+            Mmc3Revision::DxRom | Mmc3Revision::DxRomFixed => prg_ram == 0,
             Mmc3Revision::Mmc6 => prg_ram == MMC6_RAM_BYTES,
             _ => prg_ram <= PRG_BANK_BYTES,
         };
@@ -480,7 +508,7 @@ impl Mmc3Board {
             || (!self.fixed_mirroring() && state.mirroring == Mirroring::FourScreen as u8)
             || (revision != Mmc3Revision::McAcc && state.prescaler != 0)
             || (revision == Mmc3Revision::McAcc && state.a12_low_edges != 0)
-            || (revision == Mmc3Revision::DxRom
+            || (revision.is_namco108()
                 && (state.signals | state.irq_counter | state.irq_latch | state.a12_low_edges) != 0)
         {
             return Err(StateError::InvalidScalar);
@@ -499,11 +527,13 @@ impl Mmc3Board {
     }
 
     fn fixed_mirroring(&self) -> bool {
-        self.config.revision == Mmc3Revision::DxRom
-            || self.config.mirroring == Mirroring::FourScreen
+        self.config.revision.is_namco108() || self.config.mirroring == Mirroring::FourScreen
     }
 
     fn prg_offset(&self, addr: u16) -> usize {
+        if self.config.revision == Mmc3Revision::DxRomFixed {
+            return usize::from(addr & 0x7fff);
+        }
         let count = self.prg_rom.len() / PRG_BANK_BYTES;
         let bank = self.state.prg_bank(usize::from((addr >> 13) & 3), count);
         bank * PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
@@ -623,7 +653,7 @@ impl NesBoardTrait for Mmc3Board {
     fn tick_m2(&mut self, _m2_cycle: u64) {
         if !matches!(
             self.config.revision,
-            Mmc3Revision::DxRom | Mmc3Revision::McAcc
+            Mmc3Revision::DxRom | Mmc3Revision::DxRomFixed | Mmc3Revision::McAcc
         ) {
             self.state.tick_a12_low();
         }
