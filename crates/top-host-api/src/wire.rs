@@ -451,12 +451,14 @@ tagged!(a8::Input {
     4 Paddles(input);
     5 Joystick(input);
     6 Attach { port, device };
+    7 LightGun(input);
 });
 
 tagged!(a8::Controller {
     1 Empty;
     2 Joystick;
     3 Paddles;
+    4 LightGun;
 });
 
 tagged!(a8::Key {
@@ -499,6 +501,7 @@ records! {
     TrackballInput { delta, buttons }
     a5200::ControllerInput { port, axes, keys, lower_fire, upper_fire }
     a8::PaddleInput { port, positions, buttons }
+    a8::LightGunInput { port, x, y, offscreen, trigger }
     a8::JoystickInput { port, up, down, left, right, trigger }
 }
 

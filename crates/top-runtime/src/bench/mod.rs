@@ -51,13 +51,18 @@ use crate::{
     thread_priority,
 };
 
+mod gb_phone;
 mod history;
 mod input;
 mod port;
+// The stage moves its seats onto workers in the next cut of #2078.
+#[cfg_attr(not(test), allow(dead_code))]
+mod resident;
 mod seat;
 mod slots;
 mod stage;
 
+pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
 
 use seat::FieldSeat;
@@ -74,6 +79,11 @@ pub struct BenchOptions {
     pub record: bool,
     /// How far back the whole bench can be rewound. Zero turns it off.
     pub rewind_seconds: u32,
+    /// Let machines that stand at the same instant begin their turns together
+    /// (ADR-0040 §2.12.1). Off takes one turn at a time. No state, log or
+    /// picture depends on it. It is not used while the bench is paused or a
+    /// debugger step is under way, so those take exactly one turn.
+    pub early_starts: bool,
 }
 
 impl Default for BenchOptions {
@@ -85,6 +95,7 @@ impl Default for BenchOptions {
             balance: Balance::default(),
             record: false,
             rewind_seconds: PlaybackConfig::default().rewind_seconds,
+            early_starts: false,
         }
     }
 }
@@ -120,6 +131,8 @@ pub enum BenchCommand {
     /// Start the history over with this length. Zero turns it off.
     SetRewindSeconds(u32),
     SetBalance(Balance),
+    /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
+    SetEarlyStarts(bool),
     SetAudioBufferTarget(AudioBufferTarget),
     /// Encode the whole bench. The reply is [`BenchReply::State`].
     Save,

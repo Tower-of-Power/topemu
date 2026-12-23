@@ -1443,11 +1443,16 @@ impl MdMachine {
         {
             return Err(crate::SubmitError::Invalid);
         }
+        // The converter reads both sockets as Master System pad groups: only
+        // the two pads it supports may be exchanged while it runs.
         if self.config.is_pbc()
-            && matches!(
-                event,
-                top_io::Event::Attach(_) | top_io::Event::EaAttach { .. }
-            )
+            && match event {
+                top_io::Event::Attach(a) => {
+                    !matches!(a.kind, top_io::Accessory::SmsPad | top_io::Accessory::Pad3)
+                }
+                top_io::Event::EaAttach { .. } => true,
+                _ => false,
+            }
         {
             return Err(crate::SubmitError::Invalid);
         }
@@ -1658,7 +1663,14 @@ impl MdMachine {
     ) -> u64 {
         let rv = window.map.aden && window.map.rv;
         self.with_adapter(exec, from, rv, |island, chips, exec| {
-            let mut devices = super::adapter::Devices32x::<DIRECT, PRO> { chips, window };
+            let mut devices = super::adapter::Devices32x::<DIRECT, PRO> {
+                chips,
+                slot: super::adapter::AdapterEdge {
+                    window,
+                    slot: crate::x32::map::CartridgeSlot::Inserted,
+                },
+                expansion: super::attached::NoExpansion,
+            };
             super::scheduler::Runtime::new(island, &mut devices, exec, from).run_window::<DIRECT>()
         })
     }
@@ -2614,6 +2626,11 @@ impl System<Md> {
 
     /// Run an exclusive interval, then lend its canonical pixels and PCM
     /// to the supplied sinks. Consecutive calls can append to a `FieldWriter`.
+    ///
+    /// A run that stops before its target (an observer stop, a device stop,
+    /// unknown hardware or a media fault) lends what it produced up to its
+    /// cut, and the next call continues the same field. Only a refused run
+    /// lends nothing. The machine never depends on the sinks.
     pub fn run_with_sinks<X: Exec>(
         &mut self,
         exec: &mut X,

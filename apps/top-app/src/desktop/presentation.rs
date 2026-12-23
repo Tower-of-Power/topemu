@@ -5,7 +5,7 @@ use top_host_api::Ratio;
 use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
 use top_runtime::{PacingMode, input, vsync_interval};
-use top_ui::{UiFrame, game_list::GameId};
+use top_ui::{UiEvent, UiFrame, game_list::GameId};
 
 use super::Desktop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -343,6 +343,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        // The rate the runtime was told, so only while the lock is granted.
+        self.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);
         match self
             .presenter
             .draw(size, rect, frame, vsync, Some(&self.clock), None)
@@ -401,11 +403,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The acknowledgement is dropped with the game it belongs to. One that
     /// the core no longer waits for (pause, load, a pacing change) is ignored
     /// there by its ticket.
-    pub(super) fn release_present(&mut self) {
+    ///
+    /// `events` are the pump's. A light gun's aim is published by the layout,
+    /// which comes too late for this field, so it follows the pointer here.
+    pub(super) fn release_present(&mut self, events: &[UiEvent]) {
         let Some(held) = self.held_present.take() else {
             return;
         };
         if let Some(game) = self.game.as_ref().filter(|game| game.id == held.game) {
+            if let Some(aim) = self.gun_presses.moved(events)
+                && !self.ui_owns_input()
+            {
+                self.input.set_gun(Some(aim));
+            }
             // This fails only when the core thread has ended, for example on
             // a damaged state load sent after the swap. It waits for nothing
             // then, and its own event reports it.

@@ -2079,8 +2079,18 @@ impl Devices<3> for Chips {
                 .unwrap()
                 .advance_to(Time::md(at));
         }
-        let _vdp = hooks.scope(Stage::Vdp);
-        hooks.work(Stage::Vdp, 1);
+        // The VDP has work at a dot edge and while a DMA asks for, holds or
+        // uses the bus. An edge that only clocks the SVP, the ports or a
+        // cartridge device is not counted as VDP work; the checks below
+        // still run there and find nothing to do.
+        let vdp_edge = self.console.timing.next_dot == at
+            || self.console.vdp.bus_request()
+            || self.console.timing.dma.held
+            || self.console.timing.dma.request.is_some();
+        let _vdp = vdp_edge.then(|| hooks.scope(Stage::Vdp));
+        if vdp_edge {
+            hooks.work(Stage::Vdp, 1);
+        }
         if !self.slot.has_converter()
             && self.console.vdp.bus_request()
             && !self.console.timing.dma.held

@@ -667,6 +667,7 @@
 
 pub mod bus;
 pub mod evidence;
+pub mod extra_sprites;
 pub mod pipeline;
 pub mod regs;
 pub mod sprites;
@@ -681,6 +682,7 @@ pub use evidence::{
     decode_dot_code, encode_dot_code, encode_pixel_code, nesv_digest, normalize_emphasis,
     write_nesv,
 };
+pub use extra_sprites::ExtraSprites;
 pub use pipeline::Ppu;
 pub use regs::{current_dot_position, dots_until_next_frame_cut, palette_index};
 pub use state::{

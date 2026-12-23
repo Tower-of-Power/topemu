@@ -8,7 +8,7 @@ use std::{
 };
 
 use top_content::{
-    ImportOptions, ResidentDisc, StreamOptions,
+    ImportOptions, ResidentDisc, Source, StreamOptions,
     pack::{self, Body, Overlay, Pack, Report},
 };
 use top_runtime::config::Config;
@@ -47,19 +47,28 @@ fn result(path: PathBuf, base: &Path) -> io::Result<()> {
         pack.manifest().body,
         Body::Overlay(Overlay::Sectors { .. } | Overlay::Files { .. })
     ) {
-        let result = overlay::apply(&Config::default(), base, &[path])?;
+        let result = overlay::apply(&Config::default(), &Source::file(base), &[path])?;
         println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
         return Ok(());
     }
     let options = ImportOptions::new();
     let streaming = StreamOptions::default();
     let disc = top_content::stream_disc(base, &options, &streaming).map_err(io::Error::other)?;
-    let disc = overlay_disc(disc, &[path], &options, &streaming)?;
+    let (disc, reports) =
+        top_content::overlay_disc_with_report(disc, &mut [pack], &options, &streaming)
+            .map_err(|error| io::Error::other(printable(&error.to_string())))?;
+    for report in reports {
+        for line in report.to_string().lines() {
+            println!("{}", printable(line));
+        }
+    }
     println!("disc identity of the result: {}", identity(&disc));
     Ok(())
 }
 
-fn open(path: &Path) -> io::Result<Pack> {
+/// # Errors
+/// Every fault of the pack, a line each.
+pub(crate) fn open(path: &Path) -> io::Result<Pack> {
     Pack::open(path).map_err(|errors| {
         let lines: Vec<_> = errors.iter().map(|e| printable(&e.to_string())).collect();
         io::Error::other(lines.join("\n"))

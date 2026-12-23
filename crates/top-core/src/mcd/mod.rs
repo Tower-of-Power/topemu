@@ -3402,7 +3402,7 @@ impl System<MdCd> {
                 strict: config.strict,
                 word: config.word,
             },
-            // Zero bytes, no mapper/save hardware. DevicesCd routes the vacant
+            // Zero bytes, no mapper/save hardware. The Mega CD window routes the vacant
             // slot as Float; this backing only reuses the native MD state shape.
             Image::from_raw(Box::default()),
             tmss_rom,

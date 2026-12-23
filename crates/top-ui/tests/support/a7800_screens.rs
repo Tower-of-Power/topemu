@@ -934,6 +934,7 @@ impl Probe for Board {
                 status: 0,
                 stereo: [320, -288],
             }),
+            bupchip: None,
             mix: A7800AudioMix::default(),
         })
     }

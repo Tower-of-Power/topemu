@@ -20,6 +20,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod pokey;
 pub mod sms;
 
 use alloc::{boxed::Box, vec::Vec};

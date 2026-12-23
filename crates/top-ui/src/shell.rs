@@ -387,6 +387,8 @@ pub enum ShellCommand {
     /// Choose a file for the patched ROM the running game started from.
     ExportPatchedRom,
     FindLibraryHack(GameId, usize),
+    /// Start a variant that packs make of a library game.
+    PlayVariant(GameId, usize),
     RevealLibraryGame(GameId),
     VolumeUp,
     VolumeDown,
@@ -518,6 +520,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::FindHacks(id) => ShellCommand::FindHacks(Some(id)),
         GameListCommand::ApplyPatchFile(id) => ShellCommand::ApplyPatchFile(Some(id)),
         GameListCommand::FindHack(id, index) => ShellCommand::FindLibraryHack(id, index),
+        GameListCommand::PlayVariant(id, index) => ShellCommand::PlayVariant(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
@@ -1941,8 +1944,13 @@ impl Shell {
         });
         let mut notice_area = area;
         output.game_rect = model.game.map(|_| physical_rect(ui, area));
+        // With no game there is no picture for the bars to cover, and a pad
+        // has no pointer to bring to the top edge (issue 235). The bars
+        // stay, and the pad reaches them as it does in the window.
+        let idle = model.game.is_none();
         if focused
-            && (over_chrome
+            && (idle
+                || over_chrome
                 || pressed_in_chrome
                 || self.open_sc_input_menu
                 || egui::Popup::is_any_open(ui.ctx()))
@@ -1956,7 +1964,7 @@ impl Shell {
             self.fullscreen_overlay_bottom = Some(bottom);
             notice_area.min.y = bottom;
             output.game_rect = model.game.map(|_| physical_rect(ui, notice_area));
-            if !over_chrome && !pressed_in_chrome && !egui::Popup::is_any_open(ui.ctx()) {
+            if !idle && !over_chrome && !pressed_in_chrome && !egui::Popup::is_any_open(ui.ctx()) {
                 ui.ctx().request_repaint();
             }
         }
