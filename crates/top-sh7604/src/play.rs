@@ -191,8 +191,8 @@ impl Sh7604 {
         }
         self.endpoint(p, n)
     }
-    // Every guest instruction pays this step. Left to itself the inliner
-    // moves it out of the loop whenever the loop changes size.
+    // Forced: out of line, this step costs 21 M more host instructions per
+    // After Burner field (`x32-bench hold after-burner`, no LTO).
     #[inline(always)]
     #[allow(clippy::inline_always)]
     fn endpoint(&mut self, p: &mut PlayState, n: u8) -> bool {
