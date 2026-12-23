@@ -63,9 +63,12 @@ use top_core::{
         SnesExt, SnesStateExt, SpcCycle, SpcCycleRole, witness::BusSource,
     },
 };
-use top_host_api::guest::{
-    GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind,
-    GuestLatch, SnesFaultSource,
+use top_host_api::{
+    DebugError, GuestFaultsView, SnesProbeExt,
+    guest::{
+        GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
+        GuestDiagnosticKind as Kind, GuestLatch, SnesFaultSource,
+    },
 };
 
 use super::snes::SnesDebugSession;
@@ -166,6 +169,46 @@ impl SnesDebugSession {
             }
         }
     }
+
+    /// The machine moved without the observer, so the record of written memory has holes.
+    pub(super) fn lose_initialisation(&mut self) {
+        if let Some(faults) = &mut self.faults {
+            faults.collector.initialised = None;
+        }
+    }
+}
+
+impl SnesProbeExt for SnesDebugSession {
+    fn snes_faults_tracking(&self) -> bool {
+        self.faults.is_some()
+    }
+
+    fn set_snes_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_guest_diagnostics(enabled);
+        Ok(())
+    }
+
+    fn snes_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        let collector = &self
+            .faults
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .collector;
+        Ok(GuestFaultsView {
+            found: collector.found.clone(),
+            ram_armed: collector.initialised.is_some(),
+        })
+    }
+
+    fn clear_snes_faults(&mut self) -> Result<(), DebugError> {
+        let collector = &mut self
+            .faults
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .collector;
+        collector.forget();
+        Ok(())
+    }
 }
 
 struct Initialised {
@@ -245,7 +288,10 @@ impl Initialised {
 
 pub(super) struct Collector {
     latch: GuestLatch,
+    /// Findings the host has not taken yet.
     pending: Vec<GuestDiagnostic>,
+    /// Every finding since the latch was last released, one per rule.
+    found: Vec<GuestDiagnostic>,
     epoch: u64,
     initialised: Option<Initialised>,
     fetched: Vec<bool>,
@@ -257,6 +303,7 @@ impl Collector {
         Self {
             latch: GuestLatch::default(),
             pending: Vec::new(),
+            found: Vec::new(),
             epoch,
             initialised: cold.then(Initialised::new),
             fetched: vec![false; 0x1_0000],
@@ -264,9 +311,14 @@ impl Collector {
         }
     }
 
-    fn discard(&mut self) {
+    fn forget(&mut self) {
         self.latch = GuestLatch::default();
         self.pending.clear();
+        self.found.clear();
+    }
+
+    fn discard(&mut self) {
+        self.forget();
         self.fetched.fill(false);
         self.cpu_pc = None;
     }
@@ -285,6 +337,7 @@ impl Collector {
     fn emit(&mut self, diagnostic: GuestDiagnostic) {
         if self.latch.fire(diagnostic.kind) {
             self.pending.push(diagnostic);
+            self.found.push(diagnostic);
         }
     }
 

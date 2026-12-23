@@ -742,6 +742,8 @@ struct Running {
     a7800_audio_panel: bool,
     jag_device_capture: Option<top_host_api::JagDeviceCapture>,
     jag_bus_timeline_capture: bool,
+    /// The command that stops the guest-fault detectors the open page started.
+    guest_faults_capture: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
