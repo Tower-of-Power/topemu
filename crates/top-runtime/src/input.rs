@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host controls are sampled together at the start of a field.
+//!
+//! Opposite directions held together both reach the machine: a keyboard can
+//! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
