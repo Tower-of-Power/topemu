@@ -1675,3 +1675,22 @@ fn a_changed_cheat_set_ends_the_recording() {
         Err(StateError::Incompatible)
     );
 }
+
+/// Builds before live cheats hashed the RAM codes into the prefix.
+#[test]
+fn a_state_with_ram_codes_in_its_prefix_is_refused() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut session = fixture(|_| {});
+        session.set_cheats(&ram_cheat(0x27ff, 7));
+        run(&mut session);
+        let mut old = session.save_bytes(context).unwrap();
+        old[8..40].copy_from_slice(&session.replay_identity());
+        run(&mut session);
+        let before = session.state_hash();
+        assert_eq!(
+            session.load_bytes(context, &old),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash(), before);
+    }
+}
