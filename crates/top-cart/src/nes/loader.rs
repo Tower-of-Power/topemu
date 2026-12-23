@@ -1387,11 +1387,12 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let (prg_ram_bytes, prg_nvram_bytes) =
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && (input.chips.chr_len() == 0 || matches!(mapper.value, 74 | 77 | 119 | 192 | 195))
+        && (input.chips.chr_len() == 0
+            || matches!(mapper.value, 74 | 77 | 119 | 191 | 192 | 194 | 195))
     {
         match mapper.value {
             13 => 16 * KIB,
-            74 => 2 * KIB,
+            74 | 191 | 194 => 2 * KIB,
             192 => 4 * KIB,
             224 | 268 => 256 * KIB,
             _ => 8 * KIB,
@@ -1477,6 +1478,11 @@ fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Re
                 let holy_diver = input.container == NesContainer::Ines1
                     && inputs.header.mirroring == Some(Nametables::Fixed(Mirroring::FourScreen));
                 submapper.value = if holy_diver { 3 } else { 1 };
+                submapper.provenance = inferred;
+            }
+            // The trimmed dump of this 4-in-1 cartridge has no outer latch.
+            191 if input.container == NesContainer::Ines1 && input.chips.chr_len() == 256 * KIB => {
+                submapper.value = 1;
                 submapper.provenance = inferred;
             }
             210 => {
@@ -1602,6 +1608,7 @@ fn tier2_legacy_memory(
         (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
         (195, _) if legacy => split_memory(8 * KIB, battery),
         (176, _) if legacy => split_memory(8 * KIB, battery),
+        (191 | 194 | 245, _) if legacy => split_memory(8 * KIB, battery),
         (156 | 518, _) if legacy => split_memory(8 * KIB, battery),
         (199, _) if legacy => split_memory(32 * KIB, battery),
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),

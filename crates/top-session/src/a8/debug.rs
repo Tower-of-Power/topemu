@@ -296,11 +296,11 @@ impl Probe for A8Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        memory::SPACES
+        &self.staging.spaces
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        memory::memory_len(space)
+        self.space_len(space)
     }
 
     /// The PIA shadow is a record of guest writes.

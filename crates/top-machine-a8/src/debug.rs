@@ -39,6 +39,7 @@ use top_bus::{
         ROM_BACKING,
     },
 };
+use top_cart::a8::Slot;
 use top_core::{Exec, Execution, System};
 use top_pia::Side;
 use top_time::Time;
@@ -111,6 +112,23 @@ impl Machine {
     #[must_use]
     pub fn ram(&self) -> &[u8] {
         self.board.ram().bytes()
+    }
+
+    /// The ROM behind a probe backing space, mapped or not. `None` when the
+    /// machine has no such ROM.
+    #[must_use]
+    pub fn rom(&self, space: u8) -> Option<&[u8]> {
+        let images = self.board.rom_images();
+        match space {
+            OS => images.os.as_deref(),
+            BASIC => images.basic.as_deref(),
+            GAME => images.game.as_deref(),
+            CARTRIDGE => match self.board.primary() {
+                Slot::Mounted(cart) => Some(cart.rom()),
+                Slot::Empty => None,
+            },
+            _ => None,
+        }
     }
 
     /// PORTB as the memory mapper senses it.

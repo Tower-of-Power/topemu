@@ -108,3 +108,6 @@ pub mod blitter;
 pub mod copper;
 pub mod lisa;
 pub mod regs;
+
+#[cfg(test)]
+mod tests;

@@ -20,7 +20,9 @@
 //! This crate is a skeleton: register and flag structures, the element
 //! selection rule, the accumulator and its three clamps, the interface
 //! register bits with the status write rule, and the decode tables.
-//! Instruction execution is plan group RSP (`docs/research/n64/plan.md`).
+//! Module `compute` holds the first vector computations (logic, add and
+//! subtract with carry, absolute value, accumulator read). The rest of
+//! instruction execution is plan group RSP (`docs/research/n64/plan.md`).
 //!
 //! Evidence label: `doc-recalled` means stated from knowledge of \[1], whose
 //! section list was read on 2026-12-23 but whose contents were not re-read
@@ -91,6 +93,7 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+pub mod compute;
 mod decode;
 pub mod sp;
 mod vector;
