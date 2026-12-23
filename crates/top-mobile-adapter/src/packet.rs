@@ -143,7 +143,7 @@ impl Packets {
         let head = [MAGIC[0], MAGIC[1], self.command, 0, length_high, length_low];
         let at = usize::from(self.position);
         let length = usize::from(self.length);
-        if let Some(&byte) = head.get(at) {
+        if let Some(&byte) = head.as_slice().get(at) {
             byte
         } else if at < head.len() + length {
             self.data[at - head.len()]
@@ -195,11 +195,14 @@ impl Packets {
                     4 => {
                         self.length |= u16::from(byte);
                         let heard = usize::from(self.length) <= MAX_DATA && listens(self.command);
-                        self.enter(match (heard, self.length) {
-                            (false, _) => Step::Search,
-                            (true, 0) => Step::Checksum,
-                            (true, _) => Step::Data,
-                        });
+                        if !heard {
+                            self.length = 0;
+                            self.enter(Step::Search);
+                        } else if self.length == 0 {
+                            self.enter(Step::Checksum);
+                        } else {
+                            self.enter(Step::Data);
+                        }
                     }
                     _ => {}
                 }
