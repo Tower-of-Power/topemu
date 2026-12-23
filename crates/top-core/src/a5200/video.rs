@@ -6,7 +6,7 @@ use top_bus::av::{Field, FieldWriter, FrameSink, PixelCode, SourceId};
 use top_gtia::{ColourClock, Resolved};
 use top_state::Pod;
 
-use super::{A5200, COLOUR_TICKS, LINE_TICKS, run::A5200Field};
+use super::{A5200, A5200RunExt, COLOUR_TICKS, LINE_TICKS, run::A5200Field};
 use crate::{
     System,
     atari8_bus::{LINE_CLOCKS, Output},
@@ -151,37 +151,33 @@ impl GtiaVideoState {
     }
 }
 
-impl System<A5200> {
-    /// Finish a retained GTIA field. Keep the same writer (or its saved
-    /// prefix) across stops. Missing clocks and overflow suppress its digest.
-    #[must_use]
-    pub fn a5200_finish_field<'a>(
-        &self,
-        field: A5200Field,
-        writer: FieldWriter<'a>,
-    ) -> Option<Field<'a>> {
-        let info = self.a5200_field_info(field)?;
-        let mut captured = writer.finish(info);
-        captured.source = SOURCE;
-        let start_raster = info.start_cut.map_or(248, |cut| cut.raster);
-        let mut origin = info.start;
-        let mut raster = start_raster;
-        captured.info.complete &= captured.lines.iter().all(|line| {
-            let contiguous = line.origin == origin
-                && line.raster == raster
-                && line.span_count == 1
-                && captured
-                    .spans
-                    .get(line.first_span as usize)
-                    .is_some_and(|span| {
-                        span.start == 0
-                            && span.period == COLOUR_TICKS
-                            && usize::from(span.count) == LINE_CLOCKS
-                    });
-            origin = origin.saturating_add(LINE_TICKS);
-            raster = (raster + 1) % 262;
-            contiguous
-        }) && origin == info.end;
-        Some(captured)
-    }
+/// Finish a native field. See `A5200RunExt::a5200_finish_field`.
+pub(super) fn finish_field<'a>(
+    system: &System<A5200>,
+    field: A5200Field,
+    writer: FieldWriter<'a>,
+) -> Option<Field<'a>> {
+    let info = system.a5200_field_info(field)?;
+    let mut captured = writer.finish(info);
+    captured.source = SOURCE;
+    let start_raster = info.start_cut.map_or(248, |cut| cut.raster);
+    let mut origin = info.start;
+    let mut raster = start_raster;
+    captured.info.complete &= captured.lines.iter().all(|line| {
+        let contiguous = line.origin == origin
+            && line.raster == raster
+            && line.span_count == 1
+            && captured
+                .spans
+                .get(line.first_span as usize)
+                .is_some_and(|span| {
+                    span.start == 0
+                        && span.period == COLOUR_TICKS
+                        && usize::from(span.count) == LINE_CLOCKS
+                });
+        origin = origin.saturating_add(LINE_TICKS);
+        raster = (raster + 1) % 262;
+        contiguous
+    }) && origin == info.end;
+    Some(captured)
 }

@@ -26,7 +26,7 @@ The BIOS CD player and multi-disc games poll the drive across a swap. An instant
 - **G `libretro/libretro.c:2698–2714`, `cdd.c:2310–2352`** — Open and close are instant. Close goes straight to "reading TOC" when a disc is loaded and to no-disc otherwise.
 - **B `cdd_mcu.c`** — Has a tray-moving status (`DS_TRAY_MOVING`) and refuses commands in it. Runtime disc swap is not modelled.
 - **A `cdd.cpp:538–577`** — Insert reads the TOC and eject clears to no-disc, with no tray delay.
-- **`crates/top-core/src/mcd/cdd.rs` "Command and status space"** — RS0 `$E` is "tray moving" by name only. Its timing is unknown.
+- **`crates/top-mcd/src/cdd.rs` "Command and status space"** — RS0 `$E` is "tray moving" by name only. Its timing is unknown.
 
 ## How it could be settled
 
@@ -34,4 +34,4 @@ On a Model 1 and a Model 2, a Mode 1 cartridge polls CDD status every report whi
 
 ## Current implementation choice
 
-[`crates/top-core/src/mcd/cdd.rs` §3.2](../../crates/top-core/src/mcd/cdd.rs) adopts G: open and close are instant, and a close with a disc enters "reading TOC". Implemented by M2d for host tray controls as well as guest C/D. No hack is registered.
+[`crates/top-mcd/src/cdd.rs` §3.2](../../crates/top-mcd/src/cdd.rs) adopts G: open and close are instant, and a close with a disc enters "reading TOC". Implemented by M2d for host tray controls as well as guest C/D. No hack is registered.

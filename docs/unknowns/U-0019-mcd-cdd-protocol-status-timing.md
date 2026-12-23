@@ -28,7 +28,7 @@ The CDD sits between the gate array and the CD drive; every seek, play and FMV s
 
 - **Sega Mega-CD Maintenance Manual (export rev. A), CD-board/host interface section, archived project notes `segaretro-mega-cd-official`** (`official`, damaged OCR of Japanese text; added by R-MCD-CD review 2026-11-30) — describes a 5-byte (10-nibble) CDD↔host exchange over a four-bit bus (DB0–DB3) every 13.3 ms. The handshake uses the IRQ, HSCK (host clock) and CDCK (CD clock) lines, and the connector also carries HOCK and RESET. The per-nibble edge order is only partly legible. A clean scan of this section would settle part of the handshake question without a console.
 
-- **M1e follow-up** ([`crates/top-core/src/mcd/cdd.rs` §7.1, §13.1](../../crates/top-core/src/mcd/cdd.rs)) — G, B and A all deliver an all-zero status packet (RS9 = `$F`) until the Sub's first command after reset. They build later packets as replies to commands, not from drive state at every exchange. In a diagnostic build the retail BIOS re-initializes on every INT2 unless the first rule holds. Contract adopted in `crates/top-core/src/mcd/cdd.rs` §7.1 (`consensus`). The physical packet before the first command remains open here.
+- **M1e follow-up** ([`crates/top-mcd/src/cdd.rs` §7.1, §13.1](../../crates/top-mcd/src/cdd.rs)) — G, B and A all deliver an all-zero status packet (RS9 = `$F`) until the Sub's first command after reset. They build later packets as replies to commands, not from drive state at every exchange. In a diagnostic build the retail BIOS re-initializes on every INT2 unless the first rule holds. Contract adopted in `crates/top-mcd/src/cdd.rs` §7.1 (`consensus`). The physical packet before the first command remains open here.
 
 ## How it could be settled
 

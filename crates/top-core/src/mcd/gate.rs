@@ -4,7 +4,7 @@
 //! host diagnostics and the `LaserActive` PAC tap on the Sub register window.
 use top_bus::CycleReq;
 pub use top_mcd::gate::Unknown;
-pub(super) use top_mcd::gate::{Gate, Port, merge};
+pub(super) use top_mcd::gate::{Gate, Port};
 
 pub(super) fn note_control(gate: &Gate, diagnostics: &mut crate::diagnostics::Ring) {
     diagnostics.changed(
