@@ -5,6 +5,7 @@ use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
 pub use file::MdFileTools;
+pub use top_md::board::cartridge_ticks_per_ms;
 pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
 use top_bus::Observer;
@@ -100,9 +101,15 @@ impl MdOptions {
         // HACK-0006 is retired and was on by default. Ignore its switch and
         // encode it as on: Files with other custom toggles keep their fingerprint.
         if pbc {
+            // HACK-0012 was replaced by the model and was on by default for
+            // the converter. It selects nothing now, and is encoded as on for
+            // the same reason.
             let video = self.pbc_vdp_hacks().with(HackId::OddSatWrite, false);
-            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT)
-                .then(|| video.with(HackId::OddSatWrite, true));
+            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then(|| {
+                video
+                    .with(HackId::OddSatWrite, true)
+                    .with(HackId::PbcMode4SlotPhase, true)
+            });
         }
         let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
         // HACK-0013 used to be encoded as a deviation from its default. It is
@@ -111,14 +118,6 @@ impl MdOptions {
         (!self.strict_video && video != VideoHacks::DEFAULT)
             .then(|| video.with(HackId::OddSatWrite, true))
     }
-}
-
-/// The MD reference ticks per millisecond a cartridge board is built with
-/// (`top_cart::Board::ticks_per_ms`), for a host that builds an explicit
-/// board for [`MdOptions::cartridge_board`].
-#[must_use]
-pub fn cartridge_ticks_per_ms(pal: bool) -> u32 {
-    u32::try_from(chips::ticks_per_second(pal) / 1000).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
