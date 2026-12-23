@@ -30,6 +30,7 @@ psg-coverage = ["top-core/psg-coverage"]
 [dependencies]
 top-core = { path = "../top-core", default-features = false }
 top-machine-a8 = { path = "../top-machine-a8" }
+top-machine-tdo = { path = "../top-machine-tdo" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }

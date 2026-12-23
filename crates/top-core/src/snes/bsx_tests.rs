@@ -765,6 +765,9 @@ fn bsx_irregular_cuts_match_uninterrupted_execution() {
     );
     assert_eq!(uninterrupted.snes_bsx_town_sram().unwrap()[0], 0x33);
     assert_eq!(uninterrupted.snes_bsx_scalars(), cut_run.snes_bsx_scalars());
+    for reset_at in [None, Some(25_001), Some(39_375)] {
+        super::assert_play_matches_reference(make, reset_at);
+    }
 }
 
 #[test]

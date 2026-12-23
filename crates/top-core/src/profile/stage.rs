@@ -69,10 +69,13 @@ pub enum Stage {
     JagDsp,
     JagBlitter,
     JagObjects,
+    TdoArm,
+    TdoCel,
+    TdoDspp,
 }
 
 impl Stage {
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 67] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -137,6 +140,9 @@ impl Stage {
         Self::JagDsp,
         Self::JagBlitter,
         Self::JagObjects,
+        Self::TdoArm,
+        Self::TdoCel,
+        Self::TdoDspp,
     ];
 
     #[must_use]
@@ -206,6 +212,9 @@ impl Stage {
             Self::JagDsp => "DSP (Jerry)",
             Self::JagBlitter => "Blitter",
             Self::JagObjects => "Object Processor",
+            Self::TdoArm => "ARM60",
+            Self::TdoCel => "CEL engine",
+            Self::TdoDspp => "DSPP",
         }
     }
 
@@ -221,7 +230,8 @@ impl Stage {
             | Self::SnesCpu
             | Self::SnesSmp
             | Self::PcfxCpu
-            | Self::Sally => "instructions",
+            | Self::Sally
+            | Self::TdoArm => "instructions",
             Self::Video | Self::SnesPpu | Self::PceVideo | Self::A7800Raster => "dots",
             Self::MariaDma => "DMA reads",
             Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
@@ -240,13 +250,15 @@ impl Stage {
             Self::NgpMcu | Self::A7800Io => "device updates",
             Self::Svp => "DSP edges",
             Self::SnesDsp => "DSP slots",
-            Self::CdDrive => "Sub CDC host reads",
+            Self::CdDrive => "CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
             Self::PceInput => "input effects",
             Self::JagGpu | Self::JagDsp => "busy clocks",
             Self::JagBlitter => "bus transfers",
             Self::JagObjects => "phrases",
+            Self::TdoCel => "memory beats",
+            Self::TdoDspp => "clocks awake",
             _ => "",
         }
     }

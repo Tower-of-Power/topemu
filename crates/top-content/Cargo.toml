@@ -11,6 +11,8 @@ description = "Host-side cartridge identification, archive loading, and disc imp
 chd = { version = "=0.4.0", default-features = false, features = ["std", "want_subcode", "want_raw_data_sector", "verify_block_crc"] }
 crc32fast = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# The secondary compression of VCDIFF patches; the version `zip` already uses.
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

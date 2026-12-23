@@ -16,6 +16,8 @@ impact_note: "every tight SH-2 loop is timed by this rule"
 
 Does the SH-2 load-use slot split fire only when the load destination is the next instruction's destination (manual prose), or on any use of that register (manual figure 7.9 and Table 5.8 note 5)?
 
+If only destinations count, two groups are still open: (1) does a pointer that the next instruction updates count as its destination, as in `STC.L SR,@-Rn`, `LDS.L @Rn+,PR`, `MOV.L @Rm+,Rn` and the stack pointer of `RTE`; (2) does the system register written by `LDS Rm,PR`, `LDS Rm,MACH` or `LDS Rm,MACL` count after a load of that register?
+
 ## Why it matters
 
 This decides cycle counts for the most common pattern in 32X renderers (load, then use). The English manual contradicts itself, so every core has silently picked a reading; dual-SH-2 render budgets (Doom Resurrection, OpenLara class) shift by the difference.
@@ -26,8 +28,8 @@ This decides cycle counts for the most common pattern in 32X renderers (load, th
 
 ## How it could be settled
 
-Self-measuring SH-2 ROM (E1.7, FRT/HV-timed): run load-use pairs in all operand roles (source, destination, both, SR-flag, back-to-back loads, MAC exception cases from §7.5), count slot splits, store the truth table in save RAM. Document alternative: the Japanese programming-manual page for §7.5 may resolve the translation conflict without hardware.
+Self-measuring SH-2 ROM (E1.7, FRT/HV-timed): run load-use pairs in all operand roles (source, destination, both, SR-flag, back-to-back loads, MAC exception cases from §7.5), count slot splits, store the truth table in save RAM. Include a load of Rn followed by each post-increment and pre-decrement form on Rn, a load of R15 before `RTE`, and `LDS.L @Rn+,PR` before `LDS Rm,PR`. Document alternative: the Japanese programming-manual page for §7.5 may resolve the translation conflict without hardware.
 
 ## Current implementation choice
 
-The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::load_source_stalls`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`).
+The current choice is implemented in `crates/top-sh7604/src/master.rs` (`Config::load_source_stalls`). The 32X selects it in `crates/top-core/src/x32/pair.rs` (`CONFIG`). The operand table is `operands` in `crates/top-sh7604/src/pipeline.rs`. Under the destination-only reading, `MOV.x Rm,@-Rn` counts its pointer; the other pointer updates and the `LDS Rm` destinations do not. The stage reference (`crates/top-sh2-reference/src/decode.rs`, `reg_use`) counts them all, so the two models differ there until this is measured.

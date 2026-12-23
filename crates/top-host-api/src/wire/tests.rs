@@ -330,6 +330,17 @@ fn nested() -> Vec<(HostEventKind, &'static str)> {
         (attach(a8::Controller::Empty), "0022 0006 00 0001"),
         (attach(a8::Controller::Joystick), "0022 0006 00 0002"),
         (attach(a8::Controller::Paddles), "0022 0006 00 0003"),
+        (attach(a8::Controller::LightGun), "0022 0006 00 0004"),
+        (
+            a8(a8::Input::LightGun(a8::LightGunInput {
+                port: 1,
+                x: 128,
+                y: 129,
+                offscreen: false,
+                trigger: true,
+            })),
+            "0022 0007 01 80 81 00 01",
+        ),
     ]
 }
 

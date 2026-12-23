@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact parity tests comparing `SnesAvStage` Play fast path (`&mut ()`)
-//! against the reference clock-by-clock slow path (`ForceSlow`). A coprocessor
-//! board takes the reference loop either way; there the pair compares a quiet
-//! run, which skips the per-edge observer hooks, with one that calls them.
+//! against the reference clock-by-clock slow path (`ForceSlow`). A console with
+//! an armed external latch takes the reference loop either way; there the pair
+//! compares a quiet run, which skips the per-edge observer hooks, with one that
+//! calls them.
 
 use core::{cell::Cell, num::NonZeroU64};
 use top_core::{
@@ -10,7 +11,8 @@ use top_core::{
     snes::{
         Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, NecBoardSpec, NecBusMap,
         NecChip, NecDataEncoding, NecFirmwareInput, NecProgramEncoding, Snes, SnesAvStage,
-        SnesDebugExt, SnesExt, SnesInputExt, SnesStateExt, SpcCycle, StopOutcome,
+        SnesDebugExt, SnesExt, SnesGunInput, SnesInputExt, SnesPeripheral, SnesStateExt, SpcCycle,
+        StopOutcome,
         board::PowerOnPolicy,
         cart::{GsuRevision, Mapper},
         nec_pack_program_word, snes_nec_digest_firmware_pair,
@@ -605,8 +607,9 @@ fn play_fast_matches_slow_mode1_multilayer_mode7_flip_and_hirom() {
 
 /// DSP-1 on the light fixture. The microprogram publishes a word and loops
 /// without the self-poll that the board skips, so every instruction executes.
-/// The S-CPU keeps reading the data port while it runs.
-fn boot_dsp1() -> System<Snes> {
+/// The S-CPU reads the data port while it runs. `reference_loop` arms an external
+/// latch on a line that no field has, which keeps the console in that loop.
+fn boot_dsp1(reference_loop: bool) -> System<Snes> {
     let rom = build_rom_with(setup_mode1_dma, |code, _| {
         for _ in 0..8 {
             code.extend([0xaf, 0x00, 0x80, 0x30, 0x8d, 0x10, 0x00]); // LDA $308000 / STA $0010
@@ -653,12 +656,161 @@ fn boot_dsp1() -> System<Snes> {
     )
     .unwrap();
     let _ = sys.snes_pad(0, Some(0));
+    if reference_loop {
+        assert!(sys.snes_schedule_external_latch(312, 0));
+    }
     sys
 }
 
 #[test]
-fn quiet_coprocessor_run_matches_the_observed_loop() {
-    let (mut quiet, mut observed) = (boot_dsp1(), boot_dsp1());
+fn play_fast_matches_slow_dsp1() {
+    let (mut fast, mut slow) = (boot_dsp1(false), boot_dsp1(false));
+    assert_systems_match(&mut fast, &mut slow, 4);
+    assert_eq!(fast.snes_nec_registers().unwrap().dr, 0x1234);
+}
+
+/// The chip accesses run once, before the endless loop of the light fixture.
+fn assert_chip_board_matches(
+    mapper: Mapper,
+    sram_len: usize,
+    rom_len: usize,
+    chip: impl FnOnce(&mut Vec<u8>),
+) {
+    let image = build_rom_with(setup_mode1_dma, |code, _| chip(code));
+    // The same 32 KiB in every half bank, whichever way the board wires it.
+    let rom: Vec<u8> = image.iter().copied().cycle().take(rom_len).collect();
+    let board = Board::Ntsc3Chip213;
+    assert_fields_match(board, mapper, rom.into(), sram_len, 3, Some(0));
+}
+
+fn push_copy(code: &mut Vec<u8>, from: u16, to: u16) {
+    let ([from_lo, from_hi], [to_lo, to_hi]) = (from.to_le_bytes(), to.to_le_bytes());
+    code.extend([0xad, from_lo, from_hi, 0x8d, to_lo, to_hi]); // LDA from / STA to
+}
+
+#[test]
+fn play_fast_matches_slow_obc1() {
+    for mirrors in [false, true] {
+        assert_chip_board_matches(Mapper::Obc1 { mirrors }, 0x2000, 0x1_0000, |code| {
+            for (reg, value) in [
+                (0x7ff5, 0),
+                (0x7ff6, 3),
+                (0x7ff0, 0x12),
+                (0x7ff1, 0x34),
+                (0x7ff2, 0x56),
+                (0x7ff3, 0x78),
+                (0x7ff4, 0xff),
+            ] {
+                push_write(code, reg, value);
+            }
+            for (from, to) in (0x7ff0..0x7ff8).zip(0x0010..) {
+                push_copy(code, from, to);
+            }
+        });
+    }
+}
+
+#[test]
+fn play_fast_matches_slow_sdd1_banks_and_dma_snoop() {
+    assert_chip_board_matches(Mapper::Sdd1, 0, 0x20_0000, |code| {
+        for (reg, value) in [(0x4806, 1), (0x4807, 0)] {
+            push_write(code, reg, value);
+        }
+        code.extend([0xaf, 0x34, 0x12, 0xe0, 0x8d, 0x10, 0x00]); // LDA $e01234 / STA $0010
+        for (reg, value) in [
+            (0x2181, 0x00),
+            (0x2182, 0x03),
+            (0x2183, 0x00),
+            (0x4300, 0x08),
+            (0x4301, 0x80),
+            (0x4302, 0x00),
+            (0x4303, 0x20),
+            (0x4304, 0xc0),
+            (0x4305, 0x40),
+            (0x4306, 0x00),
+            (0x4800, 0x01),
+            (0x4801, 0x01),
+            (0x420b, 0x01),
+        ] {
+            push_write(code, reg, value);
+        }
+        push_copy(code, 0x4801, 0x0011);
+    });
+}
+
+#[test]
+fn play_fast_matches_slow_spc7110_without_a_clock() {
+    assert_chip_board_matches(Mapper::Spc7110 { rtc: false }, 0x2000, 0x20_0000, |code| {
+        for (reg, value) in [
+            (0x4820, 0x34),
+            (0x4821, 0x12),
+            (0x4824, 0x07),
+            (0x4825, 0x00),
+            (0x4831, 0x01),
+        ] {
+            push_write(code, reg, value);
+        }
+        for (from, to) in (0x4828..0x4830).zip(0x0010..) {
+            push_copy(code, from, to);
+        }
+        code.extend([0xaf, 0x34, 0x12, 0xd0, 0x8d, 0x18, 0x00]); // LDA $d01234 / STA $0018
+    });
+}
+
+/// The gun latches the counters while the CPU strobes the ports, reads the
+/// counters back and moves bit 7 of `$4201`, which gates the latch.
+#[test]
+fn play_fast_matches_slow_light_guns() {
+    let rom = build_rom_with(setup_mode1_dma, |code, _| {
+        push_write(code, 0x2100, 0x0f);
+        push_write(code, 0x4200, 1);
+        let start = code.len();
+        push_write(code, 0x4016, 1);
+        push_write(code, 0x4016, 0);
+        for (from, to) in (0x213c..0x2140).zip(0x0010..) {
+            push_copy(code, from, to);
+        }
+        code.extend([0xee, 0x20, 0x00]); // INC $0020
+        push_copy(code, 0x0020, 0x4201);
+        let back = u8::try_from(256 - (code.len() + 2 - start)).unwrap();
+        code.extend([0x80, back]); // BRA start
+    });
+    for kind in [
+        SnesPeripheral::SuperScope,
+        SnesPeripheral::Justifier,
+        SnesPeripheral::DualJustifier,
+    ] {
+        let boot = || {
+            let mut sys = System::snes_boot(
+                Board::Ntsc3Chip213,
+                LOROM,
+                rom.clone(),
+                0,
+                PowerOnPolicy::Zeroed,
+                INSTANCE,
+            )
+            .unwrap();
+            assert!(sys.snes_set_peripheral(1, kind));
+            for (secondary, aim) in [(false, [128, 100]), (true, [40, 180])] {
+                let input = SnesGunInput {
+                    aim: Some(aim),
+                    buttons: 1,
+                };
+                let accepted = sys.snes_gun(secondary, input);
+                assert_eq!(
+                    accepted,
+                    !secondary || kind == SnesPeripheral::DualJustifier
+                );
+            }
+            sys
+        };
+        assert_systems_match(&mut boot(), &mut boot(), 6);
+    }
+}
+
+#[test]
+fn quiet_reference_run_matches_the_observed_loop() {
+    let (mut quiet, mut observed) = (boot_dsp1(true), boot_dsp1(true));
     assert_systems_match(&mut quiet, &mut observed, 4);
     assert_eq!(quiet.snes_nec_registers().unwrap().dr, 0x1234);
 }
@@ -720,8 +872,8 @@ impl DebugObserver for Heard {
 fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
     const CUT: u64 = 150_000;
     const END: u64 = 170_000;
-    let listen = |before: &mut dyn DebugObserver| {
-        let mut sys = boot_dsp1();
+    let listen = |reference_loop: bool, before: &mut dyn DebugObserver| {
+        let mut sys = boot_dsp1(reference_loop);
         let mut stage = SnesAvStage::new();
         let mut run = |target, observer: &mut dyn DebugObserver| {
             assert!(matches!(
@@ -739,18 +891,21 @@ fn an_observer_armed_after_a_quiet_run_hears_every_hook() {
         run(END, &mut heard);
         heard
     };
-    let heard = listen(&mut ());
-    assert_eq!(heard, listen(&mut ForceSlow));
-    assert_eq!(heard.master_edges, END - CUT);
-    for count in [
-        heard.apu_edges,
-        heard.strobes,
-        heard.accesses,
-        heard.apu_cycles,
-        heard.cpu_checks.get(),
-        heard.apu_checks.get(),
-        heard.nec_checks.get(),
-    ] {
-        assert_ne!(count, 0, "{heard:?}");
+    // Without the latch, the quiet part runs in the Play fast path.
+    for reference_loop in [false, true] {
+        let heard = listen(reference_loop, &mut ());
+        assert_eq!(heard, listen(reference_loop, &mut ForceSlow));
+        assert_eq!(heard.master_edges, END - CUT);
+        for count in [
+            heard.apu_edges,
+            heard.strobes,
+            heard.accesses,
+            heard.apu_cycles,
+            heard.cpu_checks.get(),
+            heard.apu_checks.get(),
+            heard.nec_checks.get(),
+        ] {
+            assert_ne!(count, 0, "{heard:?}");
+        }
     }
 }

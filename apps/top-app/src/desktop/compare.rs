@@ -49,6 +49,7 @@ use super::{
     Desktop, Dialog, Pending, Running,
     locked::{Bench, Second},
     slots,
+    starting_two::Asked,
 };
 use crate::launch;
 
@@ -302,6 +303,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
 }
 
 /// Screen 2 and the compare view's choices.
+/// Who is active, and who the controllers play for.
+#[derive(Clone, Copy)]
+pub(super) struct Sides {
+    pub(super) active: Screen,
+    pub(super) controllers: Controllers,
+}
+
 pub(super) struct Compare {
     pub(super) running: Running,
     pub(super) active: Screen,
@@ -546,6 +554,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify("Start a game first: it becomes screen 1.".into(), 5.);
             return;
         };
+        if self.starting.is_some() {
+            self.refuse_compare(
+                source,
+                vec!["The game for screen 1 is still starting. Try again when it runs.".into()],
+            );
+            return;
+        }
+        if self.forming.is_some() {
+            self.refuse_compare(
+                source,
+                vec![
+                    "The two games are still being locked together. Try again when they run."
+                        .into(),
+                ],
+            );
+            return;
+        }
         // Screen 2 has a trace of its own; screen 1's stays with its launch.
         let first = std::mem::replace(&mut self.load_trace, crate::load_trace::Trace::start());
         let staged = self.stage(source);
@@ -566,7 +591,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if self.bench().is_some() {
             // Nobody joins a running bench: both start again.
-            self.regroup(true, Second::Replace(Box::new(staged)));
+            self.regroup(true, Second::Replace(Box::new(staged)), false);
             return;
         }
         // The screen 2 being replaced shuts down first, so its saves are on
@@ -577,9 +602,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .map_or((Screen::One, Controllers::Active), |compare| {
                 (compare.active, compare.controllers)
             });
+        // A game still on its way to screen 2 gives way to this one.
+        self.starting_two = None;
         if let Some(previous) = self.compare.take() {
             self.presenter.compare.set(None);
-            if let Err(error) = previous.running.core.runtime.shutdown() {
+            let Running { core, files, .. } = previous.running;
+            if let (_, Err(error)) = self.stop_game(core.runtime, &files.save) {
                 self.report(format!("Screen 2 stopped with an error: {error}"));
             }
         }
@@ -587,15 +615,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             takes_controllers(Screen::Two, active, controllers),
             active == Screen::Two,
         );
-        let running = match self.start_screen_two(staged, focus) {
+        self.start_screen_two(
+            staged,
+            focus,
+            Asked::Open(Sides {
+                active,
+                controllers,
+            }),
+        );
+    }
+
+    /// Show a game the player chose for screen 2, or say why it did not start.
+    pub(super) fn show_compare(
+        &mut self,
+        source: &top_content::Source,
+        Sides {
+            active,
+            controllers,
+        }: Sides,
+        result: Result<Running, crate::load_error::Problem>,
+    ) {
+        let running = match result {
             Ok(running) => running,
-            Err(refusal) => {
+            Err(problem) => {
                 // Screen 1 takes the controllers again if screen 2 had them.
                 self.apply_compare_focus();
-                self.refuse_compare(
-                    source,
-                    vec![refusal.problem.summary, refusal.problem.detail],
-                );
+                self.refuse_compare(source, vec![problem.summary, problem.detail]);
                 return;
             }
         };
@@ -610,59 +655,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.notify(format!("Screen 2: {title}"), 3.);
     }
 
-    /// Start a staged game for screen 2: running, or waiting for its bench to
-    /// be powered on while one forms. Resume goes last, so a slow slot read
-    /// cannot make the game play unseen. No game is held for this one, so a
-    /// core that has gone by then is simply refused.
-    pub(super) fn start_screen_two(
-        &mut self,
-        staged: launch::Staged,
-        focus: (bool, bool),
-    ) -> Result<Running, launch::Refusal> {
-        let (options, audio, input_gate) = self.start_options(&staged, focus);
-        let trace = staged.trace.clone();
-        let startup_span = trace.step("runtime_startup");
-        let core = staged.spawn(self.clock.clone(), options)?;
-        drop(startup_span);
-        // Resume can still fail once `staged` has become the running game.
-        let gone = staged.refusal(&io::ErrorKind::BrokenPipe.into());
-        let assemble_span = trace.step("assemble_running");
-        let media = (
-            super::game_switch::staged_disc(&staged),
-            super::game_switch::staged_mdplus(&staged),
-            None,
-        );
-        let diagnostic_media = staged.diagnostic_media(None);
-        let mut running = self.assemble_running(
-            staged,
-            (core, audio, input_gate),
-            media,
-            (
-                crate::diagnostic_log::Run::new(),
-                diagnostic_media,
-                None,
-                None,
-            ),
-        );
-        drop(assemble_span);
-        drop(running.load_wait.take());
-        let slots_span = trace.step("savestate_slots");
-        for number in 1..=10 {
-            let slot = SlotNumber::new(number).expect("ten slots");
-            match slots::Slot::read(&running.slot_path(slot)) {
-                Ok(image) => running.slots[slot.index()] = image,
-                Err(error) => self.report(error),
-            }
-        }
-        drop(slots_span);
-        if self.forming.is_none() && running.send_pause(Command::Resume, false).is_err() {
-            return Err(gone);
-        }
-        self.log_slow_launch(&trace, &running.source.path.display().to_string());
-        running.load_trace.finish("compare");
-        Ok(running)
-    }
-
     /// Close screen 2 and return to the ordinary view. With time locked this
     /// ends screen 1's game as well: `close_screen_two` lets it play on.
     pub(super) fn leave_compare(&mut self) -> io::Result<()> {
@@ -673,7 +665,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         self.apply_compare_focus();
-        compare.running.core.runtime.shutdown()
+        let Running { core, files, .. } = compare.running;
+        self.stop_game(core.runtime, &files.save).1
     }
 
     /// `(takes_controllers, audible)` for a session starting on `screen`.

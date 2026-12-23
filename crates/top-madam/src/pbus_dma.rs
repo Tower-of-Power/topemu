@@ -14,7 +14,7 @@
 //!    count or a cleared gate cancels a held grant.
 //!
 //! References: MADAM notes 12–13 (`lib.rs:532–597`), PBUS §2
-//! (`top-core/src/tdo/pbus.rs:380–487`), ADR-0026 tie order. Exact silicon
+//! (`top-machine-tdo/src/pbus.rs:380–487`), ADR-0026 tie order. Exact silicon
 //! arbitration and serial timing remain under U-1038 and U-1070.
 
 use crate::{

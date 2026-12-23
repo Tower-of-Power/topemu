@@ -33,3 +33,7 @@ Probe odd, even, word, always-on and gated boards. Write complementary values on
 ## Current implementation choice
 
 The current choice is implemented in `crates/top-cart/src/board.rs` (`ParallelSave`).
+
+Six images with a wrong or missing header take their RAM size from BlastEm and
+ares, which agree. Those are the SRAM rows of `docs/specs/md/board-profiles.csv`
+with the source key `BE`. Their boards still need an inspection.
