@@ -1775,3 +1775,21 @@ fn every_session_option_has_a_class() {
         }
     }
 }
+
+/// A movie recorded with run-ahead on stays standard.
+#[test]
+fn run_ahead_does_not_alter_the_machine() {
+    let mut session = fixture(|_| {});
+    session.set_run_ahead(NonZeroU8::new(2));
+    let entries = top_host_api::entry_list(&[], &session.integrity());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.class != top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
+    );
+}
