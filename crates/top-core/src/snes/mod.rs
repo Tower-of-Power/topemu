@@ -90,7 +90,7 @@ mod apu_tests;
 #[cfg(test)]
 mod test_machine;
 #[cfg(test)]
-use test_machine::WithMachine;
+use test_machine::{WithMachine, assert_play_matches_reference};
 #[cfg(test)]
 mod bsx_tests;
 #[cfg(test)]
