@@ -190,7 +190,7 @@ fn uneven_cuts(sys: &mut System<Tdo>, from: u64, end: u64) -> (Vec<u64>, usize, 
             0 => 1,
             1 => tick * 5 + 1,
             2 => turn - edge % turn,
-            _ => turn * 9 + tick * 13 + 7,
+            _ => tick * 13 + 7,
         };
     }
     (cuts, accesses, busy)
@@ -308,7 +308,7 @@ fn arm60_requests_leave_no_edge_behind() {
     for step in 1..300 {
         run_to(&mut sys, step * (line / 7 + 5));
         let arm = alloc::format!("{:?}", sys.tdo_registers());
-        assert!(arm.contains("request_edge: 0,"), "{arm}");
+        assert!(arm.contains("request_edge: 0 }"), "{arm}");
     }
 }
 
