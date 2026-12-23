@@ -2636,6 +2636,40 @@ impl PortSet for SmsSettings {
 mod tests {
     use super::*;
 
+    /// The option tables repeat the registry's IDs and titles.
+    #[test]
+    fn hack_tables_match_the_registry() {
+        const REGISTRY: &str = include_str!("../../../docs/hacks/REGISTRY.toml");
+        let entries: Vec<(&str, &str)> = REGISTRY
+            .split("[[hacks]]")
+            .skip(1)
+            .map(|entry| {
+                let field = |key: &str| {
+                    entry
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(" = ")?;
+                            (k == key).then(|| v.trim().trim_matches('"'))
+                        })
+                        .unwrap()
+                };
+                (field("id"), field("title"))
+            })
+            .collect();
+        let tables = HACKS
+            .iter()
+            .chain(&MARS_HACKS)
+            .map(|&(hack, key, _, title)| (hack, key, title))
+            .chain(SC_HACKS)
+            .chain(NGCD_HACKS);
+        for (hack, key, title) in tables {
+            let id = alloc::format!("HACK-{:04}", hack as u16);
+            assert_eq!(key, id);
+            let registered = entries.iter().find(|(name, _)| *name == id);
+            assert_eq!(registered, Some(&(id.as_str(), title)));
+        }
+    }
+
     const JAPAN: Board = Board {
         overseas: false,
         ..Board::EARLY_NTSC
