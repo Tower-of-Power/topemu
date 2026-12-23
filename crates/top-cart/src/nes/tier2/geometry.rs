@@ -99,6 +99,9 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         173 => (1, (16, 16, 32), (8, 32, true)),
         83 => (0x0f, (32, 16, 4096), (8, 1024, true)),
         264 => (1, (32, 16, 4096), (8, 512, true)),
+        91 => (1, (32, 8, 512), (8, 1024, true)),
+        156 => (1, (32, 16, 2048), (8, 1024, true)),
+        518 => (1, (32, 16, 2048), (8, 0, false)),
         38 => (1, (32, 32, 128), (8, 32, true)),
         41 => (1, (32, 32, 256), (8, 128, true)),
         107 => (1, (32, 32, 4096), (8, 2048, true)),
@@ -220,6 +223,7 @@ pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool
             _
         ) | (32, 0)
             | (83 | 264, _)
+            | (156 | 518, _)
             | (41 | 193, _)
             | (172, _)
             | (177 | 227 | 242, _)
@@ -256,6 +260,7 @@ pub(in crate::nes) const fn memory_aperture(
         (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
         (195, _) => 8 * KIB,
+        (156 | 518, _) => 8 * KIB,
         (176, _) => 8 * KIB,
         (224 | 268, _) => 8 * KIB,
         (177, _) => 32 * KIB,
@@ -286,6 +291,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (199, _) => matches!(capacity, 0 | 8192 | 32768),
         (195, _) => matches!(capacity, 0 | 8192),
+        (156 | 518, _) => matches!(capacity, 0 | 8192),
         (176, 2) => matches!(capacity, 0 | 8192 | 32768),
         (176, _) => matches!(capacity, 0 | 8192),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
