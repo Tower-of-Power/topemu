@@ -92,7 +92,7 @@
 //! 3. `docs/unknowns/U-0083-ra-mcd-word-ram-region-size.md:12-54`.
 //! 4. `docs/unknowns/U-0084-ra-32xcd-console-id.md:12-48`.
 //! 5. `crates/top-session/src/ngp/achievements.rs:1-139`.
-//! 6. `crates/top-core/src/mcd/word.rs:242-266` (2M/1M Word RAM mapping).
+//! 6. `crates/top-mcd/src/word.rs`, `Mode::peek_main_window` (2M/1M Word RAM mapping).
 //! 7. `crates/top-core/src/ngcd/board.rs:1003-1012` (2 MiB Program RAM block).
 //! 8. `crates/top-cart/src/sms/mod.rs:150-172` (`SgWiring::ram` decode).
 

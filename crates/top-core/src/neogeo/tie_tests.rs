@@ -125,7 +125,7 @@ fn a_power_on_unmapped_read_returns_the_initial_prefetch_word() {
 fn an_unmapped_read_returns_the_prefetch_word() {
     for board in BOARDS {
         let mut sys = boot(board);
-        let mut regs = crate::md::initial_main();
+        let mut regs = crate::cpu_identity::initial_main();
         regs.irc = 0xbeef;
         tamper(&mut sys, |m| {
             m.main = M68000::from_registers(main_cpu(board), regs, 0);
@@ -177,7 +177,7 @@ fn an_unmapped_read_returns_the_prefetch_word() {
                 main_cpu(board),
                 Registers {
                     irc: 0xbeef,
-                    ..crate::md::initial_main()
+                    ..crate::cpu_identity::initial_main()
                 },
                 0,
             );
@@ -1179,7 +1179,7 @@ fn card_and_slot_rows_belong_to_later_cuts() {
     // staying open bus on the AES.
     for board in BOARDS {
         let mut sys = boot(board);
-        let mut regs = crate::md::initial_main();
+        let mut regs = crate::cpu_identity::initial_main();
         regs.irc = 0xabcd;
         tamper(&mut sys, |m| {
             m.main = M68000::from_registers(main_cpu(board), regs, 0);

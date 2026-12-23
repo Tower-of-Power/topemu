@@ -227,7 +227,7 @@ impl NgcdMachine {
     pub(super) fn scalars(&self) -> NgcdScalars {
         let mut s = NgcdScalars {
             board: BoardScalars {
-                main: M68000::scalar_seed(crate::md::initial_main(), 0),
+                main: M68000::scalar_seed(crate::cpu_identity::initial_main(), 0),
                 sound: *self.sound.state(),
                 controls: self.controls,
                 host: self.host,

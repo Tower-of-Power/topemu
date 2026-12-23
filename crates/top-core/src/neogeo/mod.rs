@@ -1212,7 +1212,7 @@ impl NeoGeoMachine {
             .select_bank(self.controls.regs.latch.palette_bank());
         self.main = M68000::power_on(
             self.config.main_cpu(),
-            crate::md::initial_main(),
+            crate::cpu_identity::initial_main(),
             grid.align_up(&main_clock(board), self.time(at)),
         );
         self.sound = Z80::new(
@@ -1769,7 +1769,7 @@ impl NeoGeo {
         let controls = Controls::new(board, 0, &cabinet_config, &card_config);
         let mut machine = Synced::new(
             NeoGeoMachine {
-                main: M68000::power_on(main_cpu(board), crate::md::initial_main(), 0),
+                main: M68000::power_on(main_cpu(board), crate::cpu_identity::initial_main(), 0),
                 sound: Z80::new(sound_cpu(board), top_z80::Registers::power_on(), 0),
                 memory,
                 controls,
@@ -1783,7 +1783,7 @@ impl NeoGeo {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: u16::try_from(HOST_CAPACITY)
                     .map_err(|_| StateError::Layout)?,
             },

@@ -192,7 +192,7 @@ fn pcm_upload_tie_latches_the_whole_old_byte_and_changes_later_fetches() {
     for fetch in [t - 1, t, t + 1] {
         let mut sys = boot(&code);
         tamper(&mut sys, |m| {
-            m.main = M68000::power_on(MAIN_CPU, crate::md::initial_main(), t - delay);
+            m.main = M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), t - delay);
             write(m, 0xff_0105, Size::Byte, 1);
             write(m, 0xff_0123, Size::Byte, 0);
             write(m, 0xe0_0001, Size::Byte, 0x17);
