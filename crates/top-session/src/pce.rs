@@ -408,12 +408,6 @@ impl PceSession {
         Ok(())
     }
 
-    /// The enabled cheat patches.
-    #[must_use]
-    pub const fn cheats(&self) -> &Patches {
-        &self.cheats
-    }
-
     fn apply_cheats(&mut self) {
         if !self.integrity && !self.cheats.ram_is_empty() {
             apply_ram(

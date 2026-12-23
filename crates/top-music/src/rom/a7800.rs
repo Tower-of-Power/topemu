@@ -21,8 +21,7 @@
 //!
 //! A frame writes a register at most once, POKEY registers in the order the
 //! caller gives. The jump carries an absolute address, so [`pack`] takes the
-//! address the program gives the stream, and [`to_ca65`] writes the stream as
-//! source whose jump the linker resolves.
+//! address the program gives the stream.
 //!
 //! # Cost
 //!
@@ -237,38 +236,6 @@ pub fn pack(frames: &[Frame], loop_frame: Option<usize>, origin: u16) -> Result<
         stream.push(STOP);
     }
     Ok(stream)
-}
-
-/// The stream as ca65 source under `label`, for a program that does not want
-/// to fix the stream's address: the loop jump is written as `label` plus an
-/// offset, so the linker places it. The bytes are those of [`pack`].
-///
-/// # Errors
-/// Returns what [`pack`] returns for the same song.
-pub fn to_ca65(frames: &[Frame], loop_frame: Option<usize>, label: &str) -> Result<String, Error> {
-    // Packed at address zero, the jump operand is the offset of its target.
-    let stream = pack(frames, loop_frame, 0)?;
-    let (body, jump) = if loop_frame.is_some() {
-        let (body, jump) = stream.split_at(stream.len() - 3);
-        (body, Some(u16::from_le_bytes([jump[1], jump[2]])))
-    } else {
-        (&stream[..], None)
-    };
-    let mut lines = vec![
-        format!("; TopSound register stream: {} frames", frames.len()),
-        format!(".export {label}"),
-        format!("{label}:"),
-    ];
-    for row in body.chunks(16) {
-        let bytes: Vec<String> = row.iter().map(|byte| format!("${byte:02X}")).collect();
-        lines.push(format!("    .byte {}", bytes.join(", ")));
-    }
-    if let Some(offset) = jump {
-        lines.push(format!("    .byte ${JUMP:02X}"));
-        lines.push(format!("    .word {label} + {offset}"));
-    }
-    lines.push(String::new());
-    Ok(lines.join("\n"))
 }
 
 /// Decode the frames a stream plays from address `origin`: the reference

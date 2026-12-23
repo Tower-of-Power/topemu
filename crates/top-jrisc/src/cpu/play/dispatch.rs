@@ -19,7 +19,7 @@ pub(super) struct Instruction {
     pub decoded: Decoded,
     pub registers: [[u8; 2]; 2],
     pub form: Form,
-    pub cost: u64,
+    pub cost: u8,
     pub writes_memory: bool,
 }
 

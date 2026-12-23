@@ -6,10 +6,15 @@
 #   [[hacks]]
 #   id = "HACK-0001"
 #   title = "Short name"
-#   status = "active"            # active | replaced-by-model | removed
+#   status = "active"            # active | enhancement | replaced-by-model | removed
 #   component = "top-md-vdp"
 #   default = true               # boolean registry default
 #   issue = 123                  # tech-debt:hack issue number
+#
+# `enhancement` marks an intentional user option that alters the machine and
+# has no hardware hypothesis to settle (docs/process/HACKS.md, "What is not a
+# hack"). It keeps its id and gate, its default is always false, and its
+# `issue` is the closed record of the decision, not open debt.
 #
 # Rules enforced by tools/arch_lint.py:
 #   * every `id` (HACK-NNNN) has exactly one docs/hacks/HACK-NNNN-<slug>.md
@@ -226,7 +231,7 @@ default = false
 [[hacks]]
 id = "HACK-0027"
 title = "32X fast cartridge ROM access"
-status = "active"
+status = "enhancement"
 component = "top-core"
 issue = 2261
 default = false
@@ -250,7 +255,7 @@ default = true
 [[hacks]]
 id = "HACK-0030"
 title = "Atari Jaguar 68000 ROM idle-loop skip"
-status = "active"
+status = "enhancement"
 component = "top-core"
 issue = 2265
 default = false

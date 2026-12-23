@@ -180,7 +180,9 @@ pub(super) fn schema(
         "Idle-loop skip",
         "Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.",
         &[("off", "Off"), ("on", "On")],
-        options.idle_loop_skip,
+        // An enhancement: the schema holds the class of a change away from
+        // the default, whatever the value in use (ADR-0005 section 8.2).
+        true,
     ));
     defs.push(OptionDef {
         key: RUN_AHEAD_KEY.into(),
