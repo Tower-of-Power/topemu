@@ -277,7 +277,7 @@ impl Serial {
         if edges == 0 {
             return;
         }
-        let rises = (edges + u8::from(!self.clock)) / 2;
+        let rises = u8::midpoint(edges, u8::from(!self.clock));
         let falls = edges - rises;
         if falls != 0 {
             let at_last_fall = self.bits + falls - u8::from(self.clock);
