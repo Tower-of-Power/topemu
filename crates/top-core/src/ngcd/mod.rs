@@ -229,7 +229,7 @@ pub struct NgcdConfig {
 pub struct NgcdMachine {
     // KERNEL-GAP: `diagnostics::{Ring, Signal, lba}`, the drive log this board and
     // `drive.rs` write for `DiagnosticMachine`. The buffer type is crate-private.
-    diagnostics: crate::diagnostics::Ring,
+    diagnostics: top_bus::telemetry::Ring,
     config: NgcdConfig,
     main: M68000,
     sound: Z80,
@@ -343,6 +343,7 @@ impl MachineOwner for Ngcd {
 impl Composition for Ngcd {
     type Machine = NgcdMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+    const PROFILE_RECOVERY: bool = true;
 
     fn table(_kind: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -356,10 +357,6 @@ impl Composition for Ngcd {
         !m.hypotheses.used(dma::HYPOTHESIS)
             || !m.hypotheses.used(VRAM_HYPOTHESIS)
             || !m.config.discs.is_empty()
-    }
-
-    fn device_stop_source() -> top_bus::SourceId {
-        HYPOTHESIS_SOURCE
     }
 
     fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {
@@ -1051,7 +1048,7 @@ impl Ngcd {
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         let mut machine = Synced::new(
             NgcdMachine {
-                diagnostics: crate::diagnostics::Ring::default(),
+                diagnostics: top_bus::telemetry::Ring::default(),
                 config: NgcdConfig {
                     profile,
                     discs,

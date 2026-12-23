@@ -3,7 +3,7 @@ system: a7800
 component: "Unconnected POKEY pins on cartridge boards"
 question: "Do other boards leave the pot, keyboard and serial pins open, and what do the read registers return?"
 impact: low
-filed_from: "[S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585)"
+filed_from: "[S-A78-POKEY wiring specification](../../crates/top-a7800/src/sound.rs) (issue #585)"
 ---
 # U-1839 — Unconnected POKEY pins on cartridge boards
 
@@ -24,7 +24,7 @@ Homebrew that uses POKEY detection or reads these registers depends on it.
 - The traced board C026461 Rev A wires none of them (period document).
 - The Atari7800 MiSTer core at 7bd1fde6a0 routes a host keyboard to the first chip, which is a core feature.
 
-See the [wiring specification](../../crates/top-core/src/a7800/sound.rs).
+See the [wiring specification](../../crates/top-a7800/src/sound.rs).
 
 ## How it could be settled
 

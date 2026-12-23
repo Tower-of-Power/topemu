@@ -62,7 +62,7 @@ fn mode1() -> [u8; 2352] {
     let mut raw = [0; 2352];
     raw[1..11].fill(0xff);
     raw[12..18].copy_from_slice(&[0, 2, 0, 1, 0x56, 0x78]);
-    let edc = crate::cdrom::edc(&raw[..2064]).to_le_bytes();
+    let edc = top_disc::cdrom::edc(&raw[..2064]).to_le_bytes();
     raw[2064..2068].copy_from_slice(&edc);
     raw
 }

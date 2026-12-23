@@ -3,15 +3,15 @@
 //! audio invariance, copy-protection rules, evidence diagnostics, and state identity).
 
 use super::*;
-use crate::cdrom::{
-    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
-    SubcodeEvidence,
-};
 use crate::{CdMedia, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
 use alloc::sync::Arc;
 use sha2::{Digest, Sha256};
 use top_bus::av::{AudioSink, PcmBatch};
 use top_bus::{HackId, NgcdProtectionLayer, NgcdProtectionReason};
+use top_disc::cdrom::{
+    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
+    SubcodeEvidence,
+};
 
 const FIRST: u32 = 150;
 const DATA_LEN: u32 = 400; // Covers LBA 0..400 (crosses 300-sector position-index step)
@@ -26,7 +26,7 @@ fn make_mode1_sector(lba: u32, payload: &[u8; 2048]) -> [u8; 2352] {
     let bcd = |n: u32| u8::try_from(((n / 10) << 4) + n % 10).unwrap();
     raw[12..16].copy_from_slice(&[bcd(abs / 4500), bcd((abs / 75) % 60), bcd(abs % 75), 1]);
     raw[16..2064].copy_from_slice(payload);
-    let edc = crate::cdrom::edc(&raw[..2064]).to_le_bytes();
+    let edc = top_disc::cdrom::edc(&raw[..2064]).to_le_bytes();
     raw[2064..2068].copy_from_slice(&edc);
     raw
 }

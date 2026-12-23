@@ -5,9 +5,7 @@
 //! decode the 68000 map without strobing a device: a peek at a port answers
 //! nothing rather than a value that would differ from the bus read. The audio
 //! of a stoppable run is published once, for the retained prefix only.
-use super::{
-    HYPOTHESIS_SOURCE, MAIN, Ngcd, NgcdDebugExt, NgcdMachine, SOUND, TABLE, board, gaps, owner,
-};
+use super::{MAIN, Ngcd, NgcdDebugExt, NgcdMachine, SOUND, TABLE, board, gaps, owner};
 use crate::{
     Composition, DebugRegisterChange, DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError,
     DebugWriteMemoryError, Execution, Inspect, Rewind, RuleMatch, RunFault, RunOutcome, System,
@@ -780,10 +778,10 @@ impl NgcdDebugExt for System<Ngcd> {
             )
         });
         stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
-        if let Some((_, error)) = report.device_stop {
+        if let Some(stop) = report.device_stop {
             RunOutcome::DeviceStopped {
                 cut,
-                errors: alloc::vec![(HYPOTHESIS_SOURCE, error)],
+                errors: alloc::vec![(stop.source, stop.error)],
                 stops,
             }
         } else if stops.is_empty() {

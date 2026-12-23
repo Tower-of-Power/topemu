@@ -124,7 +124,7 @@ fn raw(sector: &[u8; BLOCK], absolute: usize) -> CdSector {
     raw[1..11].fill(0xff);
     raw[12..16].copy_from_slice(&[0, bcd(absolute / 75), bcd(absolute % 75), 1]);
     raw[16..2064].copy_from_slice(sector);
-    let edc = crate::cdrom::edc(&raw[..2064]);
+    let edc = top_disc::cdrom::edc(&raw[..2064]);
     raw[2064..2068].copy_from_slice(&edc.to_le_bytes());
     CdSector {
         raw,

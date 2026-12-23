@@ -1399,7 +1399,7 @@ impl crate::DiagnosticMachine for super::NgcdMachine {
             track: disc
                 .filter(|d| (PROGRAM..d.end()).contains(&frame))
                 .map(|d| d.track(frame).0),
-            lba: crate::diagnostics::lba(frame),
+            lba: top_bus::telemetry::lba(frame),
             audio,
         })
     }
@@ -1429,7 +1429,7 @@ fn diagnostic_command(
         op,
         query: (op == 2).then_some(cmd[3]),
         track: track.or_else(|| Some(disc?.track(target?).0)),
-        lba: frame.map(crate::diagnostics::lba),
+        lba: frame.map(top_bus::telemetry::lba),
         valid_packet: cmd[1] == 0 && checksum(cmd) == cmd[9],
         invalid_target: matches!(op, 3 | 4 | 0xb) && target.is_none(),
         reply_status: reply.filter(|_| matches!(op, 0 | 2)).map(|r| [r[0], r[1]]),
@@ -1443,7 +1443,7 @@ impl super::NgcdMachine {
             let status = self.diagnostic_drive().expect("Neo Geo CD drive");
             self.diagnostics.drive_changed(status);
             self.diagnostics.changed(
-                crate::diagnostics::Signal::Mute,
+                top_bus::telemetry::Signal::Mute,
                 crate::DiagnosticEvent::CddaMute {
                     drive: crate::Drive::NeoGeoCd,
                     muted: !status.audio || self.audio.muted_read,
@@ -1453,13 +1453,13 @@ impl super::NgcdMachine {
     }
 
     fn note_decoder_sector(
-        diagnostics: &mut crate::diagnostics::Ring,
+        diagnostics: &mut top_bus::telemetry::Ring,
         decoder: &super::decoder::Decoder,
         frame: u32,
     ) {
         if diagnostics.enabled() {
             let drive = crate::Drive::NeoGeoCd;
-            let lba = crate::diagnostics::lba(frame);
+            let lba = top_bus::telemetry::lba(frame);
             diagnostics.push(crate::DiagnosticEvent::SectorRead { drive, lba });
             if let Some(no_sync) = decoder.diagnostic_error() {
                 diagnostics.push(crate::DiagnosticEvent::DecoderError {
@@ -1978,7 +1978,7 @@ impl super::NgcdMachine {
             if self.diagnostics.enabled() {
                 self.diagnostics.push(crate::DiagnosticEvent::SectorRead {
                     drive: crate::Drive::NeoGeoCd,
-                    lba: crate::diagnostics::lba(frame),
+                    lba: top_bus::telemetry::lba(frame),
                 });
             }
             if X::OBSERVED {
