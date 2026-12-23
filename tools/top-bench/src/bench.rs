@@ -7,6 +7,11 @@
 //! waits makes the threads run flat out. The clock is also the meter: a thread
 //! asks it to wait before every field, so it reads the counters of that thread
 //! when emulated time enters the window and when it leaves it.
+//!
+//! `--early-starts` runs the bench with early starts (ADR-0040 §2.12.1): the
+//! same turns, with machines that stand at one instant handed their controls
+//! together. The row is the bench thread's. It covers the whole bench only
+//! while every machine runs on that thread.
 use std::{
     collections::BTreeMap,
     io,
@@ -250,6 +255,7 @@ struct Run {
     from: Duration,
     until: Duration,
     count: bool,
+    early_starts: bool,
 }
 
 impl Run {
@@ -270,6 +276,7 @@ impl Run {
         let (clock, cost) = self.clock();
         let options = BenchOptions {
             rewind_seconds: 0,
+            early_starts: self.early_starts,
             ..BenchOptions::default()
         };
         let bench = BenchRuntime::start(clock.clone(), options)?;
@@ -303,6 +310,7 @@ pub fn run(names: &[String], opts: &Options, cpu: Option<usize>) -> Result<(), S
         from,
         until: from + window,
         count: !opts.wall_only,
+        early_starts: opts.early_starts,
     };
     let row = |cost: &Cost| Row {
         instructions_per_second: cost.instructions.and_then(|count| {
@@ -334,8 +342,13 @@ pub fn run(names: &[String], opts: &Options, cpu: Option<usize>) -> Result<(), S
         .map_err(|error| format!("bench: {error}"))?;
     let sum = alone.iter().map(load_of).sum::<f64>();
     let most = alone.iter().map(load_of).fold(0., f64::max);
+    let schedule = if opts.early_starts {
+        "bench with early starts"
+    } else {
+        "bench"
+    };
     println!(
-        "bench: {:.4} host s per emulated s, host instructions {:?}",
+        "{schedule}: {:.4} host s per emulated s, host instructions {:?}",
         load_of(&bench),
         bench.instructions
     );
@@ -397,6 +410,7 @@ mod tests {
             from: Duration::from_millis(50),
             until: Duration::from_millis(150),
             count: false,
+            early_starts: false,
         };
         let names = ["gb".to_owned(), "a7800-dma".to_owned()];
         for name in &names {
@@ -404,5 +418,18 @@ mod tests {
         }
         run.together(&names).unwrap();
         assert!(run.alone("no such machine").is_err());
+    }
+
+    /// Two machines of one rate stand together at every instant, so with
+    /// early starts every turn of the second one begins beside the first.
+    #[test]
+    fn a_bench_with_early_starts_runs_through_the_window() {
+        let run = Run {
+            from: Duration::from_millis(50),
+            until: Duration::from_millis(150),
+            count: false,
+            early_starts: true,
+        };
+        run.together(&["gb".to_owned(), "gb".to_owned()]).unwrap();
     }
 }

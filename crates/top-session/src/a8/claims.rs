@@ -76,7 +76,7 @@ impl A8Session {
             .staging
             .inspect
             .as_ref()
-            .is_some_and(|inspect| inspect.stopping)
+            .is_some_and(|inspect| inspect.obs.stopping())
         {
             return Err(refusal(A8RefusalReason::DebugAttachment));
         }

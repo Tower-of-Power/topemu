@@ -37,3 +37,5 @@ Capture pins and decoded read masks on one board of each family, before and afte
 - The Realtec pin profile omits the reference's unconfirmed CPU-only reset
   pulse on the first read of `$100`. Reads sample the boot slice without an
   output change.
+- The loader never infers these boards. The Cartridge board menu offers each
+  model by name, so an image can be tried on it.

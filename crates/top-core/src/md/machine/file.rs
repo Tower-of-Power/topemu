@@ -73,9 +73,14 @@ const PBC_CLOCK: [u8; 4] = *b"PCLK";
 const PBC_IO: [u8; 4] = *b"PIO ";
 const PBC_PSG: [u8; 4] = *b"PPSG";
 const PBC_VDP: [u8; 4] = *b"PVDP";
-// File revision for the shared DMA and pad timing change on native MD and 32X.
-// The clock payload and the Positional layout are unchanged.
-const NATIVE_CLOCK_FILE_VERSION: u16 = 7;
+// File revision of native MD and 32X. They left the common number at 7, for
+// the shared DMA and pad timing change with an unchanged payload, so they
+// stay one ahead: 9 is the layout of `MdMachine::VERSION` 8, which adds the
+// board output filter.
+const NATIVE_CLOCK_FILE_VERSION: u16 = 9;
+// The last two revisions without the board output filter: 6 everywhere, and
+// 7 on native MD and 32X with the same payload.
+const FILTERLESS_CLOCK_VERSION: u16 = 6;
 
 fn table_fingerprints() -> [u8; 32] {
     let mut tables = [0; 32];
@@ -365,10 +370,104 @@ fn upgrade_native_timing(
         &Schema {
             tag: MdMachine::CHUNK,
             version: MdMachine::VERSION,
-            previous: Some(|prior, current| upgrade_clock(prior, current, true)),
+            previous: Some(upgrade_native_filterless),
         },
         current,
     )
+}
+
+/// Revisions 7 and 6 hold the timing block without the board output filter.
+/// They load with the bypass, so a File goes on with the sound it was saved
+/// with. Migrations step one revision at a time, so every chain passes
+/// through 7 even where no machine wrote it.
+fn upgrade_filterless(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingState,
+    native: bool,
+) -> Result<(), Error> {
+    let mut old = chips::TimingStateV6::from(*current);
+    prior.decode(
+        &Schema {
+            tag: MdMachine::CHUNK,
+            version: FILTERLESS_CLOCK_VERSION + 1,
+            previous: Some(if native {
+                upgrade_native_filterless_base
+            } else {
+                upgrade_pbc_filterless_base
+            }),
+        },
+        &mut old,
+    )?;
+    *current = old.into();
+    Ok(())
+}
+fn upgrade_native_filterless(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingState,
+) -> Result<(), Error> {
+    upgrade_filterless(prior, current, true)
+}
+fn upgrade_pbc_filterless(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingState,
+) -> Result<(), Error> {
+    upgrade_filterless(prior, current, false)
+}
+
+fn upgrade_filterless_base(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+    native: bool,
+) -> Result<(), Error> {
+    prior.decode(
+        &Schema {
+            tag: MdMachine::CHUNK,
+            version: FILTERLESS_CLOCK_VERSION,
+            previous: Some(if native {
+                upgrade_native_reconstructed_clock
+            } else {
+                upgrade_pbc_reconstructed_clock
+            }),
+        },
+        current,
+    )
+}
+fn upgrade_native_filterless_base(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+) -> Result<(), Error> {
+    upgrade_filterless_base(prior, current, true)
+}
+fn upgrade_pbc_filterless_base(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+) -> Result<(), Error> {
+    upgrade_filterless_base(prior, current, false)
+}
+
+/// Revision 5 and older, through the current representation: `upgrade_clock`
+/// leaves the projection of the File's own revision in it.
+fn upgrade_reconstructed_clock(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+    native: bool,
+) -> Result<(), Error> {
+    let mut state = chips::TimingState::from(*current);
+    upgrade_clock(prior, &mut state, native)?;
+    *current = state.into();
+    Ok(())
+}
+fn upgrade_native_reconstructed_clock(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+) -> Result<(), Error> {
+    upgrade_reconstructed_clock(prior, current, true)
+}
+fn upgrade_pbc_reconstructed_clock(
+    prior: file::Prior<'_>,
+    current: &mut chips::TimingStateV6,
+) -> Result<(), Error> {
+    upgrade_reconstructed_clock(prior, current, false)
 }
 
 fn legacy_clock(prior: file::Prior<'_>, current: &mut chips::TimingStateV4) -> Result<(), Error> {
@@ -484,6 +583,11 @@ impl FileMachine for MdMachine {
                 .as_ref()
                 .and_then(|image| image.0.eeprom_deadline())
                 .is_some_and(|edge| edge < cut.edge)
+            // A deadline of the main cartridge's EEPROM, serial or parallel,
+            // is a change edge of the slot: every one before the cut has
+            // already run, so only a forged image holds one (the edge at the
+            // cut itself is still pending).
+            || s.cart.eeprom_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_deadline().is_some_and(|edge| edge < cut.edge)
             || s.cart.megasd_pcm_at().is_some_and(|edge| edge > cut.edge)
         {
@@ -653,13 +757,9 @@ impl MdMachine {
                 previous: Some(if clock_version == NATIVE_CLOCK_FILE_VERSION {
                     upgrade_native_timing
                 } else if pbc {
-                    |prior: file::Prior<'_>, current: &mut chips::TimingState| {
-                        upgrade_clock(prior, current, false)
-                    }
+                    upgrade_pbc_filterless
                 } else {
-                    |prior: file::Prior<'_>, current: &mut chips::TimingState| {
-                        upgrade_clock(prior, current, true)
-                    }
+                    upgrade_native_filterless
                 }),
             },
             &mut s.timing,

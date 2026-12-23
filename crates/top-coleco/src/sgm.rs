@@ -84,10 +84,16 @@ const RAM_MASK: usize = RAM_LEN - 1;
 const _: () = assert!(RAM_LEN.is_power_of_two());
 
 /// The two mapping latches of the module.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SgmState {
     upper_ram: bool,
     firmware_hidden: bool,
+}
+
+impl Default for SgmState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 pod_struct!(SgmState {
@@ -96,6 +102,12 @@ pod_struct!(SgmState {
 });
 
 impl SgmState {
+    /// Upper RAM off and firmware visible (note 1; the second is U-4005).
+    pub const POWER_ON: Self = Self {
+        upper_ram: false,
+        firmware_hidden: false,
+    };
+
     /// Whether module RAM answers at `$2000–7FFF`.
     #[must_use]
     pub const fn upper_ram(self) -> bool {
@@ -138,7 +150,7 @@ impl SuperGameModule {
             debug_assert!(written);
         }
         Self {
-            state: SgmState::default(),
+            state: SgmState::POWER_ON,
             ram,
         }
     }
@@ -197,5 +209,62 @@ impl SuperGameModule {
     pub fn write_ram(&mut self, address: u16, value: u8) {
         let written = self.ram.set(usize::from(address) & RAM_MASK, value);
         debug_assert!(written);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAM_ID: MemId = MemId {
+        path: [3, 0, 0, 0],
+        key: 1,
+    };
+
+    #[test]
+    fn ports_and_latches() {
+        let mut module = SuperGameModule::new(PowerOn::default(), RAM_ID);
+        assert_eq!(module.state(), SgmState::default());
+        assert!(!module.state().upper_ram() && !module.state().firmware_hidden());
+        assert_eq!(
+            module.write_port(AY_SELECT_PORT, 7),
+            Some(SgmWrite::AySelect(7))
+        );
+        assert_eq!(
+            module.write_port(AY_WRITE_PORT, 0x38),
+            Some(SgmWrite::AyData(0x38))
+        );
+        assert_eq!(module.write_port(AY_READ_PORT, 0), None);
+        assert_eq!(module.write_port(0x54, 1), None);
+        assert!(SuperGameModule::reads_sound_chip(AY_READ_PORT));
+        assert!(!SuperGameModule::reads_sound_chip(AY_WRITE_PORT));
+        assert_eq!(
+            module.write_port(RAM_ENABLE_PORT, 1),
+            Some(SgmWrite::Mapping)
+        );
+        assert!(module.state().upper_ram());
+        assert_eq!(
+            module.write_port(FIRMWARE_SELECT_PORT, FIRMWARE_HIDDEN),
+            Some(SgmWrite::Mapping)
+        );
+        assert!(module.state().firmware_hidden());
+        let _ = module.write_port(FIRMWARE_SELECT_PORT, FIRMWARE_VISIBLE);
+        assert!(!module.state().firmware_hidden());
+        let _ = module.write_port(RAM_ENABLE_PORT, 0);
+        assert!(!module.state().upper_ram());
+    }
+
+    #[test]
+    fn ram_is_addressed_by_the_cpu_address_and_survives_a_disable() {
+        let mut module = SuperGameModule::new(PowerOn::default(), RAM_ID);
+        module.write_ram(0x0000, 0x11);
+        module.write_ram(0x2000, 0x22);
+        module.write_ram(0x7fff, 0x33);
+        let _ = module.write_port(RAM_ENABLE_PORT, 1);
+        let _ = module.write_port(RAM_ENABLE_PORT, 0);
+        assert_eq!(module.read_ram(0x0000), 0x11);
+        assert_eq!(module.read_ram(0x2000), 0x22);
+        assert_eq!(module.read_ram(0x7fff), 0x33);
+        assert_eq!(module.ram().len(), RAM_LEN);
     }
 }

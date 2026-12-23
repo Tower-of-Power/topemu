@@ -83,8 +83,31 @@ class HackDefaultTests(FixtureCase):
         for field, valid in [("default = true", True), ("default = false", True),
                              ("", False), ('default = "true"', False), ("default = 1", False)]:
             with self.subTest(field=field):
-                write(self.root, "docs/hacks/REGISTRY.toml", '[[hacks]]\nid = "HACK-0001"\n' + field)
+                write(self.root, "docs/hacks/REGISTRY.toml",
+                      '[[hacks]]\nid = "HACK-0001"\nstatus = "active"\n' + field)
                 self.assertEqual(not self.errors_of(arch_lint.check_hacks), valid)
+
+    def test_registry_requires_a_known_status(self) -> None:
+        write(self.root, "docs/hacks/HACK-0001-fixture.md", "fixture")
+        for field, valid in [('status = "active"', True), ('status = "enhancement"', True),
+                             ('status = "replaced-by-model"', True), ('status = "removed"', True),
+                             ("", False), ('status = "option"', False), ("status = true", False)]:
+            with self.subTest(field=field):
+                write(self.root, "docs/hacks/REGISTRY.toml",
+                      '[[hacks]]\nid = "HACK-0001"\ndefault = false\n' + field)
+                self.assertEqual(not self.errors_of(arch_lint.check_hacks), valid)
+
+    def test_an_enhancement_is_off_by_default(self) -> None:
+        write(self.root, "docs/hacks/HACK-0001-fixture.md", "fixture")
+        for status, default, valid in [("enhancement", "false", True), ("enhancement", "true", False),
+                                       ("active", "true", True), ("active", "false", True)]:
+            with self.subTest(status=status, default=default):
+                write(self.root, "docs/hacks/REGISTRY.toml",
+                      f'[[hacks]]\nid = "HACK-0001"\nstatus = "{status}"\ndefault = {default}\n')
+                errors = self.errors_of(arch_lint.check_hacks)
+                self.assertEqual(not errors, valid)
+                if not valid:
+                    self.assertIn("off by default", errors[0])
 
 
 class IslandOwnershipTests(FixtureCase):

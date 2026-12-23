@@ -18,7 +18,7 @@ use top_gfx::{
     Affinity, BackendCaps, Blend, Filter, FrameCtx, FrameParams, FrameRef, GfxBackend, GfxError,
     HwLease, ImageInfo, PixelFormat, PresentFeedback, PresentRequest, ReadTarget, Rect, Rotation,
     Sampler, ShaderChain, ShaderRuntime, SourceRef, SurfaceConfig, SurfaceEvent, SurfaceRetired,
-    TexDesc, TexId, Vertex2D, Vsync, Wrap,
+    SyncedPresent, TexDesc, TexId, Vertex2D, Vsync, Wrap,
 };
 
 use top_shader::{Size, gl::GLImage};
@@ -883,6 +883,8 @@ pub struct GlBackend {
     vsync: Option<(i32, u32)>,
     /// The window's swap interval, if known.
     active_interval: Option<i32>,
+    /// The swap plan of the last presentation, if it was synchronized.
+    synced: Option<SyncedPresent>,
 }
 
 impl GlBackend {
@@ -902,6 +904,7 @@ impl GlBackend {
             vsync_request: 0,
             vsync: None,
             active_interval: None,
+            synced: None,
         })
     }
 
@@ -921,6 +924,7 @@ impl GlBackend {
             vsync_request: 0,
             vsync: None,
             active_interval: None,
+            synced: None,
         })
     }
 
@@ -1037,6 +1041,7 @@ impl GlBackend {
         self.vsync_request = 0;
         self.vsync = None;
         self.active_interval = None;
+        self.synced = None;
     }
 
     fn activate(&mut self) -> Result<&mut Device, SurfaceEvent> {
@@ -1101,6 +1106,10 @@ impl ShaderRuntime for GlBackend {
 }
 
 impl GfxBackend for GlBackend {
+    fn synced_present(&self) -> Option<SyncedPresent> {
+        self.synced
+    }
+
     fn caps(&self) -> BackendCaps {
         let window = matches!(self.origin, Origin::Window(_));
         BackendCaps {
@@ -1378,6 +1387,8 @@ impl GfxBackend for GlBackend {
         request: PresentRequest,
     ) -> Result<PresentFeedback, SurfaceEvent> {
         let absent = self.surface_event;
+        // Said again only by a presentation that ends synchronized.
+        self.synced = None;
         let synchronized = self.vsync.filter(|_| request.vsync == Vsync::On);
         let (interval, swaps) = synchronized.unwrap_or((0, 1));
         let device = self.activate()?;
@@ -1417,6 +1428,17 @@ impl GfxBackend for GlBackend {
                     return Err(SurfaceEvent::Lost);
                 }
             }
+            // The plan alone, and only with its interval in force: a swap's
+            // return is not a scanout time. A shell validates a cadence
+            // from the plan before it estimates anything
+            // (`top_gfx::refresh`).
+            let in_force = self.active_interval;
+            self.synced = synchronized
+                .filter(|&(interval, _)| in_force == Some(interval))
+                .and_then(|(interval, swaps)| {
+                    let interval = u32::try_from(interval).ok()?;
+                    Some(SyncedPresent { interval, swaps })
+                });
         } else {
             device.stop_timer();
         }
@@ -1513,7 +1535,7 @@ mod window_tests {
     };
     use top_gfx::{
         FrameParams, FrameRef, GfxBackend, PixelFormat, PresentRequest, Ratio, Rect, SourceRef,
-        SurfaceConfig, SurfaceEvent, Vsync,
+        SurfaceConfig, SurfaceEvent, SyncedPresent, Vsync,
     };
 
     /// A window context made of the crate's own surfaceless EGL context:
@@ -1637,9 +1659,17 @@ mod window_tests {
             frame_with(&mut backend, Vsync::On).unwrap();
             assert_eq!(window.interval.load(Ordering::Relaxed), interval, "{case}");
             assert_eq!(window.swaps.load(Ordering::Relaxed), swaps, "{case}");
+            // The plan is said for a shell that validates its cadence, and
+            // only when the picture was synchronized.
+            let plan = accepted.then(|| SyncedPresent {
+                interval: u32::try_from(interval).unwrap(),
+                swaps,
+            });
+            assert_eq!(backend.synced_present(), plan, "{case}");
 
             // A picture on the timer does not wait; the next one locks again.
             frame(&mut backend).unwrap();
+            assert_eq!(backend.synced_present(), None, "{case}");
             assert_eq!(window.interval.load(Ordering::Relaxed), 0, "{case}");
             assert_eq!(window.swaps.load(Ordering::Relaxed), swaps + 1, "{case}");
             frame_with(&mut backend, Vsync::On).unwrap();

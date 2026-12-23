@@ -4,7 +4,7 @@ component: "GameDrive debug stub"
 question: "How does the console-side debug stub of the GameDrive receive uploads, which DRAM does it use, and what machine state does a started program find?"
 impact: low
 impact_note: "exact state after an upload"
-filed_from: "[GameDrive](../specs/jag/gamedrive.md) (issue #797)"
+filed_from: "[GameDrive](../../crates/top-cart/src/gamedrive.rs) (issue #797)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3776 — GameDrive debug stub

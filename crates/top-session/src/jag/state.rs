@@ -157,17 +157,33 @@ impl JagSession {
                 .map_err(file_error)?;
             sink.write(&bytes[..used])
         } else {
-            let mut bytes = vec![0; self.system.jag_positional_len()];
-            self.system
-                .jag_encode(&mut bytes, &mut self.system.state_scratch())
-                .map_err(positional_error)?;
-            let mut checksum = top_state::Xxh64::new(0);
-            checksum.put(&journal);
-            checksum.put(&bytes);
-            sink.write(&journal)?;
-            sink.write(&bytes)?;
-            sink.write(&checksum.finish().to_le_bytes())
+            let mut bytes = Vec::new();
+            self.append_positional(&journal, &mut bytes)?;
+            sink.write(&bytes)
         }
+    }
+
+    /// The in-memory image of this cut, in a buffer that a caller can reuse.
+    pub(super) fn write_positional(&self, bytes: &mut Vec<u8>) -> Result<(), StateError> {
+        bytes.clear();
+        self.append_positional(&self.journal_bytes()?, bytes)
+    }
+
+    fn append_positional(&self, journal: &[u8], bytes: &mut Vec<u8>) -> Result<(), StateError> {
+        let machine = self.system.jag_positional_len();
+        bytes.reserve(journal.len() + machine + 8);
+        bytes.extend_from_slice(journal);
+        bytes.resize(journal.len() + machine, 0);
+        self.system
+            .jag_encode(
+                &mut bytes[journal.len()..],
+                &mut self.system.state_scratch(),
+            )
+            .map_err(positional_error)?;
+        let mut checksum = top_state::Xxh64::new(0);
+        checksum.put(bytes);
+        bytes.extend_from_slice(&checksum.finish().to_le_bytes());
+        Ok(())
     }
 
     fn journal_bytes(&self) -> Result<Vec<u8>, StateError> {

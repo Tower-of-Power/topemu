@@ -165,10 +165,21 @@ impl PcfxSession {
     /// Refuses unsupported contexts, a movie with inputs left to replay (the
     /// envelope holds no replay cursor; checkpoints do) and provisional cuts.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
+        self.save_into(context, Vec::new())
+    }
+
+    /// Like [`Self::save_bytes`], in the memory of a buffer that is no longer
+    /// needed.
+    fn save_into(
+        &mut self,
+        context: StateContext,
+        mut bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, StateError> {
         if self.replaying() {
             return Err(StateError::Refused);
         }
-        let mut bytes = MAGIC.to_vec();
+        bytes.clear();
+        bytes.extend_from_slice(MAGIC);
         let header = [
             VERSION,
             form(context)?,
@@ -336,14 +347,15 @@ impl PcfxSession {
         {
             return Ok(None);
         }
-        let image = self.save_bytes(StateContext::SameBinary)?;
+        let buffer = self.history.image_buffer();
+        let image = self.save_into(StateContext::SameBinary, buffer)?;
         let cut = self.cut();
         let picture = self
             .picture
             .info
             .is_some()
             .then(|| self.picture.image.clone());
-        Ok(self.history.capture(cut, &image, picture))
+        Ok(self.history.capture_image(cut, image, picture))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
