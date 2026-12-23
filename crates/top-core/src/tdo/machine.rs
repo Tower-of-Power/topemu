@@ -7,7 +7,10 @@ use top_bus::{
     Limit, Master, MasterId, Observer, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
-    av::{FrameSink, PixelCode, Span},
+    av::{
+        FrameSink, PixelCode, Span,
+        draw::{Dot, DrawRecord},
+    },
     guest::{GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind},
     tdo_observe::{TdoMeiPacket, TdoRasterStamp, TdoSystemEvent, TdoTransferSource},
 };
@@ -793,6 +796,9 @@ impl TdoMachine {
         hooks.work(Stage::TdoCel, 1);
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
         let log = B::OBSERVED.then_some(&mut fetch_words);
+        // The draw list (ADR-0044): what the pending write is, read before
+        // the beat commits. No listener, no read.
+        let draw = B::Obs::DRAW_LIST.then(|| self.bus.madam.peek_cel_draw());
         let (outcome, missing) = if D::FAULTS {
             self.bus.madam.commit_cel_with_range_check::<true>(
                 at,
@@ -845,6 +851,17 @@ impl TdoMachine {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_pixel_obs(run, px, at, &self.bus);
+                }
+                if let Some(draw) = draw {
+                    run.present(|obs| {
+                        obs.draw(DrawRecord::Target(draw.target));
+                        obs.draw(DrawRecord::Quad(draw.quad));
+                        obs.draw(DrawRecord::Dot(Dot {
+                            x: draw.dot[0],
+                            y: draw.dot[1],
+                            code: u32::from(px.pixel),
+                        }));
+                    });
                 }
             }
         }

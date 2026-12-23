@@ -15,7 +15,10 @@ use core::num::NonZeroU64;
 
 use top_bus::{
     Apply, Class, CycleKind, Event, Flow, Observer, ProbeEvent, SourceId as BusSourceId,
-    av::{AudioSink, Field, FrameSink, PcmBatch, PixelCode, SourceId, Span, audio_digest},
+    av::{
+        AudioSink, Field, FrameSink, PcmBatch, PixelCode, SourceId, Span, audio_digest,
+        draw::{Dot, DrawRecord},
+    },
 };
 use top_clio::VdlDmaControl;
 use top_madam::{
@@ -32,7 +35,7 @@ use super::{
     tests::{file_bytes, positional_bytes, run_to, tamper},
 };
 use crate::{
-    Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
+    Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind, Tapped,
     profile::{Hooks, Stage},
 };
 
@@ -394,6 +397,110 @@ fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
     assert_eq!(dot_code_at(&field, 6, 120), rgb(0x00, 0xF8, 0x00));
     assert_eq!(dot_code_at(&field, 6, 122), rgb(0x00, 0x00, 0xF8));
     assert!(field.digest().is_some());
+}
+
+/// Collects the draw list of a run (ADR-0044).
+#[derive(Default)]
+struct DrawTrace(Vec<DrawRecord>);
+
+impl Observer for DrawTrace {
+    type Reason = Infallible;
+    const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
+    const DRAW_LIST: bool = true;
+
+    fn draw(&mut self, record: DrawRecord) {
+        self.0.push(record);
+    }
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for DrawTrace {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, to: &usize) {
+        self.0.truncate(*to);
+    }
+}
+
+/// ADR-0044, acceptance tests 1 and 2: a listener gets the CEL writes of the
+/// field as a draw list, and the machine it leaves is the machine `Play`
+/// leaves, byte for byte.
+#[test]
+fn the_draw_list_reports_cel_writes_and_leaves_the_machine_alone() {
+    let run = |tapped: bool| {
+        let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
+        super::tests::park_vint_comparators(&mut sys);
+        install_vid2_golden_ccb_list(&mut sys);
+        install_bypass_vdl(&mut sys, 0x10_2030, false);
+        let target = sys.tdo_field().target;
+        let mut slot = sys.slot();
+        let list = if tapped {
+            let mut exec = Tapped {
+                obs: DrawTrace::default(),
+                hooks: (),
+            };
+            assert_eq!(
+                sys.run_until(&mut exec, target, &mut slot),
+                RunOutcome::Reached(target)
+            );
+            exec.obs.0
+        } else {
+            assert_eq!(
+                sys.run_until(&mut Play, target, &mut slot),
+                RunOutcome::Reached(target)
+            );
+            Vec::new()
+        };
+        assert!(!sys.tdo_cel_busy());
+        (positional_bytes(&sys), list)
+    };
+    let (native, _) = run(false);
+    let (tapped, list) = run(true);
+    assert!(native == tapped, "the draw list changed the machine");
+
+    // The records name a surface first, with the corner format of the engine.
+    let Some(DrawRecord::Target(surface)) = list.first() else {
+        panic!("the list starts with {:?}", list.first());
+    };
+    assert_eq!(surface.frac_bits, 20);
+    // The opaque pixels of the 2x2 sprite of the golden list, as stored.
+    let dots: Vec<Dot> = list
+        .iter()
+        .filter_map(|record| match record {
+            DrawRecord::Dot(dot) => Some(*dot),
+            _ => None,
+        })
+        .collect();
+    // Bits 15 and 0 are set by `CCOBCTL0`, not by the source pixel.
+    for (x, y, code) in [(0, 0, 0x7C00), (0, 1, 0x03E0), (1, 1, 0x001E)] {
+        assert!(
+            dots.iter()
+                .any(|dot| (dot.x, dot.y, dot.code & 0x7FFE) == (x, y, code)),
+            "no dot {x},{y}"
+        );
+    }
+    // The transparent sample stored nothing, so it has no record.
+    assert!(!dots.iter().any(|dot| (dot.x, dot.y) == (1, 0)));
+    // Every dot follows a quad.
+    let first_dot = list
+        .iter()
+        .position(|record| matches!(record, DrawRecord::Dot(_)));
+    let first_quad = list
+        .iter()
+        .position(|record| matches!(record, DrawRecord::Quad(_)));
+    assert!(matches!((first_quad, first_dot), (Some(quad), Some(dot)) if quad < dot));
 }
 
 #[test]
