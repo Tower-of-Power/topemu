@@ -11,6 +11,8 @@
 //! projection details. The default profile uses the VA3 gains documented in
 //! [`MdAudioMix::VA3`].
 
+pub mod filter;
+
 use top_opn2::Opn2;
 use top_psg::Psg;
 

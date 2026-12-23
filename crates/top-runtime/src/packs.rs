@@ -49,6 +49,23 @@ pub struct PackScan {
     pub refused: Vec<(PathBuf, Vec<PackError>)>,
 }
 
+impl PackScan {
+    /// Add a pack that lies elsewhere. What holds no pack is refused.
+    pub fn include(&mut self, path: PathBuf) {
+        let known = self.packs.iter().map(|pack| &pack.path);
+        if known
+            .chain(self.refused.iter().map(|(path, _)| path))
+            .any(|known| *known == path)
+        {
+            return;
+        }
+        match open(path) {
+            Ok(pack) => self.packs.push(pack),
+            Err(refused) => self.refused.push(refused),
+        }
+    }
+}
+
 /// Find every pack in `root`, to a depth of three folders. A name that begins
 /// with `_` or `.` is passed over, and so is a zip that holds no pack. A pack
 /// is not searched for others.
@@ -101,13 +118,20 @@ fn holds_manifest(folder: &Path) -> bool {
     })
 }
 
-fn add(path: PathBuf, found: &mut PackScan) {
+fn open(path: PathBuf) -> Result<FoundPack, (PathBuf, Vec<PackError>)> {
     match Pack::open(&path) {
-        Ok(pack) => found.packs.push(FoundPack {
+        Ok(pack) => Ok(FoundPack {
             manifest: pack.manifest().clone(),
             path,
         }),
-        Err(errors) => {
+        Err(errors) => Err((path, errors)),
+    }
+}
+
+fn add(path: PathBuf, found: &mut PackScan) {
+    match open(path) {
+        Ok(pack) => found.packs.push(pack),
+        Err((path, errors)) => {
             let no_pack = errors
                 .iter()
                 .all(|error| matches!(error.problem, Problem::NoManifest { found: None }));
