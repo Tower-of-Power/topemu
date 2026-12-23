@@ -142,7 +142,7 @@
 //! [U-0482]: archived source
 use top_state::pod_struct;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Bus {
     pub(super) byte: u8,
     address: u8,
@@ -160,6 +160,19 @@ pod_struct!(Bus {
 });
 
 impl Bus {
+    /// Latches, strobe histories and flags are clear, and no mode address is
+    /// held (C16c).
+    pub(super) const COLD: Self = Self {
+        byte: 0,
+        address: 0,
+        data: 0,
+        mode_address: None,
+        histories: [0; 2],
+        strobes: [false; 2],
+        armed: false,
+        pending: false,
+    };
+
     pub(super) fn write(&mut self, data_port: bool, value: u8) {
         self.byte = value;
         self.strobes[usize::from(data_port)] = true;

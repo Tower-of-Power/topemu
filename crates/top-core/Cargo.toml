@@ -50,10 +50,7 @@ top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
 top-sppu = { path = "../top-sppu" }
 top-arm = { path = "../top-arm" }
-top-clio = { path = "../top-clio" }
 top-disc = { path = "../top-disc" }
-top-dspp = { path = "../top-dspp" }
-top-madam = { path = "../top-madam" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
@@ -110,7 +107,6 @@ top-mld = { path = "../top-mld" }
 top-a2600 = { path = "../top-a2600" }
 top-a5200 = { path = "../top-a5200" }
 top-a8 = { path = "../top-a8" }
-top-tdo = { path = "../top-tdo" }
 top-a7800 = { path = "../top-a7800" }
 top-sms = { path = "../top-sms" }
 

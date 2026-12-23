@@ -18,6 +18,10 @@ use top_core::{
     cartridge_ticks_per_ms,
 };
 
+/// The two ROMs of the only Codemasters two-game cartridge, one after the other.
+const CODEMASTERS_FIRST_ROM: u32 = 0x8_0000;
+const CODEMASTERS_PAIR_BYTES: usize = 0x18_0000;
+
 /// The key of the loader's own selection.
 pub const AUTO_BOARD: &str = "auto";
 
@@ -37,6 +41,8 @@ enum Kind {
     HeaderSram,
     Ssf,
     SsfWide8,
+    CodemastersPair,
+    HeaderFlash,
     Eeprom(Wiring, Part),
 }
 
@@ -55,6 +61,16 @@ pub const BOARD_CHOICES: &[BoardChoice] = &[
         "ssf-wide8",
         "Wide SSF mapper (unverified compatibility)",
         Kind::SsfWide8,
+    ),
+    choice(
+        "codemasters-2in1",
+        "Codemasters two games, changed by reset",
+        Kind::CodemastersPair,
+    ),
+    choice(
+        "flash-header",
+        "Flash save at the header's range (homebrew)",
+        Kind::HeaderFlash,
     ),
     choice(
         "eeprom-sega-x24c01",
@@ -119,8 +135,8 @@ impl BoardChoice {
     /// The explicit board this choice stands for, or `None` for "Auto".
     ///
     /// # Errors
-    /// The image cannot be decoded, or "SRAM at the header's range" was
-    /// chosen for a header that declares no standard SRAM
+    /// The image cannot be decoded, or it does not fit the choice: a header
+    /// that declares no such save, or an image that is not both ROMs of the pair
     /// (`CartError::Board`).
     pub fn board(
         &self,
@@ -148,6 +164,29 @@ impl BoardChoice {
                 save: header_sram(bytes, format)?.map_or(Save::None, Save::Parallel),
                 ..rom
             },
+            Kind::CodemastersPair => {
+                let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
+                if image.bytes().len() != CODEMASTERS_PAIR_BYTES {
+                    return Err(MdLoadError::Cartridge(CartError::Board));
+                }
+                Board {
+                    mapper: Mapper::Codemasters2In1 {
+                        split: CODEMASTERS_FIRST_ROM,
+                    },
+                    ..rom
+                }
+            }
+            Kind::HeaderFlash => {
+                let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
+                let flash = image
+                    .header()
+                    .and_then(|header| header.flash_save())
+                    .ok_or(MdLoadError::Cartridge(CartError::Board))?;
+                Board {
+                    save: Save::Flash(flash),
+                    ..rom
+                }
+            }
             Kind::Eeprom(wiring, part) => Board {
                 save: Save::Eeprom(Eeprom::new(part, wiring, 0, ticks)),
                 ..rom
@@ -194,6 +233,7 @@ pub fn describe_board(board: &Board) -> String {
         Mapper::MegaSdWritable => "MegaSD mapper".to_owned(),
         Mapper::Xband => "XBAND modem cartridge".to_owned(),
         Mapper::Svp => "ROM with SVP chip".to_owned(),
+        Mapper::Codemasters2In1 { .. } => "Two ROMs changed by reset".to_owned(),
         other => format!("{other:?} mapper"),
     };
     let save = match board.save {
@@ -241,6 +281,7 @@ pub fn short_board(board: &Board) -> String {
         Mapper::MegaSdWritable => Some("MegaSD".to_owned()),
         Mapper::Xband => Some("XBAND".to_owned()),
         Mapper::Svp => Some("SVP".to_owned()),
+        Mapper::Codemasters2In1 { .. } => Some("2 in 1".to_owned()),
         other => Some(format!("{other:?}")),
     };
     let save = match board.save {
@@ -351,6 +392,41 @@ mod tests {
                 .board(&eeprom, Format::Auto, false),
             Err(MdLoadError::Cartridge(CartError::Board))
         );
+    }
+
+    #[test]
+    fn the_codemasters_pair_takes_only_both_roms_together() {
+        let choice = board_choice("codemasters-2in1").unwrap();
+        let mut both = header(None);
+        assert_eq!(
+            choice.board(&both, Format::Auto, false),
+            Err(MdLoadError::Cartridge(CartError::Board))
+        );
+        both.resize(0x18_0000, 0);
+        let board = choice.board(&both, Format::Auto, false).unwrap().unwrap();
+        assert_eq!(board.mapper, Mapper::Codemasters2In1 { split: 0x8_0000 });
+        assert_eq!(describe_board(&board), "Two ROMs changed by reset, no save");
+        assert_eq!(short_board(&board), "2 in 1");
+        assert!(select_board(&both, Format::Auto, false, Some(board)).is_ok());
+    }
+
+    #[test]
+    fn the_flash_save_needs_the_header_declaration() {
+        let choice = board_choice("flash-header").unwrap();
+        for refused in [
+            header(None),
+            header(Some((b"FL\0\x20", 0x3e_0000, 0x40_ffff))),
+            header(Some((b"FL\0\x20", 0x3e_0001, 0x3f_ffff))),
+        ] {
+            assert_eq!(
+                choice.board(&refused, Format::Auto, false),
+                Err(MdLoadError::Cartridge(CartError::Board))
+            );
+        }
+        let rom = header(Some((b"FL\0\x20", 0x3e_0000, 0x3f_ffff)));
+        let board = choice.board(&rom, Format::Auto, false).unwrap().unwrap();
+        assert_eq!(describe_board(&board), "ROM, flash save");
+        assert!(select_board(&rom, Format::Auto, false, Some(board)).is_ok());
     }
 
     #[test]

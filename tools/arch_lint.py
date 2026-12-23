@@ -229,7 +229,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
+    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-pokey", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
@@ -448,10 +448,6 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/x32/peer.rs": {"Turns"},
     "crates/top-core/src/x32/turn.rs": {"Turns"},
     "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
-    "crates/top-v810/src/cache.rs": {"Entry"},
-    "crates/top-v810/src/cpu.rs": {"InterruptLines"},
-    "crates/top-v810/src/state.rs": {"Frame"},
-    "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003

@@ -10,7 +10,7 @@ impact_note: "needed only for open firmware rows other than FZ-1 USA"
 
 - System — `tdo`
 - Impact — low
-- Source and contract — [3DO drive specification](../../crates/top-core/src/tdo/drive.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
+- Source and contract — [3DO drive specification](../../crates/top-machine-tdo/src/drive.rs), [boot specification](../specs/3do-open-firmware-boot.md), [design note](../research/tdo-open-firmware.md), #905, M-3DO epic #422
 
 ## Question
 

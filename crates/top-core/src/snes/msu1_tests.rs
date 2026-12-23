@@ -24,8 +24,8 @@ use top_time::Time;
 
 use super::{
     Board, BootError, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, Memory,
-    Msu1Resume, Msu1Scalars, Snes, SnesDebugExt, SnesExt, SnesRunExt, SnesSample, SnesStateExt,
-    StopOutcome,
+    Msu1Resume, Msu1Scalars, Snes, SnesAvStage, SnesDebugExt, SnesExt, SnesRunExt, SnesSample,
+    SnesStateExt, StopOutcome,
     board::PowerOnPolicy,
     chips::{msu1::mix_stereo, nec_dsp},
     tests::{INSTANCE, LOROM},
@@ -868,4 +868,125 @@ fn nec_dsp1_admitted_and_st010_rejected_with_msu1() {
             Msu1ManifestError::UnsupportedBoardCombination
         ))
     ));
+}
+
+/// A guest that streams data, polls the status and changes the volume while a
+/// short track repeats.
+fn streaming_guest(sys_source: Arc<dyn Msu1Source>) -> System<Snes> {
+    let mut prog = Vec::new();
+    for (reg, value) in [
+        (0x2003, 0),
+        (0x2004, 0),
+        (0x2005, 0),
+        (0x2006, 0xC0),
+        (0x2007, 3),
+    ] {
+        store(&mut prog, reg, value);
+    }
+    let start = prog.len();
+    load_store(&mut prog, 0x2001, 0x0100);
+    load_store(&mut prog, 0x2000, 0x0101);
+    prog.extend([0xEE, 0x02, 0x01]); // INC $0102
+    load_store(&mut prog, 0x0102, 0x2006);
+    let back = u8::try_from(256 - (prog.len() + 2 - start)).unwrap();
+    prog.extend([0x80, back]); // BRA start
+    let mut sys = boot_msu1(LOROM, make_lorom(&prog), 0, sys_source);
+    sys.with_machine(|m| m.apu.dsp.write_register(0x6C, 0x20));
+    sys
+}
+
+fn streaming_media() -> ResidentMsu1Source {
+    let data: Vec<u8> = (0u8..=255).cycle().take(0x1000).collect();
+    let track = make_pcm(1, &[[5000, -5000], [10000, -10000], [-7500, 7500]]);
+    ResidentMsu1Source::from_raw(data.into_boxed_slice(), vec![(0, track)]).unwrap()
+}
+
+fn positional(sys: &System<Snes>) -> Vec<u8> {
+    let mut bytes = vec![0; sys.snes_positional_len()];
+    sys.save_snes_positional(&mut bytes, &mut sys.state_scratch())
+        .unwrap();
+    bytes
+}
+
+/// Keeps a run in the reference loop.
+struct Hooked;
+
+impl DebugObserver for Hooked {}
+
+#[test]
+fn play_fast_mixes_msu1_like_the_reference() {
+    let boot = || streaming_guest(Arc::new(streaming_media()));
+    for reset_at in [None, Some(25_001), Some(39_375)] {
+        super::assert_play_matches_reference(boot, reset_at);
+    }
+
+    let (mut play, mut reference) = (boot(), boot());
+    let (mut play_stage, mut reference_stage) = (SnesAvStage::new(), SnesAvStage::new());
+    for field in 0..2 {
+        let request = DebugRequest::default();
+        assert!(matches!(
+            play_stage.run_field(&mut play, request, &mut ()),
+            StopOutcome::Reached(_)
+        ));
+        assert!(matches!(
+            reference_stage.run_field(&mut reference, request, &mut Hooked),
+            StopOutcome::Reached(_)
+        ));
+        let play_field = play_stage.finish(&play).unwrap();
+        let reference_field = reference_stage.finish(&reference).unwrap();
+        assert_eq!(play_field.audio, reference_field.audio, "field {field}");
+        assert!(
+            play_field
+                .audio
+                .iter()
+                .any(|sample| sample.stereo != [0; 2])
+        );
+        assert_eq!(play_field.video_digest, reference_field.video_digest);
+        assert!(positional(&play) == positional(&reference), "field {field}");
+    }
+}
+
+/// Every byte and frame is a cache miss first. Both loops must stop at the same
+/// cuts with the same errors and state, and go on from there.
+#[test]
+fn play_fast_stops_on_msu1_misses_like_the_reference() {
+    let cold: [Arc<ColdCacheSource>; 2] =
+        core::array::from_fn(|_| Arc::new(ColdCacheSource::new(streaming_media())));
+    let [mut play, mut reference] = cold.each_ref().map(|cold| streaming_guest(cold.clone()));
+    let (mut play_stage, mut reference_stage) = (SnesAvStage::new(), SnesAvStage::new());
+    let target = Time::snes_apu(20_003);
+    let (mut data, mut audio) = (0, 0);
+    loop {
+        let request = DebugRequest::default();
+        let outcome = play_stage.run_to(&mut play, target, request, &mut ());
+        assert_eq!(
+            outcome,
+            reference_stage.run_to(&mut reference, target, request, &mut Hooked)
+        );
+        assert!(
+            positional(&play) == positional(&reference),
+            "after {outcome:?}"
+        );
+        match outcome {
+            StopOutcome::MediaFault {
+                error: Msu1ReadError::DataCacheMiss { offset },
+                ..
+            } => {
+                data += 1;
+                cold.iter().for_each(|cold| cold.warm_data(offset));
+            }
+            StopOutcome::MediaFault {
+                error: Msu1ReadError::AudioCacheMiss { track, frame },
+                ..
+            } => {
+                audio += 1;
+                cold.iter().for_each(|cold| cold.warm_audio(track, frame));
+            }
+            other => {
+                assert_eq!(other, StopOutcome::Reached(target));
+                break;
+            }
+        }
+    }
+    assert!(data > 10 && audio == 3, "{data} {audio}");
 }

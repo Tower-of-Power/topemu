@@ -14,14 +14,15 @@ use top_host_api::{FieldInfo, FrameRef, StateError};
 
 use crate::{
     NativeSession, RewindCapture, RewindResult,
-    hosted_rewind::{HostedRewindPicture, PackedPicture, Picture},
-    rewind::{RewindPicture, Ring},
+    hosted_rewind::{HostedRewindPicture, Picture},
+    rewind::{RawPicture, RewindPicture, Ring, SmallPicture},
     state::positional_error,
 };
 
 pub(crate) type CdRing = Ring<FieldPicture>;
 
-/// The picture of one field, raw until the worker has packed it.
+/// The picture of one field, raw until the worker has packed it. The 32X
+/// cartridge history uses it too.
 pub(crate) struct FieldPicture {
     info: FieldInfo,
     picture: Picture,
@@ -54,7 +55,7 @@ impl FieldPicture {
     }
 
     /// A damaged picture loses only itself: its machine state is intact.
-    fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
+    pub(crate) fn restore(&self) -> Option<(FieldInfo, HostedRewindPicture)> {
         Some((self.info, self.picture.unpack().ok()?))
     }
 }
@@ -64,14 +65,17 @@ impl RewindPicture for FieldPicture {
         core::mem::size_of::<Self>() + self.picture.retained_bytes()
     }
 
-    fn unpacked(&self) -> Option<Arc<HostedRewindPicture>> {
+    fn unpacked(&self) -> Option<RawPicture> {
         match &self.picture {
-            Picture::Raw(picture) => Some(Arc::clone(picture)),
+            Picture::Raw(picture) => Some(RawPicture::Drawn(Arc::clone(picture))),
             Picture::Packed(_) => None,
         }
     }
 
-    fn with_packed(&self, packed: PackedPicture) -> Option<Self> {
+    fn with_packed(&self, packed: SmallPicture) -> Option<Self> {
+        let SmallPicture::Drawn(packed) = packed else {
+            return None;
+        };
         matches!(self.picture, Picture::Raw(_)).then(|| Self {
             info: self.info,
             picture: Picture::Packed(Box::new(packed)),

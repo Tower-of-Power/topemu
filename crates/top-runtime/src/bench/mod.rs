@@ -51,13 +51,18 @@ use crate::{
     thread_priority,
 };
 
+mod gb_phone;
 mod history;
 mod input;
 mod port;
+// The stage moves its seats onto workers in the next cut of #2078.
+#[cfg_attr(not(test), allow(dead_code))]
+mod resident;
 mod seat;
 mod slots;
 mod stage;
 
+pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
 
 use seat::FieldSeat;

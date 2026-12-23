@@ -17,9 +17,11 @@
 pub mod dither;
 mod frame;
 pub mod reference;
+pub mod refresh;
 pub mod scenes;
 mod viewport;
 pub use frame::*;
+pub use refresh::{RefreshPredictor, SyncedPresent};
 pub use viewport::*;
 
 pub use top_host_api::{FrameRef, HwFrame, PixelFormat, Ratio};
@@ -172,7 +174,10 @@ pub struct PresentRequest {
 pub struct PresentFeedback {
     /// Host monotonic timestamp of the presentation, when available.
     pub presented_ns: Option<u64>,
-    /// Estimate of the next vblank for this presentation cadence.
+    /// Estimate of the next vblank for this presentation cadence. Never a
+    /// swap's return plus a period: a presenter without a timestamp leaves
+    /// it empty, or fills it from a cadence it has validated
+    /// ([`refresh::RefreshPredictor`]).
     pub next_vblank_ns: Option<u64>,
     /// Work after submission, excluding time spent waiting for vblank.
     pub gpu_ns: Option<u64>,
@@ -209,6 +214,14 @@ pub struct PresentTiming {
 pub trait GfxBackend {
     fn set_timing_enabled(&mut self, _: bool) {}
     fn present_timing(&self) -> Option<PresentTiming> {
+        None
+    }
+    /// How the last `end_frame` used the display, when that presentation
+    /// was synchronized and the backend knows its swap plan. A shell feeds
+    /// it to a [`refresh::RefreshPredictor`] with the time `end_frame`
+    /// returned. `None` after an unsynchronized or failed presentation and
+    /// from a backend that cannot say.
+    fn synced_present(&self) -> Option<SyncedPresent> {
         None
     }
 

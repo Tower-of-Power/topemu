@@ -877,6 +877,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             resets: 0,
             loss: ProfileLoss::default(),
+            ..ProfileCpu::default()
         };
         let dspp_cpu = ProfileCpu {
             total: ProfileCost {
@@ -913,6 +914,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             resets: 0,
             loss: ProfileLoss::default(),
+            ..ProfileCpu::default()
         };
         Ok(ProfilerView {
             epoch: self.profiler_epoch,

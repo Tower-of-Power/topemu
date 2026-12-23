@@ -409,11 +409,13 @@ impl Cartridge {
         self.cheats.rom_is_empty()
     }
 
-    /// Fast side-effect-free ROM lookup for plain boards and non-conflicting
-    /// Super FX reads (returns `None` for SRAM, I/O, cheats, or special boards).
+    /// Fast side-effect-free ROM lookup for boards with a fixed ROM map and
+    /// non-conflicting Super FX reads (returns `None` for SRAM, I/O, a chip
+    /// window, cheats, or a board that switches its ROM banks).
     #[inline]
     pub fn read_plain_rom(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
-        if self.nec_bus.is_some() || !self.cheats.rom_is_empty() || self.rom.is_empty() {
+        if self.nec_target(address).is_some() || !self.cheats.rom_is_empty() || self.rom.is_empty()
+        {
             return None;
         }
         let [lo, hi, bank, _] = address.to_le_bytes();
@@ -472,6 +474,12 @@ impl Cartridge {
                 } else {
                     return None;
                 }
+            }
+            Mapper::Obc1 { .. } | Mapper::St018 | Mapper::Cx4 { .. } => {
+                return match select(self.mapper, self.rom.len(), self.sram.len(), address)? {
+                    Select::Rom(idx) => self.rom.get(idx).copied(),
+                    Select::Sram(_) => None,
+                };
             }
             _ => return None,
         };

@@ -10,8 +10,8 @@ use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
     design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
-        CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameListCommand, System, cover,
-        disc_actions, format_size,
+        CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
+        SidebarVariant, System, cover, disc_actions, format_size,
         media::{self, ImageVariant},
     },
     pad::PadAction,
@@ -578,14 +578,17 @@ impl Panel<'_> {
             t!("library-copy-hashes"),
         ];
         ui.add_space(space::SM);
-        let at = self.controls.len();
-        let fold = egui::CollapsingHeader::new(t!("library-details-technical"))
-            .id_salt((self.id, "technical", model.audience))
-            .default_open(model.audience.is_developer())
-            .show(ui, |ui| {
+        let salt = (self.id, "technical", model.audience);
+        let open = model.audience.is_developer();
+        self.folded(
+            ui,
+            salt,
+            t!("library-details-technical"),
+            open,
+            |panel, ui| {
                 details_grid(
                     ui,
-                    self.id.with("technical grid"),
+                    panel.id.with("technical grid"),
                     &[
                         (names[0].as_str(), game.details.code.as_deref()),
                         (names[1].as_str(), game.details.header_name.as_deref()),
@@ -596,7 +599,7 @@ impl Panel<'_> {
                     ],
                 );
                 if let Some(hashes) = model.hashes
-                    && self
+                    && panel
                         .button(
                             ui,
                             "copy hashes",
@@ -607,7 +610,24 @@ impl Panel<'_> {
                 {
                     ui.ctx().copy_text(hash_text(game.catalogue_system, hashes));
                 }
-            });
+            },
+        );
+    }
+
+    /// A section behind a fold.
+    fn folded(
+        &mut self,
+        ui: &mut Ui,
+        salt: impl egui::AsIdSalt,
+        title: String,
+        open: bool,
+        draw: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let at = self.controls.len();
+        let fold = egui::CollapsingHeader::new(title)
+            .id_salt(salt)
+            .default_open(open)
+            .show(ui, |ui| draw(self, ui));
         // Up and Down reach the fold before what it holds.
         let header = fold.header_response;
         self.register(ui, &header, false);
@@ -644,13 +664,18 @@ impl Panel<'_> {
     }
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
-        let Some(database) = model.database.filter(|db| !db.hacks.is_empty()) else {
+        let variants = model
+            .facts
+            .map_or(&[][..], |facts| facts.variants.as_slice());
+        let mut action = self.variants(ui, model.game.id, variants);
+        let hacks = model
+            .database
+            .map_or(&[][..], |database| database.hacks.as_slice());
+        if hacks.is_empty() && variants.is_empty() {
             ui.label(text::help(t!("library-hacks-none")));
-            return None;
-        };
-        let mut order: Vec<_> = database.hacks.iter().enumerate().collect();
+        }
+        let mut order: Vec<_> = hacks.iter().enumerate().collect();
         order.sort_by_key(|(_, hack)| (Some(hack.base_sha1) != model.game.sha1, &hack.name));
-        let mut action = None;
         for (index, hack) in order {
             let row = self.button(
                 ui,
@@ -666,6 +691,74 @@ impl Panel<'_> {
             } else {
                 t!("library-hack-other-dump")
             }));
+        }
+        if let Some(facts) = model.facts.filter(|facts| !facts.refused_packs.is_empty()) {
+            ui.add_space(space::SM);
+            let salt = (self.id, "refused packs");
+            self.folded(ui, salt, t!("library-packs-refused"), false, |_, ui| {
+                for pack in &facts.refused_packs {
+                    ui.label(text::label(&pack.name));
+                    for error in &pack.errors {
+                        ui.label(text::help(error));
+                    }
+                }
+            });
+        }
+        action
+    }
+
+    /// The games that packs make of this one (ADR-0043 §8.3).
+    fn variants(
+        &mut self,
+        ui: &mut Ui,
+        game: GameId,
+        variants: &[SidebarVariant],
+    ) -> Option<GameListCommand> {
+        let mut action = None;
+        for (index, variant) in variants.iter().enumerate() {
+            let names: Vec<_> = variant
+                .links
+                .iter()
+                .map(|link| link.name.as_str())
+                .collect();
+            let title = names.join(" + ");
+            let result = match &variant.result {
+                Ok(sha1) => {
+                    let button = Button::secondary(&title).small();
+                    if self.button(ui, ("variant", index), button, false).clicked() {
+                        action = Some(GameListCommand::PlayVariant(game, index));
+                    }
+                    ui.label(text::help(t!("library-variant-pack")));
+                    Some(sha1.as_str())
+                }
+                Err(error) => {
+                    ui.label(text::label(&title));
+                    ui.label(text::help(t!(
+                        "library-variant-refused",
+                        error = error.as_str()
+                    )));
+                    None
+                }
+            };
+            let mut rows = vec![(t!("library-variant-base"), Some(variant.base.clone()))];
+            rows.extend(variant.links.iter().enumerate().map(|(number, link)| {
+                let digest = link.digest.as_deref().unwrap_or("—");
+                (
+                    t!("library-variant-link", number = number + 1),
+                    Some(format!("{} {} · {digest}", link.name, link.version)),
+                )
+            }));
+            rows.push((t!("library-variant-result"), result.map(str::to_owned)));
+            let salt = (self.id, "variant identity", index);
+            let title = t!("library-variant-identity");
+            self.folded(ui, salt, title, false, |panel, ui| {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_deref()))
+                    .collect();
+                details_grid(ui, panel.id.with(("variant grid", index)), &rows);
+            });
+            ui.add_space(space::SM);
         }
         action
     }

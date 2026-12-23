@@ -31,6 +31,7 @@ fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
 }
 impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     const OBSERVED: bool = P::ENABLED;
+    const DATA: bool = P::DATA;
     const PRO_CART: bool = matches!(H::CARTRIDGE_SLOT, CartridgeSlot::Pro);
     fn instruction(&mut self, pc: u32, at: u64) {
         if P::ENABLED {
@@ -48,6 +49,19 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             self.probes.probe(&top_bus::ProbeEvent::InsnEnd {
                 master: master(self.chip),
                 at: at.saturating_add(1),
+            });
+        }
+    }
+    fn accessed(&mut self, op: Operand, data: u32, at: u64) {
+        if P::ENABLED && P::DATA {
+            self.probes.probe(&top_bus::ProbeEvent::After {
+                master: master(self.chip),
+                addr: op.address,
+                size: op.size,
+                pc: None,
+                data,
+                kind: op.kind,
+                at,
             });
         }
     }
