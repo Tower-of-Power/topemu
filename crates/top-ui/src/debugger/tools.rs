@@ -1172,17 +1172,31 @@ impl Debugger {
 }
 
 impl Tools {
-    pub(super) fn watches(&mut self) -> &mut watch_list::WatchList {
-        &mut self.search.watch
+    pub(super) fn restore_watch_list(&mut self, text: String) {
+        self.search.watch.restore(text);
     }
 
-    /// The bytes that the RAM watch list shows, while its panel is open.
-    pub(super) fn watched_bytes(&self) -> Vec<(AddressSpace, u64, usize)> {
-        if self.panel == Panel::Search {
-            self.search.watch.bytes()
-        } else {
-            Vec::new()
-        }
+    pub(super) fn changed_watch_list(&self) -> Option<String> {
+        self.search.watch.changed()
+    }
+
+    pub(super) const fn close_watch_overlay(&mut self) {
+        self.search.watch.overlay = false;
+    }
+
+    pub(super) fn show_watch_overlay(&mut self, ui: &Ui, probe: &dyn Probe) {
+        self.search.watch.show_overlay(ui, probe);
+    }
+
+    /// The bytes that the RAM watch list shows, while its panel or its small
+    /// window is open. `workspace` tells whether the panels are drawn.
+    pub(super) fn watched_bytes(&self, workspace: bool) -> Option<Vec<(AddressSpace, u64, usize)>> {
+        let panel = workspace && self.panel == Panel::Search;
+        (panel || self.watch_overlay_open()).then(|| self.search.watch.bytes())
+    }
+
+    pub(super) const fn watch_overlay_open(&self) -> bool {
+        self.search.watch.overlay
     }
 
     pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
