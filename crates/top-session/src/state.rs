@@ -186,10 +186,10 @@ impl NativeSession<S32xCd> {
             .filter(|i| whole_x32_field(i) && i.end == self.cut())
     }
 
-    /// Encode the completed field as a desktop slot, including its picture.
+    /// Encode a whole field as a desktop slot, including its picture.
     ///
     /// # Errors
-    /// Refuses a cut without a complete picture or a failed File encode.
+    /// Refuses a cut that does not end a whole field, or a failed File encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         let info = self.slot_field().ok_or(StateError::Invalid)?;
         let content = self.system.x32cd_identity().1;
@@ -1277,7 +1277,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .filter(|i| !self.has_accelerator() && whole_x32_field(i) && i.end == self.cut())
     }
 
-    /// Encode a user slot at the end of a complete field.
+    /// Encode a user slot at the end of a whole field.
     /// # Errors
     /// Refuses a missing field or a failed core encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
