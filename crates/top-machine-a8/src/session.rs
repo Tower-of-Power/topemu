@@ -144,7 +144,7 @@ impl A8SessionExt for System<A8> {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error> {
-        let params = self.machine().params.clone();
+        let params = self.machine().params.copy_for_file();
         params.with_file_identity(|id| {
             self.access(&KEY).replace_state(|state| {
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)

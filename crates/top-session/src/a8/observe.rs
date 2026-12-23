@@ -150,20 +150,23 @@ pub(super) fn play(
     let Some(inspect) = &mut staging.inspect else {
         return crate::SessionSystem::play(system, target, staging, output.video, output.pcm);
     };
-    let result = if inspect.stopping {
-        system.run_a8_stoppable(
-            inspect,
-            target,
-            StopWorkspace {
-                recovery: &mut staging.recovery,
-                equality: &mut staging.equality,
-                receipts: None,
-            },
-            &mut output,
-        )
-    } else {
-        system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output)
-    };
+    if !inspect.stopping {
+        return match system.run_a8_with_output(inspect, target, &mut staging.recovery, &mut output)
+        {
+            top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
+            _ => Err(stopped(system.cut(), target)),
+        };
+    }
+    let result = system.run_a8_stoppable(
+        inspect,
+        target,
+        StopWorkspace {
+            recovery: &mut staging.recovery,
+            equality: &mut staging.equality,
+            receipts: None,
+        },
+        &mut output,
+    );
     match result {
         top_core::RunOutcome::Reached(cut) if cut == target => Ok(()),
         top_core::RunOutcome::Stopped { cut, stops } => {

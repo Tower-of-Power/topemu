@@ -39,7 +39,6 @@ const POSITIONAL_REVISION: u16 = 4;
 const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two controller jacks (empty, joystick or paddle pair), primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
-#[derive(Clone)]
 pub struct Parameters {
     config: Config,
     medium: [Medium; 4],
@@ -111,6 +110,18 @@ impl Parameters {
 
     pub(super) const fn cartridge(&self) -> CartIdentity {
         self.cartridge
+    }
+
+    // Take the immutable launch identity off the live board before the
+    // File decoder borrows the system mutably to replace its state.
+    pub(super) fn copy_for_file(&self) -> Self {
+        Self {
+            medium: self.medium.each_ref().map(|medium| Medium {
+                hash: medium.hash,
+                len: medium.len,
+            }),
+            ..*self
+        }
     }
 
     /// Pass the cold identity to the chunked File encoder or decoder.

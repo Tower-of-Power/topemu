@@ -3,7 +3,7 @@
 
 use alloc::{vec, vec::Vec};
 use top_core::{
-    Slot,
+    ProbeEvent, ResumeSet, Slot,
     a8::{A8SessionExt, FieldTarget, Machine},
     av,
 };
@@ -27,6 +27,13 @@ pub struct A8Checkpoint {
     capture: Capture,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     digests: Option<FrameDigests>,
+    observer: Option<ObserverCheckpoint>,
+}
+
+struct ObserverCheckpoint {
+    stop_pc: Option<u16>,
+    resume: ResumeSet,
+    journal: Vec<ProbeEvent>,
 }
 
 impl A8Session {
@@ -44,6 +51,14 @@ impl A8Session {
     pub fn checkpoint(&mut self) -> Result<A8Checkpoint, StateError> {
         let mut slot = self.system.slot();
         self.system.save(&mut slot).map_err(positional_error)?;
+        let observer = self.staging.inspect.as_mut().map(|inspect| {
+            inspect.prepare_history(self.system.history_stamp(), |a, b| a == b);
+            ObserverCheckpoint {
+                stop_pc: inspect.obs.stop_pc,
+                resume: inspect.resume.clone(),
+                journal: inspect.obs.journal.clone(),
+            }
+        });
         Ok(A8Checkpoint {
             identity: *self.boot_identity(),
             instance: self.system.state().instance(),
@@ -51,6 +66,7 @@ impl A8Session {
             capture: self.capture.clone(),
             partial: self.staging.partial,
             digests: self.digests,
+            observer,
         })
     }
 
@@ -71,6 +87,15 @@ impl A8Session {
         self.staging.partial = checkpoint.partial;
         self.digests = checkpoint.digests;
         self.field_info = self.capture.view.map(|(info, _, _)| info);
+        if let (Some(inspect), Some(observer)) = (&mut self.staging.inspect, &checkpoint.observer) {
+            inspect.obs.journal.clone_from(&observer.journal);
+            // The refreshed machine history still represents the checkpoint's
+            // pending occurrence. A different rule gets no waiver.
+            if inspect.obs.stop_pc == observer.stop_pc {
+                inspect.resume.clone_from(&observer.resume);
+                inspect.accept_history(self.system.history_stamp(), false);
+            }
+        }
         self.staging.rewind.clear();
         self.remember_rewind();
         Ok(())

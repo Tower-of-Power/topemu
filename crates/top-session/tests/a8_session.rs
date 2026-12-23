@@ -248,27 +248,50 @@ fn continuous_split_checkpoint_and_file_restore_match_on_both_standards() {
     }
 }
 
-#[test]
-fn stopping_sally_retains_the_same_raster_and_audio_prefix() {
-    let mut straight = session(VideoStandard::Ntsc);
-    let mut observed = session(VideoStandard::Ntsc);
-    observed.inspect(Some(0xd810)).unwrap();
-    let (result, output) = run(&mut observed, None, ExecutionPhase::Retained);
+fn stop_at_pc(session: &mut A8Session, pc: u32) -> Time {
+    let (result, output) = run(session, None, ExecutionPhase::Retained);
     let RunOutcome::Stopped(reason) = result else {
         panic!("SALLY did not stop");
     };
-    assert_eq!(
-        reason.stops[0].detail,
-        StopDetail::Instruction { pc: 0xd810 }
-    );
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops[0].detail, StopDetail::Instruction { pc });
+    assert!(reason.stops[0].pending);
+    assert_eq!(reason.cut, reason.stops[0].at);
     assert!(reason.cut.edge > 0 && reason.cut.edge < reason.field_target.edge);
     assert_eq!(output, Output::default());
-    observed.detach_inspect();
-    assert_eq!(frame(&mut observed), frame(&mut straight));
-    assert_eq!(
-        observed.save_bytes(FILE).unwrap(),
-        straight.save_bytes(FILE).unwrap()
-    );
+    reason.cut
+}
+
+#[test]
+fn restoring_a_sally_stop_resumes_once_and_preserves_output_and_state() {
+    let mut straight = session(VideoStandard::Ntsc);
+    assert_eq!(straight.av_info().max_height, 262);
+    let expected = frame(&mut straight);
+    let state = straight.save_bytes(FILE).unwrap();
+
+    let mut observed = session(VideoStandard::Ntsc);
+    observed.inspect(Some(0xd810)).unwrap();
+    let cut = stop_at_pc(&mut observed, 0xd810);
+    let journal = observed.observer_journal().to_vec();
+    assert!(!journal.is_empty());
+    let mut checkpoint = observed.checkpoint().unwrap();
+
+    assert_eq!(frame(&mut observed), expected);
+    assert_eq!(observed.save_bytes(FILE).unwrap(), state);
+    observed.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(observed.cut(), cut);
+    assert_eq!(observed.observer_journal(), journal);
+    assert_eq!(frame(&mut observed), expected);
+    assert_eq!(observed.save_bytes(FILE).unwrap(), state);
+}
+
+#[test]
+fn a_sally_stop_remains_armed_for_the_next_execution() {
+    let mut observed = session(VideoStandard::Ntsc);
+    observed.inspect(Some(0xd815)).unwrap();
+    let first = stop_at_pc(&mut observed, 0xd815);
+    let second = stop_at_pc(&mut observed, 0xd815);
+    assert!(first.edge < second.edge);
 }
 
 #[test]

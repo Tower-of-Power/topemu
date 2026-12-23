@@ -321,7 +321,7 @@ impl A8Session {
             seed,
             fill: config.power.profile,
             initial_digest,
-            build: option_env!("TOPEMU_BUILD_ID").unwrap_or(env!("CARGO_PKG_VERSION")),
+            build: env!("CARGO_PKG_VERSION"),
             epoch: system.behaviour_epoch(),
             schema: system.state().schema_digest(),
             cut: "exclusive line 248 slot 0",
@@ -379,6 +379,7 @@ impl A8Session {
     }
 
     pub fn set_crop(&mut self, crop: A8Crop) {
+        // Crop changes final presentation only, including under a claim.
         if self.settings.crop != crop {
             self.settings.crop = crop;
             self.staging.picture.clear();
@@ -617,12 +618,13 @@ impl CoreSession for A8Session {
             VideoStandard::Pal => av::VideoStandard::Pal,
         };
         let (width, height, aspect) = present::geometry(self.settings.crop, raster_standard);
+        let (max_width, max_height, _) = present::geometry(A8Crop::FullRaster, raster_standard);
         AvInfo {
             width,
             height,
             aspect,
-            max_width: 456,
-            max_height: 312,
+            max_width,
+            max_height,
             fps: ratio(standard.ticks_per_second(), standard.field_ticks()),
             sample_rate: ratio(u64::from(SAMPLE_RATE), 1),
         }
