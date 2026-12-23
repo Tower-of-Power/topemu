@@ -637,7 +637,7 @@ impl RuntimeSession for GbaLinkDesktop {
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: FIELD_EDGES,
-            tolerance: GbaTimebase::MASTER_CYCLE,
+            tolerance: 0,
         })
     }
 

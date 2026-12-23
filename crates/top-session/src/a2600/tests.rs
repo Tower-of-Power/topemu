@@ -294,7 +294,7 @@ fn each_completed_field_reports_its_length_once_for_the_runtime_cadence_window()
         .unwrap();
         assert_eq!(
             session.fixed_vsync_field(),
-            (lines * LINE_TICKS, LINE_TICKS / 2)
+            (lines * LINE_TICKS, LINE_TICKS / 2 - 1)
         );
         assert!(session.take_last_field().is_none());
         run(&mut session);
@@ -320,7 +320,7 @@ fn variable_fields_leave_the_declared_length_in_the_cadence_report() {
             run(&mut session);
             let info = session.take_last_field().unwrap();
             let ticks = info.end.edge - info.start.edge;
-            !info.aligned || ticks.abs_diff(nominal) >= tolerance
+            !info.aligned || ticks.abs_diff(nominal) > tolerance
         })
         .count();
     assert_eq!(misses, 3, "alternate fields are 100 lines longer");

@@ -588,12 +588,12 @@ impl A2600Session {
     }
 
     /// Nominal length of one field of the resolved display format, in
-    /// scheduled ticks, and the half-line tolerance the fixed-vsync cadence
-    /// window accepts around it (ADR-0020, output and pacing).
+    /// scheduled ticks, and the distance the fixed-vsync cadence window
+    /// accepts around it, just under half a line (ADR-0020, output and pacing).
     #[must_use]
     pub const fn fixed_vsync_field(&self) -> (u64, u64) {
         let line = top_core::a2600::LINE_TICKS;
-        (line * self.settings.layout().lines(), line / 2)
+        (line * self.settings.layout().lines(), line / 2 - 1)
     }
 
     /// Hand over the header of the field completed since the last call.
