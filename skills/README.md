@@ -16,15 +16,15 @@ with TopEmu, without reading TopEmu's source.
    it with `cargo build --locked --release -p top-app`. Put `topemu` on the
    `PATH`, or use its full path below. `topemu --help` must list `--mcp`.
 2. Copy the three skill folders to where your agent looks for skills. For
-   Claude Code that is `~/.claude/skills/` for every project, or
-   `.claude/skills/` inside one project:
+   Claude Code that is `.claude/skills/` inside your project:
 
    ```sh
-   mkdir -p ~/.claude/skills
-   cp -r skills/topemu-* ~/.claude/skills/
+   mkdir -p /path/to/project/.claude/skills
+   cp -r skills/topemu-* /path/to/project/.claude/skills/
    ```
 
-3. Register the MCP server with your agent. For Claude Code:
+3. Register the MCP server with your agent. For Claude Code, run this inside
+   that project:
 
    ```sh
    claude mcp add topemu -- topemu --mcp --bios-dir /path/to/firmware

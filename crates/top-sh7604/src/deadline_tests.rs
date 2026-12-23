@@ -264,7 +264,7 @@ impl Bus for DmaBus {
 fn dma_start_predicts_external_start_at_exclusive_cut() {
     let mut cpu = fixture();
     write(&mut cpu, 0x180, 0x0600_8000);
-    write(&mut cpu, 0x18c, 0x8c1); // long, external rising-edge DREQ
+    write(&mut cpu, 0x18c, 0x861); // long, external rising-edge DREQ
     assert_eq!(cpu.next_dma_start(0), None);
     write(&mut cpu, 0x1b0, 1);
     assert_eq!(cpu.next_dma_start(0), None);
@@ -333,7 +333,7 @@ fn dma_active_unit_issues_its_write_when_the_level_drops() {
     write(&mut cpu, 0x180, 0x0600_8000);
     write(&mut cpu, 0x184, 0x0600_8004);
     write(&mut cpu, 0x188, 1);
-    write(&mut cpu, 0x18c, 0x841); // long, external high-level DREQ
+    write(&mut cpu, 0x18c, 0x821); // long, external high-level DREQ
     write(&mut cpu, 0x1b0, 1);
     cpu.sample_dreq(0, true, 7);
     assert_eq!(cpu.next_dma_start(0), Some(28));
@@ -422,8 +422,8 @@ fn dma_active_unit_stops_on_nmi_or_cleared_enable() {
 #[test]
 fn dma_scheduler_checks_both_channels_and_current_levels() {
     let mut cpu = fixture();
-    write(&mut cpu, 0x18c, 0x041); // high level, no edge latch
-    write(&mut cpu, 0x19c, 0x0c1); // rising edge, latched
+    write(&mut cpu, 0x18c, 0x021); // high level, no edge latch
+    write(&mut cpu, 0x19c, 0x061); // rising edge, latched
     write(&mut cpu, 0x1b0, 9); // rotate on completion
     cpu.sample_dreq(0, true, 21);
     cpu.sample_dreq(1, true, 49);
@@ -801,7 +801,7 @@ fn calendar_check(cpu: &Sh7604, floor: u64) {
 fn calendar_rearms_sleeping_dma_at_each_floor_and_on_sci_input() {
     let mut cpu = fixture();
     cpu.s.stage = Stage::Sleep;
-    for (offset, value) in [(0x18c, 0x41), (0x19c, 0xc1), (0x1b0, 9)] {
+    for (offset, value) in [(0x18c, 0x21), (0x19c, 0x61), (0x1b0, 9)] {
         calendar_io(&mut cpu, offset, true, value, 0);
     }
     calendar_check(&cpu, 0); // disabled -> first input after a clean hit
@@ -884,7 +884,7 @@ fn calendar_retimes_sci_watchdog_and_rebuilds_after_reload_and_policy_change() {
 #[should_panic(expected = "DMAC calendar selection")]
 fn calendar_mutant_omits_dreq_invalidation() {
     let mut cpu = fixture();
-    calendar_io(&mut cpu, 0x18c, true, 0x41, 0);
+    calendar_io(&mut cpu, 0x18c, true, 0x21, 0);
     calendar_io(&mut cpu, 0x1b0, true, 1, 0);
     assert_eq!(cpu.calendar_dma_start(0, ()), None);
     let stale = cpu.calendar.dma.get();

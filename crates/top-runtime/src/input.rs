@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host controls are sampled together at the start of a field.
+//!
+//! Opposite directions held together both reach the machine: a keyboard can
+//! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
@@ -1548,6 +1551,25 @@ impl Input {
                     push(HostEvent {
                         at: Some(cut),
                         kind: HostEventKind::TenKey { port, rows },
+                    })?;
+                } else if device == Some(top_session::MD_ACTIVATOR) {
+                    let map = self
+                        .profiles
+                        .devices
+                        .get(&(port as usize, Profile::Activator));
+                    let mut sensors = 0;
+                    for &(bit, _, usage, _) in top_host_api::keyboard::ACTIVATOR {
+                        let control = map
+                            .and_then(|m| m.get(&bit))
+                            .copied()
+                            .unwrap_or(Some(Control::Key(usage)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            sensors |= 1 << bit;
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Activator { port, sensors },
                     })?;
                 }
             }

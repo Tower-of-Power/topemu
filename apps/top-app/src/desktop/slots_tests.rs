@@ -19,9 +19,9 @@ fn a_slot_save_queued_before_a_switch_is_written() {
     });
     let gate = block(&mut app);
     app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
-    let releaser = release_later(gate);
+    release_at_hold(&mut app, gate);
     app.open(&second).unwrap();
-    releaser.join().unwrap();
+    assert!(app.after_hold_sent.is_none(), "the switch held the first game");
     assert!(app.dialog.is_none());
     assert_ne!(game(&mut app).id, id, "the second game runs");
     assert!(path.exists(), "slot 1 of the first game was written");

@@ -922,6 +922,10 @@ fn classifier_uses_disc_signatures_only() {
         classify_disc(Path::new("a.mp3"), b"ID3"),
         Some(DiscClass::Mp3)
     );
+    assert_eq!(
+        classify_disc(Path::new("a.ogg"), b"OggS\0\x02"),
+        Some(DiscClass::Ogg)
+    );
     let mut wave = b"RIFF".to_vec();
     wave.extend_from_slice(&[0; 4]);
     wave.extend_from_slice(b"WAVE");

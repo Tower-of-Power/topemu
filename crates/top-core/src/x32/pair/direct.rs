@@ -226,10 +226,10 @@ impl Sh2Pair {
         };
         let _kernel = hooks.scope(bucket);
         let cpu = &mut self.cpu[chip];
-        let before = cpu.state().retired;
+        let before = cpu.retired();
         let edge = cpu.play_turn(state, &mut port, start, end, released);
         if P::SPLIT_SH && released {
-            hooks.work(bucket, cpu.state().retired.wrapping_sub(before));
+            hooks.work(bucket, cpu.retired().wrapping_sub(before));
         }
         edge
     }

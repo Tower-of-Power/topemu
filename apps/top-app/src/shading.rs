@@ -25,7 +25,8 @@
 //! 4. the default preset, Off.
 //!
 //! The first layer that holds a value decides, whatever the value is: a saved
-//! `off` stays off, and a saved name this build does not know (as from a
+//! `off` stays off, [`CUSTOM`] draws the one preset file of the Video page
+//! (`Config::shader_file`), and a saved name this build does not know (as from a
 //! newer build) is drawn plain, as it always was, instead of falling through.
 use std::{borrow::Cow, collections::BTreeMap};
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -117,10 +118,13 @@ pub(crate) struct ShaderSetting<'a> {
 }
 
 impl ShaderSetting<'_> {
-    /// The built-in preset to draw: `None` for Off, for the default, and for
-    /// a saved name this build does not know.
+    /// The preset to draw, built-in or [`CUSTOM`]: `None` for Off, for the
+    /// default, and for a saved name this build does not know.
     pub(crate) fn preset(self) -> Option<&'static str> {
         let value = self.saved?;
+        if value == CUSTOM {
+            return Some(CUSTOM);
+        }
         PRESETS[1..]
             .iter()
             .find(|(key, _)| *key == value)
@@ -217,18 +221,24 @@ const PRESETS: [(&str, &str); 4] = [
     ("scale4x", "Scale4x"),
 ];
 
-/// The built-in preset after `current` (or before it, going back), wrapping
-/// around. A missing or unknown name counts as Off.
-pub(crate) fn step_preset(current: Option<&str>, forward: bool) -> &'static str {
+/// The choice that draws the player's own preset file.
+pub(crate) const CUSTOM: &str = "custom";
+
+/// The preset after `current` (or before it, going back), wrapping around.
+/// [`CUSTOM`] comes last, when it has a file or is the current one. A
+/// missing or unknown name counts as Off.
+pub(crate) fn step_preset(current: Option<&str>, forward: bool, custom_file: bool) -> &'static str {
+    let custom = (custom_file || current == Some(CUSTOM)).then_some(CUSTOM);
+    let ring: Vec<_> = PRESETS.iter().map(|(key, _)| *key).chain(custom).collect();
     let at = current
-        .and_then(|value| PRESETS.iter().position(|(key, _)| *key == value))
+        .and_then(|value| ring.iter().position(|key| *key == value))
         .unwrap_or(0);
-    let step = if forward { 1 } else { PRESETS.len() - 1 };
-    PRESETS[(at + step) % PRESETS.len()].0
+    let step = if forward { 1 } else { ring.len() - 1 };
+    ring[(at + step) % ring.len()]
 }
 
-/// A built-in preset's name, or `None` for Off and for a name this build
-/// does not know.
+/// A built-in preset's name, or `None` for Off, for [`CUSTOM`] and for a
+/// name this build does not know.
 pub(crate) fn preset_label(preset: Option<&str>) -> Option<&'static str> {
     let value = preset?;
     PRESETS[1..]
@@ -331,6 +341,7 @@ impl Default for DesktopOptions {
             category: Some("video".into()),
             values: PRESETS
                 .iter()
+                .chain(&[(CUSTOM, "Custom preset")])
                 .map(|&(key, label)| OptionValue {
                     key: key.into(),
                     label: label.into(),
@@ -721,6 +732,28 @@ impl DesktopOptions {
         for page in [&mut self.md, &mut self.mars, &mut self.x32cd] {
             page.md.detect_region(region);
         }
+    }
+
+    /// Offer the 32X CD execution profile on the 32X page while it shows a
+    /// cartridge paired with a Mega CD disc. That cartridge starts as 32X CD,
+    /// so the choice has to be reachable before its first start.
+    pub fn set_paired_profile(&mut self, paired: bool) {
+        let is_profile = |option: &OptionDef| option.key == top_session::X32CD_PROFILE_KEY;
+        let schema = &mut self.mars.schema;
+        if schema.iter().any(is_profile) == paired {
+            return;
+        }
+        if !paired {
+            schema.retain(|option| !is_profile(option));
+            return;
+        }
+        let row = self.x32cd.schema.iter().find(|option| is_profile(option));
+        let row = row.expect("32X CD has an execution profile").clone();
+        let at = schema
+            .iter()
+            .rposition(|option| option.category == row.category)
+            .map_or(schema.len(), |last| last + 1);
+        schema.insert(at, row);
     }
 
     pub fn region_option(&self) -> &OptionDef {
@@ -1124,6 +1157,33 @@ mod tests {
     }
 
     #[test]
+    fn the_32x_page_offers_the_execution_profile_only_for_a_paired_cartridge() {
+        let mut desktop = DesktopOptions::default();
+        let rows = |desktop: &DesktopOptions| {
+            let schema = desktop.for_system(System::S32x).schema();
+            schema.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
+        };
+        let plain = rows(&desktop);
+        assert!(
+            !plain
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        for _ in 0..2 {
+            desktop.set_paired_profile(true);
+        }
+        let paired = rows(&desktop);
+        assert_eq!(paired.len(), plain.len() + 1);
+        assert!(
+            paired
+                .iter()
+                .any(|key| key == top_session::X32CD_PROFILE_KEY)
+        );
+        desktop.set_paired_profile(false);
+        assert_eq!(rows(&desktop), plain);
+    }
+
+    #[test]
     fn both_pocket_rows_share_one_settings_page_with_boot_and_live_rows() {
         let desktop = DesktopOptions::default();
         for system in [System::NeoGeoPocket, System::NeoGeoPocketColor] {
@@ -1277,7 +1337,10 @@ mod tests {
         assert!(row.allowed_in_integrity_mode());
         assert!(!row.takes_effect_on_load);
         let labels: Vec<_> = row.values.iter().map(|v| v.label.as_str()).collect();
-        assert_eq!(labels, ["Off", "Scanlines", "Scale2x", "Scale4x"]);
+        assert_eq!(
+            labels,
+            ["Off", "Scanlines", "Scale2x", "Scale4x", "Custom preset"]
+        );
         assert_eq!(options.value(SHADER_KEY), Some("off"));
         assert_eq!(
             options.value(crate::desktop::GUEST_DIAGNOSTICS_KEY),
@@ -1392,6 +1455,20 @@ mod tests {
         assert_eq!(chosen(&config, Some("game"), md), Some("scanlines"));
         config.options.remove(SHADER_KEY);
         assert_eq!(chosen(&config, Some("game"), md), None);
+    }
+
+    #[test]
+    fn the_custom_preset_is_a_choice_of_its_own() {
+        use super::{CUSTOM, step_preset};
+        let mut config = Config::default();
+        config.options.insert(SHADER_KEY.into(), CUSTOM.into());
+        assert_eq!(chosen(&config, None, None), Some(CUSTOM));
+        // Stepping reaches it only with a file, and always leaves it.
+        assert_eq!(step_preset(Some("scale4x"), true, false), "off");
+        assert_eq!(step_preset(Some("scale4x"), true, true), CUSTOM);
+        assert_eq!(step_preset(None, false, true), CUSTOM);
+        assert_eq!(step_preset(Some(CUSTOM), true, false), "off");
+        assert_eq!(step_preset(Some(CUSTOM), false, false), "scale4x");
     }
 
     /// A saved `off` decides at its layer and never falls through.

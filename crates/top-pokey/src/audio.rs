@@ -12,7 +12,7 @@ pub struct AudioOutput {
     pub mixed: i16,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Noise {
     polynomials: [u32; 4],
     history: [u8; 5],
@@ -71,12 +71,21 @@ fn jump<const WIDTH: u32, const TAP: u32>(mut state: u32, mut clocks: u32) -> u3
 }
 
 impl Noise {
-    pub(crate) fn cold() -> Self {
-        Self {
-            init_age: 9,
-            ..Self::default()
-        }
-    }
+    /// All fields zero, for a scalar buffer that a save or load overwrites.
+    pub(crate) const BLANK: Self = Self {
+        polynomials: [0; 4],
+        history: [0; 5],
+        init_age: 0,
+    };
+
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        // Unseen until INIT ends, which reseeds both (quirk 5).
+        polynomials: [0; 4],
+        history: [0; 5],
+        // INIT has lasted long enough for RANDOM to read `$FF`.
+        init_age: 9,
+    };
 
     pub(crate) fn enter_init(&mut self) {
         self.init_age = 0;
@@ -186,7 +195,7 @@ impl Noise {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Audio {
     pub(crate) audc: [u8; 4],
     waveform: [bool; 4],
@@ -204,13 +213,24 @@ pod_struct!(Audio {
 });
 
 impl Audio {
-    pub(crate) fn cold() -> Self {
-        Self {
-            waveform: [true; 4],
-            filter: [true; 2],
-            ..Self::default()
-        }
-    }
+    /// All fields zero, for a scalar buffer that a save or load overwrites.
+    pub(crate) const BLANK: Self = Self {
+        audc: [0; 4],
+        waveform: [false; 4],
+        filter: [false; 2],
+        waveform_pipeline: [[0; 4]; 3],
+    };
+
+    /// Cold profile of quirk 1 (U-1935).
+    pub(crate) const COLD: Self = Self {
+        // Every DAC at zero volume.
+        audc: [0; 4],
+        // Waveform and filter latches start at one.
+        waveform: [true; 4],
+        filter: [true; 2],
+        // No timer has borrowed yet, so no pulse is on its way to F+2.
+        waveform_pipeline: [[0; 4]; 3],
+    };
 
     pub(crate) const fn preset(&mut self) {
         self.waveform = [true; 4];

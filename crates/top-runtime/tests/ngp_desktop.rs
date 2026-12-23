@@ -265,3 +265,17 @@ fn a_stock_monochrome_bios_launches_and_keeps_its_setup() {
         "470781ddb614d4eca11e5a3d8a97be0e04314af6",
     );
 }
+
+#[test]
+fn the_desktop_session_applies_ram_cheats() {
+    let dir = tempfile::tempdir().unwrap();
+    let codes = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0x4010,
+        value: 0x5a,
+    }]);
+    let mut desktop = NgpDesktop::open(dir.path(), launch(cart(0xa5))).unwrap();
+    assert!(desktop.set_cheats(codes).ram);
+    field(&mut desktop);
+    field(&mut desktop);
+    assert_eq!(desktop.session().view(0).expect("work RAM")[0x10], 0x5a);
+}

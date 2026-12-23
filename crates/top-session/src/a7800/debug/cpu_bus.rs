@@ -231,8 +231,8 @@ use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
     DebugError, FreezeEntry, LastWriter, ListingLine, Location, MemorySearchPage,
     MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, MutationOrigin, Probe,
-    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit,
-    StopDetail, TranscriptView,
+    Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId,
+    SourceView, StepUnit, StopDetail, TranscriptView,
 };
 
 use super::{A7800Session, RuleCapture, Step, mutation, symbols};
@@ -432,6 +432,7 @@ fn rule_capture(session: &A7800Session, mut rule: Rule) -> Result<RuleCapture, D
         original: rule,
         matches,
         condition,
+        status: RuleStatus::default(),
     })
 }
 
@@ -554,7 +555,7 @@ impl Probe for A7800Session {
 
     fn armed(&self) -> bool {
         self.debugger.as_ref().is_some_and(|debugger| {
-            !debugger.observer.rules.is_empty() || debugger.observer.step.is_some()
+            debugger.observer.rule_enabled() || debugger.observer.step.is_some()
         })
     }
 
@@ -586,6 +587,17 @@ impl Probe for A7800Session {
                 .iter()
                 .map(|(&id, rule)| (id, rule.original.clone()))
                 .collect()
+        })
+    }
+
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        let rule = self.debugger.as_ref()?.observer.rules.get(&id)?;
+        Some(rule.status)
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.debugger.as_ref().map_or_else(Vec::new, |debugger| {
+            debugger.observer.hits.iter().copied().collect()
         })
     }
 
@@ -997,6 +1009,7 @@ impl Probe for A7800Session {
             },
             matches: opcode_break(pc, place.image)?,
             condition: None,
+            status: RuleStatus::default(),
         })
     }
 
