@@ -170,8 +170,23 @@ fn play_polling_preserves_the_cut_state_and_respects_stamp_changes() {
             ..Pins::new()
         };
         let inputs = Inputs::default();
+        let mut reference_pins = pins();
+        let mut reference = cpu(program.0, program.1, 0x2700);
+        assert_eq!(
+            reference.run(
+                &mut reference_pins,
+                &inputs,
+                Limit {
+                    until: 600,
+                    steps: u32::MAX,
+                },
+            ),
+            Stop::Bound,
+        );
+        // The inline bus completes each transfer in four clocks. Ask to
+        // stop one clock after the last known transfer started.
         let limit = Limit {
-            until: 513,
+            until: reference_pins.requests.last().unwrap().request.edge + 1,
             steps: u32::MAX,
         };
         let mut exact = cpu(program.0, program.1, 0x2700);
@@ -198,7 +213,11 @@ fn play_polling_preserves_the_cut_state_and_respects_stamp_changes() {
         assert!(snapshot(&exact) == snapshot(&polling));
         if program == read && !variable_stamp {
             assert!(polling_pins.requests.len() < exact_pins.requests.len());
-            assert!(snapshot(&exact).active_grant().is_some());
+            assert_eq!(
+                exact_pins.requests.last().unwrap().request.edge + 1,
+                limit.until
+            );
+            assert!(exact.now() > limit.until);
         } else {
             assert_eq!(polling_pins.requests, exact_pins.requests);
         }
