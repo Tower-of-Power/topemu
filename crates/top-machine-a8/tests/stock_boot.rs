@@ -14,8 +14,9 @@ use top_bus::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent,
     av::{FrameSink, PixelCode, Span},
 };
+use top_cart::a8::{Scheme, resolve};
 use top_core::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
-use top_machine_a8::{A8, A8Ext, Boot, Config, Region, RomImages};
+use top_machine_a8::{A8, A8Ext, Boot, Config, MissingGameRom, Region, RomImages};
 use top_time::Time;
 
 const FIRMWARE: &str = "TOP_A8_FIRMWARE_DIR";
@@ -124,15 +125,15 @@ fn boot_to_window(
     instance: NonZeroU64,
     window: RangeInclusive<u16>,
 ) -> System<A8> {
-    let mut system = A8::power_on(
-        Config {
-            boot,
-            ..Config::default()
-        },
-        images,
-        instance,
-    )
-    .unwrap();
+    let config = Config {
+        boot,
+        ..Config::default()
+    };
+    let system = A8::power_on(config, images, instance).unwrap();
+    run_to_window(system, window)
+}
+
+fn run_to_window(mut system: System<A8>, window: RangeInclusive<u16>) -> System<A8> {
     let mut slot = system.slot();
     let probe = EntryProbe {
         range: u32::from(*window.start())..=u32::from(*window.end()),
@@ -149,7 +150,7 @@ fn boot_to_window(
             return system;
         }
     }
-    panic!("stock boot {boot:?} did not execute from {window:x?}");
+    panic!("the stock firmware did not execute from {window:x?}");
 }
 
 fn assert_screen(system: &mut System<A8>) {
@@ -172,13 +173,22 @@ fn assert_screen(system: &mut System<A8>) {
     panic!("no aligned screen with nonblank rows and varied pixels after entering firmware");
 }
 
+/// The firmware in `TOP_A8_FIRMWARE_DIR`, or a printed SKIP.
+fn stock_images() -> Option<RomImages> {
+    let Some(directory) = env::var_os(FIRMWARE) else {
+        // Written to the handle, because the test harness hides `eprintln!` of a passing test.
+        let mut stderr = io::stderr();
+        writeln!(stderr, "SKIP Atari XEGS stock boot: set {FIRMWARE} to the directory holding combined XEGS firmware ({COMBINED_SHA1}) or its OS, BASIC and game slices").unwrap();
+        return None;
+    };
+    Some(images(Path::new(&directory)))
+}
+
 #[test]
 fn stock_xegs_reaches_the_builtin_screen_and_self_test() {
-    let Some(directory) = env::var_os(FIRMWARE) else {
-        writeln!(io::stderr(), "SKIP Atari XEGS stock boot: set {FIRMWARE} to the directory holding combined XEGS firmware ({COMBINED_SHA1}) or its OS, BASIC and game slices").unwrap();
+    let Some(images) = stock_images() else {
         return;
     };
-    let images = images(Path::new(&directory));
 
     let mut game = boot_to_window(images.clone(), Boot::Game, NonZeroU64::MIN, 0xa000..=0xbfff);
     assert_eq!(
@@ -198,4 +208,45 @@ fn stock_xegs_reaches_the_builtin_screen_and_self_test() {
         Region::SelfTest(0x1000)
     );
     assert_screen(&mut test);
+}
+
+#[test]
+fn stock_xegs_starts_basic_or_a_cartridge_without_the_builtin_game() {
+    let Some(mut images) = stock_images() else {
+        return;
+    };
+    images.game = None;
+
+    let basic = boot_to_window(
+        images.clone(),
+        Boot::Basic,
+        NonZeroU64::new(3).unwrap(),
+        0xa000..=0xbfff,
+    );
+    assert_eq!(basic.machine().warning(), Some(MissingGameRom));
+    assert_eq!(
+        basic.machine().peek(basic.cut().edge, 0xa000).region,
+        Region::Basic(0)
+    );
+
+    // The firmware calls the start address of a cartridge with $BFFC clear
+    // and bit 2 of $BFFD set, after it calls the initialization address.
+    let mut bytes = vec![0xea; 0x2000];
+    bytes[..3].copy_from_slice(&[0x4c, 0x00, 0xa0]); // Loop at $A000.
+    bytes[0x10] = 0x60; // Initialization returns.
+    bytes[0x1ffa..].copy_from_slice(&[0x00, 0xa0, 0x00, 0x04, 0x10, 0xa0]);
+    let cart = resolve(&bytes, Some(Scheme::Standard8.cart_type()), &[]).unwrap();
+    let system = A8::power_on_with_cartridge(
+        Config::default(),
+        images,
+        &cart,
+        NonZeroU64::new(4).unwrap(),
+    )
+    .unwrap();
+    let system = run_to_window(system, 0xa000..=0xa002);
+    assert_eq!(system.machine().warning(), Some(MissingGameRom));
+    assert!(matches!(
+        system.machine().peek(system.cut().edge, 0xa000).region,
+        Region::Cartridge(_)
+    ));
 }
