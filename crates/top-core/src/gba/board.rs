@@ -882,6 +882,11 @@ impl Transfer {
         }
     }
 
+    /// The CPU's program counter was in the BIOS at the grant.
+    fn in_bios(&self) -> bool {
+        Region::at(self.context.pc, self.wram) == Region::Bios
+    }
+
     fn beat_addr(self) -> u32 {
         aligned(self.req.addr, self.req.size).wrapping_add(u32::from(self.index) * 2)
     }
@@ -2020,7 +2025,7 @@ impl Machine {
             Region::Bios if write.is_none() => read_bios(
                 &self.bios,
                 &mut self.firmware.protected_word,
-                tx,
+                tx.in_bios(),
                 addr,
                 size,
             ),
@@ -2706,8 +2711,9 @@ impl Machine {
 }
 
 /// The BIOS drives its word only while the CPU executes there.
-fn read_bios(bios: &[u8], protected: &mut u32, tx: &Transfer, addr: u32, size: Size) -> u32 {
-    if Region::at(tx.context.pc, tx.wram) == Region::Bios {
+/// `inside` is whether its program counter is there.
+fn read_bios(bios: &[u8], protected: &mut u32, inside: bool, addr: u32, size: Size) -> u32 {
+    if inside {
         *protected = read_bytes(bios, (addr & 0x3ffc) as usize, Size::Long);
     }
     extract(*protected, addr, size)

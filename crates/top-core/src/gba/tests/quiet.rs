@@ -475,3 +475,34 @@ fn rom_reads_match_single_steps() {
         compare_program(&picked_program(seed, ROM_READS), seed, |_| {});
     }
 }
+
+/// A supervisor call into a BIOS that reads itself, the image and RAM, and
+/// reads of the protected BIOS from outside.
+#[test]
+fn bios_calls_match_single_steps() {
+    const INSIDE: &[u32] = &[
+        0xe59f_3010, // LDR r3, [PC, #16]
+        0xe5df_3005, // LDRB r3, [PC, #5]
+        0xe1df_30b6, // LDRH r3, [PC, #6]
+        0xe59f_3011, // LDR r3, [PC, #17]
+        0xe89c_0078, // LDMIA r12, {r3-r6}
+        0xe598_3040, // LDR r3, [r8, #0x40]
+        0xe1d8_34b6, // LDRH r3, [r8, #0x46]
+        0xe599_3000, // LDR r3, [r9]
+        0xe003_0793, // MUL r3, r3, r7
+        0xe083_71e7, // ADD r7, r3, r7, ROR #3
+    ];
+    // SWI 0, LDR r3, [r12], then ROM and RAM reads.
+    let outside = [&[0xef00_0000, 0xef00_0000, 0xe59c_3000], ROM_READS].concat();
+    for seed in [0x1905, 0x3141] {
+        let mut random = Random(seed);
+        let mut handler: Vec<u32> = (0..24).map(|_| random.pick(INSIDE)).collect();
+        handler.push(0xe1b0_f00e); // MOVS PC, LR
+        compare_program(&picked_program(seed, &outside), seed, |m| {
+            m.bios[0x08..0x0c].copy_from_slice(&branch(2, 0x40).to_le_bytes());
+            for (word, bytes) in handler.iter().zip(m.bios[0x100..].chunks_exact_mut(4)) {
+                bytes.copy_from_slice(&word.to_le_bytes());
+            }
+        });
+    }
+}

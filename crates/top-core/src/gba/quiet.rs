@@ -607,8 +607,8 @@ impl MemoryPort<'_> {
         Some((clocks, data))
     }
 
-    /// Answer the common accesses without a [`Transfer`]: the Game Pak's ROM
-    /// and the CPU's RAM.
+    /// Answer the common accesses without a [`Transfer`]: the Game Pak's ROM,
+    /// the CPU's RAM and the BIOS from inside.
     fn shortcut(&mut self, req: &CycleReq, at: u64) -> Option<Cycle> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
@@ -628,6 +628,16 @@ impl MemoryPort<'_> {
                     self.board.prefetch.take(addr).unwrap_or_default()
                 };
                 (clocks, data)
+            }
+            // From outside, the read is a fault that the slow way reports.
+            Region::Bios
+                if at + 1 < self.end
+                    && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)
+                    && (size != Size::Long || addr == req.addr)
+                    && Region::at(self.pc, self.board.wram) == Region::Bios =>
+            {
+                let data = read_bios(self.bios, self.protected, true, addr, size);
+                (1, data)
             }
             // The rare unaligned word goes the way that reports it.
             Region::Rom(window)
@@ -711,7 +721,9 @@ impl MemoryPort<'_> {
         let data = match region {
             Region::Iwram => self.ram(true, addr, size, write),
             Region::Ewram => self.ram(false, addr, size, write),
-            Region::Bios if write.is_none() => read_bios(self.bios, self.protected, tx, addr, size),
+            Region::Bios if write.is_none() => {
+                read_bios(self.bios, self.protected, tx.in_bios(), addr, size)
+            }
             Region::Rom(_) if tx.prefetch => {
                 self.prefetch_to(end);
                 if tx.buffered {
