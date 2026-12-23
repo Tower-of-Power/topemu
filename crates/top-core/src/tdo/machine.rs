@@ -24,7 +24,7 @@ use top_time::{DomainId, Time};
 
 use super::{
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
-    debug::{Tap, TdoObserve},
+    debug::{RamWriter, Tap, TdoObserve, report_ram_write, report_sport_page},
     faults,
     stages::{enter, enter_dspp},
     state::{TdoParameters, TdoScalars},
@@ -37,8 +37,8 @@ mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-17/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-18/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
 crate::register_masters!(Slot {
     Arm,
     Pbus,
@@ -650,6 +650,14 @@ impl TdoMachine {
             .advance(at, u64::from(self.bus.timebase.dspp()));
         if let Some(beat) = self.bus.madam.commit_pbus(at) {
             let data = self.bus.exchange_pbus(at, beat);
+            report_ram_write(
+                debug,
+                &self.bus,
+                RamWriter::PlayerBusDma,
+                beat.destination & !3,
+                (data.to_be_bytes(), 0xf),
+                at,
+            );
             if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.destination).is_some()
             {
                 debug_transfer(
@@ -687,6 +695,16 @@ impl TdoMachine {
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
             let data = self.bus.apply_audio_dma_beat(beat);
+            if matches!(beat.direction, AudioDmaDirection::DsppToRam) {
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::AudioDma,
+                    beat.address & !3,
+                    (data.to_be_bytes(), 0xf),
+                    at,
+                );
+            }
             if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.address).is_some() {
                 let kind = match beat.direction {
                     AudioDmaDirection::RamToDspp => CycleKind::Read,
@@ -815,6 +833,15 @@ impl TdoMachine {
                 }
             }
             CelCommitOutcome::WrotePixel(px) => {
+                let [high, low] = px.pixel.to_be_bytes();
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::Cel,
+                    px.addr,
+                    ([high, low, 0, 0], 0b11),
+                    at,
+                );
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_pixel_obs(run, px, at, &self.bus);
@@ -1605,7 +1632,7 @@ impl TdoMachine {
         // and step XBUS DMA beats ahead of ARM60.
         let _ = self.bus.madam.advance_matrix(at);
         self.service_dma(run, at, debug);
-        self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
+        self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID, debug);
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
@@ -1683,8 +1710,24 @@ impl TdoMachine {
         port.deferred || port.bus.board.arm_retry_at.is_some()
     }
 
-    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
+    fn step_xbus_dma<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        master: MasterId,
+        debug: &mut impl Tap,
+    ) {
         if let Some(beat) = self.bus.step_xbus_dma(at) {
+            if beat.kind.is_write() {
+                report_ram_write(
+                    debug,
+                    &self.bus,
+                    RamWriter::XbusDma,
+                    beat.addr,
+                    (beat.word.to_be_bytes(), (1 << beat.count.min(4)) - 1),
+                    at,
+                );
+            }
             run.count(|c| c.masters[usize::from(master)].cycles += 1);
             if X::OBSERVED && X::Obs::TDO_SYSTEM {
                 debug_transfer(
@@ -1868,6 +1911,28 @@ impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
             || (kind == CycleKind::RmwRead && status == CycleStatus::BusError)
         {
             self.bus.board.arm_swap_locked = false;
+        }
+
+        if D::RAM_WRITES && kind.is_write() && status == CycleStatus::Ok {
+            let at = b.in_flight_effect;
+            if let Some(SportOutcome::WroteVram { vram_offset }) = sport {
+                report_sport_page(self.debug, self.bus, vram_offset, b.in_flight_data, at);
+            } else if size == Size::Byte {
+                let byte = b.in_flight_data.to_le_bytes()[0];
+                let write = ([byte, 0, 0, 0], 1);
+                report_ram_write(
+                    self.debug,
+                    self.bus,
+                    RamWriter::Arm,
+                    b.in_flight_addr,
+                    write,
+                    at,
+                );
+            } else {
+                let write = (b.in_flight_data.to_be_bytes(), 0xf);
+                let address = b.in_flight_addr & !3;
+                report_ram_write(self.debug, self.bus, RamWriter::Arm, address, write, at);
+            }
         }
 
         if D::ENABLED {

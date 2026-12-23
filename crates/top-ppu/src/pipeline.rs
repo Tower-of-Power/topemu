@@ -441,23 +441,28 @@ fn resolve_dot_output(
     }
 }
 
+/// Background pixel value and palette at `screen_x` (`0..=255`), `(0, 0)` where
+/// the layer is off or clipped.
+#[inline]
+pub(crate) fn background_pixel(state: &PpuState, screen_x: u16) -> (u8, u8) {
+    let bg_enabled = (state.mask & 0x08) != 0;
+    let bg_left_allowed = screen_x >= 8 || (state.mask & 0x02) != 0;
+    if !bg_enabled || !bg_left_allowed {
+        return (0, 0);
+    }
+    let tap = 15 - state.fine_x;
+    let lo = u8::try_from((state.bg_pat_lo >> tap) & 1).unwrap_or(0);
+    let hi = u8::try_from((state.bg_pat_hi >> tap) & 1).unwrap_or(0);
+    let attr_lo = u8::try_from((state.bg_attr_lo >> tap) & 1).unwrap_or(0);
+    let attr_hi = u8::try_from((state.bg_attr_hi >> tap) & 1).unwrap_or(0);
+    ((hi << 1) | lo, (attr_hi << 1) | attr_lo)
+}
+
 /// Resolve the 5-bit palette index for active picture pixel `screen_x` (`0..=255`)
 /// and schedule a 1-dot-delayed sprite-0 hit latch when overlap rules match
 /// (`S-NES-PPU` §§6, 8).
 fn resolve_picture_pixel(state: &mut PpuState, screen_x: u16) -> usize {
-    let bg_enabled = (state.mask & 0x08) != 0;
-    let bg_left_allowed = screen_x >= 8 || (state.mask & 0x02) != 0;
-    let (bg_pixel, bg_pal) = if bg_enabled && bg_left_allowed {
-        let tap = 15 - state.fine_x;
-        let lo = u8::try_from((state.bg_pat_lo >> tap) & 1).unwrap_or(0);
-        let hi = u8::try_from((state.bg_pat_hi >> tap) & 1).unwrap_or(0);
-        let attr_lo = u8::try_from((state.bg_attr_lo >> tap) & 1).unwrap_or(0);
-        let attr_hi = u8::try_from((state.bg_attr_hi >> tap) & 1).unwrap_or(0);
-        ((hi << 1) | lo, (attr_hi << 1) | attr_lo)
-    } else {
-        (0, 0)
-    };
-
+    let (bg_pixel, bg_pal) = background_pixel(state, screen_x);
     let spr = sample_sprite_pixel(state, screen_x);
 
     // Sprite-0 hit: both layers enabled, both opaque, x != 255, left-8 clip respected

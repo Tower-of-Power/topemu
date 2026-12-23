@@ -35,7 +35,7 @@ use crate::{
 };
 
 mod music;
-pub use music::{cartridge_music, needs_music};
+pub use music::{cartridge_music, cdf_board, needs_music};
 pub use top_core::a7800::bupchip::Music;
 
 #[must_use]

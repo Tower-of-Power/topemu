@@ -609,13 +609,13 @@ impl<O: Observer, H: crate::profile::Hooks> Exec for Tapped<O, H> {
         self.hooks
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
-        CaptureHooks(&self.obs, ())
+        TappedHooks(&self.obs, self.hooks)
     }
     fn md_hooks(
         &self,
         _: impl FnOnce() -> top_bus::observe::Cause,
     ) -> impl crate::profile::Hooks + '_ {
-        CaptureHooks(&self.obs, ())
+        TappedHooks(&self.obs, self.hooks)
     }
     type Obs = O;
     const OBSERVED: bool = false;
@@ -850,6 +850,57 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
     }
     fn fact(self, fact: top_bus::observe::ObservationFact) {
         self.0.md_fact(fact);
+    }
+}
+
+/// Device telemetry goes to the presentation observer, and scopes and work to
+/// the installed profiler. `()` hooks erase the profiler's half.
+struct TappedHooks<'a, O, H>(&'a O, H);
+impl<O, H: Copy> Copy for TappedHooks<'_, O, H> {}
+impl<O, H: Copy> Clone for TappedHooks<'_, O, H> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<O: Observer, H: crate::profile::Hooks> crate::profile::Hooks for TappedHooks<'_, O, H> {
+    type Guard = H::Guard;
+    const OBSERVED: bool = O::ENABLED && O::MD_EVENTS;
+    const VDP_DMA_FIFO: bool = O::ENABLED && O::VDP_DMA_FIFO;
+    fn wants_vdp_fifo(self) -> bool {
+        Self::VDP_DMA_FIFO && self.0.wants_vdp_fifo()
+    }
+    fn vdp_fifo(self, event: top_bus::VdpFifoEvent) {
+        self.0.md_vdp_fifo(event);
+    }
+    const BUS_IRQ_TELEMETRY: bool = O::ENABLED && O::BUS_IRQ_TELEMETRY;
+    fn wants_bus_irq(self) -> bool {
+        Self::BUS_IRQ_TELEMETRY && self.0.wants_bus_irq()
+    }
+    fn bus_irq(self, event: top_bus::BusIrqEvent) {
+        self.0.md_bus_irq(event);
+    }
+    const VDP_RASTER: bool = O::ENABLED && O::VDP_RASTER;
+    fn wants_vdp_raster(self) -> bool {
+        Self::VDP_RASTER && self.0.wants_vdp_raster()
+    }
+    fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
+        self.0.md_vdp_raster(event);
+    }
+    const VDP_LAYERS: bool = O::ENABLED && O::VDP_LAYERS;
+    fn vdp_layer(self, event: top_bus::av::md_layers::MdLayerEvent<'_>) {
+        self.0.md_vdp_layer(event);
+    }
+    fn fact(self, fact: top_bus::observe::ObservationFact) {
+        self.0.md_fact(fact);
+    }
+    fn work(self, stage: crate::profile::Stage, count: u64) {
+        self.1.work(stage, count);
+    }
+    fn scope(self, stage: crate::profile::Stage) -> Self::Guard {
+        self.1.scope(stage)
+    }
+    fn inclusive_scope(self, stage: crate::profile::Stage) -> Self::Guard {
+        self.1.inclusive_scope(stage)
     }
 }
 

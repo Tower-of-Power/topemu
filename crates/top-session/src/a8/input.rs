@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use top_core::a8::{
     A8Ext, A8SessionExt, ConsoleInput, ConsoleKey, ControllerChange, ControllerInput,
     ControllerKind, Direction, GuestInput, InputError, Joystick, KeyboardInput, KeyboardModifier,
-    MatrixKey, Paddle, PowerOnError,
+    MatrixKey, Paddle, PowerOnError, Xg1Levels,
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time, a8};
 
@@ -38,6 +38,7 @@ fn controller_kind(device: a8::Controller) -> ControllerKind {
         a8::Controller::Empty => ControllerKind::Empty,
         a8::Controller::Joystick => ControllerKind::Joystick,
         a8::Controller::Paddles => ControllerKind::Paddles,
+        a8::Controller::LightGun => ControllerKind::LightGun,
     }
 }
 
@@ -82,6 +83,15 @@ fn input(input: a8::Input) -> Result<GuestInput, A8EventError> {
                 pressed: levels.buttons[i],
             })),
         ),
+        a8::Input::LightGun(levels) => {
+            let aim = (!levels.offscreen).then_some([levels.x, levels.y]);
+            controller(
+                levels.port,
+                ControllerChange::light_gun(
+                    Xg1Levels::new(aim, levels.trigger).ok_or(A8EventError::Unsupported)?,
+                ),
+            )
+        }
         a8::Input::Console { key, pressed } => GuestInput::Console(ConsoleInput {
             key: match key {
                 a8::ConsoleKey::Start => ConsoleKey::Start,

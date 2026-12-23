@@ -120,6 +120,22 @@ fn chain_dma() -> System<Tdo> {
 }
 
 #[test]
+fn a_debugger_sees_every_player_bus_write_to_ram() {
+    use crate::tdo::debug::{RamWriter, checked_ram_writes};
+
+    let mut system = chain_dma();
+    let clock = u64::from(system.tdo_timebase().dspp());
+    let end = (2 + LOAD_CLOCKS + 32 * BIT_CLOCKS + 200) * clock;
+    let writes = checked_ram_writes(&mut system, crate::Time::tdo(end));
+    let last = writes
+        .iter()
+        .rfind(|write| write.offset == DST + 4)
+        .expect("the second DMA word");
+    assert_eq!(last.writer, RamWriter::PlayerBusDma);
+    assert_eq!(last.bytes, 0x9000_8008_u32.to_be_bytes());
+}
+
+#[test]
 fn completion_and_final_wire_edges_survive_each_state_format() {
     let mut straight = chain_dma();
     let clock = u64::from(straight.tdo_timebase().dspp());

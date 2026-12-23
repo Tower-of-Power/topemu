@@ -18,7 +18,7 @@ use top_bus::{
 use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
 use top_io::nes::NesPortDevice;
 use top_nes::family_basic::{FamilyBasic, NesTapeImage};
-use top_ppu::{Ppu, PpuRevision};
+use top_ppu::{ExtraSprites, Ppu, PpuRevision};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
@@ -185,6 +185,8 @@ pub struct NesMachine {
     pub(super) family_basic: Option<FamilyBasic>,
     pub(crate) cart: NesBoard,
     pub(crate) cheats: top_cheats::Patches,
+    /// Sprites past the eighth on a line, while the host shows them. Not saved.
+    pub(super) extra_sprites: Option<Box<ExtraSprites>>,
     pub(crate) audio: ExpansionAudio,
     pub(crate) vrc7_audio: Option<Vrc7Audio>,
     pub(super) boot_identity: Option<BootIdentity>,
@@ -353,6 +355,7 @@ impl NesMachine {
                 .then(|| FamilyBasic::new(config.profile.timebase(), tape)),
             cart,
             cheats: top_cheats::Patches::new(),
+            extra_sprites: None,
             audio,
             vrc7_audio,
             boot_identity: None,
@@ -813,9 +816,14 @@ impl NesMachine {
                 self.cart.tick_ppu_dot();
                 let dot_line = self.ppu.state.line;
                 let dot_x = self.ppu.state.dot;
+                let overlay = self
+                    .extra_sprites
+                    .as_deref_mut()
+                    .and_then(|extra| self.ppu.extra_sprite_pixel(extra, timing));
                 let mut tap = ZapperBeamTap {
                     inner: output,
                     pixel: None,
+                    overlay,
                 };
                 let ev = if let Some(hook) = hook {
                     self.debug_dot(exec, hook, at, &mut tap, &mut debug_ppu_accesses)
@@ -828,7 +836,11 @@ impl NesMachine {
                         &mut tap,
                     )
                 };
-                if let Some(code) = tap.pixel
+                let beam = tap.pixel;
+                if let Some(extra) = self.extra_sprites.as_deref_mut() {
+                    self.ppu.follow_extra_sprites(extra, &self.cart);
+                }
+                if let Some(code) = beam
                     && let (Some(x), Some(y)) = (
                         dot_x.checked_sub(1).and_then(|v| u8::try_from(v).ok()),
                         u8::try_from(dot_line).ok(),
@@ -1884,7 +1896,10 @@ const fn cpu_storage(addr: u16) -> Storage {
 
 struct ZapperBeamTap<'a, S> {
     inner: &'a mut S,
+    /// Pixel the PPU drove, which is what a light gun sees.
     pixel: Option<av::PixelCode>,
+    /// Pixel shown to the host in its place.
+    overlay: Option<av::PixelCode>,
 }
 
 impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
@@ -1892,6 +1907,7 @@ impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
         if let Some(&code) = codes.first() {
             self.pixel = Some(code);
         }
+        let codes = self.overlay.as_ref().map_or(codes, core::slice::from_ref);
         self.inner.span(span, codes);
     }
 

@@ -140,6 +140,11 @@ impl BenchLog {
         self.records.push(record);
     }
 
+    /// For an editor of this crate. It keeps the turn numbers in order.
+    pub(crate) fn records_mut(&mut self) -> &mut Vec<Record> {
+        &mut self.records
+    }
+
     /// Keep the first `count` records and drop the rest.
     pub fn truncate(&mut self, count: usize) {
         self.records.truncate(count);
