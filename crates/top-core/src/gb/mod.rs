@@ -24,6 +24,7 @@ pub mod cart;
 pub mod debug;
 pub mod debug_events;
 pub mod dmg07;
+mod ext;
 mod fault_probe;
 pub mod gbs;
 pub mod pair;
@@ -54,9 +55,9 @@ use top_state::{
 use top_time::{DomainId, GbTimebase, Time};
 
 use crate::{
-    Composition, Exec, Execution, Inspect, Play, Resource, ResourceTable, Rewind, RuleMatch,
-    RunOutcome, StopRequest, StopSite, SubmitError, System, TableKind,
-    exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
+    Composition, Exec, Execution, Inspect, MachineOwner, Play, Resource, ResourceTable, Rewind,
+    RuleMatch, RunFault, RunOutcome, StopRequest, StopSite, SubmitError, System, TableKind,
+    run::{Pass, StopPlan, StopWorkspace, run_stoppable, site_order},
 };
 
 pub use barcode::{
@@ -96,6 +97,7 @@ pub use debug_events::{
     GbRawEvent, GbRawEventKind, GbRawLine, GbRawMode3Penalties, MAX_RAW_FRAME_EVENTS,
     MAX_RAW_PASS_LINES, gb_raw_stat_source,
 };
+pub use ext::{GbDebugExt, GbExt, GbPairExt, GbQuadExt, GbStateExt};
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
     GB_PIXEL_BLANK, GbPpu, GbPpuShellState, OamCorruptionKind, PpuBus, PpuModel, cgb_rgb555_pixel,
@@ -116,14 +118,14 @@ const DMG_VRAM_LEN: usize = 8192;
 const CGB_VRAM_LEN: usize = 16_384;
 const OAM_LEN: usize = 160;
 
+fn describe_table(seed: u64) -> u64 {
+    top_state::xxh64(seed, b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3")
+}
+
 static TABLE: ResourceTable =
-    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3")
-    });
-static AUDIT: ResourceTable = ResourceTable {
-    audit: true,
-    ..TABLE
-};
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(describe_table);
+static AUDIT: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(describe_table).with_audit();
 
 /// Native Game Boy / Game Boy Color family composition (ADR-0025).
 pub enum Gb {}
@@ -394,38 +396,49 @@ const CART_RAM_ID: MemId = MemId {
     key: 1,
 };
 
-impl System<Gb> {
+mod owner {
+    /// Capability for changing a Game Boy machine or a coupled one.
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+use owner::KEY;
+
+impl MachineOwner for Gb {
+    type Key = owner::Key;
+}
+
+impl Gb {
     /// Power on a standalone DMG or MGB Game Boy console.
     ///
     /// # Errors
     /// Rejects unsupported profiles, invalid boot ROMs, unsupported cartridge
     /// mappers, save-RAM length mismatches, and invalid state layouts.
-    pub fn gb_power_on(
+    pub fn power_on(
         config: GbConfig,
         rom: Box<[u8]>,
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
-        let boot = Self::gb_boot(config.profile, config.boot)?;
+    ) -> Result<System<Self>, GbPowerOnError> {
+        let boot = Self::resolve_boot(config.profile, config.boot)?;
         let cart = GbCart::new(rom, save_ram, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
-        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+        Self::assemble(config.profile, config.seed, boot, cart, instance)
     }
 
     /// Power on with a resolved board and its normalized immutable ROM body.
     ///
     /// # Errors
     /// Rejects unsupported profiles, invalid media and mismatched save RAM.
-    pub fn gb_power_on_resolved(
+    pub fn power_on_resolved(
         config: GbConfig,
         profile: top_cart::gb::BoardProfile,
         rom: Box<[u8]>,
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
+    ) -> Result<System<Self>, GbPowerOnError> {
         if profile.rom_bytes != rom.len() {
             return Err(GbPowerOnError::Cart(CartError::InvalidGeometry));
         }
-        Self::gb_power_on_with_cart_config(config, profile.into(), rom, save_ram, instance)
+        Self::power_on_with_cart_config(config, profile.into(), rom, save_ram, instance)
     }
 
     /// Power on with an explicit [`GbCartConfig`] and immutable ROM bytes.
@@ -433,33 +446,33 @@ impl System<Gb> {
     /// # Errors
     /// Rejects unsupported profiles, invalid boot ROMs, invalid cartridge geometry,
     /// save-RAM mismatches, and invalid state layouts.
-    pub fn gb_power_on_with_cart_config(
+    pub fn power_on_with_cart_config(
         config: GbConfig,
         cart_config: GbCartConfig,
         rom: Box<[u8]>,
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
-        let boot = Self::gb_boot(config.profile, config.boot)?;
+    ) -> Result<System<Self>, GbPowerOnError> {
+        let boot = Self::resolve_boot(config.profile, config.boot)?;
         let cart = GbCart::with_config(cart_config, rom, save_ram, CART_RAM_ID)
             .map_err(GbPowerOnError::Cart)?;
-        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+        Self::assemble(config.profile, config.seed, boot, cart, instance)
     }
 
-    fn gb_boot(profile: GbProfile, source: BootSource) -> Result<BootRom, GbPowerOnError> {
+    fn resolve_boot(profile: GbProfile, source: BootSource) -> Result<BootRom, GbPowerOnError> {
         if !profile.supported_standalone() {
             return Err(GbPowerOnError::UnsupportedProfile(profile));
         }
         BootRom::resolve(profile, source).map_err(GbPowerOnError::Boot)
     }
 
-    fn gb_mount(
+    fn assemble(
         profile: GbProfile,
         seed: u64,
         boot: BootRom,
         cart: GbCart,
         instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
+    ) -> Result<System<Self>, GbPowerOnError> {
         let machine = Machine::mount(profile, seed, boot, cart);
         let fingerprint = machine.fingerprint(state::POLICY, &[]);
         let host_event_capacity = u16::try_from(HOST_EVENT_SLOTS).unwrap_or(u16::MAX);
@@ -476,82 +489,201 @@ impl System<Gb> {
         )
         .map_err(GbPowerOnError::State)?;
         synced.set_cut(Time::gb(0));
-        Ok(Self::new(synced))
+        Ok(System::from_synced(synced))
+    }
+}
+
+/// Change the cartridge at the initial cut, before the machine has any history.
+fn seed_cart<T>(system: &mut System<Gb>, op: impl FnOnce(&mut GbCart) -> T) -> T {
+    let mut access = system.access(&KEY);
+    let mut pass = access.begin_pass();
+    let result = op(&mut pass.machine_mut().cart);
+    pass.commit(Time::gb(0));
+    result
+}
+
+fn frame_boundary(system: &System<Gb>, from: Time, cut: Time) -> Option<GbFrameBoundary> {
+    system
+        .machine()
+        .board
+        .last_boundary
+        .filter(|b| b.at > from.edge && b.at == cut.edge)
+}
+
+fn frame_result<R>(system: &System<Gb>, from: Time, outcome: RunOutcome<R>) -> GbFrameRun<R> {
+    let boundary = match &outcome {
+        RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
+            frame_boundary(system, from, *cut)
+        }
+        _ => None,
+    };
+    GbFrameRun { outcome, boundary }
+}
+
+/// One bounded frame on the standard stoppable driver. The Barcode Boy is
+/// outside the snapshot, so the plan rewinds it with the passes it discards.
+struct FrameStopPlan<'a, S, R> {
+    output: Option<&'a mut S>,
+    frame_step: Option<RuleMatch<R>>,
+    barcode: BarcodeBoy,
+}
+
+impl<O, R, S> StopPlan<Gb, O, R> for FrameStopPlan<'_, S, R>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    S: GbRetain,
+{
+    type OutputMark = Option<S::Mark>;
+
+    fn mark_output(&mut self) -> Self::OutputMark {
+        self.output.as_deref().map(GbRetain::mark)
     }
 
-    #[must_use]
-    pub const fn gb_profile(&self) -> GbProfile {
-        self.machine.sys.parameters.profile
+    fn rewind_output(&mut self, mark: &Self::OutputMark) {
+        if let Some((writer, mark)) = self.output.as_deref_mut().zip(*mark) {
+            writer.resume(mark);
+        }
     }
 
-    #[must_use]
-    pub const fn gb_registers(&self) -> Registers {
-        self.machine.sys.cpu.registers()
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        from: Time,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            let barcode = machine.barcode;
+            machine.advance(run, from.edge, false, &mut ());
+            machine.barcode = barcode;
+            return Ok(());
+        }
+        if run.pass() == Pass::Retain {
+            machine.barcode = self.barcode;
+        }
+        if let Some(writer) = self.output.as_deref_mut() {
+            machine.advance(run, from.edge, true, writer);
+        } else {
+            machine.advance(run, from.edge, true, &mut ());
+        }
+        Ok(())
     }
 
-    #[must_use]
-    pub const fn gb_ime(&self) -> bool {
-        self.machine.sys.cpu.ime()
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        (cut.edge < GbTimebase::HORIZON - 1).then(|| Time::gb(cut.edge + 1))
     }
 
-    #[must_use]
-    pub const fn gb_ir(&self) -> u8 {
-        self.machine.sys.cpu.ir()
+    fn finish_stops(
+        &mut self,
+        machine: &Machine,
+        from: Time,
+        cut: Time,
+        stops: &mut Vec<StopRequest<R>>,
+    ) {
+        if let Some(boundary) = machine
+            .board
+            .last_boundary
+            .filter(|b| b.at > from.edge && b.at == cut.edge)
+            && let Some(step) = self.frame_step.take()
+        {
+            stops.push(StopRequest {
+                site: StopSite::FieldEnd,
+                source: top_bus::SourceId::Device(SourceId::GbPpu as u16),
+                at: cut,
+                occurrence: boundary.sequence,
+                rule_id: step.rule_id,
+                reason: step.reason,
+                pending: false,
+                activity: None,
+            });
+        }
+        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+    }
+}
+
+impl GbExt for System<Gb> {
+    fn gb_power_on(
+        config: GbConfig,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        Gb::power_on(config, rom, save_ram, instance)
     }
 
-    #[must_use]
-    pub const fn gb_dormant(&self) -> Option<Dormant> {
-        self.machine.sys.cpu.dormant()
+    fn gb_power_on_resolved(
+        config: GbConfig,
+        profile: top_cart::gb::BoardProfile,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        Gb::power_on_resolved(config, profile, rom, save_ram, instance)
     }
 
-    #[must_use]
-    pub const fn gb_timer(&self) -> GbTimerState {
-        self.machine.sys.timer
+    fn gb_power_on_with_cart_config(
+        config: GbConfig,
+        cart_config: GbCartConfig,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        Gb::power_on_with_cart_config(config, cart_config, rom, save_ram, instance)
     }
 
-    #[must_use]
-    pub const fn gb_joypad(&self) -> GbJoypadState {
-        self.machine.sys.joypad
+    fn gb_profile(&self) -> GbProfile {
+        self.machine().parameters.profile
     }
 
-    #[must_use]
-    pub const fn gb_serial(&self) -> GbSerialState {
-        self.machine.sys.serial
+    fn gb_registers(&self) -> Registers {
+        self.machine().cpu.registers()
     }
 
-    #[must_use]
-    pub const fn gb_dma(&self) -> GbDmaState {
-        self.machine.sys.dma
+    fn gb_ime(&self) -> bool {
+        self.machine().cpu.ime()
     }
 
-    /// Read live APU state without accessing the CPU bus.
-    #[must_use]
-    pub fn gb_apu_inspect(&self) -> ApuInspection {
-        self.machine.sys.apu.inspect()
+    fn gb_ir(&self) -> u8 {
+        self.machine().cpu.ir()
     }
 
-    /// The pixel processing unit at the current cut.
-    #[must_use]
-    pub const fn gb_ppu(&self) -> GbPpu {
-        self.machine.sys.ppu
+    fn gb_dormant(&self) -> Option<Dormant> {
+        self.machine().cpu.dormant()
     }
 
-    #[must_use]
-    pub const fn gb_board(&self) -> GbBoardState {
-        self.machine.sys.board
+    fn gb_timer(&self) -> GbTimerState {
+        self.machine().timer
     }
 
-    #[must_use]
-    pub const fn gb_cart(&self) -> &GbCart {
-        &self.machine.sys.cart
+    fn gb_joypad(&self) -> GbJoypadState {
+        self.machine().joypad
     }
 
-    /// Deliver a recorded tilt sample at the current guest cut.
-    ///
-    /// # Errors
-    /// Refuses a past, foreign, future or provisional cut, or a cartridge
-    /// without an accelerometer.
-    pub fn gb_set_tilt(&mut self, at: Time, x: i16, y: i16) -> Result<(), SubmitError> {
+    fn gb_serial(&self) -> GbSerialState {
+        self.machine().serial
+    }
+
+    fn gb_dma(&self) -> GbDmaState {
+        self.machine().dma
+    }
+
+    fn gb_apu_inspect(&self) -> ApuInspection {
+        self.machine().apu.inspect()
+    }
+
+    fn gb_ppu(&self) -> GbPpu {
+        self.machine().ppu
+    }
+
+    fn gb_board(&self) -> GbBoardState {
+        self.machine().board
+    }
+
+    fn gb_cart(&self) -> &GbCart {
+        &self.machine().cart
+    }
+
+    fn gb_set_tilt(&mut self, at: Time, x: i16, y: i16) -> Result<(), SubmitError> {
         if !GbTimebase.is_live(at) {
             return Err(SubmitError::Invalid);
         }
@@ -559,155 +691,113 @@ impl System<Gb> {
         if at.edge < cut.edge {
             return Err(SubmitError::Past);
         }
-        if at != cut || self.machine.sys.cart.config().mapper.eeprom_bytes() == 0 {
+        if at != cut || self.machine().cart.config().mapper.eeprom_bytes() == 0 {
             return Err(SubmitError::Invalid);
         }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        self.machine.sys.cart.set_tilt(x, y);
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.cart.set_tilt(x, y);
+                Ok(())
+            },
+        )
     }
 
-    /// Retained rumble level for the outward effect sink.
-    #[must_use]
-    pub fn gb_rumble_level(&self, port: u32) -> Option<top_bus::av::Level> {
-        self.machine.sys.cart.rumble_level(port)
+    fn gb_rumble_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine().cart.rumble_level(port)
     }
 
-    /// Retained motor duty level at the last logical field boundary.
-    #[must_use]
-    pub fn gb_rumble_field_level(&self, port: u32) -> Option<top_bus::av::Level> {
-        self.machine.sys.cart.rumble_field_level(port)
+    fn gb_rumble_field_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine().cart.rumble_field_level(port)
     }
 
-    /// Drive the cartridge IR input from a connected optical peer.
-    pub fn gb_set_cart_ir_input(&mut self, light: bool) {
-        self.machine.sys.cart.set_ir_input(light);
+    fn gb_set_cart_ir_input(&mut self, light: bool) {
+        self.access(&KEY).drive(|m| m.cart.set_ir_input(light));
     }
 
-    /// Read the cartridge's IR LED drive level.
-    #[must_use]
-    pub const fn gb_cart_ir_output(&self) -> Option<bool> {
-        self.machine.sys.cart.ir_output()
+    fn gb_cart_ir_output(&self) -> Option<bool> {
+        self.machine().cart.ir_output()
     }
 
-    /// Consume the pending cartridge speaker tone selection.
-    pub fn gb_take_cart_tone(&mut self) -> Option<u8> {
-        self.machine.sys.cart.take_tone()
+    fn gb_take_cart_tone(&mut self) -> Option<u8> {
+        self.access(&KEY).drive(|m| m.cart.take_tone())
     }
 
-    /// Supply the latest canonical `128 × 112` `L8` sensor frame for a Pocket
-    /// Camera cartridge. Buffered as the host preview image and latched
-    /// atomically at the next `CAPTURE` `0 -> 1` edge.
-    pub fn gb_set_camera_frame(&mut self, frame: &[u8; cart::camera::FRAME_PIXELS]) {
-        self.machine.sys.cart.set_camera_frame(frame);
+    fn gb_set_camera_frame(&mut self, frame: &[u8; cart::camera::FRAME_PIXELS]) {
+        self.access(&KEY).drive(|m| m.cart.set_camera_frame(frame));
     }
 
-    /// Attach and power on the standalone Barcode Boy serial endpoint on seat 0.
-    ///
-    /// # Errors
-    /// Rejects a provisional machine cut.
-    pub fn gb_attach_barcode_boy(&mut self) -> Result<(), SubmitError> {
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        self.machine.sys.barcode.attach(0);
-        self.machine.sys.serial.incoming_line = self.machine.sys.barcode.incoming_line();
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+    fn gb_attach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.barcode.attach(0);
+                m.serial.incoming_line = m.barcode.incoming_line();
+                Ok(())
+            },
+        )
     }
 
-    /// Unplug the standalone Barcode Boy serial endpoint, cancelling any active
-    /// send and releasing the serial input line back to idle high.
-    ///
-    /// # Errors
-    /// Rejects a provisional machine cut.
-    pub fn gb_detach_barcode_boy(&mut self) -> Result<(), SubmitError> {
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        self.machine.sys.barcode.detach();
-        self.machine.sys.serial.incoming_line = true;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+    fn gb_detach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.barcode.detach();
+                m.serial.incoming_line = true;
+                Ok(())
+            },
+        )
     }
 
-    /// Inspect the standalone Barcode Boy serial peripheral endpoint.
-    #[must_use]
-    pub const fn gb_barcode_boy(&self) -> &BarcodeBoy {
-        &self.machine.sys.barcode
+    fn gb_barcode_boy(&self) -> &BarcodeBoy {
+        &self.machine().barcode
     }
 
-    /// Whether the standalone Barcode Boy serial peripheral is currently attached.
-    #[must_use]
-    pub const fn gb_barcode_boy_attached(&self) -> bool {
-        self.machine.sys.barcode.is_attached()
+    fn gb_barcode_boy_attached(&self) -> bool {
+        self.machine().barcode.is_attached()
     }
 
-    /// Copy the deterministic `GBBC` v1 Barcode Boy peripheral state at the current cut.
-    #[must_use]
-    pub const fn gb_barcode_boy_state(&self) -> BarcodeBoyState {
-        self.machine.sys.barcode.state()
+    fn gb_barcode_boy_state(&self) -> BarcodeBoyState {
+        self.machine().barcode.state()
     }
 
-    /// Validate and atomically restore `GBBC` v1 Barcode Boy peripheral state at
-    /// the current canonical cut.
-    ///
-    /// # Errors
-    /// Rejects provisional cuts or invalid/past peripheral state without mutating state.
-    pub fn gb_restore_barcode_boy(&mut self, state: &BarcodeBoyState) -> Result<(), StateError> {
-        self.machine.canonical()?;
-        BarcodeBoy::validate_cut(state, &(), self.cut())?;
-        self.machine.sys.barcode.load_scalars(state);
-        if state.attached {
-            self.machine.sys.serial.incoming_line = state.driven_level;
-        }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    fn gb_restore_barcode_boy(&mut self, state: &BarcodeBoyState) -> Result<(), StateError> {
+        let cut = self.cut();
+        self.access(&KEY).edit(|m| {
+            BarcodeBoy::validate_cut(state, &(), cut)?;
+            m.barcode.load_scalars(state);
+            if state.attached {
+                m.serial.incoming_line = state.driven_level;
+            }
+            Ok(((), true))
+        })
     }
 
-    /// Encode the standalone `GBBC` v1 Barcode Boy state record (`BARCODE_STATE_LEN` bytes).
-    ///
-    /// # Errors
-    /// Rejects provisional cuts or short output buffers.
-    pub fn gb_encode_barcode_boy(&self, out: &mut [u8]) -> Result<usize, StateError> {
-        self.machine.canonical()?;
-        self.machine.sys.barcode.encode_bytes(out)
+    fn gb_encode_barcode_boy(&self, out: &mut [u8]) -> Result<usize, StateError> {
+        self.state().canonical()?;
+        self.machine().barcode.encode_bytes(out)
     }
 
-    /// Decode, validate against the current cut, and atomically restore a `GBBC` v1
-    /// Barcode Boy state record.
-    ///
-    /// # Errors
-    /// Rejects provisional cuts and malformed or inconsistent state records.
-    pub fn gb_decode_barcode_boy(&mut self, bytes: &[u8]) -> Result<(), StateError> {
-        self.machine.canonical()?;
+    fn gb_decode_barcode_boy(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.state().canonical()?;
         let state = BarcodeBoy::decode_bytes(bytes)?;
         self.gb_restore_barcode_boy(&state)
     }
 
-    /// Enqueue a timestamped 13-digit ASCII Barcode Boy swipe event on `DomainId::Gb`.
-    ///
-    /// # Errors
-    /// Atomically rejects foreign domains, terminal horizon timestamps, past timestamps,
-    /// provisional cuts, detached/wrong-seat topologies, invalid payloads, and full queues.
-    pub fn gb_submit_barcode_swipe(
+    fn gb_submit_barcode_swipe(
         &mut self,
         at: Time,
         seat: u8,
         digits: &[u8],
     ) -> Result<(), SubmitError> {
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        self.machine
-            .sys
-            .barcode
-            .submit_swipe(at, self.cut(), seat, digits)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        let cut = self.cut();
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.barcode.submit_swipe(at, cut, seat, digits),
+        )
     }
 
-    /// Enqueue a timestamped `0..=256`-byte Pocket Sonar water-column profile on `DomainId::Gb`.
-    ///
-    /// # Errors
-    /// Atomically rejects non-sonar cartridges, wrong seat, foreign/terminal/past timestamps,
-    /// provisional cuts, lengths above 256 bytes, and full queues.
-    pub fn gb_submit_sonar_profile(
+    fn gb_submit_sonar_profile(
         &mut self,
         at: Time,
         seat: u8,
@@ -716,129 +806,89 @@ impl System<Gb> {
         if seat != 0 {
             return Err(SubmitError::Invalid);
         }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        self.machine
-            .sys
-            .cart
-            .submit_sonar_profile(at, self.cut(), samples)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        let cut = self.cut();
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.cart.submit_sonar_profile(at, cut, samples),
+        )
     }
 
-    /// Seed mapper-specific persistent storage at the initial machine cut.
-    ///
-    /// # Errors
-    /// Rejects a noninitial or provisional cut or an invalid durable format.
-    pub fn gb_import_durable(
+    fn gb_import_durable(
         &mut self,
         data: &[u8],
         host_epoch: Option<u64>,
     ) -> Result<DurableImport, CartError> {
-        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidImportCut);
         }
-        self.machine.begin_provisional();
-        let result = self.machine.sys.cart.import_durable(data, host_epoch);
-        self.machine.set_cut(Time::gb(0));
-        result
+        seed_cart(self, |cart| cart.import_durable(data, host_epoch))
     }
 
-    /// Import initial SRAM with mapper-specific normalization.
-    ///
-    /// # Errors
-    /// Rejects a noninitial or provisional machine cut.
-    pub fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
-        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+    fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidImportCut);
         }
-        Ok(self.machine.sys.cart.import_sram(data))
+        Ok(seed_cart(self, |cart| cart.import_sram(data)))
     }
 
-    /// Apply a normalized RTC start at the initial machine cut.
-    ///
-    /// # Errors
-    /// Rejects a noninitial cut, a missing RTC or an invalid phase.
-    pub fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {
-        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+    fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidRtcCut);
         }
-        self.machine.begin_provisional();
-        let result = self.machine.sys.cart.set_rtc_start(start);
-        self.machine.set_cut(Time::gb(0));
-        result
+        seed_cart(self, |cart| cart.set_rtc_start(start))
     }
 
-    /// Apply the session's normalized offline delta at the initial cut.
-    ///
-    /// # Errors
-    /// Rejects a noninitial cut or a cartridge without an RTC.
-    pub fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError> {
-        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+    fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidRtcCut);
         }
-        if !self.machine.sys.cart.config().mapper.has_rtc_clock() {
+        if !self.machine().cart.config().mapper.has_rtc_clock() {
             return Err(CartError::NoRtc);
         }
-        self.machine.begin_provisional();
-        self.machine.sys.cart.advance_rtc_offline(elapsed_seconds);
-        self.machine.set_cut(Time::gb(0));
+        seed_cart(self, |cart| cart.advance_rtc_offline(elapsed_seconds));
         Ok(())
     }
 
-    /// Forward confirmation from the owner of the durable writer.
-    pub fn gb_confirm_saved(&mut self, generation: u64) -> bool {
-        self.machine.sys.cart.confirm_saved(generation)
+    fn gb_confirm_saved(&mut self, generation: u64) -> bool {
+        self.access(&KEY)
+            .with_auxiliary(|m| m.cart.confirm_saved(generation))
     }
 
-    #[must_use]
-    pub fn gb_wram(&self) -> &[u8] {
-        self.machine.sys.wram.bytes()
+    fn gb_wram(&self) -> &[u8] {
+        self.machine().wram.bytes()
     }
 
-    #[must_use]
-    pub fn gb_hram(&self) -> &[u8] {
-        self.machine.sys.hram.bytes()
+    fn gb_hram(&self) -> &[u8] {
+        self.machine().hram.bytes()
     }
 
-    #[must_use]
-    pub fn gb_vram(&self) -> &[u8] {
-        self.machine.sys.vram.bytes()
+    fn gb_vram(&self) -> &[u8] {
+        self.machine().vram.bytes()
     }
 
-    #[must_use]
-    pub fn gb_oam(&self) -> &[u8] {
-        self.machine.sys.oam.bytes()
+    fn gb_oam(&self) -> &[u8] {
+        self.machine().oam.bytes()
     }
 
-    /// Side-effect-free memory peek at `addr` (drives no guest bus or contention).
-    #[must_use]
-    pub fn gb_peek(&self, addr: u16) -> u8 {
-        self.machine.sys.peek(addr, self.cut().edge)
+    fn gb_peek(&self, addr: u16) -> u8 {
+        self.machine().peek(addr, self.cut().edge)
     }
 
-    /// Pure bus-ownership arbitration snapshot at the current cut.
-    #[must_use]
-    pub const fn gb_arbitration_strobe(&self) -> ArbitrationStrobe {
-        self.machine.sys.arbitration_strobe()
+    fn gb_arbitration_strobe(&self) -> ArbitrationStrobe {
+        self.machine().arbitration_strobe()
     }
 
-    /// Most recently recognized logical frame boundary, if any.
-    #[must_use]
-    pub const fn gb_last_frame_boundary(&self) -> Option<GbFrameBoundary> {
-        self.machine.sys.board.last_boundary
+    fn gb_last_frame_boundary(&self) -> Option<GbFrameBoundary> {
+        self.machine().board.last_boundary
     }
 
-    /// Pure ADR-0025 §4 frame-cut candidate query assuming no future `LCDC` writes.
-    #[must_use]
-    pub fn gb_next_frame_cut(&self) -> (Time, GbCutReason) {
-        let (edge, reason) = self.machine.sys.next_frame_cut();
+    fn gb_next_frame_cut(&self) -> (Time, GbCutReason) {
+        let (edge, reason) = self.machine().next_frame_cut();
         (Time::gb(edge), reason)
     }
 
-    /// Capture video opening metadata at the current cut for [`GbVideoStart::finish`].
-    #[must_use]
-    pub fn gb_video_start(&self) -> GbVideoStart {
-        let m = &self.machine.sys;
+    fn gb_video_start(&self) -> GbVideoStart {
+        let m = self.machine();
         let at = self.cut().edge;
         let boundary = m.board.last_boundary;
         let offset = if m.ppu.lcd_enabled() {
@@ -860,41 +910,20 @@ impl System<Gb> {
         }
     }
 
-    /// Enqueue a timestamped host input on `DomainId::Gb` in acceptance order.
-    ///
-    /// # Errors
-    /// Rejects foreign domains, terminal-horizon timestamps, past timestamps,
-    /// provisional cuts, and full input queues without altering machine state.
-    pub fn gb_submit_input(&mut self, at: Time, input: GbInput) -> Result<(), SubmitError> {
+    fn gb_submit_input(&mut self, at: Time, input: GbInput) -> Result<(), SubmitError> {
         if !GbTimebase.is_live(at) {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
-        let (kind, value) = match input {
-            GbInput::Buttons(mask) => (GbHostInputKind::Buttons, mask),
-            GbInput::Reset => (GbHostInputKind::Reset, 0),
-        };
-        let events = &mut self.machine.sys.board.events;
-        let free = events
-            .iter()
-            .position(|event| event.at.is_none())
-            .ok_or(SubmitError::Full)?;
-        let pos = events[..free].partition_point(|event| event.at.is_some_and(|t| t <= at.edge));
-        events[pos..=free].rotate_right(1);
-        events[pos] = GbHostEvent {
-            at: Some(at.edge),
-            kind,
-            value,
-        };
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| pair::queue_input(&mut m.board.events, at.edge, input),
+        )
     }
 
-    /// Advance up to the earliest live ADR-0025 §4 logical frame cut or `horizon`.
-    pub fn gb_run_frame_bounded(
+    fn gb_run_frame_bounded(
         &mut self,
         exec: &mut Play,
         horizon: Time,
@@ -903,9 +932,7 @@ impl System<Gb> {
         self.gb_run_frame_video(exec, horizon, workspace, &mut ())
     }
 
-    /// Advance up to the earliest live logical frame cut or `horizon`, emitting
-    /// canonical `SourceId::GbPpu` pixels and `GB_AUDIO_SOURCE` PCM to `output`.
-    pub fn gb_run_frame_video(
+    fn gb_run_frame_video(
         &mut self,
         exec: &mut Play,
         horizon: Time,
@@ -913,53 +940,55 @@ impl System<Gb> {
         output: &mut impl FrameSink,
     ) -> GbFrameRun<Infallible> {
         let from = self.cut();
-        let outcome = if Gb::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+        let outcome = if Gb::reference_bounds(self.machine(), from, horizon).is_none() {
             RunOutcome::InvalidTarget
         } else if let Err(error) = self
-            .machine
+            .state()
             .canonical()
-            .and_then(|()| workspace.recovery.check(&self.machine))
+            .and_then(|()| workspace.recovery.check(self.state()))
         {
             RunOutcome::StateError(error)
         } else if horizon == from {
             RunOutcome::Reached(from)
         } else {
-            self.machine.begin_provisional();
+            let mut access = self.access(&KEY);
+            let mut pass = access.begin_pass();
             let mut run = Execution::new_reference(exec, horizon, &TABLE);
-            self.machine.sys.advance(&mut run, from.edge, true, output);
-            let cut = Time::gb(run.stop_at);
-            self.machine.set_cut(cut);
+            pass.machine_mut()
+                .advance(&mut run, from.edge, true, output);
+            let cut = Time::gb(run.stop_at());
+            pass.commit(cut);
             RunOutcome::Reached(cut)
         };
-        self.frame_result(from, outcome)
+        frame_result(self, from, outcome)
     }
 
-    /// Advance to an exact target while emitting canonical GB pixels and PCM to `output`.
-    pub fn gb_run_until_video(
+    fn gb_run_until_video(
         &mut self,
         exec: &mut Play,
         target: Time,
         output: &mut impl FrameSink,
     ) -> RunOutcome<Infallible> {
         let from = self.cut();
-        if Gb::reference_bounds(&self.machine.sys, from, target).is_none() {
+        if Gb::reference_bounds(self.machine(), from, target).is_none() {
             return RunOutcome::InvalidTarget;
         }
-        if let Err(error) = self.machine.canonical() {
+        if let Err(error) = self.state().canonical() {
             return RunOutcome::StateError(error);
         }
         if target == from {
             return RunOutcome::Reached(from);
         }
-        self.machine.begin_provisional();
+        let mut access = self.access(&KEY);
+        let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        self.machine.sys.advance(&mut run, from.edge, false, output);
-        self.machine.set_cut(target);
+        pass.machine_mut()
+            .advance(&mut run, from.edge, false, output);
+        pass.commit(target);
         RunOutcome::Reached(target)
     }
 
-    /// Observe a bounded frame run with debugger stops and optional rewindable video output.
-    pub fn gb_run_frame_stoppable<O, R, S>(
+    fn gb_run_frame_stoppable<O, R, S>(
         &mut self,
         exec: &mut Inspect<O>,
         horizon: Time,
@@ -972,225 +1001,49 @@ impl System<Gb> {
         S: GbRetain,
     {
         let from = self.cut();
-        let outcome = self.run_frame_observed(exec, horizon, workspace, frame_step, output);
-        self.frame_result(from, outcome)
+        let barcode = self.machine().barcode;
+        let outcome = run_stoppable(
+            self,
+            &KEY,
+            exec,
+            horizon,
+            StopWorkspace {
+                recovery: workspace.recovery,
+                equality: workspace.equality,
+                receipts: None,
+            },
+            &mut FrameStopPlan {
+                output,
+                frame_step,
+                barcode,
+            },
+        );
+        if !matches!(outcome, RunOutcome::Reached(_) | RunOutcome::Stopped { .. }) {
+            // The driver restored the entry snapshot, which has no barcode state.
+            self.access(&KEY).drive(|m| m.barcode = barcode);
+        }
+        frame_result(self, from, outcome)
     }
 
-    fn run_frame_observed<O, R, S>(
-        &mut self,
-        exec: &mut Inspect<O>,
-        horizon: Time,
-        workspace: &mut GbFrameWorkspace<'_>,
-        frame_step: Option<RuleMatch<R>>,
-        mut output: Option<&mut S>,
-    ) -> RunOutcome<R>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-        S: GbRetain,
-    {
-        let from = self.cut();
-        if Gb::reference_bounds(&self.machine.sys, from, horizon).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if !exec.stopping {
-            return RunOutcome::InvalidPolicy;
-        }
-        if let Err(error) = workspace
-            .equality
-            .check(&self.machine)
-            .and_then(|()| self.save(workspace.recovery))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if from == horizon {
-            return RunOutcome::Reached(from);
-        }
-        if let Some(history) = exec.history {
-            if history.instance != self.machine.instance()
-                || history.epoch != self.debug_epoch
-                || history.cut != from
-            {
-                exec.invalidate_history();
-            } else if history.admissions != self.debug_admissions {
-                exec.resume.clear();
-            }
-        }
-
-        let saved_barcode = self.machine.sys.barcode;
-        let table = Gb::table(exec.table);
-        let entry = RunMark::take(exec);
-        let mut run = Execution::new_reference(exec, horizon, table);
-        run.pass = Pass::Armed;
-        run.from = from.edge;
-        run.with_matches();
-        self.machine.begin_provisional();
-        let prefix = output.as_deref().map(GbRetain::mark);
-        if let Some(writer) = output.as_deref_mut() {
-            self.machine.sys.advance(&mut run, from.edge, true, writer);
-        } else {
-            self.machine.sys.advance(&mut run, from.edge, true, &mut ());
-        }
-        let cut = Time::gb(run.stop_at);
-        let mut ties = Vec::new();
-        take_ties(&mut run.requests, cut.edge, &mut ties);
-
-        if run.through.is_some_and(|at| at >= cut.edge) {
-            entry.restore(run.exec);
-            if let Some((writer, mark)) = output.as_deref_mut().zip(prefix) {
-                writer.resume(mark);
-            }
-            if let Err(e) = top_state::load(&mut self.machine, workspace.recovery) {
-                return RunOutcome::StateError(e);
-            }
-            self.machine.sys.barcode = saved_barcode;
-            self.machine.begin_provisional();
-            let mut retain = Execution::new_reference(run.exec, cut, table);
-            retain.pass = Pass::Retain;
-            retain.from = from.edge;
-            retain.with_matches();
-            if let Some(writer) = output.as_deref_mut() {
-                self.machine
-                    .sys
-                    .advance(&mut retain, from.edge, true, writer);
-            } else {
-                self.machine
-                    .sys
-                    .advance(&mut retain, from.edge, true, &mut ());
-            }
-            ties.retain(|hit| hit.at.edge < cut.edge);
-        }
-
-        self.machine.set_cut(cut);
-        let exec = run.exec;
-        if let Err(error) = self.frame_equal_cut(exec, cut, workspace.equality, &mut ties) {
-            entry.restore(exec);
-            if let Some((writer, mark)) = output.zip(prefix) {
-                writer.resume(mark);
-            }
-            return RunOutcome::StateError(
-                top_state::load(&mut self.machine, workspace.recovery)
-                    .map(|()| {
-                        self.machine.sys.barcode = saved_barcode;
-                    })
-                    .err()
-                    .unwrap_or(error),
-            );
-        }
-        exec.history = Some(DebugHistory {
-            instance: self.machine.instance(),
-            epoch: self.debug_epoch,
-            admissions: self.debug_admissions,
-            cut,
-        });
-        if cut != from {
-            exec.resume.clear();
-        }
-        self.frame_stops(from, cut, ties, frame_step)
-    }
-
-    fn frame_equal_cut<O, R>(
-        &mut self,
-        exec: &mut Inspect<O>,
-        cut: Time,
-        equality: &mut Slot<Machine>,
-        ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
-    ) -> Result<(), StateError>
-    where
-        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
-    {
-        if cut.edge >= GbTimebase::HORIZON - 1 {
-            return Ok(());
-        }
-        let saved_barcode = self.machine.sys.barcode;
-        self.save(equality)?;
-        let mark = RunMark::take(exec);
-        let table = Gb::table(exec.table);
-        let mut instant = Execution::new_reference(exec, Time::gb(cut.edge + 1), table);
-        instant.pass = Pass::Ties;
-        instant.from = cut.edge;
-        instant.with_matches();
-        self.machine.begin_provisional();
-        self.machine
-            .sys
-            .advance(&mut instant, cut.edge, false, &mut ());
-        take_ties(&mut instant.requests, cut.edge, ties);
-        mark.restore(exec);
-        let result = top_state::load(&mut self.machine, equality);
-        if result.is_ok() {
-            self.machine.sys.barcode = saved_barcode;
-        }
-        result
-    }
-
-    fn frame_stops<R>(
-        &self,
-        from: Time,
-        cut: Time,
-        ties: Vec<Hit<Vec<RuleMatch<R>>>>,
-        frame_step: Option<RuleMatch<R>>,
-    ) -> RunOutcome<R> {
-        let mut stops = flatten(ties, |_| None);
-        if let Some(boundary) = self
-            .gb_last_frame_boundary()
-            .filter(|b| b.at > from.edge && b.at == cut.edge)
-        {
-            if let Some(step) = frame_step {
-                stops.push(StopRequest {
-                    site: StopSite::FieldEnd,
-                    source: top_bus::SourceId::Device(SourceId::GbPpu as u16),
-                    at: cut,
-                    occurrence: boundary.sequence,
-                    rule_id: step.rule_id,
-                    reason: step.reason,
-                    pending: false,
-                    activity: None,
-                });
-            }
-        }
-        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
-        if stops.is_empty() {
-            RunOutcome::Reached(cut)
-        } else {
-            RunOutcome::Stopped { cut, stops }
-        }
-    }
-
-    fn frame_result<R>(&self, from: Time, outcome: RunOutcome<R>) -> GbFrameRun<R> {
-        let boundary = match &outcome {
-            RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => self
-                .gb_last_frame_boundary()
-                .filter(|b| b.at > from.edge && b.at == cut.edge),
-            _ => None,
-        };
-        GbFrameRun { outcome, boundary }
-    }
-
-    /// Resolved firmware identity used by the session integrity gate.
-    #[must_use]
-    pub const fn gb_firmware(&self) -> (BootRole, BootClass, [u8; 20]) {
-        let boot = &self.machine.sys.boot;
+    fn gb_firmware(&self) -> (BootRole, BootClass, [u8; 20]) {
+        let boot = &self.machine().boot;
         (boot.role, boot.class, boot.sha1)
     }
 
-    /// The deterministic RAM seed bound into the machine configuration.
-    #[must_use]
-    pub const fn gb_seed(&self) -> u64 {
-        self.machine.sys.parameters.seed
+    fn gb_seed(&self) -> u64 {
+        self.machine().parameters.seed
     }
 
-    /// Install host-side Game Genie patches. The immutable cartridge and
-    /// its identity are kept intact.
-    pub fn gb_set_rom_cheats(&mut self, patches: top_cheats::Patches) {
-        self.machine.sys.cheats = patches;
+    fn gb_set_rom_cheats(&mut self, patches: top_cheats::Patches) {
+        self.access(&KEY).with_auxiliary(|m| m.cheats = patches);
     }
 
-    /// Apply a `GameShark` RAM write at a logical frame opening. The selector
-    /// chooses a physical bank without changing the guest's bank registers.
-    pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
+    fn gb_cheat_write(&mut self, address: u32, value: u8) {
         let [lo, hi, selector, _] = address.to_le_bytes();
         let addr = u16::from_le_bytes([lo, hi]);
-        let m = &mut self.machine.sys;
-        match addr {
+        // A held cheat value is reapplied every frame, so the debugger history
+        // is kept. The tracked block writes stamp the changed pages.
+        self.access(&KEY).drive(|m| match addr {
             0xa000..=0xbfff => m.write_cheated_sram(addr, selector & 15, value),
             0xc000..=0xcfff => {
                 let _ = m.wram.set(usize::from(addr - 0xc000), value);
@@ -1209,15 +1062,10 @@ impl System<Gb> {
                 let _ = m.hram.set(usize::from(addr - 0xff80), value);
             }
             _ => {}
-        }
+        });
     }
 
-    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
-    /// The provided boot stub must be project-authored test code.
-    ///
-    /// # Errors
-    /// Rejects an invalid test stub or cartridge.
-    pub fn gb_sgb_test_reference(
+    fn gb_sgb_test_reference(
         clock: sgb::SgbClock,
         seed: u64,
         stub: Box<[u8]>,
@@ -1228,7 +1076,7 @@ impl System<Gb> {
         let boot =
             BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
         let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
-        Self::gb_mount(profile, seed, boot, cart, instance)
+        Gb::assemble(profile, seed, boot, cart, instance)
     }
 }
 
@@ -1744,6 +1592,12 @@ impl<O: GbOutput> GbOutput for PixelBatcher<'_, O> {
 }
 
 impl Machine {
+    /// The Barcode Boy endpoint, for callers in const context.
+    #[must_use]
+    pub const fn barcode_boy(&self) -> &BarcodeBoy {
+        &self.barcode
+    }
+
     fn mount(profile: GbProfile, seed: u64, boot: BootRom, cart: GbCart) -> Self {
         let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
         Self::mount_blocks(profile, seed, boot, cart, wram, hram, vram, oam)
@@ -2128,9 +1982,9 @@ impl Machine {
             let limit = if DEBUG {
                 observer
                     .as_deref()
-                    .map_or(exec.stop_at, |obs| exec.stop_at.min(obs.stop_at()))
+                    .map_or(exec.stop_at(), |obs| exec.stop_at().min(obs.stop_at()))
             } else {
-                exec.stop_at
+                exec.stop_at()
             };
             let elapsed_at = at.min(limit);
             self.cart
@@ -2139,12 +1993,12 @@ impl Machine {
             if at >= limit {
                 // Recognize an exact-target boundary at `limit` without executing `limit`.
                 let _ = self.check_frame_boundary(limit);
-                exec.stop_at = limit;
+                exec.limit_stop(limit);
                 break;
             }
             // Step 0a: Frame cut check strictly before any effects at `at` (ADR-0025 §4).
             if self.check_frame_boundary(at) && bounded {
-                exec.stop_at = at;
+                exec.limit_stop(at);
                 break;
             }
             if DEBUG && let Some(obs) = observer.as_deref_mut() {
@@ -2229,8 +2083,8 @@ impl Machine {
             }
         }
         self.cart
-            .tick_rtc(exec.stop_at.saturating_sub(1).saturating_sub(rtc_at));
-        self.advance_audio(exec.stop_at, false, &mut batcher);
+            .tick_rtc(exec.stop_at().saturating_sub(1).saturating_sub(rtc_at));
+        self.advance_audio(exec.stop_at(), false, &mut batcher);
         batcher.flush();
     }
 
@@ -2372,7 +2226,7 @@ impl Machine {
         {
             return;
         }
-        let mut loop_limit = exec.stop_at.min(self.board.frame_deadline);
+        let mut loop_limit = exec.stop_at().min(self.board.frame_deadline);
         if let Some(ev_at) = self.board.events[0].at {
             loop_limit = loop_limit.min(ev_at);
         }

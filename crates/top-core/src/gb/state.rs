@@ -22,7 +22,7 @@ use top_state::{
 use top_time::{GbTimebase, Time};
 
 use super::{
-    Gb, Machine, System, apu_div_level, apu_variant,
+    Gb, GbStateExt, KEY, Machine, System, apu_div_level, apu_variant,
     cart::{GbCart, GbCartConfig, GbCartScalars},
 };
 
@@ -627,18 +627,13 @@ impl GbFileTools {
     }
 }
 
-impl System<Gb> {
-    /// Allocate reusable File staging tools for this Game Boy console.
-    ///
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn gb_file_tools(&self) -> Result<GbFileTools, Error> {
+impl GbStateExt for System<Gb> {
+    fn gb_file_tools(&self) -> Result<GbFileTools, Error> {
         let mut scratch = self.state_scratch();
-        let (bound, chunks) = with_identity(
-            self.machine.sys.parameters,
-            self.machine.sys.medium(),
-            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
-        )?;
+        let (bound, chunks) =
+            with_identity(self.machine().parameters, self.machine().medium(), |id| {
+                file::buffer_requirements(self.state(), id, &mut scratch)
+            })?;
         Ok(GbFileTools {
             scratch,
             directory: Directory::try_new(chunks)?,
@@ -646,66 +641,38 @@ impl System<Gb> {
         })
     }
 
-    /// Encode a portable File snapshot at the current canonical cut.
-    ///
-    /// # Errors
-    /// Refuses provisional cuts, unregistered schemas or short buffers.
-    pub fn gb_save_file(&self, out: &mut [u8], tools: &mut GbFileTools) -> Result<usize, Error> {
-        with_identity(
-            self.machine.sys.parameters,
-            self.machine.sys.medium(),
-            |id| file::encode(&self.machine, id, out, &mut tools.scratch),
-        )
+    fn gb_save_file(&self, out: &mut [u8], tools: &mut GbFileTools) -> Result<usize, Error> {
+        with_identity(self.machine().parameters, self.machine().medium(), |id| {
+            file::encode(self.state(), id, out, &mut tools.scratch)
+        })
     }
 
-    /// Validate and atomically install a portable File snapshot.
-    ///
-    /// # Errors
-    /// Refuses incompatible or malformed images without altering live state.
-    pub fn gb_load_file(
-        &mut self,
-        bytes: &[u8],
-        tools: &mut GbFileTools,
-    ) -> Result<LoadReport, Error> {
-        let params = self.machine.sys.parameters;
-        let medium = self.machine.sys.medium();
-        let report = with_identity(params, medium, |id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
+    fn gb_load_file(&mut self, bytes: &[u8], tools: &mut GbFileTools) -> Result<LoadReport, Error> {
+        let params = self.machine().parameters;
+        let medium = self.machine().medium();
+        self.access(&KEY).replace_state(|machine| {
+            with_identity(params, medium, |id| {
+                file::decode(
+                    machine,
+                    id,
+                    bytes,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 
-    /// Exact byte length of a Positional snapshot for this console.
-    #[must_use]
-    pub const fn gb_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+    fn gb_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
     }
 
-    /// Encode a Positional snapshot at the current canonical cut.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut or short buffer.
-    pub fn gb_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    fn gb_encode(&self, out: &mut [u8], scratch: &mut Scratch<Machine>) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
-    /// Validate and atomically install a Positional snapshot.
-    ///
-    /// # Errors
-    /// Refuses incompatible or malformed images without altering live state.
-    pub fn gb_decode(
+    fn gb_decode(
         &mut self,
         bytes: &[u8],
         scratch: &mut Scratch<Machine>,
@@ -713,14 +680,14 @@ impl System<Gb> {
         if bytes.len() != self.gb_positional_len() {
             return Err(StateError::Layout);
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                bytes,
+                scratch,
+                Machine::validate_cut,
+            )
+        })
     }
 }
