@@ -105,14 +105,7 @@ impl fmt::Display for LaunchError {
     }
 }
 
-impl core::error::Error for LaunchError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::Cartridge(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+impl core::error::Error for LaunchError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResetCircuit {

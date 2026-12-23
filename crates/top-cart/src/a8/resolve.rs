@@ -243,14 +243,7 @@ impl fmt::Display for AtariResolveError {
     }
 }
 
-impl core::error::Error for AtariResolveError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        Some(match self {
-            Self::Xegs(error) => error,
-            Self::Atari5200(error) => error,
-        })
-    }
-}
+impl core::error::Error for AtariResolveError {}
 
 /// Identify a complete Atari cartridge member in the XEGS / 5200 namespace.
 /// This entry point is independent of which systems the application exposes.
