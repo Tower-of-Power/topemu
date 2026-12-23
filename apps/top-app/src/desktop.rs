@@ -849,7 +849,7 @@ struct Desktop<I = SdlInput> {
     /// Runs once a switch has queued its hold and before it waits for the
     /// answer, so a test can order the core's work against that point.
     #[cfg(test)]
-    after_hold_sent: Option<Box<dyn FnOnce(&top_runtime::Runtime)>>,
+    after_hold_sent: Option<game_switch::AfterHoldSent>,
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
