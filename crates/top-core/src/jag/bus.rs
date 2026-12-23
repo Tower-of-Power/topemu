@@ -130,8 +130,8 @@
 //!    7  DSP normal
 //!    8  68000 with Tom interrupt boost
 //!    9  GPU normal
-//!   10  Blitter normal
-//!   11  68000 normal
+//!    10 Blitter normal
+//!    11 68000 normal
 //!    ```
 //!
 //!    GPU/DSP DMAEN affects external operand transfers. Fetches retain
