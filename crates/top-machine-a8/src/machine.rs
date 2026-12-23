@@ -9,7 +9,7 @@ use top_a8::{
     board::{Board, apply_boot_inputs},
     console::ConsolePanel,
     controller::{ControllerDevice, PotDrive},
-    keyboard::{KeyboardConnector, KeyboardMatrix},
+    keyboard::KeyboardConnector,
     mmu::Io,
     pia_wiring,
 };
@@ -128,10 +128,7 @@ impl Machine {
             bus: BusCycle::cold(board.refresh_sample()),
             board,
             console: ConsolePanel::default(),
-            keyboard: KeyboardConnector::Detachable {
-                matrix: KeyboardMatrix::default(),
-                connected: false,
-            },
+            keyboard: KeyboardConnector::default(),
             ports: [ControllerDevice::Empty; 2],
             inputs: Inputs::COLD,
             output: OutputState::COLD,
@@ -145,6 +142,19 @@ impl Machine {
         machine.drive_pots();
         machine.pokey.set_serial_inputs(true, true);
         Ok(machine)
+    }
+
+    pub(super) fn cold_boot(&self) -> Result<Self, LaunchError> {
+        let mut slot = self.board.primary().clone();
+        if let Slot::Mounted(cartridge) = &mut slot {
+            cartridge.reset();
+        }
+        Self::with_slot(
+            self.params.config(),
+            self.board.rom_images().clone(),
+            self.params.cartridge(),
+            slot,
+        )
     }
 
     /// The one static Exact resource table for this serial bus.

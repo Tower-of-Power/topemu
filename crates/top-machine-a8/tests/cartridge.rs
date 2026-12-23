@@ -148,6 +148,29 @@ fn antic_fetches_cartridge_bytes_and_strobes_cctl() {
 }
 
 #[test]
+fn power_cycle_retains_cartridge_identity_and_restores_cold_bank() {
+    let program = [
+        0xad, 0x03, 0xd5, // Switch to bank 3 by reading $D503.
+        0x4c, 0x03, 0xd8, // Loop at $D803.
+    ];
+    let mut machine = boot(&program, Scheme::Williams64);
+    let mut recovery = machine.slot();
+    let fingerprint = machine.machine().identity().fingerprint;
+    let instance = machine.state().instance();
+    assert_eq!(peek(&machine, 0xa000), 0x40);
+
+    run(&mut machine, &mut recovery, 4_000);
+    assert_eq!(peek(&machine, 0xa000), 0x43);
+
+    machine.a8_power_cycle().unwrap();
+    assert_eq!(machine.cut(), Time::md(0));
+    assert_ne!(machine.state().instance(), instance);
+    assert_eq!(machine.machine().identity().fingerprint, fingerprint);
+    assert_eq!(peek(&machine, 0xd013), 1);
+    assert_eq!(peek(&machine, 0xa000), 0x40);
+}
+
+#[test]
 fn incompatible_cart_identity_is_refused_without_loading() {
     let program = [0x4c, 0x00, 0xd8];
     let mut xegs = boot(&program, Scheme::Xegs32);
@@ -159,7 +182,7 @@ fn incompatible_cart_identity_is_refused_without_loading() {
         other_scheme.load(&mut checkpoint),
         Err(StateError::Identity)
     );
-    let bytes = [0; 0x8000];
+    let bytes = vec![0; 0x8000];
     let cart = resolve(&bytes, Some(12), &[]).unwrap();
     let mut other_bytes =
         A8::power_on_with_cartridge(config(), firmware(&program), &cart, NonZeroU64::MIN).unwrap();
@@ -178,7 +201,7 @@ fn hostile_mapper_scalars_and_inconsistent_claims_are_refused() {
             schema: &Schema<T>,
             scalar: &mut T,
         ) -> Result<(), file::Error> {
-            if schema.tag == *b"A8CT" {
+            if schema.tag == *b"A8MP" {
                 scalar.get(&mut self.0.as_slice())?;
             }
             Ok(())

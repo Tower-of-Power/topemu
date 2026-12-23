@@ -3,7 +3,12 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Registers, Sally, Snapshot, Timing};
-use top_a8::{board::BoardState, console::ConsolePanel, pia_wiring};
+use top_a8::{
+    board::BoardState,
+    console::ConsolePanel,
+    keyboard::{KeyboardConnector, KeyboardPanel},
+    pia_wiring,
+};
 use top_antic::{Antic, AnticState};
 use top_audio::a5200::{Mixer, PROFILE as AUDIO_PROFILE};
 use top_gtia::{Gtia, State as GtiaState};
@@ -29,8 +34,8 @@ use crate::{
 
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
 const BOARD_VERSION: u16 = 1;
-const POSITIONAL_REVISION: u16 = 2;
-const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detached keyboard, console, two empty jacks, primary cart slot";
+const POSITIONAL_REVISION: u16 = 3;
+const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detachable keyboard, console, two empty jacks, primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
 pub struct Parameters {
@@ -100,6 +105,10 @@ impl Parameters {
     #[must_use]
     pub const fn config(&self) -> Config {
         self.config
+    }
+
+    pub(super) const fn cartridge(&self) -> CartIdentity {
+        self.cartridge
     }
 
     /// Pass the cold identity to the chunked File encoder or decoder.
@@ -268,6 +277,8 @@ pub struct Scalars {
     #[id(8)]
     output: OutputState,
     #[id(9)]
+    keyboard: KeyboardPanel,
+    #[id(10)]
     mapper: MapperState,
 }
 
@@ -297,9 +308,10 @@ macro_rules! instances {
         );
         $visit!(gtia, GtiaState, [4, 0, 0, 0], Gtia::CHUNK, Gtia::VERSION);
         $visit!(pia, PiaState, PIA_PATH, Pia::CHUNK, Pia::VERSION);
-        $visit!(inputs, Inputs, [6, 0, 0, 0], *b"A8IO", 1_u16);
+        $visit!(inputs, Inputs, [6, 0, 0, 0], *b"A8IO", 2_u16);
         $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
-        $visit!(mapper, MapperState, [8, 0, 0, 0], *b"A8CT", 1_u16);
+        $visit!(keyboard, KeyboardPanel, [8, 0, 0, 0], *b"A8KB", 1_u16);
+        $visit!(mapper, MapperState, [9, 0, 0, 0], *b"A8MP", 1_u16);
     };
 }
 
@@ -325,6 +337,7 @@ impl Machine {
         self.antic.save_scalars(&mut antic);
         self.pokey.save_scalars(&mut pokey);
         self.board.pia().save_scalars(&mut pia);
+        let KeyboardConnector::Detachable(keyboard) = self.keyboard;
         Scalars {
             board: BoardScalars {
                 pins: self.board.state(),
@@ -338,6 +351,7 @@ impl Machine {
             pia,
             inputs: self.inputs,
             output: self.output,
+            keyboard,
             mapper: MapperState::capture(self.board.primary()),
         }
     }
@@ -372,13 +386,14 @@ impl Stateful for Machine {
         self.gtia.load_scalars(&s.gtia);
         self.inputs = s.inputs;
         self.output = s.output;
+        self.keyboard = KeyboardConnector::Detachable(s.keyboard);
         self.publish_pins = false;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let profile = params.config.profile;
         s.board.pins.validate()?;
-        if s.board.pins.claims() != s.mapper.claims(params.cartridge)? {
+        if s.board.pins.claims() != s.mapper.claims(params.cartridge)? || !s.keyboard.valid() {
             return Err(StateError::InvalidScalar);
         }
         Cpu::<Sally>::validate(&s.cpu, &())?;
@@ -416,6 +431,14 @@ impl Stateful for Machine {
                 2 * last.cycle + u8::from(!open),
                 gtia.held_clock(),
             )
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        // Read the live pins of the validation copy with GTIA's latches bypassed.
+        let _ = gtia.write(0, 0x1d, 0);
+        let _ = gtia.write(0, 0x1f, 0);
+        if gtia.read(0x12) != u8::from(KeyboardConnector::Detachable(s.keyboard).connected())
+            || gtia.read(0x1f) != s.board.console.consol_levels() | 8
         {
             return Err(StateError::InvalidScalar);
         }
@@ -477,3 +500,7 @@ impl FileMachine for Machine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;
