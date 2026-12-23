@@ -334,6 +334,12 @@ pub struct State {
     pub generation: u64,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl State {
     pub const POWER_ON: Self = Self {
         mode: Mode::Write,

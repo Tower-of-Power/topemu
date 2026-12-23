@@ -213,6 +213,7 @@ impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
             let immutable_rom = !req.kind.is_write()
                 && (target == Target::Expansion
                     || (target == Target::Cart
+                        && self.board.cart.is_rom()
                         && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
             if QUIET
                 && !immutable_rom
