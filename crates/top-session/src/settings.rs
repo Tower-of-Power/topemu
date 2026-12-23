@@ -1756,7 +1756,14 @@ fn option(
             .collect(),
         default: values[default].0.into(),
         takes_effect_on_load: true,
-        enhancement: (category != "hacks").then_some(EnhancementClass::Configuration),
+        // A hack is configuration at its default and alters the machine away
+        // from it (ADR-0005 §8.2). The schema holds the class of a change;
+        // `top_host_api::entry_list` gives the class of the value in use.
+        enhancement: Some(if category == "hacks" {
+            EnhancementClass::MachineAltering
+        } else {
+            EnhancementClass::Configuration
+        }),
     }
 }
 
@@ -2891,6 +2898,57 @@ mod tests {
                 .iter()
                 .any(|(key, value)| key == RUN_AHEAD_KEY && value == "0")
         );
+    }
+
+    #[test]
+    fn a_hack_is_configuration_until_it_leaves_its_default() {
+        use top_host_api::wire::EntryKind;
+
+        let mut settings = MdSettings::default();
+        settings.add_s32x_hacks();
+        settings.add_xband_hack();
+        let hacks: Vec<OptionDef> = settings
+            .schema()
+            .iter()
+            .filter(|def| def.key.starts_with("HACK-"))
+            .cloned()
+            .collect();
+        assert!(hacks.len() > 10);
+        for def in &hacks {
+            assert_eq!(
+                def.enhancement,
+                Some(EnhancementClass::MachineAltering),
+                "{}",
+                def.key
+            );
+            assert!(!def.allowed_in_integrity_mode(), "{}", def.key);
+        }
+
+        let mut report = settings.integrity("measured/1", MdOptions::DEFAULT_HACKS, false, false);
+        for changed in [None, Some("HACK-0001")] {
+            if let Some(changed) = changed {
+                let row = report.options.iter_mut().find(|(key, _)| key == changed);
+                let (_, value) = row.unwrap();
+                *value = if value == "on" { "off" } else { "on" }.into();
+            }
+            let entries = top_host_api::entry_list(settings.schema(), &report);
+            for def in &hacks {
+                let entry = entries.iter().find(|entry| entry.id == def.key).unwrap();
+                let away = changed == Some(def.key.as_str());
+                assert_eq!(entry.kind, EntryKind::Hack);
+                assert_eq!(entry.default, !away, "{}", def.key);
+                assert_eq!(
+                    entry.class,
+                    if away {
+                        EnhancementClass::MachineAltering
+                    } else {
+                        EnhancementClass::Configuration
+                    },
+                    "{}",
+                    def.key
+                );
+            }
+        }
     }
 
     #[test]

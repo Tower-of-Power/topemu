@@ -647,13 +647,7 @@ impl Surface {
     }
 }
 
-/// Claims that require a clean integrity epoch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegrityClaim {
-    Hardcore,
-    Ranked,
-    Verify,
-}
+pub use top_host_api::IntegrityClaim;
 
 // Mutation paths check the gate at dispatch, including handles acquired
 // while it was open. Pads, warm reset and port changes are recorded events.
