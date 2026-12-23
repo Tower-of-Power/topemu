@@ -182,6 +182,7 @@ mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
 mod reset_pair;
+pub mod skunkboard;
 mod slot;
 pub mod sms;
 pub mod snes;

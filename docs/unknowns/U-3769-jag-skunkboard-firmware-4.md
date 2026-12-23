@@ -4,7 +4,7 @@ component: "Skunkboard board firmware"
 question: "What did firmware 4.0.0 change that a program or an emulated upload can see?"
 impact: low
 impact_note: "support for the newest board firmware"
-filed_from: "[Skunkboard](../specs/jag/skunkboard.md) (issue #797)"
+filed_from: "[Skunkboard](../../crates/top-cart/src/skunkboard.rs) (issue #797)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3769 — Skunkboard firmware 4.0.0
