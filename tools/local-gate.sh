@@ -121,7 +121,8 @@ select_changed() {
                 [[ $path != crates/top-session/* && $path != crates/top-host-api/* ]] || mark "$path" wasm
                 ;;
             docs/hacks/REGISTRY.toml) mark "$path" libretro arch ;;
-            shaders/*|crates/top-gfx*/*|crates/top-shader/*|tools/shader-corpus.sh) mark "$path" shaders ;;
+            crates/top-gfx*/*) mark "$path" shaders desktop ;;
+            shaders/*|crates/top-shader/*|tools/shader-corpus.sh) mark "$path" shaders ;;
             crates/top-m68000/*|corpus/singlestep/m68000.*) mark "$path" m68000 cpu ;;
             crates/top-z80/*|corpus/singlestep/z80.*) mark "$path" z80 cpu ;;
             crates/top-sh7604/*) mark "$path" sh2 cpu ;;
@@ -132,7 +133,9 @@ select_changed() {
             tools/arch_lint.py|tools/unknowns_index.py) mark "$path" arch tools_tests ;;
             tools/tests/*) mark "$path" tools_tests ;;
             tools/check-targets.txt) mark "$path" dependencies ;;
-            Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|NOTICE|LICENSE|*/options.rs|*/hack_registry.rs) ;;
+            # A manifest reaches this row only at the root. Another crate's
+            # manifest falls through to the full gate, as its sources do.
+            Cargo.toml|Cargo.lock|NOTICE|LICENSE|*/options.rs|*/hack_registry.rs) ;;
             *)
                 full_reason="unmapped path changed: $path"
                 return

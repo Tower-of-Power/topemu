@@ -21,6 +21,10 @@ The runtime build also emits `sms-player.bin` for the
 Both paths verify [runtime.sha256](runtime.sha256). The built CLI can
 export with no assembler, firmware files or network access.
 
+A macOS source build works the same way: run the first command below once,
+or point `TOP_MD_SOUND_RUNTIME` at fragments assembled elsewhere, then run
+`cargo build --locked --release -p top-app`.
+
 ```sh
 tools/build-x32-binutils.sh --z80
 firmware/md-sound/build-runtime.sh /path/outside/checkout/md-sound

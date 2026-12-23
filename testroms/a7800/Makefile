@@ -21,7 +21,7 @@ valid: $(OUT)/mailbox-valid.bin
 invalid: $(OUT)/mailbox-invalid.bin
 
 check-out:
-	@case "$$(realpath -m -- "$(OUT)")/" in \
+	@case "$$("$(PYTHON)" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(OUT)")/" in \
 		"$(REPO)/"*) echo "OUT must be outside the repository" >&2; exit 1 ;; \
 	esac
 
