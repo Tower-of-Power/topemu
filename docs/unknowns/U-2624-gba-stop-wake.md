@@ -14,7 +14,7 @@ restart delay applies to each board?
 
 **What the references say.** GBATEK describes oscillator stop and asynchronous wake.
 NanoBoyAdvance ignores STOP; Mesen2 continues PPU/timer and wakes from keypad condition. See
-the [irq header](../../crates/top-core/src/gba/irq.rs) for pinned line citations and the
+the [irq header](../../crates/top-gba/src/irq.rs) for pinned line citations and the
 confidence of the baseline.
 
 **How it could be settled.** Capture clocks and first post-STOP instruction timing using

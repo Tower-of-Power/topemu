@@ -257,9 +257,9 @@ use top_bus::Size;
 use top_state::Pod;
 use top_time::gba::MasterCycle;
 
-use super::{
-    SioDrive, SioPins, SioSignals,
-    board::{low_halfword, merge_bytes, read_mmio_lanes},
+use crate::{
+    bus::{low_halfword, merge_bytes, read_mmio_lanes},
+    ports::{SioDrive, SioPins, SioSignals},
 };
 
 const START: u16 = 0x0080;
@@ -270,7 +270,7 @@ const RCNT: u16 = 0xc1ff;
 const START_DELAY: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
+pub enum Mode {
     Normal8,
     Normal32,
     Multi,
@@ -291,7 +291,7 @@ impl Mode {
 /// A shifter with board-local clock deadlines. Pin levels are active-low
 /// in storage so the cold and disconnected state has pulled-up inputs.
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Sio {
+pub struct Sio {
     #[id(1)]
     control: u16,
     #[id(2)]
@@ -325,14 +325,14 @@ pub(super) struct Sio {
 }
 
 impl Sio {
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self {
             external_low: self.external_low,
             ..Self::default()
         };
     }
 
-    pub(super) const fn mode(&self) -> Mode {
+    pub const fn mode(&self) -> Mode {
         match (self.rcnt >> 14, (self.control >> 12) & 3) {
             (2, _) => Mode::Gpio,
             (3, _) => Mode::Deferred,
@@ -381,7 +381,7 @@ impl Sio {
         }
     }
 
-    pub(super) fn clock_edge(&mut self, at: MasterCycle) -> bool {
+    pub fn clock_edge(&mut self, at: MasterCycle) -> bool {
         if self.next != Some(at.0) {
             return false;
         }
@@ -391,11 +391,11 @@ impl Sio {
     }
 
     /// The next edge of the internal shift clock.
-    pub(super) fn next_clock(&self) -> u64 {
+    pub fn next_clock(&self) -> u64 {
         self.next.unwrap_or(u64::MAX)
     }
 
-    pub(super) fn drive(&self) -> SioDrive {
+    pub fn drive(&self) -> SioDrive {
         let (mask, levels) = match self.mode() {
             Mode::Gpio => {
                 let gpio = self.rcnt.to_le_bytes()[0];
@@ -422,15 +422,15 @@ impl Sio {
         }
     }
 
-    pub(super) fn external(&mut self, pins: SioPins) {
+    pub fn external(&mut self, pins: SioPins) {
         self.external_low = pins.bits() ^ 15;
     }
 
-    pub(super) const fn external_low(&self) -> u8 {
+    pub const fn external_low(&self) -> u8 {
         self.external_low
     }
 
-    pub(super) fn resolve_detached(&mut self, shift: bool) -> SioSignals {
+    pub fn resolve_detached(&mut self, shift: bool) -> SioSignals {
         let drive = self.drive();
         let clock_low = (self.external_low | (drive.mask.bits() & !drive.levels.bits())) & 1 != 0;
         if shift {
@@ -441,13 +441,13 @@ impl Sio {
         self.receive(SioPins::from_bits(levels), shift)
     }
 
-    pub(super) fn present(&mut self, clock_low: bool) {
+    pub fn present(&mut self, clock_low: bool) {
         if clock_low && self.pins_low & 1 == 0 && self.remaining != 0 {
             self.output_bit = self.shift & (1 << (self.mode().width() - 1)) != 0;
         }
     }
 
-    pub(super) fn receive(&mut self, pins: SioPins, shift: bool) -> SioSignals {
+    pub fn receive(&mut self, pins: SioPins, shift: bool) -> SioSignals {
         let low = pins.bits() ^ 15;
         let falling_si = low & !self.pins_low & 4 != 0;
         let rising_sc = self.pins_low & 1 != 0 && pins.sc;
@@ -481,38 +481,38 @@ impl Sio {
         }
     }
 
-    pub(super) fn multi_ready(&mut self, ready: bool) {
+    pub fn multi_ready(&mut self, ready: bool) {
         self.multi_status = (self.multi_status & !8) | (u8::from(ready) << 3);
     }
 
-    pub(super) fn take_multi_start(&mut self) -> Option<u8> {
+    pub fn take_multi_start(&mut self) -> Option<u8> {
         (self.mode() == Mode::Multi && core::mem::take(&mut self.multi_start))
             .then_some(self.control.to_le_bytes()[0] & 3)
     }
 
-    pub(super) fn multi_begin(&mut self) {
+    pub fn multi_begin(&mut self) {
         self.words = [u16::MAX; 4];
         self.multi_status = (self.multi_status & !0x40) | 0x80;
     }
 
-    pub(super) const fn multi_busy(&self) -> bool {
+    pub const fn multi_busy(&self) -> bool {
         self.multi_status & 0x80 != 0
     }
 
-    pub(super) const fn multi_send(&self) -> u16 {
+    pub const fn multi_send(&self) -> u16 {
         self.send
     }
 
-    pub(super) fn multi_word(&mut self, slot: usize, word: u16) {
+    pub fn multi_word(&mut self, slot: usize, word: u16) {
         self.words[slot] = word;
     }
 
-    pub(super) fn multi_finish(&mut self, slot: u8, error: bool) -> SioSignals {
+    pub fn multi_finish(&mut self, slot: u8, error: bool) -> SioSignals {
         self.multi_status = (self.multi_status & 8) | (slot << 4) | (u8::from(error) << 6);
         self.completion()
     }
 
-    pub(super) fn read(&self, offset: u16) -> Option<u8> {
+    pub fn read(&self, offset: u16) -> Option<u8> {
         let word = match offset & !1 {
             0x120..=0x126 => match (self.control & 0x3000, offset & 6) {
                 (0x2000, _) => self.words[usize::from((offset - 0x120) / 2)],
@@ -548,7 +548,7 @@ impl Sio {
         Some(word.to_le_bytes()[usize::from(offset & 1)])
     }
 
-    pub(super) fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply {
+    pub fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply {
         match op {
             Mmio::Read { offset, size } => read_mmio_lanes(offset, size, |lane| self.read(lane)),
             Mmio::Write {
@@ -612,7 +612,7 @@ impl Sio {
         }
     }
 
-    pub(super) fn valid(&self, tick: u64) -> bool {
+    pub fn valid(&self, tick: u64) -> bool {
         let active = self.remaining != 0;
         let timed = active && self.internal();
         self.control & !Self::control_mask(self.control) == 0
