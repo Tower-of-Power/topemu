@@ -582,6 +582,38 @@ fn a_start_is_rebuilt_when_the_held_game_ran_on() {
     assert_eq!(app.launch_id, launched + 1);
     app.close().unwrap();
 }
+/// Closing a game whose core hangs gives the window back. The core may still
+/// write its save, so the same game does not start again until it has ended.
+#[test]
+fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
+    let scratch = Scratch::new("desktop-close-hangs");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let (release, blocked) = mpsc::channel::<()>();
+    let (entered, hung) = mpsc::channel();
+    let _ = game(&mut app).core.runtime.inspect(move |_, _| {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(60)).is_ok()
+    });
+    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    assert_eq!(app.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(app.game.is_none());
+    app.open(&first).unwrap();
+    assert!(app.game.is_none(), "its save is not free");
+    assert!(app.dialog.take().is_some());
+    app.open(&second).unwrap();
+    assert!(app.game.is_some(), "another game starts");
+
+    release.send(()).expect("closing did not wait for the core");
+    wait_for("the core to end", || app.left.iter().all(|left| left.finished()));
+    app.open(&first).unwrap();
+    assert!(app.dialog.is_none());
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}
 fn describe_short(key: &str) -> String {
     let settings = {
         let mut settings = top_session::MdSettings::default();

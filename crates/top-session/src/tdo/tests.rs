@@ -678,6 +678,32 @@ fn state_and_movie_identity_separate_when_any_option_flips() {
     }
 }
 
+/// The debugger page reaches the detectors through the probe. A new session has them off.
+#[test]
+fn debugger_guest_faults_are_off_until_asked_for() {
+    use top_host_api::{DebugError, guest::GuestDiagnosticKind};
+
+    let mut session = boot_swi_and_fault_session();
+    let probe = session.probe().unwrap();
+    let tdo = probe.tdo_ext_mut().unwrap();
+    assert!(!tdo.tdo_faults_tracking());
+    assert_eq!(tdo.tdo_faults_view(), Err(DebugError::Unavailable));
+    assert_eq!(tdo.clear_tdo_faults(), Err(DebugError::Unavailable));
+
+    tdo.set_tdo_faults(true).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.take_guest_diagnostics().len(), 1);
+    let probe = session.probe().unwrap();
+    let tdo = probe.tdo_ext_mut().unwrap();
+    let found = tdo.tdo_faults_view().unwrap().found;
+    assert_eq!(found[0].kind, GuestDiagnosticKind::TdoRomWrite);
+    tdo.clear_tdo_faults().unwrap();
+    assert!(tdo.tdo_faults_view().unwrap().found.is_empty());
+
+    tdo.set_tdo_faults(false).unwrap();
+    assert!(!tdo.tdo_faults_tracking());
+}
+
 #[test]
 fn guest_faults_keep_retained_state_and_av_identical_to_play() {
     use top_host_api::guest::{GuestDetail, GuestDiagnosticKind};

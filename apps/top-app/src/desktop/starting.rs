@@ -9,7 +9,7 @@
 //!
 //! Until the answer comes the previous game stays installed and held. The new
 //! session is paused and has run nothing.
-use std::{io, path::PathBuf, sync::mpsc, thread};
+use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
 use top_host_api::Entry;
 use top_platform_sdl::SdlAudio;
@@ -56,20 +56,8 @@ impl Drop for NewCore {
         let Some(GameRuntime { runtime, .. }) = self.0.take() else {
             return;
         };
-        leave(runtime);
-    }
-}
-
-/// Stop a session without waiting for it. Dropping a runtime joins its core
-/// thread, and a core that hangs would take the window with it.
-fn leave(runtime: Runtime) {
-    // Without a thread to wait on, the closure and the runtime in it are
-    // dropped here, which is the wait this avoids; there is nothing better.
-    if let Err(error) = thread::Builder::new()
-        .name("abandoned-start".into())
-        .spawn(move || drop(runtime))
-    {
-        super::say(&format!("Could not leave a started core: {error}"));
+        // Without patience: its thread ends by itself, if it can.
+        let _ = runtime.shutdown_within(Duration::ZERO);
     }
 }
 
@@ -173,7 +161,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } = start;
         // This session answered or has gone, so its thread ends at once. Wait
         // for it: it may hold a device the next session needs.
-        drop((core.into_inner(), audio));
+        let _ = super::leaving::stop(core.into_inner().runtime);
+        drop(audio);
         self.opened_whole = opened_whole;
         self.switch(staged, attachment, notice)
     }
