@@ -69,6 +69,7 @@ top-ay = { path = "../top-ay" }
 top-gb = { path = "../top-gb" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
+top-mobile-adapter = { path = "../top-mobile-adapter" }
 top-butch = { path = "../top-butch" }
 top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }

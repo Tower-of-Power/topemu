@@ -4,7 +4,7 @@ component: "BupChip, Souper cartridge audio"
 question: "What is the shortest time between two writes to the BupChip port that the firmware still takes, does it queue commands, and how long after the falling edge does a command act?"
 impact: low
 impact_note: "Audible only as a shift of a few milliseconds, unless real software sends commands too fast."
-filed_from: "[BupChip specification](../specs/a7800/bupchip.md) (issue #1746)"
+filed_from: "[BupChip specification](../../crates/top-a7800/src/bupchip/mod.rs) (issue #1746)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3726 — BupChip command spacing and latency
@@ -33,4 +33,4 @@ On a cartridge, send pairs with shrinking distance and count the commands that a
 
 ## Current implementation choice
 
-None yet. The specification proposes: every falling edge is taken, at once, and the command acts at the next engine tick.
+[The implementation](../../crates/top-a7800/src/bupchip/mod.rs) takes every falling edge at once, and the command acts at the next engine tick.

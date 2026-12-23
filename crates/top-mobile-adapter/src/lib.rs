@@ -14,9 +14,15 @@
 //! it receives, and never starts a transfer. Commands and replies are packets
 //! in one format (consensus \[1]\[3]).
 //!
-//! This crate holds the packet engine ([`Packets`]). The commands behind the
-//! packets follow in the next cut of #842. Until then their specification is
-//! `docs/specs/gb/mobile-adapter.md`.
+//! The adapter opens calls, logs in to an internet provider, and carries TCP
+//! and UDP data. Mail and web protocols are the game's work (consensus
+//! \[1]\[3]).
+//!
+//! [`Packets`] is the serial side. [`MobileAdapter`] adds the session, the
+//! telephone, the internet commands and the configuration memory. What is
+//! beyond the phone connector is a [`Phone`]. Two of its values need nothing
+//! from outside. With [`Phone::Service`] the owner reads requests from the
+//! state and delivers the answers as timed events.
 //!
 //! All times are ticks of 2^24 Hz, the clock that both console families use.
 //! The interface has no type of either family.
@@ -40,7 +46,65 @@
 //! Data          0-255  Command data
 //! Checksum      2      High byte first
 //! Acknowledge   2      See note 3
+//!
+//! Command  Name                Data from the console            Data in the reply
+//! $0F      Empty               none                             no reply
+//! $10      Begin session       NINTENDO in ASCII                the same 8 bytes
+//! $11      End session         none                             none
+//! $12      Dial                call type, number in ASCII       none
+//! $13      Hang up             none                             none
+//! $14      Wait for a call     none                             none
+//! $15      Transfer data       connection, 0-254 bytes          connection, bytes received
+//! $16      Reset               none                             none
+//! $17      Telephone status    none                             state, adapter value, extra value
+//! $18      32-bit mode         1 on, 0 off                      none
+//! $19      Read memory         offset, length                   offset, data
+//! $1A      Write memory        offset, data                     offset
+//! $21      Log in              length and name, length and      own IP address, two DNS
+//!                              password, two DNS addresses      addresses
+//! $22      Log out             none                             none
+//! $23/$25  Open TCP / UDP      IP address, port high byte first connection
+//! $24/$26  Close TCP / UDP     connection                       connection
+//! $28      DNS query           host name in ASCII               IP address
+//! $3F      Firmware version    none                             no reply (note 17)
+//!
+//! A successful reply has the command with bit 7 set. A failure is $EE with
+//! two bytes: the command without bit 7, and an error code.
+//!
+//! Command   Error codes that this implementation returns
+//! $10       1 session already open, 2 wrong data
+//! $12       0 number busy, 1 already in a call, 2 wrong call type,
+//!           3 no phone, or the call failed
+//! $13       1 no call
+//! $14       0 no incoming call or no phone, 1 already in a call,
+//!           3 the answer failed
+//! $15       0 bad connection, or it failed, 1 no call
+//! $18       2 value not 0 or 1
+//! $19 $1A   2 outside the memory, or more than 128 bytes
+//! $21       1 not in a call, 2 login refused or malformed (U-3784)
+//! $22       0 not logged in, 1 no call
+//! $23 $25   0 no free connection, 1 not logged in, 3 connection failed
+//! $24 $26   0 connection not open, 1 not logged in
+//! $28       1 not logged in, 2 bad name, or not found
+//! $3F       1 in a call
+//!
+//! Offset  Size  Content of the configuration memory (note 14)
+//! $00     2     MA in ASCII
+//! $02     1     $01 while the setup program registers, $81 when done
+//! $03     1     Not documented
+//! $04     4+4   Two DNS addresses
+//! $0C     32    Login name
+//! $2C     30    Mail address
+//! $4A     44    SMTP server name (20 bytes), then POP server name
+//! $76     24x3  Providers: 8 bytes of telephone number, 16 bytes of name
+//! $BE     2     16-bit sum of $00-$BD, high byte first
+//! $C0     64    Not used by known software
 //! ```
+//!
+//! Command numbers and request data are consensus \[1]\[3], except `$0F` and
+//! `$3F`. Reply data, limits and error codes are single-source \[1]\[2]. The
+//! memory fields that \[3] uses are consensus. The table names only the codes
+//! that this crate returns. \[1] marks others as doubtful (U-3784).
 //!
 //! The device bytes are consensus \[1]\[3]. Colours and "never sold" come
 //! from \[1] alone.
@@ -112,12 +176,74 @@
 //!     to the search if the first acknowledge of a request is not `$80` or
 //!     `$81` (single-source \[2]). The engine then returns `$D2` (U-3781).
 //!
+//! 12. **Session.** Before `$10` the adapter listens to no other command, and
+//!     drops their headers (single-source \[1], U-3781). `$11` and sleep close
+//!     the connections, hang up and end the session. `$16` does the same and
+//!     then opens a session again. `$13` closes the connections and hangs up.
+//!     `$22` closes the connections and keeps the call. The red adapter also
+//!     accepts a `$10` with more data after the 8 bytes, and echoes only
+//!     those 8 (single-source \[2]).
+//!
+//! 13. **Telephone.** Byte 0 of `$17` is `$FF` with no phone, 0 idle, 1 while
+//!     a call rings, 4 in a call that this side dialled and 5 in one that it
+//!     answered (consensus \[1]\[3]). Bit 2 means that the line is in use, and
+//!     bit 0 that the call is an incoming one. Byte 1 is `$4D` for blue and `$48` for the
+//!     others, byte 2 is 0 (single-source, U-3783). The call type of `$12` is
+//!     0 or 16 for blue, 1 for green, 1 or 9 for red, and anything for yellow
+//!     (U-3783). With no incoming call `$14` fails at once (U-3788). A dial
+//!     while a call rings fails with error 1 (U-3788). A telephone number has
+//!     at most 32 characters. Only `0`-`9`, `#` and `*` count (single-source).
+//!     The engine gives the service the bytes as the console sent them.
+//!
+//! 14. **Configuration memory.** One command reads or writes at most 128
+//!     bytes. An access that crosses the end has no partial effect. The
+//!     adapter never checks or repairs the content (single-source \[1]\[2]). A
+//!     new adapter has 256 zero bytes here (U-3787). An access of 0 bytes
+//!     succeeds. A stored telephone number has one digit in each nibble, high
+//!     nibble first: 0-9, `$A` is `#`, `$B` is `*`, `$F` ends it.
+//!     The vendor's setup program fills only provider 1, with `#9677` for blue
+//!     and yellow and `0077487751` for the others. Software that finds a wrong
+//!     `MA` or a wrong checksum does not connect.
+//!
+//! 15. **Transfers.** After a login byte 0 of `$15` selects the connection. In
+//!     a call between phones it is ignored and returned. A TCP transfer with
+//!     no data to send waits up to 1 s for data. If the server closed the
+//!     connection and all data was read, the reply is `$9F` with no data, and
+//!     the number is free again (single-source \[1]\[2], U-3784).
+//!
+//! 16. **Internet.** Name and password have at most 32 bytes each. The login
+//!     reply gives a DNS address only where the console sent `0.0.0.0`. Two
+//!     connections, 0 and 1, serve TCP and UDP. `$28` converts a dotted IPv4
+//!     address without a query, and a zero byte ends the name (single-source
+//!     \[1]\[2]).
+//!
+//! 17. **`$3F`.** The adapter sends its version on the phone side only. Then it
+//!     listens to nothing except `$16`, and for the blue adapter `$11`
+//!     (single-source \[1], U-3785). It fails with error 1 while the phone
+//!     rings or is in a call.
+//!
+//! 18. **32-bit mode.** `$18` is accepted and answered. The transfers of 32
+//!     bits that follow it on a Game Boy Advance are not implemented. A Game
+//!     Boy Color cannot make them. The width changes after the reply to
+//!     `$18` ends, which can take 100 ms (single-source). Each transfer then
+//!     has 4 bytes, the first in the highest bits. Zeros fill the data to a
+//!     multiple of 4, and neither the length nor the checksum counts them.
+//!     Each acknowledge has two more zero bytes.
+//!
+//! 19. **Reply time.** Every command that the adapter answers by itself takes
+//!     [`LOCAL_REPLY_TICKS`]. No measurement exists (U-3782).
+//!
 //! # Known unknowns
 //!
 //! - U-3780: Bytes returned while the adapter wakes up, the exact sleep limit
 //!   and the power supply.
 //! - U-3781: Commands without a session, long packets, wrong device byte.
 //! - U-3782: Time to prepare a reply, smallest byte gap, causes of `$F2`.
+//! - U-3783: Meaning of the call type and of the last two status bytes.
+//! - U-3784: Length of some replies, and several error codes.
+//! - U-3785: What `$3F` does on the serial side.
+//! - U-3787: Content of a new adapter's memory.
+//! - U-3788: Time limits of calls and connections.
 //! - U-3786: Incomplete bytes, the slow clock and exact clock edges.
 //!
 //! # References
@@ -141,9 +267,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 mod packet;
+mod session;
 
 pub use packet::{MAX_DATA, Packets, SLEEP_TICKS};
+pub use session::{
+    Connection, EMPTY_TRANSFER_TICKS, Fitting, LOCAL_REPLY_TICKS, Line, MEMORY_BYTES,
+    MobileAdapter, Phone, Refused, ServiceAnswer, ServiceEvent, ServiceRequest,
+};
 
 /// Clock of every time in this crate.
 pub const TICKS_PER_SECOND: u64 = 1 << 24;

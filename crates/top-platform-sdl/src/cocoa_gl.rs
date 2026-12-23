@@ -101,7 +101,7 @@ impl GlWindow {
             check(result, "creating the shader context")?;
         }
         let gl = Self { context, library };
-        // SAFETY: CGL reads the interval during the call. Runtime timer pacing.
+        // SAFETY: CGL reads the interval during the call. A swap waits for nothing until the presenter asks.
         unsafe {
             check(
                 CGLSetParameter(
@@ -159,6 +159,36 @@ impl GlWindow {
             }
             check(CGLFlushDrawable(self.context), "swapping the shader window")
         }
+    }
+
+    /// Ask that a swap wait for the display, and return the interval in
+    /// force. CGL knows zero and one, so a longer interval is granted as one.
+    ///
+    /// # Errors
+    /// CGL refused the interval or cannot report it.
+    pub fn set_swap_interval(&self, interval: i32) -> io::Result<i32> {
+        let mut wanted = interval.clamp(0, 1);
+        let mut granted = 0;
+        // SAFETY: self owns the context. CGL reads one GLint, then writes one.
+        unsafe {
+            check(
+                CGLSetParameter(
+                    self.context,
+                    CGLContextParameter::CGLCPSwapInterval,
+                    (&mut wanted).into(),
+                ),
+                "setting swap interval",
+            )?;
+            check(
+                CGLGetParameter(
+                    self.context,
+                    CGLContextParameter::CGLCPSwapInterval,
+                    (&mut granted).into(),
+                ),
+                "reading swap interval",
+            )?;
+        }
+        Ok(granted)
     }
 
     /// Attach the prepared context after retiring SDL's canvas. The content
