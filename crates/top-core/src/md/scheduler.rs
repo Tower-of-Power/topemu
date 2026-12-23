@@ -2099,7 +2099,7 @@ impl MdIsland<3> {
         }
         if X::OBSERVED
             || X::STEPPED
-            || chips.strict
+            || chips.console.strict
             || exec.exact()
             || self.scheduling.policy != Some(expected)
             || self.board.schedule_dirty != 0
