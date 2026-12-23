@@ -15,6 +15,13 @@
   overlays, FMV replacement), design step only. #161 (patches) is the
   neighbour this text has to agree with
 - Number: 0042 is the movie container ADR (pull request #2253)
+- Revision 2 (2026-12-23): the read-only review (Muse Spark 1.3). The frozen
+  definitions are now exact to the byte, with test vectors (§2.5, §3.1); a
+  group needs one fetched neighbour (§3.2); the pack scale is separated from
+  today's `Scale` type (§3.3); `lba` and the placement rule say which track
+  and which bytes they mean, and what happens to a file with several names
+  (§4.3, §4.5); the identity claim is qualified (§4.2). Two findings were
+  not adopted and are answered in the pull request
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -46,8 +53,8 @@ author (§9), not any published game.
 6. A disc overlay is a **sector layer** over a `FrameSource`
    (`crates/top-disc/src/media.rs:61`). Layers form an ordered chain. The
    timeline does not change in format 1. The identity of the result is the
-   ordinary `disc-canon-v1` fingerprint of the resulting disc, the same value
-   a pre-patched image with those bytes would have (§4.1, §4.2).
+   ordinary `disc-canon-v1` fingerprint of the resulting disc, the value an
+   image file holding that same disc would have (§4.1, §4.2).
 7. Authors normally write a **file replacement**, not sectors: "this file on
    the disc, with this file of mine". TopEmu compiles it to a sector layer at
    load with a frozen, versioned placement rule, so the same description on
@@ -104,7 +111,7 @@ the 32X frame buffer no replacement format (§3.8).
 | Mode 1 framing | `cook_mode1` builds sync, header, EDC and ECC around a 2,048-byte payload. | `crates/top-content/src/disc/coding.rs:135` |
 | ISO 9660 reading | Primary volume and the files of the **root directory only**. | `crates/top-disc/src/iso9660.rs:117` and `:141` |
 | ROM patches | IPS, BPS and UPS in memory, 64 MiB limit, with base and result digests. | `crates/top-content/src/patch.rs:1` and `:98` |
-| A patched game as its own entry | The hacks browser launches a patched image under the hack's title; the image is the content. | `apps/top-app/src/desktop/hack_browser.rs:1`, `apps/top-app/src/launch.rs:367` |
+| A patched game as its own entry | The hacks browser launches a patched image under the hack's title; the image is the content. | `apps/top-app/src/desktop/hack_browser.rs:183`, `apps/top-app/src/launch.rs:375` and `:2259` |
 | An external pack model | The MD+ soundpack: an immutable imported pack with its own fingerprint, paired to a game by an explicit per-game option. | `crates/top-content/src/disc/mdplus.rs:33`, `apps/top-app/src/desktop/mdplus.rs:19` |
 
 Three gaps decide the work:
@@ -163,14 +170,19 @@ pack-test-hd/
   holds `pack.toml`, or a `.zip` whose root holds exactly one folder that
   does. The third form is what most archivers produce.
 - A zip uses stored or deflated members only. Assets are read by member, on
-  demand; a pack is never unpacked to disk.
+  demand; a pack is never unpacked to disk. A zip with two members of the
+  same path is refused.
 - Paths in the manifest are relative to the manifest, use `/`, and may not
-  contain `..`, a drive letter, a leading `/` or a backslash. A link that
-  leaves the pack folder is not followed.
+  contain `..`, a drive letter, a leading `/` or a backslash. A file the
+  manifest names must be a regular file inside the pack: a symbolic link is
+  refused.
 - **Names are case-sensitive on every host.** A path that differs from a
   present file only by case is an error that names both spellings (case (e)).
-- Ignored everywhere, neither loaded nor part of the digest: names that begin
-  with `.`, the `__MACOSX` folder, `Thumbs.db` and `desktop.ini`.
+  Names are compared after Unicode normalisation to NFC, so a pack zipped on
+  a system that stores decomposed names still finds its files.
+- Never scanned or reported: names that begin with `.`, the `__MACOSX`
+  folder, `Thumbs.db` and `desktop.ini`. Other files the manifest does not
+  name (a README, an editor's working files) are allowed and ignored.
 
 ### 2.2 `pack.toml`: the common part
 
@@ -217,7 +229,7 @@ A `[[game]]` table has one identity key and an optional `title`.
 
 | Key | For | Value |
 |---|---|---|
-| `rom-sha1` | cartridges and cards | SHA-1, 40 hex digits, of the image the machine loads: after extraction from an archive and after the family's usual header removal. It is the hash the hacks library already uses (`apps/top-app/src/games_index.rs:323`) and the one public cartridge catalogues list. |
+| `rom-sha1` | cartridges and cards | SHA-1, 40 hex digits, of the image exactly as the hacks library hashes it (`apps/top-app/src/desktop/hack_browser.rs:183`): the file's bytes after extraction from an archive, except where a family normalises the image before patching. Today that is one case: a PC Engine card is hashed without its copier header, in CPU order (`hack_browser.rs:169`). A pack and a hack for the same game therefore name the same hash. |
 | `disc` | discs | The `disc-canon-v1` fingerprint, 64 hex digits (`crates/top-content/src/disc/model.rs:55`). It is the same for a CUE/BIN and a CHD of the same disc. |
 
 - A pack may list several games: revisions, regions, or a patched result.
@@ -251,19 +263,29 @@ not identify a revision, and a header copy would be game data.
 
 ### 2.5 The pack digest
 
-`pack-digest-v1` identifies the exact files of a pack. It is what lists of
+`pack-digest-v1` (frozen) identifies what a pack does. It is what lists of
 active entries record (ADR-0005 §8.1: "ordered asset or patch digests").
 
 ```
-SHA-256( "TOP-PACK" 00 ‖ u32 1
-         ‖ for each file, sorted by path bytes:
-             u32 path length ‖ path (UTF-8) ‖ u64 file length ‖ SHA-256(file) )
+SHA-256( "TOP-PACK" 00 ‖ u32 1 ‖ u32 count
+         ‖ for each file, in ascending order of its path bytes:
+             u32 path length ‖ path ‖ u64 file length ‖ SHA-256(file) )
 ```
 
-Integers are little-endian. The ignored names of §2.1 are left out, so a
-folder and a zip of it have the same digest. For an overlay this digest is
-evidence about the chain; the identity of the game is the digest of the
-result (§4.2).
+- **The files are `pack.toml` and every file the manifest names** (`image`,
+  `with`, `file`, `patch`), each once however often it is named. Nothing
+  else in the folder or zip enters: no other file, no directory, no
+  timestamp, permission or compression setting.
+- A path is the string written in the manifest, as its UTF-8 bytes; the
+  manifest's own path is `pack.toml`. The path length counts those bytes.
+  Order is by unsigned byte value, and a path that is a prefix of another
+  comes first.
+- Integers are little-endian. `count` is the number of files hashed.
+- A pack that §2.1 refuses (a duplicate zip member, a link) has no digest.
+
+So a folder and a zip of it have the same digest, and editing a README does
+not change it. For an overlay this digest is evidence about the chain; the
+identity of the game is the digest of the result (§4.2).
 
 ---
 
@@ -274,17 +296,33 @@ result (§4.2).
 The unit the hardware fetches is a **cell**: on the Mega Drive in Mode 5,
 8 × 8 pixels of four bits, 32 bytes.
 
-- **Cell key** (frozen): XXH64 with seed 0 of the cell's 32 bytes in VRAM
-  address order, written as 16 lowercase hex digits. Row 0 comes first, each
-  row is four bytes, and the high nibble of a byte is its left pixel.
-- **Palette key** (frozen): XXH64 with seed 0 of fifteen big-endian 16-bit
-  words, one for each colour index 1 to 15 of the cell's palette line: the
-  colour RAM word masked with `0x0EEE` if the cell uses that index, `0xFFFF`
-  if it does not. Colours the cell does not use cannot break a match.
+- **Cell key** (frozen): XXH64 with seed 0 of exactly 32 bytes, the cell's
+  bytes in ascending VRAM address order from the cell's first address. Byte
+  `4 × r + b` holds row `r` (0 is the top row): pixel `2 × b` in its high
+  nibble and pixel `2 × b + 1` in its low nibble, counted from the left. The
+  key is written as the 64-bit value in 16 lowercase hex digits, most
+  significant digit first.
+  - Today's fetch record hands over each 16-bit word low byte first
+    (`crates/top-bus/src/av/md_layers.rs:32`). An implementation swaps each
+    pair of bytes to get the order above before hashing.
+  - Test vectors: 32 zero bytes give `f6e9be5d70632cf5`; the bytes `00`,
+    `01`, … `1f` in that order give `cbf59c5116ff32b4`.
+- **Palette key** (frozen): XXH64 with seed 0 of exactly 30 bytes: for each
+  colour index from 1 to 15, in that order, two bytes, high byte first. If
+  at least one of the cell's 64 pixels has that index, they are the colour
+  RAM word of that index on the cell's palette line, as colour RAM was when
+  the cell was fetched, ANDed with `0x0EEE`. Otherwise they are `FF FF`.
+  Colours the cell does not use cannot break a match.
+  - Test vector: a cell that uses indices 1, 2 and 3 only, with the colours
+    `0EEE`, `0E00` and `000E`, hashes `0E EE 0E 00 00 0E` followed by 24
+    bytes `FF`, and gives `6f1bb120173e5161`.
 - The key is computed from the bytes **as they were at that fetch**
   (ADR-0005 §7.1). A cell rewritten half-way down the screen matches twice,
   each part with the bytes it had.
-- `"blank"` may be written for the key of the all-transparent cell.
+- `"blank"` may be written for the key of the all-transparent cell, the
+  first test vector.
+- Format 1 defines no key for the 64-byte cells of interlace mode 2; they
+  are never replaced (§3.5).
 
 Why a hash and not the bytes: 64 hex digits of cell bytes would be exact and
 readable, and would be the game's graphics, in the manifest, in every pack
@@ -344,6 +382,20 @@ orientations that produces. A neighbour position that was **not fetched**
 agreeing: the hardware did not look there, so nothing contradicts the group.
 A position where a **different** cell was fetched breaks it. Without this
 rule an object would snap back to the original while it enters the screen.
+
+**A group needs evidence.** At least one neighbour listed in the grid must
+have been fetched and agree. A cell all of whose listed neighbours were not
+fetched is not replaced by a group rule. Otherwise the flat cell of case (d)
+would turn into cloth on the top row of every wall, where the position above
+it is off the picture. The cost is small: an object entering with a single
+row or column of cells in view shows the original for those cells until the
+next row or column appears.
+
+The decision is made once for each cell the game shows in a field (a cell of
+a plane at one position, or one cell of one sprite), from the records of the
+whole field, and it holds for every dot of that cell. Rule order (§3.4) then
+picks among the rules that apply. The fallback of §3.3 is about what lies
+under a transparent pixel and never changes which rule a cell took.
 
 **Conditions.** All are optional. A rule applies where all of them hold.
 
@@ -407,6 +459,13 @@ form does not match its rule is an error that says how to save it.
 a redraw at the original resolution. The limit comes from the compositor
 running on the CPU (ADR-0005 §8.3) and from the largest frame a libretro
 host must be told at load (ADR-0005 §5.3). Scales 5 to 8 are reserved.
+
+Today's `top_enhance::Scale` has the values 2 and 4 only
+(`crates/top-enhance/src/lib.rs:58`), because the Mega CD sampling shifts by
+its logarithm. The pack scale is a separate integer. Step G2 makes the
+compositor and the surface enlargement take it (the enlargement already
+takes a plain factor, `crates/top-session/src/hd.rs:102`); the Mega CD option
+keeps its two values.
 
 **Transparency and what is underneath.** A replacement pixel may be
 transparent where the original was opaque, and opaque where it was
@@ -647,9 +706,13 @@ the message the author gets.
   same sector, the later one wins.
 - **The identity of the result is `disc-canon-v1` computed over the
   resulting disc** (`crates/top-content/src/disc/model.rs:55`), and its
-  `media_digest` likewise. Nothing new is defined. An overlay result has the
-  same identity as an image file with those bytes, which is the equality
-  ADR-0005 §8.1 argues for in its failing scenario (a).
+  `media_digest` likewise. Nothing new is defined. The fingerprint covers
+  the track table, the indices, every sector and its subcode, and a layer
+  changes sectors only. So an overlay result has the identity of any image
+  file that holds the same disc: same layout, same subcode, same sector
+  bytes. That is the equality ADR-0005 §8.1 argues for in its failing
+  scenario (a). An image that differs in a gap, a flag or one subcode symbol
+  is a different disc, with or without an overlay.
 - The evidence recorded with states, movies and netplay is the triple of
   ADR-0005 §10.5: the base fingerprint, the `pack-digest-v1` of each link in
   order, and the result fingerprint.
@@ -702,32 +765,58 @@ same disc must give the same sectors forever, because the result's identity
 is in every savestate made with it. The rule is therefore part of this
 specification and never changes inside format 1:
 
-1. Read the primary volume descriptor of the data track and walk the whole
-   directory tree from the root, to a depth of eight.
-2. Take the `[[file]]` tables in manifest order. Find each file's directory
-   record. Refuse a path that is not found, that is a directory, or whose
-   record is multi-extent, interleaved, associated, or has an extended
-   attribute record.
-3. If the replacement needs no more blocks than the old extent has, write it
-   **in place**, at the same block. The rest of its last block and any block
-   of the old extent it no longer reaches are zero-filled.
-4. Otherwise, with `place = "auto"`, **move** it to the lowest-numbered run
-   of free blocks that holds it. A block is *free* if it is inside the
-   volume space the descriptor declares, is not in the system area, a volume
-   descriptor, a path table or any extent reachable from the directory tree,
-   and its 2,048 user bytes are all zero in the disc beneath. The old extent
-   is left as it was.
-5. With `place = "in-place"`, or if no such run exists, stop with an error
-   (§4.6).
-6. Rewrite the file's directory record: its extent block and its length, in
-   both byte orders. Nothing else in the directory changes, so no directory
-   grows or moves, and the path tables are untouched.
-7. Every block written is a Mode 1 sector as in §4.1.
+1. **Which volume.** The volume is in the disc's first track, which must be
+   a Mode 1 data track. Volume block `n` is the sector `n` after that
+   track's INDEX 01, as the existing reader counts
+   (`crates/top-disc/src/iso9660.rs:8`). Any other layout is refused (§4.6).
+   Read the primary volume descriptor and walk the whole directory tree from
+   the root, to a depth of eight. A directory extent reached twice is a
+   malformed volume and is refused.
+2. **Which record.** Take the `[[file]]` tables in manifest order. Find each
+   file's directory record. Refuse a path that is not found, that is a
+   directory, or whose record is multi-extent, interleaved, associated, or
+   has an extended attribute record.
+3. **Other names of the same file.** Every record in the tree with the same
+   extent block and the same length as the named one is the same file under
+   another name, and is rewritten together with it in step 7. If any record
+   overlaps the extent in another way (another start inside it, or the same
+   start with another length), the file is refused.
+4. **In place.** If the replacement needs no more blocks than the old extent
+   has, it is written at the same block. The rest of its last block, and any
+   block of the old extent it no longer reaches, are zero-filled. A
+   replacement of zero bytes keeps the extent block and sets the length to
+   zero.
+5. **Moved.** Otherwise, with `place = "auto"`, it goes to the
+   lowest-numbered run of consecutive free blocks that holds it. A block is
+   *free* when all of this is true:
+   - it is below the volume space size the descriptor declares, and inside
+     the first track's program area;
+   - it is not one of blocks 0 to 15, not a volume descriptor up to and
+     including the set terminator, and not a block of any of the four path
+     tables the descriptor names;
+   - it is in no extent of a file or directory reachable from the root,
+     each extent counted as its length rounded up to whole blocks;
+   - it was not given to an earlier `[[file]]` of this overlay;
+   - in the disc beneath, the sector is Mode 1 and its 2,048 user bytes are
+     all zero. Only the user bytes are examined.
+
+   The old extent is left as it was and is not free. If the volume has a
+   supplementary or enhanced volume descriptor, nothing is moved: a second
+   directory tree would still point at the old extents.
+6. **No room.** With `place = "in-place"`, or if no such run exists, or if
+   moving is not allowed, stop with an error (§4.6).
+7. **The records.** Rewrite the extent block and the length, each in both
+   byte orders, in the records of step 3. Nothing else in a directory
+   changes, so no directory grows or moves. The path tables stay correct
+   without being touched: they list directories, not files, and no
+   directory moved.
+8. **The sectors.** Every block written is a Mode 1 sector as in §4.1.
 
 **The compile report.** Compiling always produces a report, shown in the
 overlay's details and printed by the command-line check (§8.5): for each
-file, *in place* or *moved from block A to block B*, and the free blocks
-left. A moved file carries a plain warning, because of case (g):
+file, *in place* or *moved from block A to block B*, its other names if it
+has any, and the free blocks left. A moved file carries a plain warning,
+because of case (g):
 
 > Many disc games read their files by sector number, not by name. Such a
 > game will keep reading the old data of a moved file. If the change does
@@ -902,9 +991,13 @@ patch = "english.bps"
 result = "c0ffee11223344556677889900aabbccddeeff00"   # optional check
 ```
 
-`lba` counts sectors from the start of the program area: the absolute frame
-of `top-disc` minus 150. It is the number every disc tool shows, and on a
-disc with one data track it is the ISO 9660 block number.
+`lba` is one number for the whole disc, whatever its tracks: the absolute
+frame of `top-disc` minus 150, so 0 is the first sector of the program area.
+It is the number disc tools show for a sector, and the sector's offset in a
+single-file raw image divided by 2,352. It is **not** counted per track. It
+equals the ISO 9660 block number of §4.3 only because that rule requires the
+volume to be in the first track; on a disc whose data begins in a later
+track, the `sectors` form still addresses every sector by this one number.
 
 ### 4.6 What format 1 refuses, and what it says
 
@@ -916,7 +1009,9 @@ disc with one data track it is the ISO 9660 block number.
 | A sector at or beyond the lead-out, or a change of sector kind | "Sector 251000 is past the end of this disc (250112). An overlay cannot make a disc longer." |
 | A `mode1` file that is not a multiple of 2,048 bytes | "`blocks/menu.bin` is 4,100 bytes: 4 more than two blocks." |
 | A file record this version cannot rewrite (multi-extent, interleaved) | "`MOVIE/BIG.STR` is stored in several pieces. This version cannot replace it; use the `sectors` form." |
-| A data track that is not Mode 1 in the `files` form | "This disc's data track is not Mode 1. Use the `sectors` form with `mode = \"raw\"`." |
+| The first track is not a Mode 1 data track, in the `files` form | "This disc does not keep its files in a Mode 1 first track. Use the `sectors` form." |
+| A file whose extent overlaps another file's | "`DATA/A.BIN` shares part of its space with `DATA/B.BIN`. This version cannot replace it; use the `sectors` form." |
+| A file must move and the volume has a second directory tree | "`TEXT/STORY.BIN` no longer fits, and this disc has a second file table that would still point at the old place. Make the file no longer than the original." |
 | `result` is given and differs | "The result is not the one this overlay expects. The disc or the pack's files have changed." |
 
 A refused overlay stops the launch of that entry. TopEmu never starts the
@@ -999,6 +1094,11 @@ consume the layer tap".
 
 The refusal is also structural. A pack runs under `Tapped`; an epoch runs
 `Play` and instantiates nothing else (ADR-0005 §10.2 rule 3).
+
+ADR-0005 §7.3 was written when a pack user had to run `Inspect`. `Tapped`
+came later and replaces it for this purpose. Gate L applies to it unchanged:
+`Play` contains no tap code, state hash and digests are equal with the
+observer on and off, and the cost is measured per composition (U-3800).
 
 The session reports the class through the existing path: an option that
 carries `EnhancementClass::InformedPresentation`
@@ -1205,7 +1305,7 @@ and the suite runs with no corpus.
 | Area | Test |
 |---|---|
 | Envelope | Each error of §8.4 from a minimal manifest, with its line. A folder and its zip give the same `pack-digest-v1`. Path escapes, links out of the pack and case mismatches are refused. |
-| Keys | The keys of the authored cells equal constants written in the test, so the frozen definitions of §3.1 cannot drift. |
+| Keys | The three test vectors of §3.1, and the keys of the authored cells as constants written in the test, so the frozen definitions cannot drift. A digest vector for §2.5 from a three-file pack built in the test. |
 | Recomposition | A pack whose every picture is the original cell enlarged gives exactly the native frame enlarged, on every scene of the test cartridge (the acceptance test of ADR-0005 §7.2). |
 | Gate L | State hash, VID2 and AUD1 are equal with the pack on and off, over a run of the test cartridge. |
 | Game colours | During the fade and across the palette change, each replaced pixel has the colour the game gives its index. |
@@ -1216,7 +1316,7 @@ and the suite runs with no corpus.
 | Dump | Dumping a scene and using the written rules with the written pictures as a pack at scale 1 reproduces the native picture. |
 | Sector layer | Replace a Mode 1 sector and read it back framed; replace an audio sector raw; refuse a change of kind and a sector at the lead-out; a later layer wins. The timeline and subcode equal the base's. |
 | Identity | The result fingerprint of an in-place replacement equals the fingerprint of a disc generated directly with the new file. Two compiles give the same fingerprint. The identity cache hits on the same chain and misses when a pack file changes. |
-| Placement | Shorter, equal, longer into free blocks, no room, `in-place` refused, aliased extent reported, multi-extent refused, old extent untouched after a move. |
+| Placement | Shorter, equal, empty, longer into free blocks, no room, `in-place` refused, two names for one file rewritten together, an overlapping extent refused, multi-extent refused, a second directory tree forbids moving, a volume outside the first track refused, a block taken by an earlier file is not reused, old extent untouched after a move. |
 | Guest view | An authored Mega CD program reads a file through the drive and reports a byte: the overlay's byte with the overlay, the original without. A state of one is refused by the other. |
 | ROM forms | A `bytes` overlay and the IPS that encodes the same change give identical images. `md-checksum = "fix"` gives the value `testroms/fix_checksum.py` gives. |
 | Integrity | With a graphics pack the report lists informed presentation and the Hardcore policy refuses (`crates/top-achievements/src/policy.rs:175`). With an overlay it lists content with base, chain and result, and does not refuse. |
@@ -1300,10 +1400,10 @@ and the only one whose result (the frame cost) could change the plan.
   file, so they depend on the container, and a patch made against a BIN does
   not describe a CHD. Importers for them are possible later (§4.4).
 - **Letting an overlay lengthen the disc.** §4.1.
-- **Zero-filling the old extent of a moved file.** It would break a second
-  name that points at the same extent, and it would turn "the game shows the
-  old text" into a crash. Leaving it is the smaller surprise; the report
-  says what happened.
+- **Zero-filling the old extent of a moved file.** It would turn "the game
+  shows the old text" into a crash for a game that reads by sector number.
+  Leaving the old data is the smaller surprise; the report says what
+  happened.
 - **A separate overlay mechanism for ROMs.** Two chains for the same bytes,
   with two identity rules to keep equal (§4.4).
 - **One pack that is both graphics and overlay.** Its two halves have
@@ -1345,6 +1445,9 @@ Filed with this ADR:
   `:150`).
 - The 512 MiB picture limit and the scale limit of 4 are chosen, not
   measured (G4, ADR-0005 gate H).
+- The test vectors of §3.1 were computed for this ADR with a small XXH64
+  written from the public algorithm description and checked against three
+  published values. G2 confirms them with the workspace's own XXH64.
 
 **Decisions the guardian is asked to check**, because they reach outside the
 two issues:
