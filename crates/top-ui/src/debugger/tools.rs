@@ -55,8 +55,9 @@ use top_host_api::{
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
     GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoSystemDebug, NgpCommand, PokeyView, Probe, SnesEventsView, SourceId, TraceLogView,
-    TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    NeoSystemDebug, NgpCommand, NgpProbeExt, PokeyView, Probe, SnesEventsView, SourceId,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,7 +414,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.snes_ppu_supported() {
         panels.push(Panel::SnesPpu);
     }
-    if ngp.is_some_and(|ngp| ngp.ngp_hardware()) {
+    if ngp.is_some_and(NgpProbeExt::ngp_hardware) {
         panels.push(Panel::Hardware);
     }
     if ngp.is_some_and(|ngp| ngp.ngp_bios_log_tracking().is_some()) {
@@ -716,7 +717,7 @@ impl Request {
                 probe
                     .ngp_ext()
                     .ok_or(DebugError::Unsupported)
-                    .and_then(|ngp| ngp.ngp_view())
+                    .and_then(NgpProbeExt::ngp_view)
                     .map(Box::new),
             ),
             Panel::GbaGraphics => Data::GbaGraphics(

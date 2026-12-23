@@ -1076,7 +1076,9 @@ impl Debugger {
             {
                 cmd = Some(Command::Step(StepUnit::Field));
             }
-            if let Some(mut iterations) = probe.ngp_ext().and_then(|ngp| ngp.ngp_iterations())
+            if let Some(mut iterations) = probe
+                .ngp_ext()
+                .and_then(top_host_api::NgpProbeExt::ngp_iterations)
                 && ui
                     .checkbox(&mut iterations, "Each repeat")
                     .on_hover_text(

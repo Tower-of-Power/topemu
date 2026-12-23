@@ -240,7 +240,7 @@ impl ViewRequest {
                 .field()
                 .map(|field| field.info)
                 .or_else(|| probe.field_info()),
-            iterations: probe.ngp_ext().and_then(|ngp| ngp.ngp_iterations()),
+            iterations: probe.ngp_ext().and_then(NgpProbeExt::ngp_iterations),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
             trace_cpu_choices: probe.trace_cpu_choices(),
