@@ -278,7 +278,7 @@ fn compare_chunks(rom: &[u8], cuts: &[u64], expected: Option<(u64, FieldEnd)>) {
         let end = expected.map_or(to, |(limit, _)| limit.min(to));
         for i in 0..2 {
             let mut writer = arenas[i].writer();
-            let mut exec = Execution::new(&mut traces[i], to, &TABLE);
+            let mut exec = Execution::new_reference(&mut traces[i], Time::md(to), &TABLE);
             let m = &mut machines[i].machine;
             m.begin_provisional();
             if i == 0 {
