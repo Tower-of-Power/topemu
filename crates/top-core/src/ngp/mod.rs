@@ -309,8 +309,8 @@
 //!    module exposes only the confirmed-cut images ([`NgpExt::ngp_capture`],
 //!    [`NgpExt::ngp_flash_save`]), the pending shutdown marker
 //!    ([`NgpExt::ngp_shutdown_marker`]) and a boot from a flash save
-//!    ([`NgpExt::ngp_boot_saved`], whose hash joins the state identity only
-//!    when a save is present). When main power is off, the
+//!    ([`NgpExt::ngp_boot_saved`], whose hash is recorded beside the RTC
+//!    inputs, outside the state identity). When main power is off, the
 //!    backed RTC domain keeps time while the ordinary CPU/video/audio work
 //!    stops. Wake on the powered-off alarm is conditional on the BIOS's
 //!    matching-cartridge check. Common-timeline emulated elapsed time drives
@@ -575,7 +575,8 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 8;
+/// Epoch 9 took the inputs of one launch out of the identity (#2279).
+const EPOCH: u32 = 9;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -642,7 +643,8 @@ pub struct Config {
     cart: Box<[u8]>,
     synthetic: bool,
     hle: bool,
-    /// The applied RTC inputs and the initial profile (ADR-0019 IDEN).
+    /// The applied RTC inputs and the initial profile. A record of this launch,
+    /// outside the state identity (ADR-0019 "RTC lifecycle", item 3).
     boot: Boot,
     /// Resolved flash geometry and timing (ADR-0019 IDEN).
     profile: Profile,
@@ -704,7 +706,7 @@ impl ConsoleProfile {
         };
         (body.model == model as u8 && profile.valid()).then_some(profile)
     }
-    /// SHA-256 over the lengths and bytes, sealed into the state identity so a
+    /// SHA-256 over the lengths and bytes, sealed into the boot record so a
     /// recording names the profile it started from.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
@@ -770,8 +772,7 @@ struct Boot {
     calendar: [u8; 7],
     profile: [u8; 32],
     /// SHA-256 of the durable flash save the cartridge started from, zero for
-    /// none. It joins the state identity only when present, so every machine
-    /// that starts from the pristine base keeps its identity.
+    /// none. Recorded beside the RTC inputs, outside the state identity.
     flash: [u8; 32],
 }
 
@@ -802,7 +803,7 @@ impl Boot {
         Ok((boot, started))
     }
     /// Policy, seed, applied off seconds, start phase, start calendar and the
-    /// initial profile hash, as the identity records them.
+    /// initial profile hash, as movie and replay headers record them.
     fn bytes(&self) -> [u8; 59] {
         let mut out = [0; 59];
         out[..16].copy_from_slice(&self.inputs.to_bytes());
@@ -901,7 +902,6 @@ impl Config {
             u8::from(self.synthetic)
         };
         hash.update([self.model as u8, boot_kind, 1, 1, 1, 1]); // tie, cut, input and audio policies
-        hash.update(self.boot.bytes());
         hash.update(TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
         hash.update(sha1::Sha1::digest(&self.bios));
@@ -911,10 +911,6 @@ impl Config {
         }
         hash.update(self.profile.identity());
         hash.update(self.images);
-        if self.boot.flash != [0; 32] {
-            hash.update(b"NPFD");
-            hash.update(self.boot.flash);
-        }
         let mut out = [0; 16];
         out.copy_from_slice(&hash.finalize()[..16]);
         out
@@ -1224,8 +1220,8 @@ pub trait NgpExt: Sized {
     #[must_use]
     fn ngp_console_profile(&self) -> ConsoleProfile;
 
-    /// The RTC inputs and resolved start this machine booted from, as the
-    /// state identity, movies and replay headers record them: policy, seed,
+    /// The RTC inputs and resolved start this machine booted from, as movies
+    /// and replay headers record them: policy, seed,
     /// applied off seconds, start phase, start calendar and initial profile hash.
     #[must_use]
     fn ngp_boot_record(&self) -> [u8; 59];
