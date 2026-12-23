@@ -961,7 +961,8 @@ pub struct Issue {
 /// They see each committed event once, whatever the debugger runs to find it.
 #[derive(Default)]
 pub struct Taps<'a> {
-    pub instructions: Option<&'a mut dyn FnMut(Issue)>,
+    /// Appended in execution order when the run ends.
+    pub instructions: Option<&'a mut Vec<Issue>>,
     pub faults: Option<&'a mut TdoFaultProbe>,
     /// Replaces the history that [`DebugState::record_swi`] keeps.
     pub swi: Option<(&'a mut SwiTrace, SwiResolver)>,
@@ -1506,9 +1507,7 @@ impl DebugState {
             }
         }
         if let Some(sink) = taps.instructions {
-            for issue in result.issues {
-                sink(issue);
-            }
+            sink.extend(result.issues);
         }
         if let (Some(kept), Some(faults)) = (taps.faults, result.faults) {
             *kept = faults;
@@ -2083,19 +2082,21 @@ mod tests {
         let mut system = fixture();
         let mut state = DebugState::new(false);
         let run = |state: &mut DebugState, system: &mut System<Tdo>, seen: &mut Vec<u32>| {
-            let mut sink = |issue: Issue| seen.push(issue.event.address);
-            state
+            let mut issues = Vec::new();
+            let outcome = state
                 .run_with_sinks(
                     system,
                     HORIZON,
                     &mut (),
                     &mut (),
                     Taps {
-                        instructions: Some(&mut sink),
+                        instructions: Some(&mut issues),
                         ..Taps::default()
                     },
                 )
-                .unwrap()
+                .unwrap();
+            seen.extend(issues.iter().map(|issue| issue.event.address));
+            outcome
         };
         assert_eq!(
             run(&mut state, &mut system, &mut free),

@@ -550,7 +550,7 @@ impl Probe for TdoSession {
                     .dspp_registers(&self.system)
                     .map_err(|error| map_error(&error))?;
                 let (rbase, rmap) = pipe.register_mapping();
-                let acc = pipe.accumulator().cast_unsigned() & 0xf_ffff;
+                let acc = u32::from_ne_bytes(pipe.accumulator().to_ne_bytes()) & 0xf_ffff;
                 Ok([
                     ("PC", u64::from(pc), 10),
                     ("NR", u64::from(pipe.nr()), 16),

@@ -19,7 +19,7 @@ use top_core::{
     tdo::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
         TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
-        debug::{Issue, Outcome, Stop, SwiResolver, SwiTrace, Taps},
+        debug::{Outcome, Stop, SwiResolver, SwiTrace, Taps},
         prelude::*,
     },
 };
@@ -548,15 +548,7 @@ impl TdoSession {
     /// The same interval through the debugger. After a stop the cut stands
     /// before `stop`, or on it when the event is due there.
     fn advance_debugged(&mut self, stop: Time, record: bool) -> Result<Vec<Stop>, StateError> {
-        let tracing = self.debug.trace.is_some();
-        let mut trace = self.debug.trace.as_mut();
-        let mut log = |issue: Issue| {
-            if let Some(trace) = trace.as_deref_mut() {
-                debug::record(trace, issue);
-            }
-        };
-        let instructions: Option<&mut dyn FnMut(Issue)> =
-            if tracing { Some(&mut log) } else { None };
+        let mut issues = Vec::new();
         let swi = match self.portfolio_swi_resolver {
             Some(resolve) if record => Some((&mut self.portfolio_swi, resolve)),
             _ => None,
@@ -568,7 +560,7 @@ impl TdoSession {
             &mut video,
             pcm,
             Taps {
-                instructions,
+                instructions: self.debug.trace.is_some().then_some(&mut issues),
                 faults: self.faults.as_deref_mut().filter(|_| record),
                 swi,
             },
@@ -579,6 +571,11 @@ impl TdoSession {
             _ => return Err(StateError::Invalid),
         };
         self.capture.prefix = Some(video.prefix());
+        if let Some(trace) = self.debug.trace.as_mut() {
+            for issue in issues {
+                debug::record(trace, issue);
+            }
+        }
         Ok(stops)
     }
 
