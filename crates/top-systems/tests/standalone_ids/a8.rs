@@ -114,6 +114,5 @@ fn a8_xegs_file_instances_are_registered() {
     assert_eq!(layouts.0[8], ([8, 0, 0, 0], *b"A8KB"));
     assert_eq!(layouts.0[9], ([9, 0, 0, 0], *b"A8MP"));
     assert_eq!(layouts.0.len(), 10);
-    assert_eq!(layouts.0.len(), 9);
     assert!(layouts.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }
