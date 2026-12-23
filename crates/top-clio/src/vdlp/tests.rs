@@ -660,7 +660,7 @@ fn dot_runs_match_single_dots_for_every_display_control() {
             // Small pens make color zero and equal neighbors common.
             let value = next().to_le_bytes();
             *word = u16::from_le_bytes([value[0], value[1]]);
-            if value[2] & 3 == 0 {
+            if value[2].is_multiple_of(4) {
                 *word &= 0x8021;
             }
         }
