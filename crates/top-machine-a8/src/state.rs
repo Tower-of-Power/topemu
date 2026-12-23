@@ -18,6 +18,7 @@ use top_time::{DomainId, Time};
 
 use crate::{
     BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, RomImages, TIE_REVISION, VideoStandard,
+    cartridge::{CartIdentity, MapperState},
     input::{CAPACITY, Inputs},
     machine::{
         BOARD_PATH, COLOUR_TICKS, CPU_PATH, MAX_CUT, PIA_PATH, SLOT_TICKS, antic_timing, grid,
@@ -28,20 +29,21 @@ use crate::{
 
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
 const BOARD_VERSION: u16 = 1;
-const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detached keyboard, console, two empty jacks, empty cart";
+const POSITIONAL_REVISION: u16 = 2;
+const WIRING: &[u8] = b"XEGS 64 KiB SALLY/ANTIC/GTIA/POKEY/PIA; detached keyboard, console, two empty jacks, primary cart slot";
 
 /// Immutable launch inputs used by continuation validation.
 pub struct Parameters {
     config: Config,
-    medium: [Medium; 3],
+    medium: [Medium; 4],
+    cartridge: CartIdentity,
     geometry: [u8; 3],
     tables: u64,
     fingerprint: [u8; 16],
 }
 
 impl Parameters {
-    pub(super) fn new(config: Config, rom: &RomImages) -> Self {
+    pub(super) fn new(config: Config, rom: &RomImages, cartridge: CartIdentity) -> Self {
         let standard = match config.profile.video() {
             VideoStandard::Ntsc => 0,
             VideoStandard::Pal => 1,
@@ -52,7 +54,7 @@ impl Parameters {
             Boot::Game => 2,
         };
         let geometry = [standard, boot, AUDIO_PROFILE];
-        let medium = [&rom.os, &rom.basic, &rom.game].map(|image| {
+        let [os, basic, game] = [&rom.os, &rom.basic, &rom.game].map(|image| {
             image.as_ref().map_or(
                 Medium {
                     hash: [0; 32],
@@ -64,6 +66,7 @@ impl Parameters {
                 },
             )
         });
+        let medium = [os, basic, game, cartridge.medium()];
         let tables = Machine::resource_table().fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -76,6 +79,7 @@ impl Parameters {
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(TIE_REVISION.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
+        hash.update(cartridge.type_id().to_be_bytes());
         for image in &medium {
             hash.update(image.hash);
             hash.update(image.len.to_be_bytes());
@@ -85,6 +89,7 @@ impl Parameters {
         Self {
             config,
             medium,
+            cartridge,
             geometry,
             tables,
             fingerprint,
@@ -115,6 +120,10 @@ impl Parameters {
                 IdentityField {
                     name: "Exact table",
                     bytes: &self.tables.to_be_bytes(),
+                },
+                IdentityField {
+                    name: "cartridge type",
+                    bytes: &self.cartridge.type_id().to_be_bytes(),
                 },
             ],
             manifest: &self.medium,
@@ -258,6 +267,8 @@ pub struct Scalars {
     inputs: Inputs,
     #[id(8)]
     output: OutputState,
+    #[id(9)]
+    mapper: MapperState,
 }
 
 macro_rules! instances {
@@ -288,6 +299,7 @@ macro_rules! instances {
         $visit!(pia, PiaState, PIA_PATH, Pia::CHUNK, Pia::VERSION);
         $visit!(inputs, Inputs, [6, 0, 0, 0], *b"A8IO", 1_u16);
         $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
+        $visit!(mapper, MapperState, [8, 0, 0, 0], *b"A8CT", 1_u16);
     };
 }
 
@@ -326,6 +338,7 @@ impl Machine {
             pia,
             inputs: self.inputs,
             output: self.output,
+            mapper: MapperState::capture(self.board.primary()),
         }
     }
 }
@@ -346,6 +359,7 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &Scalars) {
+        s.mapper.restore(self.board.primary_mut());
         self.board.pia_mut().load_scalars(&s.pia);
         self.board
             .restore_state(s.board.pins)
@@ -364,8 +378,7 @@ impl Stateful for Machine {
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let profile = params.config.profile;
         s.board.pins.validate()?;
-        let claims = s.board.pins.claims();
-        if claims.rd4 || claims.rd5 {
+        if s.board.pins.claims() != s.mapper.claims(params.cartridge)? {
             return Err(StateError::InvalidScalar);
         }
         Cpu::<Sally>::validate(&s.cpu, &())?;

@@ -17,7 +17,7 @@ top-a8 = { path = "../top-a8" }
 top-antic = { path = "../top-antic" }
 top-audio = { path = "../top-audio" }
 top-bus = { path = "../top-bus" }
-top-cart = { path = "../top-cart" }
+top-cart = { path = "../top-cart", features = ["identify"] }
 top-core = { path = "../top-core", default-features = false }
 top-gtia = { path = "../top-gtia" }
 top-pia = { path = "../top-pia" }

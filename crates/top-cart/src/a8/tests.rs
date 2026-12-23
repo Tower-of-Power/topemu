@@ -303,6 +303,44 @@ fn atrax_reorders_addresses_and_data() {
     assert_eq!(decoded.claims(), Claims::NONE);
 }
 
+#[test]
+fn every_scheme_round_trips_its_reachable_mapper_latches() {
+    for &scheme in Scheme::ALL {
+        let mut active = cart(scheme);
+        let mut restored = cart(scheme);
+        let check = |active: &Cartridge, restored: &mut Cartridge| {
+            let latch = active.mapper_latch();
+            restored.restore_mapper_latch(latch).unwrap();
+            assert_eq!(restored.mapper_latch(), latch);
+            assert_eq!(scheme.mapper_claims(latch), Ok(active.claims()));
+            assert_eq!(restored.claims(), active.claims());
+            for address in [0x8000, 0x9fff, 0xa000, 0xb000, 0xbfff, 0xd500] {
+                assert_eq!(restored.peek(address), active.peek(address), "{scheme:?}");
+            }
+        };
+        check(&active, &mut restored);
+        for offset in 0..=u8::MAX {
+            let access = edge(0xd500 | u16::from(offset));
+            active.write(access, offset);
+            check(&active, &mut restored);
+            active.read(access);
+            check(&active, &mut restored);
+        }
+        let latch = restored.mapper_latch();
+        assert_eq!(
+            restored.restore_mapper_latch(u8::MAX),
+            if scheme == Scheme::SwitchableXegs1024 {
+                Ok(())
+            } else {
+                Err(top_state::StateError::InvalidScalar)
+            }
+        );
+        if scheme != Scheme::SwitchableXegs1024 {
+            assert_eq!(restored.mapper_latch(), latch);
+        }
+    }
+}
+
 #[cfg(feature = "identify")]
 mod resolver {
     use super::super::{
@@ -327,10 +365,7 @@ mod resolver {
 
     #[test]
     fn every_tier_one_id_resolves_with_exact_geometry() {
-        for &scheme in Scheme::ALL.iter().filter(|scheme| {
-            scheme.cart_type() <= 76
-                && !matches!(scheme.cart_type(), 47 | 50..=52 | 61 | 62 | 65 | 66)
-        }) {
+        for &scheme in Scheme::ALL {
             let payload = vec![0; scheme.geometry().bytes];
             let image = headered(scheme.cart_type(), &payload);
             let resolved = resolve(&image, None, &[]).unwrap();

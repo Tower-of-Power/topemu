@@ -68,6 +68,7 @@ pub enum FirmwareRole {
 /// Board-level launch errors after content resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchError {
+    Cartridge(top_cart::a8::CartridgeError),
     UnsupportedModel,
     InvalidRamProfile {
         model: Model,
@@ -86,6 +87,7 @@ pub enum LaunchError {
 impl fmt::Display for LaunchError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cartridge(error) => fmt::Display::fmt(error, out),
             Self::UnsupportedModel => out.write_str("unsupported Atari XEGS model"),
             Self::InvalidRamProfile { model, kib } => {
                 write!(out, "{model:?} does not support {kib} KiB RAM")
@@ -103,7 +105,14 @@ impl fmt::Display for LaunchError {
     }
 }
 
-impl core::error::Error for LaunchError {}
+impl core::error::Error for LaunchError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Cartridge(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResetCircuit {

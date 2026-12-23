@@ -8,3 +8,6 @@
 # Timestamped console inputs and pending reset. NTSC/PAL native GTIA and PCM continuation.
 4138494f 1 ee7cee4875e19732
 41384156 1 e343c21d59246cea
+
+# XEGS primary cartridge mapper latch (ADR-0039).
+41384354 1 62417055c6e34ee5

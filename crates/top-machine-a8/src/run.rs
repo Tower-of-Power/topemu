@@ -59,7 +59,28 @@ impl A8 {
         rom: RomImages,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(config, rom).map_err(PowerOnError::Launch)?;
+        Self::from_machine(Machine::new(config, rom), instance)
+    }
+
+    /// Power on a resolved cartridge launch at local tick zero.
+    ///
+    /// # Errors
+    /// Refuses incompatible firmware or cartridge geometry, or a state layout
+    /// the kernel cannot represent.
+    pub fn power_on_with_cartridge(
+        config: Config,
+        rom: RomImages,
+        cartridge: &top_cart::a8::Resolution<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::from_machine(Machine::with_cartridge(config, rom, cartridge), instance)
+    }
+
+    fn from_machine(
+        machine: Result<Machine, LaunchError>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let machine = machine.map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::md(0));
