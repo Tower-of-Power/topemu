@@ -9,7 +9,7 @@ use std::{
 use top_core::cartridge::gb::{self, Image, Options, PreferredModel};
 use top_core::{
     System,
-    gb::{BootSource, DurableImport, GbConfig, GbProfile},
+    gb::{BootSource, DurableImport, GbConfig, GbExt, GbProfile},
 };
 use top_session::{GbSession, WriteAck};
 

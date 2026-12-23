@@ -18,9 +18,9 @@ use core::ops::RangeInclusive;
 use top_core::{
     System, Time,
     gb::{
-        Gb, GbAccessKind, GbArmedStep, GbBankedAddress, GbCollectorFlags, GbMemoryRegion,
-        GbMutationError, GbObservedEvent, GbSharedObserver, GbStepGoal, GbStopHit, GbStopReason,
-        GbWatchRule, Sm83Registers,
+        Gb, GbAccessKind, GbArmedStep, GbBankedAddress, GbCollectorFlags, GbDebugExt, GbExt,
+        GbMemoryRegion, GbMutationError, GbObservedEvent, GbSharedObserver, GbStepGoal, GbStopHit,
+        GbStopReason, GbWatchRule, Sm83Registers,
     },
 };
 use top_host_api::{

@@ -7,7 +7,7 @@ use top_bus::av::{FrameSink, PixelCode, Span};
 use top_core::{
     Play, RunOutcome, System,
     gb::{
-        BootSource, Gb,
+        BootSource, Gb, GbExt,
         sgb::{SgbClock, SgbCoreDevice, SgbSignal, SgbSink, SgbStamp},
     },
 };

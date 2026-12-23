@@ -12,7 +12,7 @@ use sha1::{Digest, Sha1};
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System, TableKind,
     Time,
-    gb::{BootSource, Gb, GbConfig, GbProfile},
+    gb::{BootSource, Gb, GbConfig, GbExt, GbProfile},
 };
 use top_time::GbTimebase;
 

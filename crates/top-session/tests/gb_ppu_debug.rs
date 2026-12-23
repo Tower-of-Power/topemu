@@ -2,7 +2,7 @@
 //! Integration coverage for the read-only Game Boy PPU probe (#826).
 
 use core::num::NonZeroU64;
-use top_core::gb::GbConfig;
+use top_core::gb::{GbConfig, GbExt};
 use top_host_api::{DebugError, Probe, Time};
 use top_session::GbSession;
 

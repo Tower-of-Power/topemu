@@ -10,8 +10,8 @@ use alloc::{vec, vec::Vec};
 use top_core::{
     System,
     gb::{
-        Gb, GbBankedAddress, GbMemoryRegion, GbObservedEvent, MapperKind, Sm83CycleKind,
-        Sm83CycleRole,
+        Gb, GbBankedAddress, GbDebugExt, GbExt, GbMemoryRegion, GbObservedEvent, MapperKind,
+        Sm83CycleKind, Sm83CycleRole,
     },
 };
 use top_host_api::{

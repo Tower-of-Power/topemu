@@ -7,8 +7,8 @@ use alloc::{string::String, vec::Vec};
 use top_core::{
     av::{FieldPrefix, FieldWriter, FrameSink, PcmBatch, PixelCode, Span},
     gb::{
-        GbCollectorFlags, GbDebugOutcome, GbFrameWorkspace, GbMemoryRegion, GbObservedEvent,
-        GbRetain,
+        GbCollectorFlags, GbDebugExt, GbDebugOutcome, GbExt, GbFrameWorkspace, GbMemoryRegion,
+        GbObservedEvent, GbRetain,
     },
 };
 use top_host_api::{

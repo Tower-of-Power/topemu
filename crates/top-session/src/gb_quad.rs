@@ -4,7 +4,10 @@
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt::Write as _, num::NonZeroU64};
 
-pub use top_core::gb::dmg07::{Dmg07Options, GbQuad, GbQuadSeat};
+pub use top_core::gb::{
+    GbQuadExt,
+    dmg07::{Dmg07Options, GbQuad, GbQuadSeat},
+};
 use top_core::{
     Play, RunOutcome as CoreOutcome, System,
     av::{self, PixelCode},

@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use top_core::{
     SubmitError,
-    gb::{BARCODE_DIGITS, SONAR_MAX_PROFILE_BYTES, valid_barcode_digits},
+    gb::{BARCODE_DIGITS, GbExt, SONAR_MAX_PROFILE_BYTES, valid_barcode_digits},
 };
 use top_host_api::{EventError, Time};
 
@@ -212,7 +212,7 @@ impl GbSession {
     /// Whether the standalone Barcode Boy serial endpoint is currently attached.
     #[must_use]
     pub const fn barcode_boy_attached(&self) -> bool {
-        self.system.gb_barcode_boy_attached()
+        self.system.machine().barcode_boy().is_attached()
     }
 
     /// Submit a Barcode Boy 13-digit ASCII swipe event through the session gate.

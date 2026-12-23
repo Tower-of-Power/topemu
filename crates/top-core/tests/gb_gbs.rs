@@ -5,7 +5,7 @@ use std::{env, ffi::OsStr, fs, num::NonZeroU64, path::Path, process::Command};
 
 use sha2::{Digest, Sha256};
 use top_core::gb::{
-    GbProfile,
+    GbExt, GbProfile,
     gbs::{GbsError, GbsFile, GbsFrame, GbsPlayer, PCM_RATE},
 };
 use top_time::GbTimebase;

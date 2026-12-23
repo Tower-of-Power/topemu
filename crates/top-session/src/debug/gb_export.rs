@@ -2,7 +2,10 @@
 //! Session glue for Game Boy CDL-guided RGBDS source export (`#844`).
 
 use alloc::{string::String, vec::Vec};
-use top_core::{System, gb::Gb};
+use top_core::{
+    System,
+    gb::{Gb, GbExt},
+};
 use top_host_api::{CdlFlags, DebugError};
 use top_probe::{gb_export::export_rgbds, gb_symbols::GbSymbols};
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
+use top_core::gb::GbExt;
 use top_host_api::{EventError, HostEventKind, StateContext, StateError, Time};
 
 use super::{GbPeripheralMovieEntry, GbSession};
