@@ -10,9 +10,8 @@ use top_state::Pod;
 
 use super::{
     PceButtons, PceController, PceDevice, PceDeviceInput, PcePad3Switch, PcePad6Mode, PceTurbo,
-    mouse,
+    QUEUE, mouse,
 };
-use crate::pce::board::QUEUE;
 
 const SEL: u8 = 1;
 const CLR: u8 = 2;
@@ -29,7 +28,7 @@ const PAD6: u8 = 5;
 /// One slot's device, switches and protocol position. A field the fitted
 /// device does not have stays zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(crate) struct SlotState {
+pub struct SlotState {
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -145,7 +144,7 @@ impl SlotState {
 
 /// A queued host change, encoded as fixed scalars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(crate) struct PortEvent {
+pub struct PortEvent {
     #[id(1)]
     pub tick: u64,
     #[id(2)]
@@ -211,7 +210,7 @@ impl PortEvent {
 
 /// The whole socket when it holds anything but the CORE1 pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(crate) struct PortState {
+pub struct PortState {
     /// [`PceController::code`], or zero in the unused default.
     #[id(1)]
     pub topology: u8,

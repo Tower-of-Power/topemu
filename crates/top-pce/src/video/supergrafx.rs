@@ -13,19 +13,19 @@ use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
 use super::VdcImage;
 
-pub(in crate::pce) const VDC1_PATH: [u8; 4] = *b"VDC1";
-pub(in crate::pce) const VPC_PATH: [u8; 4] = *b"VPC0";
-pub(in crate::pce) const VRAM1: MemId = MemId {
+pub const VDC1_PATH: [u8; 4] = *b"VDC1";
+pub const VPC_PATH: [u8; 4] = *b"VPC0";
+pub const VRAM1: MemId = MemId {
     path: VDC1_PATH,
     key: 1,
 };
-pub(in crate::pce) const SATB1: MemId = MemId {
+pub const SATB1: MemId = MemId {
     path: VDC1_PATH,
     key: 2,
 };
 
 #[derive(Clone, Copy, Pod)]
-pub(in crate::pce) struct SavedSecondary {
+pub struct SavedSecondary {
     #[id(1)]
     pub vdc1: VdcImage,
     #[id(2)]
@@ -41,7 +41,7 @@ impl Default for SavedSecondary {
     }
 }
 
-pub(in crate::pce) struct Secondary {
+pub struct Secondary {
     pub vdc: Vdc,
     pub vpc: Vpc,
     pub vram: MemBlock,

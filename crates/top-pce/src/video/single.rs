@@ -2,7 +2,7 @@
 //! Shared VDC/VCE board wiring, native video and state blocks (ADR-0033).
 
 use top_bus::{
-    av::{FrameSink, PixelCode, SourceId, Span},
+    av::{FrameSink, PceLdLine, PixelCode, SourceId, Span},
     pce_observe::StorageByte,
 };
 use top_huc6270::{
@@ -17,30 +17,30 @@ use super::{
     Port,
     supergrafx::{SavedSecondary, Secondary},
 };
-use crate::pce::decode::{PortRead, PortWrite};
+use crate::port::{PortRead, PortWrite};
 
 const LINE_CLOCKS: u64 = Grid::LINE / Grid::MASTER;
 /// Dots clocked together at most.
 const DOT_RUN: usize = 256;
 const _: () = assert!(LINE_CLOCKS == top_huc6270::vce::MASTER_CLOCKS_PER_LINE as u64);
 
-pub(in crate::pce) const VDC_PATH: [u8; 4] = *b"VDC0";
-pub(in crate::pce) const VCE_PATH: [u8; 4] = *b"VCE0";
-pub(in crate::pce) const VRAM: MemId = MemId {
+pub const VDC_PATH: [u8; 4] = *b"VDC0";
+pub const VCE_PATH: [u8; 4] = *b"VCE0";
+pub const VRAM: MemId = MemId {
     path: VDC_PATH,
     key: 1,
 };
-pub(in crate::pce) const SATB: MemId = MemId {
+pub const SATB: MemId = MemId {
     path: VDC_PATH,
     key: 2,
 };
-pub(in crate::pce) const PALETTE: MemId = MemId {
+pub const PALETTE: MemId = MemId {
     path: VCE_PATH,
     key: 1,
 };
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::pce) struct Clock {
+pub struct Clock {
     epoch: u64,
     field_base: u64,
 }
@@ -63,10 +63,10 @@ impl Pod for Clock {
     }
 }
 
-pub(in crate::pce) type VdcImage = [u8; Vdc::SCALAR_BYTES];
+pub type VdcImage = [u8; Vdc::SCALAR_BYTES];
 
 #[derive(Clone, Copy)]
-pub(in crate::pce) struct VceImage([u8; Vce::SCALAR_BYTES]);
+pub struct VceImage([u8; Vce::SCALAR_BYTES]);
 
 impl Default for VceImage {
     fn default() -> Self {
@@ -93,7 +93,7 @@ impl Pod for VceImage {
 }
 
 #[derive(Clone, Copy, Pod)]
-pub(in crate::pce) struct Saved {
+pub struct Saved {
     #[id(1)]
     pub clock: Clock,
     #[id(2)]
@@ -157,7 +157,7 @@ impl Saved {
     }
 }
 
-pub(in crate::pce) struct Fitted {
+pub struct Fitted {
     pub vdc: Vdc,
     pub vce: Vce,
     pub secondary: Option<Secondary>,
@@ -241,7 +241,7 @@ impl Fitted {
     pub fn sync(&mut self, cut: u64, sink: &mut dyn FrameSink) {
         while self.active < cut {
             if !self.clock_dots(cut, sink) {
-                self.edge(self.active, sink, false, None);
+                self.edge(self.active, sink, false, None::<fn(u16) -> PceLdLine>);
             }
         }
         self.catch_up(cut);
@@ -477,7 +477,7 @@ impl Fitted {
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
-        pac: Option<&mut crate::pce::ld::Pac>,
+        ld: Option<impl FnOnce(u16) -> PceLdLine>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
         self.catch_up(at);
         let edge = self.vce.advance();
@@ -505,9 +505,9 @@ impl Fitted {
                 .map(|(first, second_pixel)| second.vpc.clock_dot(first, second_pixel));
             secondary_status = status;
         }
-        let ld = pac.is_some();
-        if let Some(pac) = pac.filter(|_| edge.raster.h == 0) {
-            let mix = pac.line(edge.raster.line);
+        let picture = ld.is_some();
+        if let Some(line) = ld.filter(|_| edge.raster.h == 0) {
+            let mix = line(edge.raster.line);
             if sink.wants_pixels() {
                 sink.pce_ld_line(edge.raster.line, mix);
             }
@@ -522,7 +522,7 @@ impl Fitted {
                 period: u64::from(dot.period) * Grid::MASTER,
             };
             let code = PixelCode(SourceId::PceVce.pixel_tag() | dot.code);
-            if ld {
+            if picture {
                 let class = match pixel.layer() {
                     Layer::Sprite { .. } => 0,
                     Layer::Background => 1,

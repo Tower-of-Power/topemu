@@ -42,6 +42,7 @@ top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
+top-pce = { path = "../top-pce" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
