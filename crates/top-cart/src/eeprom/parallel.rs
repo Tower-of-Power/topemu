@@ -111,7 +111,7 @@ impl Serial {
             && self.dirty != 0
             && self.dirty >> PAGE == 0
             && u32::from(self.base) < CAPACITY
-            && self.base.is_multiple_of(PAGE)
+            && self.base % PAGE == 0
             && self
                 .staged
                 .iter()
@@ -180,6 +180,8 @@ mod tests {
 
     use super::*;
 
+    type Forgery = (&'static str, fn(&mut Serial));
+
     #[test]
     fn validation_takes_reachable_pages_only() {
         let mut mem = MemBlock::new(
@@ -196,7 +198,7 @@ mod tests {
         assert!(page.valid_page(1000));
         assert!(page.load_byte(0x26, 0, 100, 1000, &mut mem));
         assert!(page.valid_page(1000));
-        let forgeries: [(&str, fn(&mut Serial)); 9] = [
+        let forgeries: [Forgery; 9] = [
             ("idle", |p| p.deadline = None),
             ("early", |p| p.deadline = Some(1999)),
             ("empty", |p| p.dirty = 0),

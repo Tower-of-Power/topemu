@@ -749,6 +749,7 @@
 //! [U-0263]: archived source
 //! [U-0265]: archived source
 //! [U-0266]: archived source
+//!
 //! [U-3630]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-3630-md-parallel-eeprom-write-cycle.md
 
 use core::num::NonZeroU32;

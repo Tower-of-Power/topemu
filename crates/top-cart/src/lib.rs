@@ -595,32 +595,7 @@ impl Cartridge {
         let (config, rom) = CartConfig::prepare(board, image)?;
         let psram_bytes = board.psram_bytes.map(|bytes| bytes.get() as usize);
         let id = |key| MemId { path, key };
-        let save = match board.save {
-            Save::None if matches!(board.mapper, Mapper::PierSolar { .. }) => {
-                let mut block = MemBlock::new(id(2), MemClass::Durable, pier_spi::CAPACITY);
-                let _ = block.fill(0, block.len(), 0xff);
-                Some(block)
-            }
-            Save::None | Save::Flash(_) => None,
-            Save::Parallel(p) => {
-                let class = if p.retained {
-                    MemClass::Durable
-                } else {
-                    MemClass::Volatile
-                };
-                let mut block = MemBlock::new(id(2), class, p.bytes as usize);
-                if p.kind == ParallelKind::ParallelEeprom {
-                    let _ = block.fill(0, block.len(), 0xff);
-                }
-                Some(block)
-            }
-            Save::Eeprom(e) => {
-                let mut block =
-                    MemBlock::new(id(2), MemClass::Durable, usize::from(e.part.capacity()));
-                let _ = block.fill(0, block.len(), 0xff);
-                Some(block)
-            }
-        };
+        let save = save_memory(board, id(2));
         let (save, xband_sram) = if board.mapper == Mapper::Xband {
             match save.map(xband_asic::Sram::from_block) {
                 Some(Ok(sram)) => (None, Some(sram)),
@@ -2027,6 +2002,35 @@ fn device_window(board: Board) -> core::ops::Range<u32> {
         // Every supported serial wiring leaves the first 2 MiB to ROM.
         Save::Eeprom(_) => 0x20_0000..APERTURE,
         Save::Flash(_) => 0..APERTURE,
+    }
+}
+
+/// The memory of the board's own save device, erased where the part is an EEPROM.
+fn save_memory(board: Board, id: MemId) -> Option<MemBlock> {
+    match board.save {
+        Save::None if matches!(board.mapper, Mapper::PierSolar { .. }) => {
+            let mut block = MemBlock::new(id, MemClass::Durable, pier_spi::CAPACITY);
+            let _ = block.fill(0, block.len(), 0xff);
+            Some(block)
+        }
+        Save::None | Save::Flash(_) => None,
+        Save::Parallel(p) => {
+            let class = if p.retained {
+                MemClass::Durable
+            } else {
+                MemClass::Volatile
+            };
+            let mut block = MemBlock::new(id, class, p.bytes as usize);
+            if p.kind == ParallelKind::ParallelEeprom {
+                let _ = block.fill(0, block.len(), 0xff);
+            }
+            Some(block)
+        }
+        Save::Eeprom(e) => {
+            let mut block = MemBlock::new(id, MemClass::Durable, usize::from(e.part.capacity()));
+            let _ = block.fill(0, block.len(), 0xff);
+            Some(block)
+        }
     }
 }
 
