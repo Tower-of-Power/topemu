@@ -6,12 +6,12 @@ fn screenshot_action_saves_the_native_md_pixels() {
     let mut pc = 0x200;
     for (address, value) in [
         (0xc0_0004_u32, 0x8104_u16), // Mode 5, display off
-        (0xc0_0004, 0x8c81),        // H40
-        (0xc0_0004, 0xc002),        // CRAM write, palette entry 1
+        (0xc0_0004, 0x8c81),         // H40
+        (0xc0_0004, 0xc002),         // CRAM write, palette entry 1
         (0xc0_0004, 0x0000),
-        (0xc0_0000, 0x000e),        // Red
-        (0xc0_0004, 0x8701),        // Use palette entry 1 as backdrop
-        (0xc0_0004, 0x8144),        // Display on
+        (0xc0_0000, 0x000e), // Red
+        (0xc0_0004, 0x8701), // Use palette entry 1 as backdrop
+        (0xc0_0004, 0x8144), // Display on
     ] {
         cart[pc..pc + 2].copy_from_slice(&0x33fc_u16.to_be_bytes()); // move.w #imm,abs.l
         cart[pc + 2..pc + 4].copy_from_slice(&value.to_be_bytes());
@@ -39,7 +39,9 @@ fn screenshot_action_saves_the_native_md_pixels() {
         vec![],
         |_| {},
     );
-    app.presenter.draw(size, None, ui, Vsync::Off, None, None).unwrap();
+    app.presenter
+        .draw(size, None, ui, Vsync::Off, None, None)
+        .unwrap();
     let f12 = [true, false].map(|pressed| top_ui::UiEvent::Key {
         key: top_ui::Key::F12,
         physical_key: None,
@@ -52,7 +54,9 @@ fn screenshot_action_saves_the_native_md_pixels() {
     app.game_command(commands[0]).unwrap();
 
     let saved = fs::File::open(app.screenshot_file.as_ref().unwrap()).unwrap();
-    let mut reader = png::Decoder::new(io::BufReader::new(saved)).read_info().unwrap();
+    let mut reader = png::Decoder::new(io::BufReader::new(saved))
+        .read_info()
+        .unwrap();
     let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut rgb).unwrap();
     let picture = app.presenter.picture.as_ref().unwrap();
@@ -73,11 +77,18 @@ fn screenshot_action_saves_the_native_md_pixels() {
         for x in 0..info.width {
             let offset = (y * source.pitch + (left + x * dots_per_pixel) * 4) as usize;
             let [_, r, g, b] =
-                u32::from_ne_bytes(source.pixels[offset..offset + 4].try_into().unwrap()).to_be_bytes();
+                u32::from_ne_bytes(source.pixels[offset..offset + 4].try_into().unwrap())
+                    .to_be_bytes();
             expected.extend([r, g, b]);
         }
     }
-    assert!(expected.as_chunks::<3>().0.iter().any(|&[r, g, b]| r > g && r > b));
+    assert!(
+        expected
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|&[r, g, b]| r > g && r > b)
+    );
     assert_eq!(rgb, expected);
     app.close().unwrap();
 }
@@ -152,8 +163,14 @@ fn a_system_shader_edit_refreshes_only_a_running_game_of_that_system() {
     );
     assert_eq!(app.shader, Some("scanlines"));
 
-    for other in [System::NeoGeoCd, System::X32Cd, System::S32x, System::MegaCd] {
-        app.apply(global(shader_key(other), Some("scale4x"))).unwrap();
+    for other in [
+        System::NeoGeoCd,
+        System::X32Cd,
+        System::S32x,
+        System::MegaCd,
+    ] {
+        app.apply(global(shader_key(other), Some("scale4x")))
+            .unwrap();
         assert_eq!(app.shader, Some("scanlines"), "{other:?}");
     }
     app.apply(global(md, Some("scale2x"))).unwrap();
@@ -165,7 +182,9 @@ fn a_system_shader_edit_refreshes_only_a_running_game_of_that_system() {
     app.apply(per_game(Some("scale4x"))).unwrap();
     assert_eq!(app.shader, Some("scale4x"));
     assert_eq!(
-        app.config.settings.game_options[&key].get(SHADER_KEY).map(String::as_str),
+        app.config.settings.game_options[&key]
+            .get(SHADER_KEY)
+            .map(String::as_str),
         Some("scale4x")
     );
     app.apply(global(md, Some("scale2x"))).unwrap();
@@ -178,7 +197,11 @@ fn a_system_shader_edit_refreshes_only_a_running_game_of_that_system() {
     app.apply(global(md, None)).unwrap();
     assert_eq!(app.shader, Some("scanlines"));
     assert_eq!(
-        app.config.settings.options.get(SHADER_KEY).map(String::as_str),
+        app.config
+            .settings
+            .options
+            .get(SHADER_KEY)
+            .map(String::as_str),
         Some("scanlines"),
         "no migration pass rewrites the legacy entry"
     );
@@ -243,14 +266,23 @@ fn game_only_defers_desktop_dialogs_without_capturing_input() {
     command(&mut game(&mut app).core, Command::Pause);
     for label in ["View", "Hide interface (for capture)"] {
         let (frame, _) = pass(&mut app, vec![]);
-        let target_node = frame.accessibility.unwrap().nodes.into_iter()
-            .find(|(_, node)| node.label() == Some(label)).unwrap().0;
-        pass(&mut app, vec![top_ui::UiEvent::Accessibility(ActionRequest {
-            action: Action::Click,
-            target_node,
-            target_tree: TreeId::ROOT,
-            data: None,
-        })]);
+        let target_node = frame
+            .accessibility
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap()
+            .0;
+        pass(
+            &mut app,
+            vec![top_ui::UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })],
+        );
     }
     app.about();
     let (frame, _) = pass(&mut app, vec![]);
@@ -457,7 +489,7 @@ fn input_pumped_after_a_swap_reaches_the_very_next_field() {
         assert_eq!(input.latched(), before, "latched before the pump");
 
         input.publish(pump);
-        app.release_present();
+        app.release_present(&[]);
         assert!(!app.holds_present());
         let acknowledged = ticket;
         ticket = next_ticket(&mut app);
@@ -467,7 +499,7 @@ fn input_pumped_after_a_swap_reaches_the_very_next_field() {
 
         // Nothing is left to release, and a second acknowledgement of the
         // same picture does not start a field.
-        app.release_present();
+        app.release_present(&[]);
         game(&mut app)
             .core
             .runtime
@@ -483,7 +515,7 @@ fn input_pumped_after_a_swap_reaches_the_very_next_field() {
     // Quitting with the core parked on a held picture still closes it.
     app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
     app.close().unwrap();
-    app.release_present();
+    app.release_present(&[]);
 }
 
 #[test]
@@ -507,14 +539,14 @@ fn a_held_present_never_stalls_the_core_or_reaches_another_game() {
     app.set_refresh(Some(TEST_REFRESH)).unwrap();
     let ticket = next_ticket(&mut app);
     let parked = input.latched();
-    app.release_present();
+    app.release_present(&[]);
     barrier(&mut app);
     assert_eq!(input.latched(), parked);
 
     // A pause between the swap and the pump, then a resume after it.
     app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
     command(&mut game(&mut app).core, Command::Pause);
-    app.release_present();
+    app.release_present(&[]);
     command(&mut game(&mut app).core, Command::Resume);
     let ticket = next_ticket(&mut app);
     // Both between the swap and the pump.
@@ -522,7 +554,7 @@ fn a_held_present_never_stalls_the_core_or_reaches_another_game() {
     command(&mut game(&mut app).core, Command::Pause);
     command(&mut game(&mut app).core, Command::Resume);
     let ticket = next_ticket(&mut app);
-    app.release_present();
+    app.release_present(&[]);
 
     // Another game starts between the swap and the pump. Its own first
     // ticket is not the one that was held.
@@ -531,11 +563,11 @@ fn a_held_present_never_stalls_the_core_or_reaches_another_game() {
     app.set_refresh(Some(TEST_REFRESH)).unwrap();
     let ticket = next_ticket(&mut app);
     let parked = input.latched();
-    app.release_present();
+    app.release_present(&[]);
     barrier(&mut app);
     assert_eq!(input.latched(), parked);
     app.hold_present(Some(ticket), top_gfx::PresentFeedback::default());
-    app.release_present();
+    app.release_present(&[]);
     next_ticket(&mut app);
     assert_eq!(input.latched().len(), parked.len() + 1);
     app.close().unwrap();

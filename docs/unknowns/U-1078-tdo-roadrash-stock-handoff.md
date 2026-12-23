@@ -10,7 +10,7 @@ impact_note: "hardware confirmation open. [U-1039](U-1039-madam-sport.md) resolv
 
 - **System** — `tdo`
 - **Impact** — the Stage 2 contracts unblock the stock FZ-1 CD2 data-read smoke and the *Road Rash* handoff. The U-1039 Stage 2 SPORT fix also advances boot through the opening movie to the title. [U-1079] records the epoch 15 Milestone D pass after the PBUS timing fix.
-- **Source keys and contract** — CLIO specification (`crates/top-clio/src/lib.rs` §4 notes 12–15), CD drive specification (`crates/top-core/src/tdo/drive.rs` notes 1, 2, 3, 5, 9), board specification (`crates/top-core/src/tdo/board.rs` notes 4, 8), Epic #422 / Issue #715
+- **Source keys and contract** — CLIO specification (`crates/top-clio/src/lib.rs` §4 notes 12–15), CD drive specification (`crates/top-machine-tdo/src/drive.rs` notes 1, 2, 3, 5, 9), board specification (`crates/top-machine-tdo/src/board.rs` notes 4, 8), Epic #422 / Issue #715
 
 ## Question
 
@@ -41,7 +41,7 @@ Blocked on real hardware. Capture `SetExpCtl` readback across `WR_SEL` during an
 
 ## Current implementation choice
 
-Settled Stage 2 contracts are recorded in `crates/top-clio/src/lib.rs` §4 notes 12–15, `crates/top-core/src/tdo/drive.rs` notes 1, 2, 3, 5, 9, and `crates/top-core/src/tdo/board.rs` notes 4, 8:
+Settled Stage 2 contracts are recorded in `crates/top-clio/src/lib.rs` §4 notes 12–15, `crates/top-machine-tdo/src/drive.rs` notes 1, 2, 3, 5, 9, and `crates/top-machine-tdo/src/board.rs` notes 4, 8:
 1. `WR_SEL` grants `ARMCTL = 1` and clears `ARMCTLRQ = 0` immediately at the atomic beat boundary (whether DMA is idle or active), pausing any armed XBUS DMA cleanly without disarming or losing descriptor/`XFRCNT` progress until `ClrExpCtl` clears `ARMCTL = 0`.
 2. `SetExpCtl` bit 7 sets `ARMCTL = 1` / clears `ARMCTLRQ = 0`; `EXPRST` (bit 15) is level-latched (latching drive `MDAFF = 1` on `1 -> 0` release); `DMARST` (bit 14) pulses DMA flush while preserving `DMAWR` and reads back `EXPRST`; `DMAACT` (bit 10) is read-only and reads `1` whenever `DMAON == 1` or a DMA cycle is running (clearing once `DMAON == 0` and no cycle is active, held `0` during `EXPRST`/reset); DMA beats execute only when `ARMCTL == 0 && EXPRST == 0 && DMAON == 1 && DMAREQEN[20] == 1 && dipir_allows_dma`.
 3. `SOFTRES | CLRDIP` shifts `DPR == 1` latches to `0x4000 | dev`, clears `DPR == 0` latches to `0x0000` (erasing stale `OLDDPR`), and per official §3.22.1 resets CLIO's XBUS host registers including `DMAREQEN[20] = 0`.

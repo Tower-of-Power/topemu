@@ -63,7 +63,9 @@ mod shutdown;
 mod slots;
 mod soundtrack;
 mod starting;
+mod starting_two;
 mod tdo_nvram;
+mod variants;
 mod vdp;
 mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -131,6 +133,9 @@ struct Dialog {
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
+    /// The cartridge whose paired Mega CD disc is gone: the dialog offers to
+    /// search the library for the disc.
+    find_disc: Option<top_content::Source>,
     /// A file that is gone (UX-A5): the dialog offers Locate file… and,
     /// for an entry the library lists, Remove from library.
     missing_file: Option<MissingFile>,
@@ -173,6 +178,8 @@ struct MissingFile {
 /// after the pass.
 enum DialogOutcome {
     MegaCdRetry(top_content::Source),
+    /// Search the library for this cartridge's moved Mega CD disc.
+    FindDisc(top_content::Source),
     /// Pick where the missing file is now and open it from there.
     LocateFile(top_content::Source),
     /// Drop the missing file's entry from the library.
@@ -206,6 +213,7 @@ impl Dialog {
             failure: None,
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -222,6 +230,7 @@ impl Dialog {
             failure: Some(failure),
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -484,7 +493,7 @@ fn event_loop(
         // The core latches as soon as this arrives, so it follows the pump
         // that published the input of the last swap, and precedes every way
         // out of the pass.
-        app.release_present();
+        app.release_present(&batch.ui);
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
@@ -941,8 +950,15 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
-    /// The launch after `loading`: a session that has yet to report what it runs with.
+    /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
+    /// A launch that waits for `starting` and `starting_two`.
+    queued: Option<starting::Queued>,
+    /// `starting` for screen 2.
+    starting_two: Option<starting_two::StartingTwo>,
+    /// Whether `switch` waits for the session, as most tests want.
+    #[cfg(test)]
+    start_in_place: bool,
     /// Hung cores of closed games.
     left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
@@ -952,6 +968,7 @@ struct Desktop<I = SdlInput> {
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
     import: Option<disc::Import>,
+    disc_search: Option<disc::search::Search>,
     mdplus_failure: Option<mdplus::Failure>,
     mdplus_prompt: Option<mdplus::Prompt>,
     mdplus_import: Option<mdplus::Import>,
@@ -1222,12 +1239,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: None,
             loading: None,
             starting: None,
+            queued: None,
+            starting_two: None,
+            #[cfg(test)]
+            start_in_place: true,
             left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
             import: None,
+            disc_search: None,
             report_logs: diagnostics::ReportLogs::default(),
             disc_reports: HashMap::new(),
             mdplus_failure: None,
@@ -1455,6 +1477,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut changed = self.poll_config_save(self.clock.now());
         changed |= self.poll_load();
         changed |= self.poll_start();
+        changed |= self.poll_screen_two();
+        changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
@@ -1583,6 +1607,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         changed |= self.poll_disc();
+        changed |= self.poll_disc_search();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
@@ -1918,6 +1943,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
+            ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),

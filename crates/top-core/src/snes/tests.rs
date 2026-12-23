@@ -1262,6 +1262,37 @@ fn scope_latches_only_at_calibrated_dot_and_reports_button_edges() {
     assert_eq!(sys.with_machine(|m| m.read(0x4017)) & 3, 1);
 }
 
+/// The CPU of the fixture stops, so the fast path skips whole lines around the
+/// latch.
+#[test]
+fn play_fast_latches_a_light_gun_like_the_reference() {
+    use super::{SnesAvStage, SnesGunInput, SnesPeripheral};
+    for (kind, aim) in [
+        (SnesPeripheral::SuperScope, [34, 15]),
+        (SnesPeripheral::Justifier, [20, 12]),
+    ] {
+        let boot = || {
+            let mut sys = fixture(LOROM);
+            assert!(sys.snes_set_peripheral(1, kind));
+            let input = SnesGunInput {
+                aim: Some(aim),
+                buttons: 1,
+            };
+            assert!(sys.snes_gun(false, input));
+            sys
+        };
+        super::assert_play_matches_reference(boot, None);
+
+        let mut sys = boot();
+        let cut = Time::snes_master(20 * 1364);
+        assert_eq!(
+            SnesAvStage::new().run_to(&mut sys, cut, DebugRequest::default(), &mut ()),
+            StopOutcome::Reached(cut)
+        );
+        assert_gun_counters(&mut sys, 44, 12);
+    }
+}
+
 #[test]
 fn justifiers_alternate_gun_at_out0_falling_edge_and_obey_wrio() {
     use super::{SnesGunInput, SnesPeripheral};

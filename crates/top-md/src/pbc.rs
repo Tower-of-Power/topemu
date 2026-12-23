@@ -179,6 +179,8 @@ pub fn describe<W: top_state::Put>(w: &mut W) {
 pub struct Pbc {
     pub cart: sms::Cartridge,
     pub state: MemBlock,
+    /// The pad in both sockets at power-on. A later swap is an attachment
+    /// event and lives in the I/O chip's state, never here.
     pub pad: top_io::Accessory,
     pub pause: Received,
 }

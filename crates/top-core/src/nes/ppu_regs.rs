@@ -3,8 +3,8 @@
 //! `top-core::nes`'s `MemBlock` arenas (CIRAM, primary OAM, palette RAM) and
 //! closed [`NesBoard`] pin contract (`ADR-0029` §§4, 5.1, 6.1).
 
-use top_bus::av::FrameSink;
-use top_ppu::{Ppu, PpuBus, PpuRevision};
+use top_bus::av::{FrameSink, PixelCode};
+use top_ppu::{ExtraSprites, Ppu, PpuBus, PpuRevision};
 use top_state::{MemBlock, MemClass, MemId};
 use top_time::NesTimingProfile;
 
@@ -125,6 +125,31 @@ impl PpuRegs {
             m2_cycle,
         };
         Ppu::tick_dot(&mut self.state, rev, at_tick, &mut bus, sink)
+    }
+
+    /// Pixel of a sprite beyond the hardware limit at the dot about to run.
+    pub(crate) fn extra_sprite_pixel(
+        &self,
+        extra: &mut ExtraSprites,
+        timing: NesTimingProfile,
+    ) -> Option<PixelCode> {
+        extra.before_dot(&self.state, PpuRevision::from_timing(timing), |index| {
+            self.palette.get(index).unwrap_or(0)
+        })
+    }
+
+    /// Let `extra` follow the dot that just ran, reading OAM and the board
+    /// without side effects.
+    pub(crate) fn follow_extra_sprites(
+        &self,
+        extra: &mut ExtraSprites,
+        board: &impl NesBoardTrait,
+    ) {
+        extra.after_dot(
+            &self.state,
+            |index| self.oam.get(usize::from(index)).unwrap_or(0),
+            |addr| board.peek_sprite_pattern(addr, ciram_window(&self.ciram, addr)),
+        );
     }
 
     /// CPU read of a PPU register `$2000–$3FFF` (mirrored every 8 bytes).

@@ -28,8 +28,6 @@ pub enum OverlayProblem {
     NotAnOverlay,
     /// An overlay of a ROM.
     RomOverlay,
-    /// The `files` form, which this version cannot place on a disc.
-    FilesForm,
     /// The disc beneath is not one the overlay lists.
     OtherDisc {
         found: [u8; 32],
@@ -56,6 +54,48 @@ pub enum OverlayProblem {
     Overlap { sector: u32 },
     /// The overlays of one disc replace more than this version holds.
     TooLarge { limit: u64 },
+    /// The first track is not a Mode 1 data track (`files` form, as all of the
+    /// following).
+    NotMode1Track,
+    /// No ISO 9660 volume in the first track.
+    NoVolume,
+    /// A volume whose tables contradict themselves.
+    BadVolume,
+    /// `folder` is the last folder of the path that exists, empty for the
+    /// root, and `holds` the names in it.
+    NoSuchFile {
+        path: String,
+        folder: String,
+        holds: Vec<String>,
+    },
+    /// The path names a folder.
+    IsFolder { path: String },
+    /// Several files have this name, for instance versions of one file.
+    SameName { path: String },
+    /// A record of several extents, interleaved, associated or with an
+    /// extended attribute record.
+    NotPlainFile { path: String },
+    /// The file's extent does not lie in the first track.
+    OutsideTrack { path: String },
+    /// Part of the extent belongs to `other` too, or to the volume's own
+    /// tables.
+    SharedExtent { path: String, other: Option<String> },
+    /// An earlier table of this pack replaces the same file, perhaps under
+    /// another name.
+    ReplacedTwice { path: String },
+    /// `sector` would be rewritten and is not a clean Mode 1 sector (U-3802).
+    MarkedSector { path: String, sector: u32 },
+    NoRoom {
+        path: String,
+        /// Blocks needed beyond those of the original.
+        more: u64,
+        /// The longest run of free blocks. Absent if the file may not move.
+        longest: Option<u32>,
+        /// Bytes to remove so that the file fits.
+        excess: u64,
+    },
+    /// The file must move and the volume has a second directory tree.
+    SecondTree { path: String },
     /// The pack changed while it was being read.
     Changed,
     /// The result is not the one `result` names.
@@ -78,6 +118,7 @@ impl fmt::Display for OverlayError {
 }
 
 impl fmt::Display for OverlayProblem {
+    #[allow(clippy::too_many_lines)] // One message for each problem.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pack(error) => error.fmt(f),
@@ -86,9 +127,6 @@ impl fmt::Display for OverlayProblem {
                 "This is a graphics pack. It changes no disc and is not started with one.",
             ),
             Self::RomOverlay => f.write_str("This overlay is for a cartridge, not for a disc."),
-            Self::FilesForm => f.write_str(
-                "This version cannot replace files on a disc yet. Use the `sectors` form.",
-            ),
             Self::OtherDisc { found, listed } => {
                 write!(
                     f,
@@ -138,6 +176,79 @@ impl fmt::Display for OverlayProblem {
                 "The overlays of this disc replace more than {} MiB, the most this version holds.",
                 limit >> 20
             ),
+            Self::NotMode1Track => f.write_str(
+                "This disc does not keep its files in a Mode 1 first track. Use the `sectors` \
+                 form.",
+            ),
+            Self::NoVolume => f.write_str(
+                "This disc has no ISO 9660 file system in its first track. Use the `sectors` form.",
+            ),
+            Self::BadVolume => f.write_str(
+                "The file tables of this disc contradict themselves. Use the `sectors` form.",
+            ),
+            Self::NoSuchFile {
+                path,
+                folder,
+                holds,
+            } => no_such_file(f, path, folder, holds),
+            Self::IsFolder { path } => write!(f, "`{path}` is a folder, not a file."),
+            Self::SameName { path } => write!(
+                f,
+                "This disc has several files named `{path}`. Add the version, as in `{path};1`."
+            ),
+            Self::NotPlainFile { path } => write!(
+                f,
+                "`{path}` is stored in several pieces or with extra attributes. This version \
+                 cannot replace it; use the `sectors` form."
+            ),
+            Self::OutsideTrack { path } => write!(
+                f,
+                "`{path}` is not stored in the first track of this disc. Use the `sectors` form."
+            ),
+            Self::SharedExtent { path, other } => {
+                write!(f, "`{path}` shares part of its space with ")?;
+                match other {
+                    Some(other) => write!(f, "`{other}`")?,
+                    None => f.write_str("the disc's file tables")?,
+                }
+                f.write_str(". This version cannot replace it; use the `sectors` form.")
+            }
+            Self::ReplacedTwice { path } => write!(
+                f,
+                "`{path}` is replaced twice in this pack, perhaps under another name of the same \
+                 file."
+            ),
+            Self::MarkedSector { path, sector } => write!(
+                f,
+                "`{path}` cannot be replaced: sector {sector} would be rewritten, and its error \
+                 codes or address are not those of a clean Mode 1 sector, perhaps on purpose. Use \
+                 the `sectors` form with `mode = \"raw\"`."
+            ),
+            Self::NoRoom {
+                path,
+                more,
+                longest,
+                excess,
+            } => {
+                let plural = if *more == 1 { "" } else { "s" };
+                write!(
+                    f,
+                    "`{path}` needs {more} more block{plural} than the original"
+                )?;
+                match longest {
+                    Some(longest) => write!(
+                        f,
+                        ", and the longest run of free blocks on the disc is {longest}"
+                    )?,
+                    None => f.write_str(", and `place = \"in-place\"` keeps it where it is")?,
+                }
+                write!(f, ". Shorten the file by {excess} bytes.")
+            }
+            Self::SecondTree { path } => write!(
+                f,
+                "`{path}` no longer fits, and this disc has a second file table that would still \
+                 point at the old place. Make the file no longer than the original."
+            ),
             Self::Changed => f.write_str("The pack's files changed while they were being read."),
             Self::Result { found, expected } => write!(
                 f,
@@ -147,6 +258,32 @@ impl fmt::Display for OverlayProblem {
                 Hex(found)
             ),
         }
+    }
+}
+
+fn no_such_file(
+    f: &mut fmt::Formatter<'_>,
+    path: &str,
+    folder: &str,
+    holds: &[String],
+) -> fmt::Result {
+    /// Enough to find a typing error; a folder can hold thousands.
+    const NAMES: usize = 40;
+
+    write!(f, "`{path}` is not on this disc. ")?;
+    if folder.is_empty() {
+        f.write_str("The root folder holds: ")?;
+    } else {
+        write!(f, "The folder `{folder}` holds: ")?;
+    }
+    for (index, name) in holds.iter().take(NAMES).enumerate() {
+        let separator = if index == 0 { "" } else { ", " };
+        write!(f, "{separator}`{name}`")?;
+    }
+    match holds.len() {
+        0 => f.write_str("nothing."),
+        count if count > NAMES => write!(f, " and {} more.", count - NAMES),
+        _ => f.write_str("."),
     }
 }
 

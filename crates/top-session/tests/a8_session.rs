@@ -454,6 +454,100 @@ fn rejected_batch_leaves_both_queues_intact_and_attach_precedes_levels() {
     }
 }
 
+fn aim(tick: u64, x: u8, y: u8) -> HostEvent {
+    event(
+        tick,
+        a8::Input::LightGun(a8::LightGunInput {
+            port: 1,
+            x,
+            y,
+            offscreen: false,
+            trigger: true,
+        }),
+    )
+}
+
+/// PENH and PENV.
+fn pen(session: &A8Session) -> [u8; 2] {
+    [peek(session, 0xd40c), peek(session, 0xd40d)]
+}
+
+#[test]
+fn a_light_gun_latches_the_beam_alike_in_every_execution_form() {
+    let gun = [attach(151, 1, a8::Controller::LightGun), aim(151, 128, 128)];
+    let mut straight = session(VideoStandard::Ntsc);
+    let dark = pen(&straight);
+    let mut split = session(VideoStandard::Ntsc);
+    let mut observed = session(VideoStandard::Ntsc);
+    // Instrumented execution clocks GTIA one color at a time.
+    observed.inspect(Some(0xffff)).unwrap();
+    straight.begin_movie().unwrap();
+    for machine in [&mut straight, &mut split, &mut observed] {
+        machine.push_events(&gun).unwrap();
+    }
+
+    let first = frame(&mut straight);
+    // The background is lit, so the first aperture row, 130, qualifies.
+    assert_eq!(pen(&straight), [128 + 43, 130 / 2]);
+    assert_eq!(PortSet::device(&straight, 1), Some(3));
+    let saved = straight.save_bytes(FILE).unwrap();
+    assert_eq!(frame(&mut observed), first);
+    assert_eq!(observed.save_bytes(FILE).unwrap(), saved);
+    // Cut through the lit rows and the pulse, restoring at every cut.
+    for cut in (1..2_500_000).step_by(8_191) {
+        let (outcome, _) = run(&mut split, Some(cut), ExecutionPhase::Retained);
+        assert!(matches!(outcome, RunOutcome::Stopped(_)));
+        let mut here = split.checkpoint().unwrap();
+        split.restore_checkpoint(&mut here).unwrap();
+    }
+    assert_eq!(frame(&mut split), first);
+    assert_eq!(split.save_bytes(FILE).unwrap(), saved);
+
+    // The latch holds off screen, and follows a new aim into the next line.
+    let away = event(
+        straight.cut().edge,
+        a8::Input::LightGun(a8::LightGunInput {
+            port: 1,
+            x: 0,
+            y: 0,
+            offscreen: true,
+            trigger: false,
+        }),
+    );
+    straight.push_events(&[away]).unwrap();
+    frame(&mut straight);
+    assert_eq!(pen(&straight), [128 + 43, 130 / 2]);
+    let cut = straight.cut().edge;
+    straight.push_events(&[aim(cut, 200, 100)]).unwrap();
+    frame(&mut straight);
+    assert_eq!(pen(&straight), [200 + 43 - 228, 103 / 2]);
+    assert_ne!(pen(&straight), dark);
+
+    let movie = straight.finish_movie().unwrap().unwrap();
+    let mut replay = session(VideoStandard::Ntsc);
+    replay.start_movie(movie, false).unwrap();
+    for _ in 0..3 {
+        frame(&mut replay);
+    }
+    assert!(replay.movie_finished());
+    assert_eq!(
+        replay.save_bytes(FILE).unwrap(),
+        straight.save_bytes(FILE).unwrap()
+    );
+}
+
+#[test]
+fn an_aim_outside_the_picture_is_refused() {
+    let mut machine = session(VideoStandard::Ntsc);
+    let cut = machine.cut().edge;
+    for (x, y) in [(33, 128), (223, 128), (128, 7), (128, 249)] {
+        assert_eq!(
+            machine.push_events(&[aim(cut, x, y)]),
+            Err(A8EventError::Unsupported)
+        );
+    }
+}
+
 #[test]
 fn replay_reproduces_reset_power_cycle_and_event_admission_after_a_split() {
     let mut record = session(VideoStandard::Ntsc);
