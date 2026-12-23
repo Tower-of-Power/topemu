@@ -249,12 +249,6 @@ impl GbSession {
         Ok(())
     }
 
-    /// The enabled cheat patches.
-    #[must_use]
-    pub const fn cheats(&self) -> &top_cheats::Patches {
-        &self.cheats
-    }
-
     /// The epoch retained by the normalized RTC input timeline.
     #[must_use]
     pub fn rtc_anchor(&self) -> Option<u64> {
