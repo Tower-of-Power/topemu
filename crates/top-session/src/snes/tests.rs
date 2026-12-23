@@ -9,7 +9,8 @@
 //! - SNES Game Genie (24-bit logical read with mirrors and DMA) and PAR
 //!   (WRAM, mirrors, SRAM, and unsupported target rejection);
 //! - ADR-0005 claim gates (`Verify`, `Hardcore`, `Ranked` refusing `OpenIpl`
-//!   and machine-altering options).
+//!   and machine-altering options);
+//! - the live debugger: stops inside a field, steps, logs, edits and claims.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -21,10 +22,12 @@ use top_core::snes::{
     snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
-    AchievementConsole, AchievementMemory, AudioSink, CoreSession, DebugError, Effect, EffectSink,
-    EnhancementClass, EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PcmBatch,
-    PortSet, ResetKind, RunControl, RunOutcome, StateContext, StateError, StateSource, Time,
-    VideoOut,
+    AccessKind, AccessPhase, AccessSpace, AchievementConsole, AchievementMemory, AudioSink,
+    CdlConfig, CoreSession, DebugError, Effect, EffectSink, EnhancementClass, EventError,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet,
+    ResetKind, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, StateContext, StateError,
+    StateSource, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    snes::{CPU, LOGICAL, ROM, WRAM},
 };
 
 use crate::{
@@ -1431,4 +1434,278 @@ fn snes_xband_separate_saves_and_live_keyboard_events() {
         .unwrap();
     assert_eq!(PortSet::device(&session, 1), Some(SNES_XBAND_KEYBOARD));
     assert!(session.xband_keyboard_attached());
+}
+
+fn debugger_session() -> SnesSession {
+    boot_session(
+        Board::Ntsc3Chip213,
+        LOROM,
+        all_devices_lorom(),
+        0x2000,
+        true,
+        false,
+    )
+}
+
+fn positional(session: &SnesSession) -> Vec<u8> {
+    let system = session.system();
+    let mut bytes = vec![0; system.snes_positional_len()];
+    system
+        .save_snes_positional(&mut bytes, &mut system.state_scratch())
+        .unwrap();
+    bytes
+}
+
+/// The `INC $0110` that the synthetic game runs once per field.
+fn per_field_pc() -> u32 {
+    let rom = all_devices_lorom();
+    let offset = rom
+        .windows(3)
+        .position(|bytes| bytes == [0xEE, 0x10, 0x01])
+        .unwrap();
+    0x8000 + u32::try_from(offset).unwrap()
+}
+
+/// Run until a field is published, and keep every stop on the way.
+fn finish_field(session: &mut SnesSession) -> (Vec<StopReason>, CaptureAudio) {
+    let mut stops = Vec::new();
+    for _ in 0..200_000 {
+        let (outcome, audio) = step_field(session, ExecutionPhase::Retained);
+        match outcome {
+            RunOutcome::FrameDone => return (stops, audio),
+            RunOutcome::Stopped(stop) => {
+                let finalized = stop.field_finalized;
+                stops.push(stop);
+                if finalized {
+                    return (stops, audio);
+                }
+                assert!(
+                    audio.frames.is_empty(),
+                    "sound left before the field closed"
+                );
+            }
+        }
+    }
+    panic!("the field never closed");
+}
+
+fn assert_same_field(debugged: &mut SnesSession, plain: &mut SnesSession) -> Vec<StopReason> {
+    let (outcome, expected) = step_field(plain, ExecutionPhase::Retained);
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    let (stops, audio) = finish_field(debugged);
+    assert_eq!(debugged.cut(), plain.cut());
+    assert!(plain.digests().is_some());
+    assert_eq!(debugged.digests(), plain.digests());
+    assert_eq!(audio.first, expected.first);
+    assert_eq!(audio.frames, expected.frames);
+    assert_eq!(positional(debugged), positional(plain));
+    stops
+}
+
+fn access_rule(kind: AccessKind, addresses: core::ops::RangeInclusive<u64>) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(LOGICAL),
+            addresses,
+            kind,
+            lanes: u8::from(kind != AccessKind::Execute),
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn live_breakpoint_and_step_continue_the_same_field() {
+    let mut plain = debugger_session();
+    let mut debugged = debugger_session();
+    let pc = per_field_pc();
+    let rule = debugged
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Instruction { pc },
+        })
+        .unwrap();
+    assert!(debugged.probe().unwrap().armed());
+
+    let mut hits = 0;
+    for _ in 0..3 {
+        let stops = assert_same_field(&mut debugged, &mut plain);
+        assert!(stops.iter().all(|stop| stop.stops[0].rule_id == rule));
+        hits += stops.len();
+    }
+    assert!(
+        hits >= 2,
+        "one stop per field, not one stop forever: {hits}"
+    );
+    assert!(hits <= 3);
+
+    // Stop, repeat the input the machine already has, then step once.
+    let (outcome, _) = step_field(&mut debugged, ExecutionPhase::Retained);
+    assert!(matches!(&outcome, RunOutcome::Stopped(stop) if !stop.field_finalized));
+    let cut = debugged.cut();
+    let buttons = debugged.system().snes_pad_state(0).unwrap();
+    debugged
+        .submit_input(cut, SnesInputEvent::Pad { port: 0, buttons })
+        .unwrap();
+    debugged.probe().unwrap().clear_rule(rule).unwrap();
+    let step_rule = debugged
+        .probe()
+        .unwrap()
+        .step(StepUnit::Instruction { master: CPU })
+        .unwrap();
+    let (outcome, _) = step_field(&mut debugged, ExecutionPhase::Retained);
+    let RunOutcome::Stopped(stop) = outcome else {
+        panic!("the step did not stop");
+    };
+    assert_eq!(stop.stops[0].rule_id, step_rule);
+    assert!(!stop.step_pending);
+    assert_eq!(debugged.system().snes_pc(), pc + 3);
+    assert!(!debugged.probe().unwrap().armed());
+    assert!(assert_same_field(&mut debugged, &mut plain).is_empty());
+}
+
+#[test]
+fn live_debugger_stopping_at_every_instruction_keeps_the_field() {
+    let mut plain = debugger_session();
+    let mut debugged = debugger_session();
+    debugged
+        .probe()
+        .unwrap()
+        .set_rule(access_rule(AccessKind::Execute, 0..=0xff_ffff))
+        .unwrap();
+    assert!(assert_same_field(&mut debugged, &mut plain).len() > 100);
+}
+
+#[test]
+fn live_watch_and_logs_do_not_change_the_machine() {
+    let mut plain = debugger_session();
+    let mut debugged = debugger_session();
+    let probe = debugged.probe().unwrap();
+    let watch = probe
+        .set_rule(access_rule(AccessKind::Write, 0x0110..=0x0110))
+        .unwrap();
+    let cpus = probe.trace_cpus();
+    probe
+        .set_trace_logging(Some(TraceConfig::for_cpus(cpus)))
+        .unwrap();
+    probe.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    probe.set_last_writer_tracking(true).unwrap();
+    probe.set_profiler(true).unwrap();
+    probe.set_snes_events(true).unwrap();
+
+    let mut stops = Vec::new();
+    for _ in 0..3 {
+        stops.extend(assert_same_field(&mut debugged, &mut plain));
+    }
+    assert!(stops.iter().any(|stop| {
+        stop.stops[0].rule_id == watch
+            && matches!(
+                stop.stops[0].detail,
+                StopDetail::Access {
+                    address: 0x0110,
+                    ..
+                }
+            )
+    }));
+    let probe = debugged.probe().unwrap();
+    assert!(!probe.trace_log().unwrap().entries.is_empty());
+    assert!(probe.call_history(CPU).is_some());
+    let offset = u64::from(per_field_pc() - 0x8000);
+    assert!(!probe.cdl_read(ROM, offset, 1).unwrap()[0].is_empty());
+    assert!(matches!(
+        probe.last_writer(WRAM, 0x0110).unwrap(),
+        LastWriter::Covered { .. }
+    ));
+}
+
+#[test]
+fn live_field_step_publishes_its_field() {
+    let mut plain = debugger_session();
+    let mut debugged = debugger_session();
+    let step = debugged.probe().unwrap().step(StepUnit::Field).unwrap();
+    let stops = assert_same_field(&mut debugged, &mut plain);
+    assert_eq!(stops.len(), 1);
+    assert!(stops[0].field_finalized);
+    assert_eq!(stops[0].stops[0].rule_id, step);
+    assert_eq!(stops[0].stops[0].detail, StopDetail::Step(StepUnit::Field));
+    assert!(assert_same_field(&mut debugged, &mut plain).is_empty());
+}
+
+#[test]
+fn live_memory_edit_and_freeze_count_as_outside_writes() {
+    let mut session = debugger_session();
+    let _ = finish_field(&mut session);
+    session.begin_movie().unwrap();
+    assert_eq!(session.outside_writes(), 0);
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(WRAM, 0x0110, &[0x40])
+        .unwrap();
+    assert_eq!(session.outside_writes(), 1);
+    assert!(session.finish_movie().is_none());
+
+    let _ = session
+        .probe()
+        .unwrap()
+        .add_freeze(WRAM, 0x0110, 1)
+        .unwrap();
+    for _ in 0..3 {
+        // The game counts once from the frozen value in every field.
+        let _ = finish_field(&mut session);
+        assert_eq!(session.system().snes_memory(Memory::Wram)[0x0110], 0x41);
+    }
+    assert!(session.outside_writes() > 1);
+}
+
+#[test]
+fn live_claim_removes_the_debugger() {
+    let mut session = debugger_session();
+    session.test_claim_ipl_override = Some(IplIdentity::StockIpl([0xAB; 32]));
+    let probe = session.probe().unwrap();
+    let _ = probe
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Instruction { pc: per_field_pc() },
+        })
+        .unwrap();
+    let _ = probe.step(StepUnit::Field).unwrap();
+    session
+        .enter_integrity_claim(IntegrityClaim::Verify)
+        .unwrap();
+    assert!(session.probe().is_none());
+    assert!(finish_field(&mut session).0.is_empty());
+    session.leave_integrity_claim();
+    let probe = session.probe().unwrap();
+    assert!(probe.rules().is_empty());
+    assert!(!probe.armed());
+}
+
+#[test]
+fn live_state_load_keeps_rules_and_drops_the_step() {
+    let mut session = debugger_session();
+    let _ = finish_field(&mut session);
+    let mut slot = session.new_slot();
+    session.save_slot(&mut slot).unwrap();
+    let probe = session.probe().unwrap();
+    let rule = probe
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Instruction { pc: per_field_pc() },
+        })
+        .unwrap();
+    let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
+    assert!(matches!(outcome, RunOutcome::Stopped(_)));
+    let _ = session.probe().unwrap().step(StepUnit::Field).unwrap();
+    session.load_slot(&mut slot).unwrap();
+    let (stops, _) = finish_field(&mut session);
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].stops[0].rule_id, rule);
+    assert!(session.digests().is_some());
 }

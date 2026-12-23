@@ -12,6 +12,7 @@
   [ADR-0012](0012-32x-composition-amendments.md) (accepted r3; its §6.4
   replacement amended in place on 2026-12-01).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §9.1: armed runs keep a clean first pass.
+  Amended in place on 2026-12-23 — §12: the ARM64 Rust-versus-C++ tripwire is retired (dated note in that section).
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
 - Independent review (second architecture voice, per
@@ -1205,6 +1206,13 @@ arithmetic, checked):
 
 P2 also measures this SH-2 form against an equivalent C++ kernel on
 ARM64, the comparison ADR-0001 kept as a tripwire.
+
+> **Retired 2026-12-23** ([issue #185](https://github.com/Tower-of-Power/topemu/issues/185)),
+> decided by the architecture guardian. No ARM64 result was
+> recorded. The Rust SH-2 core in `crates/top-sh7604` is the production core,
+> so the P2 spike no longer informs a choice of language. Speed is tracked
+> by instruction budgets and the performance census. The mention of the C++
+> comparison in §17 is retired with it. The rest of §12 stands.
 
 ---
 

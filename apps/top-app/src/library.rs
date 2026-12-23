@@ -17,6 +17,12 @@
 //!   extension that names no system, a mapper byte pattern or an Atari 7800
 //!   footer (its collision rate is unknown, U-1835) is a guess, and a chip
 //!   dump from an arcade archive passes those checks as easily as a game does.
+//! - Console firmware is not a game and is not listed. Small images are known
+//!   by hash. A Mega CD BIOS is known by its size, exactly 128 KiB, and a CD
+//!   system name in its header, because unlisted and patched revisions have no
+//!   known hash. A cartridge of exactly that size whose header names the Mega
+//!   CD is therefore left out as well. That risk is accepted; it was not
+//!   checked against a catalogue of games.
 //!
 //! Each game inside an archive is its own row, so an archive with one game and
 //! stray files lists the game alone, and one with no game lists nothing.
@@ -28,6 +34,7 @@ mod cache;
 mod scanner;
 
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -455,8 +462,12 @@ struct Walk {
 
 /// List regular files, preserving partial results on I/O errors. An
 /// incomplete traversal cannot mark the root fully covered or prune rows.
+///
+/// A symbolic link to a file is listed under its own path. A link to a folder
+/// is not followed, so no link can make the walk loop.
 fn walk(directory: &Path, stop: &AtomicBool) -> Option<Walk> {
     let mut walk = Walk::default();
+    let mut links = Vec::new();
     let mut pending = vec![directory.to_owned()];
     while let Some(dir) = pending.pop() {
         if stop.load(Ordering::Relaxed) {
@@ -476,6 +487,7 @@ fn walk(directory: &Path, stop: &AtomicBool) -> Option<Walk> {
             match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
                 Ok((kind, path)) if kind.is_dir() => pending.push(path),
                 Ok((kind, path)) if kind.is_file() => walk.paths.push(path),
+                Ok((kind, path)) if kind.is_symlink() => links.push(path),
                 Ok(_) => {}
                 Err(error) => {
                     walk.error.get_or_insert(error);
@@ -483,8 +495,41 @@ fn walk(directory: &Path, stop: &AtomicBool) -> Option<Walk> {
             }
         }
     }
+    follow_links(directory, links, &mut walk.paths, stop)?;
     walk.paths.sort_unstable();
     Some(walk)
+}
+
+/// Add the links that lead to a file, once per file and only when the file
+/// is outside `directory`: one inside it is already listed. A link that is
+/// broken or loops is not an error, so it does not stop a rescan from
+/// removing rows.
+fn follow_links(
+    directory: &Path,
+    mut links: Vec<PathBuf>,
+    paths: &mut Vec<PathBuf>,
+    stop: &AtomicBool,
+) -> Option<()> {
+    if links.is_empty() {
+        return Some(());
+    }
+    let root = directory.canonicalize().ok();
+    // The same link wins on every scan.
+    links.sort_unstable();
+    let mut seen = HashSet::new();
+    for link in links {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Ok(target) = link.canonicalize()
+            && target.is_file()
+            && root.as_ref().is_none_or(|root| !target.starts_with(root))
+            && seen.insert(target)
+        {
+            paths.push(link);
+        }
+    }
+    Some(())
 }
 
 enum Classified {
@@ -2491,6 +2536,40 @@ pub(crate) mod tests {
             Some("P also presses Start on port 1.")
         );
         assert_eq!(rows[Hotkey::Screenshot as usize].key, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scan_follows_links_to_files_and_never_to_folders() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut cart = vec![0; 0x200];
+        cart[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        fs::write(outside.path().join("far.md"), &cart).unwrap();
+        fs::write(root.join("near.md"), &cart).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        // The first of two links to one file is listed.
+        symlink(outside.path().join("far.md"), root.join("a.md")).unwrap();
+        symlink(outside.path().join("far.md"), root.join("sub/b.md")).unwrap();
+        // Already listed, broken, looping, and folders.
+        symlink(root.join("near.md"), root.join("again.md")).unwrap();
+        symlink(root.join("missing.md"), root.join("broken.md")).unwrap();
+        symlink(root.join("self.md"), root.join("self.md")).unwrap();
+        symlink(root, root.join("sub/loop")).unwrap();
+        symlink(outside.path(), root.join("folder")).unwrap();
+
+        let found = scan(&[root.to_owned()], &AtomicBool::new(false)).unwrap();
+        assert!(found.folders[0].error.is_none());
+        let sources: Vec<_> = found.games.iter().map(|game| game.source.clone()).collect();
+        assert_eq!(
+            sources,
+            [
+                Source::file(root.join("a.md")),
+                Source::file(root.join("near.md"))
+            ]
+        );
     }
 
     #[test]

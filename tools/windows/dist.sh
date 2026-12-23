@@ -10,11 +10,12 @@ if [[ $# != 2 || -z $1 || ! $2 =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
     exit 2
 fi
 
-output_dir=$(realpath -m -- "$1")
+output_dir=$1
+[[ $output_dir == /* ]] || output_dir=$PWD/$output_dir
 version=$2
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
-    CARGO_TARGET_DIR=$(realpath -m -- "$CARGO_TARGET_DIR")
+if [[ -n ${CARGO_TARGET_DIR:-} && $CARGO_TARGET_DIR != /* ]]; then
+    CARGO_TARGET_DIR=$PWD/$CARGO_TARGET_DIR
 fi
 cd -- "$script_dir/../.."
 
