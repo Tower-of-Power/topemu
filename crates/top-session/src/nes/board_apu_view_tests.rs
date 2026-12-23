@@ -17,6 +17,7 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
+use top_core::nes::prelude::*;
 use top_core::{
     System,
     nes::{

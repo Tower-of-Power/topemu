@@ -11,6 +11,7 @@ use std::{num::NonZeroU64, path::PathBuf};
 
 use sha2::{Digest, Sha256};
 use top_6502::DebugRegister;
+use top_core::nes::prelude::*;
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System, TableKind,
     Time,

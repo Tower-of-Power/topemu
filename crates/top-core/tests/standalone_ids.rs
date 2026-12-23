@@ -1196,6 +1196,7 @@ fn tdo_board_identity() {
 
 #[test]
 fn nes_standalone_identity_and_file_round_trip() {
+    use top_core::nes::prelude::*;
     use top_core::{
         RunOutcome, Time,
         nes::{
