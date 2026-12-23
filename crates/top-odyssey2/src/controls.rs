@@ -89,13 +89,25 @@ impl Key {
 }
 
 /// Keys held down, one bit per column in each row.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Keyboard {
     #[id(1)]
     rows: [u8; ROWS],
 }
 
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Keyboard {
+    /// A keyboard with no key held.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { rows: [0; ROWS] }
+    }
+
     /// Presses or releases a key.
     pub fn set_key(&mut self, key: Key, pressed: bool) {
         let row = &mut self.rows[usize::from(key.row())];
@@ -150,13 +162,25 @@ pub mod stick {
 
 /// Both joysticks: one byte of closed contacts each, bits as in
 /// [`stick`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Joysticks {
     #[id(1)]
     closed: [u8; 2],
 }
 
+impl Default for Joysticks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Joysticks {
+    /// Both joysticks at rest.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { closed: [0; 2] }
+    }
+
     /// Sets the closed contacts of joystick 0 (first) or 1 (second).
     pub fn set(&mut self, joystick: usize, closed: u8) {
         if let Some(entry) = self.closed.get_mut(joystick) {
