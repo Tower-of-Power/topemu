@@ -35,11 +35,11 @@ python3 tools/system-census.py table rows.jsonl
 ```
 
 The tool describes the format of a list. Look at the workload before you trust
-its row: a disc that waits at a BIOS screen has a cost too. `topemu --mcp-script`
-takes screenshots at the same fields, and `scene` in the list puts what they show
-in the table. Rows name media by the SHA-1 of the
-file, and a disc also by the SHA-1 of its raw data track (`data_sha1`). With
-`--copy` it copies one workload at a time, for media on a network mount.
+its row: a disc that waits at a BIOS screen has a cost too. `topemu
+--mcp-script` takes screenshots at the same fields, and `scene` in the list
+puts what they show in the table. Rows name media by the SHA-1 of the file, and
+a disc also by the SHA-1 of its raw data track (`data_sha1`). With `--copy` it
+copies one workload at a time, for media on a network mount.
 
 ## What a field holds
 
