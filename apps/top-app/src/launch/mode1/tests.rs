@@ -203,6 +203,161 @@ fn mode1_pairing_reports_the_member_that_is_missing_or_changed() {
     );
 }
 
+/// A cartridge paired with `A.cue` and `B.cue` beside it.
+struct Paired {
+    root: tempfile::TempDir,
+    folders: Folders,
+    config: Config,
+    source: Source,
+    key: String,
+}
+
+impl Paired {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(root.path().to_owned());
+        let mut config = Config::default();
+        x32cd_bios(&mut config, root.path());
+        let source = Source::file(root.path().join("cart.32x"));
+        fs::write(&source.path, cart_with_sram()).unwrap();
+        cue(root.path(), "A", false);
+        cue(root.path(), "B", true);
+        let playlist = root.path().join("tray.m3u");
+        fs::write(&playlist, "A.cue\nB.cue\n").unwrap();
+        let edit = prepare_edit(&config, &folders, &source, Some(&playlist)).unwrap();
+        Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+        Self {
+            root,
+            folders,
+            config,
+            source,
+            key: edit.key,
+        }
+    }
+
+    /// Move a disc's CUE and BIN to `folder`, and return the CUE's new path.
+    fn move_disc(&self, title: &str, folder: &str) -> PathBuf {
+        let folder = self.root.path().join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        for extension in ["cue", "bin"] {
+            let name = format!("{title}.{extension}");
+            fs::rename(self.root.path().join(&name), folder.join(&name)).unwrap();
+        }
+        folder.join(format!("{title}.cue"))
+    }
+
+    fn stage(&self) -> Result<Staged, Refusal> {
+        super::super::stage_game(&self.config, &self.folders, &self.source, None)
+    }
+
+    fn find(&self, images: &[PathBuf]) -> Result<Edit, Refusal> {
+        moved::find(
+            &self.config,
+            &self.folders,
+            &self.source,
+            images,
+            &|| false,
+            &moved::Progress::default(),
+        )
+    }
+}
+
+fn missing_disc(number: usize) -> ProblemKind {
+    ProblemKind::X32CdPairing(PairingProblem::Disc {
+        number,
+        kind: ErrorKind::MissingMember,
+    })
+}
+
+#[test]
+fn mode1_search_finds_a_moved_disc_and_keeps_the_slots() {
+    let mut paired = Paired::new();
+    let slots = paired.stage().unwrap().mode1_slot_dir().map(str::to_owned);
+    let before = Mode1::saved(&paired.config, &paired.key).unwrap().unwrap();
+    let moved = paired.move_disc("B", "elsewhere");
+    let refusal = paired.stage().err().unwrap();
+    assert_eq!(refusal.problem.kind, missing_disc(2));
+    assert!(refusal.problem.find_disc);
+
+    // A renamed image of another disc is not taken for it.
+    let (other, _) = cue(&paired.root.path().join("elsewhere"), "Other", false);
+    let edit = paired.find(&[other, moved]).unwrap();
+    let pair = edit.pair.unwrap();
+    assert_eq!(pair.members()[0], before.members()[0]);
+    assert_eq!(pair.members()[1].path, Path::new("elsewhere/B.cue"));
+    assert_eq!(
+        pair.members()[1].fingerprint,
+        before.members()[1].fingerprint
+    );
+    Mode1::write(&mut paired.config, &edit.key, Some(&pair)).unwrap();
+    let staged = paired.stage().unwrap();
+    assert_eq!(staged.mode1_slot_dir().map(str::to_owned), slots);
+}
+
+#[test]
+fn mode1_search_picks_the_same_copy_every_time() {
+    let paired = Paired::new();
+    let far = paired.move_disc("B", "deep/deeper");
+    let near = paired.root.path().join("Near.cue");
+    fs::copy(&far, &near).unwrap();
+    fs::copy(far.with_extension("bin"), paired.root.path().join("B.bin")).unwrap();
+    let found = |images: &[PathBuf]| {
+        let pair = paired.find(images).unwrap().pair.unwrap();
+        pair.members()[1].path.clone()
+    };
+    // The name the pairing knows comes before the distance.
+    assert_eq!(
+        found(&[near.clone(), far.clone()]),
+        Path::new("deep/deeper/B.cue")
+    );
+    assert_eq!(
+        found(&[far.clone(), near.clone()]),
+        Path::new("deep/deeper/B.cue")
+    );
+    let renamed = far.with_file_name("Renamed.cue");
+    fs::rename(&far, &renamed).unwrap();
+    assert_eq!(found(&[renamed, near]), Path::new("Near.cue"));
+}
+
+#[test]
+fn mode1_search_leaves_a_changed_disc_to_the_player() {
+    let paired = Paired::new();
+    let moved = paired.move_disc("B", "elsewhere");
+    // Another disc now sits at the old path.
+    cue(paired.root.path(), "B", false);
+    let changed = ProblemKind::X32CdPairing(PairingProblem::Disc {
+        number: 2,
+        kind: ErrorKind::IdentityMismatch,
+    });
+    let refusal = paired.stage().err().unwrap();
+    assert_eq!(refusal.problem.kind, changed);
+    assert!(!refusal.problem.find_disc);
+    let refusal = paired.find(&[moved]).err().unwrap();
+    assert_eq!(refusal.problem.kind, changed);
+}
+
+#[test]
+fn mode1_search_without_a_match_or_cancelled_changes_nothing() {
+    let paired = Paired::new();
+    let moved = paired.move_disc("B", "elsewhere");
+    let refusal = paired
+        .find(&[paired.root.path().join("Gone.cue")])
+        .err()
+        .unwrap();
+    assert_eq!(refusal.problem.kind, missing_disc(2));
+    assert!(!refusal.problem.find_disc);
+
+    let cancelled = moved::find(
+        &paired.config,
+        &paired.folders,
+        &paired.source,
+        &[moved],
+        &|| true,
+        &moved::Progress::default(),
+    );
+    assert!(cancelled.is_err());
+}
+
 #[test]
 fn mode1_edcd_disc_discovery_requires_a_matching_boot_module_and_disc() {
     let root = tempfile::tempdir().unwrap();

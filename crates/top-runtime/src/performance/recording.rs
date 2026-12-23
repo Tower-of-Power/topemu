@@ -101,6 +101,13 @@ pub struct Sample {
     pub field: u64,
     pub wall_ms: Vec<f64>,
     pub work: Vec<u64>,
+    /// Calibrated cost of one clock read, already out of `wall_ms`. Zero in
+    /// recordings from before the calibration, whose stages still hold it.
+    #[serde(default)]
+    pub clock_read_ns: u64,
+    /// Estimated clock reads in the field, which belong to no stage.
+    #[serde(default)]
+    pub unattributed_ms: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

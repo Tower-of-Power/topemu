@@ -510,6 +510,28 @@ impl Scanner {
         items
     }
 
+    /// Disc images that can hold a Mega CD disc: those the scan identified as
+    /// one, and those it could not identify. A paired disc needs no console
+    /// boot sector, so an unidentified image can be it.
+    pub(crate) fn mega_cd_images(&self) -> Vec<PathBuf> {
+        use super::ListedDisc;
+        self.files
+            .iter()
+            .filter(|(path, file)| {
+                crate::launch::ngcd::disc_extension(path)
+                    && file.games.iter().all(|game| {
+                        matches!(
+                            game.disc,
+                            None | Some(
+                                ListedDisc::MegaCd | ListedDisc::X32Cd | ListedDisc::Ambiguous
+                            )
+                        )
+                    })
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
     pub(crate) fn game_of(&self, id: GameId) -> Option<&Listed> {
         self.files
             .values()

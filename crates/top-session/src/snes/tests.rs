@@ -1629,15 +1629,27 @@ fn live_watch_and_logs_do_not_change_the_machine() {
     ));
 }
 
-/// The OBC1 board plays in the core's reference loop, which skips its per-edge
-/// hooks for a quiet observer. Arming a tool between two fields must bring
-/// them all back, and removing it must leave the machine unchanged.
+/// A console with a light gun plays in the core's reference loop, which skips
+/// its per-edge hooks for a quiet observer. Arming a tool between two fields
+/// must bring them all back, and removing it must leave the machine unchanged.
 #[test]
 fn live_tools_armed_after_a_quiet_field_hear_the_reference_loop() {
     let boot = || {
-        let mapper = Mapper::Obc1 { mirrors: false };
-        let rom = all_devices_lorom();
-        boot_session(Board::Ntsc3Chip213, mapper, rom, 0x2000, true, false)
+        SnesSession::boot(SnesBoot {
+            board: Board::Ntsc3Chip213,
+            mapper: LOROM,
+            rom: all_devices_lorom(),
+            sram_len: 0x2000,
+            battery_backed: true,
+            initial_sram: None,
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::Pad, SnesPeripheral::SuperScope],
+            machine_altering_options: Vec::new(),
+        })
+        .unwrap()
     };
     let mut plain = boot();
     let mut debugged = boot();
