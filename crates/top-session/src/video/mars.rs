@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{DacProfile, Field, FrameRef, Palette, PixelFormat, Ratio, Surface, Vec, cells};
+use super::{DacProfile, DotCells, Field, FrameRef, Palette, PixelFormat, Ratio, Surface, Vec};
 
 /// Host-only pixel buffer for an adapter view. All panes share the MD time grid.
 #[derive(Clone, Default)]
@@ -233,17 +233,17 @@ impl MarsPicture {
                     .map_or(0, |cut| usize::try_from(cut.offset).unwrap_or(usize::MAX));
                 for span in &field.spans[line.spans.start as usize..line.spans.end as usize] {
                     let dot = usize::try_from(span.period).unwrap_or(0);
-                    let mut tick =
+                    let tick =
                         offset.saturating_add(usize::try_from(span.start).unwrap_or(usize::MAX));
-                    let edge = |tick| cells(tick, period).saturating_sub(x).min(width);
+                    let mut dots = DotCells::new(tick, dot, period);
+                    let edge = |cell: usize| cell.saturating_sub(x).min(width);
                     // A dot starts where the one before it ends.
-                    let mut right = edge(tick);
+                    let mut right = edge(dots.cell);
                     for &code in &field.codes
                         [span.first as usize..span.first as usize + usize::from(span.count)]
                     {
                         let left = right;
-                        tick = tick.saturating_add(dot);
-                        right = edge(tick);
+                        right = edge(dots.advance());
                         let rgb = if u32::from(code.source_tag())
                             == top_core::av::SourceId::MarsVdp as u32
                         {
