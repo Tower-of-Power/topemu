@@ -78,23 +78,29 @@ pub enum PlayStep {
     ExactPipeline,
 }
 
+/// Slots of the Play decode cache: half of the instruction words of the
+/// 4 KiB local SRAM. A program loop evicts its own entries only when it
+/// spans more than 2 KiB of code.
+const PLAY_CACHE_ENTRIES: usize = 1024;
+
 /// Derived Play decode entries. The raw word is checked on every hit,
 /// including after a host write, self-modifying store or state restore.
+/// A slot is chosen by address alone, so its size changes host work only.
 pub struct PlayCache {
-    entries: [Option<(Variant, u16, Instruction)>; 128],
+    entries: [Option<(Variant, u16, Instruction)>; PLAY_CACHE_ENTRIES],
 }
 
 impl Default for PlayCache {
     fn default() -> Self {
         Self {
-            entries: [None; 128],
+            entries: core::array::from_fn(|_| None),
         }
     }
 }
 
 impl PlayCache {
     fn decode(&mut self, variant: Variant, pc: u32, word: u16) -> Instruction {
-        let entry = &mut self.entries[(pc as usize >> 1) & 127];
+        let entry = &mut self.entries[(pc as usize >> 1) & (PLAY_CACHE_ENTRIES - 1)];
         if let Some((chip, raw, inst)) = *entry
             && chip == variant
             && raw == word
@@ -390,7 +396,7 @@ impl Cpu {
         self.st.old_bank = None;
         self.st.mac_chain = op == Op::Imultn || (op == Op::Imacn && self.st.mac_chain);
         let mut retired = Retired {
-            clocks: inst.cost,
+            clocks: u64::from(inst.cost),
             branch: None,
             external_load: None,
         };
@@ -591,7 +597,7 @@ fn low_word(value: i64) -> u32 {
     u32::from_le_bytes([a, b, c, d])
 }
 
-const fn instruction_cost(op: Op) -> u64 {
+const fn instruction_cost(op: Op) -> u8 {
     match op {
         Op::Div => 18,
         Op::Load14 | Op::Load15 | Op::Load14q | Op::Load15q => 5,

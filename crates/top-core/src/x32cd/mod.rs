@@ -39,8 +39,8 @@
 //! Unit or connector            Module                          Kernel
 //! Paged RAM cartridge (PCB)    top-cart x32cd::ram_cart        no
 //! Mega Drive console           md (MdMachine)                  yes
-//! 32X adapter, both SH-2s      x32 (XIsland, XLink)            yes
-//! Mega CD unit                 mcd (CdIsland, CdLink)          yes
+//! 32X adapter, both SH-2s      x32 (S32xUnit)                  yes
+//! Mega CD unit                 mcd (MegaCdUnit)                yes
 //! Mega EverDrive PRO board     x32::pro                        no
 //! Cartridge slot select        x32::map (CartridgeSlot)        no
 //! Stacked bus decode           md::adapter (run_32xcd)         yes
@@ -778,14 +778,14 @@ pub(crate) use top_cart::x32cd::ram_cart;
 
 use crate::{
     Board, CdBios, CdLoadError, CdMachine, CdToc, Composition, Exec, Execution, FieldInterval,
-    MdCd, MdLoadError, MdMachine, MdOptions, Mode1Config, Observer, ResourceTable, Rewind,
-    RunOutcome, S32xFirmware, StateError, System, TableKind,
+    MdCd, MdLoadError, MdOptions, Mode1Config, Observer, ResourceTable, Rewind, RunOutcome,
+    S32xFirmware, StateError, System, TableKind,
     cartridge::Image,
-    mcd::{self, Boot, CdConfig, CdIsland, CdLink, CdScalars, MD},
+    mcd::{self, Boot, CdConfig, CdScalars, MD, MegaCdUnit},
     md,
     profile::{Hooks, Stage},
     x32::{
-        XIsland, XLink, XScalars,
+        S32xUnit, XIsland, XLink, XScalars,
         cooperative::MainService,
         map::{CartridgeSlot, RETIRED_BOOT_BITS},
     },
@@ -896,13 +896,8 @@ pub(crate) struct Power<'a> {
     pub inserted: Option<u32>,
 }
 
-pub struct Machine {
-    md: MdMachine,
-    x: XIsland,
-    cd: CdIsland,
-    links: Links,
-    config: Config,
-}
+/// A Mega Drive with a 32X and a Mega CD.
+pub type Machine = md::Tower<S32xUnit, MegaCdUnit, Config>;
 
 #[derive(Clone)]
 pub struct Config {
@@ -916,11 +911,6 @@ pub struct Config {
     profile: Profile,
     initial_video: crate::x32::InitialVideo,
     adapter_firmware: [([u8; 32], u64); 3],
-}
-
-struct Links {
-    x: XLink,
-    cd: CdLink,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1038,14 +1028,10 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &Scalars) {
-        self.cd.restore(
-            &mut self.md,
-            &self.config.cd,
-            &mut self.links.cd,
-            &s.host_cd,
-        );
-        self.x.restore(&mut self.md, &s.x);
-        self.links.x = s.link;
+        self.expansion
+            .restore(&mut self.md, &self.config.cd, &s.host_cd);
+        self.slot.island.restore(&mut self.md, &s.x);
+        self.slot.link = s.link;
         if let Some(pro) = self.md.pro_mut() {
             pro.restore(s.pro.as_ref().expect("validated PRO board"));
         }
@@ -1073,8 +1059,8 @@ impl Stateful for Machine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.md.blocks(&mut f);
-        self.x.blocks(&mut f);
-        self.cd.blocks(&mut f);
+        self.slot.island.blocks(&mut f);
+        self.expansion.island.blocks(&mut f);
         if let Some(cart) = self.md.pcb_ram_cart() {
             f(&cart.sram);
         }
@@ -1086,8 +1072,8 @@ impl Stateful for Machine {
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.md.blocks_mut(&mut f);
-        self.x.blocks_mut(&mut f);
-        self.cd.blocks_mut(&mut f);
+        self.slot.island.blocks_mut(&mut f);
+        self.expansion.island.blocks_mut(&mut f);
         if let Some(cart) = self.md.pcb_ram_cart_mut() {
             f(&mut cart.sram);
         }
@@ -1111,8 +1097,8 @@ impl Composition for S32xCd {
     }
 
     fn scalar_seed(m: &Machine) -> Scalars {
-        let host_cd = m.cd.capture(&m.md, &m.config.cd, &m.links.cd);
-        let link = m.links.x;
+        let host_cd = m.expansion.capture(&m.md, &m.config.cd);
+        let link = m.slot.link;
         let md_links = core::array::from_fn(|slot| {
             if host_cd.pending_crossing(slot) {
                 MdLink::Cd
@@ -1127,7 +1113,7 @@ impl Composition for S32xCd {
         Scalars {
             projected: host_cd.md.audio_edge(),
             host_cd,
-            x: m.x.capture(&m.md),
+            x: m.slot.island.capture(&m.md),
             link,
             profile: m.config.profile,
             md_links,
@@ -1497,7 +1483,7 @@ impl System<S32xCd> {
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
     #[must_use]
     pub fn cd_prg_ram(&self) -> &[u8] {
-        self.machine.sys.cd.cd_prg_ram()
+        self.machine.sys.expansion.island.cd_prg_ram()
     }
 
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
@@ -1508,7 +1494,11 @@ impl System<S32xCd> {
     /// 128 KiB Main-CPU bank selected by `RET`.
     #[must_use]
     pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
-        self.machine.sys.cd.cd_main_word_ram_byte(offset)
+        self.machine
+            .sys
+            .expansion
+            .island
+            .cd_main_word_ram_byte(offset)
     }
 
     /// Native cartridge SRAM, EEPROM or flash save image. Disc boot returns
@@ -1614,7 +1604,7 @@ impl System<S32xCd> {
         }
         let start = self.next_md_tick().edge;
         let sys = &mut self.machine.sys;
-        sys.x.begin_capture(start);
+        sys.slot.island.begin_capture(start);
         sys.md.begin_output(crate::MdOutput::default(), true);
         let outcome = self.run_until(exec, target, recovery);
         let hooks = exec.hooks();
@@ -1635,7 +1625,8 @@ impl System<S32xCd> {
         let missing = self
             .machine
             .sys
-            .x
+            .slot
+            .island
             .finish_capture(end, md, composite, layers);
         (outcome, missing)
     }
@@ -1749,7 +1740,12 @@ impl System<S32xCd> {
             if pro.is_some() { None } else { save },
             (boot, crate::mcd::DiscSet::Cd(discs), inserted),
         )?;
-        let (mut md, cd, cd_link, config) = attachment.into_parts();
+        let CdMachine {
+            mut md,
+            expansion,
+            config,
+            ..
+        } = attachment;
         let pcb_config = pcb.as_ref().map(|(config, _)| *config);
         if let Some((config, bytes)) = pcb {
             md.mount_pcb_ram_cart(ram_cart::PcbRamCart::new(config, &bytes));
@@ -1777,18 +1773,12 @@ impl System<S32xCd> {
                 service,
                 adapter_firmware,
             },
-            x,
-            cd,
-            links: Links {
-                cd: cd_link,
-                x: XLink {
-                    map,
-                    comm_cycle: Transaction::default(),
-                    pair_comm_cycle: Transaction::default(),
-                    sound_cart_end: None,
-                    irq_edges: [None; 3],
-                },
+            slot: S32xUnit {
+                island: x,
+                link: XLink::new(map),
+                harness: (),
             },
+            expansion,
         };
         let continuations = continuation_identity();
         let fingerprint = machine
@@ -2013,10 +2003,10 @@ mod tests {
             p.inserted = None;
             let mut system = build(p).unwrap();
             let m = &mut system.machine.sys;
-            m.cd.assert_cold(&m.links.cd);
-            m.x.assert_cold(slot);
+            m.expansion.island.assert_cold(&m.expansion.link);
+            m.slot.island.assert_cold(slot);
             assert_eq!(m.config.slot, slot);
-            let map = &mut m.links.x.map;
+            let map = &mut m.slot.link.map;
             assert!(map.released && !map.aden && !map.rv && !map.irq.fm);
             assert_eq!(
                 map.read(
@@ -2036,7 +2026,7 @@ mod tests {
                 map.irq.access_with_slot(&req, map.aden, m.config.slot).0 & 0x300,
                 if boot == Boot::Disc { 0x100 } else { 0 }
             );
-            let port = m.cd.port(&m.config.cd, &mut m.links.cd);
+            let port = m.expansion.port(&m.config.cd);
             assert!(port.boot() == boot);
             assert_eq!(
                 port.boot().base(),
@@ -2168,7 +2158,7 @@ mod tests {
         protected: bool,
     ) -> System<S32xCd> {
         let mut system = build(pro_write_fixture(profile, address, datum, protected)).unwrap();
-        system.machine.sys.links.x.map.aden = true;
+        system.machine.sys.slot.link.map.aden = true;
         system
     }
 
@@ -2188,7 +2178,7 @@ mod tests {
         p.firmware.adapter.slave[..12]
             .copy_from_slice(&[0, 0, 0, 8, 0x06, 0x03, 0xf0, 0, 0xaf, 0xfe, 0, 9]);
         let mut system = build(p).unwrap();
-        let map = &mut system.machine.sys.links.x.map;
+        let map = &mut system.machine.sys.slot.link.map;
         map.aden = true;
         map.rv = true;
         map.released = true;
@@ -2332,7 +2322,7 @@ mod tests {
         assert!(!host.is_empty() && all.starts_with(&host));
         assert!(all.windows(2).all(|ids| ids[0] < ids[1]));
         let mut x = Vec::new();
-        m.x.blocks(|b| {
+        m.slot.island.blocks(|b| {
             if matches!(&b.id().path, b"X32 " | b"XVDP") {
                 assert!(b.bytes().iter().all(|&v| v == 0));
                 x.push(b.len());
@@ -2340,7 +2330,7 @@ mod tests {
         });
         assert_eq!(x, [262_144, 131_072, 131_072, 512]);
         let mut cd = Vec::new();
-        m.cd.blocks(|b| {
+        m.expansion.island.blocks(|b| {
             assert_eq!(b.id().path, *b"scd ");
             assert_eq!(b.class() == MemClass::Durable, b.id().key == 5);
             cd.push(b.len());
@@ -2399,7 +2389,7 @@ mod tests {
         use top_bus::{Access, CycleReq};
         let mut system = build(pending_links_power()).unwrap();
         let m = &mut system.machine.sys;
-        let mut cd = m.cd.port(&m.config.cd, &mut m.links.cd);
+        let mut cd = m.expansion.port(&m.config.cd);
         let mut window = crate::mcd::Window::default();
         let mut port = crate::md::CdPort::<false> {
             window: &mut window,
@@ -2439,10 +2429,10 @@ mod tests {
         // Inspect every SH clock from power. The field is a deadlock guard.
         for edge in (0..262 * 10_260).step_by(top_time::SH2_TICKS as usize) {
             reach(&mut system, edge);
-            let links = &system.machine.sys.links;
+            let sys = &system.machine.sys;
             if let (Some(cd), Some(sh)) = (
-                links.cd.main_effect(),
-                links.x.pair_comm_cycle.pending_effect(),
+                sys.expansion.link.main_effect(),
+                sys.slot.link.pair_comm_cycle.pending_effect(),
             ) {
                 assert!(cd >= edge && sh >= edge);
                 let mut saved = system.slot();
@@ -2453,9 +2443,9 @@ mod tests {
                 let len = system.save_x32cd_file(&mut file, &mut file_tools).unwrap();
                 for cd in [false, true] {
                     if cd {
-                        system.machine.sys.links.cd.clear_main_grant();
+                        system.machine.sys.expansion.link.clear_main_grant();
                     } else {
-                        system.machine.sys.links.x.pair_comm_cycle = Transaction::default();
+                        system.machine.sys.slot.link.pair_comm_cycle = Transaction::default();
                     }
                     let mut missing_grant = system.slot();
                     system.save(&mut missing_grant).unwrap();
@@ -2474,9 +2464,15 @@ mod tests {
                 reach(&mut system, end);
                 let expected = system.state_hash(&mut hash.0, &mut hash.1).unwrap();
                 system.load(&mut saved).unwrap();
-                assert_eq!(system.machine.sys.links.cd.main_effect(), Some(cd));
+                assert_eq!(system.machine.sys.expansion.link.main_effect(), Some(cd));
                 assert_eq!(
-                    system.machine.sys.links.x.pair_comm_cycle.pending_effect(),
+                    system
+                        .machine
+                        .sys
+                        .slot
+                        .link
+                        .pair_comm_cycle
+                        .pending_effect(),
                     Some(sh)
                 );
                 reach(&mut system, end);
@@ -2493,9 +2489,15 @@ mod tests {
                 system
                     .load_x32cd_file(&file[..len], &mut file_tools)
                     .unwrap();
-                assert_eq!(system.machine.sys.links.cd.main_effect(), Some(cd));
+                assert_eq!(system.machine.sys.expansion.link.main_effect(), Some(cd));
                 assert_eq!(
-                    system.machine.sys.links.x.pair_comm_cycle.pending_effect(),
+                    system
+                        .machine
+                        .sys
+                        .slot
+                        .link
+                        .pair_comm_cycle
+                        .pending_effect(),
                     Some(sh)
                 );
                 reach(&mut system, end);
@@ -2616,7 +2618,7 @@ mod tests {
                 let hash = system.state_hash(&mut scratch, &mut cache).unwrap();
                 for decode in [false, true] {
                     let m = &mut system.machine.sys;
-                    m.links.x.map.aden = true;
+                    m.slot.link.map.aden = true;
                     m.blocks_mut(|b| {
                         if !b.is_empty() {
                             assert!(b.set(0, b.bytes()[0] ^ 0xff));
@@ -2629,7 +2631,7 @@ mod tests {
                         system.load(&mut slot).unwrap();
                     }
                     assert_eq!(system.state_hash(&mut scratch, &mut cache).unwrap(), hash);
-                    assert!(!system.machine.sys.links.x.map.aden);
+                    assert!(!system.machine.sys.slot.link.map.aden);
                     assert_eq!(system.cut(), Time::md(0));
                 }
             }

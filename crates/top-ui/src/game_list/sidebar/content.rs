@@ -10,7 +10,7 @@ use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
     design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
-        CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
+        AddedPack, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
         SidebarVariant, System, cover, disc_actions, format_size,
         media::{self, ImageVariant},
     },
@@ -692,6 +692,9 @@ impl Panel<'_> {
                 t!("library-hack-other-dump")
             }));
         }
+        if let Some(facts) = model.facts.filter(|facts| facts.accepts_packs) {
+            action = action.or(self.added_packs(ui, model.game.id, &facts.added_packs));
+        }
         if let Some(facts) = model.facts.filter(|facts| !facts.refused_packs.is_empty()) {
             ui.add_space(space::SM);
             let salt = (self.id, "refused packs");
@@ -703,6 +706,37 @@ impl Panel<'_> {
                     }
                 }
             });
+        }
+        action
+    }
+
+    /// Packs from outside the Packs folder (ADR-0043 §8.1).
+    fn added_packs(
+        &mut self,
+        ui: &mut Ui,
+        game: GameId,
+        packs: &[AddedPack],
+    ) -> Option<GameListCommand> {
+        let mut action = None;
+        ui.add_space(space::SM);
+        let label = t!("library-pack-add");
+        let button = Button::secondary(&label).small();
+        if self.button(ui, "add pack", button, false).clicked() {
+            action = Some(GameListCommand::AddPack(game));
+        }
+        for (index, pack) in packs.iter().enumerate() {
+            ui.label(text::label(&pack.name));
+            if let Some(fault) = &pack.fault {
+                ui.label(text::help(fault));
+            }
+            let label = t!("library-pack-remove", name = pack.name.as_str());
+            let button = Button::secondary(&label).small();
+            if self
+                .button(ui, ("remove pack", index), button, false)
+                .clicked()
+            {
+                action = Some(GameListCommand::RemovePack(game, index));
+            }
         }
         action
     }

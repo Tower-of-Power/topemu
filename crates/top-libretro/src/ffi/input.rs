@@ -639,6 +639,17 @@ pub fn register_loaded(environment: Environment, session: &mut Session) {
     environment.publish(abi::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, first);
 }
 
+/// Publish the button names of the pad a converter session reads now. The
+/// pad can change while the game runs, and the names follow it.
+pub fn register_converter_pad(environment: Environment, md_pad: bool) {
+    let first = if md_pad {
+        &PBC_MD_INPUTS.0[0]
+    } else {
+        &PBC_SMS_INPUTS.0[0]
+    };
+    environment.publish(abi::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, first);
+}
+
 fn sms_inputs(board: top_session::SmsBoard) -> &'static [abi::InputDescriptor] {
     if board.is_gg() {
         &GG_INPUTS.0

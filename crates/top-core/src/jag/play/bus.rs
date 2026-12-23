@@ -48,7 +48,8 @@ impl Risc<'_> {
     }
 
     /// A read that lies wholly in ROM no access can change: the cartridge
-    /// outside the Memory Track pass-through width, and the CD boot ROM.
+    /// outside the Memory Track pass-through width, and the CD boot ROM. A
+    /// development board is not ROM.
     /// The 68000 port keeps the same reads inside its budget.
     fn immutable_rom(&self, address: u32, width: Width) -> bool {
         let memcon1 = self.bus.state.memcon1;
@@ -61,7 +62,9 @@ impl Risc<'_> {
             && [address, last].into_iter().all(|addr| {
                 match self.board.decode(addr, owner, CycleKind::Read, 0, memcon1) {
                     Target::Expansion => true,
-                    Target::Cart => self.board.cd.is_none() || memcon1 & 7 != 3,
+                    Target::Cart => {
+                        self.board.cart.is_rom() && (self.board.cd.is_none() || memcon1 & 7 != 3)
+                    }
                     _ => false,
                 }
             })
@@ -84,10 +87,15 @@ impl PlayMemory for Risc<'_> {
     }
 
     fn stable_local_read(&self, address: u32, width: Width) -> bool {
-        self.variant == Variant::Gpu
-            && address >= 0xf0_2238
-            && address.saturating_add(width as u32) <= 0xf0_223c
-            && self.board.blitter.stable_play_status()
+        let end = address.saturating_add(width as u32);
+        match self.variant {
+            Variant::Gpu => {
+                address >= 0xf0_2238 && end <= 0xf0_223c && self.board.blitter.stable_play_status()
+            }
+            // The wave table ROM on the DSP's local bus. Jerry answers it
+            // from the fitted image alone, with no register or time input.
+            Variant::Dsp => address >= 0xf1_d000 && end <= 0xf1_e000,
+        }
     }
 
     fn repeat_stamp(&self, clock: u64) -> Option<[Option<u32>; 2]> {
@@ -241,6 +249,7 @@ impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
             let immutable_rom = !req.kind.is_write()
                 && (target == Target::Expansion
                     || (target == Target::Cart
+                        && self.board.cart.is_rom()
                         && (self.board.cd.is_none() || self.bus.state.memcon1 & 7 != 3)));
             if QUIET
                 && !immutable_rom

@@ -578,7 +578,7 @@ impl MdSettings {
                 continue;
             }
             let mut def = option(key, label, "general", TOGGLE, 0);
-            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
+            def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. The 32X processors then run more code in every frame, so emulation needs more of this computer's CPU and can fall below full speed. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
             def.enhancement = Some(EnhancementClass::MachineAltering);
             self.schema.push(def);
             let selected =
@@ -954,7 +954,7 @@ impl MdSettings {
     }
 
     /// Make the converter's pad option name the pad in the first socket.
-    fn show_converter_pad(&mut self, attached: Accessory) {
+    pub(crate) fn show_converter_pad(&mut self, attached: Accessory) {
         if let Some(key) = self.index(PbcLaunch::PAD)
             && let Some(index) = PBC_PAD_KINDS.iter().position(|&kind| kind == attached)
         {
@@ -1016,6 +1016,10 @@ impl MdSettings {
         let mut board = self.load_board();
         let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);
         let options = self.load_options(bytes, format, board)?;
+        let firmware = crate::MdFirmwareIdentity {
+            tmss: crate::MediumIdentity::of(&tmss),
+            svp: crate::MediumIdentity::of(irom),
+        };
         let mut system = System::load_image(board, bytes, format, tmss, irom, options, instance)?;
         if let Some(save) = save
             && system
@@ -1027,7 +1031,9 @@ impl MdSettings {
             system.import_save(save).map_err(MdLoadError::Cartridge)?;
         }
         settings.configure_ports(&mut system)?;
-        Ok(NativeSession::configured(system, settings))
+        let mut session = NativeSession::configured(system, settings);
+        session.staging.firmware = firmware;
+        Ok(session)
     }
 
     /// Power on a USA XBAND cartridge and a separately normalized MD game.
@@ -2745,19 +2751,19 @@ mod tests {
         let entries: Vec<(&str, &str)> = REGISTRY
             .split("[[hacks]]")
             .skip(1)
-            .map(|entry| {
+            // The header comment names `[[hacks]]` twice. Those pieces hold
+            // only comment lines, so they have no field and are skipped.
+            .filter_map(|entry| {
                 let field = |key: &str| {
-                    entry
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(" = ")?;
-                            (k == key).then(|| v.trim().trim_matches('"'))
-                        })
-                        .unwrap()
+                    entry.lines().find_map(|line| {
+                        let (k, v) = line.split_once(" = ")?;
+                        (k == key).then(|| v.trim().trim_matches('"'))
+                    })
                 };
-                (field("id"), field("title"))
+                Some((field("id")?, field("title")?))
             })
             .collect();
+        assert!(!entries.is_empty(), "the registry was read");
         let tables = HACKS
             .iter()
             .chain(&MARS_HACKS)

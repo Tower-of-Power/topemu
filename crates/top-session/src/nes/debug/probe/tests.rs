@@ -7,7 +7,7 @@ use top_host_api::{
     AccessFilter, AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs,
     MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchSignedness,
     MemorySearchWidth, PcmBatch, RunControl, RunOutcome as HostOutcome, StateContext, StopReason,
-    VideoOut,
+    VideoOut, WriterOrigin,
 };
 
 use super::*;
@@ -620,4 +620,86 @@ fn the_edit_history_lists_an_edit_while_a_freeze_holds_the_debugger() {
     Probe::remove_freeze(&mut nes, id).unwrap();
     assert!(nes.debugger.is_none());
     assert!(Probe::mutation_transcript(&nes).unwrap().entries.is_empty());
+}
+
+/// The writer of one byte of work RAM, which must be inside the coverage.
+fn writer(nes: &NesSession, offset: u64) -> top_host_api::AppliedWrite {
+    match Probe::last_writer(nes, WRAM, offset) {
+        Ok(LastWriter::Covered { write, .. }) => write,
+        other => panic!("no writer for ${offset:02X}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_last_writer_names_the_instruction_or_the_debugger() {
+    let mut nes = session();
+    assert_eq!(Probe::last_writer_tracking(&nes), Some(false));
+    assert_eq!(
+        Probe::last_writer(&nes, WRAM, 7),
+        Err(DebugError::Unavailable)
+    );
+    Probe::set_last_writer_tracking(&mut nes, true).unwrap();
+    assert_eq!(Probe::last_writer_tracking(&nes), Some(true));
+    assert!(matches!(
+        Probe::last_writer(&nes, WRAM, 7),
+        Ok(LastWriter::UnknownBeforeCoverage { .. })
+    ));
+    assert!(run(&mut nes).0.is_none());
+    assert!(nes.debugger.is_some(), "the log keeps the debugger");
+
+    // `STA $07` is at `$C002` and `INC $08` at `$C00A`.
+    let store = writer(&nes, 7);
+    assert_eq!(
+        (store.origin, store.value, store.lanes, store.source),
+        (WriterOrigin::Instruction { pc: 0xc002 }, 0x42, 1, CPU)
+    );
+    assert_eq!(
+        writer(&nes, 8).origin,
+        WriterOrigin::Instruction { pc: 0xc00a }
+    );
+    assert!(matches!(
+        Probe::last_writer(&nes, WRAM, 9),
+        Ok(LastWriter::UnknownBeforeCoverage { .. })
+    ));
+    assert_eq!(
+        Probe::last_writer_storage(&nes, BUS, 0x0807),
+        Some((WRAM, 7))
+    );
+    assert_eq!(Probe::last_writer_storage(&nes, BUS, 0xc000), None);
+    assert_eq!(
+        Probe::last_writer(&nes, BUS, 7),
+        Err(DebugError::InvalidTarget)
+    );
+
+    step(&mut nes, StepUnit::Instruction { master: CPU });
+    nes.edit_memory(WRAM, 7, &[0x99]).unwrap();
+    let edit = writer(&nes, 7);
+    assert_eq!(
+        (edit.origin, edit.value),
+        (WriterOrigin::DebugMutation, 0x99)
+    );
+    Probe::set_last_writer_tracking(&mut nes, false).unwrap();
+    assert!(nes.debugger.is_none());
+    assert_eq!(Probe::last_writer_tracking(&nes), Some(false));
+    assert!(run(&mut nes).0.is_none());
+}
+
+#[test]
+fn a_search_survives_a_working_freeze_and_ends_at_a_reset() {
+    let mut nes = session();
+    assert!(run(&mut nes).0.is_none());
+    // The program increments $08, so the freeze rewrites it at every field.
+    nes.add_freeze(WRAM, 8, 1).unwrap();
+    nes.memory_search_start(search(0, 0x10, MemorySearchInitial::Unknown))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(run(&mut nes).0.is_none());
+    }
+    assert!(nes.nes_edit_log().unwrap().iter().any(|edit| edit.freeze));
+    assert!(Probe::memory_search_page(&nes, 0, 1).is_ok());
+    CoreSession::reset(&mut nes, top_host_api::ResetKind::Soft).unwrap();
+    assert!(matches!(
+        Probe::memory_search_page(&nes, 0, 1),
+        Err(DebugError::Unavailable)
+    ));
 }

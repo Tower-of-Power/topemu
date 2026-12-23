@@ -49,6 +49,23 @@ pub struct PackScan {
     pub refused: Vec<(PathBuf, Vec<PackError>)>,
 }
 
+impl PackScan {
+    /// Add a pack that lies elsewhere. What holds no pack is refused.
+    pub fn include(&mut self, path: PathBuf) {
+        let known = self.packs.iter().map(|pack| &pack.path);
+        if known
+            .chain(self.refused.iter().map(|(path, _)| path))
+            .any(|known| *known == path)
+        {
+            return;
+        }
+        match open(path) {
+            Ok(pack) => self.packs.push(pack),
+            Err(refused) => self.refused.push(refused),
+        }
+    }
+}
+
 /// Find every pack in `root`, to a depth of three folders. A name that begins
 /// with `_` or `.` is passed over, and so is a zip that holds no pack. A pack
 /// is not searched for others.
@@ -101,13 +118,20 @@ fn holds_manifest(folder: &Path) -> bool {
     })
 }
 
-fn add(path: PathBuf, found: &mut PackScan) {
+fn open(path: PathBuf) -> Result<FoundPack, (PathBuf, Vec<PackError>)> {
     match Pack::open(&path) {
-        Ok(pack) => found.packs.push(FoundPack {
+        Ok(pack) => Ok(FoundPack {
             manifest: pack.manifest().clone(),
             path,
         }),
-        Err(errors) => {
+        Err(errors) => Err((path, errors)),
+    }
+}
+
+fn add(path: PathBuf, found: &mut PackScan) {
+    match open(path) {
+        Ok(pack) => found.packs.push(pack),
+        Err((path, errors)) => {
             let no_pack = errors
                 .iter()
                 .all(|error| matches!(error.problem, Problem::NoManifest { found: None }));
@@ -161,6 +185,26 @@ mod tests {
         assert!(found.packs[0].overlays_rom(&ROM));
         assert!(!found.packs[0].overlays_rom(&[0; 20]));
         assert_eq!(scan(&root.join("absent")).unwrap(), PackScan::default());
+    }
+
+    #[test]
+    fn a_pack_from_elsewhere_joins_once_and_no_pack_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rom = format!("rom-sha1 = \"{}\"", "11".repeat(20));
+        let bytes = "form = \"bytes\"\n[[bytes]]\nat = 0\nfile = \"a.bin\"";
+        write(&root.join("packs/one"), &rom, bytes);
+        write(&root.join("other"), &rom, bytes);
+        fs::create_dir(root.join("empty")).unwrap();
+
+        let mut found = scan(&root.join("packs")).unwrap();
+        for path in ["packs/one", "other", "other", "empty", "empty", "gone"] {
+            found.include(root.join(path));
+        }
+        let paths: Vec<_> = found.packs.iter().map(|pack| pack.path.clone()).collect();
+        assert_eq!(paths, [root.join("packs/one"), root.join("other")]);
+        let refused: Vec<_> = found.refused.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(refused, [root.join("empty"), root.join("gone")]);
     }
 
     #[test]

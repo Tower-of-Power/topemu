@@ -289,6 +289,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .or(self.presenter.picture.as_ref())
             .map(top_gfx::OwnedFrame::as_frame);
         screen.presenter.load_trace = self.presenter.load_trace.clone();
+        // The rate the runtime was told, so only while the lock is granted.
+        screen.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);
         screen.presenter.gg_view = self.presenter.gg_view;
         screen.presenter.dither = self.presenter.dither;
         screen.presenter.dither_system = self.presenter.dither_system;
@@ -311,11 +313,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         match drawn {
             gl::Drawn::Shown { feedback, notice } => {
                 self.presenter.timing = screen.presenter.timing;
+                let estimate = screen.presenter.vblank_estimate();
                 if let Some(notice) = notice {
                     self.report(notice);
                 }
                 self.hold_present(ticket, feedback);
-                self.record_presented(feedback.submitted_ns);
+                self.record_presented(feedback.submitted_ns, estimate);
                 false
             }
             gl::Drawn::Stop(message) => {
@@ -343,13 +346,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));
         }
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        // The rate the runtime was told, so only while the lock is granted.
+        self.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);
         match self
             .presenter
             .draw(size, rect, frame, vsync, Some(&self.clock), None)
         {
             Ok(feedback) => {
                 self.hold_present(ticket, feedback);
-                self.record_presented(feedback.submitted_ns);
+                self.record_presented(feedback.submitted_ns, self.presenter.vblank_estimate());
                 Ok(false)
             }
             Err(DrawError::Surface(error)) => {

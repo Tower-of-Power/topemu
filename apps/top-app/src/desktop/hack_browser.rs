@@ -188,6 +188,8 @@ pub(super) struct Patched {
     pub source: Source,
     pub title: String,
     pub bytes: Vec<u8>,
+    /// SHA-256 of the base and of each patch, in the order they apply.
+    pub lineage: Vec<[u8; 32]>,
     /// What a PC Engine card keeps.
     pub card: Option<PceKeep>,
 }
@@ -236,13 +238,15 @@ fn worker(
                 }
                 let patched = cache.get(&hack.patch.file, 64 << 20, |patch| {
                     let _ = results.send(Update::Progress("Verifying and applying patch…"));
-                    hack.apply(&bytes, patch).map_err(io::Error::other)
+                    let image = hack.apply(&bytes, patch).map_err(io::Error::other)?;
+                    Ok((image, vec![launch::sha256(&bytes), launch::sha256(patch)]))
                 });
                 let update = match patched {
-                    Ok(bytes) => Update::Launch(Box::new(Patched {
+                    Ok((bytes, lineage)) => Update::Launch(Box::new(Patched {
                         source: source.clone(),
                         title: hack.name.clone(),
                         bytes,
+                        lineage,
                         card,
                     })),
                     Err(e) => Update::Failed(e.to_string()),
@@ -377,6 +381,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             source,
             title,
             bytes,
+            lineage,
             card,
         } = patched;
         self.begin_launch();
@@ -413,7 +418,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         staged.trace = self.load_trace.clone();
-        staged.set_patch(title, image);
+        staged.set_patch(title, image, lineage);
         self.import = None;
         self.disc_search = None;
         self.opened_whole = None;

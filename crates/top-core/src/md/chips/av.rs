@@ -70,6 +70,9 @@ pub(in crate::md) struct AvStage {
     pub(in crate::md) pending_cd_audio: Vec<PendingCdAudio>,
     /// Staged by the PAC dot sink, consumed at the next joint cut.
     pub(in crate::md) ld_zero: Option<u64>,
+    /// Board output filter history for the audible sum while a channel mute
+    /// is active: host presentation, never saved or hashed.
+    pub(in crate::md) audible_filter: top_audio::MdOutputFilter,
 }
 
 impl AvStage {
@@ -85,6 +88,7 @@ impl AvStage {
             cd_mix_mode: CdMixMode::Immediate,
             pending_cd_audio: Vec::new(),
             ld_zero: None,
+            audible_filter: top_audio::MdOutputFilter::BYPASS,
         }
     }
 
@@ -92,6 +96,7 @@ impl AvStage {
     pub(super) fn restored(&mut self) {
         self.pending_cd_audio.clear();
         self.ld_zero = None;
+        self.audible_filter.unseed();
         if self.cd_mix_mode == CdMixMode::Combined {
             self.pwm_events.clear();
         } else {

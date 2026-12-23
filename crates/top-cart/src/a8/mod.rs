@@ -157,7 +157,7 @@ mod resolve;
 mod scheme;
 mod sparta;
 
-pub use cartridge::{Cartridge, CartridgeError};
+pub use cartridge::{Cartridge, CartridgeError, Window};
 pub use edge::{CartEdge, Claims, Driven, Select, Slot};
 #[cfg(feature = "identify")]
 pub use resolve::{

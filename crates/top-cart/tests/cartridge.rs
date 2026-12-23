@@ -954,6 +954,66 @@ fn read_selected_multicarts_effect_after_sampling() {
     }
 }
 
+// official (S29GL064N data sheet): commands, geometry and the CFI words. The
+// accesses are the ones that the devkit's save library makes.
+#[test]
+fn flash_header_board_answers_the_devkit_library() {
+    let mut rom = vec![0; 0x400];
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    rom[0x1b0..0x1bc].copy_from_slice(b"FL\0\x20\0\x3e\0\0\0\x3f\xff\xff");
+    let image = Image::load(&rom, Format::Raw).unwrap();
+    let flash = image.header().unwrap().flash_save().unwrap();
+    let mut cart = cart(
+        &rom,
+        Board {
+            save: Save::Flash(flash),
+            ..board(Mapper::Linear)
+        },
+    );
+    assert_eq!(cart.export_save(), vec![0xff; 0x2_0000]);
+
+    word(&mut cart, 0xaa, 0x98);
+    let cfi = |cart: &mut Cartridge, at: u32| read_word(cart, 2 * at) & 0xff;
+    for (at, value) in [
+        (0x10, 0x51),
+        (0x11, 0x52),
+        (0x12, 0x59),
+        (0x13, 0x02),
+        (0x15, 0x40),
+        (0x27, 0x17),
+        (0x2c, 0x02),
+        (0x2d, 0x07),
+        (0x2f, 0x20),
+        (0x31, 0x7e),
+        (0x34, 0x01),
+        (0x40, 0x50),
+        (0x4f, 0x02),
+        (0x50, 0x01),
+    ] {
+        assert_eq!(cfi(&mut cart, at), value, "CFI word {at:#x}");
+    }
+    word(&mut cart, 0, 0xf0);
+
+    let command = |cart: &mut Cartridge, value| {
+        word(cart, 0xaaa, 0xaa);
+        word(cart, 0x554, 0x55);
+        word(cart, 0xaaa, value);
+    };
+    for at in [0x3e_0000, 0x3f_fffe] {
+        command(&mut cart, 0xa0);
+        word(&mut cart, at, 0x1234);
+        assert_eq!(read_word(&mut cart, at), 0x1234);
+    }
+    assert_eq!(cart.export_save()[..2], [0x12, 0x34]);
+    // An erase clears its own 64 KiB sector only.
+    command(&mut cart, 0x80);
+    word(&mut cart, 0xaaa, 0xaa);
+    word(&mut cart, 0x554, 0x55);
+    word(&mut cart, 0x3e_0000, 0x30);
+    assert_eq!(read_word(&mut cart, 0x3e_0000), 0xffff);
+    assert_eq!(read_word(&mut cart, 0x3f_fffe), 0x1234);
+}
+
 // hw-measured (RetroShock `2in1fdcs`): the reset line toggles the ROM enables.
 #[test]
 fn codemasters_pair_changes_rom_on_each_reset() {

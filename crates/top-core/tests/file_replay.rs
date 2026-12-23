@@ -1808,7 +1808,7 @@ fn fm_reconstruction_survives_partial_frame_file_and_exact_splits() {
         let bytes = image(&source);
         let (chunk, _, _) = locate(&bytes, *b"MACH", &[14]);
         let digest = u64::from_be_bytes(bytes[chunk + 11..chunk + 19].try_into().unwrap());
-        top_state::file::assert_locked_layout(*b"MACH", 6, digest);
+        top_state::file::assert_locked_layout(*b"MACH", 9, digest);
         let mut expected = Streams::default();
         record(&mut source, &mut Play, 2_000_001, &mut expected);
         let mut restored = support::machine(board, &rom, 2);

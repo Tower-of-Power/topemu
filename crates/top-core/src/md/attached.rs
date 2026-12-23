@@ -206,7 +206,7 @@ pub(super) trait SlotHooks {
 }
 
 /// The console's own slot with a cartridge in it, or empty.
-pub(super) struct ConsoleSlot;
+pub struct ConsoleSlot;
 impl SlotHooks for ConsoleSlot {}
 
 /// The expansion edge. The defaults are an open connector.
@@ -258,7 +258,8 @@ pub(super) trait ExpansionHooks {
     fn apply(&mut self, _: &CycleReq, _: u64) {}
 }
 
-pub(super) struct NoExpansion;
+/// Nothing on the expansion edge.
+pub struct NoExpansion;
 impl ExpansionHooks for NoExpansion {}
 
 /// The hooks' sink with the `LaserDisc` line-zero stamp.

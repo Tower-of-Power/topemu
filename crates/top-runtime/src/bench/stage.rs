@@ -105,6 +105,7 @@ impl BenchHost for Host<'_> {
 }
 
 /// A change that arrived inside a turn and waits for its end.
+#[derive(Clone)]
 enum Change {
     Hold(SeatIndex),
     Release(SeatIndex),
@@ -128,6 +129,8 @@ pub(super) struct Stage<'a> {
     mixer: Option<Mixer>,
     balance: Balance,
     record: bool,
+    /// See [`BenchOptions::early_starts`].
+    early_starts: bool,
     paused: bool,
     fast_forward: Option<FastForwardSpeed>,
     /// A debugger step under way. Nothing sounds until it ends.
@@ -176,6 +179,7 @@ impl<'a> Stage<'a> {
             mixer: None,
             balance: options.balance,
             record: options.record,
+            early_starts: options.early_starts,
             paused: true,
             fast_forward: None,
             stepping: None,
@@ -444,7 +448,37 @@ impl<'a> Stage<'a> {
     // --- The timeline ---
 
     /// Take one turn. A quiet one is neither heard nor paced.
+    ///
+    /// Turns that began early beside it (ADR-0040 §2.12.1) are taken with
+    /// it. They started at the same instant, so no pacing, pause or command
+    /// comes between them, and the bench rests with a seat early only behind
+    /// a stop or a fault.
     fn turn(&mut self, quiet: bool) {
+        loop {
+            if !self.take_turn(quiet) {
+                return;
+            }
+            let bench = self.machines.bench.as_ref();
+            if !bench.is_some_and(|bench| bench.any_early() && bench.status() == BenchStatus::Ready)
+            {
+                break;
+            }
+        }
+        self.apply_changes();
+        if !self.paused {
+            self.pace(quiet);
+        }
+    }
+
+    /// Whether a seat has begun a turn that the order has not reached.
+    fn early(&self) -> bool {
+        self.machines.bench.as_ref().is_some_and(Bench::any_early)
+    }
+
+    /// One turn of the law. False if there was none to take.
+    fn take_turn(&mut self, quiet: bool) -> bool {
+        // A paused bench and a debugger step take exactly one turn.
+        let early = self.early_starts && !self.paused && self.stepping.is_none();
         let Self {
             machines: Machines {
                 bench: Some(bench), ..
@@ -457,15 +491,19 @@ impl<'a> Stage<'a> {
         } = self
         else {
             self.pause(false);
-            return;
+            return false;
         };
+        bench.set_early_starts(early);
         if controls.router != *bench.router() {
             controls.router = bench.router().clone();
         }
         for (index, station) in stations.iter_mut().enumerate() {
+            // An early seat has its controls and is inside its turn.
             let Some(seat) = u8::try_from(index)
                 .ok()
-                .and_then(|index| bench.seat_mut(SeatIndex(index)))
+                .map(SeatIndex)
+                .filter(|&seat| !bench.is_early(seat))
+                .and_then(|seat| bench.seat_mut(seat))
             else {
                 continue;
             };
@@ -478,7 +516,7 @@ impl<'a> Stage<'a> {
             Ok(report) => report,
             Err(StepError::Empty | StepError::Faulted(_) | StepError::Broken) => {
                 self.pause(false);
-                return;
+                return false;
             }
         };
         let members = bench.component(report.seat);
@@ -524,10 +562,7 @@ impl<'a> Stage<'a> {
         for seat in off {
             self.power_off(seat);
         }
-        self.apply_changes();
-        if !self.paused {
-            self.pace(quiet);
-        }
+        true
     }
 
     fn report_refused(&self, refused: Vec<Refusal>) {
@@ -779,11 +814,18 @@ impl<'a> Stage<'a> {
         if matches!(self.status(), BenchStatus::Interrupted(_)) {
             return;
         }
+        // Behind a fault an early seat holds every change up but the one
+        // that clears the fault. The others wait for that seat's turn.
+        let mut waiting = VecDeque::new();
         while let Some(change) = self.changes.pop_front() {
-            if let Err(error) = self.apply(change) {
-                self.notify(BenchNotice::Refused(error));
+            match self.apply(change.clone()) {
+                Ok(()) => {}
+                Err(BenchError::MidTurn) if self.early() => waiting.push_back(change),
+                Err(error) => self.notify(BenchNotice::Refused(error)),
             }
         }
+        waiting.append(&mut self.changes);
+        self.changes = waiting;
     }
 
     /// Make a change now if the bench is at a cut, and report how it went.
@@ -996,6 +1038,10 @@ impl<'a> Stage<'a> {
                 }
                 return Ok(BenchReply::Done);
             }
+            BenchCommand::SetEarlyStarts(on) => {
+                self.early_starts = on;
+                return Ok(BenchReply::Done);
+            }
             BenchCommand::SetAudioBufferTarget(target) => {
                 self.audio.set_buffer_target(target);
                 return Ok(BenchReply::Done);
@@ -1104,7 +1150,7 @@ impl<'a> Stage<'a> {
             }
             Message::Inspect(read) => {
                 if let Some(machine) = self.machines.get(seat) {
-                    let inspected = crate::Inspected::of(&mut *machine.session);
+                    let inspected = crate::Inspected::of(&mut *machine.session, &machine.content);
                     read(
                         machine.session.core().probe().map(|probe| &*probe),
                         inspected,

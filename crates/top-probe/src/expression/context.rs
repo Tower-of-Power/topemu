@@ -75,6 +75,7 @@ pub enum Context<'a> {
         cpu: Cpu,
     },
     A5200(super::a5200::ExpressionContext<'a>),
+    A8(super::a8::A8ExpressionContext<'a>),
     Pce(super::pce::PceExpressionContext<'a>),
     Nes(NesExpressionContext<'a>),
     Pcfx(super::pcfx::PcfxExpressionContext<'a>),
@@ -192,6 +193,7 @@ impl Context<'_> {
             Self::SnesStop { .. }
             | Self::Nes(_)
             | Self::A5200(_)
+            | Self::A8(_)
             | Self::Pce(_)
             | Self::A7800(_)
             | Self::Gba { .. }
@@ -249,6 +251,7 @@ impl Context<'_> {
             Self::SnesStop { .. }
             | Self::Nes(_)
             | Self::A5200(_)
+            | Self::A8(_)
             | Self::Pce(_)
             | Self::A7800(_)
             | Self::Gba { .. }
@@ -333,7 +336,9 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
-            Self::A5200(_) | Self::Pce(_) | Self::Nes(_) | Self::A7800(_) => return None,
+            Self::A5200(_) | Self::A8(_) | Self::Pce(_) | Self::Nes(_) | Self::A7800(_) => {
+                return None;
+            }
             Self::Pcfx(ctx) => return ctx.field(key),
             Self::Gba { tick, .. } => return matches!(key, Field::Tick).then(|| signed(*tick)),
             Self::SnesStop { system, cpu } => {

@@ -221,6 +221,7 @@ impl ViewRequest {
             a5200_video_tracking: probe.a5200_video_tracking(),
             fault_switch: super::tools::fault_switch(probe),
             editable: probe.editable_spaces(),
+            searchable: probe.searchable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
             pce_print_address,
@@ -362,8 +363,10 @@ pub struct View {
     a5200_video_tracking: Option<bool>,
     /// See [`Self::fault_switch`].
     fault_switch: Option<fn(bool) -> top_host_api::WorkspaceCommand>,
-    /// The physical views that accept edits, freezes and a search.
+    /// The physical views that accept edits and freezes.
     editable: Vec<AddressSpace>,
+    /// The physical views that the memory search and the watch list read.
+    searchable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
     pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
@@ -509,6 +512,9 @@ impl Probe for View {
     }
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         self.editable.clone()
+    }
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.searchable.clone()
     }
     fn ram_write_watch(&self, source: SourceId) -> Option<(std::ops::RangeInclusive<u64>, u8)> {
         self.cpu(source).ok()?.ram_watch.clone()

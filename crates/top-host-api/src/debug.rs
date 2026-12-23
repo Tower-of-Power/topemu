@@ -2176,7 +2176,7 @@ pub trait Probe {
         None
     }
 
-    /// The physical views the editor, the freezes and the search accept, in the order the
+    /// The physical views the editor and the freezes accept, in the order the
     /// desktop lists them. The default returns every non-CPU space in [`Self::address_spaces`]
     /// that reports a non-zero [`Self::memory_len`]. Systems with read-only physical spaces
     /// (such as ROM) override this to list only writable spaces.
@@ -2189,6 +2189,13 @@ pub trait Probe {
                     && self.memory_len(id).is_some_and(|len| len != 0)
             })
             .collect()
+    }
+
+    /// The physical views the memory search and the watch list read, in the order the
+    /// desktop lists them. The default is [`Self::editable_spaces`]. A probe that can
+    /// read a storage but not write it overrides this.
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.editable_spaces()
     }
 
     /// Sample a writable physical range on native stand-alone MD. A

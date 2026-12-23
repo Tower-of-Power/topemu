@@ -22,7 +22,9 @@ mod inspection;
 pub(super) mod jag;
 mod jag_metrics;
 mod lynx_audio;
+mod lynx_buffers;
 mod lynx_events;
+mod lynx_mikey;
 mod neo_bus;
 mod neo_events;
 mod neo_faults;
@@ -49,6 +51,7 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod watch_list;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
@@ -113,6 +116,10 @@ pub(super) enum Panel {
     /// POKEY channels, interrupts and ports.
     Pokey,
     LynxAudio,
+    /// The Atari Lynx displayed, draw and collision buffers with Mikey's palette.
+    LynxBuffers,
+    /// Mikey's timers, interrupts, LCD position, UART and I/O pins.
+    LynxMikey,
     PceAudio,
     PceCd,
     PceTiming,
@@ -290,6 +297,9 @@ pub(super) enum Data {
     },
     Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
+    /// In the order of `LynxTrackedBuffer::ALL`.
+    LynxBuffers(Box<[Option<top_host_api::LynxBufferView>; 3]>),
+    LynxMikey(Option<Box<top_host_api::LynxMikeyView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -496,6 +506,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lynx_audio_supported() {
         panels.push(Panel::LynxAudio);
+    }
+    if probe.lynx_buffers_supported() {
+        panels.push(Panel::LynxBuffers);
+    }
+    if probe.lynx_ext().is_some() {
+        panels.push(Panel::LynxMikey);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -840,6 +856,13 @@ impl Request {
             Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
+            Panel::LynxBuffers => Data::LynxBuffers(Box::new(
+                top_host_api::LynxTrackedBuffer::ALL
+                    .map(|buffer| probe.lynx_buffer_view(buffer.follow_mode()).ok()),
+            )),
+            Panel::LynxMikey => {
+                Data::LynxMikey(probe.lynx_ext()?.lynx_mikey_view().ok().map(Box::new))
+            }
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -1027,6 +1050,7 @@ pub(super) struct Tools {
     beam: beam::Beam,
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
+    lynx_buffers: lynx_buffers::Buffers,
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
     a7800_cpu_bus: a7800::cpu_bus::CpuBus,
@@ -1092,6 +1116,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Objects, None),
             (Panel::Dma, None),
             (Panel::A7800Graphics, None),
+            (Panel::LynxBuffers, None),
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
@@ -1250,6 +1275,8 @@ impl Tools {
                 (Panel::Ym2610, "YM2610"),
                 (Panel::GbApu, "APU"),
                 (Panel::LynxAudio, "Mikey audio"),
+                (Panel::LynxBuffers, "Buffers"),
+                (Panel::LynxMikey, "Mikey"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
@@ -1655,6 +1682,14 @@ impl Tools {
             (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
             (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
+            (Panel::LynxBuffers, Data::LynxBuffers(views)) => {
+                self.lynx_buffers.show(ui, views);
+                None
+            }
+            (Panel::LynxMikey, Data::LynxMikey(view)) => {
+                lynx_mikey::show(ui, view.as_deref());
+                None
+            }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (
