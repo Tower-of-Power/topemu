@@ -521,7 +521,7 @@ fn headerless_upload() -> Vec<u8> {
     image
 }
 
-fn headerless_system() -> System<Jag> {
+fn headerless_system_with(execution: super::ExecutionProfile) -> System<Jag> {
     let firmware = firmware(Profile::default());
     let executable = Executable::headerless(&headerless_upload()).unwrap();
     let sideload = Sideload::new(&firmware, executable, 0x00e0_0120).unwrap();
@@ -530,9 +530,46 @@ fn headerless_system() -> System<Jag> {
         sideload,
         0,
         NonZeroU64::MIN,
-        super::JagOptions::default(),
+        super::JagOptions {
+            execution,
+            ..Default::default()
+        },
     )
     .unwrap()
+}
+
+fn headerless_system() -> System<Jag> {
+    headerless_system_with(super::ExecutionProfile::Exact)
+}
+
+#[test]
+fn an_upload_in_the_window_starts_again_after_a_reset() {
+    use super::{ExecutionProfile, SaveKind};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut sys = headerless_system_with(execution);
+        let mut saved = vec![0; 128];
+        saved[..2].copy_from_slice(&[0xbe, 0xef]);
+        assert!(sys.jag_seed_save(SaveKind::Cartridge, &saved));
+        let s = sys.jag_timebase().system_period().get();
+        let cut = |sys: &System<Jag>, ticks: u64| sys.jag_turn_cut(Time::jag(ticks * s)).unwrap();
+
+        let end = cut(&sys, 2000).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        assert_eq!(&sys.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+
+        let reset = cut(&sys, 2100);
+        assert!(sys.jag_schedule_reset(reset));
+        let end = cut(&sys, 2120).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(!sys.jag_sideload_applied(), "the boot ROM runs first");
+        let end = cut(&sys, 4100).edge;
+        run(&mut sys, &mut Play, end);
+        assert!(sys.jag_sideload_applied());
+        let save = sys.jag_save_image(SaveKind::Cartridge).unwrap();
+        assert_eq!(save.bytes, saved);
+    }
 }
 
 #[test]
