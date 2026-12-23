@@ -18,12 +18,6 @@ use crate::{
     profile::{Boot, FirmwareRole, LaunchError},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BusMaster {
-    Cpu,
-    Antic,
-}
-
 /// Page select and mirrored chip register. The PIA index is native RS.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Io {
@@ -39,7 +33,6 @@ pub enum Io {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
     Ram(usize),
-    ExtendedRam { bank: u8, offset: u16 },
     Os(u16),
     SelfTest(u16),
     Basic(u16),
@@ -86,15 +79,11 @@ impl RomImages {
     }
 }
 
-const BASE_RAM_SIZE: usize = 0x10000;
-const WINDOW_SIZE: usize = 0x4000;
+const RAM_SIZE: usize = 0x10000;
 const WARM_START_FIRST: usize = 0x033d;
 
 /// Motherboard memory sockets and fitted writable storage.
 pub struct Mmu {
-    // Retain the stock split CPU/ANTIC window decoder. The XEGS profile
-    // has only base RAM and never enables this window.
-    banked_window: bool,
     rom: RomImages,
     ram: MemBlock,
 }
@@ -112,7 +101,7 @@ impl Mmu {
         ram_id: MemId,
     ) -> Result<Self, LaunchError> {
         rom.validate(boot)?;
-        let mut ram = MemBlock::new(ram_id, MemClass::Volatile, BASE_RAM_SIZE);
+        let mut ram = MemBlock::new(ram_id, MemClass::Volatile, RAM_SIZE);
         for offset in 0..ram.len() {
             let byte = if offset == WARM_START_FIRST {
                 0
@@ -122,11 +111,7 @@ impl Mmu {
             let written = ram.set(offset, byte);
             debug_assert!(written);
         }
-        Ok(Self {
-            banked_window: false,
-            rom,
-            ram,
-        })
+        Ok(Self { rom, ram })
     }
 
     #[must_use]
@@ -143,9 +128,10 @@ impl Mmu {
         &mut self.ram
     }
 
-    /// Decode from already published PORTB and cartridge claims.
+    /// Decode from already published PORTB and cartridge claims. The CPU and
+    /// ANTIC see the same map.
     #[must_use]
-    pub fn decode(&self, master: BusMaster, address: u16, portb: u8, claims: Claims) -> Region {
+    pub fn decode(&self, address: u16, portb: u8, claims: Claims) -> Region {
         let os = portb & 1 != 0;
         let basic_selected = portb & 2 == 0;
         let self_test_selected = os && portb & 0x80 == 0;
@@ -167,23 +153,7 @@ impl Mmu {
             }
             0xc000..=0xcfff | 0xd800..=0xffff if os => Region::Os(address - 0xc000),
             0x5000..=0x57ff if self_test_selected => Region::SelfTest(address - 0x4000),
-            0x4000..=0x7fff if self.banked_window && portb & bank_enable(master) == 0 => {
-                Region::ExtendedRam {
-                    bank: (!portb >> 2) & 3,
-                    offset: address - 0x4000,
-                }
-            }
             _ => Region::Ram(usize::from(address)),
-        }
-    }
-
-    fn ram_offset(region: Region) -> Option<usize> {
-        match region {
-            Region::Ram(offset) => Some(offset),
-            Region::ExtendedRam { bank, offset } => {
-                Some(BASE_RAM_SIZE + usize::from(bank) * WINDOW_SIZE + usize::from(offset))
-            }
-            _ => None,
         }
     }
 
@@ -197,24 +167,18 @@ impl Mmu {
             }
             Region::Basic(offset) => rom_byte(self.rom.basic.as_deref(), offset),
             Region::Game(offset) => rom_byte(self.rom.game.as_deref(), offset),
-            _ => Self::ram_offset(region).and_then(|offset| self.ram.get(offset)),
+            Region::Ram(offset) => self.ram.get(offset),
+            Region::Cartridge(_) | Region::Io(_) => None,
         };
         value.map_or(Driven::OPEN, Driven::byte)
     }
 
     /// Write only through a decoded RAM select.
     pub(crate) fn write(&mut self, region: Region, value: u8) {
-        if let Some(offset) = Self::ram_offset(region) {
+        if let Region::Ram(offset) = region {
             let written = self.ram.set(offset, value);
             debug_assert!(written);
         }
-    }
-}
-
-const fn bank_enable(master: BusMaster) -> u8 {
-    match master {
-        BusMaster::Cpu => 0x10,
-        BusMaster::Antic => 0x20,
     }
 }
 
@@ -242,43 +206,28 @@ mod tests {
     }
 
     #[test]
-    fn stock_bank_matrix_for_every_portb_byte_and_both_masters() {
-        let xegs = build(PowerOn::default());
-        let mut banked = build(PowerOn::default());
-        banked.banked_window = true;
-        banked.ram = MemBlock::new(RAM_ID, MemClass::Volatile, BASE_RAM_SIZE + 4 * WINDOW_SIZE);
-        assert_eq!(xegs.ram().len(), BASE_RAM_SIZE);
-
-        for mmu in [&xegs, &banked] {
-            for portb in 0..=u8::MAX {
-                for (master, enable) in [(BusMaster::Cpu, 0x10), (BusMaster::Antic, 0x20)] {
-                    for rd4 in [false, true] {
-                        for rd5 in [false, true] {
-                            check_map(mmu, portb, master, enable, Claims { rd4, rd5 });
-                        }
-                    }
+    fn bank_matrix_for_every_portb_byte() {
+        let mmu = build(PowerOn::default());
+        assert_eq!(mmu.ram().len(), RAM_SIZE);
+        for portb in 0..=u8::MAX {
+            for rd4 in [false, true] {
+                for rd5 in [false, true] {
+                    check_map(&mmu, portb, Claims { rd4, rd5 });
                 }
             }
         }
-        let bank_zero = banked.decode(BusMaster::Cpu, 0x4000, 0x2c, Claims::default());
-        let bank_three = banked.decode(BusMaster::Antic, 0x4000, 0x10, Claims::default());
-        banked.write(bank_zero, 1);
-        banked.write(bank_three, 2);
-        assert_eq!(banked.peek(bank_zero), Driven::byte(1));
-        assert_eq!(banked.peek(bank_three), Driven::byte(2));
     }
 
-    fn check_map(mmu: &Mmu, portb: u8, master: BusMaster, enable: u8, claims: Claims) {
+    fn check_map(mmu: &Mmu, portb: u8, claims: Claims) {
         let os = portb & 1 == 1;
         let self_test = os && portb < 0x80;
         let basic = portb & 2 == 0;
         let game = !basic && portb & 0x40 == 0;
-        let bank = [3, 2, 1, 0][usize::from(portb / 4 % 4)];
         let check = |address, expected| {
             assert_eq!(
-                mmu.decode(master, address, portb, claims),
+                mmu.decode(address, portb, claims),
                 expected,
-                "{master:?} PB={portb:02x} {claims:?} address={address:04x}"
+                "PB={portb:02x} {claims:?} address={address:04x}"
             );
         };
 
@@ -288,11 +237,6 @@ mod tests {
         for address in [0x4000, 0x4fff, 0x5000, 0x57ff, 0x5800, 0x7fff] {
             let expected = if self_test && (0x5000..=0x57ff).contains(&address) {
                 Region::SelfTest(0x1000 + (address & 0x07ff))
-            } else if mmu.banked_window && portb & enable == 0 {
-                Region::ExtendedRam {
-                    bank,
-                    offset: address & 0x3fff,
-                }
             } else {
                 Region::Ram(usize::from(address))
             };

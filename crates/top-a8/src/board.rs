@@ -18,7 +18,7 @@ use crate::{
     console::{ConsoleKey, ConsolePanel},
     controller::ControllerDevice,
     keyboard::KeyboardConnector,
-    mmu::{BusMaster, Io, Mmu, Region, RomImages},
+    mmu::{Io, Mmu, Region, RomImages},
     pia_wiring,
     profile::{BoardProfile, Boot, LaunchError, ResetCircuit},
     xegs::{self, MissingGameRom},
@@ -168,9 +168,9 @@ impl Board {
 
     /// The published mapping remains stable through the current strobe.
     #[must_use]
-    pub fn decode(&self, master: BusMaster, address: u16) -> Region {
+    pub fn decode(&self, address: u16) -> Region {
         self.mmu
-            .decode(master, address, self.state.portb, self.state.claims())
+            .decode(address, self.state.portb, self.state.claims())
     }
 
     /// Read on a real granted CPU or ANTIC slot. The callback services
@@ -178,12 +178,11 @@ impl Board {
     /// after the transaction, including CCTL reads with no byte driven.
     pub fn read(
         &mut self,
-        master: BusMaster,
         edge: CartEdge,
         samples: Samples,
         read_io: impl FnOnce(Io) -> Driven,
     ) -> BusSample {
-        let region = self.decode(master, edge.address);
+        let region = self.decode(edge.address);
         let driven = match region {
             Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.read(rs, edge.time.edge, samples)),
             Region::Io(Io::Expansion) => Driven::OPEN,
@@ -201,7 +200,7 @@ impl Board {
     /// Strobe a real CPU write. The data bus is driven even for a rejected
     /// write to firmware or an absent device. Pin publication is separate.
     pub fn write(&mut self, edge: CartEdge, value: u8, write_io: impl FnOnce(Io, u8)) -> Region {
-        let region = self.decode(BusMaster::Cpu, edge.address);
+        let region = self.decode(edge.address);
         match region {
             Region::Io(Io::Pia(rs)) => self.pia.write(rs, edge.time.edge, value),
             Region::Io(Io::Expansion) => {}
@@ -218,12 +217,11 @@ impl Board {
     #[must_use]
     pub fn peek(
         &self,
-        master: BusMaster,
         edge: CartEdge,
         samples: Samples,
         peek_io: impl FnOnce(Io) -> Driven,
     ) -> BusSample {
-        let region = self.decode(master, edge.address);
+        let region = self.decode(edge.address);
         let driven = match region {
             Region::Io(Io::Pia(rs)) => Driven::byte(self.pia.peek(rs, edge.time.edge, samples)),
             Region::Io(Io::Expansion) => Driven::OPEN,
@@ -347,8 +345,8 @@ mod tests {
         });
     }
 
-    fn sample(board: &Board, master: BusMaster, address: u16) -> BusSample {
-        board.peek(master, edge(address), PINS, |io| {
+    fn sample(board: &Board, address: u16) -> BusSample {
+        board.peek(edge(address), PINS, |io| {
             panic!("unexpected peek at {io:?}")
         })
     }
@@ -373,20 +371,16 @@ mod tests {
         write(&mut board, 0xd301, 1); // Drive OS enable low.
         assert_eq!(board.pia().port(Side::B).mask, 1);
         assert_eq!(board.state().portb(), 0xff);
-        for master in [BusMaster::Cpu, BusMaster::Antic] {
-            assert_eq!(board.decode(master, 0xfffc), Region::Os(0x3ffc));
-        }
+        assert_eq!(board.decode(0xfffc), Region::Os(0x3ffc));
         board.publish_after_strobe();
         assert_eq!(board.state().portb(), 0xfe);
-        for master in [BusMaster::Cpu, BusMaster::Antic] {
-            assert_eq!(board.decode(master, 0xfffc), Region::Ram(0xfffc));
-        }
+        assert_eq!(board.decode(0xfffc), Region::Ram(0xfffc));
 
         write(&mut board, 0xd303, 4);
         write(&mut board, 0xd301, 1); // Drive OS enable high through ORB.
-        assert_eq!(board.decode(BusMaster::Cpu, 0xfffc), Region::Ram(0xfffc));
+        assert_eq!(board.decode(0xfffc), Region::Ram(0xfffc));
         board.publish_after_strobe();
-        assert_eq!(board.decode(BusMaster::Cpu, 0xfffc), Region::Os(0x3ffc));
+        assert_eq!(board.decode(0xfffc), Region::Os(0x3ffc));
     }
 
     #[test]
@@ -404,14 +398,14 @@ mod tests {
             (0xd800, 0xa0),
         ] {
             write(&mut board, address, 0x98);
-            assert_eq!(sample(&board, BusMaster::Cpu, address).value, value);
+            assert_eq!(sample(&board, address).value, value);
         }
         set_portb(&mut board, 0x3f); // Game replaces BASIC.
         write(&mut board, 0xa000, 0x45);
-        assert_eq!(sample(&board, BusMaster::Antic, 0xa000).value, 0x6a);
+        assert_eq!(sample(&board, 0xa000).value, 0x6a);
         set_portb(&mut board, 0xfe);
         for address in [0x5000, 0xa000, 0xc000, 0xd800] {
-            assert_eq!(sample(&board, BusMaster::Antic, address).value, 0x37);
+            assert_eq!(sample(&board, address).value, 0x37);
         }
     }
 
@@ -430,8 +424,8 @@ mod tests {
         assert_eq!(board.state().portb(), 0xff);
         assert_eq!(board.pia().port(Side::B).mask, 0);
         assert_eq!(board.pia().c2(Side::B), C2Drive::Release);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xfffc).value, 0xa0);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0x2000).value, 0x7d);
+        assert_eq!(sample(&board, 0xfffc).value, 0xa0);
+        assert_eq!(sample(&board, 0x2000).value, 0x7d);
         assert_eq!(board.refresh_sample(), 0x30);
     }
 
@@ -443,9 +437,8 @@ mod tests {
         write(&mut board, 0xd301, 0);
         write(&mut board, 0xd303, 4);
         board.publish_after_strobe();
-        let before = sample(&board, BusMaster::Cpu, 0xd301);
+        let before = sample(&board, 0xd301);
         let late = board.peek(
-            BusMaster::Cpu,
             CartEdge {
                 time: Time::md(80_000_000),
                 address: 0xd301,
@@ -472,29 +465,26 @@ mod tests {
         let before = board.state();
 
         assert!(board.irq_asserted(false));
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xd300).value, 0xff);
+        assert_eq!(sample(&board, 0xd300).value, 0xff);
         assert!(board.irq_asserted(false));
-        assert_eq!(
-            sample(&board, BusMaster::Antic, 0xd501).driven,
-            Driven::OPEN
-        );
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xa000).value, 0xaa);
+        assert_eq!(sample(&board, 0xd501).driven, Driven::OPEN);
+        assert_eq!(sample(&board, 0xa000).value, 0xaa);
         assert_eq!(board.state(), before);
 
-        board.read(BusMaster::Cpu, edge(0xd300), PINS, |_| Driven::OPEN);
+        board.read(edge(0xd300), PINS, |_| Driven::OPEN);
         assert!(!board.irq_asserted(false));
         let before_hotspot = board.state();
-        let cctl = board.read(BusMaster::Antic, edge(0xd501), PINS, |_| Driven::OPEN);
+        let cctl = board.read(edge(0xd501), PINS, |_| Driven::OPEN);
         assert_eq!(cctl.region, Region::Cartridge(Select::Control));
         assert_eq!(cctl.driven, Driven::OPEN);
         assert_eq!(board.state(), before_hotspot);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xa000).value, 0xcc);
+        assert_eq!(sample(&board, 0xa000).value, 0xcc);
 
         write(&mut board, 0xd508, 0);
         assert!(board.state().claims().rd5);
         board.publish_after_strobe();
         assert!(!board.state().claims().rd5);
-        assert_eq!(board.decode(BusMaster::Cpu, 0xa000), Region::Ram(0xa000));
+        assert_eq!(board.decode(0xa000), Region::Ram(0xa000));
     }
 
     #[test]
@@ -502,16 +492,16 @@ mod tests {
         let mut board = board(Slot::Empty);
         write(&mut board, 0xd600, 0x73);
         assert_eq!(board.refresh_sample(), 0x73);
-        let empty = board.read(BusMaster::Cpu, edge(0xd500), PINS, |_| Driven::byte(0xff));
+        let empty = board.read(edge(0xd500), PINS, |_| Driven::byte(0xff));
         assert_eq!(empty.driven, Driven::OPEN);
         assert_eq!(empty.value, 0x73);
         write(&mut board, 0x1000, 0xa5);
-        let antic = board.read(BusMaster::Antic, edge(0x1000), PINS, |_| Driven::OPEN);
+        let antic = board.read(edge(0x1000), PINS, |_| Driven::OPEN);
         assert_eq!(antic.driven, Driven::byte(0xa5));
         assert_eq!(board.refresh_sample(), 0xa5);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xd500).value, 0xa5);
-        assert_eq!(sample(&board, BusMaster::Antic, 0xc000).value, 0xa0);
-        let driven = board.read(BusMaster::Cpu, edge(0xd2fe), PINS, |io| {
+        assert_eq!(sample(&board, 0xd500).value, 0xa5);
+        assert_eq!(sample(&board, 0xc000).value, 0xa0);
+        let driven = board.read(edge(0xd2fe), PINS, |io| {
             assert_eq!(io, Io::Pokey(14));
             Driven {
                 value: 0xf0,
@@ -520,10 +510,10 @@ mod tests {
         });
         assert_eq!(driven.value, 0xf5);
         assert_eq!(board.refresh_sample(), 0xf5);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xd100).value, 0xf5);
-        let driven_ff = board.read(BusMaster::Cpu, edge(0xd0ff), PINS, |_| Driven::byte(0xff));
+        assert_eq!(sample(&board, 0xd100).value, 0xf5);
+        let driven_ff = board.read(edge(0xd0ff), PINS, |_| Driven::byte(0xff));
         assert_eq!(driven_ff.driven, Driven::byte(0xff));
         assert_eq!(board.refresh_sample(), 0xff);
-        assert_eq!(sample(&board, BusMaster::Cpu, 0xd100).value, 0xff);
+        assert_eq!(sample(&board, 0xd100).value, 0xff);
     }
 }

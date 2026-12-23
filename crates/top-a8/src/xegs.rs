@@ -56,7 +56,7 @@ mod tests {
         console::ConsolePanel,
         controller::ControllerDevice,
         keyboard::KeyboardMatrix,
-        mmu::{BusMaster, Region, RomImages},
+        mmu::{Region, RomImages},
         profile::{BoardProfile, LaunchError},
     };
     use alloc::vec;
@@ -149,9 +149,7 @@ mod tests {
             );
             board.publish_after_strobe();
             let before = board.state();
-            let sample = board.peek(BusMaster::Cpu, edge, Samples { pa: 0xff, pb: 0xff }, |_| {
-                Driven::OPEN
-            });
+            let sample = board.peek(edge, Samples { pa: 0xff, pb: 0xff }, |_| Driven::OPEN);
             assert_eq!(sample.region, expected);
             assert_eq!(board.state(), before);
         }

@@ -32,8 +32,8 @@ historical. All of §4 is superseded. This removes the 800 right slot and
 split bus, 400/800 RNMI route, fixed keyboard connectors, extended RAM
 profiles, SIO drives/cassette/printer, ATR/XFD/ATX/CAS/XEX and the XEX
 loader, flash and tier 2 cartridges, RAM-Cart, R-Time 8, The!Cart,
-mouse, CX85 and tablet. The stock split-bank decoding mechanism remains
-internal to the MMU and no launch profile enables it. A retired CART
+mouse, CX85 and tablet. The 130XE split CPU/ANTIC bank window
+leaves the MMU too, so both masters see one map. A retired CART
 type produces `UnsupportedScheme` with its type ID. The Atari 5200 and
 the shared arbiter and chip contracts retain their existing scope.
 
