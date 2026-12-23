@@ -2,7 +2,8 @@
 
 TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
 over a loopback TCP listener. The desktop listener (`topemu --gdb`)
-supports the Mega Drive and Neo Geo family 68000, [PC-FX V810](#pc-fx-v810),
+supports the Mega Drive and Neo Geo family 68000, the
+[32X SH-2s](#32x-sh-2), [PC-FX V810](#pc-fx-v810),
 and [PC Engine HuC6280](#pc-engine-huc6280). The standalone listener
 (`top-run --gdb`) supports the Mega Drive.
 It supports register and memory inspection, instruction breakpoints,
@@ -207,6 +208,46 @@ instead of reaching it, and entering a claim drops the GDB-owned rules.
   `NeoBoard::MAIN_MAP` and implementing `GdbTarget` for its session.
   `top-run --gdb` still loads a Mega Drive cartridge only; the Neo Geo CD
   attaches through the desktop (`topemu --gdb` with a disc).
+
+## 32X SH-2
+
+A 32X cartridge attaches through `topemu --gdb` with the descriptor in
+`crates/top-runtime/src/gdb/sh2.rs`. The master SH-2 is thread 1 and the
+slave is thread 2. `top-run --gdb` and the 32X CD do not offer this target.
+
+No client was run for this record. The claims come from reading GNU GDB 16.3
+(tag `gdb-16.3-release`).
+
+| Claim | Source | Confidence |
+|-------|--------|------------|
+| Register numbers: `r0`..`r15` are 0..15, `pc` 16, `pr` 17, `gbr` 18, `vbr` 19, `mach` 20, `macl` 21, `sr` 22 | `gdb/sh-tdep.h` | high (source) |
+| The SH target reads no register list from a target description, so ours names only the architecture | `gdb/sh-tdep.c` | high (source) |
+| The architecture is called `sh2` | `bfd/cpu-sh.c` | high (source) |
+| A software breakpoint has kind `2` | `gdb/sh-tdep.c` | high (source) |
+| Values are big-endian | The 32X runs its SH-2s in big-endian mode | high |
+
+- **Registers.** Read only. `P` and `G` answer `E30`.
+- **Memory.** Reads are side-effect-free and see the selected processor's
+  cache. The frame buffer cannot be read. Writes answer `E30`.
+- **Breakpoints.** `Z0`/`Z1` with kind `2` at an even address.
+- **Watchpoints.** `Z2`/`Z3`/`Z4` match each byte that the selected processor
+  transfers on its bus. DMA is not reported. **A read that hits the on-chip
+  cache makes no bus transfer, so `Z3` and `Z4` do not report it.** The first
+  resume after such a watch prints this limit on the GDB console. To see every
+  read of a variable, use its uncached address (`0x20000000` added) in the
+  program. A cached read that misses fills a 16-byte line and can stop on a
+  neighbouring address.
+- **Steps.** A step retires one instruction of the selected processor. The
+  other processors keep running.
+- **Claims.** An integrity claim disables the stub and drops its rules.
+
+```text
+topemu GAME.32x --gdb 127.0.0.1:2345
+sh-elf-gdb program.elf
+(gdb) set endian big
+(gdb) target remote 127.0.0.1:2345
+(gdb) info threads
+```
 
 ## PC-FX V810
 

@@ -211,7 +211,12 @@ impl FileRig {
         };
         let (src, dst) = (synced(1), synced(2));
         let mut scratch = Scratch::new(*src.sys.state());
-        let bytes = vec![0; file::size_bound(&src, &FILE_ID, &mut scratch).expect("bound")];
+        let bytes = vec![
+            0;
+            file::buffer_requirements(&src, &FILE_ID, &mut scratch)
+                .expect("bound")
+                .0
+        ];
         Self {
             src,
             dst,
@@ -560,4 +565,73 @@ fn edited_file_images_are_refused_or_run() {
         refused > 5_000 && accepted > 500 && ran > 250,
         "{refused} {accepted} {ran}"
     );
+}
+
+/// File version 3 did not record where an instruction started. The fixture is
+/// a version 3 CPU chunk framed independently of this crate's encoder: a Z80
+/// at $8001, past the DD prefix it fetched from $8000. The migrated state must
+/// say that the start is unknown, and the next instruction must be located.
+#[test]
+fn a_version_3_chunk_has_no_location_until_the_instruction_ends() {
+    let hex: String = include_str!("fixtures/cpu-v3.hex").lines().collect();
+    let chunk: Vec<u8> = hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect();
+    let cfg = Z80Config {
+        master: 0,
+        domain: DomainId::Md,
+        period: NonZeroU32::MIN,
+        silicon: Silicon::Nmos,
+        private_ram_halt: false,
+    };
+    let mut rig = FileRig::new(cfg, Registers::power_on());
+    let mut image = rig.image(Z80::new(cfg, Registers::power_on(), 0).state());
+    let current = cpu_chunk(&image);
+    assert_eq!(chunk[9..11], [0, 3]);
+    assert_eq!(chunk[..9], image[current.start..current.start + 9]);
+    drop(image.splice(current, chunk));
+    let report = file::decode(
+        &mut rig.dst,
+        &FILE_ID,
+        &image,
+        &mut rig.scratch,
+        &mut rig.directory,
+        MediaPolicy::Require,
+    )
+    .expect("a version 3 chunk migrates");
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+
+    let mut cpu = Z80::new(cfg, Registers::power_on(), 0);
+    cpu.load_scalars(rig.dst.sys.state());
+    assert_eq!(cpu.state().regs.pc, 0x8001);
+    assert_eq!(cpu.debug_location(false), None);
+    assert_eq!(cpu.debug_location(true), None);
+
+    // LD IX,$1234 behind its prefix, then NOPs.
+    let mut ram = vec![0; 0x1_0000];
+    ram[0x8000..0x8004].copy_from_slice(&[0xdd, 0x21, 0x34, 0x12]);
+    let mut bus = FuzzBus {
+        ram,
+        rng: Rng(1),
+        period: 1,
+        free: 0,
+        until: 0,
+        granted: None,
+        reset_count: 0,
+        reset_decided: 0,
+    };
+    let inputs = Z80Inputs::default();
+    for _ in 0..200 {
+        let until = cpu.now() + 1;
+        bus.until = until;
+        cpu.run(&mut bus, &inputs, Limit { until, steps: 1 });
+        if let Some(pc) = cpu.debug_location(false) {
+            assert_eq!((pc, cpu.state().regs.ix), (0x8004, 0x1234));
+            return;
+        }
+        assert_eq!(cpu.state().regs.ix, 0);
+    }
+    panic!("the prefixed instruction never ended");
 }

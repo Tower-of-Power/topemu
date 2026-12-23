@@ -1398,9 +1398,13 @@ impl NesSession {
             return Ok(None);
         }
         let cut = self.cut();
-        let Some(history) = self.rewind.as_mut().filter(|h| !h.ends_at(cut)) else {
+        let Some(history) = &mut self.rewind else {
             return Ok(None);
         };
+        if history.ends_at(cut) {
+            // The field captured itself. The worker still wants its bytes.
+            return Ok(history.latest_capture());
+        }
         let len = self.system.nes_positional_len();
         history.capture(
             &mut self.system,
@@ -2471,7 +2475,7 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             default: "0".into(),
             takes_effect_on_load: false,
-            enhancement: None,
+            enhancement: Some(EnhancementClass::InformedPresentation),
         },
         OptionDef {
             key: NES_PALETTE_KEY.into(),

@@ -91,6 +91,13 @@ fn notice(found: &NeoFinding) -> (String, String) {
                 value = format!("${:02X}", found.measured),
             ),
         ),
+        Kind::LspcLowByteWrite => (
+            t!("debug-neo-fault-low-byte"),
+            t!(
+                "debug-neo-fault-low-byte-text",
+                address = format!("${:06X}", found.measured),
+            ),
+        ),
     };
     body.push('\n');
     if let Some(pc) = found.pc {

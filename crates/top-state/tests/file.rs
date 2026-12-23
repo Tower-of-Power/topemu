@@ -146,7 +146,7 @@ fn identity() -> Identity<'static> {
 }
 fn image<T: Fixture>(m: &Synced<Toy<T>>) -> Vec<u8> {
     let mut scratch = Scratch::new(m.sys.st);
-    let mut bytes = vec![0; size_bound(m, &identity(), &mut scratch).unwrap()];
+    let mut bytes = vec![0; buffer_requirements(m, &identity(), &mut scratch).unwrap().0];
     let n = encode(m, &identity(), &mut bytes, &mut scratch).unwrap();
     bytes.truncate(n);
     bytes
@@ -901,7 +901,13 @@ fn session_chunks_are_keyed_as_session_data_and_read_without_a_machine() {
     let meta = chunk(key(b"META", 0x80), &b"label"[..]);
     let spare = thumb.encoded_len().unwrap() + meta.encoded_len().unwrap();
     assert_eq!(spare, 2 * 31 + 3 + 5);
-    let mut bytes = vec![0; size_bound(&source, &identity(), &mut scratch).unwrap() + spare];
+    let mut bytes = vec![
+        0;
+        buffer_requirements(&source, &identity(), &mut scratch)
+            .unwrap()
+            .0
+            + spare
+    ];
     let mut save = |session: &[SessionChunk<'_>], out: &mut [u8]| {
         encode_with_session(&source, &identity(), out, &mut scratch, session)
     };

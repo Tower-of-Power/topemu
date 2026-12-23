@@ -746,7 +746,7 @@ fn state_restores_a_transaction_in_flight() {
         gpio: Gpio::COLD,
         flash: Flash::COLD,
         eeprom: Eeprom::COLD,
-        rtc: Rtc::default(),
+        rtc: Rtc::COLD,
     };
     cart.save_scalars(&mut saved);
     let rest = receive(&mut cart, T0, 61);

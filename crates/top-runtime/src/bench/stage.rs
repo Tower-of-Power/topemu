@@ -1098,9 +1098,11 @@ impl<'a> Stage<'a> {
             }
             Message::Inspect(read) => {
                 if let Some(machine) = self.machines.get(seat) {
-                    let core = machine.session.core();
-                    let integrity = core.integrity();
-                    read(core.probe().map(|probe| &*probe), integrity);
+                    let inspected = crate::Inspected::of(&mut *machine.session);
+                    read(
+                        machine.session.core().probe().map(|probe| &*probe),
+                        inspected,
+                    );
                 }
             }
             Message::Mld(operation) => operation(None),

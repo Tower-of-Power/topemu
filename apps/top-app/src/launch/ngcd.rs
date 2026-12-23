@@ -81,7 +81,8 @@ pub(crate) fn options() -> [OptionDef; 6] {
         enhancement: Some(if cold {
             EnhancementClass::Configuration
         } else {
-            EnhancementClass::MachineAltering
+            // Run-ahead, the only live row, shows a future picture.
+            EnhancementClass::InformedPresentation
         }),
     };
     let mut protection = ngcd_protection_option();
@@ -259,9 +260,7 @@ impl Inventory {
                         ),
                         false,
                     ),
-                    Some((path, Err(error))) => {
-                        (format!("{} · {error}", images::label(path)), true)
-                    }
+                    Some((path, Err(error))) => (format!("{} · {error}", path.display()), true),
                     None => (format!("Missing · {}", slot.files()), true),
                 };
                 BiosRow {

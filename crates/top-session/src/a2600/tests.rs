@@ -447,6 +447,7 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
     let mut session = boot(kernel(true));
     assert!(session.enable_rewind(64 << 20));
     let mut history = Vec::new();
+    let mut offered = 0;
     for field in 0..9 {
         if field == 4 {
             let at = session.cut().edge + 20_000;
@@ -454,7 +455,15 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
         }
         let f = run(&mut session);
         history.push((f.hash, f.digests, f.cut));
+        // The field has captured itself; the worker gets those bytes.
+        if let Ok(Some(capture)) = session.capture_rewind() {
+            offered += 1;
+            if let Some(result) = capture.compress() {
+                assert!(session.accept_rewind(result));
+            }
+        }
     }
+    assert!(offered >= 4);
     assert!(session.rewind_available() >= 4);
     // Back four fields: the machine is the one that ended field index 4.
     session.rewind(4).unwrap();

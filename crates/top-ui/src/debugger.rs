@@ -823,7 +823,7 @@ impl Debugger {
 
     fn record_pause(&mut self, probe: &dyn Probe, cut: Time) {
         if self.paused_at.replace(cut) != Some(cut) {
-            self.record(format!("{}  Paused", timestamp(probe, cut)));
+            self.record(format!("{}  Paused", stamp(probe, cut, cut)));
         }
     }
 
@@ -855,7 +855,7 @@ impl Debugger {
                 .collect();
             self.record(format!(
                 "{}  {:<4} {:<13}  {} code {}  {}",
-                timestamp(probe, stop.cut),
+                stamp(probe, stop.cut, stop.cut),
                 "",
                 "Device fault",
                 source_name(probe, fault.source),
@@ -867,15 +867,15 @@ impl Debugger {
             if hit.detail == StopDetail::KDebugHalt {
                 self.record(format!(
                     "{}  KDebug_Halt  {}  cut {}",
-                    timestamp(probe, hit.at),
+                    stamp(probe, hit.at, stop.cut),
                     source_name(probe, hit.source),
                     stop.cut.edge,
                 ));
                 continue;
             }
             self.record(format!(
-                "{}  #{:<3} {:<13}  {}",
-                timestamp(probe, hit.at),
+                "{}  #{:<3} {:<13}  {}{}",
+                stamp(probe, hit.at, stop.cut),
                 hit.rule_id,
                 reason(hit),
                 if let StopDetail::Access { kind, .. } = hit.detail
@@ -896,7 +896,8 @@ impl Debugger {
                     format!("{}  cut {}", place(probe, hit), stop.cut.edge)
                 } else {
                     place(probe, hit)
-                }
+                },
+                activity(hit)
             ));
         }
         if stop.stops.is_empty() && stop.device_errors.is_empty() {
@@ -1328,6 +1329,23 @@ impl Debugger {
                     ui.end_row();
                 }
             });
+        for r in &registers {
+            let flags = probe.register_flags(cpu.source, r.name);
+            if flags.is_empty() {
+                continue;
+            }
+            let set: Vec<_> = flags
+                .iter()
+                .filter(|flag| (r.value >> flag.bit) & 1 != 0)
+                .map(|flag| flag.name)
+                .collect();
+            let set = if set.is_empty() {
+                "no flags set".to_owned()
+            } else {
+                set.join(" ")
+            };
+            ui.add(Label::new(mono(ui, &format!("{}: {set}", r.name))).truncate());
+        }
     }
 
     fn memory_space(&mut self, ui: &mut Ui, probe: &dyn Probe, cpu: &DebugCpu) {
@@ -1681,6 +1699,13 @@ impl Debugger {
             let is_md = probe.dma_fifo_tracking().is_some();
             if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
                 cmd = self.watch.show_md(ui, cpu, &ram, lanes, is_md).or(cmd);
+                if self.watch.kind == top_host_api::AccessKind::Read
+                    && let Some(note) = probe
+                        .md_ext()
+                        .and_then(|md| md.md_read_watch_note(cpu.source))
+                {
+                    ui.label(note);
+                }
             }
             if let Some(add) = self.conditional.show(ui, cpu, is_md) {
                 cmd = Some(add);
@@ -1797,8 +1822,68 @@ fn show_rule_hits(ui: &mut Ui, probe: &dyn Probe) {
     }
 }
 
-/// Field and tick, from the session's field at the stop. The contract
-/// names no raster line at a cut, so none is shown (Q57).
+/// When a log line happened: field and tick, then the raster line where the
+/// session names one. That line is the cut's, so an event before the cut has
+/// none, and neither has a view that was captured at another cut.
+fn stamp(probe: &dyn Probe, at: Time, cut: Time) -> String {
+    use std::fmt::Write as _;
+    let mut text = timestamp(probe, at);
+    // A stop's cut is the first tick after its event.
+    if cut.edge.saturating_sub(at.edge) <= 1
+        && probe.field_info().is_some_and(|field| field.end == cut)
+        && let Some(line) = probe
+            .md_ext()
+            .and_then(top_host_api::MdProbeExt::md_raster_line)
+    {
+        let _ = write!(text, "  line {line:<3}");
+    }
+    text
+}
+
+/// What the CPU had done by the stop, for the end of its log line. An access
+/// rule already names its access, and every CPU is always fetching.
+fn activity(hit: &DebugStop) -> String {
+    use std::fmt::Write as _;
+    use top_host_api::CycleKind;
+    let Some(activity) = &hit.activity else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if let Some(access) = activity
+        .access
+        .filter(|_| !matches!(hit.detail, StopDetail::Access { .. }))
+    {
+        let verb = match access.kind {
+            CycleKind::Read | CycleKind::RmwRead => Some("read"),
+            CycleKind::Write | CycleKind::RmwWrite => Some("write"),
+            CycleKind::IoRead => Some("port read"),
+            CycleKind::IoWrite => Some("port write"),
+            CycleKind::Fetch | CycleKind::Iack | CycleKind::Pin => None,
+        };
+        if let Some(verb) = verb {
+            let _ = write!(text, "  {verb} ${:X}", access.address);
+            if access.pending {
+                text += " pending";
+            }
+        }
+    }
+    for change in &activity.address_registers {
+        let _ = write!(
+            text,
+            "  {} ${:X} to ${:X}",
+            change.name, change.before, change.after
+        );
+    }
+    if let Some(vector) = activity.exception_vector {
+        let _ = write!(text, "  exception vector {vector}");
+    }
+    if activity.interrupt_accepted {
+        text += "  interrupt accepted";
+    }
+    text
+}
+
+/// Field and tick, from the session's field at the stop.
 fn timestamp(probe: &dyn Probe, t: Time) -> String {
     let field = probe.field_info().filter(|f| {
         f.start.domain == t.domain && f.end.domain == t.domain && f.start.edge <= t.edge
@@ -2446,4 +2531,59 @@ fn md_write_watch_describes_the_range_value_writer_and_both_instants() {
     assert!(line.contains("effect 99  cut 100"));
     assert!(line.contains("$FF0002 = $BEEF"));
     assert!(line.contains("PC $104"));
+}
+
+#[test]
+fn a_stop_line_ends_with_the_cpu_activity() {
+    use top_host_api::{CpuAccess, CpuActivity, CycleKind, RegisterChange};
+    let mut hit = DebugStop {
+        at: Time::md(99),
+        source: SourceId(1),
+        occurrence: 0,
+        rule_id: 1,
+        pending: false,
+        detail: StopDetail::Step(StepUnit::Instruction {
+            master: SourceId(1),
+        }),
+        location: None,
+        activity: None,
+    };
+    assert_eq!(activity(&hit), "");
+    let access = |kind, pending| {
+        Some(CpuAccess {
+            address: 0xff_0002,
+            kind,
+            pending,
+        })
+    };
+    let change = |before, after| RegisterChange {
+        name: "A0",
+        before,
+        after,
+    };
+    let mut seen = CpuActivity {
+        access: access(CycleKind::Fetch, false),
+        address_registers: Vec::new(),
+        exception_vector: None,
+        interrupt_accepted: false,
+    };
+    hit.activity = Some(seen.clone());
+    assert_eq!(activity(&hit), "");
+    seen.access = access(CycleKind::Write, true);
+    seen.address_registers = vec![change(0x100, 0x101), change(0x101, 0x100)];
+    seen.exception_vector = Some(30);
+    seen.interrupt_accepted = true;
+    hit.activity = Some(seen);
+    let rest = "  A0 $100 to $101  A0 $101 to $100  exception vector 30  interrupt accepted";
+    assert_eq!(activity(&hit), format!("  write $FF0002 pending{rest}"));
+    hit.detail = StopDetail::Access {
+        space: top_host_api::AccessSpace::Architectural(AddressSpace(0)),
+        address: 0xff_0002,
+        kind: top_host_api::AccessKind::Write,
+        lanes: 3,
+        phase: top_host_api::AccessPhase::Post,
+        value: None,
+        status: None,
+    };
+    assert_eq!(activity(&hit), rest);
 }

@@ -4,7 +4,7 @@
 //! here that the document does not describe fails
 //! `tools/tests/test_state_file_format.py`.
 //! At construction, allocate scalar scratch, a directory and a buffer with
-//! [`size_bound`]. Pass the same ordered config fields, manifest and power-on
+//! [`buffer_requirements`]. Pass the same ordered config fields, manifest and power-on
 //! identity to both ends. The fingerprint supplied to `Synced::new` must
 //! cover those values, including every writable block's base image.
 //! Save at a confirmed frame cut, after the provisional scheduler pass.
@@ -866,19 +866,9 @@ impl Visitor for Bound {
     }
     fn migrated(&mut self) {}
 }
-/// Maximum frontend buffer for both File and Positional forms, fixed by the
-/// identity and schema even when every page or patch cell changes.
-/// # Errors
-/// Rejects a layout exceeding the addressable buffer size.
-pub fn size_bound<S: FileMachine>(
-    machine: &Synced<S>,
-    id: &Identity<'_>,
-    scratch: &mut Scratch<S>,
-) -> Result<usize, Error> {
-    Ok(buffer_requirements(machine, id, scratch)?.0)
-}
-
-/// Maximum byte buffer and directory entries for every core chunk. A host
+/// Maximum byte buffer and directory entries for every core chunk. The buffer
+/// holds both the File and Positional forms, and its size is fixed by the
+/// identity and schema even when every page or patch cell changes. A host
 /// accepting session extensions may reserve additional directory entries.
 /// # Errors
 /// Rejects a layout exceeding the addressable buffer size.

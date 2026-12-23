@@ -1626,7 +1626,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "host",
     );
     rtc.takes_effect_on_load = true;
-    let run_ahead = def(
+    let mut run_ahead = def(
         "general",
         NGP_RUN_AHEAD_KEY,
         "Run-ahead",
@@ -1634,6 +1634,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
         "0",
     );
+    run_ahead.enhancement = Some(EnhancementClass::InformedPresentation);
     let lcd = |key: &str, label: &str, description: &str| {
         let mut row = def(
             "video",
