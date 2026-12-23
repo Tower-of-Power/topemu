@@ -118,6 +118,11 @@
 //! `Music::new` refuses damaged chunks: wrong letters, a directory that is cut
 //! short, and entries that start outside their chunk (choice).
 //!
+//! [`media`] reads the first two containers. The appended block does not name
+//! its board: the caller gives SUBLET for the catalogued cartridges and SOUPER
+//! for others (choice). A chunk of the block ends where the next one starts
+//! (choice).
+//!
 //! No source gives hashes for the companion data of the three catalogued
 //! revisions. They must come from an owner's copy.
 //!
@@ -546,6 +551,7 @@
 //! [U-3865]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-3865-a7800-bupchip-loop-end-in-call.md
 
 mod data;
+pub mod media;
 mod pitch;
 mod player;
 #[cfg(test)]
