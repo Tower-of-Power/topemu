@@ -31,7 +31,10 @@ use super::{
     prelude::*,
     tests::{file_bytes, positional_bytes, run_to, tamper},
 };
-use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
+use crate::{
+    Exec, Inspect, Play, ProfiledPlay, Rewind, RunOutcome, System, TableKind,
+    profile::{Hooks, Stage},
+};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -2452,6 +2455,62 @@ fn synthetic_cel4_matrix_perspective_shared_edge_scene_play_vs_exact_vid2_aud1()
         xxh64(0, &file_bytes(&aud_play_sys)),
         xxh64(0, &file_bytes(&aud_exact_sys))
     );
+}
+
+/// Work counted for each stage, and whether the stage was entered.
+#[derive(Clone, Copy)]
+struct Stages<'a>(&'a [core::cell::Cell<(u64, bool)>; Stage::ALL.len()]);
+
+impl Hooks for Stages<'_> {
+    type Guard = ();
+    fn scope(self, stage: Stage) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0, true));
+    }
+    fn work(self, stage: Stage, count: u64) {
+        let cell = &self.0[stage as usize];
+        cell.set((cell.get().0 + count, cell.get().1));
+    }
+}
+
+#[test]
+fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
+    fn field(exec: &mut impl Exec, faults: bool) -> (Option<u64>, u64, Vec<u8>) {
+        let mut sys = make_cel4_matrix_scene(false);
+        let field = sys.tdo_field();
+        let mut arena = TdoVideoArena::new();
+        let mut slot = sys.slot();
+        let mut writer = arena.writer();
+        let mut pcm = Cel4PcmCollector::default();
+        let target = field.target;
+        let outcome = if faults {
+            let mut probe = super::TdoFaultProbe::default();
+            sys.run_tdo_until_av_with_faults(
+                exec,
+                target,
+                &mut slot,
+                &mut writer,
+                &mut pcm,
+                &mut probe,
+            )
+        } else {
+            sys.run_tdo_until_av(exec, target, &mut slot, &mut writer, &mut pcm)
+        };
+        assert_eq!(outcome, RunOutcome::Reached(target));
+        let video = sys.finish_tdo_field(field, writer).unwrap().digest();
+        (video, pcm.aud1(), file_bytes(&sys))
+    }
+
+    // A fault capture selects the edge by edge loop instead of the Play loop.
+    for faults in [false, true] {
+        let cells = core::array::from_fn(|_| core::cell::Cell::default());
+        let measured = field(&mut ProfiledPlay(Stages(&cells)), faults);
+        assert!(measured == field(&mut Play, faults), "faults {faults}");
+        for stage in [Stage::TdoArm, Stage::TdoCel, Stage::TdoDspp] {
+            let (work, entered) = cells[stage as usize].get();
+            assert!(work > 0 && entered, "faults {faults} {}", stage.label());
+        }
+    }
 }
 
 #[test]

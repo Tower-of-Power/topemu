@@ -363,6 +363,8 @@ fn chr_modes_0_to_3_upper_bits_and_ab_sets() {
     let _ = cart.write_cpu(0x5128, 0x22, 0);
     assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 0x22);
     assert_eq!(cart.peek_ppu(0x1000, &CIRAM), 0x22);
+    // A sprite fetch uses Set A whichever set was written last.
+    assert_eq!(cart.peek_sprite_pattern(0x0000, &CIRAM), 0x11);
     let _ = cart.write_cpu(0x5120, 0x11, 0);
     assert_eq!(cart.peek_ppu(0x0000, &CIRAM), 0x11);
 

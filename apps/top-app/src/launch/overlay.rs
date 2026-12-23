@@ -75,12 +75,9 @@ pub(crate) fn link(
     beneath: &[u8],
     family: top_content::Family,
 ) -> io::Result<(Vec<u8>, Pack)> {
-    let mut pack = Pack::open(path).map_err(|errors| {
-        let lines: Vec<_> = errors.iter().map(line).collect();
-        io::Error::other(lines.join("\n"))
-    })?;
+    let mut pack = crate::pack::open(path)?;
     let image = rom_overlay::apply(&mut pack, beneath, family)
-        .map_err(|error| io::Error::other(line(&error)))?;
+        .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
     Ok((image, pack))
 }
 
@@ -109,10 +106,6 @@ pub(crate) fn apply(config: &Config, base: &Source, packs: &[PathBuf]) -> io::Re
         family,
         card,
     })
-}
-
-fn line(error: &impl ToString) -> String {
-    crate::pack::printable(&error.to_string())
 }
 
 /// Make the result ready to start under its own identity.

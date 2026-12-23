@@ -954,6 +954,55 @@ fn read_selected_multicarts_effect_after_sampling() {
     }
 }
 
+// hw-measured (RetroShock `2in1fdcs`): the reset line toggles the ROM enables.
+#[test]
+fn codemasters_pair_changes_rom_on_each_reset() {
+    let pair = board(Mapper::Codemasters2In1 { split: WINDOW });
+    let rom = tagged(3, WINDOW as usize);
+    let mut cart = cart(&rom, pair);
+    assert_eq!(value(&cart, 0), 0);
+    assert_eq!(read(&cart, WINDOW, Size::Word).mask, 0);
+    // No write reaches the selection.
+    word(&mut cart, 0, 1);
+    word(&mut cart, REG, 1);
+    assert_eq!(value(&cart, 0), 0);
+    cart.reset();
+    assert_eq!(value(&cart, 0), 1);
+    assert_eq!(value(&cart, 2 * WINDOW - 1), 2);
+    assert_eq!(read(&cart, 2 * WINDOW, Size::Word).mask, 0);
+    cart.reset();
+    assert_eq!(value(&cart, 0), 0);
+
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 0,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let make = |id| {
+        let cart = Cartridge::new(Image::load(&rom, Format::Raw).unwrap(), pair, *b"test");
+        Synced::new(cart.unwrap(), NonZeroU64::new(id).unwrap(), &identity).unwrap()
+    };
+    let mut original = make(1);
+    let mut restored = make(2);
+    original.sys.reset();
+    let mut scratch = Scratch::new(CartScalars::power_on());
+    let mut state = vec![0; size_bound(&original)];
+    encode(&original, Form::Positional, &mut state, &mut scratch).unwrap();
+    decode(&mut restored, Form::Positional, &state, &mut scratch).unwrap();
+    assert_eq!(value(&restored.sys, 0), 1);
+
+    // Both ROMs are needed, and the first is a whole part.
+    for (split, bytes) in [(WINDOW, WINDOW), (0, WINDOW), (0x6_0000, 2 * WINDOW)] {
+        let image = Image::load(&vec![0; bytes as usize], Format::Raw).unwrap();
+        assert!(matches!(
+            Cartridge::new(image, board(Mapper::Codemasters2In1 { split }), *b"test"),
+            Err(CartError::Board)
+        ));
+    }
+}
+
 #[test]
 fn sf_board_controls_and_reset() {
     // Reference-model only (G5 / P3).

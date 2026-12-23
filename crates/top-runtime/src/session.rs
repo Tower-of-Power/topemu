@@ -4,14 +4,19 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
+
+use sha2::{Digest as _, Sha256};
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, entry_list, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck,
-    guarded_load,
+    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
+    WriteAck, guarded_load,
 };
+use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
+
+use crate::launch::md;
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -102,6 +107,11 @@ runtime_rewind!(
     top_session::PcfxSession::integrity_mode
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
+runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
+runtime_rewind!(
+    top_session::SmsSession,
+    top_session::SmsSession::integrity_mode
+);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
     <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
@@ -211,6 +221,28 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+
+    /// The state hash at the current cut (ADR-0003 §7). It changes nothing.
+    ///
+    /// # Errors
+    /// Refuses a cut without one. A session that never has one cannot record.
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Err(StateError::Unsupported)
+    }
+
+    /// What the results depend on besides the inputs. `None` for a session
+    /// that cannot record.
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        None
+    }
+
+    /// What the machine holds, read before its first field: the durable images
+    /// are those it starts with. `None` for a session that cannot record. The
+    /// entries of the manifest are those of [`Inspected`].
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
     /// Rotation requested by the core for presentation.
     fn video_rotation(&self) -> top_gfx::Rotation {
         top_gfx::Rotation::R0
@@ -815,6 +847,45 @@ impl StateSink for StateBytes {
     }
 }
 
+/// The boot value `straps` of a Mega Drive, which the options leave open when
+/// the region is automatic. The board version, then one byte per flag in
+/// the order written here. A refresh is 0, or 1 and its period and phase (big-endian) and its
+/// wait.
+fn straps(board: top_core::Board) -> Vec<u8> {
+    let top_core::Board {
+        overseas,
+        pal,
+        version,
+        tmss,
+        boot_tmss,
+        tas_work_ram_write,
+        external_refresh,
+        work_refresh,
+        reverse_priority,
+    } = board;
+    let mut out = vec![version];
+    out.extend(
+        [
+            overseas,
+            pal,
+            tmss,
+            boot_tmss,
+            tas_work_ram_write,
+            reverse_priority,
+        ]
+        .map(u8::from),
+    );
+    for refresh in [external_refresh, work_refresh] {
+        out.push(u8::from(refresh.is_some()));
+        if let Some(refresh) = refresh {
+            out.extend(refresh.period.to_be_bytes());
+            out.extend(refresh.phase.to_be_bytes());
+            out.push(refresh.wait);
+        }
+    }
+    out
+}
+
 impl RuntimeSession for DebugSession {
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::Md>::set_cheats(self, patches)
@@ -827,6 +898,55 @@ impl RuntimeSession for DebugSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        DebugSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(ReplayLaw {
+            core: "md".into(),
+            profile: "exact".into(),
+            epoch: self.behaviour_epoch(),
+            schema: self.schema_digest(),
+            field_cut: 0,
+        })
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        let cartridge = self.sole_cartridge()?;
+        let firmware = self.firmware();
+        let medium = |role: &str, identity: MediumIdentity| Medium {
+            role: role.into(),
+            scheme: DigestScheme::Sha256,
+            digest: identity.sha256,
+            size: identity.bytes,
+        };
+        let save = self.persisted_save();
+        let durable = (!save.is_empty()).then(|| DurableImage {
+            role: md::SAVE.into(),
+            sha256: Sha256::digest(save).into(),
+            bytes: save.to_vec(),
+        });
+        Some(vec![Console {
+            name: "md".into(),
+            media: vec![medium(md::CARTRIDGE, cartridge)],
+            firmware: [(md::TMSS, firmware.tmss), (md::SVP, firmware.svp)]
+                .into_iter()
+                .filter_map(|(role, identity)| Some(medium(role, identity?)))
+                .collect(),
+            durable: durable.into_iter().collect(),
+            boot: vec![
+                (
+                    md::BOARD.into(),
+                    self.settings().cartridge_board().key.into(),
+                ),
+                ("straps".into(), straps(self.board_straps())),
+            ],
+            ports: Vec::new(),
+        }])
+    }
+
     fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let write = self.xband_game_save_write()?.clone();
         Some(save_image(&write, self.persisted_xband_game_save()?))
@@ -1028,6 +1148,14 @@ impl<const PEER: bool> RuntimeSession
 }
 
 impl RuntimeSession for top_session::SmsSession {
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        top_session::SmsSession::restored_picture(self)
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SmsSession::set_cheats(self, patches)
     }
@@ -1783,6 +1911,14 @@ impl RuntimeSession for LinkedGgSession {
         self.pair.ticks_per_second()
     }
 
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.pair)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.pair.retained_picture()
+    }
+
     fn slot_ready(&self) -> bool {
         self.pair.slot_ready()
     }
@@ -2464,10 +2600,13 @@ impl RuntimeRewind for top_session::NesSession {
 struct LinkedGbSession {
     pair: top_session::gb_pair::GbPairSession,
     saves: [Option<PathBuf>; 2],
+    mobile: Option<crate::gb_mobile::MemoryFile>,
 }
 
 impl crate::Runtime {
-    /// Start a paused pair with an independent durable worker for each battery slot.
+    /// Start a paused pair with an independent durable worker for each battery
+    /// slot and for the memory of an attached Mobile Adapter GB. The receiver
+    /// reports failures of the last one.
     ///
     /// # Errors
     /// Returns runtime startup or battery-slot errors.
@@ -2476,15 +2615,29 @@ impl crate::Runtime {
         pair: top_session::gb_pair::GbPairSession,
         folder: &Path,
         options: crate::RuntimeOptions,
-    ) -> io::Result<(Self, crate::FrameReceiver)> {
+    ) -> io::Result<(
+        Self,
+        crate::FrameReceiver,
+        std::sync::mpsc::Receiver<io::Error>,
+    )> {
         use top_core::gb::pair::GbSeat;
         let saves = GbSeat::ALL.map(|seat| {
             pair.battery_save_filename(seat)
                 .map(|name| folder.join(name))
         });
-        Self::spawn_with(clock, None, options, move |_| {
-            Ok(LinkedGbSession { pair, saves })
-        })
+        let mobile = pair.mobile_save_filename().map(|name| folder.join(name));
+        let (failures, notices) = std::sync::mpsc::channel();
+        let (runtime, frames) = Self::spawn_with(clock, None, options, move |_| {
+            let mobile = mobile
+                .map(|path| crate::gb_mobile::MemoryFile::open(path, failures))
+                .transpose()?;
+            Ok(LinkedGbSession {
+                pair,
+                saves,
+                mobile,
+            })
+        })?;
+        Ok((runtime, frames, notices))
     }
 }
 
@@ -2528,6 +2681,30 @@ impl RuntimeSession for LinkedGbSession {
 
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
         self.pair.acknowledge_save(gb_seat(seat), id, ack);
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        if let Some(mobile) = &mut self.mobile {
+            mobile.poll(&mut self.pair);
+        }
+        journal.run_frame(index, &mut self.pair, control, out)
+    }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.mobile
+            .as_mut()
+            .map_or(Ok(()), |mobile| mobile.flush(&mut self.pair))
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        let result = self.commit_durable();
+        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
     }
 }
 

@@ -49,11 +49,36 @@ pub struct A7800Ym2151Audio {
     pub stereo: [i16; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct A7800BupChipVoice {
+    /// The instrument script runs.
+    pub active: bool,
+    /// The sample is switched on.
+    pub sounding: bool,
+    pub instrument: u8,
+    pub level: i8,
+    /// Left and right.
+    pub pan: [i8; 2],
+    /// Sample index of the next output frame.
+    pub position: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct A7800BupChipAudio {
+    pub song: Option<u8>,
+    /// Music volume, 0 to 127.
+    pub volume: u8,
+    pub paused: bool,
+    pub voices: [A7800BupChipVoice; 16],
+    pub stereo: [i16; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct A7800AudioView {
     pub tia: A2600Sound,
     pub pokey: [Option<A7800PokeyAudio>; 2],
     pub xm_pokey: Option<A7800PokeyAudio>,
     pub ym2151: Option<A7800Ym2151Audio>,
+    pub bupchip: Option<A7800BupChipAudio>,
     pub mix: A7800AudioMix,
 }

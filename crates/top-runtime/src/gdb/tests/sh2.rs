@@ -67,6 +67,9 @@ fn serves_both_processors_in_the_order_of_gdb() {
     }
     for (packet, expected) in [
         ("P0=00000001", "E30"),
+        ("M26001000,2:1234", "OK"),
+        ("m26001000,2", "1234"),
+        ("M0,1:00", "E30"),
         ("Z0,100,2", "OK"),
         ("Z0,101,2", "E22"),
         ("Z2,26000000,4", "OK"),
@@ -79,7 +82,7 @@ fn serves_both_processors_in_the_order_of_gdb() {
         "a write watch reports everything"
     );
     assert_eq!(reply(&mut handler, &mut session, "Z3,6000000,4"), "OK");
-    assert!(handler.take_note().unwrap().starts_with('O'));
+    assert_eq!(handler.take_note(), None, "a read watch does too");
     assert!(
         session
             .rules()

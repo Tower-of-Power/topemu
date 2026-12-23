@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `topemu pack check`: validate a pack without a window (ADR-0043 §8.5).
 
-use std::{ffi::OsString, io, path::Path};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
 
 use top_content::{
-    Source,
-    pack::{self, Report},
+    ImportOptions, ResidentDisc, Source, StreamOptions,
+    pack::{self, Body, Overlay, Pack, Report},
 };
 use top_runtime::config::Config;
 
@@ -23,24 +27,69 @@ pub(crate) fn check(args: &[OsString]) -> io::Result<()> {
         [path, flag, base] if flag == "--base" => (path, Some(Path::new(base))),
         _ => {
             return Err(io::Error::other(
-                "Expected one folder or zip file: topemu pack check FOLDER|ZIP [--base ROM]",
+                "Expected one folder or zip file: topemu pack check FOLDER|ZIP [--base ROM|DISC]",
             ));
         }
     };
     let report = pack::check(Path::new(path));
     println!("{}", text(&report));
     match report.errors.len() {
-        0 => {
-            if let Some(base) = base {
-                let result =
-                    overlay::apply(&Config::default(), &Source::file(base), &[path.into()])?;
-                println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
-            }
-            Ok(())
-        }
+        0 => base.map_or(Ok(()), |base| result(path.into(), base)),
         1 => Err(io::Error::other("The pack has 1 error.")),
         count => Err(io::Error::other(format!("The pack has {count} errors."))),
     }
+}
+
+/// The overlay's form tells whether the base is a disc or a ROM.
+fn result(path: PathBuf, base: &Path) -> io::Result<()> {
+    let pack = open(&path)?;
+    if !matches!(
+        pack.manifest().body,
+        Body::Overlay(Overlay::Sectors { .. } | Overlay::Files { .. })
+    ) {
+        let result = overlay::apply(&Config::default(), &Source::file(base), &[path])?;
+        println!("rom-sha1 of the result: {}", rom_sha1(&result.image));
+        return Ok(());
+    }
+    let options = ImportOptions::new();
+    let streaming = StreamOptions::default();
+    let disc = top_content::stream_disc(base, &options, &streaming).map_err(io::Error::other)?;
+    let disc = overlay_disc(disc, &[path], &options, &streaming)?;
+    println!("disc identity of the result: {}", identity(&disc));
+    Ok(())
+}
+
+/// # Errors
+/// Every fault of the pack, a line each.
+pub(crate) fn open(path: &Path) -> io::Result<Pack> {
+    Pack::open(path).map_err(|errors| {
+        let lines: Vec<_> = errors.iter().map(|e| printable(&e.to_string())).collect();
+        io::Error::other(lines.join("\n"))
+    })
+}
+
+/// The value of `disc` in a `[[game]]` table.
+fn identity(disc: &ResidentDisc) -> String {
+    let hash = sha2::digest::Output::<sha2::Sha256>::from(disc.fingerprint());
+    format!("{hash:x}")
+}
+
+/// Lay packs over a disc in their order.
+///
+/// # Errors
+/// A pack with a fault, or one the disc beneath it refuses.
+pub(crate) fn overlay_disc(
+    disc: ResidentDisc,
+    paths: &[PathBuf],
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> io::Result<ResidentDisc> {
+    let mut packs = paths
+        .iter()
+        .map(|path| open(path))
+        .collect::<io::Result<Vec<_>>>()?;
+    top_content::overlay_disc(disc, &mut packs, options, streaming)
+        .map_err(|error| io::Error::other(printable(&error.to_string())))
 }
 
 /// A pack is a stranger's file: its text may not steer the terminal.

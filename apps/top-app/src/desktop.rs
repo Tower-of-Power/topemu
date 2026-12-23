@@ -31,6 +31,7 @@ mod input_profiles;
 mod input_profiles_pads;
 mod jag_saves;
 mod layout;
+mod leaving;
 mod library_data;
 mod library_details;
 mod library_media;
@@ -131,6 +132,9 @@ struct Dialog {
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
+    /// The cartridge whose paired Mega CD disc is gone: the dialog offers to
+    /// search the library for the disc.
+    find_disc: Option<top_content::Source>,
     /// A file that is gone (UX-A5): the dialog offers Locate file… and,
     /// for an entry the library lists, Remove from library.
     missing_file: Option<MissingFile>,
@@ -173,6 +177,8 @@ struct MissingFile {
 /// after the pass.
 enum DialogOutcome {
     MegaCdRetry(top_content::Source),
+    /// Search the library for this cartridge's moved Mega CD disc.
+    FindDisc(top_content::Source),
     /// Pick where the missing file is now and open it from there.
     LocateFile(top_content::Source),
     /// Drop the missing file's entry from the library.
@@ -206,6 +212,7 @@ impl Dialog {
             failure: None,
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -222,6 +229,7 @@ impl Dialog {
             failure: Some(failure),
             cartridge_action: None,
             mega_cd_retry: None,
+            find_disc: None,
             missing_file: None,
         }
     }
@@ -484,7 +492,7 @@ fn event_loop(
         // The core latches as soon as this arrives, so it follows the pump
         // that published the input of the last swap, and precedes every way
         // out of the pass.
-        app.release_present();
+        app.release_present(&batch.ui);
         // Pump, including the runtime drain, precedes every skip, resize,
         // paused repaint and drawable frame. The core counts any wait for it.
         debug_assert_eq!(
@@ -941,8 +949,13 @@ struct Desktop<I = SdlInput> {
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
-    /// The launch after `loading`: a session that has yet to report what it runs with.
+    /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
+    /// Whether `switch` waits for the session, as most tests want.
+    #[cfg(test)]
+    start_in_place: bool,
+    /// Hung cores of closed games.
+    left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
     /// `switch` takes it; a caller that starts a game some other way clears it.
     opened_whole: Option<PathBuf>,
@@ -950,6 +963,7 @@ struct Desktop<I = SdlInput> {
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
     import: Option<disc::Import>,
+    disc_search: Option<disc::search::Search>,
     mdplus_failure: Option<mdplus::Failure>,
     mdplus_prompt: Option<mdplus::Prompt>,
     mdplus_import: Option<mdplus::Import>,
@@ -1220,11 +1234,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: None,
             loading: None,
             starting: None,
+            #[cfg(test)]
+            start_in_place: true,
+            left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
             import: None,
+            disc_search: None,
             report_logs: diagnostics::ReportLogs::default(),
             disc_reports: HashMap::new(),
             mdplus_failure: None,
@@ -1580,6 +1598,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         changed |= self.poll_disc();
+        changed |= self.poll_disc_search();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
@@ -1967,8 +1986,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ToggleFullscreen => top_platform_sdl::toggle_fullscreen(window)?,
             ShellCommand::CloseGame => {
                 let left = self.leave_compare();
-                self.close()?;
+                let closed = self.close();
                 self.achievements.unload_game();
+                closed?;
                 left?;
             }
             ShellCommand::MouseCapture(captured) => {

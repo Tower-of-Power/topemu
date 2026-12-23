@@ -619,6 +619,17 @@ impl FrameSink for CaptureSink<'_> {
         self.writer.raster_span(origin, span, codes);
     }
 
+    fn positioned_groups(
+        &mut self,
+        x: u16,
+        first: av::Span,
+        step: u64,
+        group: u16,
+        codes: &[av::PixelCode],
+    ) {
+        self.writer.positioned_groups(x, first, step, group, codes);
+    }
+
     fn wants_gba_guest_facts(&self) -> bool {
         self.faults.is_some()
     }

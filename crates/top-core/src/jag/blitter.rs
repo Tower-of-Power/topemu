@@ -229,6 +229,16 @@ impl Blitter {
         self.engine.active() || self.play_busy()
     }
 
+    /// Whether a bus transfer is posted and not collected yet.
+    pub fn waits_for_bus(&self) -> bool {
+        self.posted_at.is_some()
+    }
+
+    /// Number of the next bus request, one more for each collected transfer.
+    pub fn sequence(&self) -> u32 {
+        self.seq
+    }
+
     pub fn can_skip_clocks(&self) -> bool {
         !self.active() && self.posted_at.is_none()
     }

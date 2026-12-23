@@ -3,7 +3,8 @@
 
 use egui::{Grid, Ui};
 use top_host_api::{
-    A7800AudioMix, A7800AudioView, A7800PokeyAudio, A7800Ym2151Audio, WorkspaceCommand,
+    A7800AudioMix, A7800AudioView, A7800BupChipAudio, A7800PokeyAudio, A7800Ym2151Audio,
+    WorkspaceCommand,
 };
 use top_i18n::t;
 
@@ -33,6 +34,11 @@ pub(super) fn show(ui: &mut Ui, view: &A7800AudioView) -> Option<WorkspaceComman
         ui.separator();
         ui.label(text::title("YM2151"));
         ym2151_channels(ui, ym, &mut mix);
+    }
+    if let Some(chip) = &view.bupchip {
+        ui.separator();
+        ui.label(text::title("BupChip"));
+        bupchip_voices(ui, chip, &mut mix);
     }
     (mix != view.mix).then_some(WorkspaceCommand::A7800AudioMix(mix))
 }
@@ -101,6 +107,52 @@ fn ym2151_channels(ui: &mut Ui, ym: &A7800Ym2151Audio, mix: &mut A7800AudioMix) 
             ui.monospace(String::from_iter(keys))
                 .on_hover_text("M1 / M2 / C1 / C2");
             controls(ui, mix, 14 + i);
+            ui.end_row();
+        }
+    });
+}
+
+fn bupchip_voices(ui: &mut Ui, chip: &A7800BupChipAudio, mix: &mut A7800AudioMix) {
+    ui.horizontal(|ui| {
+        ui.label(match chip.song {
+            Some(song) => t!("debug-a7800-bupchip-song", number = song.to_string()),
+            None => t!("debug-a7800-bupchip-stopped"),
+        });
+        ui.label(t!(
+            "debug-a7800-bupchip-volume",
+            volume = chip.volume.to_string()
+        ));
+        if chip.paused {
+            ui.label(t!("debug-a7800-bupchip-paused"));
+        }
+        controls(ui, mix, 22);
+    });
+    let [left, right] = chip.stereo;
+    ui.monospace(format!("L {left} / R {right}"));
+    Grid::new("a7800 bupchip").striped(true).show(ui, |ui| {
+        ui.label(t!("debug-a7800-channel"));
+        ui.label(t!("debug-a7800-bupchip-instrument"));
+        ui.label(t!("debug-a7800-bupchip-level"));
+        ui.label("L / R");
+        ui.label(t!("debug-a7800-bupchip-position"));
+        ui.end_row();
+        for (i, voice) in chip.voices.iter().enumerate() {
+            ui.monospace((i + 1).to_string());
+            if voice.active {
+                let [left, right] = voice.pan;
+                ui.monospace(voice.instrument.to_string());
+                ui.monospace(voice.level.to_string());
+                ui.monospace(format!("{left} / {right}"));
+                if voice.sounding {
+                    ui.monospace(voice.position.to_string());
+                } else {
+                    ui.label("–");
+                }
+            } else {
+                for _ in 0..4 {
+                    ui.label("–");
+                }
+            }
             ui.end_row();
         }
     });
