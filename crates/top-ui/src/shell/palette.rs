@@ -458,6 +458,12 @@ impl Shell {
             true,
             ShellCommand::SetIntegerScaling(!model.integer_scaling),
         );
+        list.player(
+            View,
+            t!("shell-menu-screen-overlay"),
+            game,
+            ShellCommand::ToggleScreenOverlay,
+        );
         if model.status.shader_off.is_some() {
             list.player(
                 View,

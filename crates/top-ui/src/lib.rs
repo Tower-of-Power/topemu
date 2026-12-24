@@ -25,6 +25,7 @@ pub mod neogeo_manager;
 pub mod notice;
 pub mod pad;
 pub mod save_thumbnails;
+pub mod screen_overlay;
 pub mod settings;
 pub mod tdo_nvram;
 pub mod theme;

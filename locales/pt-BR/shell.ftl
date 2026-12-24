@@ -262,6 +262,8 @@ shell-palette-performance-panel = Mostrar ou ocultar o painel de desempenho
 shell-palette-fullscreen = Tela cheia
 # Context: Command palette row that turns integer scaling of the picture on or off. Same as the View menu item. Room: ~32 characters.
 shell-palette-integer-scaling = Escala inteira
+# Context: View menu item and command palette row: opens the window for the player's own image over the picture of the game, like the plastic sheets once put on a television. Room: ~32 characters.
+shell-menu-screen-overlay = Película de tela…
 # Context: Command palette row, shown only while the shader is off after a failure, that tries the chosen shader again. Room: ~32 characters.
 shell-palette-retry-shader = Reativar o shader
 # Context: Command palette row, Developer view only, that opens the Music editor. Same as the Tools menu item. Room: ~32 characters.
@@ -2149,6 +2151,42 @@ keypad-pad-hint = Mova com o direcional. O botão de baixo aperta a tecla e fech
 keypad-picture-unreadable = Não é possível mostrar esta imagem. Escolha um arquivo PNG.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = Não é possível salvar este nome de arquivo. Renomeie o arquivo e escolha de novo.
+# Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
+screen-overlay-title = Película de tela
+# Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.
+screen-overlay-show = Mostrar
+# Context: Screen overlay window: screen reader name of the list of the game's overlays.
+screen-overlay-slot = Película
+# Context: Screen overlay window: one row of the list of overlays; $slot is its number, 1 to 8, and $file the name of its file. Room: ~28 characters.
+screen-overlay-named = { $slot }: { $file }
+# Context: Screen overlay window: stands for the file name in a row that has no file. Room: ~16 characters.
+screen-overlay-empty = vazia
+# Context: Screen overlay window: help for a row that has no file. Room: three lines.
+screen-overlay-empty-help = Escolha uma imagem PNG para colocar sobre a imagem do jogo, como uma película de plástico na TV. As áreas transparentes deixam o jogo aparecer.
+# Context: Screen overlay window button: picks a PNG file. Room: ~22 characters.
+screen-overlay-choose = Escolher imagem…
+# Context: Screen overlay window button: takes the image out of this row. The file is kept. Room: ~22 characters.
+screen-overlay-remove = Remover
+# Context: Screen overlay window: the chosen file cannot be shown. Room: two lines.
+screen-overlay-unreadable = Não é possível mostrar esta imagem. Escolha um arquivo PNG.
+# Context: Shown when the chosen overlay has a file name that cannot be stored. Room: one or two sentences.
+screen-overlay-name = Não é possível salvar este nome de arquivo. Renomeie o arquivo e escolha de novo.
+# Context: Screen overlay window: slider for the left edge of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-left = Esquerda
+# Context: Screen overlay window: slider for the top edge of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-top = Topo
+# Context: Screen overlay window: slider for the width of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-width = Largura
+# Context: Screen overlay window: slider for the height of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-height = Altura
+# Context: Screen overlay window: slider for how opaque the image is. Room: ~16 characters.
+screen-overlay-opacity = Opacidade
+# Context: Screen overlay window: slider for the light of the room on the front of the image. Room: ~16 characters.
+screen-overlay-room = Luz ambiente
+# Context: Screen overlay window: help under the room light slider. Room: three lines.
+screen-overlay-room-help = Quanto a película aparece onde a imagem é escura.
+# Context: Screen overlay window button: puts the image back over the whole picture. Room: ~28 characters.
+screen-overlay-reset = Cobrir a imagem inteira
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = Calibrar joystick, porta { $port }
 # Context: Joystick calibration, step 1. Room: two lines.

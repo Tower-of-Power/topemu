@@ -306,7 +306,7 @@ impl A5200Desk {
 }
 
 /// A PNG file as a picture, or `None` when it cannot be shown.
-fn read_picture(path: &Path) -> Option<ColorImage> {
+pub(super) fn read_picture(path: &Path) -> Option<ColorImage> {
     let file = std::fs::metadata(path).ok()?;
     if !file.is_file() || file.len() > PICTURE_BYTES {
         return None;

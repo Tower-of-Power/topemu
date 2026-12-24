@@ -473,6 +473,8 @@ pub enum ShellCommand {
     OpenBios,
     SetIntegrityMode(bool),
     SetIntegerScaling(bool),
+    /// Open or close the window of the player's image over the picture.
+    ToggleScreenOverlay,
     OpenDebugger,
     OpenEvents,
     OpenMemoryWindow,
@@ -2959,6 +2961,13 @@ impl Shell {
                 out.push(ShellCommand::SetIntegerScaling(!model.integer_scaling));
                 ui.close();
             }
+            menu_item(
+                ui,
+                &t!("shell-menu-screen-overlay"),
+                model.game.is_some(),
+                ShellCommand::ToggleScreenOverlay,
+                out,
+            );
             // Only offered while the shader is off (M8).
             if model.status.shader_off.is_some() {
                 menu_item(

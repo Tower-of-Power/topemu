@@ -448,6 +448,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut neogeo_action = None;
         let mut a5200_actions = None;
         let a5200_model = self.a5200_model();
+        let mut screen_overlay_action = None;
+        let screen_overlay_model = self.screen_overlay_model();
         let mut a8_actions = None;
         let a8_model = self.a8_keyboard_model();
         let neogeo_model = self
@@ -553,6 +555,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
+            screen_overlay_action = self.screen_overlay.show(ui, screen_overlay_model.as_ref());
             if let Some(model) = a8_model {
                 a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
             }
@@ -1036,6 +1039,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some(actions) = a5200_actions {
             self.handle_a5200(actions);
+        }
+        if let Some(action) = screen_overlay_action {
+            self.handle_screen_overlay(action);
         }
         if let Some(actions) = a8_actions {
             self.handle_a8_keyboard(actions);

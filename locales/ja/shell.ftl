@@ -261,6 +261,8 @@ shell-palette-performance-panel = パフォーマンスパネルの表示切り�
 shell-palette-fullscreen = フルスクリーン
 # Context: Command palette row that turns integer scaling of the picture on or off. Same as the View menu item. Room: ~32 characters.
 shell-palette-integer-scaling = 整数倍拡大
+# Context: View menu item and command palette row: opens the window for the player's own image over the picture of the game, like the plastic sheets once put on a television. Room: ~32 characters.
+shell-menu-screen-overlay = 画面オーバーレイ…
 # Context: Command palette row, shown only while the shader is off after a failure, that tries the chosen shader again. Room: ~32 characters.
 shell-palette-retry-shader = シェーダーを再び有効にする
 # Context: Command palette row, Developer view only, that opens the Music editor. Same as the Tools menu item. Room: ~32 characters.
@@ -2146,6 +2148,42 @@ keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して�
 keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
+screen-overlay-title = 画面オーバーレイ
+# Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.
+screen-overlay-show = 表示する
+# Context: Screen overlay window: screen reader name of the list of the game's overlays.
+screen-overlay-slot = オーバーレイ
+# Context: Screen overlay window: one row of the list of overlays; $slot is its number, 1 to 8, and $file the name of its file. Room: ~28 characters.
+screen-overlay-named = { $slot }: { $file }
+# Context: Screen overlay window: stands for the file name in a row that has no file. Room: ~16 characters.
+screen-overlay-empty = なし
+# Context: Screen overlay window: help for a row that has no file. Room: three lines.
+screen-overlay-empty-help = テレビに貼るシートのように、画面に重ねる PNG 画像を選んでください。透明な部分からゲームが見えます。
+# Context: Screen overlay window button: picks a PNG file. Room: ~22 characters.
+screen-overlay-choose = 画像を選ぶ…
+# Context: Screen overlay window button: takes the image out of this row. The file is kept. Room: ~22 characters.
+screen-overlay-remove = 取り除く
+# Context: Screen overlay window: the chosen file cannot be shown. Room: two lines.
+screen-overlay-unreadable = この画像は表示できません。PNG ファイルを選んでください。
+# Context: Shown when the chosen overlay has a file name that cannot be stored. Room: one or two sentences.
+screen-overlay-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Screen overlay window: slider for the left edge of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-left = 左
+# Context: Screen overlay window: slider for the top edge of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-top = 上
+# Context: Screen overlay window: slider for the width of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-width = 幅
+# Context: Screen overlay window: slider for the height of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-height = 高さ
+# Context: Screen overlay window: slider for how opaque the image is. Room: ~16 characters.
+screen-overlay-opacity = 不透明度
+# Context: Screen overlay window: slider for the light of the room on the front of the image. Room: ~16 characters.
+screen-overlay-room = 部屋の明るさ
+# Context: Screen overlay window: help under the room light slider. Room: three lines.
+screen-overlay-room-help = 画面の暗い部分でシートがどれだけ見えるかを決めます。
+# Context: Screen overlay window button: puts the image back over the whole picture. Room: ~28 characters.
+screen-overlay-reset = 画面全体に重ねる
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = ジョイスティック調整（ポート { $port }）
 # Context: Joystick calibration, step 1. Room: two lines.
