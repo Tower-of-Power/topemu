@@ -149,6 +149,37 @@ pub struct Odyssey2ProcessorView {
     pub cartridge: Option<Odyssey2BankView>,
 }
 
+/// A write to a register of the video chip.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Odyssey2VideoWrite {
+    /// Where the beam draws the first half dot with the new value. Lines from
+    /// 243 on are below the picture, half dots from 366 on beside it.
+    pub line: u16,
+    pub half_dot: u16,
+    /// The instruction.
+    pub pc: Option<u16>,
+    /// Register address without its mirrors.
+    pub register: u8,
+    pub value: u8,
+    /// The chip took no notice: objects cannot change while objects are
+    /// shown, nor the grid while the grid is.
+    pub ignored: bool,
+}
+
+/// The writes to the video chip in the present or the last field, and the
+/// objects of its picture.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Odyssey2VideoLogView {
+    /// Oldest first.
+    pub writes: Vec<Odyssey2VideoWrite>,
+    /// Half dots of a line.
+    pub columns: u16,
+    pub lines: u16,
+    /// What is lit at each half dot, line by line, with the bits of a
+    /// collision register. Zero is the background, or not drawn yet.
+    pub classes: Vec<u8>,
+}
+
 /// Debugger methods of the Odyssey² family.
 pub trait Odyssey2ProbeExt: Probe {
     /// The video and sound chip, read without side effects.
@@ -156,6 +187,15 @@ pub trait Odyssey2ProbeExt: Probe {
     /// # Errors
     /// Returns `Unavailable` when the session has no chip to show.
     fn odyssey2_video(&self) -> Result<Odyssey2VideoView, DebugError>;
+
+    /// The log of writes to the video chip. `None` while it is off.
+    fn odyssey2_video_log(&self) -> Option<Odyssey2VideoLogView>;
+
+    /// Start or stop that log. Starting forgets the earlier writes.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when the session cannot observe the chip.
+    fn set_odyssey2_video_log(&mut self, on: bool) -> Result<(), DebugError>;
 
     /// The processor's stack, timer, interrupts and ports, and the bank.
     ///
@@ -172,20 +212,27 @@ pub trait Odyssey2ProbeExt: Probe {
 
 /// Debugger commands of the Odyssey² family.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Odyssey2Command {}
+pub enum Odyssey2Command {
+    /// Start or stop the log of writes to the video chip.
+    VideoLog(bool),
+}
 
 impl Odyssey2Command {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        match self {
+            Self::VideoLog(_) => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
-    pub fn apply(self, _probe: &mut dyn Odyssey2ProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn Odyssey2ProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::VideoLog(on) => probe.set_odyssey2_video_log(on),
+        }
     }
 }
