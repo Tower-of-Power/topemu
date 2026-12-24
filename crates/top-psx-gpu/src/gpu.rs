@@ -20,7 +20,7 @@ pub enum Generation {
 }
 
 /// The registers of commands `e1` to `e6`, without the command byte.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Environment {
     /// `e1`, with the texture page of the last textured polygon.
     pub draw_mode: u32,
@@ -142,7 +142,7 @@ impl Default for Display {
 
 /// The words of one drawing command. Each segment of a polyline is a packet
 /// of its own in the format of a single line.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Packet {
     words: [u32; PACKET_WORDS],
     length: u8,

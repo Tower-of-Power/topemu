@@ -3558,6 +3558,7 @@ name = "top-dc"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4020,16 +4021,28 @@ dependencies = [
 name = "top-machine-intv"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
+ "top-ay",
+ "top-bus",
+ "top-core",
  "top-cp1610",
  "top-intv",
+ "top-state",
  "top-stic",
+ "top-time",
 ]
 
 [[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-core",
  "top-odyssey",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4051,6 +4064,8 @@ dependencies = [
 name = "top-machine-psx"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-gte",
  "top-mdec",
  "top-psx",
@@ -4058,6 +4073,17 @@ dependencies = [
  "top-psx-gpu",
  "top-psx-spu",
  "top-r3000",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-machine-saturn"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-sh7604",
+ "top-state",
  "top-time",
 ]
 
@@ -4082,7 +4108,11 @@ dependencies = [
 name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-cart",
+ "top-core",
+ "top-state",
+ "top-time",
  "top-v810",
  "top-vb",
  "top-vip",
@@ -4125,9 +4155,14 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
+ "top-disc",
  "top-i8253",
  "top-i8259",
+ "top-mb87078",
+ "top-opn2",
  "top-state",
+ "top-upd71071",
 ]
 
 [[package]]
@@ -4864,8 +4899,12 @@ dependencies = [
  "top-machine-a8",
  "top-machine-coleco",
  "top-machine-gamecom",
+ "top-machine-intv",
+ "top-machine-odyssey",
  "top-machine-odyssey2",
+ "top-machine-psx",
  "top-machine-tdo",
+ "top-machine-vb",
  "top-state",
 ]
 

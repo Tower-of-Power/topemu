@@ -74,7 +74,8 @@
 //!    `single-source (WSdev)`.
 //! 6. **Sprite table.** At line 144 the 512-byte sprite table is copied into
 //!    the chip, one word per clock; the next frame draws from the copy \[12].
-//!    `single-source (WSdev)`.
+//!    `single-source (WSdev)`. [`video::beam`] has the clocks of the whole
+//!    picture.
 //! 7. **Sprite limit.** The first 32 sprites in table order whose rows meet
 //!    the line are drawn, chosen by Y only; earlier entries end on top \[12].
 //!    `single-source (WSdev)`.
@@ -107,6 +108,7 @@
 //! - U-4373: key matrix polarity and the bits of Start, A and B.
 //! - U-4375: EEPROM busy time and power-on write-enable state.
 //! - U-4378: serial buffer behaviour at the edges.
+//! - U-4379: bits of the sound test port.
 //!
 //! # References
 //!

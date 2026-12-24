@@ -161,7 +161,7 @@ pub const fn compare_word(vsid: u32, ea: u32) -> u32 {
 }
 
 /// One TLB entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TlbEntry {
     #[id(1)]
     pub valid: bool,

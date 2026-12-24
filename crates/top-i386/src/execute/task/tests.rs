@@ -6,6 +6,7 @@ use crate::execute::bench::{Bench, CODE, GLOBAL, LOCAL, NEW_STACK, STACK, START,
 use crate::execute::gate::{self, Call};
 use crate::execute::{Step, step};
 use crate::regs::{CR0_ET, CR0_PE, DR6_BS, DR6_BT, IF, IOPL, RF, Registers, TF, VIRTUAL_ACCESS};
+use crate::timing::Source;
 use top_x86::CF;
 
 /// Descriptors, without `RPL`. `EXTRA` is in the local table.
@@ -230,6 +231,7 @@ fn each(mut test: impl FnMut(usize, World)) {
 #[test]
 fn every_cause_switches_in_both_formats() {
     each(|cause, mut w| {
+        w.b.r.eflags |= NT;
         let before = w.b.r;
         let entered = matches!(cause, SOFTWARE | EXTERNAL);
         let nested = entered || cause == CALL;
@@ -284,7 +286,7 @@ fn every_cause_switches_in_both_formats() {
             let expected = if w.new_wide {
                 loaded
             } else {
-                before.gpr[index] & 0xffff_0000 | loaded & 0xffff
+                0xffff_0000 | loaded & 0xffff
             };
             assert_eq!(*value, expected);
         }
@@ -301,6 +303,15 @@ fn every_cause_switches_in_both_formats() {
         }
         let null = r.seg[Seg::Gs as usize];
         assert_eq!((null.selector, null.access), (0, 0));
+    });
+}
+
+#[test]
+fn a_jump_leaves_the_nested_flag_of_the_new_task() {
+    each(|cause, mut w| {
+        w.set(FLAGS, NEW_FLAGS | NT);
+        w.step();
+        assert_eq!(w.b.r.eflags, NEW_FLAGS | NT, "cause {cause}");
     });
 }
 
@@ -323,7 +334,7 @@ fn a_nested_task_returns_to_the_old_one() {
         let mut r = w.b.r;
         for (value, old) in r.gpr.iter_mut().zip(before.gpr) {
             if !w.old_wide {
-                // The upper halves are those of the last 32-bit task.
+                assert_eq!(*value >> 16, 0xffff);
                 *value = *value & 0xffff | old & 0xffff_0000;
             }
         }
@@ -366,7 +377,11 @@ fn attempt(w: &mut World) -> (Step, Effect) {
         vector: LINE,
         next,
         fault: None,
-        software: !external,
+        source: if external {
+            Source::Event
+        } else {
+            Source::Immediate
+        },
         external,
         #[cfg(feature = "census")]
         instruction: None,
@@ -722,7 +737,7 @@ fn an_error_code_needs_room_in_the_new_task() {
                 exception: Exception::GeneralProtection,
                 code: 0x80,
             }),
-            software: false,
+            source: Source::Event,
             external: false,
             #[cfg(feature = "census")]
             instruction: None,
@@ -833,12 +848,12 @@ fn loaded_flags_keep_the_restart_flag_and_lose_undefined_bits() {
         assert_eq!(w.b.r.eflags, expected);
         assert!(w.b.r.valid());
     }
-    // JMP clears NT, IRET takes it from the image.
-    for (cause, expected) in [(JUMP, 0), (RETURN, NT)] {
+    // JMP and IRET take NT from the new segment.
+    for cause in [JUMP, RETURN] {
         let mut w = World::new(cause, false, true, true, 0);
         w.set(FLAGS, NT);
         w.step();
-        assert_eq!(w.b.r.eflags & NT, expected);
+        assert_eq!(w.b.r.eflags & NT, NT);
     }
 }
 
@@ -1081,4 +1096,64 @@ fn the_census_counts_switches_and_forgets_undefined_flags() {
             "undefined_read.of\t1"
         ]
     );
+}
+
+fn clocks(mut w: World) -> u32 {
+    w.cpu.registers = w.b.r;
+    w.cpu.warm(&mut w.b.ram);
+    let mut port = Port::new(&mut w.b.ram);
+    w.cpu.step(&mut port, w.line);
+    port.clock()
+}
+
+#[test]
+fn clocks_of_a_task_switch() {
+    // From a 286 task to a 286 and a 386 one, then from a 386 task. An
+    // interrupt from outside has its acknowledge cycles too.
+    for (cause, counts) in [
+        (JUMP, [285, 310, 285, 392]),
+        (CALL, [285, 310, 285, 392]),
+        (SOFTWARE, [438, 465, 440, 467]),
+        (EXTERNAL, [8 + 382, 8 + 409, 8 + 384, 8 + 411]),
+        (RETURN, [285, 318, 324, 328]),
+    ] {
+        for gate in [false, true] {
+            let formats = [(false, false), (false, true), (true, false), (true, true)];
+            let found = formats.map(|(old, new)| clocks(World::new(cause, gate, old, new, 0)));
+            assert_eq!(found, counts);
+        }
+    }
+    for (cause, count) in [
+        (JUMP, 395),
+        (CALL, 309),
+        (SOFTWARE, 384),
+        (EXTERNAL, 8 + 328),
+        (RETURN, 377),
+    ] {
+        assert_eq!(clocks(virtual_task(cause)), count);
+    }
+    // CALL and JMP far CS:[206h]
+    for (field, count) in [(3, 399), (5, 328)] {
+        let [low, high] = NEW_TASK.to_le_bytes();
+        let code = [0x2e, 0xff, 0x06 | field << 3, 6, 2, 0x90, 0, 0, low, high];
+        assert_eq!(clocks(World::with(&code, true, true, 0)), count);
+    }
+    // INT n in virtual 8086 mode.
+    let mut w = World::with(&[0xcd, LINE], true, true, 3);
+    w.b.r.eflags |= VM;
+    w.b.r.seg = w.b.r.seg.map(|s| Segment::real(s.selector, VIRTUAL_ACCESS));
+    w.b.r.seg[Seg::Cs as usize] = Segment::real(CODE, VIRTUAL_ACCESS);
+    assert_eq!(clocks(w), 472);
+}
+
+#[test]
+fn a_fault_of_the_new_task_comes_after_the_whole_switch() {
+    // A data segment outside the table: the handler runs in the new task.
+    for (cause, count) in [(JUMP, 392), (SOFTWARE, 467)] {
+        let mut w = World::new(cause, false, true, true, 0);
+        w.handler(Exception::InvalidTss.vector());
+        w.set(SEGMENTS + 3, 0x0ff8);
+        let clocks = clocks(w);
+        assert!(clocks >= count + 71, "{clocks}");
+    }
 }

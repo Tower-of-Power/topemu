@@ -8,6 +8,7 @@
 //! and not from `decode.rs`. That reference lists FSCA and FSRRA for the
 //! SH-4A only; they are checked apart (U-5203).
 use top_sh7750::decode::{self, Op, flag};
+use top_sh7750::disasm::{Disassembly, FpuMode, target};
 
 #[rustfmt::skip]
 const FORMS: &[(&str, &str, Op)] = &[
@@ -359,4 +360,116 @@ fn pc_relative_addresses() {
     // does not.
     assert_eq!(decode::pc_relative_long(0x8C01_0002, 0xD001), 0x8C01_0008);
     assert_eq!(decode::pc_relative_word(0x8C01_0002, 0x9001), 0x8C01_0008);
+}
+
+/// The value of one operand letter of an encoding string.
+fn field(encoding: &str, letter: char, word: u16) -> u16 {
+    encoding
+        .chars()
+        .zip((0..16).rev())
+        .filter(|&(symbol, _)| symbol == letter)
+        .fold(0, |value, (_, bit)| (value << 1) | ((word >> bit) & 1))
+}
+
+/// Writes the operands of `word` into the syntax the reference prints.
+fn expected_text(encoding: &str, syntax: &str, address: u32, word: u16) -> String {
+    let (n, m) = (field(encoding, 'n', word), field(encoding, 'm', word));
+    let disp = u32::from(field(encoding, 'd', word));
+    let imm = field(encoding, 'i', word);
+    let width = encoding.matches('d').count();
+    let (mnemonic, operands) = syntax.split_once(' ').unwrap_or((syntax, ""));
+    // The instructions that extend the sign of their immediate.
+    let imm = match mnemonic {
+        "MOV" | "ADD" | "CMP/EQ" => i8::from_le_bytes([imm.to_le_bytes()[0]]).to_string(),
+        _ => format!("{imm:#x}"),
+    };
+    // MOVA has no size suffix and works on longwords.
+    let scale = match mnemonic.rsplit_once('.') {
+        Some((_, "B")) => 1,
+        Some((_, "W")) => 2,
+        _ => 4,
+    };
+    let sign = if width > 0 && disp >> (width - 1) == 1 {
+        1 << width
+    } else {
+        0
+    };
+    let label = address.wrapping_add(4 + 2 * disp).wrapping_sub(2 * sign);
+    let mut text = operands.to_string();
+    for (name, value) in [
+        ("LABEL", format!("{label:#010x}")),
+        ("DISP", format!("{:#x}", disp * scale)),
+        ("#IMM", format!("#{imm}")),
+        ("XMTRX", "xmtrx".into()),
+        ("FVN", format!("fv{}", 4 * n)),
+        ("FVM", format!("fv{}", 4 * m)),
+        ("DRN", format!("dr{}", 2 * n)),
+        ("DRM", format!("dr{}", 2 * m)),
+        ("XDN", format!("xd{}", 2 * n)),
+        ("XDM", format!("xd{}", 2 * m)),
+        ("RN", format!("r{n}")),
+        ("RM", format!("r{m}")),
+    ] {
+        text = text.replace(name, &value);
+    }
+    let gap = if text.is_empty() { "" } else { " " };
+    format!("{mnemonic}{gap}{text}").to_lowercase()
+}
+
+#[test]
+fn disassembly_matches_the_reference_syntax() {
+    let address = 0x8C01_0002;
+    for &(encoding, syntax, _) in FORMS {
+        let wide = ["DRN", "DRM", "XDN", "XDM"]
+            .iter()
+            .any(|r| syntax.contains(r));
+        let transfer = syntax.starts_with("FMOV");
+        let mode = FpuMode {
+            double: wide && !transfer,
+            pair: wide && transfer,
+        };
+        let (bits, mask) = pattern(encoding);
+        for word in (0..=u16::MAX).filter(|word| word & mask == bits) {
+            let shown = Disassembly {
+                address,
+                word,
+                mode,
+            }
+            .to_string();
+            assert_eq!(
+                shown,
+                expected_text(encoding, syntax, address, word),
+                "{word:04X}"
+            );
+        }
+    }
+}
+
+#[test]
+fn disassembly_outside_the_reference() {
+    let show = |word, double, pair| {
+        let mode = FpuMode { double, pair };
+        Disassembly {
+            address: 0,
+            word,
+            mode,
+        }
+        .to_string()
+    };
+    assert_eq!(show(0xF4FD, false, false), "fsca fpul,dr4");
+    assert_eq!(show(0xF37D, false, false), "fsrra fr3");
+    assert_eq!(show(0x0000, false, false), ".word 0x0000");
+    // FADD FR1,FR2 has no double precision meaning.
+    assert_eq!(show(0xF210, false, true), "fadd fr1,fr2");
+    assert_eq!(show(0xF210, true, false), ".word 0xf210");
+}
+
+#[test]
+fn addresses_named_by_an_instruction() {
+    // Long operands start from the longword that holds the instruction.
+    assert_eq!(target(0x8C01_0002, 0xD102), Some(0x8C01_000C));
+    assert_eq!(target(0x8C01_0002, 0xC702), Some(0x8C01_000C));
+    assert_eq!(target(0x8C01_0002, 0x9102), Some(0x8C01_000A));
+    assert_eq!(target(0x8C01_0002, 0xAFFE), Some(0x8C01_0002));
+    assert_eq!(target(0x8C01_0002, 0x000B), None);
 }

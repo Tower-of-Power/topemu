@@ -26,7 +26,12 @@
 //! 5. **Clocks**: a bus cycle takes two clocks \[2, 5.4] plus the board's wait
 //!    clocks. [`Port`] counts both, so each cycle tells the board how far into
 //!    the instruction it is. Clocks without a bus cycle come from
-//!    [`Port::idle`].
+//!    [`Port::idle`]: [`crate::timing`] has the counts. The first cycle of an
+//!    instruction starts one clock after the instruction, or two if its address
+//!    takes two registers. A write to memory is posted: the processor goes on
+//!    one clock after the first cycle has started, and the next cycle waits for
+//!    the last to end. A read and a port access end first. (All
+//!    `single-source (SingleStepTests)`, from a 386EX, U-4737.)
 //! 6. **Bus holds** \[2, 5.1, HOLD latencies]: the processor gives the bus
 //!    away between operands, not between the cycles of one operand, and not
 //!    inside a locked sequence. [`Port`] tells the board through
@@ -38,12 +43,16 @@
 //! With paging on, an operand that crosses a page has two frames. [`Span`]
 //! holds both, and the cycles are cut as if they were neighbours.
 
+use core::mem;
+
 use top_x86::Width;
 
 use crate::bus::{Bus, Purpose, cycles};
 use crate::descriptor::Kind;
 use crate::exception::Exception;
+use crate::prefetch::{Queue, Window};
 use crate::regs::{ADDRESS_MASK, REAL_ACCESS, Registers, Seg, Segment, gpr};
+use crate::timing::Splits;
 
 /// Clocks of a bus cycle without wait states.
 pub const CYCLE_CLOCKS: u32 = 2;
@@ -117,6 +126,12 @@ impl Registers {
             Seg::Ss => Exception::Stack,
             _ => Exception::GeneralProtection,
         }))
+    }
+
+    /// Linear address of the next instruction, without a check.
+    #[must_use]
+    pub const fn code(&self) -> u32 {
+        self.seg[Seg::Cs as usize].base.wrapping_add(self.eip)
     }
 
     /// The segment register that a load gives in real mode.
@@ -220,6 +235,11 @@ impl Span {
             self.next | address & Self::OFFSET
         }
     }
+
+    /// Address of the byte this far behind the first.
+    pub(crate) const fn after(self, distance: u32) -> u32 {
+        self.place(self.first.wrapping_add(distance))
+    }
 }
 
 /// An operand that is contiguous in physical memory.
@@ -229,12 +249,43 @@ impl From<u32> for Span {
     }
 }
 
+/// Where a count starts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    clock: u32,
+    apart: u32,
+    spent: u32,
+}
+
 /// The bus during one instruction.
 #[derive(Debug)]
 pub struct Port<'a, B: Bus> {
     bus: &'a mut B,
     clock: u32,
     waits: u32,
+    /// The part of `clock` that is not in the count of an instruction.
+    apart: u32,
+    splits: Splits,
+    /// The instruction does not ask for a data cycle before this clock.
+    asked: u32,
+    /// Clock at which the last bus cycle ends.
+    free: u32,
+    /// How much of the time until then is not in the count of the instruction:
+    /// the fetches, the cycles of the last instruction, and wait states.
+    foreign: u32,
+    /// The prefetch queue. Without one, an instruction is ready when it starts,
+    /// as the counts of the manual assume.
+    pub(crate) queue: Option<Queue>,
+    /// Code that the queue may fetch.
+    pub(crate) window: Window,
+    /// Clock up to which the fetches are done.
+    fetched: u32,
+    /// Nothing more is fetched before the next transfer.
+    stopped: bool,
+    /// Bus clocks behind us that belong to the next count: what an element of a
+    /// repeated string took beyond its part, and the reads of a `BOUND` that
+    /// calls its handler.
+    pub(crate) spent: u32,
     locked: bool,
     #[cfg(feature = "census")]
     census: Option<&'a mut crate::census::Census>,
@@ -247,6 +298,19 @@ impl<'a, B: Bus> Port<'a, B> {
             bus,
             clock: 0,
             waits: 0,
+            apart: 0,
+            splits: Splits {
+                largest: 0,
+                total: 0,
+            },
+            asked: 0,
+            free: 0,
+            foreign: 0,
+            queue: None,
+            window: Window::NONE,
+            fetched: 0,
+            stopped: false,
+            spent: 0,
             locked: false,
             #[cfg(feature = "census")]
             census: None,
@@ -275,7 +339,8 @@ impl<'a, B: Bus> Port<'a, B> {
         self.clock
     }
 
-    /// The part of [`Self::clock`] that the board added.
+    /// The clocks that the board added to the cycles so far, without those of
+    /// the instruction fetches.
     #[must_use]
     pub const fn waits(&self) -> u32 {
         self.waits
@@ -286,11 +351,160 @@ impl<'a, B: Bus> Port<'a, B> {
         self.clock += clocks;
     }
 
+    /// Start to count: an instruction, or the entry into a handler.
+    pub(crate) fn mark(&mut self) -> Mark {
+        self.splits = Splits::default();
+        Mark {
+            clock: self.clock,
+            apart: self.apart,
+            spent: mem::take(&mut self.spent),
+        }
+    }
+
+    /// Let the clocks of a count pass that the bus cycles since the mark have
+    /// not used.
+    pub(crate) const fn settle(&mut self, mark: Mark, count: u32) {
+        self.idle(count.saturating_sub(self.used(mark)));
+    }
+
+    /// Clocks of the count since the mark that have passed.
+    pub(crate) const fn used(&self, mark: Mark) -> u32 {
+        self.clock - mark.clock - (self.apart - mark.apart) + mark.spent
+    }
+
+    /// Extra cycles of the data operands since the mark.
+    pub(crate) const fn splits(&self) -> Splits {
+        self.splits
+    }
+
+    /// Do work whose clocks no count has.
+    pub(crate) fn aside<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        self.prefetch(self.clock);
+        self.clock = self.clock.max(self.asked);
+        // The bus is kept for the work from here on.
+        self.fetched = self.fetched.max(self.clock);
+        let before = (self.clock, self.apart);
+        let result = work(self);
+        self.apart = before.1 + (self.clock - before.0);
+        self.foreign = u32::MAX;
+        result
+    }
+
+    /// Start a step with the queue as the last one left it.
+    pub(crate) fn load(&mut self, queue: Queue) {
+        self.free = queue.free();
+        self.foreign = u32::MAX;
+        self.queue = Some(queue);
+    }
+
+    /// End the step. Returns the queue.
+    pub(crate) fn unload(&mut self) -> Option<Queue> {
+        self.prefetch(self.clock);
+        let mut queue = self.queue.take()?;
+        queue.end(self.clock, self.free);
+        Some(queue)
+    }
+
+    /// Wait until the instruction is decoded, and start it. `end` is the linear
+    /// address behind it. `late` clocks pass before its first data cycle beyond
+    /// the usual one. `leaves`: it is a transfer that is certain.
+    pub(crate) fn begin(&mut self, end: u32, late: u32, leaves: bool) {
+        self.decoded();
+        self.prefetch(self.clock.saturating_sub(leaves.into()));
+        self.stopped |= leaves;
+        if let Some(queue) = &mut self.queue {
+            queue.execute(end);
+        }
+        self.asked = self.clock + 1 + late;
+        self.foreign = u32::MAX;
+    }
+
+    /// Wait until the bytes read so far are decoded.
+    pub(crate) fn decoded(&mut self) {
+        if let Some(queue) = &self.queue {
+            self.clock = self.clock.max(queue.decoded());
+        }
+    }
+
+    /// Fetch no more of the current stream from this clock on.
+    pub(crate) fn stop(&mut self, clock: u32) {
+        self.prefetch(clock);
+        self.stopped = true;
+    }
+
+    /// Empty the queue and fetch from another linear address, starting `lead`
+    /// clocks before now.
+    pub(crate) fn restart(&mut self, linear: u32, lead: u32) {
+        self.prefetch(self.clock.saturating_sub(lead));
+        self.stopped = false;
+        if let Some(queue) = &mut self.queue {
+            queue.restart::<B>(linear);
+        }
+    }
+
+    /// Fetch until the queue has the next byte.
+    pub(crate) fn supply(&mut self) {
+        loop {
+            self.fetch_word();
+            if self
+                .queue
+                .is_none_or(|queue| queue.next() % B::FETCH_UNIT == 0)
+            {
+                break;
+            }
+        }
+    }
+
+    /// After a restart: fetch one word, and the rest from the clock before now.
+    pub(crate) fn supply_one(&mut self) {
+        if self.queue.is_some_and(|q| q.wants::<B>(&self.window)) {
+            self.fetch_word();
+        }
+        self.fetched = self.fetched.max(self.clock - 1);
+    }
+
+    fn fetch_word(&mut self) {
+        if let Some(queue) = &mut self.queue {
+            let clock = self.free.max(self.fetched);
+            self.free = queue.fetch(self.bus, &self.window, clock);
+            self.foreign = u32::MAX;
+        }
+    }
+
+    /// Do the fetches that start before a clock.
+    fn prefetch(&mut self, until: u32) {
+        if let Some(queue) = &mut self.queue
+            && !self.locked
+            && !self.stopped
+        {
+            loop {
+                let clock = self.free.max(self.fetched);
+                if clock >= until || !queue.wants::<B>(&self.window) {
+                    break;
+                }
+                self.free = queue.fetch(self.bus, &self.window, clock);
+                self.foreign = u32::MAX;
+            }
+        }
+        self.fetched = self.fetched.max(until);
+    }
+
+    /// Wait for the bus to start a data cycle.
+    fn acquire(&mut self) {
+        self.prefetch(self.clock);
+        self.clock = self.clock.max(self.asked);
+        let delay = self.free.saturating_sub(self.clock);
+        self.clock += delay;
+        self.apart += delay.min(self.foreign);
+        self.foreign = 0;
+    }
+
     /// Start or end a sequence that keeps the bus: a `LOCK` prefix, `XCHG`
     /// with memory, and the accesses that the processor locks by itself.
     pub fn lock(&mut self, on: bool) {
+        self.prefetch(self.clock);
         self.locked = on;
-        self.bus.hold_allowed(!on, self.clock);
+        self.bus.hold_allowed(!on, self.clock.max(self.free));
     }
 
     /// Keep the bus for a sequence inside an instruction, which may have it
@@ -308,18 +522,26 @@ impl<'a, B: Bus> Port<'a, B> {
     /// Keep the bus for an operand of several cycles.
     fn keep(&mut self, address: u32, width: Width, on: bool) {
         if !self.locked && cycles(address, width.bytes()).nth(1).is_some() {
-            self.bus.hold_allowed(!on, self.clock);
+            self.bus.hold_allowed(!on, self.clock.max(self.free));
         }
     }
 
     const fn finish(&mut self, wait: u32) {
         self.clock += CYCLE_CLOCKS + wait;
+        self.free = self.clock;
         self.waits += wait;
+        self.apart += wait;
     }
 
-    /// Read the aligned word of code around a physical address. It takes no clocks:
-    /// the counts of the manual assume that the instruction is already in the
-    /// queue. The prefetch ticket adds the stalls.
+    /// Count the cycles of a data operand beyond the first.
+    fn operand(&mut self, address: u32, width: Width) {
+        let extra = cycles(address, width.bytes()).skip(1).count() as u32;
+        self.splits.largest = self.splits.largest.max(extra);
+        self.splits.total += extra;
+    }
+
+    /// Read the aligned word of code around a physical address, without a queue
+    /// and without clocks.
     pub(crate) fn fetch(&mut self, span: Span) -> u32 {
         let at = span.first & !1 & ADDRESS_MASK;
         u32::from(self.bus.read(at, true, Purpose::Fetch, self.clock).value)
@@ -329,7 +551,11 @@ impl<'a, B: Bus> Port<'a, B> {
     pub fn read(&mut self, span: impl Into<Span>, width: Width, purpose: Purpose) -> u32 {
         let span = span.into();
         let address = span.first;
+        if purpose == Purpose::Data {
+            self.operand(address, width);
+        }
         let mut value = 0;
+        self.acquire();
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let at = span.place(cycle.address) & ADDRESS_MASK;
@@ -346,14 +572,22 @@ impl<'a, B: Bus> Port<'a, B> {
     pub fn write(&mut self, span: impl Into<Span>, value: u32, width: Width, purpose: Purpose) {
         let span = span.into();
         let address = span.first;
+        if purpose == Purpose::Data {
+            self.operand(address, width);
+        }
+        self.acquire();
         self.keep(address, width, true);
+        self.free = self.clock;
         for cycle in cycles(address, width.bytes()) {
             let at = span.place(cycle.address) & ADDRESS_MASK;
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
-            let wait = self.bus.write(at, part, cycle.word, purpose, self.clock);
-            self.finish(wait);
+            let wait = self.bus.write(at, part, cycle.word, purpose, self.free);
+            self.free += CYCLE_CLOCKS + wait;
+            self.waits += wait;
+            self.foreign += wait;
         }
+        self.clock += 1;
         self.keep(address, width, false);
     }
 
@@ -361,6 +595,7 @@ impl<'a, B: Bus> Port<'a, B> {
     /// vector in the low byte of the second \[2, 5.4].
     pub(crate) fn acknowledge(&mut self) -> u8 {
         self.lock(true);
+        self.acquire();
         let first = self.bus.interrupt_acknowledge(false, self.clock);
         self.finish(first.wait);
         self.idle(ACKNOWLEDGE_IDLE);
@@ -372,7 +607,9 @@ impl<'a, B: Bus> Port<'a, B> {
 
     /// Read an operand from the I/O space, cut into cycles as in memory.
     pub fn input(&mut self, address: u32, width: Width) -> u32 {
+        self.operand(address, width);
         let mut value = 0;
+        self.acquire();
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let reply = self.bus.port_in(cycle.address, cycle.word, self.clock);
@@ -386,6 +623,8 @@ impl<'a, B: Bus> Port<'a, B> {
 
     /// Write an operand to the I/O space.
     pub fn output(&mut self, address: u32, value: u32, width: Width) {
+        self.operand(address, width);
+        self.acquire();
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let part = value >> (8 * cycle.address.wrapping_sub(address));

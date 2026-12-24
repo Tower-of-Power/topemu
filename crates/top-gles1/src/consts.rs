@@ -62,6 +62,13 @@ pub mod func {
     pub const ALWAYS: u32 = 0x0207;
 }
 
+/// Buffers named by `glClear`.
+pub mod clear_bit {
+    pub const DEPTH: u32 = 0x0100;
+    pub const STENCIL: u32 = 0x0400;
+    pub const COLOR: u32 = 0x4000;
+}
+
 /// Blend factors.
 pub mod blend {
     pub const ZERO: u32 = 0;
@@ -87,7 +94,8 @@ pub mod stencil_op {
     pub const INVERT: u32 = 0x150A;
 }
 
-/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations.
+/// Logical operations (`glLogicOp`): `CLEAR` + n for the sixteen operations. The bits of n,
+/// from the lowest, are the results for source and stored bits 1 1, 1 0, 0 1 and 0 0.
 pub mod logic_op {
     pub const CLEAR: u32 = 0x1500;
     pub const COPY: u32 = 0x1503;
@@ -136,6 +144,31 @@ pub mod tex_env {
     pub const CONSTANT: u32 = 0x8576;
     pub const PRIMARY_COLOR: u32 = 0x8577;
     pub const PREVIOUS: u32 = 0x8578;
+    pub const ADD_SIGNED: u32 = 0x8574;
+    pub const INTERPOLATE: u32 = 0x8575;
+    pub const SUBTRACT: u32 = 0x84E7;
+    pub const DOT3_RGB: u32 = 0x86AE;
+    pub const DOT3_RGBA: u32 = 0x86AF;
+}
+
+/// Targets and parameter names of `glTexEnv`. Arguments 1 and 2 of the combiners follow
+/// argument 0.
+pub mod tex_env_name {
+    /// The target of all names but the last.
+    pub const TEXTURE_ENV: u32 = 0x2300;
+    pub const MODE: u32 = 0x2200;
+    pub const COLOR: u32 = 0x2201;
+    pub const COMBINE_RGB: u32 = 0x8571;
+    pub const COMBINE_ALPHA: u32 = 0x8572;
+    pub const RGB_SCALE: u32 = 0x8573;
+    pub const ALPHA_SCALE: u32 = 0x0D1C;
+    pub const SRC0_RGB: u32 = 0x8580;
+    pub const SRC0_ALPHA: u32 = 0x8588;
+    pub const OPERAND0_RGB: u32 = 0x8590;
+    pub const OPERAND0_ALPHA: u32 = 0x8598;
+    /// The target of [`COORD_REPLACE_OES`].
+    pub const POINT_SPRITE_OES: u32 = 0x8861;
+    pub const COORD_REPLACE_OES: u32 = 0x8862;
 }
 
 /// Texture filters and wrap modes.
@@ -148,6 +181,26 @@ pub mod tex_param {
     pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
     pub const REPEAT: u32 = 0x2901;
     pub const CLAMP_TO_EDGE: u32 = 0x812F;
+}
+
+/// Parameter names of `glTexParameter`.
+pub mod tex_param_name {
+    pub const MAG_FILTER: u32 = 0x2800;
+    pub const MIN_FILTER: u32 = 0x2801;
+    pub const WRAP_S: u32 = 0x2802;
+    pub const WRAP_T: u32 = 0x2803;
+}
+
+/// Paletted texture formats (`OES_compressed_paletted_texture`). Those with 8-bit indices
+/// follow in the same order.
+pub mod palette {
+    pub const PALETTE4_RGB8: u32 = 0x8B90;
+    pub const PALETTE4_RGBA8: u32 = 0x8B91;
+    pub const PALETTE4_R5_G6_B5: u32 = 0x8B92;
+    pub const PALETTE4_RGBA4: u32 = 0x8B93;
+    pub const PALETTE4_RGB5_A1: u32 = 0x8B94;
+    pub const PALETTE8_RGB8: u32 = 0x8B95;
+    pub const PALETTE8_RGB5_A1: u32 = 0x8B99;
 }
 
 /// Primitive modes (`glDrawArrays`, `glDrawElements`).
@@ -177,6 +230,36 @@ pub mod fog_name {
     pub const END: u32 = 0x0B64;
     pub const MODE: u32 = 0x0B65;
     pub const COLOR: u32 = 0x0B66;
+}
+
+/// Parameter names of `glLight`.
+pub mod light_name {
+    pub const AMBIENT: u32 = 0x1200;
+    pub const DIFFUSE: u32 = 0x1201;
+    pub const SPECULAR: u32 = 0x1202;
+    pub const POSITION: u32 = 0x1203;
+    pub const SPOT_DIRECTION: u32 = 0x1204;
+    pub const SPOT_EXPONENT: u32 = 0x1205;
+    pub const SPOT_CUTOFF: u32 = 0x1206;
+    pub const CONSTANT_ATTENUATION: u32 = 0x1207;
+    pub const LINEAR_ATTENUATION: u32 = 0x1208;
+    pub const QUADRATIC_ATTENUATION: u32 = 0x1209;
+}
+
+/// Parameter names of `glMaterial`.
+pub mod material_name {
+    pub const AMBIENT: u32 = 0x1200;
+    pub const DIFFUSE: u32 = 0x1201;
+    pub const SPECULAR: u32 = 0x1202;
+    pub const EMISSION: u32 = 0x1600;
+    pub const SHININESS: u32 = 0x1601;
+    pub const AMBIENT_AND_DIFFUSE: u32 = 0x1602;
+}
+
+/// Parameter names of `glLightModel`.
+pub mod light_model_name {
+    pub const TWO_SIDE: u32 = 0x0B52;
+    pub const AMBIENT: u32 = 0x0B53;
 }
 
 /// Parameter names of `glPointParameter`.

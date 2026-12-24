@@ -8,8 +8,10 @@ pub mod a8;
 pub use top_core::a5200 as a5200_board;
 /// `ColecoVision`: board, firmware image and controllers.
 pub mod coleco;
+pub mod gamecom;
 pub mod gb;
 pub mod gba;
 pub mod jag;
 pub mod lynx;
 pub mod md;
+pub mod odyssey2;

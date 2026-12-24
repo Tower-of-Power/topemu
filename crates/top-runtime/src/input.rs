@@ -11,6 +11,7 @@ pub mod a8;
 mod atari;
 mod coleco;
 mod jaguar;
+mod odyssey2;
 mod profiles;
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
@@ -25,6 +26,7 @@ pub use atari::ConsoleAction;
 pub use coleco::coleco_keypad_button;
 pub(crate) use coleco::default_coleco_bindings;
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
+pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
 
 use serde::{Deserialize, Serialize};
@@ -140,10 +142,15 @@ pub enum Layout {
     /// `ColecoVision`: stick, four buttons and the speed roller. The keypad
     /// is a device profile.
     ColecoVision,
+    /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
+    Gamecom,
+    /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
+    /// device profile.
+    Odyssey2,
 }
 
 impl Layout {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -163,6 +170,8 @@ impl Layout {
         Self::Atari5200,
         Self::Jaguar,
         Self::ColecoVision,
+        Self::Gamecom,
+        Self::Odyssey2,
     ];
 
     #[must_use]
@@ -174,6 +183,7 @@ impl Layout {
             | Self::GameBoy
             | Self::GameBoyAdvance
             | Self::Lynx
+            | Self::Gamecom
             | Self::PcEngine => 1,
             _ => 2,
         }
@@ -200,6 +210,8 @@ impl Layout {
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::ColecoVision => ("coleco_bindings", "game_coleco_bindings"),
+            Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
+            Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
         }
     }
 
@@ -240,6 +252,9 @@ impl Layout {
         if self == Self::ColecoVision {
             return default_coleco_bindings();
         }
+        if self == Self::Odyssey2 {
+            return default_odyssey2_bindings();
+        }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
         }
@@ -254,6 +269,9 @@ impl Layout {
         }
         if self == Self::PcEngine {
             return default_pce_bindings();
+        }
+        if self == Self::Gamecom {
+            return default_gamecom_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -464,6 +482,28 @@ pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
     bindings
 }
 
+/// Odyssey² rows: the directions and the button of both joysticks.
+pub(crate) fn default_odyssey2_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    bindings
+}
+
 /// Neo Geo Pocket rows: the stick, `B` and `A` on the pad's south and east
 /// buttons, and Option on Start. Power is a hotkey, not a pad row, because it
 /// is the console's own switch and ends the session.
@@ -529,6 +569,15 @@ pub(crate) fn default_pce_bindings() -> Vec<Binding> {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
+    bindings
+}
+
+/// Game.com rows: the twelve buttons of a pad. A and B sit on the pad's east
+/// and south buttons, C and D on its north and west ones, Menu on Back, Pause
+/// on Start, Sound on L and Power on R.
+pub(crate) fn default_gamecom_bindings() -> Vec<Binding> {
+    let mut bindings = default_snes_bindings();
+    bindings.retain(|binding| binding.port == Port::One);
     bindings
 }
 
@@ -1072,6 +1121,10 @@ pub trait InputProvider: Send {
     /// `None` cancels pointer input (focus, menus or device changes); a
     /// buffered provider must discard pending presses and release held buttons.
     fn set_gun(&self, _input: Option<top_host_api::GunInput>) {}
+    /// Whether what [`Self::set_gun`] publishes is a contact pointer. A gun
+    /// keeps the aim of its shot while the shot lasts; a contact follows the
+    /// pointer.
+    fn set_contact_pointer(&self, _contact: bool) {}
     /// Captured physical keyboard transitions in host order, including short taps.
     /// Admit at most `capacity` transitions; retain the rest until later fields.
     fn keyboard(&mut self, _capacity: usize, _change: &mut dyn FnMut(ControlChange)) {}
@@ -1151,11 +1204,13 @@ pub struct Input {
     linked_game_gears: bool,
     seat_bindings: Option<(u8, Vec<SeatBinding>)>,
     keyboard_capacity: usize,
+    contact_pointer: bool,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
     a7800: a7800::State,
     a5200: a5200::State,
     jaguar: jaguar::State,
+    odyssey2: odyssey2::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1196,11 +1251,13 @@ impl Input {
             linked_game_gears: false,
             seat_bindings: None,
             keyboard_capacity: 16,
+            contact_pointer: false,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
             a7800: a7800::State::default(),
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
+            odyssey2: odyssey2::State::default(),
         }
     }
 
@@ -1211,7 +1268,7 @@ impl Input {
 
     /// Whether the session reads a whole keyboard matrix.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.board == InputBoard::Sc
+        self.board == InputBoard::Sc || self.layout == Layout::Odyssey2
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
@@ -1300,7 +1357,13 @@ impl Input {
         self.a7800.loaded();
         self.a5200.loaded();
         self.jaguar.release();
+        self.odyssey2.release();
         self.last_field = None;
+    }
+
+    /// Port 0 of the session takes a contact pointer.
+    pub(crate) fn observe_contact_pointer(&mut self, contact: bool) {
+        self.contact_pointer = contact;
     }
 
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
@@ -1381,6 +1444,9 @@ impl Input {
         }
         if self.layout == Layout::ColecoVision {
             return self.latch_coleco(field, cut, devices, push);
+        }
+        if self.layout == Layout::Odyssey2 {
+            return self.latch_odyssey2(field, cut, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);
@@ -1658,6 +1724,16 @@ impl Input {
             })?;
             // Until a second pointer exists the chained Justifier is offscreen.
             // The one-gun session refuses secondary samples; do not send one.
+        }
+        if self.contact_pointer {
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 0,
+                    secondary: false,
+                    input: self.provider.gun().unwrap_or_default(),
+                },
+            })?;
         }
         if self.layout == Layout::PcFx && profiles.contains(&Some(Profile::PcfxMouse)) {
             let mouse = self.provider.mouse();
@@ -2616,6 +2692,39 @@ mod gun_tests {
             .unwrap();
         assert_eq!(events.len(), 6);
         assert_eq!(events[5].at, Some(Time::md(100)));
+    }
+
+    #[test]
+    fn a_contact_pointer_reaches_port_zero_when_the_session_has_one() {
+        let touch = top_host_api::GunInput {
+            x: 199,
+            y: 159,
+            offscreen: false,
+            buttons: 1,
+        };
+        let mut input = Input::for_layout(Pointer(touch), Vec::new(), Layout::Gamecom);
+        let mut guns = |field, contact| {
+            input.observe_contact_pointer(contact);
+            let mut guns = Vec::new();
+            input
+                .latch(field, Time::md(900), [None; 2], |event| {
+                    if let HostEventKind::Gun { .. } = event.kind {
+                        guns.push(event.kind);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            guns
+        };
+        assert_eq!(guns(0, false), []);
+        assert_eq!(
+            guns(1, true),
+            [HostEventKind::Gun {
+                port: 0,
+                secondary: false,
+                input: touch,
+            }]
+        );
     }
 
     #[test]

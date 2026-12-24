@@ -34,7 +34,7 @@ pub enum Values<'a> {
 
 impl Values<'_> {
     /// The first `N` values as numbers.
-    fn numbers<const N: usize>(self) -> Option<[F; N]> {
+    pub(crate) fn numbers<const N: usize>(self) -> Option<[F; N]> {
         match self {
             Self::Fixed(v) => Some(v.first_chunk::<N>()?.map(fixed)),
             Self::Float(v) => v.first_chunk::<N>().copied(),
@@ -42,7 +42,7 @@ impl Values<'_> {
     }
 
     /// The first value as an enumerant.
-    fn enumerant(self) -> Option<u32> {
+    pub(crate) fn enumerant(self) -> Option<u32> {
         let value = match self {
             Self::Fixed(v) => *v.first()?,
             Self::Float(v) => to_int(*v.first()?)?,

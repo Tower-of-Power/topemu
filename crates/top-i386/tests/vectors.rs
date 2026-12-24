@@ -20,9 +20,13 @@
 //! the recording lists, and that no other byte changed. The recording ends
 //! with a `HLT`, which the harness does not run: it counts in the expected
 //! `EIP` only. The data and port cycles of the bus are compared too: their
-//! order, kind, address and width, and what goes out to a port. Clocks and
-//! instruction fetches are not, because the
-//! 386EX is not an SX and the prefetch queue is not there yet.
+//! order, kind, address and width, and what goes out to a port.
+//!
+//! The report also counts the vectors with the recorded clocks up to the bus
+//! cycle of the `HLT`, and those with every instruction fetch at its recorded
+//! clock and address. They do not decide whether a vector passes: the counts
+//! are those of the SX, and the 386EX has others for some instructions. The
+//! last column is the most common difference in clocks.
 //!
 //! # Format
 //!
@@ -30,6 +34,7 @@
 //! length, and the content. `TEST` chunks contain an index and more chunks:
 //! `NAME`, `INIT` and `FINA` with `RG32` and `RAM `, `EXCP` and `HASH`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -40,16 +45,6 @@ use top_i386::{Bus, Cpu, Event, Port, Purpose, Reply, Seg};
 
 /// Vectors that their author has withdrawn. They count as skipped.
 const REVOKED: [&str; 1] = ["8abbbc61a5866292b0bc816660d7b334bea7962a"];
-
-/// Repeated instructions that overwrite themselves: file and index. The
-/// processor still runs the bytes that it had fetched before, which needs the
-/// prefetch queue (U-4728). They count as skipped.
-const PREFETCHED: [(&str, u32); 4] = [
-    ("67A5", 442),
-    ("6766A5", 442),
-    ("67AB", 458),
-    ("6766AB", 458),
-];
 
 /// Longest repeated instruction: the recordings keep `CX` below 128.
 const STEPS: usize = 200;
@@ -70,6 +65,10 @@ struct Board {
     written: Vec<u32>,
     /// Cycles in order, without the instruction fetches.
     cycles: Vec<Cycle>,
+    /// Clock and address of each instruction fetch.
+    fetches: Vec<(u32, u32)>,
+    /// Clocks before the current step.
+    clock: u32,
 }
 
 /// A data cycle of the bus.
@@ -83,6 +82,8 @@ struct Cycle {
     value: u16,
 }
 
+const FETCH: u8 = 4;
+const HALT: u8 = 5;
 const PORT_READ: u8 = 2;
 const PORT_WRITE: u8 = 3;
 const READ: u8 = 6;
@@ -105,8 +106,12 @@ impl Board {
 }
 
 impl Bus for Board {
-    fn read(&mut self, address: u32, word: bool, purpose: Purpose, _: u32) -> Reply {
-        if purpose != Purpose::Fetch {
+    const FETCH_UNIT: u32 = 4;
+
+    fn read(&mut self, address: u32, word: bool, purpose: Purpose, clock: u32) -> Reply {
+        if purpose == Purpose::Fetch {
+            self.fetches.push((self.clock + clock, address));
+        } else {
             self.log(READ, address, word, 0);
         }
         let at = address as usize;
@@ -294,9 +299,32 @@ fn data_cycles(clocks: &[u8]) -> Vec<Cycle> {
     cycles
 }
 
+/// Clock and address of the instruction fetches of a `CYCL` record, and the
+/// clock of the halt.
+fn timeline(clocks: &[u8]) -> (Vec<(u32, u32)>, u32) {
+    let (mut fetches, mut halt) = (Vec::new(), 0);
+    for (index, clock) in clocks.chunks_exact(15).enumerate() {
+        match (clock[0] & 1, clock[11]) {
+            (1, FETCH) => fetches.push((u32::try_from(index).unwrap(), word(&clock[1..]))),
+            (1, HALT) => halt = u32::try_from(index).unwrap(),
+            _ => {}
+        }
+    }
+    (fetches, halt)
+}
+
+fn step(cpu: &mut Cpu, board: &mut Board) -> Event {
+    let mut port = Port::new(board);
+    let event = cpu.step(&mut port, false);
+    let clocks = port.clock();
+    board.clock += clocks;
+    event
+}
+
 enum Verdict {
-    Passed,
-    /// Known not to work: [`REVOKED`] and [`PREFETCHED`].
+    /// With the difference in clocks, and whether the fetches are the same.
+    Passed(i64, bool),
+    /// One of [`REVOKED`].
     Skipped,
     Failed(String),
 }
@@ -305,6 +333,7 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
     let (mut first, mut last) = (&[][..], &[][..]);
     let (mut exception, mut title) = (None, "");
     let mut recorded = Vec::new();
+    let mut time = (Vec::new(), 0);
     let mut length = 0;
     for (name, content) in chunks(&test[4..]) {
         match name {
@@ -313,7 +342,10 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
             b"INIT" => first = content,
             b"FINA" => last = content,
             b"EXCP" => exception = Some(content[0]),
-            b"CYCL" => recorded = data_cycles(&content[4..]),
+            b"CYCL" => {
+                recorded = data_cycles(&content[4..]);
+                time = timeline(&content[4..]);
+            }
             b"HASH" => {
                 let hash = content.iter().fold(String::new(), |mut text, byte| {
                     write!(text, "{byte:02x}").unwrap();
@@ -333,6 +365,8 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
     }
     board.written.clear();
     board.cycles.clear();
+    board.fetches.clear();
+    board.clock = 0;
     let mut cpu = load(&first.registers);
     let start = cpu.registers.eip;
     let mut raised = None;
@@ -340,20 +374,21 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
     // The instruction under test can be the `HLT` itself.
     let halt = last.registers[EIP].wrapping_sub(u32::from(title != "hlt"));
     for _ in 0..STEPS {
-        match cpu.step(&mut Port::new(board), false) {
+        match step(&mut cpu, board) {
             Event::Instruction | Event::Halted => {}
             Event::Interrupt(vector) => raised = Some(vector),
             Event::Missing(_) => missing = true,
             Event::Shutdown => panic!("{title}: shutdown"),
         }
-        // A repeated instruction stays where it is, a jump can go into its own
+        // A repeated instruction stays where it is and can overwrite the `HLT`
+        // that the processor has already fetched. A jump can go into its own
         // bytes, and one that ends the segment has the `HLT` beyond the limit.
         let eip = cpu.registers.eip;
         let own = (start..start + length).contains(&eip) && {
             let at = cpu.registers.seg[Seg::Cs as usize].base + eip;
             board.memory[at as usize] != HLT
         };
-        if raised.is_some() || missing || halt == start || !(own || eip == LIMIT) {
+        if raised.is_some() || missing || eip == halt || !(own || eip == LIMIT) {
             break;
         }
     }
@@ -362,7 +397,11 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
     if raised != exception {
         write!(report, " exception {raised:?}, not {exception:?};").unwrap();
     }
-    if title == "hlt" && cpu.step(&mut Port::new(board), false) != Event::Halted {
+    if title != "hlt" {
+        // Only for its clocks.
+        step(&mut cpu.clone(), board);
+    }
+    if title == "hlt" && step(&mut cpu, board) != Event::Halted {
         report.push_str(" no halt;");
     }
     let mut expected = last.registers;
@@ -386,7 +425,8 @@ fn check(board: &mut Board, test: &[u8]) -> Verdict {
     if missing {
         Verdict::Failed(format!("{}: not executed", word(test)))
     } else if report.is_empty() {
-        Verdict::Passed
+        let clocks = i64::from(board.clock) - i64::from(time.1);
+        Verdict::Passed(clocks, board.fetches == time.0)
     } else {
         Verdict::Failed(format!("{}: {title}:{report}", word(test)))
     }
@@ -420,21 +460,23 @@ fn memory(board: &mut Board, first: &Snapshot, last: &Snapshot, report: &mut Str
     }
 }
 
-/// Passed, failed and skipped vectors of a file, and the first failure.
-fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3], String) {
-    let mut counts = [0; 3];
+/// Passed, failed and skipped vectors of a file, those with the recorded
+/// clocks and fetches, and the first failure or the usual difference in clocks.
+fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 5], String) {
+    let mut counts = [0; 5];
+    let mut differences = BTreeMap::new();
     let mut example = String::new();
     for (kind, content) in chunks(content) {
         if kind != b"TEST" {
             continue;
         }
-        let verdict = if PREFETCHED.contains(&(name, word(content))) {
-            Verdict::Skipped
-        } else {
-            check(board, content)
-        };
-        match verdict {
-            Verdict::Passed => counts[0] += 1,
+        match check(board, content) {
+            Verdict::Passed(difference, fetches) => {
+                counts[0] += 1;
+                counts[3] += usize::from(difference == 0);
+                counts[4] += usize::from(fetches);
+                *differences.entry(difference).or_insert(0) += 1;
+            }
             Verdict::Failed(text) => {
                 if every {
                     println!("{name} {text}");
@@ -447,7 +489,13 @@ fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3
             Verdict::Skipped => counts[2] += 1,
         }
     }
-    assert_ne!(counts, [0; 3], "{name} has no vectors");
+    assert_ne!(counts, [0; 5], "{name} has no vectors");
+    let usual = differences.iter().max_by_key(|(_, count)| **count);
+    if let Some((difference, count)) = usual
+        && counts[1] == 0
+    {
+        example = format!("{difference:+} in {count}");
+    }
     (counts, example)
 }
 
@@ -478,6 +526,8 @@ fn real_mode_vectors() {
                     memory: vec![UNLISTED; MEMORY],
                     written: Vec::new(),
                     cycles: Vec::new(),
+                    fetches: Vec::new(),
+                    clock: 0,
                 };
                 loop {
                     let Some((name, path)) = files.lock().unwrap().pop() else {
@@ -491,18 +541,22 @@ fn real_mode_vectors() {
     });
     let mut results = results.into_inner().unwrap();
     results.sort();
-    let mut total = [0; 3];
+    let mut total = [0; 5];
     println!(
-        "{:12} {:>7} {:>7} {:>7}",
-        "opcode", "passed", "failed", "skipped"
+        "{:12} {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "opcode", "passed", "failed", "skipped", "clocks", "fetches"
     );
-    for (name, ([passed, failed, skipped], example)) in &results {
-        println!("{name:12} {passed:7} {failed:7} {skipped:7}  {example}");
-        for (sum, count) in total.iter_mut().zip([passed, failed, skipped]) {
+    for (name, (counts, example)) in &results {
+        let [passed, failed, skipped, clocks, fetches] = counts;
+        println!("{name:12} {passed:7} {failed:7} {skipped:7} {clocks:7} {fetches:7}  {example}");
+        for (sum, count) in total.iter_mut().zip(counts) {
             *sum += count;
         }
     }
-    let [passed, failed, skipped] = total;
-    println!("{:12} {passed:7} {failed:7} {skipped:7}", "total");
+    let [passed, failed, skipped, clocks, fetches] = total;
+    println!(
+        "{:12} {passed:7} {failed:7} {skipped:7} {clocks:7} {fetches:7}",
+        "total"
+    );
     assert_eq!(failed, 0, "vectors failed");
 }

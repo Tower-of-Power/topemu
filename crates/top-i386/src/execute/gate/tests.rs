@@ -179,7 +179,11 @@ fn refused(mut m: Machine, external: bool) -> Fault {
         vector: LINE,
         next: START,
         fault: None,
-        software: !external,
+        source: if external {
+            Source::Event
+        } else {
+            Source::Immediate
+        },
         external,
         #[cfg(feature = "census")]
         instruction: None,
@@ -328,7 +332,7 @@ fn the_whole_frame_needs_room() {
                 vector: 13,
                 next: START,
                 fault: error.then_some(Fault::new(GENERAL)),
-                software: false,
+                source: Source::Event,
                 external: true,
                 #[cfg(feature = "census")]
                 instruction: None,
@@ -553,10 +557,10 @@ fn a_frame_wraps_between_slots() {
     let mut m = Machine::new(&[0xcd, LINE], 0);
     m.gate(LINE, 0x86);
     m.b.r.gpr[gpr::ESP] = 2;
+    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
     m.enters(LINE);
     assert_eq!(m.b.r.gpr[gpr::ESP], 0xfffc);
     assert_eq!(m.b.peek(STACK, 0xfffc, Width::Word), START + 2);
-    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
     assert_eq!(m.step(), Event::Instruction);
     assert_eq!((m.b.r.gpr[gpr::ESP], m.b.r.eip), (2, START + 2));
 }
@@ -783,4 +787,48 @@ fn software_interrupts_in_virtual_8086_mode() {
     m.gate(13, INTERRUPT32);
     m.enters(13);
     assert_eq!(m.slot(0, true), u32::from(LINE) * 8 + 2);
+}
+
+/// Clocks of a step that enters a handler.
+fn clocks(m: &mut Machine, vector: u8) -> u32 {
+    m.cpu.registers = m.b.r;
+    m.cpu.warm(&mut m.b.ram);
+    let mut port = Port::new(&mut m.b.ram);
+    assert_eq!(m.cpu.step(&mut port, m.line), Event::Interrupt(vector));
+    port.clock()
+}
+
+/// The events of the tests of the clocks: code, interrupt input, vector, and
+/// the clocks of the bus cycles before the entry.
+const EVENTS: [(&[u8], bool, u8, u32); 7] = [
+    (&[0xcd, LINE], false, LINE, 0),
+    (&[0xcc], false, 3, 0),
+    (&[0xf1], false, 1, 0),
+    (&[0xce], false, 4, 0),
+    // BOUND AX, [0]: the reads of the bounds are in the count.
+    (&[0x62, 0x06, 0, 0], false, 5, 0),
+    // Two acknowledge cycles and the clocks between them.
+    (&[0x90], true, LINE, 8),
+    (&[0x0f, 0xff], false, 6, 0),
+];
+
+#[test]
+fn clocks_of_an_entry() {
+    for (code, line, vector, before) in EVENTS {
+        for (level, count) in [(0, 71), (3, 111)] {
+            let mut m = Machine::new(code, level);
+            m.line = line;
+            m.gate(vector, at(3, INTERRUPT32));
+            m.b.task_stack(true, 0, INNER);
+            m.b.r.eflags |= IF | OF;
+            m.b.r.gpr[gpr::EAX] = 5;
+            assert_eq!(clocks(&mut m, vector), before + count, "{vector}");
+        }
+        let mut m = virtual_machine(code, IF | OF | IOPL);
+        m.line = line;
+        m.gate(vector, at(3, INTERRUPT32));
+        m.b.r.gpr[gpr::EAX] = 5;
+        let count = if code[0] == 0xcd { 275 } else { 223 };
+        assert_eq!(clocks(&mut m, vector), before + count, "{vector}");
+    }
 }

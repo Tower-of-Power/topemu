@@ -89,8 +89,7 @@
 //!
 //! # Not here yet
 //!
-//! The clocks of an entry other than its bus cycles, and the bus cycles that
-//! tell the board of a halt or a shutdown \[2, 5.4]:
+//! The bus cycles that tell the board of a halt or a shutdown \[2, 5.4]:
 //! [`Event::Halted`] and [`Event::Shutdown`] tell it for now.
 
 use core::mem;
@@ -107,7 +106,10 @@ use crate::debug::{hits, instruction_hits};
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
+use crate::fetch::restart;
+use crate::prefetch::{LEAD_ENTRY, Queue};
 use crate::regs::{DR6_BD, DR6_BS, DR6_BT, DR7_GD, IF, Mode, RF, Registers, Seg, TF};
+use crate::timing::{self, Case, Source};
 use crate::translate::Tlb;
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
@@ -122,7 +124,10 @@ const fn fault_call(fault: Fault, next: u32) -> Call {
         vector: fault.exception.vector(),
         next,
         fault: Some(fault),
-        software: false,
+        source: match fault.exception {
+            Exception::Bounds => Source::Bound,
+            _ => Source::Event,
+        },
         external: true,
         #[cfg(feature = "census")]
         instruction: None,
@@ -199,6 +204,12 @@ pub struct Cpu {
     /// Page translations.
     #[id(7)]
     tlb: Tlb,
+    /// Bus clocks that a repeated string has used of its next count.
+    #[id(9)]
+    spent: u32,
+    /// Code that is fetched already. Id 8 belonged to another field.
+    #[id(10)]
+    queue: Queue,
 }
 
 impl Cpu {
@@ -213,6 +224,8 @@ impl Cpu {
             nmi: false,
             in_nmi: false,
             tlb: Tlb::new(),
+            spent: 0,
+            queue: Queue::new(),
         }
     }
 
@@ -226,12 +239,29 @@ impl Cpu {
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
         #[cfg(feature = "census")]
         let before = self.registers;
+        port.load(self.queue);
+        port.spent = self.spent;
         let event = self.boundary(port, interrupt);
+        if let Some(queue) = port.unload() {
+            self.queue = queue;
+        }
+        self.spent = port.spent;
         #[cfg(feature = "census")]
         if let Event::Missing(feature) = event {
             port.note(|| Note::Missing(feature, &before));
         }
         event
+    }
+
+    /// Fill the queue with the next instructions, as if the one before had taken
+    /// long.
+    #[cfg(test)]
+    pub(crate) fn warm<B: Bus>(&mut self, bus: &mut B) {
+        let mut port = Port::new(bus);
+        port.load(Queue::new());
+        crate::fetch::restart(&self.registers, &self.tlb, &mut port, 0);
+        port.idle(100);
+        self.queue = port.unload().unwrap();
     }
 
     fn boundary<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
@@ -286,6 +316,7 @@ impl Cpu {
             Step::Interrupt {
                 vector,
                 next,
+                source,
                 #[cfg(feature = "census")]
                 instruction,
             } => {
@@ -295,7 +326,7 @@ impl Cpu {
                         vector,
                         next,
                         fault: None,
-                        software: true,
+                        source,
                         external: false,
                         #[cfg(feature = "census")]
                         instruction: Some(instruction),
@@ -356,7 +387,7 @@ impl Cpu {
             vector,
             next: self.registers.eip,
             fault: None,
-            software: false,
+            source: Source::Event,
             external: true,
             #[cfg(feature = "census")]
             instruction: None,
@@ -369,6 +400,10 @@ impl Cpu {
         if call.fault.is_some() {
             port.note(|| Note::Exception(call.vector));
         }
+        port.stop(port.clock());
+        if call.source != Source::Bound {
+            port.spent = 0;
+        }
         let event = match self.registers.mode() {
             Mode::Real => self.deliver_real(port, &call),
             Mode::Protected | Mode::Virtual8086 => self.deliver_protected(port, call),
@@ -378,7 +413,10 @@ impl Cpu {
             port.note(|| Note::Handler(vector));
         }
         match event {
-            Event::Interrupt(_) => self.activity = Activity::Running,
+            Event::Interrupt(_) => {
+                self.activity = Activity::Running;
+                restart(&self.registers, &self.tlb, port, LEAD_ENTRY);
+            }
             Event::Shutdown => {
                 self.activity = Activity::Shutdown;
                 self.trap = 0;
@@ -406,10 +444,13 @@ impl Cpu {
         if !self.in_table(vector) {
             return Event::Shutdown;
         }
+        let mark = port.mark();
         let Some(hits) = self.enter(port, vector, next) else {
             return Event::Shutdown;
         };
-        if call.software && found {
+        let source = if found { call.source } else { Source::Event };
+        port.settle(mark, timing::entry(source, Case::Usual));
+        if call.software() && found {
             self.trap |= hits;
             self.registers.eflags &= !RF;
             #[cfg(feature = "census")]
@@ -435,10 +476,10 @@ impl Cpu {
             let second = match step {
                 Step::Done => {
                     self.trap |= effect.arrival_trap();
-                    if call.software {
+                    if call.software() {
                         self.trap |= hits;
                     }
-                    if call.software && !switched {
+                    if call.software() && !switched {
                         self.registers.eflags &= !RF;
                     }
                     #[cfg(feature = "census")]

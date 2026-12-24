@@ -480,7 +480,23 @@ scope = "N-Gage comparison"
 name = "dingusppc"
 url = "https://github.com/dingusdev/dingusppc"
 commit = "82aa59be4a51fd1c891925433d8afe2f6477fb49"
+scope = "Pippin comparison"
+
+[[reference]]
+name = "mame-pippin"
+url = "https://github.com/mamedev/mame"
+commit = "43299ee947b34307404b8c726a19cefd1357d1ad"
+paths = ["src/mame/apple/pippin.cpp", "src/mame/apple/taos.*", "src/mame/apple/heathrow.*", "src/mame/apple/bandit.*", "src/mame/apple/athensprime.*", "src/mame/apple/awacs_macrisc.*", "src/mame/apple/dbdma.*", "src/mame/apple/mesh.*", "src/mame/apple/cuda.*"]
 scope = "Pippin"
+note = "The driver and the chips it uses on this board."
+
+[[reference]]
+name = "classicmac"
+url = "https://github.com/amcchord/ClassicMac"
+commit = "980eb68d488446e0c9ca05b80b48367bf3e62626"
+paths = ["pippin/*"]
+scope = "Pippin comparison"
+note = "A QEMU machine, largely derived from DingusPPC."
 
 [[reference]]
 name = "qemu"
@@ -489,3 +505,19 @@ commit = "096b0687e608d8b29fb16768af27c46bb4a44da1"
 paths = ["target/ppc/*", "fpu/*"]
 scope = "PowerPC comparison for the Pippin"
 note = "Only the PowerPC processor and the soft-float code."
+
+[[reference]]
+name = "linux-powermac"
+url = "https://github.com/torvalds/linux"
+commit = "19ccdec18fd37b0d8444f1eccf231f2e344450a2"
+paths = ["arch/powerpc/platforms/powermac/pic.c"]
+scope = "Pippin comparison"
+note = "Driver of the interrupt controller."
+
+[[reference]]
+name = "netbsd-macppc"
+url = "https://github.com/NetBSD/src"
+commit = "4133890626cf48aa23d1b706909ea90e348f8e67"
+paths = ["sys/arch/macppc/macppc/pic_ohare.c"]
+scope = "Pippin comparison"
+note = "Driver of the interrupt controller."

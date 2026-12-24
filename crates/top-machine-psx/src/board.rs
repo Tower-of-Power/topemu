@@ -2,22 +2,24 @@
 //! The board: memory, the bus of the processor, and the passing of time in
 //! the devices (crate notes 1 to 7 and 10).
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 
 use top_mdec::Mdec;
 use top_psx::{
-    Access, ConsoleProfile, ControllerPort, Dma, Expansion2, GpuGeneration, InterruptController,
-    MemoryControl, ParallelPort, Region, SerialPort, Source, Timers, VideoStandard,
+    Access, ConsoleProfile, ConsoleRegion, ControllerPort, Dma, Expansion2, FrontSockets,
+    GpuGeneration, InterruptController, MemoryControl, ParallelPort, Region, SerialPort, Source,
+    Timers, VideoStandard,
     clock::{Board as Model, SAMPLE_DIVIDER},
     decode,
     map::{RAM_LEN, SCRATCHPAD_LEN},
     timers::{ClockSource, Hits, Which},
     translate,
 };
-use top_psx_cdc::Cdc;
-use top_psx_gpu::{Generation, Gpu, PIXELS, Step, VideoMemory};
-use top_psx_spu::{MEMORY, SoundMemory, Spu};
+use top_psx_cdc::{Area, Cdc, Controller, Identity, Tray};
+use top_psx_gpu::{Generation, Gpu, Step, VideoMemory};
+use top_psx_spu::{SoundMemory, Spu};
 use top_r3000::{Bus, BusFault, Width};
+use top_state::{MemBlock, MemClass, MemId};
 use top_time::{PsxTimebase, PsxTimingProfile};
 
 use crate::beam::Beam;
@@ -29,25 +31,46 @@ const INTERNAL_LOAD: u32 = 3;
 const RAM_FETCH: u32 = 4;
 const RAM_FETCH_NEXT: u32 = 1;
 
+/// Names of the memories in the saved state (ADR-0053 §3).
+const RAM_ID: MemId = MemId {
+    path: [0, 0, 0, 0],
+    key: 1,
+};
+const SCRATCHPAD_ID: MemId = MemId {
+    path: [0, 0, 0, 0],
+    key: 2,
+};
+const VIDEO_ID: MemId = MemId {
+    path: [2, 0, 0, 0],
+    key: 1,
+};
+const SOUND_ID: MemId = MemId {
+    path: [3, 0, 0, 0],
+    key: 1,
+};
+const _: () = assert!(MemId::ordered(&[RAM_ID, SCRATCHPAD_ID, VIDEO_ID, SOUND_ID]));
+
 /// Everything outside the processor core.
 pub struct Board {
-    pub(crate) ram: Box<[u8; RAM_LEN as usize]>,
-    scratchpad: [u8; SCRATCHPAD_LEN as usize],
+    pub(crate) ram: MemBlock,
+    pub(crate) scratchpad: MemBlock,
     firmware: Box<[u8]>,
-    pub(crate) video_memory: Box<VideoMemory>,
-    pub(crate) sound_memory: Box<SoundMemory>,
+    pub(crate) video_memory: VideoMemory,
+    pub(crate) sound_memory: SoundMemory,
     pub(crate) memory: MemoryControl,
     pub(crate) interrupts: InterruptController,
-    timers: Timers,
+    pub(crate) timers: Timers,
     pub(crate) dma: Dma,
     pub(crate) gpu: Gpu,
     pub(crate) spu: Spu,
     pub(crate) mdec: Mdec,
-    cdc: Cdc,
-    controller: ControllerPort,
-    serial: SerialPort,
-    expansion2: Expansion2,
-    beam: Beam,
+    pub(crate) cdc: Cdc,
+    pub(crate) drive: Controller,
+    pub(crate) controller: ControllerPort,
+    pub(crate) front: FrontSockets,
+    pub(crate) serial: SerialPort,
+    pub(crate) expansion2: Expansion2,
+    pub(crate) beam: Beam,
     time: PsxTimebase,
     /// System clocks since power on, up to which the devices have run.
     pub(crate) clock: u64,
@@ -61,15 +84,9 @@ pub struct Board {
     pub(crate) open: u8,
     /// Clocks left of the processor window of a chopped burst.
     pub(crate) window: u32,
-    audio: Vec<[i16; 2]>,
-}
-
-/// A zeroed array on the heap, built without a copy on the stack.
-fn zeroed<T: Copy + Default, const N: usize>() -> Box<[T; N]> {
-    match vec![T::default(); N].into_boxed_slice().try_into() {
-        Ok(array) => array,
-        Err(_) => unreachable!("the vector has N elements"),
-    }
+    /// Samples not handed out yet, with their ticks. Not part of the state:
+    /// the kernel run empties it after each step.
+    audio: Vec<(u64, [i16; 2])>,
 }
 
 /// The part of a 32-bit register that a narrow load sees.
@@ -94,35 +111,65 @@ fn peek(memory: &[u8], offset: u32, width: Width) -> u32 {
         .fold(0, |value, &byte| value << 8 | u32::from(byte))
 }
 
-fn poke(memory: &mut [u8], offset: u32, width: Width, value: u32) {
-    let at = offset as usize;
+fn poke(memory: &mut MemBlock, offset: u32, width: Width, value: u32) {
     let count = bytes(width) as usize;
-    memory[at..at + count].copy_from_slice(&value.to_le_bytes()[..count]);
+    assert!(memory.write(offset as usize, &value.to_le_bytes()[..count]));
 }
 
-fn poke_masked(memory: &mut [u8], offset: u32, value: u32, mask: u32) {
-    let old = peek(memory, offset, Width::Word);
+fn poke_masked(memory: &mut MemBlock, offset: u32, value: u32, mask: u32) {
+    let old = peek(memory.bytes(), offset, Width::Word);
     poke(memory, offset, Width::Word, old & !mask | value & mask);
+}
+
+/// The CD controller of a console (crate note 11).
+pub(crate) const fn identity(profile: &ConsoleProfile) -> Identity {
+    let japanese = matches!(profile.region, ConsoleRegion::Japan | ConsoleRegion::Asia);
+    let version = match profile.board {
+        Model::Pu7 | Model::Pu8Early => [0x94, 0x09, 0x19, 0xc0],
+        Model::Pu8Late => [0x95, 0x07, 0x24, 0xc1],
+        Model::Pu18 if japanese => [0x96, 0x09, 0x12, 0xc2],
+        Model::Pu18 => [0x97, 0x01, 0x10, 0xc2],
+        Model::Pu20 => [0x97, 0x08, 0x14, 0xc2],
+        Model::Pu22 => [0x98, 0x06, 0x10, 0xc3],
+        Model::Pu23 | Model::Pm41 => [0x99, 0x02, 0x01, 0xc3],
+    };
+    let area = match (profile.board, profile.region) {
+        (Model::Pu7 | Model::Pu8Early, _) => Area::Unnamed,
+        (_, ConsoleRegion::Japan | ConsoleRegion::Asia) => Area::Japan,
+        (_, ConsoleRegion::NorthAmerica) => Area::NorthAmerica,
+        (_, ConsoleRegion::Europe) => Area::Europe,
+    };
+    Identity { version, area }
+}
+
+/// The time grid of a console.
+pub(crate) const fn timebase(profile: &ConsoleProfile) -> PsxTimebase {
+    PsxTimebase::new(match (profile.video, profile.board) {
+        (VideoStandard::Ntsc, _) => PsxTimingProfile::Ntsc,
+        (VideoStandard::Pal, Model::Pm41) => PsxTimingProfile::PsonePal,
+        (VideoStandard::Pal, _) => PsxTimingProfile::Pal,
+    })
+}
+
+/// The graphics chip of a console.
+pub(crate) const fn generation(profile: &ConsoleProfile) -> Generation {
+    match profile.gpu {
+        GpuGeneration::Early => Generation::Early,
+        GpuGeneration::Later => Generation::Later,
+    }
 }
 
 impl Board {
     pub(crate) fn new(profile: ConsoleProfile, firmware: Box<[u8]>) -> Self {
-        let time = PsxTimebase::new(match (profile.video, profile.board) {
-            (VideoStandard::Ntsc, _) => PsxTimingProfile::Ntsc,
-            (VideoStandard::Pal, Model::Pm41) => PsxTimingProfile::PsonePal,
-            (VideoStandard::Pal, _) => PsxTimingProfile::Pal,
-        });
-        let gpu = Gpu::new(match profile.gpu {
-            GpuGeneration::Early => Generation::Early,
-            GpuGeneration::Later => Generation::Later,
-        });
+        let time = timebase(&profile);
+        let gpu = Gpu::new(generation(&profile));
         let beam = Beam::new(time, gpu.display());
         Self {
-            ram: zeroed(),
-            scratchpad: [0; SCRATCHPAD_LEN as usize],
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_LEN as usize),
+            scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
             firmware,
-            video_memory: zeroed::<u16, PIXELS>(),
-            sound_memory: zeroed::<u16, MEMORY>(),
+            video_memory: VideoMemory::new(VIDEO_ID),
+            sound_memory: SoundMemory::new(SOUND_ID),
             memory: MemoryControl::new(),
             interrupts: InterruptController::new(),
             timers: Timers::new(),
@@ -131,7 +178,9 @@ impl Board {
             spu: Spu::new(),
             mdec: Mdec::new(),
             cdc: Cdc::new(),
+            drive: Controller::new(identity(&profile)),
             controller: ControllerPort::new(),
+            front: FrontSockets::new(),
             serial: SerialPort::new(),
             expansion2: Expansion2::new(false),
             beam,
@@ -165,8 +214,8 @@ impl Board {
     }
 
     #[must_use]
-    pub const fn ram(&self) -> &[u8; RAM_LEN as usize] {
-        &self.ram
+    pub fn ram(&self) -> &[u8] {
+        self.ram.bytes()
     }
 
     #[must_use]
@@ -189,8 +238,16 @@ impl Board {
         self.interrupts.cpu_line()
     }
 
-    pub(crate) fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        core::mem::take(&mut self.audio)
+    /// Opens or closes the lid over the empty drive.
+    pub(crate) fn set_tray(&mut self, tray: Tray) {
+        self.drive.set_tray(tray);
+        self.drive.step(0, &mut self.cdc);
+        self.sync_interrupts();
+    }
+
+    /// The samples since the last call, each with its tick.
+    pub(crate) fn drain_audio(&mut self) -> impl Iterator<Item = (u64, [i16; 2])> + '_ {
+        self.audio.drain(..)
     }
 
     /// Ends an instruction: charges the core's own clocks and runs the
@@ -223,7 +280,9 @@ impl Board {
             let round = left
                 .min((to_edge - 1).max(1) as u32)
                 .min(to_sample as u32)
-                .min(self.controller.wait().unwrap_or(u32::MAX).max(1));
+                .min(self.drive.wait().unwrap_or(u32::MAX).max(1))
+                .min(self.controller.wait().unwrap_or(u32::MAX).max(1))
+                .min(self.front.wait().unwrap_or(u32::MAX).max(1));
             self.round(round);
             left -= round;
         }
@@ -277,12 +336,19 @@ impl Board {
 
         if self.clock % u64::from(SAMPLE_DIVIDER) == 0 {
             let sample = self.spu.step(&mut self.sound_memory, [0; 2], [0; 2]);
-            self.audio.push(sample);
+            self.audio.push((self.edge(), sample));
         }
 
+        self.drive.step(clocks, &mut self.cdc);
+
+        if let Some(level) = self.front.step(clocks) {
+            self.controller.set_acknowledge(level);
+        }
         if self.controller.step(clocks) {
-            // Nothing is plugged in.
-            self.controller.finish(0xff);
+            // No memory card can be plugged in yet.
+            let sent = self.controller.sending();
+            let received = self.front.exchange(sent, [None, None]);
+            self.controller.finish(received);
             self.controller.start();
         }
 
@@ -509,6 +575,8 @@ impl Board {
                     let port = self.disc_port(offset, index);
                     self.cdc.write(port, (value >> (index * 8)) as u8);
                 }
+                // The controller may take a command or go on with a response.
+                self.drive.step(0, &mut self.cdc);
             }
             Region::ControllerPort(offset) => {
                 match offset & 0xe {
@@ -522,6 +590,10 @@ impl Board {
                     0xa => self.controller.write_control(value as u16),
                     0xe => self.controller.write_baud(value as u16),
                     _ => {}
+                }
+                // The select lines follow the control register.
+                if self.front.select(self.controller.selected()) {
+                    self.controller.set_acknowledge(false);
                 }
                 self.controller.start();
             }
@@ -564,7 +636,7 @@ impl Bus for Board {
         let region = self.locate(address)?;
         let (word, clocks) = match region {
             Region::Ram(offset) => (
-                peek(&self.ram[..], offset, Width::Word),
+                peek(self.ram.bytes(), offset, Width::Word),
                 if self.fetched {
                     RAM_FETCH_NEXT
                 } else {
@@ -591,8 +663,8 @@ impl Bus for Board {
     fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
         let region = self.locate(address)?;
         let value = match region {
-            Region::Ram(offset) => peek(&self.ram[..], offset, width),
-            Region::Scratchpad(offset) => peek(&self.scratchpad, offset, width),
+            Region::Ram(offset) => peek(self.ram.bytes(), offset, width),
+            Region::Scratchpad(offset) => peek(self.scratchpad.bytes(), offset, width),
             Region::Firmware(offset) => peek(&self.firmware, offset, width),
             _ => {
                 self.catch_up();
@@ -607,7 +679,7 @@ impl Bus for Board {
 
     fn store(&mut self, address: u32, width: Width, value: u32) -> Result<(), BusFault> {
         match self.locate(address)? {
-            Region::Ram(offset) => poke(&mut self.ram[..], offset, width, value),
+            Region::Ram(offset) => poke(&mut self.ram, offset, width, value),
             Region::Scratchpad(offset) => poke(&mut self.scratchpad, offset, width, value),
             Region::Firmware(_) => {}
             region => {
@@ -620,7 +692,7 @@ impl Bus for Board {
 
     fn store_partial(&mut self, address: u32, value: u32, mask: u32) -> Result<(), BusFault> {
         match self.locate(address)? {
-            Region::Ram(offset) => poke_masked(&mut self.ram[..], offset, value, mask),
+            Region::Ram(offset) => poke_masked(&mut self.ram, offset, value, mask),
             Region::Scratchpad(offset) => poke_masked(&mut self.scratchpad, offset, value, mask),
             Region::Firmware(_) => {}
             // A device register takes the word with the other bytes zero

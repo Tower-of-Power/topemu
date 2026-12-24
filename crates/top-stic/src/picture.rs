@@ -8,6 +8,8 @@
 //! while the chip owns the bus, so the sixteen lines of a card row are drawn
 //! together, at the moment of its bus copy.
 
+use core::ops::Range;
+
 use crate::{
     CARD_SIZE, COLUMNS, OBJECTS, ROWS,
     background::Source,
@@ -209,13 +211,15 @@ fn window(set: &[u8; COLUMNS], start: i16) -> u16 {
 impl FrameState {
     /// Draws the card row whose words are in the row buffer, with the
     /// objects over it, and records the collisions. To be called for every
-    /// [`crate::sequencer::Tick::CopyRow`] after the buffer was filled.
+    /// [`crate::sequencer::Tick::DrawRow`] after the buffer was filled.
+    /// Returns the scan lines it drew. The rows of a frame draw every line
+    /// once, in order.
     pub fn draw_row(
         &mut self,
         registers: &mut Registers,
         graphics: Graphics<'_>,
         picture: &mut Picture,
-    ) {
+    ) -> Range<usize> {
         let setup = Setup::new(registers);
         let cards = card_row(&self.row_buffer, registers, &mut self.stack_index, graphics);
         let previous = core::mem::replace(&mut self.backdrop, cards.backdrop);
@@ -248,6 +252,8 @@ impl FrameState {
                 line.draw(&setup, &sprites, pixels);
             }
         }
+        let bound = |line: i16| usize::try_from(line).unwrap_or(0).min(HEIGHT);
+        bound(first)..bound(last + 1)
     }
 }
 
@@ -364,7 +370,7 @@ impl Line<'_> {
     }
 }
 
-/// The picture of a frame without the display-enable strobe.
+/// Scan lines of a frame without the display-enable strobe.
 pub fn blank(registers: &Registers, picture: &mut Picture) {
     picture.fill([register(registers, BORDER_COLOUR); WIDTH]);
 }

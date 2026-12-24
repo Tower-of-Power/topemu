@@ -10,8 +10,8 @@
 //! window of the video output (`vo.rs`) and the two paths into texture memory
 //! (`vram.rs`).
 //! The parameter, region, object-list and texture formats are in
-//! `top-pvr2-format`, which the renderer shares. The tile accelerator does
-//! not bin anything yet.
+//! `top-pvr2-format`, which the renderer shares. The tile accelerator reads
+//! its input (`ta.rs`) and writes the display list (`ta_bin.rs`).
 //!
 //! ## Overview
 //!
@@ -63,8 +63,10 @@
 //! 1. Texture memory is two 4 MiB SDRAM banks. The 32-bit path sees bank 0 at
 //!    offsets `000000–3FFFFF` and bank 1 at `400000–7FFFFF`. The 64-bit path
 //!    interleaves them: 32-bit word `n` of the 64-bit view is word `n / 2` of
-//!    bank `n % 2`. Textures and parameters use the 64-bit view, frame
-//!    buffers use the 32-bit view. (official \[1] §2.4, confidence high)
+//!    bank `n % 2`. Textures use the 64-bit view. Frame buffers and display
+//!    lists (region array, object lists, parameters) use the 32-bit view.
+//!    (banks: official \[1] §2.4; display lists: \[4] and the measurements
+//!    that `ta_bin.rs` cites; confidence high)
 //! 2. The TA accepts input in units of 32 bytes. A 64-byte parameter is two
 //!    consecutive units. (official \[1] §3.4, confidence high)
 //! 3. A list is open from its first global parameter to its end-of-list
@@ -81,8 +83,11 @@
 //! ## Known unknowns
 //!
 //! - U-5220: reset values and field layouts this skeleton does not assert.
-//! - U-5221: floating colour with two volumes.
 //! - U-5222: mip-map level offsets for VQ and palette textures.
+//! - U-5224: tile accelerator errors.
+//! - U-5232: what opens and closes a tile accelerator list.
+//! - U-5233: object pointer blocks of different sizes.
+//! - U-5234: tile lists with several user clip modes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
@@ -105,5 +110,6 @@ pub mod core_regs;
 pub mod sb;
 pub mod spg;
 pub mod ta;
+pub mod ta_bin;
 pub mod vo;
 pub mod vram;

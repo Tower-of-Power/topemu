@@ -50,6 +50,7 @@ use crate::decode::Instruction;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::{Exception, gate_error};
 use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, VM, gpr};
+use crate::timing::{self, Case, Source};
 use crate::translate::Tlb;
 
 /// An event that calls an interrupt procedure.
@@ -60,8 +61,7 @@ pub(crate) struct Call {
     pub next: u32,
     /// The exception to deliver, unless this is an interrupt or a trap.
     pub fault: Option<Fault>,
-    /// `INT n`, `INT 3` or `INTO`.
-    pub software: bool,
+    pub source: Source,
     /// The program did not cause it.
     pub external: bool,
     #[cfg(feature = "census")]
@@ -69,6 +69,14 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    /// The program asked for it.
+    pub const fn software(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Immediate | Source::Breakpoint | Source::Overflow
+        )
+    }
+
     /// `RF` in the saved flags of an exception that returns to its instruction.
     fn restart_flag(&self) -> u32 {
         if self.fault.is_some_and(|fault| fault.exception.restarts()) {
@@ -95,6 +103,7 @@ pub(crate) fn call<B: Bus>(
     port: &mut Port<'_, B>,
     call: &Call,
 ) -> (Step, Effect, u32) {
+    let mark = port.mark();
     let mut execution = Execution {
         registers,
         tlb,
@@ -102,13 +111,27 @@ pub(crate) fn call<B: Bus>(
         instruction: Instruction::NONE,
         effect: Effect::None,
         hits: 0,
+        case: Case::Usual,
+        units: 0,
+        more: false,
     };
-    let step = match execution.gate(call) {
+    let result = execution.gate(call);
+    // A fault of the new task comes after a complete switch.
+    if result.is_ok() || matches!(execution.case, Case::Switch(..)) {
+        let count = timing::entry(call.source, execution.case);
+        execution.port.settle(mark, count);
+    }
+    let step = match result {
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
-        Err(Exit::Interrupt { vector, next }) => Step::Interrupt {
+        Err(Exit::Interrupt {
             vector,
             next,
+            source,
+        }) => Step::Interrupt {
+            vector,
+            next,
+            source,
             #[cfg(feature = "census")]
             instruction: Instruction::NONE,
         },
@@ -147,6 +170,11 @@ impl<B: Bus> Execution<'_, '_, B> {
 
         let old = *self.registers;
         let inner = target.dpl() < level && !conforming;
+        self.case = match (from_virtual, inner) {
+            (true, _) => Case::FromVirtual,
+            (false, true) => Case::InnerGate,
+            (false, false) => Case::SameGate,
+        };
         let level = if inner { target.dpl() } else { level };
         let (entry, mut stack) = if inner {
             let (entry, pointer) = self
@@ -246,7 +274,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             descriptor.kind(),
             Kind::InterruptGate { .. } | Kind::TrapGate { .. } | Kind::TaskGate
         );
-        let open = !call.software || self.registers.cpl() <= descriptor.dpl();
+        let open = !call.software() || self.registers.cpl() <= descriptor.dpl();
         refuse(gate && open, Exception::GeneralProtection)?;
         refuse(descriptor.present(), Exception::NotPresent)?;
         Ok(descriptor)

@@ -17,4 +17,4 @@ filed_from: "[top-i386](../../crates/top-i386/src/execute/strings.rs)"
 
 **How it could be settled** — On an 80386SX: a `REPNE SCASW` whose second element crosses the segment limit, with a handler that stores the flags; and a `REP STOSB` that starts at its own address.
 
-**Current implementation choice** — The flags of the last complete element stay, as on the 386EX. Each element fetches and decodes the instruction again, so an instruction that overwrites itself changes at once, unlike on the 386EX. The prefetch queue will change this.
+**Current implementation choice** — The flags of the last complete element stay, as on the 386EX. The elements of an instruction run from the bytes in the prefetch queue, so one that overwrites itself goes on with the old bytes, also as on the 386EX.

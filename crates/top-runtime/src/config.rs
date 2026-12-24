@@ -15,10 +15,11 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
-        default_a78_bindings, default_bindings, default_coleco_bindings, default_gb_bindings,
-        default_gba_bindings, default_gg_bindings, default_jag_bindings, default_libretro_bindings,
-        default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
-        default_ngcd_bindings, default_ngp_bindings, default_pce_bindings, default_sms_bindings,
+        default_a78_bindings, default_bindings, default_coleco_bindings, default_gamecom_bindings,
+        default_gb_bindings, default_gba_bindings, default_gg_bindings, default_jag_bindings,
+        default_libretro_bindings, default_lynx_bindings, default_neogeo_bindings,
+        default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
+        default_odyssey2_bindings, default_pce_bindings, default_sms_bindings,
         default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
@@ -217,6 +218,8 @@ pub struct Config {
     pub jag_bindings: Vec<Binding>,
     #[serde(default = "default_coleco_bindings")]
     pub coleco_bindings: Vec<Binding>,
+    #[serde(default = "default_odyssey2_bindings")]
+    pub odyssey2_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
     #[serde(default = "default_neogeo_bindings")]
@@ -225,6 +228,8 @@ pub struct Config {
     pub gb_bindings: Vec<Binding>,
     #[serde(default = "default_gba_bindings")]
     pub gba_bindings: Vec<Binding>,
+    #[serde(default = "default_gamecom_bindings")]
+    pub gamecom_bindings: Vec<Binding>,
     #[serde(default = "default_lynx_bindings")]
     pub lynx_bindings: Vec<Binding>,
     #[serde(default = "default_snes_bindings")]
@@ -273,6 +278,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_coleco_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_odyssey2_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_neogeo_bindings: BTreeMap<String, Vec<RowOverride>>,
@@ -280,6 +287,8 @@ pub struct Config {
     pub game_gb_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_gba_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_gamecom_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_lynx_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -334,10 +343,12 @@ impl Default for Config {
             a52_bindings: default_a52_bindings(),
             jag_bindings: default_jag_bindings(),
             coleco_bindings: default_coleco_bindings(),
+            odyssey2_bindings: default_odyssey2_bindings(),
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
             gb_bindings: default_gb_bindings(),
             gba_bindings: default_gba_bindings(),
+            gamecom_bindings: default_gamecom_bindings(),
             lynx_bindings: default_lynx_bindings(),
             snes_bindings: default_snes_bindings(),
             libretro_bindings: default_libretro_bindings(),
@@ -359,10 +370,12 @@ impl Default for Config {
             game_a52_bindings: BTreeMap::new(),
             game_jag_bindings: BTreeMap::new(),
             game_coleco_bindings: BTreeMap::new(),
+            game_odyssey2_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
             game_gb_bindings: BTreeMap::new(),
             game_gba_bindings: BTreeMap::new(),
+            game_gamecom_bindings: BTreeMap::new(),
             game_lynx_bindings: BTreeMap::new(),
             game_snes_bindings: BTreeMap::new(),
             game_libretro_bindings: BTreeMap::new(),
@@ -392,10 +405,12 @@ impl Config {
             Layout::Atari5200 => &self.a52_bindings,
             Layout::Jaguar => &self.jag_bindings,
             Layout::ColecoVision => &self.coleco_bindings,
+            Layout::Odyssey2 => &self.odyssey2_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
             Layout::GameBoy => &self.gb_bindings,
             Layout::GameBoyAdvance => &self.gba_bindings,
+            Layout::Gamecom => &self.gamecom_bindings,
             Layout::Lynx => &self.lynx_bindings,
             Layout::Snes => &self.snes_bindings,
             Layout::Libretro => &self.libretro_bindings,
@@ -416,10 +431,12 @@ impl Config {
             Layout::Atari5200 => &mut self.a52_bindings,
             Layout::Jaguar => &mut self.jag_bindings,
             Layout::ColecoVision => &mut self.coleco_bindings,
+            Layout::Odyssey2 => &mut self.odyssey2_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
             Layout::GameBoy => &mut self.gb_bindings,
             Layout::GameBoyAdvance => &mut self.gba_bindings,
+            Layout::Gamecom => &mut self.gamecom_bindings,
             Layout::Lynx => &mut self.lynx_bindings,
             Layout::Snes => &mut self.snes_bindings,
             Layout::Libretro => &mut self.libretro_bindings,
@@ -441,10 +458,12 @@ impl Config {
             Layout::Atari5200 => &self.game_a52_bindings,
             Layout::Jaguar => &self.game_jag_bindings,
             Layout::ColecoVision => &self.game_coleco_bindings,
+            Layout::Odyssey2 => &self.game_odyssey2_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
             Layout::GameBoy => &self.game_gb_bindings,
             Layout::GameBoyAdvance => &self.game_gba_bindings,
+            Layout::Gamecom => &self.game_gamecom_bindings,
             Layout::Lynx => &self.game_lynx_bindings,
             Layout::Snes => &self.game_snes_bindings,
             Layout::Libretro => &self.game_libretro_bindings,
@@ -465,10 +484,12 @@ impl Config {
             Layout::Atari5200 => &mut self.game_a52_bindings,
             Layout::Jaguar => &mut self.game_jag_bindings,
             Layout::ColecoVision => &mut self.game_coleco_bindings,
+            Layout::Odyssey2 => &mut self.game_odyssey2_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
             Layout::GameBoy => &mut self.game_gb_bindings,
             Layout::GameBoyAdvance => &mut self.game_gba_bindings,
+            Layout::Gamecom => &mut self.game_gamecom_bindings,
             Layout::Lynx => &mut self.game_lynx_bindings,
             Layout::Snes => &mut self.game_snes_bindings,
             Layout::Libretro => &mut self.game_libretro_bindings,

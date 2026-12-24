@@ -142,7 +142,7 @@ impl Voice {
                 }
             }
             watch.voice(self.address);
-            let [header, flags] = memory[self.address as usize].to_le_bytes();
+            let [header, flags] = memory.get(self.address as usize).to_le_bytes();
             self.header = header;
             self.flags = flags;
             if flags & START != 0 && !self.repeat_held {
@@ -152,7 +152,7 @@ impl Voice {
         } else {
             watch.voice(self.address);
         }
-        let data = memory[self.address as usize];
+        let data = memory.get(self.address as usize);
         self.address = (self.address + 1) & ADDRESS;
         for nibble in 0..4 {
             let sample = self.expand(data >> (nibble * 4));

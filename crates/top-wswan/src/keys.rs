@@ -88,3 +88,11 @@ pub fn read(select: u8, held: Held) -> u8 {
     }
     (select & 0x70) | bits
 }
+
+/// Whether the key interrupt is due: a button of the selected groups is down
+/// in `now` and was up in `before`, both reads of port `0xB5`. Buttons count
+/// by their read bit. `single-source (Mesen2)` (U-4373).
+#[must_use]
+pub const fn pressed(before: u8, now: u8) -> bool {
+    now & !before & 0x0F != 0
+}

@@ -51,7 +51,11 @@ fn long_division(data: &[u8]) -> u8 {
 fn data_check() {
     assert_eq!(data_crc(&[0; 32]), 0);
     assert_eq!(data_crc(&[0; 32]) ^ 0xff, NO_PAK_CRC);
-    assert_eq!(data_crc(&[1]), 0x85);
+    // The check of each single bit, from reference 3 of the crate header.
+    let single = [0x85, 0x8f, 0x9b, 0xb3, 0xe3, 0x43, 0x86, 0x89];
+    for (bit, check) in single.into_iter().enumerate() {
+        assert_eq!(data_crc(&[1 << bit]), check);
+    }
     let mut data = [0u8; 32];
     for (index, slot) in data.iter_mut().enumerate() {
         *slot = (index as u8).wrapping_mul(0x9d) ^ 0x35;

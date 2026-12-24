@@ -6,7 +6,7 @@ use top_ppc::mmu::{
     PTE_C, PTE_R, Permission, bat_lookup, compare_word, page_permission, primary_hash, pteg_address,
 };
 use top_ppc::reg::{Registers, msr, spr};
-use top_ppc::{Exception, Step};
+use top_ppc::{Exception, Op, Step};
 
 use super::{CODE, Machine, d, x};
 
@@ -26,6 +26,11 @@ fn every_exception_enters_its_vector() {
         dar: 0x1234,
         dsisr: 0x0A00_0000,
     };
+    let alignment = Exception::Alignment {
+        dar: 0x1234,
+        dsisr: 0x0A00_0000,
+    };
+    let program = Exception::Program;
     let old = msr::ME | msr::IP | msr::EE | msr::PR | msr::FP | msr::IR | msr::DR | msr::RI;
     let next = msr::ME | msr::IP;
     for (exception, vector, cause, state) in [
@@ -34,7 +39,21 @@ fn every_exception_enters_its_vector() {
         (dsi, 0x300, 0, next),
         (isi, 0x400, 0x0800_0000, next),
         (Exception::External, 0x500, 0, next),
+        (alignment, 0x600, 0, next),
         (program_cause, 0x700, program::ILLEGAL, next),
+        (program(ProgramCause::Trap), 0x700, program::TRAP, next),
+        (
+            program(ProgramCause::Privileged),
+            0x700,
+            program::PRIVILEGED,
+            next,
+        ),
+        (
+            program(ProgramCause::FloatingPoint),
+            0x700,
+            program::FLOATING_POINT,
+            next,
+        ),
         (Exception::FpUnavailable, 0x800, 0, next),
         (Exception::Decrementer, 0x900, 0, next),
         (Exception::SystemCall, 0xC00, 0, next),
@@ -63,7 +82,7 @@ fn every_exception_enters_its_vector() {
         assert_eq!(reg.srr0, 0x4444);
         assert_eq!(reg.srr1, old | cause, "{exception:?}");
         assert_eq!(reg.msr, state, "{exception:?}");
-        let data = if exception == dsi {
+        let data = if exception == dsi || exception == alignment {
             (0x1234, 0x0A00_0000)
         } else {
             (0, 0)
@@ -192,7 +211,7 @@ fn a_miss_reports_what_the_handler_needs() {
     let mut m = paged();
     m.cpu.reg.set_msr(msr::ME | msr::IR);
     m.cpu.reg.pc = EA;
-    let step = m.cpu.step(&mut m.ram);
+    let step = m.cpu.run_instruction(&mut m.ram);
     assert!(matches!(
         step,
         Step::Exception(Exception::TlbMiss(TlbMiss {
@@ -242,7 +261,7 @@ fn a_guest_handler_refills_the_tlb() {
     m.cpu.reg.cr = 0x8000_0001;
     let mut steps = 0;
     while m.cpu.reg.pc != CODE + 4 {
-        m.cpu.step(&mut m.ram);
+        m.cpu.run_instruction(&mut m.ram);
         steps += 1;
         assert!(steps < 40, "pc {:x}", m.cpu.reg.pc);
     }
@@ -253,7 +272,7 @@ fn a_guest_handler_refills_the_tlb() {
     assert_eq!(m.cpu.reg.msr, msr::ME | msr::DR);
 
     // The changed bit is clear, so the store goes to the store handler.
-    let step = m.cpu.step(&mut m.ram);
+    let step = m.cpu.run_instruction(&mut m.ram);
     let Step::Exception(Exception::TlbMiss(miss)) = step else {
         panic!("{step:?}");
     };
@@ -269,13 +288,16 @@ fn a_guest_handler_refills_the_tlb() {
     m.cpu.reg.set_msr(msr::ME | msr::DR);
     m.cpu.reg.pc = CODE + 4;
     m.cpu.reg.gpr[5] = 7;
-    assert!(matches!(m.cpu.step(&mut m.ram), Step::Executed(_)));
+    assert!(matches!(
+        m.cpu.run_instruction(&mut m.ram),
+        Step::Executed(_)
+    ));
     assert_eq!(m.word(0x3010), 7);
     // tlbie drops the entry.
     m.cpu.dtlb.invalidate(EA);
     m.cpu.reg.pc = CODE;
     assert!(matches!(
-        m.cpu.step(&mut m.ram),
+        m.cpu.run_instruction(&mut m.ram),
         Step::Exception(Exception::TlbMiss(_))
     ));
 }
@@ -304,4 +326,66 @@ fn protected_pages_raise_the_data_access_exception() {
     let dsisr = 0x0800_0000;
     let dsi = Exception::Dsi { dar: EA, dsisr };
     assert_eq!(m.step(d(32, 3, 4, 0)), Step::Exception(dsi));
+}
+
+/// Every key and protection value, for loads, stores and fetches, in both
+/// states \[2] table 7-18.
+#[test]
+fn page_protection_applies_to_each_access() {
+    // (key, PP, load allowed, store allowed)
+    let table = [
+        (false, 0, true, true),
+        (false, 1, true, true),
+        (false, 2, true, true),
+        (false, 3, true, false),
+        (true, 0, false, false),
+        (true, 1, true, false),
+        (true, 2, true, true),
+        (true, 3, true, false),
+    ];
+    for (key, pp, load, store) in table {
+        for user in [false, true] {
+            // Only the key of the current state is set, or only the other.
+            let bit = if key == user {
+                0x2000_0000
+            } else {
+                0x4000_0000
+            };
+            let privilege = if user { msr::PR } else { 0 };
+            let entry = 0x1000 | PTE_R | PTE_C | pp;
+            let machine = |translate| {
+                let mut m = Machine::with(&[(3, 0xCAFE), (4, EA)]);
+                m.cpu.reg.sr[2] = bit | VSID;
+                m.cpu.reg.set_msr(msr::ME | translate | privilege);
+                m.cpu.dtlb.load(EA, false, compare_word(VSID, EA), entry);
+                m.cpu.itlb.load(EA, false, compare_word(VSID, EA), entry);
+                m
+            };
+            for (opcode, allowed, dsisr) in [(32, load, 0x0800_0000), (36, store, 0x0A00_0000)] {
+                let mut m = machine(msr::DR);
+                let step = m.step(d(opcode, 3, 4, 0));
+                let expected = if allowed {
+                    Step::Executed(if opcode == 32 { Op::Lwz } else { Op::Stw })
+                } else {
+                    Step::Exception(Exception::Dsi { dar: EA, dsisr })
+                };
+                assert_eq!(step, expected, "{key} {pp} {user} {opcode}");
+                let kept = opcode == 32 || !allowed;
+                assert_eq!(m.word(0x1010), if kept { 0 } else { 0xCAFE });
+            }
+            let mut m = machine(msr::IR);
+            m.ram.0[0x1010..0x1014].copy_from_slice(&0x6000_0000_u32.to_be_bytes());
+            m.cpu.reg.pc = EA;
+            let expected = if load {
+                Step::Executed(Op::Ori)
+            } else {
+                Step::Exception(Exception::Isi { srr1: 0x0800_0000 })
+            };
+            assert_eq!(
+                m.cpu.run_instruction(&mut m.ram),
+                expected,
+                "{key} {pp} {user}"
+            );
+        }
+    }
 }

@@ -4,8 +4,9 @@
 //! ## Overview
 //!
 //! The region array tells the CORE which tiles to render and where each
-//! tile's object lists are. The program writes it into texture memory (64-bit
-//! view) and points `REGION_BASE` at it. The object lists are written by the
+//! tile's object lists are. The program writes it into texture memory (32-bit
+//! view, see reference 2) and points `REGION_BASE` at it. The object lists and
+//! the parameters use the same view. The object lists are written by the
 //! tile accelerator, or by the program itself, starting at `TA_OL_BASE`.
 //! (official \[1] §3.7, confidence high)
 //!
@@ -67,6 +68,9 @@
 //!    developer documentation, §3.7 "Region array and object list". Quoted
 //!    from memory in this pass; re-read against the document before the
 //!    first build.
+//! 2. `KallistiOS`, `pvr_buffers.c` and `pvr_misc.c`: the region array and the
+//!    background plane are written through `05000000`.
+//!    <https://github.com/KallistiOS/KallistiOS>
 
 use crate::{bit, bits};
 

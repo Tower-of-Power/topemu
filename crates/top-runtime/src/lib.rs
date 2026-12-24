@@ -175,6 +175,9 @@ pub enum Command {
         port: u8,
         keys: u16,
     },
+    /// The keys the Odyssey² on-screen keyboard holds: one bit per key code,
+    /// and [`input::ODYSSEY2_RESET`].
+    Odyssey2Keyboard(u64),
     /// How the host drives the Atari 5200 jacks, from the next field.
     A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
@@ -400,6 +403,8 @@ pub struct Status {
     pub video_accuracy_label: Option<&'static str>,
     pub port_one_device: Option<u32>,
     pub port_two_device: Option<u32>,
+    /// Port 0 takes a contact pointer (a touch panel).
+    pub contact_pointer: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

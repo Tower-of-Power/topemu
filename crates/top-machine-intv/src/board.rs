@@ -3,6 +3,8 @@
 
 use alloc::{boxed::Box, vec};
 
+use top_audio::PsgMixer;
+use top_ay::{AyChip, AySnapshot, AyVariant};
 use top_cp1610::{Bus, Lines, Phase};
 use top_intv::{
     bus::{Access, Latch},
@@ -11,20 +13,30 @@ use top_intv::{
         self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
         RESET_ADDRESS, Ram, Region,
     },
-    profile::{BoardProfile, FirmwareRole, LaunchError, VideoStandard, identities},
+    profile::{
+        BoardProfile, CRYSTAL_PER_CYCLE, CRYSTAL_PER_PSG_CLOCK, FirmwareRole, LaunchError,
+        NTSC_TICKS_PER_CYCLE, VideoStandard, identities,
+    },
     psg,
 };
+use top_state::{Pod, StateError};
 use top_stic::{
     COLUMNS, GRAM_BYTES, GROM_BYTES,
     compose::{Graphics, WIDTH},
     decode::{self as stic_decode, Target},
     picture::{self, HEIGHT, Picture},
-    registers::{MODE_SELECT, Registers},
+    registers::{BORDER_COLOUR, MODE_SELECT, Registers},
     sequencer::{FrameState, Tick},
     timing::{Timing, Window},
 };
 
-use crate::Cartridge;
+use crate::{
+    Cartridge,
+    output::{BoardSink, LineKind, RasterLine, Sound, line_kind},
+};
+
+/// Sound chip input clocks in a machine cycle.
+const SOUND_CLOCKS: u64 = CRYSTAL_PER_CYCLE / CRYSTAL_PER_PSG_CLOCK;
 
 /// The firmware images of a launch. Never part of a saved state.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,9 +102,25 @@ pub const LEFT: usize = 0;
 /// Index of the right hand controller in [`Board::controllers`].
 pub const RIGHT: usize = 1;
 
+/// The memories and latches of the board itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(crate) struct BoardScalars {
+    /// Machine cycles since power-on.
+    #[id(1)]
+    pub(crate) cycles: u64,
+    #[id(2)]
+    ram: Ram,
+    #[id(3)]
+    gram: [u8; GRAM_BYTES],
+    #[id(4)]
+    latch: Latch,
+    /// The next IAB phase answers with the reset address.
+    #[id(5)]
+    pub(crate) reset_vector: bool,
+}
+
 /// The board: latch, memories, video registers, controllers, firmware and
 /// cartridge.
-#[derive(Clone, Debug)]
 pub struct Board {
     profile: BoardProfile,
     timing: Timing,
@@ -101,8 +129,8 @@ pub struct Board {
     stic: Registers,
     frame: FrameState,
     gram: [u8; GRAM_BYTES],
-    /// Sound chip registers by address offset, stored bits only.
-    psg: [u8; 16],
+    sound: AyChip,
+    mixer: Sound,
     /// Closed contacts of the two hand controllers.
     pub controllers: [Contacts; 2],
     firmware: Firmware,
@@ -154,7 +182,8 @@ impl Board {
             stic: Registers::COLD,
             frame: FrameState::COLD,
             gram: [0; GRAM_BYTES],
-            psg: [0; 16],
+            sound: AyChip::cold(AyVariant::Ay38914),
+            mixer: Sound::COLD,
             controllers: [Contacts::RELEASED; 2],
             firmware,
             cartridge,
@@ -195,6 +224,64 @@ impl Board {
         &self.ram
     }
 
+    /// The sound chip.
+    #[must_use]
+    pub const fn sound(&self) -> &AyChip {
+        &self.sound
+    }
+
+    pub(crate) const fn mixer(&self) -> PsgMixer {
+        self.mixer.mixer()
+    }
+
+    pub(crate) const fn profile(&self) -> BoardProfile {
+        self.profile
+    }
+
+    pub(crate) const fn firmware(&self) -> &Firmware {
+        &self.firmware
+    }
+
+    pub(crate) const fn cartridge(&self) -> Option<&Cartridge> {
+        self.cartridge.as_ref()
+    }
+
+    pub(crate) const fn cartridge_mut(&mut self) -> Option<&mut Cartridge> {
+        self.cartridge.as_mut()
+    }
+
+    pub(crate) const fn scalars(&self) -> BoardScalars {
+        BoardScalars {
+            cycles: self.cycles,
+            ram: self.ram,
+            gram: self.gram,
+            latch: self.latch,
+            reset_vector: self.reset_vector,
+        }
+    }
+
+    /// Takes over a validated state. The picture is output of the past and
+    /// keeps what it shows.
+    pub(crate) fn restore(
+        &mut self,
+        own: &BoardScalars,
+        stic: &Registers,
+        frame: &FrameState,
+        sound: &AySnapshot,
+        mixer: PsgMixer,
+    ) -> Result<(), StateError> {
+        self.sound.restore(sound)?;
+        self.mixer = Sound::new(mixer);
+        self.cycles = own.cycles;
+        self.ram = own.ram;
+        self.gram = own.gram;
+        self.latch = own.latch;
+        self.reset_vector = own.reset_vector;
+        self.stic = *stic;
+        self.frame = *frame;
+        Ok(())
+    }
+
     /// Arms the reset address for the next IAB phase.
     pub fn arm_reset(&mut self) {
         self.reset_vector = true;
@@ -231,7 +318,7 @@ impl Board {
                 };
             }
             Some(Target::Gram(offset)) => {
-                return match self.gram.get(usize::from(offset)) {
+                return match self.gram.as_slice().get(usize::from(offset)) {
                     Some(byte) if window != Window::Display => u16::from(*byte),
                     _ => FLOATING_BUS,
                 };
@@ -251,17 +338,10 @@ impl Board {
             .unwrap_or(FLOATING_BUS)
     }
 
-    fn read_console(&self, region: Region) -> u16 {
+    fn read_console(&mut self, region: Region) -> u16 {
         match region {
             Region::ScratchRam(offset) => self.ram.read_scratch(offset),
-            // The ports read the controllers whatever the direction bits
-            // say, until the sound chip variant models them (ticket C2).
-            Region::Psg(psg::PORT_RIGHT) => u16::from(self.controllers[RIGHT].port()),
-            Region::Psg(psg::PORT_LEFT) => u16::from(self.controllers[LEFT].port()),
-            Region::Psg(offset) => self
-                .psg
-                .get(usize::from(offset))
-                .map_or(FLOATING_BUS, |byte| u16::from(*byte)),
+            Region::Psg(offset) => self.read_sound(offset).map_or(FLOATING_BUS, u16::from),
             Region::SystemRam(offset) => self.ram.read_system(offset),
             Region::ExecutiveExtension(offset) => self
                 .firmware
@@ -275,6 +355,17 @@ impl Board {
                 .get(usize::from(offset))
                 .map_or(FLOATING_BUS, |word| word & DECLE_MASK),
         }
+    }
+
+    /// Reads a sound chip register. A port set as input reads its hand
+    /// controller.
+    fn read_sound(&mut self, offset: u16) -> Option<u8> {
+        let register = psg::REGISTER_ORDER.as_slice().get(usize::from(offset))?;
+        self.sound.write_select(*register);
+        self.sound.read_data_with_ports(
+            self.controllers[RIGHT].port(),
+            self.controllers[LEFT].port(),
+        )
     }
 
     fn write(&mut self, address: u16, data: u16) {
@@ -294,11 +385,8 @@ impl Board {
         match memory::region(address, self.profile.model.has_extension()) {
             Some(Region::ScratchRam(offset)) => self.ram.write_scratch(offset, data),
             Some(Region::Psg(offset)) => {
-                let index = usize::from(offset);
-                if let (Some(byte), Some(mask)) =
-                    (self.psg.get_mut(index), psg::STORED_BITS.get(index))
-                {
-                    *byte = low & mask;
+                if let Some(register) = psg::REGISTER_ORDER.as_slice().get(usize::from(offset)) {
+                    self.sound.write_register(*register, low);
                 }
             }
             Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
@@ -309,35 +397,88 @@ impl Board {
         }
     }
 
-    /// One machine cycle of frame time, with the background copy when the
-    /// STIC asks for it (`top-stic` notes 1 and 4).
-    fn advance(&mut self) {
+    /// Moves the sound chip and the STIC to the start of the next machine
+    /// cycle, with the background copy when the STIC asks for it (`top-stic`
+    /// notes 1 and 4). This is step 1 of the next cycle (ADR-0050 §4). The
+    /// output of the cycle that ends goes to `output`.
+    fn advance(&mut self, output: &mut impl BoardSink) {
+        self.end_line(output);
         self.cycles = self.cycles.wrapping_add(1);
+        // The chip's outputs change on multiples of eight of its clocks and
+        // on writes, so never inside a cycle.
+        self.mixer.hold_until(
+            self.cycles * NTSC_TICKS_PER_CYCLE,
+            self.sound.output().mix,
+            output,
+        );
+        self.sound.tick_clock(SOUND_CLOCKS);
         match self.frame.tick(&self.timing, &mut self.stic) {
-            Tick::Idle | Tick::FrameStart { shown: true } => {}
-            Tick::FrameStart { shown: false } => picture::blank(&self.stic, &mut self.picture),
-            Tick::CopyRow(row) => {
-                let start = u16::from(row) * COLUMNS_PER_ROW;
-                for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
-                    *word = self.ram.read_system(offset);
+            Tick::Idle | Tick::FrameStart { .. } => {}
+            Tick::DrawRow { copy } => {
+                if let Some(row) = copy {
+                    let start = u16::from(row) * COLUMNS_PER_ROW;
+                    for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
+                        *word = self.ram.read_system(offset);
+                    }
                 }
                 let graphics = Graphics {
                     grom: &self.firmware.grom,
                     gram: &self.gram,
                 };
-                self.frame
+                let lines = self
+                    .frame
                     .draw_row(&mut self.stic, graphics, &mut self.picture);
+                for line in lines {
+                    self.emit_active(line, output);
+                }
             }
         }
     }
-}
 
-impl Bus for Board {
-    fn bus_granted(&mut self) {
-        self.frame.grant_bus(&self.timing);
+    fn border(&self) -> u8 {
+        self.stic.raw[usize::from(BORDER_COLOUR)].to_le_bytes()[0]
     }
 
-    fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
+    /// Delivers the line that ends with this cycle, unless a card row
+    /// delivers it (lib.rs note 9).
+    fn end_line(&mut self, output: &mut impl BoardSink) {
+        let line_cycles = u32::from(self.timing.cycles_per_line);
+        if self.frame.cycle % line_cycles != line_cycles - 1 {
+            return;
+        }
+        let Ok(line) = u16::try_from(self.frame.cycle / line_cycles) else {
+            return;
+        };
+        match line_kind(line) {
+            LineKind::Active(line) if !self.frame.enabled => {
+                let line = usize::from(line);
+                picture::blank(&self.stic, &mut self.picture[line..=line]);
+                self.emit_active(line, output);
+            }
+            LineKind::Border => output.line(RasterLine {
+                cycle: self.cycles + 1 - u64::from(line_cycles),
+                shown: None,
+                border: self.border(),
+            }),
+            LineKind::Active(_) | LineKind::Blank => {}
+        }
+    }
+
+    /// Delivers a line of the displayed area. The last one ends with the
+    /// frame.
+    fn emit_active(&self, line: usize, output: &mut impl BoardSink) {
+        let line_cycles = u64::from(self.timing.cycles_per_line);
+        let frame = self.cycles - u64::from(self.frame.cycle);
+        let first = u64::from(self.timing.cycles_per_frame()) - HEIGHT as u64 * line_cycles;
+        output.line(RasterLine {
+            cycle: frame + first + line as u64 * line_cycles,
+            shown: Some(&self.picture[line]),
+            border: self.border(),
+        });
+    }
+
+    /// One bus cycle of the processor.
+    pub(crate) fn phase(&mut self, phase: Phase, driven: u16, output: &mut impl BoardSink) -> u16 {
         if phase == Phase::Intak {
             self.frame.acknowledge_interrupt();
         }
@@ -363,7 +504,33 @@ impl Bus for Board {
                 value
             }
         };
-        self.advance();
+        self.advance(output);
         value
+    }
+}
+
+/// The board with somewhere to put its output, as the processor drives it.
+pub(crate) struct Wired<'a, S> {
+    pub(crate) board: &'a mut Board,
+    pub(crate) output: &'a mut S,
+}
+
+impl<S: BoardSink> Bus for Wired<'_, S> {
+    fn bus_granted(&mut self) {
+        self.board.bus_granted();
+    }
+
+    fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
+        self.board.phase(phase, driven, self.output)
+    }
+}
+
+impl Bus for Board {
+    fn bus_granted(&mut self) {
+        self.frame.grant_bus(&self.timing);
+    }
+
+    fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
+        self.phase(phase, driven, &mut ())
     }
 }

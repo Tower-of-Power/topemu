@@ -31,4 +31,4 @@ Trace the RAM enable on photographs or on a board of each type. Then write to `$
 
 ## Current implementation choice
 
-The `MMC3` rule applies (`crates/top-cart/src/nes/tier2.rs:2110`, `crates/top-cart/src/nes/mmc3.rs:232-234`). A file without a size gets 8 KiB, saved if the battery flag is set (`crates/top-cart/src/nes/loader.rs:1610`).
+The `MMC3` rule applies (`crates/top-cart/src/nes/tier2.rs:2112`, `crates/top-cart/src/nes/mmc3.rs:232-234`). A file without a size gets 8 KiB, saved if the battery flag is set (`crates/top-cart/src/nes/loader.rs:1610`).

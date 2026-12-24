@@ -5,7 +5,7 @@
 //! # Overview
 //!
 //! Reuses `top-libretro`'s shared ABI plumbing (`Environment`, `Audio`,
-//! `Delivery`, `Presenter`, `state`, `memory::Mirror`, `options`, `message`,
+//! `Delivery`, `Deinterlacer`, `state`, `memory::Mirror`, `options`, `message`,
 //! `ext`) without forking a separate copy. Until the repository splits its
 //! libretro target into per-system binaries (`tower_ngcd`, `tower_ngp`,
 //! `tower_nes`, `tower_neogeo`), Neo Geo AES/MVS rides inside `top-libretro`

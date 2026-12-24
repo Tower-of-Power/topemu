@@ -21,7 +21,16 @@ pub enum Purpose {
 /// `clock` is the number of processor clocks the current instruction has used
 /// before the cycle. The board brings its devices up to that point first. The
 /// return value of each method carries the wait clocks that the board adds.
+///
+/// The cycles come in the order of their time, also from one instruction to the
+/// next. But the processor does not wait for the end of a write, so the last
+/// cycles of an instruction can start after its end. Then the board has brought
+/// its devices past that end when the instruction is over.
 pub trait Bus {
+    /// Bytes of one instruction fetch: 2 on the SX. The value 4 gives the two
+    /// cycles in a row of a 386EX, for a comparison with its recordings.
+    const FETCH_UNIT: u32 = 2;
+
     /// Read a byte (`word` clear) or a word at a 24-bit physical address.
     fn read(&mut self, address: u32, word: bool, purpose: Purpose, clock: u32) -> Reply;
 

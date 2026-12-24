@@ -49,7 +49,7 @@ pub const DISC_PATTERNS: [u8; 16] = [
 pub const DISC_DIRECTIONS: u8 = 16;
 
 /// The closed contacts of one hand controller.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Contacts {
     /// One bit per [`Key`], by discriminant.
     #[id(1)]
@@ -94,6 +94,14 @@ impl Contacts {
     /// releases it.
     pub fn set_disc(&mut self, direction: Option<u8>) {
         self.disc = direction.map_or(0, |index| (index % DISC_DIRECTIONS) + 1);
+    }
+
+    /// Whether every set contact exists.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.keys < 1 << KEY_PATTERNS.len()
+            && self.actions < 1 << ACTION_PATTERNS.len()
+            && self.disc <= DISC_DIRECTIONS
     }
 
     /// The byte the sound chip port reads: the inverted OR of the patterns

@@ -1141,6 +1141,7 @@
 //! `HVC-UNROMA` -> `180.0`, `CAMERICA-BF9096` -> `232.0`,
 //! `CAMERICA-BF9096A` -> `232.1`, `ACTION53` -> `28.0`,
 //! `UNL-Sachen-8259A`/`B`/`C`/`D` -> `141.0`/`138.0`/`139.0`/`137.0`,
+//! `UNL-Sachen-74LS374N` -> `150.0`,
 //! `UNL-8237`/`UNL-8237A` -> `215.0`/`215.1`. (`NES-TKSROM`,
 //! `NES-TLSROM`, and `NES-TQROM` are already mapped in
 //! `crates/top-cart/src/nes/loader.rs:692-693`.)
@@ -1684,6 +1685,7 @@ impl Tier2Board {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
                 regs.mode = mmc3_clones::cold_mode(config.mapper);
+                regs.chr = mmc3_clones::cold_chr(config.mapper);
             }
             12 | 187 | 191 | 194 | 245 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
@@ -2188,7 +2190,7 @@ impl Tier2Board {
             }
             76 => usize::from(regs.chr[2 + slot / 2]) * 2 + slot % 2,
             95 => paired_chr_bank(regs.chr, slot),
-            112 => paired_chr_bank(regs.chr, slot),
+            112 => self.mapper112_chr_bank(slot),
             77 if slot >= 2 => return Some((true, slot * KIB)),
             77 => usize::from(regs.chr[0]) * 2 + slot,
             93 if regs.ram_control == 0 => return None,

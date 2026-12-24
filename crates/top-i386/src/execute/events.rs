@@ -27,25 +27,27 @@ use crate::access::Fault;
 use crate::bus::Bus;
 use crate::exception::Exception;
 use crate::regs::{IF, Mode, NT, RF, Seg, merge_flags, popf_writable};
+use crate::timing::Source;
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn events(&mut self) -> Checked<()> {
         match self.instruction.opcode {
             0x62 => self.bound()?,
-            0xcc => return self.interrupt(Exception::Breakpoint.vector()),
+            0xcc => return self.interrupt(Exception::Breakpoint.vector(), Source::Breakpoint),
             0xcd => {
                 self.check_virtual()?;
-                return self.interrupt(self.instruction.immediate as u8);
+                return self.interrupt(self.instruction.immediate as u8, Source::Immediate);
             }
             0xce if self.registers.flag(OF) => {
-                return self.interrupt(Exception::Overflow.vector());
+                return self.interrupt(Exception::Overflow.vector(), Source::Overflow);
             }
             0xce => {}
             0xcf => return self.interrupt_return(),
-            0xf1 => return self.interrupt(Exception::Debug.vector()),
+            0xf1 => return self.interrupt(Exception::Debug.vector(), Source::Breakpoint),
             0xf4 => {
                 require(self.registers.cpl() == 0)?;
                 self.effect = Effect::Halt;
+                self.port.stop(self.port.clock() + 2);
             }
             opcode @ (0xfa | 0xfb) => {
                 require(self.registers.cpl() <= self.registers.iopl())?;
@@ -62,9 +64,13 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(())
     }
 
-    fn interrupt(&self, vector: u8) -> Checked<()> {
+    fn interrupt(&self, vector: u8, source: Source) -> Checked<()> {
         let next = self.following();
-        Err(Exit::Interrupt { vector, next })
+        Err(Exit::Interrupt {
+            vector,
+            next,
+            source,
+        })
     }
 
     fn bound(&mut self) -> Checked<()> {

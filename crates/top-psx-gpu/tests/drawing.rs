@@ -6,7 +6,8 @@
     reason = "small coordinates and packed command words"
 )]
 
-use top_psx_gpu::{Generation, Gpu, HEIGHT, PIXELS, Step, VideoMemory, WIDTH};
+use top_psx_gpu::{Generation, Gpu, HEIGHT, Step, VideoMemory, WIDTH};
+use top_state::MemId;
 
 /// Draw mode bits.
 const DITHER: u32 = 0x200;
@@ -15,14 +16,17 @@ const WHITE: u16 = 0x7fff;
 /// A chip with its video memory.
 struct Screen {
     gpu: Gpu,
-    memory: Box<VideoMemory>,
+    memory: VideoMemory,
 }
 
 impl Screen {
     fn new(generation: Generation) -> Self {
         let mut screen = Self {
             gpu: Gpu::new(generation),
-            memory: vec![0u16; PIXELS].try_into().expect("whole memory"),
+            memory: VideoMemory::new(MemId {
+                path: [2, 0, 0, 0],
+                key: 1,
+            }),
         };
         // The whole of video memory is the drawing area.
         screen.send(&[0xe300_0000, 0xe400_0000 | 1023 | (511 << 10)]);
@@ -47,11 +51,11 @@ impl Screen {
     }
 
     fn at(&self, x: usize, y: usize) -> u16 {
-        self.memory[y * WIDTH + x]
+        self.memory.get(y * WIDTH + x)
     }
 
     fn set(&mut self, x: usize, y: usize, value: u16) {
-        self.memory[y * WIDTH + x] = value;
+        self.memory.set(y * WIDTH + x, value);
     }
 
     /// The columns of a line that are not zero.
@@ -60,7 +64,7 @@ impl Screen {
     }
 
     fn count(&self) -> usize {
-        self.memory.iter().filter(|&&pixel| pixel != 0).count()
+        self.memory.iter().filter(|&pixel| pixel != 0).count()
     }
 }
 
@@ -108,7 +112,7 @@ fn corner_order_does_not_change_the_area() {
         let mut screen = Screen::later();
         screen.send(&[0x20ff_ffff]);
         screen.send(&order.map(|corner: usize| corners[corner]));
-        pictures.push(screen.memory);
+        pictures.push(screen.memory.iter().collect::<Vec<_>>());
     }
     assert!(pictures.iter().all(|picture| *picture == pictures[0]));
 }
@@ -119,7 +123,7 @@ fn a_quad_covers_its_diagonal_once() {
     let mut screen = Screen::later();
     screen.send(&[0xe100_0020]);
     screen.send(&[0x2a00_0008, at(3, 5), at(40, 5), at(3, 29), at(40, 29)]);
-    assert!(screen.memory.iter().all(|&pixel| pixel <= 1));
+    assert!(screen.memory.iter().all(|pixel| pixel <= 1));
     assert_eq!(screen.count(), 37 * 24);
 }
 

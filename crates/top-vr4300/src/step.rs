@@ -16,6 +16,21 @@
 //! - Outside kernel mode with 32-bit addressing, the 64-bit integer
 //!   instructions are reserved (S, `src/tests/privilege`).
 //!
+//! # Parts
+//!
+//! [`Cpu::part`] stops after each request on the bus, and [`Cpu::step`] joins
+//! the parts of an instruction. There are at most three requests: the fetch,
+//! the write-back of the data line that has to leave, and the access or fill.
+//! What is left of the instruction is in [`Pending`], which is saved state.
+//!
+//! - After the fetch, only the instruction word is kept. Nothing else of the
+//!   instruction has happened yet.
+//! - After a write-back the instruction starts again from its word. The line
+//!   is clean now, so the same request does not come twice, and no register
+//!   has changed that would make a difference.
+//! - Interrupts are looked at before the fetch only.
+//! - `Count` advances at the end of the instruction, by all its clocks.
+//!
 //! Not here yet: the watch exception, and coprocessor 2, whose instructions
 //! stop the step with [`Step::Unsupported`] when enabled. The clocks of a
 //! step that ends with an exception are not reported; the pipeline adds
@@ -42,6 +57,11 @@ const PAGE_PAIR: u64 = 0xc000_00ff_ffff_e000;
 /// `Config.K0` value for an uncached first direct segment.
 const K0_UNCACHED: u32 = 2;
 
+/// Chunk name of [`Cpu`] in a saved state, registered in `schemas/n64.lock`.
+pub const CPU_CHUNK: [u8; 4] = *b"N6CP";
+/// Version of the layout of [`Cpu`].
+pub const CPU_VERSION: u16 = 1;
+
 /// What one step did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -54,6 +74,30 @@ pub enum Step {
     /// This crate cannot execute the instruction yet. No state changed.
     Unsupported(u32),
 }
+
+/// What one part of an instruction did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+pub enum Part {
+    /// The part made a request, which took this many pipeline clocks. The
+    /// instruction is not finished.
+    Wait(u32),
+    /// The instruction is finished. The clocks are those that no part
+    /// reported before.
+    End(Step),
+}
+
+/// The part of an instruction that is still to do.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pending {
+    /// The instruction word is known.
+    fetched: bool,
+    word: u32,
+    /// Clocks that parts reported so far.
+    waited: u32,
+}
+
+pod_struct!(Pending { 1 => fetched: bool, 2 => word: u32, 3 => waited: u32 });
 
 /// An exception with the data that its entry needs.
 #[derive(Clone, Copy)]
@@ -77,6 +121,8 @@ impl From<Exception> for Fault {
 enum Stop {
     Fault(Fault),
     Unsupported,
+    /// The request of this part is made and another one is needed.
+    More,
 }
 
 impl From<Fault> for Stop {
@@ -111,11 +157,13 @@ pub struct Cpu {
     pub instructions: InstructionCache,
     pub data: DataCache,
     pub interlock: Interlock,
+    pub pending: Pending,
 }
 
 pod_struct!(Cpu {
     1 => registers: Registers, 2 => cp0: Cp0, 3 => tlb: Tlb,
     4 => instructions: InstructionCache, 5 => data: DataCache, 6 => interlock: Interlock,
+    7 => pending: Pending,
 });
 
 /// The integer instructions that need 64-bit addressing outside kernel mode.
@@ -163,11 +211,18 @@ impl Cpu {
         cpu
     }
 
+    /// Whether the next part starts a new instruction.
+    #[must_use]
+    pub const fn between_instructions(&self) -> bool {
+        !self.pending.fetched
+    }
+
     /// A soft reset between two instructions (the reset button).
     pub fn soft_reset(&mut self) {
         let address = self.error_address();
         self.registers.pc = self.cp0.soft_reset(address);
         self.registers.delay = Delay::None;
+        self.pending = Pending::default();
     }
 
     /// A non-maskable interrupt between two instructions.
@@ -175,6 +230,7 @@ impl Cpu {
         let address = self.error_address();
         self.registers.pc = self.cp0.non_maskable_interrupt(address);
         self.registers.delay = Delay::None;
+        self.pending = Pending::default();
     }
 
     /// What `ErrorEPC` records: the next instruction, or the branch before
@@ -186,28 +242,57 @@ impl Cpu {
         }
     }
 
-    /// Executes one instruction, or takes the interrupt that is pending.
+    /// Executes one instruction, or takes the interrupt that is pending. An
+    /// instruction that parts have begun is finished.
     pub fn step(&mut self, bus: &mut impl Bus) -> Step {
-        if self.cp0.interrupt_pending() {
-            return self.enter(Exception::Interrupt.into());
+        let mut waited = 0_u32;
+        loop {
+            match self.part(bus) {
+                Part::Wait(clocks) => waited = waited.saturating_add(clocks),
+                Part::End(Step::Done(clocks)) => return Step::Done(waited.saturating_add(clocks)),
+                Part::End(step) => return step,
+            }
         }
+    }
+
+    /// Executes one instruction up to its next request on the bus. Makes at
+    /// most one request.
+    pub fn part(&mut self, bus: &mut impl Bus) -> Part {
+        let mut port = Port::new(bus);
+        if !self.pending.fetched {
+            if self.cp0.interrupt_pending() {
+                return Part::End(self.enter(Exception::Interrupt.into()));
+            }
+            let word = match self.fetch(&mut port) {
+                Ok(word) => word,
+                Err(fault) => return Part::End(self.enter(fault)),
+            };
+            self.pending = Pending {
+                fetched: true,
+                word,
+                waited: 0,
+            };
+            if port.used {
+                return self.wait(port.clocks);
+            }
+        }
+        let word = self.pending.word;
+        let op = decode(word);
         let next = if self.registers.delay == Delay::Taken {
             self.registers.branch_target
         } else {
             self.registers.pc.wrapping_add(4)
         };
-        let mut port = Port::new(bus);
-        let word = match self.fetch(&mut port) {
-            Ok(word) => word,
-            Err(fault) => return self.enter(fault),
-        };
-        let op = decode(word);
         let full = self.full();
-        let mut wait = u32::from(self.interlock.holds(word, full));
+        let mut own = u32::from(self.interlock.holds(word, full));
         let flow = match self.execute(&mut port, op, word, next) {
             Ok(flow) => flow,
-            Err(Stop::Fault(fault)) => return self.enter(fault),
-            Err(Stop::Unsupported) => return Step::Unsupported(word),
+            Err(Stop::More) => return self.wait(port.clocks),
+            Err(Stop::Fault(fault)) => return Part::End(self.enter(fault)),
+            Err(Stop::Unsupported) => {
+                self.pending = Pending::default();
+                return Part::End(Step::Unsupported(word));
+            }
         };
         self.registers.pc = match flow {
             Flow::Branch { run_slot: true } => next,
@@ -221,14 +306,21 @@ impl Cpu {
                 address
             }
         };
-        wait += u32::from(self.interlock.stored && port.data_cache);
+        own += u32::from(self.interlock.stored && port.data_cache);
         self.interlock = Interlock::after(word, full, port.stored);
-        let spent = word_clocks(op, word)
-            .saturating_add(wait)
+        let clocks = word_clocks(op, word)
+            .saturating_add(own)
             .saturating_add(port.clocks);
         self.cp0.step_random();
-        self.cp0.advance(spent);
-        Step::Done(spent)
+        self.cp0.advance(self.pending.waited.saturating_add(clocks));
+        self.pending = Pending::default();
+        Part::End(Step::Done(clocks))
+    }
+
+    /// Ends a part whose request took `clocks`.
+    const fn wait(&mut self, clocks: u32) -> Part {
+        self.pending.waited = self.pending.waited.saturating_add(clocks);
+        Part::Wait(clocks)
     }
 
     fn enter(&mut self, fault: Fault) -> Step {
@@ -242,6 +334,7 @@ impl Cpu {
         );
         self.registers.delay = Delay::None;
         self.interlock = Interlock::default();
+        self.pending = Pending::default();
         Step::Exception(fault.exception)
     }
 
@@ -326,22 +419,34 @@ impl Cpu {
         })
     }
 
-    fn read(&mut self, port: &mut Port<'_, impl Bus>, place: Place, bytes: u32) -> u64 {
+    fn read(
+        &mut self,
+        port: &mut Port<'_, impl Bus>,
+        place: Place,
+        bytes: u32,
+    ) -> Result<u64, Stop> {
         if place.cached {
             port.data_cache = true;
-            self.data.read(port, place, bytes)
+            self.data.read(port, place, bytes).ok_or(Stop::More)
         } else {
-            port.read(place.physical, bytes)
+            Ok(port.read(place.physical, bytes))
         }
     }
 
-    fn write(&mut self, port: &mut Port<'_, impl Bus>, place: Place, bytes: u32, value: u64) {
+    fn write(
+        &mut self,
+        port: &mut Port<'_, impl Bus>,
+        place: Place,
+        bytes: u32,
+        value: u64,
+    ) -> Result<(), Stop> {
         if place.cached {
             port.data_cache = true;
             port.stored = true;
-            self.data.write(port, place, bytes, value);
+            self.data.write(port, place, bytes, value).ok_or(Stop::More)
         } else {
             port.write(place.physical, bytes, value);
+            Ok(())
         }
     }
 
@@ -472,12 +577,12 @@ impl Cpu {
                     self.cp0.ll_addr = place.physical >> 4;
                 }
                 let bytes = memory::size(op).unwrap_or(8) as u32;
-                memory::extend(op, self.read(port, place, bytes))
+                memory::extend(op, self.read(port, place, bytes)?)
             }
             Op::Lwl | Op::Lwr => {
                 let mut place = self.translate(address, false)?;
                 place.physical &= !3;
-                let data = self.read(port, place, 4) as u32;
+                let data = self.read(port, place, 4)? as u32;
                 if op == Op::Lwl {
                     memory::load_word_left(address, old, data)
                 } else {
@@ -487,7 +592,7 @@ impl Cpu {
             Op::Ldl | Op::Ldr => {
                 let mut place = self.translate(address, false)?;
                 place.physical &= !7;
-                let data = self.read(port, place, 8);
+                let data = self.read(port, place, 8)?;
                 if op == Op::Ldl {
                     memory::load_double_left(address, old, data)
                 } else {
@@ -529,7 +634,7 @@ impl Cpu {
         place.physical -= back;
         let conditional = matches!(op, Op::Sc | Op::Scd);
         if !conditional || self.registers.ll_bit {
-            self.write(port, place, bytes, value);
+            self.write(port, place, bytes, value)?;
         }
         if conditional {
             let stored = u64::from(self.registers.ll_bit);
@@ -558,20 +663,20 @@ impl Cpu {
         let (full, index) = (self.full(), rt(word));
         match op {
             Op::Lwc1 => {
-                let value = self.read(port, place, 4) as u32;
+                let value = self.read(port, place, 4)? as u32;
                 fpu::write_word(&mut self.registers, full, index, value);
             }
             Op::Ldc1 => {
-                let value = self.read(port, place, 8);
+                let value = self.read(port, place, 8)?;
                 fpu::write_double(&mut self.registers, full, index, value);
             }
             Op::Swc1 => {
                 let value = u64::from(fpu::read_word(&self.registers, full, index));
-                self.write(port, place, 4, value);
+                self.write(port, place, 4, value)?;
             }
             _ => {
                 let value = fpu::read_double(&self.registers, full, index);
-                self.write(port, place, 8, value);
+                self.write(port, place, 8, value)?;
             }
         }
         Ok(true)

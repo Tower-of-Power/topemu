@@ -117,13 +117,13 @@ impl Board {
     fn read_word(&self, address: u32) -> Result<u32, OutsideRam> {
         let at = self.ram_place(address)?;
         let mut word = [0; 4];
-        word.copy_from_slice(&self.ram[at..at + 4]);
+        word.copy_from_slice(&self.ram.bytes()[at..at + 4]);
         Ok(u32::from_le_bytes(word))
     }
 
     fn write_word(&mut self, address: u32, word: u32) -> Result<(), OutsideRam> {
         let at = self.ram_place(address)?;
-        self.ram[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        assert!(self.ram.write(at, &word.to_le_bytes()));
         Ok(())
     }
 

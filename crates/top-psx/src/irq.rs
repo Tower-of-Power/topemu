@@ -98,7 +98,7 @@ impl Source {
 }
 
 /// The two registers and the last level seen on each source line.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InterruptController {
     stat: u16,
     mask: u16,
@@ -110,6 +110,12 @@ pod_struct!(InterruptController {
     2 => mask: u16 => 0..0x0800,
     3 => lines: u16 => 0..0x0800,
 });
+
+impl Default for InterruptController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl InterruptController {
     /// The state with nothing requested and everything masked.

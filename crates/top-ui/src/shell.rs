@@ -850,6 +850,22 @@ impl Hotkey {
 
     fn enabled(self, model: &ShellModel<'_>, slot: SlotNumber) -> bool {
         let Some(game) = model.game else { return false };
+        if model.status.rejoining
+            && matches!(
+                self,
+                Self::TogglePause
+                    | Self::Continue
+                    | Self::AdvanceFrame
+                    | Self::StepInstruction
+                    | Self::RewindField
+                    | Self::LoadSlot
+                    | Self::SaveSlot
+                    | Self::Reset
+                    | Self::PocketPower
+            )
+        {
+            return false;
+        }
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
             Self::PocketPower => model.status.pocket(),
@@ -1033,6 +1049,8 @@ pub struct Shell {
     fullscreen_overlay_bottom: Option<f32>,
     fullscreen_cursor_until: Option<f64>,
     sc_capture: Option<bool>,
+    /// The keyboard to capture is a console's own, not the SC-3000's.
+    console_keyboard: bool,
     md_keyboard: bool,
     memory_windows: Option<bool>,
     mouse_capture: Option<bool>,
@@ -1102,6 +1120,11 @@ impl Shell {
     #[must_use]
     pub fn mouse_captured(&self) -> bool {
         self.mouse_capture == Some(true)
+    }
+
+    /// Name the capture menu after no particular computer.
+    pub fn set_console_keyboard(&mut self, on: bool) {
+        self.console_keyboard = on;
     }
 
     pub fn set_sc_capture(&mut self, capture: Option<bool>) {
@@ -1223,7 +1246,7 @@ impl Shell {
             slot: self.slot,
             slots: game.slots,
             enabled,
-            load_states: !model.status.integrity,
+            load_states: !model.status.integrity && !model.status.rejoining,
         };
         let mut living_output = self.living_room.show_quick_menu(
             ui,
@@ -2715,7 +2738,7 @@ impl Shell {
             menu_title(ui, &menu);
         }
         if let Some(capture) = self.sc_capture {
-            let title = if self.md_keyboard {
+            let title = if self.md_keyboard || self.console_keyboard {
                 if capture {
                     t!("shell-menu-keyboard-captured")
                 } else {

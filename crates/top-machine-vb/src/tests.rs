@@ -9,7 +9,7 @@ use top_vb::map::{Region, WaitControl};
 use top_vip::Column;
 
 use crate::{
-    bus::wait_clocks,
+    bus::{PAK_RAM, wait_clocks},
     machine::{Machine, Output},
 };
 
@@ -36,7 +36,7 @@ fn pak_with(program: &[u16]) -> Pak {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
     }
-    Pak::new(rom, Some(0)).expect("the sizes are powers of two")
+    Pak::new(rom, Some(0), PAK_RAM).expect("the sizes are powers of two")
 }
 
 #[derive(Default)]

@@ -26,6 +26,7 @@ enum System {
     Atari5200,
     ColecoVision,
     Atari8Bit,
+    Gamecom,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -37,6 +38,7 @@ enum System {
     Pcfx,
     PcEngine,
     Jaguar,
+    Odyssey2,
 }
 
 impl System {
@@ -64,6 +66,7 @@ impl System {
                 Family::Atari5200 => Self::Atari5200,
                 Family::ColecoVision => Self::ColecoVision,
                 Family::Atari8Bit => Self::Atari8Bit,
+                Family::Gamecom => Self::Gamecom,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -74,6 +77,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
+                Family::Odyssey2 => Self::Odyssey2,
                 Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -114,7 +118,11 @@ impl System {
         }
         if matches!(
             self,
-            Self::GameBoyAdvance | Self::Atari5200 | Self::ColecoVision
+            Self::GameBoyAdvance
+                | Self::Atari5200
+                | Self::Gamecom
+                | Self::Odyssey2
+                | Self::ColecoVision
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
@@ -236,6 +244,7 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Odyssey2) => "Console (8048, 8244 / 8245)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
             Stage::Scheduler if matches!(self, Self::GameBoyAdvance) => {
                 "Console (ARM7TDMI, PPU, APU)"
@@ -659,11 +668,13 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
+                (Family::Odyssey2, _) => "odyssey2",
                 (Family::PcEngine, _) => "pce",
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
                 (Family::ColecoVision, _) => "coleco",
                 (Family::Atari8Bit, _) => "a8",
+                (Family::Gamecom, _) => "gamecom",
                 (Family::Jaguar, _) => "jag",
             }
         };

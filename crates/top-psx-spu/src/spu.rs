@@ -304,7 +304,7 @@ impl Spu {
     /// Stores one halfword at the transfer address.
     fn store(&mut self, value: u16, memory: &mut SoundMemory) {
         self.check_transfer();
-        memory[self.s.transfer as usize] = value;
+        memory.set(self.s.transfer as usize, value);
         self.s.transfer = (self.s.transfer + 1) & ADDRESS;
     }
 
@@ -319,7 +319,7 @@ impl Spu {
     pub fn dma_read(&mut self, memory: &SoundMemory) -> u32 {
         let [low, high] = [(); 2].map(|()| {
             self.check_transfer();
-            let value = memory[self.s.transfer as usize];
+            let value = memory.get(self.s.transfer as usize);
             self.s.transfer = (self.s.transfer + 1) & ADDRESS;
             u32::from(value)
         });
@@ -467,7 +467,7 @@ impl Spu {
             if watched {
                 watch.check(at);
             }
-            memory[at as usize] = value;
+            memory.set(at as usize, value);
         }
         self.s.capture = (self.s.capture + 1) % 0x200;
     }

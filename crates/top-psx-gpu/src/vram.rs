@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video memory, the fill and the copies (crate header, notes 5 to 8).
 
-use top_state::pod_struct;
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 /// Pixels of one line of video memory.
 pub const WIDTH: usize = 1024;
@@ -10,8 +10,51 @@ pub const HEIGHT: usize = 512;
 /// Pixels of the whole video memory, 16 bits each.
 pub const PIXELS: usize = WIDTH * HEIGHT;
 
-/// Video memory in raster order. The machine owns it.
-pub type VideoMemory = [u16; PIXELS];
+/// Video memory in raster order. The machine owns it. The halfwords are stored low byte
+/// first, as the processor's bus orders them.
+pub struct VideoMemory(MemBlock);
+
+impl VideoMemory {
+    /// A memory of zeros. `id` names it in the saved state.
+    #[must_use]
+    pub fn new(id: MemId) -> Self {
+        Self(MemBlock::new(id, MemClass::Volatile, PIXELS * 2))
+    }
+
+    /// The pixel at an index in raster order.
+    ///
+    /// # Panics
+    /// Panics if `at` is past the end.
+    #[must_use]
+    pub fn get(&self, at: usize) -> u16 {
+        let bytes = self.0.bytes();
+        u16::from_le_bytes([bytes[at * 2], bytes[at * 2 + 1]])
+    }
+
+    /// Replaces it.
+    ///
+    /// # Panics
+    /// Panics if `at` is past the end.
+    pub fn set(&mut self, at: usize, value: u16) {
+        assert!(self.0.write(at * 2, &value.to_le_bytes()));
+    }
+
+    /// All of them in order.
+    pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
+        let pairs = self.0.bytes().chunks_exact(2);
+        pairs.map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    }
+
+    /// The memory as the state codec sees it.
+    #[must_use]
+    pub const fn block(&self) -> &MemBlock {
+        &self.0
+    }
+
+    pub const fn block_mut(&mut self) -> &mut MemBlock {
+        &mut self.0
+    }
+}
 
 /// Bit 15 of a pixel.
 pub(crate) const MASK: u16 = 0x8000;
@@ -35,11 +78,11 @@ pub(crate) struct MaskRule {
 }
 
 /// Writes one pixel under the mask settings.
-pub(crate) const fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskRule) {
-    if rule.check && memory[at] & MASK != 0 {
+pub(crate) fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskRule) {
+    if rule.check && memory.get(at) & MASK != 0 {
         return;
     }
-    memory[at] = if rule.set { value | MASK } else { value };
+    memory.set(at, if rule.set { value | MASK } else { value });
 }
 
 /// Fills an area (note 5). The arguments are the three command words.
@@ -51,7 +94,7 @@ pub(crate) fn fill(memory: &mut VideoMemory, colour: u32, corner: u32, size: u32
     let height = size >> 16 & 0x1ff;
     for y in top..top + height {
         for x in left..left + width {
-            memory[index(x, y)] = value;
+            memory.set(index(x, y), value);
         }
     }
 }
@@ -62,13 +105,13 @@ pub(crate) fn copy(memory: &mut VideoMemory, from: u32, to: u32, size: u32, rule
     let mut source = Transfer::new(from, size);
     let mut target = Transfer::new(to, size);
     while let (Some(read), Some(at)) = (source.advance(), target.advance()) {
-        let value = memory[read];
+        let value = memory.get(read);
         write(memory, at, value, rule);
     }
 }
 
 /// An area being copied, with the position of the next pixel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Transfer {
     x: u16,
     y: u16,
@@ -148,7 +191,7 @@ impl Transfer {
 
     /// Reads the two pixels of one data word, the lower half first.
     pub(crate) fn load(&mut self, memory: &VideoMemory) -> u32 {
-        let [low, high] = [(); 2].map(|()| self.advance().map_or(0, |at| memory[at]));
+        let [low, high] = [(); 2].map(|()| self.advance().map_or(0, |at| memory.get(at)));
         u32::from(low) | (u32::from(high) << 16)
     }
 }

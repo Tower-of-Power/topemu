@@ -584,8 +584,15 @@ mod domain_tests {
         ]
         .into_iter()
         .enumerate()
-        .chain([(20, DomainId::Psx), (22, DomainId::Saturn)])
-        {
+        .chain([
+            (20, DomainId::Psx),
+            (21, DomainId::Cdi),
+            (22, DomainId::Saturn),
+            (23, DomainId::Dc),
+            (24, DomainId::Cd32),
+            (26, DomainId::Pippin),
+            (27, DomainId::Marty),
+        ]) {
             let time = Time { domain, edge: 142 };
             let encoded = domain_tag(time.domain);
             assert_eq!(usize::from(encoded), tag);
@@ -597,7 +604,7 @@ mod domain_tests {
         }
         assert_eq!(domain_tag(DomainId::Gamecom), 19);
         assert_eq!(domain_from_u8(19), Some(DomainId::Gamecom));
-        for tag in core::iter::once(21).chain(23..=255) {
+        for tag in core::iter::once(25).chain(28..=255) {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

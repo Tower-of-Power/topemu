@@ -10,16 +10,44 @@ use top_state::{Pod, Put};
 use crate::bits::Bits;
 use crate::frame::{granule, table};
 use crate::vectors::{VECTORS, Vector};
-use crate::{Audio, CODED_BYTES, Emphasis, FrameInfo, Header, Layer, MAX_SAMPLES, Mode, Step};
+use crate::{
+    Audio, CODED_BYTES, Emphasis, FrameInfo, Header, Layer, MAX_SAMPLES, Mode, Samples, Step,
+};
 
-/// Everything a stream gives when it arrives in pieces of `piece` bytes.
-struct Decoded {
-    frames: Vec<FrameInfo>,
-    samples: Vec<[i16; 2]>,
-    skipped: usize,
+/// What both decoders of the crate can do.
+pub(crate) trait Decoder {
+    type Info;
+    fn push(&mut self, data: &[u8]) -> usize;
+    fn step(&mut self, out: &mut Samples) -> Step<Self::Info>;
+    fn is_valid(&self) -> bool;
+    fn samples(info: &Self::Info) -> usize;
 }
 
-fn decode(audio: &mut Audio, stream: &[u8], piece: usize) -> Decoded {
+impl Decoder for Audio {
+    type Info = FrameInfo;
+    fn push(&mut self, data: &[u8]) -> usize {
+        self.push(data)
+    }
+    fn step(&mut self, out: &mut Samples) -> Step {
+        self.step(out)
+    }
+    fn is_valid(&self) -> bool {
+        self.is_valid()
+    }
+    fn samples(info: &FrameInfo) -> usize {
+        info.samples
+    }
+}
+
+/// Everything a stream gives.
+pub(crate) struct Decoded<Info> {
+    pub(crate) frames: Vec<Info>,
+    pub(crate) samples: Vec<[i16; 2]>,
+    pub(crate) skipped: usize,
+}
+
+/// Decodes a stream that arrives in pieces of `piece` bytes.
+pub(crate) fn decode<D: Decoder>(audio: &mut D, stream: &[u8], piece: usize) -> Decoded<D::Info> {
     let mut decoded = Decoded {
         frames: Vec::new(),
         samples: Vec::new(),
@@ -35,8 +63,8 @@ fn decode(audio: &mut Audio, stream: &[u8], piece: usize) -> Decoded {
                 Step::NeedInput if rest.is_empty() => break,
                 Step::NeedInput => {}
                 Step::Frame(info) => {
+                    decoded.samples.extend_from_slice(&out[..D::samples(&info)]);
                     decoded.frames.push(info);
-                    decoded.samples.extend_from_slice(&out[..info.samples]);
                 }
                 Step::Skipped { bytes, .. } => decoded.skipped += bytes,
             }
@@ -46,7 +74,7 @@ fn decode(audio: &mut Audio, stream: &[u8], piece: usize) -> Decoded {
     decoded
 }
 
-fn hash(samples: &[[i16; 2]]) -> u64 {
+pub(crate) fn hash(samples: &[[i16; 2]]) -> u64 {
     samples
         .iter()
         .flatten()
@@ -89,7 +117,7 @@ fn the_split_of_the_input_does_not_matter() {
     }
 }
 
-struct Bytes(Vec<u8>);
+pub(crate) struct Bytes(pub(crate) Vec<u8>);
 
 impl Put for Bytes {
     fn put(&mut self, bytes: &[u8]) {
@@ -204,10 +232,10 @@ fn noise_never_panics() {
 fn restored_values_are_checked() {
     assert!(Audio::default().is_valid());
     let mut audio = Audio::COLD;
-    audio.fill = 4097;
+    audio.input.fill = 4097;
     assert!(!audio.is_valid());
     audio = Audio::COLD;
-    audio.key = 0xfffb_0000;
+    audio.input.key = 0xfffb_0000;
     assert!(!audio.is_valid());
     audio = Audio::COLD;
     audio.synthesis.newest = 1;

@@ -35,6 +35,7 @@ use crate::access::Intent;
 use crate::bus::Bus;
 use crate::regs::{Mode, Seg, gpr};
 use crate::table::Map;
+use crate::timing::Case;
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn flow(&mut self) -> Checked<()> {
@@ -42,6 +43,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         match (i.map, i.opcode) {
             (Map::One, 0x70..=0x7f) | (Map::Two, 0x80..=0x8f) => {
                 if self.condition() {
+                    self.case = Case::Taken;
                     self.transfer(self.relative_offset(), None, false)?;
                 } else {
                     self.advance();
@@ -101,6 +103,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         } else {
             self.following()
         };
+        if test_only && taken {
+            self.case = Case::Taken;
+        }
         if !test_only {
             self.registers.set_general(field, count_width, count);
         }

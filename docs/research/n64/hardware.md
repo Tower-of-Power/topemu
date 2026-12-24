@@ -253,7 +253,7 @@ Physical memory map (`doc-recalled` \[2] unless a section above verifies the row
 | PAL field rate | video clock / (≈3178.6 × 312.5) ≈ 50.0 Hz | from the table in 2.4, leap included | `derived` |
 
 Two unrelated clock domains (video and RCP) feed one deterministic machine.
-`top-time` already expresses domains as rationals; this family needs two.
+[ADR-0059](../../adr/0059-nintendo-64-family.md) §2 puts both on one tick grid.
 
 ### 2.11 Interrupts
 
@@ -330,13 +330,58 @@ not the digital behaviour, as far as documentation says (`doc-recalled` \[3];
 `open` for anything timing-related). Regions: NTSC (Japan, North America),
 PAL (Europe, Australia), MPAL (Brazil).
 
-Library: about 388 retail cartridges worldwide (`doc-recalled`, to be
-replaced by a count from a cartridge database in ticket R-LIB). No cartridge
+Library: about 388 retail cartridges worldwide (`doc-recalled`);
+section 2.16 has counts from a catalogue. No cartridge
 has a coprocessor. What titles need beyond the base machine: the save type
 (by database), the CIC type (detectable from the boot code checksum), the
 Expansion Pak (a few require it, several dozen use it), the Transfer Pak
 (about twenty), the voice unit (two), the cartridge clock (one), the banked
 SRAM (one).
+
+### 2.16 Library by the numbers
+
+Counted on 2026-12-24 from the catalogue of `mupen64plus-core` \[24]
+(`data/mupen64plus.ini`, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`),
+which lists images by MD5. Only facts were taken. The count covers retail
+images marked as verified dumps: 919 images with 488 different names. A title
+with another name in another region counts once for each name, so these are
+more than the 388 cartridges usually given. An image without a save entry is
+counted as "not listed", not as "none".
+
+| Save memory | Images | Names |
+|---|---:|---:|
+| None on the cartridge | 456 | 239 |
+| EEPROM, 4 Kbit | 188 | 92 |
+| EEPROM, 16 Kbit | 56 | 31 |
+| SRAM | 62 | 32 |
+| Flash | 66 | 25 |
+| Not listed | 91 | 73 |
+
+| Accessory | Images | Names |
+|---|---:|---:|
+| Controller Pak | 583 | 312 |
+| Rumble Pak | 610 | 329 |
+| Transfer Pak | 48 | 22 |
+| Four controllers | - | 235 |
+
+Four names have another save type in another region, so the save type belongs
+to the image and not to the title.
+
+Odd cases, by MD5:
+
+| Images | What is odd |
+|---|---|
+| `7C8EFCF4FBA28F9F5B5EA10A71283BF3` | Uses a heart-rate sensor on a controller. |
+| `25B297143E9E5CCBB4B80A7FB6AF399B`, `464211ABB602EE1005974D2D835A3BCF`, `C70B0B680807F2B8C2C3D5DC495FA8C2` | The catalogue turns the Expansion Pak off for them. |
+| `1280C78F286FC1C437A4905EE42C47F1`, `E0BCB2758EDF0AC6AB7DB36D98E1E57C` | Use the voice unit. The catalogue also changes their audio DMA time. |
+| `2859090D78581E0925A3AF8045E81E4B` and 14 images of the same family | The catalogue gives them a longer serial DMA. They read whole cartridges through the Transfer Pak. |
+
+The catalogue changes the speed of `Count` for 26 further images. That is a
+property of an emulator that does not count pipeline time, not of the
+cartridges.
+
+The catalogue has no CIC type. It follows from the checksum of the boot code
+in each image (section 2.14), so the loader finds it and needs no list.
 
 ## 3. What TopEmu already has
 
@@ -375,8 +420,30 @@ an exact software RDP on worker threads; later a GPU RDP that equals it.
 | libdragon test ROM \[16] | Unlicense | SDK self-tests that exercise RSP, RDP, timers, interrupts and DMA on hardware | `doc-recalled` (the README does not describe it) |
 | parallel-rdp conformance \[19] | MIT | about 150 randomised RDP tests and a VI set that compare a renderer with the software reference, pixel for pixel | `doc-verified` \[19] |
 
-No per-instruction JSON vector set comparable to the ones used for the 6502,
-SM83 or 68000 is known for the VR4300 (`open`, ticket R-VEC looks again).
+No per-instruction vector set comparable to the ones used for the 6502, SM83
+or 68000 exists for the VR4300 or for the RSP. The search of 2026-12-24 covered
+the repositories of the `SingleStepTests` organisation, whose only sets with
+the same instruction family are for an R3000 \[25], and the public
+repositories that name the VR4300, the R4300 or the RSP with tests. That set
+was generated from an emulator, by its own README covers basic behaviour, and
+has 32-bit registers, no 64-bit operations and no floating-point unit, so it
+would test the easy part only.
+
+### 5.1 Where our expected values come from
+
+| Part | Source of expected values | Format | Where the data lives |
+|---|---|---|---|
+| VR4300, FPU, TLB, RSP | the results that n64-systemtest checks on consoles, and the examples and tables of NEC's manual | literals in unit tests, each group with its source | in the tests of the crate |
+| RDP | the software reference renderer, run on synthetic command lists | a digest of images, depth and hidden bits for each group of lists | in the tests of `top-rdp`; the lists come from a fixed pseudo-random sequence in the same file |
+| Whole machine | the suites in the table above, run as programs | self-judging, or a frame digest | the test pool, by hash; not in the repository |
+
+There is no generator of processor vectors from an emulator. Such vectors
+would repeat the faults of that emulator, and the suite above has results from
+consoles for the same instructions. The renderer is another case: no list of
+console results exists for it, and the reference is the contract. To make the
+digests again, build the renderer's C core without its front ends, write the
+lists of the test to files with the test's own dump, run them from the same
+start memory, and take the digest over the same bytes.
 
 ## 6. Reference emulator candidates
 
@@ -459,3 +526,5 @@ exists; this list reserves the questions.
 21. ata4, *angrylion-rdp-plus*, README, <https://github.com/ata4/angrylion-rdp-plus>. Read 2026-12-23.
 22. n64dev, *cen64*, README, <https://github.com/n64dev/cen64>. Read 2026-12-23.
 23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23. Similarity-scan pin: `922368c71c05f7df145b3168c6f6c071b99d8cd5`.
+24. mupen64plus, *mupen64plus-core*, `data/mupen64plus.ini`, <https://github.com/mupen64plus/mupen64plus-core>, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`. Read 2026-12-24 for facts; no data was copied except for the hashes in section 2.16.
+25. SingleStepTests, *r3000*, <https://github.com/SingleStepTests/r3000>. README and list of repositories read 2026-12-24.

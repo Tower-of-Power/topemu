@@ -329,7 +329,7 @@ Bit 5 asks for a status answer and bit 6 for an interrupt.
 
 | Packet | Meaning |
 |---|---|
-| `00 ss` | accepted, `ss` = state: 01 ready, 03 playing, 05 stopped, 09 no disc |
+| `00 ss` | accepted, `ss` = state: 00 nothing moved the head yet (`single-source (Geartowns)`), 01 ready, 03 playing, 05 stopped, 09 no disc |
 | `01 ss` | refused |
 | `04`, `06`, `07`, `11`, `12` | seek, read, play, stop, pause finished |
 | `16` + `17` | one entry of the table of contents |

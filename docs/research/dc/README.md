@@ -38,8 +38,8 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Hitachi SH7091 (HD6417091), an SH-4 of the SH7750 group in a Sega-specific package. Little-endian on this board. | R3 ch. 1, R10 | `consensus` |
-| Clocks: CPU core 200 MHz, bus 100 MHz, peripheral module clock 50 MHz (the manual's frequency mode with ratios 1 : 1/2 : 1/4). | R1 s. 10, R3 ch. 2 | `recalled` (`official`) |
-| The exact crystal behind "200 MHz" is not fixed by the documents read: a 33.3333 MHz input multiplied by 6 is the usual statement. | R10 | `secondary`; unknown U-5280 |
+| Clocks, as printed: CPU core 200 MHz, bus 100 MHz, peripheral module clock 50 MHz (the manual's frequency mode with ratios 1 : 1/2 : 1/4). | R1 s. 10, R3 ch. 2 | `recalled` (`official`) |
+| The CPU core runs at 199.5 MHz ([ADR-0060](../../adr/0060-dreamcast-family.md) §2): a clock generator makes its input clock from a 13.5 MHz crystal, and the processor multiplies it by 6. | service manual (crystal), two measurements on consoles (rate) | `inferred`; U-5280 |
 | Two-way superscalar, five-stage pipeline; instructions are 16 bits; issue rate and latency per instruction are tabulated. | R2 s. 8 | `official` |
 | Register model: R0..R15 with R0..R7 banked twice (SR.RB), SR, SSR, SPC, GBR, VBR, SGR, DBR, MACH, MACL, PR, PC; FPU with FPSCR, FPUL and two banks of 16 single registers (FR / XF) that pair into 8 doubles (DR / XD) each; FPSCR.FR swaps the banks, FPSCR.SZ selects 64-bit FMOV, FPSCR.PR selects precision. | R1 s. 2, R2 s. 2 | `official` |
 | Vector instructions FIPR (4-element inner product) and FTRV (4x4 matrix by vector), and the approximations FSCA and FSRRA. The manual gives error bounds for the approximations, not bit patterns. | R2 s. 9 | `official`; exact results are unknown U-5201 (FSCA, FSRRA) and U-5205 (FIPR, FTRV, denormals) |
@@ -218,13 +218,13 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 
 1. Bit results of FSCA and FSRRA (U-5201); of FIPR, FTRV and denormal handling (U-5205); undefined FPU encodings (U-5202); the state after an exception raised while exceptions are blocked (U-5200); the SH7091's version register and its differences from the SH7750 (U-5203).
 2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5204).
-3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); floating colours with two volumes (U-5221); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
+3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
 4. Tile accelerator limits: illegal parameters and object-list overflow (U-5224), an undocumented object-list entry code (U-5225), the timing of the channel-2 and sort DMA (U-5226).
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).
 7. AICA envelope and filter curves and the ADPCM step rule beyond the register description (U-5252).
 8. The disc check command pair (U-5260), drive timing (U-5261), the status, mode and error reply blocks (U-5262).
 9. Whether a protocol-level Visual Memory is indistinguishable from the docked unit (U-5270); Maple frame timing and V-blank overrun (U-5271); the special controllers' condition formats (U-5272).
-10. Exact oscillators and the relation between the 200 MHz, 27 MHz and 33.8688 MHz clocks: three independent crystals are assumed (U-5280).
+10. The exact ratio of the clock generator that makes the processor clock (U-5280).
 11. Which boot ROM revisions to accept and their hashes (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).
 12. The modem line model and what a title needs from a network peer (U-5290, not filed yet: no code meets it).

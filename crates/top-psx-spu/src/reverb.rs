@@ -69,14 +69,14 @@ impl Area<'_> {
     fn read(&mut self, offset: u32) -> i32 {
         let at = self.at(offset);
         self.watch.check(at);
-        i32::from(self.memory[at as usize] as i16)
+        i32::from(self.memory.get(at as usize) as i16)
     }
 
     fn write(&mut self, offset: u32, value: i32) {
         if self.writes {
             let at = self.at(offset);
             self.watch.check(at);
-            self.memory[at as usize] = value as u16;
+            self.memory.set(at as usize, value as u16);
         }
     }
 }

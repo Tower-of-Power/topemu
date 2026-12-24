@@ -14,7 +14,7 @@ pub const ROWS: usize = 6;
 /// Keys per row.
 pub const COLUMNS: u8 = 8;
 
-/// The 48 keys of the membrane keyboard. The value is the key code,
+/// The 46 keys of the matrix on the membrane keyboard. The value is the key code,
 /// `row × 8 + column` (note 2). Positions 10 and 11 have no key. RESET
 /// is not in the matrix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,6 +69,56 @@ pub enum Key {
 }
 
 impl Key {
+    /// Every key, in the order of the codes.
+    pub const ALL: [Self; 46] = [
+        Self::Digit0,
+        Self::Digit1,
+        Self::Digit2,
+        Self::Digit3,
+        Self::Digit4,
+        Self::Digit5,
+        Self::Digit6,
+        Self::Digit7,
+        Self::Digit8,
+        Self::Digit9,
+        Self::Space,
+        Self::Question,
+        Self::L,
+        Self::P,
+        Self::Plus,
+        Self::W,
+        Self::E,
+        Self::R,
+        Self::T,
+        Self::U,
+        Self::I,
+        Self::O,
+        Self::Q,
+        Self::S,
+        Self::D,
+        Self::F,
+        Self::G,
+        Self::H,
+        Self::J,
+        Self::K,
+        Self::A,
+        Self::Z,
+        Self::X,
+        Self::C,
+        Self::V,
+        Self::B,
+        Self::M,
+        Self::Period,
+        Self::Minus,
+        Self::Multiply,
+        Self::Divide,
+        Self::Equals,
+        Self::Yes,
+        Self::No,
+        Self::Clear,
+        Self::Enter,
+    ];
+
     /// The key code.
     #[must_use]
     pub const fn code(self) -> u8 {

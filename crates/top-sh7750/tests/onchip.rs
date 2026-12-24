@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Interrupt controller and timer unit. The expected values come from the
-//! tables and descriptions of the ST40 system manual (crate reference 5).
+//! tables and descriptions of the ST40 system manual (crate reference 5) and,
+//! for the order of equal levels, from table 19.5 of the SH7750 manual (2).
 use top_sh7750::cpu::Cpu;
 use top_sh7750::exception::Interrupt;
 use top_sh7750::intc::{Intc, Request};
@@ -104,6 +105,8 @@ fn equal_levels_and_higher_levels() {
     }
     // The documented order, last one first: each new source takes over.
     for source in [
+        Interrupt::RefRovi,
+        Interrupt::RefRcmi,
         Interrupt::WdtIti,
         Interrupt::ScifTxi,
         Interrupt::ScifEri,
@@ -114,6 +117,10 @@ fn equal_levels_and_higher_levels() {
         Interrupt::Tuni2,
         Interrupt::Tuni1,
         Interrupt::Tuni0,
+        Interrupt::Dmae,
+        Interrupt::Dmte3,
+        Interrupt::Dmte0,
+        Interrupt::Gpio,
         Interrupt::Hudi,
     ] {
         intc.set_source(source, true);

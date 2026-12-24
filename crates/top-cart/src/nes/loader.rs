@@ -1801,6 +1801,7 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "UNL-Sachen-8259B" => (138, 0),
         "UNL-Sachen-8259C" => (139, 0),
         "UNL-Sachen-8259D" => (137, 0),
+        "UNL-Sachen-74LS374N" => (150, 0),
         "JALECO-JF-16" => (78, 1),
         "TAITO-TC0190" => (33, 0),
         "TAITO-TC0690" => (48, 0),

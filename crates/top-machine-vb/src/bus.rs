@@ -3,6 +3,7 @@
 //! (behaviours 2 to 5 of the crate header).
 
 use top_cart::vb::Pak;
+use top_state::MemId;
 use top_v810::{Beat, BusResult, Width};
 use top_vb::board::Board;
 use top_vb::map::{Region, WaitControl, decode, hardware_register};
@@ -19,8 +20,20 @@ pub const fn wait_clocks(region: Region, wait: WaitControl) -> u32 {
     0
 }
 
+/// The one memory of the unit at a path.
+const fn memory(unit: u8) -> MemId {
+    MemId {
+        path: [unit, 0, 0, 0],
+        key: 1,
+    }
+}
+
+const WORK_RAM: MemId = memory(0);
+const VIDEO_MEMORY: MemId = memory(2);
+/// Where a pak's battery RAM is saved.
+pub const PAK_RAM: MemId = memory(4);
+
 /// Everything the processor can address.
-#[derive(Clone, Debug)]
 pub struct Parts {
     pub vip: Vip,
     pub vsu: Vsu,
@@ -33,9 +46,9 @@ impl Parts {
     #[must_use]
     pub fn new(pak: Pak) -> Self {
         Self {
-            vip: Vip::new(),
+            vip: Vip::new(VIDEO_MEMORY),
             vsu: Vsu::new(),
-            board: Board::new(),
+            board: Board::new(WORK_RAM),
             pak,
         }
     }

@@ -1716,7 +1716,8 @@ impl OptionSet for A2600Session {
     fn value(&self, key: &str) -> Option<&str> {
         Some(match key {
             A2600_PALETTE_KEY => match self.settings.palette {
-                None => "auto",
+                // No choice stores PAL-M: it has no palette here.
+                None | Some(VideoStandard::PalM) => "auto",
                 Some(VideoStandard::Ntsc) => "ntsc",
                 Some(VideoStandard::Pal) => "pal",
                 Some(VideoStandard::Secam) => "secam",

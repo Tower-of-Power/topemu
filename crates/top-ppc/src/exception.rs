@@ -10,7 +10,7 @@
 //! 0x0400   ISI (instruction access)       the instruction
 //! 0x0500   external interrupt             next instruction
 //! 0x0600   alignment                      the instruction
-//! 0x0700   program                        the instruction
+//! 0x0700   program                        the instruction (note 1)
 //! 0x0800   floating-point unavailable     the instruction
 //! 0x0900   decrementer                    next instruction
 //! 0x0C00   system call                    next instruction
@@ -26,10 +26,17 @@
 //! only `ME`, `IP` and `ILE` (machine check also clears `ME`; a TLB miss
 //! sets `TGPR`), `LE` takes the value of `ILE`, and execution continues at
 //! the vector under the prefix chosen by `MSR[IP]`.
+//!
+//! Numbered notes:
+//!
+//! 1. An `MSR` write that sets `FE0` or `FE1` while `FPSCR[FEX]` is set
+//!    raises the program exception after it completes. `SRR0` then holds
+//!    the next instruction and `SRR1` bit 15 says so \[2] p. 6-30, table
+//!    6-16.
 
 use crate::reg::{Registers, msr};
 
-/// `SRR1` cause bits of the program exception (manual bits 11-14).
+/// `SRR1` cause bits of the program exception (manual bits 11-15).
 pub mod program {
     /// Enabled floating-point exception.
     pub const FLOATING_POINT: u32 = 0x0010_0000;
@@ -39,6 +46,8 @@ pub mod program {
     pub const PRIVILEGED: u32 = 0x0004_0000;
     /// Trap instruction.
     pub const TRAP: u32 = 0x0002_0000;
+    /// `SRR0` holds the instruction after the one that raised it (note 1).
+    pub const NEXT: u32 = 0x0001_0000;
 }
 
 /// `DSISR` bits of the DSI exception.
@@ -89,6 +98,8 @@ pub mod tlb_miss {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgramCause {
     FloatingPoint,
+    /// An `MSR` write enabled a pending floating-point condition (note 1).
+    PendingFloatingPoint,
     Illegal,
     Privileged,
     Trap,
@@ -219,6 +230,7 @@ impl Exception {
                 | Self::SystemCall
                 | Self::Trace
                 | Self::SystemManagement
+                | Self::Program(ProgramCause::PendingFloatingPoint)
         )
     }
 
@@ -229,6 +241,9 @@ impl Exception {
             Self::MachineCheck => machine_check::TEA,
             Self::Isi { srr1 } => srr1,
             Self::Program(ProgramCause::FloatingPoint) => program::FLOATING_POINT,
+            Self::Program(ProgramCause::PendingFloatingPoint) => {
+                program::FLOATING_POINT | program::NEXT
+            }
             Self::Program(ProgramCause::Illegal) => program::ILLEGAL,
             Self::Program(ProgramCause::Privileged) => program::PRIVILEGED,
             Self::Program(ProgramCause::Trap) => program::TRAP,

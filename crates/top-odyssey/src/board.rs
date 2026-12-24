@@ -75,12 +75,19 @@ pub struct Line {
 }
 
 /// The capacitors on one player's position controls.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Position {
     #[id(1)]
     pub horizontal: Lag,
     #[id(2)]
     pub vertical: Lag,
+}
+
+impl Position {
+    pub const DISCHARGED: Self = Self {
+        horizontal: Lag::DISCHARGED,
+        vertical: Lag::DISCHARGED,
+    };
 }
 
 /// The master board with everything plugged into it.
@@ -133,11 +140,7 @@ impl Board {
         let player = |index: usize| sized(trimmers.player_width[index], trimmers.player_height);
         Some(Self {
             run,
-            timing: SyncTiming {
-                h_sync_width: params.h_sync_width,
-                v_sync_width: params.v_sync_width,
-                ..SyncTiming::nominal(lock)
-            },
+            timing: run.timing(lock)?,
             beam: Beam::COLD,
             spots: [
                 player(0),
@@ -153,7 +156,7 @@ impl Board {
             panel: ConsolePanel::CENTRED,
             links: LinkSet::EMPTY,
             rifle: Rifle::DETACHED,
-            positions: [Position::default(); 2],
+            positions: [Position::DISCHARGED; 2],
         })
     }
 
@@ -269,19 +272,6 @@ impl Board {
                 self.panel.wall_mv(&params.controls)
             };
         self.spots[SpotId::Wall.index()].v_control_mv = params.controls.wall_vertical_mv;
-        self.spots[SpotId::Wall.index()].height_ticks =
-            if wiring.flags & flag::WALL_HEIGHT_BIAS != 0 {
-                params.trimmers.wall_short_height
-            } else {
-                params.trimmers.wall_height
-            };
-        self.spots[SpotId::Wall.index()].width_ticks = if wiring.flags & flag::WALL_WIDTH_BIAS != 0
-        {
-            params.trimmers.wall_thin_width
-        } else {
-            params.trimmers.wall_width
-        };
-
         let (target, tau) = match wiring.ball_source {
             BallSource::Open => (
                 0,
@@ -310,15 +300,41 @@ impl Board {
         );
         self.ball.vertical.step(target, dt, tau);
 
-        let trimmers = &params.trimmers;
+        self.size_spots();
         let ball = &mut self.spots[SpotId::Ball.index()];
-        (ball.width_ticks, ball.height_ticks) = if wiring.flags & flag::RIFLE_POWERED != 0 {
+        ball.h_control_mv = self.ball.horizontal.millivolts();
+        ball.v_control_mv = self.ball.vertical.millivolts();
+    }
+
+    /// Set the lengths of the size one-shots that the card can change. They
+    /// follow from the board run and the links alone.
+    pub fn size_spots(&mut self) {
+        let wiring = self.wiring();
+        let Some(params) = self.run.params() else {
+            return;
+        };
+        if !wiring.powered {
+            return;
+        }
+        let linked = |mask| wiring.flags & mask != 0;
+        let trimmers = &params.trimmers;
+        let wall = &mut self.spots[SpotId::Wall.index()];
+        wall.height_ticks = if linked(flag::WALL_HEIGHT_BIAS) {
+            trimmers.wall_short_height
+        } else {
+            trimmers.wall_height
+        };
+        wall.width_ticks = if linked(flag::WALL_WIDTH_BIAS) {
+            trimmers.wall_thin_width
+        } else {
+            trimmers.wall_width
+        };
+        let ball = &mut self.spots[SpotId::Ball.index()];
+        (ball.width_ticks, ball.height_ticks) = if linked(flag::RIFLE_POWERED) {
             (trimmers.target_width, trimmers.target_height)
         } else {
             (trimmers.ball_width, trimmers.ball_height)
         };
-        ball.h_control_mv = self.ball.horizontal.millivolts();
-        ball.v_control_mv = self.ball.vertical.millivolts();
     }
 
     /// Spot mask of the players holding RESET.

@@ -252,10 +252,12 @@ pub(super) mod family {
             Family::Atari5200,
             Family::ColecoVision,
             Family::Atari8Bit,
+            Family::Odyssey2,
             Family::PcEngine,
             Family::SuperGrafx,
             Family::GameBoyAdvance,
             Family::Jaguar,
+            Family::Gamecom,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

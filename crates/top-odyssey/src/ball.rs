@@ -47,7 +47,7 @@ use crate::{derived, timing::rc_ticks};
 const NANOVOLTS_PER_MILLIVOLT: i64 = 1_000_000;
 
 /// A capacitor voltage that follows a target through a resistance.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Lag {
     #[id(1)]
     nanovolts: i64,
@@ -70,6 +70,13 @@ impl Lag {
     pub fn millivolts(self) -> u16 {
         let mv = (self.nanovolts / NANOVOLTS_PER_MILLIVOLT).clamp(0, i64::from(u16::MAX));
         u16::try_from(mv).unwrap_or(u16::MAX)
+    }
+
+    /// Whether the voltage can stand on a capacitor of this console, which
+    /// has no supply above 6.2 V.
+    #[must_use]
+    pub const fn is_plausible(self) -> bool {
+        self.nanovolts >= 0 && self.nanovolts <= 7_000 * NANOVOLTS_PER_MILLIVOLT
     }
 
     /// Advance by `dt_ticks` toward `target_mv` with time constant
@@ -251,7 +258,7 @@ fn node(branches: &[(u16, u64)]) -> (u16, u64) {
 }
 
 /// The two capacitor voltages of the ball.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct BallDrive {
     #[id(1)]
     pub horizontal: Lag,

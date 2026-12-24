@@ -30,12 +30,18 @@
 //!    width \[1, `ENTER`, `LEAVE`].
 //! 6. ENTER, PUSHA and POPA check the pages of all their slots before the
 //!    first transfer, because the instruction starts again after a page fault
-//!    (inferred, U-4733). A limit fault still comes at its slot.
+//!    (inferred, U-4733). A limit fault still comes at its slot. ENTER also
+//!    faults where a write at the final stack pointer would cause a page
+//!    fault \[3]. Here that write is one byte, as in the limit check (inferred,
+//!    U-4733).
 //!
 //! Segment loads use the spine's real-mode path.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986), chapter 17.
 //! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
+//! \[3] Intel, *64 and IA-32 Architectures Software Developer's Manual*,
+//! volume 2, `ENTER`; stage 1Ah of `barotto/test386.asm` at revision
+//! `cfd052d` expects the same.
 
 use top_x86::Width;
 
@@ -46,6 +52,7 @@ use crate::decode::Place;
 use crate::exception::Exception;
 use crate::regs::{CR0_PG, RF, Seg, VM, gpr, merge_flags, popf_writable};
 use crate::table::Map;
+use crate::timing::Case;
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn stack(&mut self) -> Checked<()> {
@@ -241,6 +248,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         let mask = self.stack_mask();
         let old_frame = self.registers.gpr[gpr::EBP];
         let level = u32::from(self.instruction.second % 32);
+        self.units = level.saturating_sub(1);
+        self.case = match level {
+            0 => Case::Usual,
+            1 => Case::FirstLevel,
+            _ => Case::Nested,
+        };
         let top = self.stack_pointer();
         let push = move |n| (top.wrapping_sub(n * width.bytes()), Intent::Write);
         let copies = (1..level).flat_map(|n| {
@@ -248,7 +261,11 @@ impl<B: Bus> Execution<'_, '_, B> {
             [(source, Intent::Read), push(n + 1)]
         });
         let last = (level != 0).then(|| push(level + 1));
-        self.check_pages([push(1)].into_iter().chain(copies).chain(last), width)?;
+        let pushed = push(if level == 0 { 1 } else { level + 1 }).0;
+        let end = pushed.wrapping_sub(self.instruction.immediate);
+        let slots = [push(1)].into_iter().chain(copies).chain(last);
+        self.check_pages(slots, width)?;
+        self.check_pages([(end, Intent::Write)], Width::Byte)?;
         let (slot, frame) = self.push_slot(top, width)?;
         self.store(slot, old_frame, width);
         let mut pointer = frame;
@@ -267,7 +284,6 @@ impl<B: Bus> Execution<'_, '_, B> {
             pointer = after;
         }
         let after = pointer.wrapping_sub(self.instruction.immediate) & mask;
-        // The limit counts here, not the page (`inferred`, U-4733).
         self.registers.linear(Seg::Ss, after, 1, Intent::Write)?;
         let new_frame = self.joined_stack_pointer(frame);
         self.registers.set_general(gpr::EBP as u8, width, new_frame);

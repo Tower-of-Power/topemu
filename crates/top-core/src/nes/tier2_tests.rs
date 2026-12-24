@@ -2512,8 +2512,8 @@ board_case!(
             write(cart, 0x8000, index);
             write(cart, 0xa000, value);
         }
-        // Odd addresses and $C000 have no register.
-        for addr in [0x8001, 0xa001, 0xc000, 0xe001] {
+        // Odd addresses have no register.
+        for addr in [0x8001, 0xa001, 0xc001, 0xe001] {
             write(cart, addr, 1);
         }
         assert_prg_pages(cart, [5, 6, 14, 15]);
@@ -2525,6 +2525,29 @@ board_case!(
         assert_eq!(cart.mirroring(), Mirroring::Vertical);
         write(cart, 0xe000, 1);
         assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_112_chr_bank_extension,
+    (112, 0, 8, 64, 0, 0),
+    |cart| {
+        let low = [10, 20, 30, 31, 32, 33];
+        for (index, value) in (2..).zip(low) {
+            write(cart, 0x8000, index);
+            write(cart, 0xa000, value);
+        }
+        let chr = [0, 0x800, 0x1000, 0x1400, 0x1800, 0x1c00];
+        // Each upper bit reaches one 1 KiB window. The lower bits do nothing.
+        for (value, window) in [(0x1f, 2), (0x20, 3), (0x40, 4), (0x80, 5)] {
+            write(cart, 0xdffe, value);
+            let NesBoard::Tier2(board) = &*cart else {
+                panic!("mapper 112 is a tier-2 board");
+            };
+            let mut pages = low.map(u16::from);
+            pages[window] += 256;
+            assert_eq!(chr.map(|addr| board.mapped_chr_page(addr)), pages.map(Some));
+        }
     }
 );
 
@@ -2541,6 +2564,12 @@ board_case!(
     |cart| {
         mmc3_banks(cart, [2, 4, 0x86, 7, 8, 9, 5, 6]);
         assert_prg_pages(cart, [5, 6, 62, 63]);
+        // All MMC3 CHR bank bits count at power-on and after a write to $6001.
+        assert_eq!(first_chr_page(cart), Some(2));
+        ga23c(cart, [0, 0, 0, 0]);
+        assert_eq!(first_chr_page(cart), Some(0));
+        write(cart, 0x6001, 0);
+        assert_eq!(first_chr_page(cart), Some(2));
         // 128 KiB PRG-ROM at 640 KiB, and 128 KiB CHR-ROM at 384 KiB.
         ga23c(cart, [0x80, 0x50, 0x1e, 0x30]);
         assert_prg_pages(cart, [85, 86, 94, 95]);
@@ -2568,6 +2597,7 @@ board_case!(
         assert_prg_pages(cart, [21, 22, 30, 31]);
         cart.reset_m2_only();
         assert_prg_pages(cart, [5, 6, 62, 63]);
+        assert_eq!(first_chr_page(cart), Some(2));
         write(cart, 0x6000, 0);
         write(cart, 0x6000, 0x40);
         assert_prg_pages(cart, [69, 70, 126, 127]);
@@ -2631,6 +2661,23 @@ board_case!(
             write(cart, data, mode + 10);
             assert_prg(cart, 0x8001, mode + 10);
         }
+    }
+);
+
+board_case!(
+    mapper_215_mode_4_interrupt_registers,
+    (215, 0, 16, 32, 0, 0),
+    |cart| {
+        write(cart, 0x5007, 4);
+        // $C001 is the latch and $A001 the reload.
+        write(cart, 0xc001, 2);
+        write(cart, 0xa001, 0);
+        write(cart, 0xe001, 0);
+        let requests = [(); 3].map(|()| {
+            clock_a12(cart);
+            cart.irq_asserted()
+        });
+        assert_eq!(requests, [false, false, true]);
     }
 );
 

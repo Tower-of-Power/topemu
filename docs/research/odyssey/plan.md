@@ -205,7 +205,7 @@ An open one is marked KERNEL-GAP for the guardian.
   and a hash. The Odyssey needs a built-in catalogue entry (card number
   and board profile) that launches with no file, and an identity made of
   the profile and the link set.
-- **K2, decided (#3092, ADR-0047 §4): one nominal master and an empty
+- **K2, done in T9 (#3092, ADR-0047 §4): one nominal master and an empty
   processor list.** The text below is the original request.
   `ResourceTable::exact` asserts at least one master, and the run loop,
   the debugger and the profiler assume a processor. The Odyssey has none.
@@ -223,8 +223,8 @@ An open one is marked KERNEL-GAP for the guardian.
   code per level.** The original request was: a
   new `SourceId`, a pixel code of three levels, lines whose spans are
   given in ticks with no dot clock, and (free profile) fields whose
-  length is not a whole number of lines. It still needs
-  step 2 of ADR-0063 (`PixelLayout`, `Light`) on `main`.
+  length is not a whole number of lines. Done in T5 with
+  `SourceId::OdysseySummer`.
 - **K5, decided (ADR-0047 §2): `DomainId::Md`.** The question was: reuse of the existing reference
   grid (D4) or a new `DomainId`; either way a number from the guardian.
 - **K6, KERNEL-GAP: a light probe for light guns that see light.** The

@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/video/regs.rs)"
 
 **How it could be settled** — A test program that reads port 0x02 and counts interrupts per second for several values of the three ports on each chip.
 
-**Current implementation choice** — `Registers::lines_per_frame` returns the programmed last line plus one and the board still runs 159 lines. Applying the register as the reference does belongs to the beam ticket. Port `0x18` is not modelled.
+**Current implementation choice** — The board applies port `0x16` as the reference does, starting at 158 on every model, with the same blank picture for a last line of 255 or below 144. Port `0x18` is not modelled.

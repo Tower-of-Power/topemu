@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-pub(crate) mod anaglyph;
 mod mars;
+mod odyssey2;
+pub(crate) mod stereo;
+mod stic;
 mod ti;
 pub(crate) use mars::MarsPicture;
+pub(crate) use odyssey2::ODYSSEY2_RGBI;
+pub(crate) use stic::STIC_NTSC;
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
@@ -371,6 +375,11 @@ impl Surface {
 
     pub(crate) fn set_active_area(&mut self, area: Option<(core::ops::Range<u16>, u16)>) {
         self.active = area.map(|(x, height)| (usize::from(x.start)..usize::from(x.end), 0..height));
+    }
+
+    /// Show only a rectangle, in ticks and raster rows.
+    pub(crate) fn set_rectangle(&mut self, ticks: Range<usize>, rows: Range<u16>) {
+        self.active = Some((ticks, rows));
     }
 
     pub(crate) fn set_sms_border(&mut self, active_height: u16, pal: bool) {

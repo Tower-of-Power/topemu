@@ -23,6 +23,11 @@ pub trait Source {
     ///
     /// The fault that the fetch raised.
     fn next(&mut self) -> Result<u8, Self::Fault>;
+
+    /// The bytes since the last call are a component: a prefix, an opcode,
+    /// `ModRM` or `SIB` byte, a displacement or an immediate. The decoder takes a
+    /// clock for each.
+    fn component(&mut self) {}
 }
 
 /// Why decoding stopped.
@@ -81,6 +86,13 @@ pub struct Address {
 }
 
 impl Address {
+    /// Two registers in an address take one more clock (rule 1 of
+    /// [`crate::timing`]).
+    #[must_use]
+    pub const fn two_registers(&self) -> bool {
+        self.base.is_some() && self.index.is_some()
+    }
+
     /// Offset inside the segment.
     #[must_use]
     pub const fn offset(&self, registers: &[u32; 8]) -> u32 {
@@ -169,6 +181,13 @@ struct Reader<'a, S: Source> {
 }
 
 impl<S: Source> Reader<'_, S> {
+    /// A byte that is a component.
+    fn part(&mut self) -> Result<u8, Stop<S::Fault>> {
+        let byte = self.byte()?;
+        self.source.component();
+        Ok(byte)
+    }
+
     fn byte(&mut self) -> Result<u8, Stop<S::Fault>> {
         if self.length == MAX_LENGTH {
             return Err(Stop::TooLong);
@@ -202,6 +221,9 @@ impl<S: Source> Reader<'_, S> {
             Disp16::Byte => self.signed()?,
             Disp16::Word => u32::from(self.word()?),
         };
+        if form.disp != Disp16::None {
+            self.source.component();
+        }
         Ok(Address {
             base: match form.base {
                 Base16::None => None,
@@ -226,7 +248,7 @@ impl<S: Source> Reader<'_, S> {
         const EBP: u8 = gpr::EBP as u8;
         let (mut base, mut index, mut scale) = (Some(rm), None, 0);
         if rm == ESP {
-            let sib = self.byte()?;
+            let sib = self.part()?;
             base = Some(sib & 7);
             scale = sib >> 6;
             let field = (sib >> 3) & 7;
@@ -245,6 +267,9 @@ impl<S: Source> Reader<'_, S> {
             1 => self.signed()?,
             _ => self.sized(true)?,
         };
+        if mode != 0 || absolute {
+            self.source.component();
+        }
         Ok(Address {
             base,
             index,
@@ -272,7 +297,7 @@ impl<S: Source> Reader<'_, S> {
 pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<S::Fault>> {
     let mut reader = Reader { source, length: 0 };
     let mut prefixes = Prefixes::default();
-    let mut opcode = reader.byte()?;
+    let mut opcode = reader.part()?;
     while form(Map::One, opcode) == Form::Prefix {
         match opcode {
             0x26 => prefixes.segment = Some(Seg::Es),
@@ -287,12 +312,12 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
             0xf2 => prefixes.repeat = Some(Repeat::NotEqual),
             _ => prefixes.repeat = Some(Repeat::Equal),
         }
-        opcode = reader.byte()?;
+        opcode = reader.part()?;
     }
     let mut map = Map::One;
     if form(map, opcode) == Form::Escape {
         map = Map::Two;
-        opcode = reader.byte()?;
+        opcode = reader.part()?;
     }
     let operand32 = big != prefixes.operand;
     let address32 = big != prefixes.address;
@@ -315,7 +340,7 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         return Err(Stop::Undefined);
     }
     let modrm_byte = if has_modrm {
-        Some(reader.byte()?)
+        Some(reader.part()?)
     } else {
         None
     };
@@ -351,6 +376,7 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         None => None,
     };
 
+    let before = reader.length;
     let test = field < 2;
     let mut second = 0;
     let immediate = match form {
@@ -362,7 +388,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         Form::Offset => reader.sized(address32)?,
         Form::Rel8 => reader.signed()?,
         Form::Enter => {
+            // The data sheet calls the frame size a displacement.
             let frame = reader.word()?;
+            reader.source.component();
             second = u16::from(reader.byte()?);
             u32::from(frame)
         }
@@ -373,6 +401,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         }
         _ => 0,
     };
+    if reader.length != before {
+        reader.source.component();
+    }
     Ok(Instruction {
         prefixes,
         map,
@@ -393,7 +424,8 @@ mod lengths;
 mod tests {
     use super::*;
 
-    struct Bytes<'a>(&'a [u8]);
+    /// The bytes that are left, and the components so far.
+    struct Bytes<'a>(&'a [u8], u8);
 
     impl Source for Bytes<'_> {
         type Fault = ();
@@ -403,10 +435,14 @@ mod tests {
             self.0 = rest;
             Ok(*first)
         }
+
+        fn component(&mut self) {
+            self.1 += 1;
+        }
     }
 
     pub(super) fn run(bytes: &[u8], big: bool) -> Result<Instruction, Stop<()>> {
-        let mut source = Bytes(bytes);
+        let mut source = Bytes(bytes, 0);
         let result = decode(&mut source, big);
         if let Ok(instruction) = &result {
             assert_eq!(
@@ -432,6 +468,28 @@ mod tests {
         assert_eq!((i.immediate, i.length), (0x0201, 4));
         let i = run(&[0x67, 0xa0, 1, 2], true).unwrap();
         assert_eq!((i.immediate, i.address32), (0x0201, false));
+    }
+
+    #[test]
+    fn whole_displacements_and_immediates_are_one_component() {
+        for (code, big, components) in [
+            (&[0x90][..], false, 1),
+            (&[0x0f, 0xb6, 0xc3], false, 3),
+            // ADD word ES:[100h], 1234h
+            (&[0x26, 0x81, 0x06, 0, 1, 0x34, 0x12], false, 5),
+            // MOV EAX, [ESP], [ESP+4] and [disp32]
+            (&[0x8b, 0x04, 0x24], true, 3),
+            (&[0x8b, 0x44, 0x24, 4], true, 4),
+            (&[0x8b, 0x05, 0, 0, 0, 0], true, 3),
+            // MOV AL, [offset]; CALL far; ENTER
+            (&[0xa0, 0, 0], false, 2),
+            (&[0x9a, 0, 0, 0, 0], false, 2),
+            (&[0xc8, 0, 0, 1], false, 3),
+        ] {
+            let mut source = Bytes(code, 0);
+            decode(&mut source, big).unwrap();
+            assert_eq!(source.1, components);
+        }
     }
 
     #[test]

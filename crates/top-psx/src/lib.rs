@@ -81,5 +81,5 @@ pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Re
 pub use pad::DigitalPad;
 pub use sio0::ControllerPort;
 pub use sio1::SerialPort;
-pub use sockets::FrontSockets;
+pub use sockets::{FrontLines, FrontSockets};
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

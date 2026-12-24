@@ -7,8 +7,41 @@ use super::{
     MapDescription, MapError, RamRange, RomSegment, Width,
     cfg::{self, CfgError},
     image_words,
-    rom::{BANKED, Intellicart, NARROW, READ, RomError, WRITE, checksum},
+    rom::{
+        BANKED, Banks, HOME_BANKS, Intellicart, NARROW, READ, RomError, WRITE, checksum,
+        select_bank,
+    },
 };
+
+/// A board around a container.
+struct Memory {
+    windows: Intellicart,
+    store: Vec<u16>,
+    banks: Banks,
+}
+
+impl Memory {
+    fn load(file: &[u8]) -> Self {
+        let windows = Intellicart::parse(file).unwrap();
+        Self {
+            store: windows.image().to_vec(),
+            windows,
+            banks: HOME_BANKS,
+        }
+    }
+
+    fn read(&self, address: u16) -> Option<u16> {
+        let slot = self.windows.read_slot(&self.banks, address)?;
+        Some(self.store[usize::from(slot)])
+    }
+
+    fn write(&mut self, address: u16, data: u16) {
+        select_bank(&mut self.banks, address, data);
+        if let Some((slot, mask)) = self.windows.write_slot(&self.banks, address) {
+            self.store[usize::from(slot)] = data & mask;
+        }
+    }
+}
 
 #[test]
 fn plain_images_are_big_endian_words() {
@@ -162,7 +195,7 @@ fn a_container_opens_its_windows() {
             pages: (0, 7),
         },
     ];
-    let mut memory = Intellicart::parse(&container(&[(0x50, words)], &windows)).unwrap();
+    let mut memory = Memory::load(&container(&[(0x50, words)], &windows));
     assert_eq!(memory.read(0x50ff), Some(0xff));
     // The second page was loaded but its window is closed.
     assert_eq!(memory.read(0x5100), None);
@@ -191,7 +224,8 @@ fn bank_selects_move_a_window_over_the_store() {
         (0x00, page(4)),
     ];
     let file = container(&segments, &[banked(10), banked(11)]);
-    let mut memory = Intellicart::parse(&file).unwrap();
+    let mut memory = Memory::load(&file);
+    assert!(!memory.windows.writable());
     assert_eq!(memory.read(0x5000), Some(1));
     assert_eq!(memory.read(0x5800), Some(2));
     // $45: the range at $5000. Only the low byte counts.

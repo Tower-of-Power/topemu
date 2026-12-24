@@ -1,0 +1,13 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# PlayStation (ADR-0053 §3): board, processor, geometry engine, motion decoder,
+# graphics and sound chips, CD controller, front ports, pad and serial port.
+50584244 1 bdea15292dc5e78d
+50584350 1 47d50eb3c63400a5
+50584754 1 f8d7db13bf9bb42e
+50584d44 1 51450f631a1e7f93
+50584750 1 a3c1831b9fe53c2f
+50585350 1 7c8283ae6841e2b3
+50584344 1 f3f7d9b3a3d05c1f
+50584650 1 154a5c7e42d464a7
+50585044 1 1baf54f3de6fba53
+50585352 1 faffc9e33eab4b38

@@ -8,27 +8,17 @@
 //! entry points (ticket G-03), so the errors of a wrong parameter name are theirs.
 //!
 //! Not here, because they do more than store: matrix mode and stacks (G-02), vertex arrays
-//! and their enables (G-04), lights and materials (G-07; so [`Context::color`] does not feed
-//! the material yet), texture parameters (G-17) and the texture environment (G-19).
+//! and their enables (G-04), lights and materials ([`crate::light`]), texture
+//! parameters ([`crate::texture`]) and the texture environment ([`crate::environment`]).
 
 use crate::consts::{TEXTURE0, blend, capability, face, fog, func, hint, hint_target};
 use crate::consts::{error, logic_op, pixel_store, shade, stencil_op};
 use crate::limits::{CLIP_PLANES, LIGHTS, STENCIL_MASK, TEXTURE_UNITS};
-use crate::real;
-use crate::state::{Context, F, F_ONE, F_ZERO};
+use crate::real::{self, clamp01};
+use crate::state::{Context, F};
 
 /// The outcome of checking one call; the error is one of [`crate::consts::error`].
 type Checked<T = ()> = Result<T, u32>;
-
-/// `value` clamped to [0, 1]; a NaN becomes 0 (crate header, rule 8).
-fn clamp01(value: F) -> F {
-    if real::is_positive(value) {
-        // Positive singles order as their bit patterns do.
-        value.min(F_ONE)
-    } else {
-        F_ZERO
-    }
-}
 
 /// `value` when it is greater than zero.
 fn positive(value: F) -> Checked<F> {
@@ -89,7 +79,7 @@ fn rectangle(x: i32, y: i32, width: i32, height: i32) -> Checked<[i32; 4]> {
 }
 
 /// Index `value - first` when it is below `count`.
-fn index(value: u32, first: u32, count: usize) -> Option<usize> {
+pub(crate) fn index(value: u32, first: u32, count: usize) -> Option<usize> {
     let n = usize::try_from(value.checked_sub(first)?).ok()?;
     (n < count).then_some(n)
 }
@@ -166,6 +156,7 @@ impl Context {
             Some(flag) => *flag = on,
             None => self.record_error(error::INVALID_ENUM),
         }
+        self.track_color();
     }
 
     /// `glIsEnabled` for the capabilities of [`Context::set_enabled`]; an unknown name is
@@ -181,6 +172,7 @@ impl Context {
     /// `glColor4`. Not clamped (§2.7).
     pub fn color(&mut self, rgba: [F; 4]) {
         self.current.color = rgba;
+        self.track_color();
     }
 
     /// `glNormal3`.

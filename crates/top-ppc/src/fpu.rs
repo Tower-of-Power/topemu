@@ -21,8 +21,8 @@
 //! 3. The program exception is taken when the instruction itself raises an
 //!    enabled condition, or when an `FPSCR` move leaves `FEX` set, and
 //!    `MSR[FE0]` or `MSR[FE1]` is set. All enabled modes are precise.
-//!    An `MSR` write that enables an already pending condition does not
-//!    raise it yet.
+//!    An `MSR` write that enables a pending condition raises it too
+//!    (`exception` header, note 1).
 //! 4. The architecture leaves the upper half of `frD` undefined after
 //!    `mffs`, `fctiw` and `fctiwz`, and `FPRF` after the last two. The
 //!    half is `0xFFF8_0000`, as in the reference emulator \[7], and `FPRF`
@@ -30,8 +30,12 @@
 //! 5. While `FPSCR[NI]` is set a denormal result is replaced by a zero of
 //!    the same sign \[1] p. 2-24. The status bits stay those of the denormal
 //!    result, and denormal operands are used as they are (U-5012).
-//! 6. `fres` and `frsqrte` need the estimate tables of the 603 and are
-//!    reported as not implemented (U-5013).
+//! 6. `fres` and `frsqrte` deliver the rounded quotient, as the reference
+//!    emulator does \[7]. That is inside the error the architecture allows,
+//!    1/256 and 1/32 \[2] p. 8-79, 8-82, and is not what the 603 returns,
+//!    whose tables are not published (U-5013). The special operands and the
+//!    conditions raised follow \[2]; neither sets `XX`. `FR` and `FI` are
+//!    undefined there and are cleared here.
 //! 7. `lfs` and `stfs` move bits between the formats without rounding and
 //!    without exceptions. `stfs` of a magnitude below 2^-149 is undefined;
 //!    a signed zero is stored \[2] app. D.6, D.7.
@@ -48,7 +52,7 @@ use top_softfloat::{Class, Env, F32, F64, Flags, Float, Rounding, ToInt};
 use crate::bus::{Bus, Size};
 use crate::decode::{Insn, Op};
 use crate::exception::{Exception, Fault, ProgramCause, alignment};
-use crate::exec::Cpu;
+use crate::exec::{Cpu, Flow};
 use crate::mmu::bat_lookup;
 use crate::reg::{cr, fpscr as bit, msr};
 
@@ -88,6 +92,22 @@ const fn enabled(raised: u32, fpscr: u32) -> u32 {
 
 /// Upper half that `mffs` and the conversions to integer leave (note 4).
 const UPPER_HALF: u64 = 0xFFF8_0000 << 32;
+
+/// 1.0 in binary64.
+const ONE: u64 = 0x3FF0_0000_0000_0000;
+
+/// `FPSCR` with `VX` and `FEX` computed from the other bits and the
+/// reserved bit clear.
+pub(crate) const fn summarised(fpscr: u32) -> u32 {
+    let fpscr = fpscr & bit::IMPLEMENTED;
+    let vx = if fpscr & bit::ANY_VX != 0 { bit::VX } else { 0 };
+    let fex = if enabled(fpscr & bit::EXCEPTIONS, fpscr) != 0 {
+        bit::FEX
+    } else {
+        0
+    };
+    fpscr | vx | fex
+}
 
 /// `FPRF` code of a result.
 fn result_class<F: Float>(x: F) -> u32 {
@@ -141,10 +161,10 @@ pub const fn narrow_bits(double: u64) -> u32 {
 }
 
 impl Cpu {
-    /// Execute a floating-point instruction with `MSR[FP]` set. Returns
-    /// `false`, with nothing changed, for one that is not implemented.
+    /// Execute a floating-point instruction with `MSR[FP]` set, or its next
+    /// part.
     #[allow(clippy::too_many_lines, reason = "one arm per instruction")]
-    pub(crate) fn float<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn) -> Result<bool, Fault> {
+    pub(crate) fn float<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn) -> Result<Flow, Fault> {
         use Op as O;
         let register = |field: usize| F64(self.reg.fpr[field]);
         let (a, b, c) = (register(i.a()), register(i.b()), register(i.c()));
@@ -160,9 +180,12 @@ impl Cpu {
                 if self.misaligned_float(ea, size) {
                     return Err(refused.into());
                 }
-                let value = self
+                let Some(value) = self
                     .load_wide(bus, ea, size)
-                    .map_err(|fault| fault.or_direct_store(refused))?;
+                    .map_err(|fault| fault.or_direct_store(refused))?
+                else {
+                    return Ok(Flow::Continues);
+                };
                 self.reg.fpr[i.d()] = if double {
                     value
                 } else {
@@ -194,8 +217,12 @@ impl Cpu {
                 if self.misaligned_float(ea, size) {
                     return Err(refused.into());
                 }
-                self.store_wide(bus, ea, size, value)
+                let done = self
+                    .store_wide(bus, ea, size, value)
                     .map_err(|fault| fault.or_direct_store(refused))?;
+                if !done {
+                    return Ok(Flow::Continues);
+                }
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
@@ -223,6 +250,11 @@ impl Cpu {
                     matches!(op, O::Fmsubs | O::Fnmsubs),
                     matches!(op, O::Fnmadds | O::Fnmsubs),
                 )?;
+            }
+            O::Fres => self.estimate::<F32>(i, b, Flags::NONE)?,
+            O::Frsqrte => {
+                let (root, flags) = env.sqrt::<F64, F64>(b);
+                self.estimate::<F64>(i, root, flags)?;
             }
             O::Fctiw | O::Fctiwz => {
                 let env = if op == O::Fctiwz {
@@ -310,9 +342,9 @@ impl Cpu {
                 }
                 self.finish(i, self.reg.fpscr & bit::FEX != 0)?;
             }
-            _ => return Ok(false),
+            _ => return Ok(Flow::Unimplemented),
         }
-        Ok(true)
+        Ok(Flow::Next)
     }
 
     const fn float_env(&self) -> Env {
@@ -362,6 +394,23 @@ impl Cpu {
         )
     }
 
+    /// `1 / divisor` as an estimate (note 6), after an operation that
+    /// reported `before`.
+    fn estimate<D: Float>(
+        &mut self,
+        i: Insn,
+        divisor: F64,
+        before: Flags,
+    ) -> Result<(), Exception> {
+        const REPORTED: Flags = Flags::OVERFLOW
+            .union(Flags::UNDERFLOW)
+            .union(Flags::DIVIDE_BY_ZERO)
+            .union(Flags::INVALID_SIGNALLING)
+            .union(Flags::INVALID_SQRT);
+        let (value, flags) = self.float_env().div::<F64, D>(F64(ONE), divisor);
+        self.deliver(i, (value, before.union(flags).intersection(REPORTED)))
+    }
+
     /// Write an arithmetic result with its status (note 2).
     fn deliver<D: Float>(&mut self, i: Insn, (value, flags): (D, Flags)) -> Result<(), Exception> {
         let raised = self.raise(flags);
@@ -407,16 +456,8 @@ impl Cpu {
         self.summarise();
     }
 
-    /// Recompute `VX` and `FEX`.
     fn summarise(&mut self) {
-        let fpscr = self.reg.fpscr & !(bit::VX | bit::FEX);
-        let vx = if fpscr & bit::ANY_VX != 0 { bit::VX } else { 0 };
-        let fex = if enabled(fpscr & bit::EXCEPTIONS, fpscr) != 0 {
-            bit::FEX
-        } else {
-            0
-        };
-        self.reg.fpscr = fpscr | vx | fex;
+        self.reg.fpscr = summarised(self.reg.fpscr);
     }
 
     /// Record form, then the exception.

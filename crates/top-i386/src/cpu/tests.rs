@@ -758,3 +758,52 @@ fn general_detect_guards_the_debug_registers() {
     m.runs(&[I, I, DEBUG]);
     assert_eq!(m.cpu.registers.dr7, 0);
 }
+
+/// Clocks of a step.
+fn clocks(m: &mut Machine) -> u32 {
+    let mut port = Port::new(&mut m.ram);
+    m.cpu.step(&mut port, m.line);
+    port.clock()
+}
+
+#[test]
+fn clocks_of_a_real_mode_entry() {
+    for (code, line, count) in [
+        (&[0xcd, 0x40][..], false, 37),
+        (&[0xcc], false, 33),
+        (&[0xf1], false, 33),
+        (&[0xce], false, 35),
+        // BOUND AX, [0]: the reads of the bounds are in the count.
+        (&[0x62, 0x06, 0, 0], false, 44),
+        // The acknowledge cycles come before the entry.
+        (NOPS, true, 8 + 33),
+        // An undefined opcode.
+        (&[0x0f, 0xff], false, 33),
+    ] {
+        let mut m = Machine::with_flags(code, IF | OF);
+        m.cpu.registers.gpr[gpr::EAX] = 5;
+        m.line = line;
+        m.cpu.warm(&mut m.ram);
+        assert_eq!(clocks(&mut m), count, "{code:x?}");
+    }
+}
+
+#[test]
+fn a_transfer_pays_for_the_components_of_the_next_instruction() {
+    // JMP $+2; ADD word [100h], 1234h with opcode, ModRM, address, immediate.
+    // The bus brings the sixth byte one clock too late for the `m` of 4.
+    let code = &[0xeb, 0, 0x81, 0x06, 0, 1, 0x34, 0x12, 0x90];
+    let mut m = Machine::new(code);
+    m.cpu.warm(&mut m.ram);
+    assert_eq!([(); 3].map(|()| clocks(&mut m)), [7, 5 + 7, 3]);
+    // An interrupt behind the jump does not pay, nor does the handler. Its
+    // IRET has no `m`, but the queue is empty behind it.
+    let mut m = Machine::with_flags(code, IF);
+    m.cpu.warm(&mut m.ram);
+    assert_eq!(clocks(&mut m), 7);
+    // The acknowledge waits one clock for a fetch that has begun.
+    m.line = true;
+    assert_eq!(clocks(&mut m), 1 + 8 + 33);
+    m.line = false;
+    assert_eq!([(); 2].map(|()| clocks(&mut m)), [24, 8 + 7]);
+}

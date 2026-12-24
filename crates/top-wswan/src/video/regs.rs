@@ -4,6 +4,9 @@
 
 use top_state::Pod;
 
+use super::mono_palette_write_mask;
+use crate::{map::port, model::Model};
+
 /// Port `0x00`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DisplayControl(pub u8);
@@ -204,4 +207,56 @@ impl Registers {
     pub const fn lines_per_frame(&self) -> u16 {
         self.last_line as u16 + 1
     }
+}
+
+/// What the chip keeps of a write to display port `index`, `0x00-0x3F`.
+/// `single-source (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsPpu.cpp:563-662`.
+/// The latches bits 5 and 4 of port `0x1A` start are not modelled.
+#[must_use]
+pub const fn written(model: Model, index: u8, value: u8) -> u8 {
+    let colour = model.is_colour();
+    let mask = match index {
+        port::DISPLAY_CONTROL | 0x15 => 0x3F,
+        port::BACK_COLOUR if !colour => 0x07,
+        port::SPRITE_BASE => {
+            if colour {
+                0x3F
+            } else {
+                0x1F
+            }
+        }
+        port::SPRITE_FIRST => 0x7F,
+        0x07 if !colour => 0x77,
+        0x14 => match model {
+            Model::Aswan => 0xF1,
+            Model::Sphinx => 0xF3,
+            Model::Sphinx2 => 0x01,
+        },
+        // SwanCrystal has no back porch register.
+        0x17 if matches!(model, Model::Sphinx2) => 0,
+        0x1A => 0x01,
+        0x1B => 0,
+        0x20..=0x3F => {
+            (mono_palette_write_mask((index - 0x20) >> 1) >> ((index as u32 & 1) * 8)) as u8
+        }
+        _ => 0xFF,
+    };
+    value & mask
+}
+
+/// What a display port reads when it keeps `stored`: outside the colour mode
+/// the bits only that mode uses read zero. `single-source (Mesen2)`:
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsPpu.cpp:508-520`.
+#[must_use]
+pub const fn read(colour_mode: bool, index: u8, stored: u8) -> u8 {
+    if colour_mode {
+        return stored;
+    }
+    stored
+        & match index {
+            port::BACK_COLOUR => 0x07,
+            port::SPRITE_BASE => 0x1F,
+            0x07 => 0x77,
+            _ => 0xFF,
+        }
 }

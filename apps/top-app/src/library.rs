@@ -1282,6 +1282,15 @@ const COLECO_ROWS: [(Button, &str); 10] = [
     (Button::R, "Speed roller forward"),
 ];
 
+/// An Odyssey² joystick: four directions and one button.
+const ODYSSEY2_ROWS: [(Button, &str); 5] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Fire"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1293,6 +1302,22 @@ const LYNX_ROWS: [(Button, &str); 9] = [
     (Button::L, "Option 1"),
     (Button::R, "Option 2"),
     (Button::Start, "Pause"),
+];
+
+/// The Game.com's keys: D-pad, A to D, Menu, Pause, Sound and Power.
+const GAMECOM_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::X, "C"),
+    (Button::Y, "D"),
+    (Button::Select, "Menu"),
+    (Button::Start, "Pause"),
+    (Button::L, "Sound"),
+    (Button::R, "Power"),
 ];
 
 /// A Super Nintendo / Super Famicom standard controller (12 buttons).
@@ -1399,6 +1424,8 @@ pub(crate) fn binding_section(
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::ColecoVision => COLECO_ROWS.as_slice(),
+        Layout::Gamecom => GAMECOM_ROWS.as_slice(),
+        Layout::Odyssey2 => ODYSSEY2_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
         Layout::PcFx => PCFX_ROWS.as_slice(),
@@ -1461,6 +1488,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Atari5200
             | Layout::Jaguar
             | Layout::ColecoVision
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1472,6 +1500,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Atari5200
             | Layout::Jaguar
             | Layout::ColecoVision
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1482,6 +1511,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameBoy, _) => "Game Boy pad",
         (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
+        (Layout::Gamecom, _) => "Game.com controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
@@ -1660,6 +1690,8 @@ where
                 | Layout::GameBoy
                 | Layout::GameBoyAdvance
                 | Layout::Lynx
+                | Layout::Gamecom
+                | Layout::Odyssey2
                 | Layout::Libretro => None,
             };
             let mark_six =

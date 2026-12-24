@@ -33,6 +33,7 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::SnesMultitap
         | Profile::NesHori4p => &[1],
         Profile::ScKeyboard
+        | Profile::Odyssey2Keyboard
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
@@ -161,6 +162,7 @@ fn group(profile: Profile) -> &'static str {
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         Profile::JagKeypad => "Jaguar",
         Profile::ColecoKeypad => "ColecoVision",
+        Profile::Odyssey2Keyboard => "Odyssey² / Videopac",
         _ => "Master System",
     }
 }
@@ -238,6 +240,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
                     System::ColecoVision => p == Profile::ColecoKeypad,
+                    System::Odyssey2 => p == Profile::Odyssey2Keyboard,
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
@@ -250,6 +253,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::GameBoyColor
                     | System::Gba
                     | System::Lynx
+                    | System::Gamecom
                     | System::All => false,
                 }
             })
@@ -514,13 +518,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
-        if profile == Profile::ScKeyboard
+        if matches!(profile, Profile::ScKeyboard | Profile::Odyssey2Keyboard)
             && matches!(control, Control::Key(k) if k != 0x4c && top_runtime::input::sc_reserved_usage(k))
         {
             self.finish_controls_capture("This key is reserved by the host.");
             return;
         }
-        let clear = if profile == Profile::ScKeyboard && action == 0x70 {
+        // Delete clears a row, except the one that Delete is the default of.
+        let clear = if (profile, action) == (Profile::ScKeyboard, 0x70)
+            || (profile, action) == (Profile::Odyssey2Keyboard, input::ODYSSEY2_RESET)
+        {
             Control::Key(0x2a)
         } else {
             Control::Key(0x4c)

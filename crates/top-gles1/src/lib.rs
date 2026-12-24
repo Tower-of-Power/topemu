@@ -7,15 +7,26 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! The rasteriser does not exist yet (phase G of the plan). What there is:
+//! Points, lines and the draw command that joins the stages do not exist yet (phase G of the
+//! plan). What there is:
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
 //!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
-//!   (surface and context), [`consts`] (enumerant values) and [`limits`] (what this machine's
-//!   implementation offered).
+//!   (display, surface, context and post, with rules of its own), [`consts`] (enumerant
+//!   values) and [`limits`] (what this machine's implementation offered).
 //! - Commands: [`set`] (those that only check and store, and the error flag), [`matrix`],
-//!   [`array`] (vertex arrays and draw checks) and [`buffer`]. [`parameter`] converts the
+//!   [`array`] (vertex arrays and draw checks), [`buffer`], [`light`] and
+//!   [`texture`] (objects, images and completeness). [`parameter`] converts the
 //!   argument types of the fixed-point and float forms.
+//! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
+//!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
+//!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
+//!   gives window coordinates, facing and culling.
+//! - Rasterisation: [`raster`] finds the pixels of a polygon and [`interpolate`] the values at
+//!   each of them. [`sample`] filters a texture and [`environment`] combines it with the
+//!   fragment's colour.
+//! - Fragments to pixels: [`output`] tests a fragment and writes it to the [`framebuffer`],
+//!   through [`blend`] when that is enabled.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -55,6 +66,52 @@
 //!     contents undefined. All buffers together are limited to the machine's memory
 //!     ([`limits::BUFFER_BYTES`]), so that the result does not depend on the host.
 //! 15. New buffer names are the lowest unused ones. The specification asks only for unused.
+//! 16. Normals go through the inverse of the upper 3 × 3 of the model-view matrix, one of the
+//!     two forms §2.10.3 allows, and are rescaled by the factor of that matrix, not one per
+//!     normal. A singular matrix has no inverse; its cofactors stand in, which keep the
+//!     direction of the normal of a flattened surface.
+//! 17. The colour of a vertex and its fog factor are computed in binary64 and rounded once.
+//!     Powers and exponentials come from integer series, so they too are the same on every
+//!     host. A vector of zero length has no direction and stays zero, and 0 to the power 0
+//!     is 1.
+//! 18. The fog distance is the distance to the eye, as §3.8 defines it, and not the `|z|` it
+//!     allows as an approximation. Linear fog with equal start and end, which the
+//!     specification leaves undefined, is clear before that distance and solid from it on.
+//! 19. Clipping is against the six planes of the view volume, in the order left, right,
+//!     bottom, top, near, far. A crossing is computed from the inner end of the edge, in
+//!     binary64 and rounded once, so two triangles with a common edge get the same point.
+//!     A primitive with a coordinate that is not finite, or with a corner in the eye itself
+//!     (`w` = 0: it is seen edge-on), is not drawn.
+//! 20. Window x and y have 4 fraction bits ([`limits::SUBPIXEL_BITS`]), rounded to nearest.
+//!     Facing uses these rounded coordinates, the ones that are rasterised.
+//! 21. A polygon covers a pixel when the pixel's centre is inside it, computed exactly in
+//!     integers. A centre on an edge belongs to the polygon when that edge is a left edge or
+//!     a horizontal top edge, with y upwards. Of two polygons with a common edge one alone
+//!     has it as such, so the pixel is drawn once.
+//! 22. Colours, fog and texture coordinates are interpolated with the division by `w`
+//!     (equation 3.6), depth without it, as §3.5.1 demands. The weights are computed in
+//!     binary64 and each value is rounded once. A texture coordinate `q` of zero or less,
+//!     which the specification leaves undefined, goes through the same division.
+//! 23. A texture keeps the component widths it was given: a 5:6:5 image stays 5:6:5, and a
+//!     sub-image of another type is rounded to them. An image without data holds zeros. All
+//!     images together are limited to the machine's memory, counted as the program gave them,
+//!     and apart from the buffer objects ([`limits::BUFFER_BYTES`]).
+//! 24. The level of detail is the ideal one of equation 3.14, from exact derivatives at the
+//!     centre of each pixel, with 48 fraction bits. Filter weights are not reduced: a sample
+//!     is computed in binary64 and rounded once.
+//! 25. The result of each texture unit is clamped to [0, 1] and rounded to binary32 before the
+//!     next unit. `DECAL` with a base format of alpha or luminance, which the specification
+//!     leaves undefined, passes the incoming colour through. So does a unit whose combiner
+//!     names, through the crossbar, a unit without a usable texture.
+//! 26. A colour has 8 bits per component on its way to the framebuffer, and so has the alpha
+//!     test: the developer guide says that the graphics core's pixel path is 32 bits wide.
+//!     Depth is rounded to the 16 bits of its buffer before the test.
+//! 27. Blending is computed exactly, from the 8 bits of the fragment and the 5 or 6 bits of the
+//!     pixel, and rounded once to 8 bits. The pixel has no alpha, so its alpha is 1.
+//! 28. Dithering compares the fraction with 1/8, 5/8, 7/8 and 3/8 in a square of two pixels. Four
+//!     levels are the most that leave a 5:6:5 image unchanged when it is drawn with dithering,
+//!     which is on at the start.
+//! 29. The first contents of every buffer are zeros.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -62,34 +119,24 @@
 //! here: the ticket that implements a stage picks one, moves it to the numbered rules above
 //! and says why. What the console does for each is U-5431.
 //!
-//! - O1. Window coordinates: sub-pixel precision, at least 4 bits (table 6.20).
-//! - O2. Polygons: which of two triangles gets a fragment whose centre lies on their common
-//!   edge. Exactly one must (§3.5.1).
+//! - O1. Closed: rule 20.
+//! - O2. Closed: rule 21.
 //! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
 //!   one fragment per major-axis step and no gap or double at a shared end (§3.4.1).
 //! - O4. Points and lines: the size and width ranges, and the gradations of the smooth ones
 //!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
-//! - O5. Interpolation: whether attributes are divided by `w` (equations 3.4, 3.6) or
-//!   interpolated linearly in window space. The specification allows the second and warns
-//!   about the distortion.
+//! - O5. Closed: rule 22.
 //! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
-//! - O7. Level of detail: the function that stands for the ideal scale factor, bounded by
-//!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
-//! - O8. Texture filtering: the precision of the interpolation weights (equation 3.18), and
-//!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
-//! - O9. Texture images: the internal resolution chosen for each format (§3.7.1). The
-//!   conversion to it is not open: it rounds to nearest.
-//! - O10. Fog: whether the distance is the true eye distance or `|z|` (§3.8). The other
-//!   choice of that section, per vertex or per fragment, is rule 4.
-//! - O11. Colour: the width of the components before the framebuffer, at least the
-//!   framebuffer's own (§2.12.8).
-//! - O12. Dithering: the choice between the two neighbouring values, which may depend only on
-//!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
-//!   truncated, which is not open.
+//! - O7. Closed: rule 24. Lines (equation 3.15) come with the lines.
+//! - O8. Closed: rule 24. Mipmap generation has no filter here, because the console has none
+//!   (rule 5).
+//! - O9. Closed: rule 23.
+//! - O10. Closed: rules 4 and 18.
+//! - O11. Closed: rule 26.
+//! - O12. Closed: rule 28. Without dithering the component is truncated, which is not open.
 //! - O13. Results the specification calls undefined: an attenuated point size with minimum
-//!   above maximum (§3.3), linear fog with equal start and end (§3.8), a texture
-//!   coordinate `q` of zero or less in the interpolation (§3.4.1, §3.5.1), pixels read
-//!   from outside the framebuffer (§4.3.1), and the first contents of every buffer (chapter 4).
+//!   above maximum (§3.3) and pixels read from outside the framebuffer (§4.3.1). For the first
+//!   contents of the buffers, rule 29.
 //!
 //! # Known unknowns
 //!
@@ -126,17 +173,32 @@
 extern crate alloc;
 
 pub mod array;
+pub mod assembly;
 pub mod atitc;
+pub mod blend;
 pub mod buffer;
 pub mod client;
+pub mod clip;
 pub mod consts;
 pub mod egl;
+pub mod environment;
+mod fog;
+pub mod framebuffer;
+pub mod interpolate;
+pub mod light;
 pub mod limits;
 pub mod matrix;
+mod names;
+pub mod output;
 pub mod parameter;
+pub mod raster;
 mod real;
+pub mod sample;
 pub mod set;
 pub mod state;
+pub mod texture;
+pub mod transform;
+pub mod window;
 
 #[cfg(test)]
 mod tests;

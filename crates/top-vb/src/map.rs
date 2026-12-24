@@ -193,7 +193,7 @@ impl Requests {
 }
 
 /// WCR: the wait settings of the ROM and expansion areas (behaviour 2).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WaitControl {
     /// Bit 0 ROM1W, bit 1 EXP1W.
     pub bits: u8,
