@@ -210,12 +210,11 @@ impl Board {
             touching = coincidences(&segments);
             self.latch(&wiring, touching);
 
+            let [this_field, next_field] = self.beam.vertical_sync(&self.timing);
             let sync = [
                 Window::new(line.start, line.start + self.timing.h_sync_width),
-                Window::new(
-                    self.beam.field_start,
-                    self.beam.field_start + self.timing.v_sync_width,
-                ),
+                this_field,
+                next_field,
             ];
             video = LineVideo::compose(line, &sync, &segments);
         }
@@ -320,7 +319,7 @@ mod tests {
         profile::BoardRun,
         spot::SpotId,
         timing::{LOCKED_LINES, VerticalLock},
-        video::Level,
+        video::{Level, LineVideo},
     };
 
     fn board(card: Card) -> Board {
@@ -348,6 +347,48 @@ mod tests {
             fields += u32::from(on.step_line().new_field);
         }
         assert_eq!(fields, 1);
+    }
+
+    #[test]
+    fn vertical_sync_starts_on_its_tick_in_both_profiles() {
+        for lock in [VerticalLock::Locked, VerticalLock::Free] {
+            let mut board = Board::new(BoardRun::BlakRun2, lock).unwrap();
+            board.insert(Card::Card2.links(), PowerOn::default());
+            let timing = board.timing;
+            let level_at = |video: &LineVideo, offset: u64| {
+                let edges = video.edges();
+                edges.iter().rfind(|e| e.offset <= offset).unwrap().level
+            };
+            let mut checked = 0;
+            for _ in 0..12 * LOCKED_LINES {
+                let start = board.beam.line_start;
+                let video = board.step_line().video;
+                let end = start + timing.line_ticks;
+                let field = start / timing.field_ticks * timing.field_ticks;
+                // The ticks around every vertical edge near this line, and
+                // a sample of the rest.
+                let edges = [
+                    field,
+                    field + timing.v_sync_width,
+                    field + timing.field_ticks,
+                ];
+                let around = edges
+                    .into_iter()
+                    .flat_map(|edge| edge.saturating_sub(1)..=edge + 1)
+                    .filter(|at| (start..end).contains(at));
+                checked += around.clone().count();
+                for at in around.chain((start..end).step_by(97)) {
+                    let vertical = at % timing.field_ticks < timing.v_sync_width;
+                    let horizontal = at - start < timing.h_sync_width;
+                    assert_eq!(
+                        level_at(&video, at - start) == Level::Sync,
+                        vertical || horizontal,
+                        "{lock:?} tick {at}"
+                    );
+                }
+            }
+            assert!(checked >= 11 * 6);
+        }
     }
 
     #[test]
