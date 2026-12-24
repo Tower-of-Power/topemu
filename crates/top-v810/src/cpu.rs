@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Scheduler-facing phase engine. The board owns time, effects and arbitration.
 
+use core::marker::PhantomData;
+
 use crate::{
-    Beat, Bus, BusResult, BusState, Class, Grant, Op, Path, Phase, RESET_VECTOR, Space, Width,
-    WordBus,
+    Beat, Bus, BusResult, BusState, Class, Grant, Nvc, Op, Path, PcFx, Phase, Profile,
+    RESET_VECTOR, Space, Width, WordBus,
     bus::{Transfer, Use},
     cache::{IMAGE_WORDS, halfword},
-    decode, instruction_len, psw,
+    decode_as, instruction_len, psw,
     state::{Frame, Snapshot},
     string::StringWork,
 };
@@ -95,22 +97,33 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AccessError;
 
+/// A V810 core of one [`Profile`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Cpu {
+pub struct Core<P: Profile> {
     pub(crate) s: Snapshot,
+    profile: PhantomData<P>,
 }
 
-impl Default for Cpu {
+/// The core of the NEC PC-FX.
+pub type Cpu = Core<PcFx>;
+
+/// The core of the Nintendo Virtual Boy.
+pub type NvcCpu = Core<Nvc>;
+
+impl<P: Profile> Default for Core<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Cpu {
-    /// Retail PC-FX reset state, independently of board wiring.
+impl<P: Profile> Core<P> {
+    /// Reset state, independently of board wiring.
     #[must_use]
     pub const fn new() -> Self {
-        Self { s: Snapshot::RESET }
+        Self {
+            s: Snapshot::RESET,
+            profile: PhantomData,
+        }
     }
 
     #[must_use]
@@ -137,11 +150,11 @@ impl Cpu {
             3 => self.s.fepsw,
             4 => self.s.ecr,
             5 => self.s.psw,
-            6 => 0x8100,
+            6 => P::PIR,
             7 => 0xe0,
             24 => u32::from(self.s.ice) << 1,
             25 => self.s.adtre,
-            30 => 6,
+            30 => P::SR30,
             _ => 0,
         }
     }
@@ -233,6 +246,17 @@ impl Cpu {
     #[must_use]
     pub fn bus_state(&self) -> Option<BusState> {
         self.s.transfer.and_then(|t| t.state(self.s.pc))
+    }
+
+    /// The whole source register of a store or output in progress. A beat
+    /// carries only the bytes of its width. A board whose device takes the
+    /// other lanes of a narrow write reads them here.
+    #[must_use]
+    pub fn store_register(&self) -> Option<u32> {
+        self.s
+            .transfer
+            .is_some_and(|t| t.use_ == Use::Store)
+            .then_some(self.s.frame.a)
     }
 
     /// Install a board receipt at the grant edge, before advancing time.
@@ -431,7 +455,7 @@ impl Cpu {
     }
 
     pub(crate) fn instruction(&self) -> crate::Instruction {
-        decode(self.s.frame.first, self.s.frame.tail)
+        decode_as::<P>(self.s.frame.first, self.s.frame.tail)
     }
 
     pub(crate) fn next_pc(&self) -> u32 {

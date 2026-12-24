@@ -1,3 +1,5 @@
+# Selectors P, S and F belong to every profile; N and G are the primary and FPP
+# selectors of the NVC profile only.
 # id selector Rust-name mnemonic format clocks flags path previous-class implicit-GPRs
 0 - IllegalShort ILLEGAL II 1 System Simple Other None
 1 - IllegalLong ILLEGAL VII 1 System Simple Long None
@@ -23,12 +25,14 @@
 35 P13 CmpImm CMP II 1 Sub Simple Other None
 36 P14 ShlImm SHL II 1 Shift Simple Other None
 37 P15 ShrImm SHR II 1 Shift Simple Other None
+38 N16 Cli CLI II 12 System Simple Other None
 39 P17 SarImm SAR II 1 Shift Simple Other None
 40 P18 Trap TRAP II 15 System Simple Other None
 41 P19 Reti RETI II 10 System Simple Other None
 42 P1a Halt HALT II 1 Keep Simple Other None
 44 P1c Ldsr LDSR II 1 System Cache Other None
 45 P1d Stsr STSR II 1 Keep Simple Other None
+46 N1e Sei SEI II 12 System Simple Other None
 48 P20 Bcond BCOND III 1 Keep Branch Other None
 56 P28 Movea MOVEA V 1 Keep Simple Other None
 57 P29 Addi ADDI V 1 Add Simple Other None
@@ -70,4 +74,8 @@
 145 F05 Subf SUBF.S VII 12 Float Abortable Long None
 146 F06 Mulf MULF.S VII 8 Float Abortable Long None
 147 F07 Divf DIVF.S VII 44 Float Abortable Long None
+148 G08 Xb XB VII 6 Keep Simple Long None
+149 G09 Xh XH VII 1 Keep Simple Long None
+150 G0a Rev REV VII 22 Keep Simple Long None
 151 F0b TrncSw TRNC.SW VII 8 Float Abortable Long None
+152 G0c Mpyhw MPYHW VII 9 Keep Simple Long None
