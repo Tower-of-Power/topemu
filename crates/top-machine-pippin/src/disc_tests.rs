@@ -785,7 +785,7 @@ fn a_state_keeps_the_tray_and_belongs_to_its_discs() {
 /// Level of each sector of the disc of [`playing`].
 const LEVELS: [[i16; 2]; 2] = [[0x1000, -0x800], [0x3000, 0x2000]];
 
-/// A console that plays a disc, about 16,000 core clocks before the second
+/// A console that plays a disc, about 100,000 core clocks before the second
 /// sector, with the switch that makes the disc unreadable and the present
 /// core clock.
 fn playing() -> (System<Pippin>, Arc<AtomicBool>, u64) {
@@ -820,7 +820,7 @@ fn playing() -> (System<Pippin>, Arc<AtomicBool>, u64) {
             let clocks = disc.drive.clocks_to_event().unwrap();
             disc.drive.run(clocks, disc.discs.disc(0)).unwrap();
         }
-        let clocks = disc.drive.clocks_to_event().unwrap() - 4_000;
+        let clocks = disc.drive.clocks_to_event().unwrap() - 26_000;
         disc.drive.run(clocks, disc.discs.disc(0)).unwrap();
         disc.plan();
         Ok::<_, top_state::StateError>(())
@@ -842,11 +842,12 @@ fn listen(
 #[test]
 fn the_sound_of_a_disc_reaches_the_host() {
     let (mut system, lost, from) = playing();
-    let end = from + 40_000;
+    // The filter to the host has a window of 48 samples, 72,000 clocks.
+    let end = from + 190_000;
     let mut start = system.slot();
     system.save(&mut start).unwrap();
     let mut whole = Frames::default();
-    listen(&mut system, from + 14_000, &mut whole);
+    listen(&mut system, from + 90_000, &mut whole);
     assert_eq!(whole.0.last(), Some(&LEVELS[0]));
     listen(&mut system, end, &mut whole);
     assert_eq!(whole.0.last(), Some(&LEVELS[1]));
@@ -858,7 +859,7 @@ fn the_sound_of_a_disc_reaches_the_host() {
     let mut parts = Frames::default();
     let mut clock = from;
     while clock < end {
-        clock = (clock + 1 + clock * 5 % 1_483).min(end);
+        clock = (clock + 1 + clock * 5 % 3_483).min(end);
         listen(&mut system, clock, &mut parts);
         system.save(&mut kept).unwrap();
         system.load(&mut start).unwrap();
