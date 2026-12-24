@@ -74,7 +74,8 @@
 //!    `single-source (WSdev)`.
 //! 6. **Sprite table.** At line 144 the 512-byte sprite table is copied into
 //!    the chip, one word per clock; the next frame draws from the copy \[12].
-//!    `single-source (WSdev)`.
+//!    `single-source (WSdev)`. [`video::beam`] has the clocks of the whole
+//!    picture.
 //! 7. **Sprite limit.** The first 32 sprites in table order whose rows meet
 //!    the line are drawn, chosen by Y only; earlier entries end on top \[12].
 //!    `single-source (WSdev)`.
