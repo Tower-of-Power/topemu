@@ -7,12 +7,11 @@
 //! shifts, compares, condition register logic, branches, traps, system
 //! call and `rfi`, register moves, byte / halfword / word loads and stores
 //! with their update, indexed and byte-reversed forms, `lmw` / `stmw`,
-//! the string instructions, `lwarx` / `stwcx.`, the TLB instructions and
-//! `dcbz`.
+//! the string instructions, `lwarx` / `stwcx.`, the TLB instructions,
+//! `dcbz` and floating point (`fpu`).
 //!
 //! Not implemented, reported as [`Step::Unimplemented`] with the state
-//! untouched: every floating-point instruction (it needs the shared
-//! soft-float library, KERNEL-GAP K1), `eciwx` / `ecowx` and `tlbia`
+//! untouched: `fres` and `frsqrte` (U-5013), `eciwx` / `ecowx` and `tlbia`
 //! (U-5004). Not modelled: instruction timing (the
 //! executor counts instructions only), the caches (the cache instructions
 //! other than `dcbz` do nothing), little-endian mode, trace exceptions and
@@ -278,14 +277,28 @@ impl Cpu {
             .map_err(|_| Exception::MachineCheck)
     }
 
-    /// Load `size` bytes (at most a word) from an effective address.
-    fn load<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<u32, Exception> {
+    /// Load at most a word from an effective address.
+    pub(crate) fn load<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ea: u32,
+        size: Size,
+    ) -> Result<u32, Exception> {
+        self.load_wide(bus, ea, size).map(|value| value as u32)
+    }
+
+    /// Load `size` bytes from an effective address.
+    pub(crate) fn load_wide<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ea: u32,
+        size: Size,
+    ) -> Result<u64, Exception> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Read)?;
             return bus
                 .read(physical, size, Access::Read)
-                .map(|value| value as u32)
                 .map_err(|_| Exception::MachineCheck);
         }
         // Note 2: translate both pages first.
@@ -297,24 +310,35 @@ impl Cpu {
             let byte = bus
                 .read(physical, Size::Byte, Access::Read)
                 .map_err(|_| Exception::MachineCheck)?;
-            value = (value << 8) | (byte as u32 & 0xFF);
+            value = (value << 8) | (byte & 0xFF);
         }
         Ok(value)
     }
 
-    /// Store the low `size` bytes (at most a word) of `value`.
-    fn store<B: Bus>(
+    /// Store at most a word: the low `size` bytes of `value`.
+    pub(crate) fn store<B: Bus>(
         &mut self,
         bus: &mut B,
         ea: u32,
         size: Size,
         value: u32,
     ) -> Result<(), Exception> {
+        self.store_wide(bus, ea, size, u64::from(value))
+    }
+
+    /// Store the low `size` bytes of `value`.
+    pub(crate) fn store_wide<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        ea: u32,
+        size: Size,
+        value: u64,
+    ) -> Result<(), Exception> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Write)?;
             return bus
-                .write(physical, size, u64::from(value))
+                .write(physical, size, value)
                 .map_err(|_| Exception::MachineCheck);
         }
         self.translate(ea, Access::Write)?;
@@ -322,14 +346,14 @@ impl Cpu {
         for offset in 0..bytes {
             let physical = self.translate(ea.wrapping_add(offset), Access::Write)?;
             let byte = (value >> (8 * (bytes - 1 - offset))) & 0xFF;
-            bus.write(physical, Size::Byte, u64::from(byte))
+            bus.write(physical, Size::Byte, byte)
                 .map_err(|_| Exception::MachineCheck)?;
         }
         Ok(())
     }
 
     /// `rA` as a base register: zero when the field is 0.
-    const fn base(&self, i: Insn) -> u32 {
+    pub(crate) const fn base(&self, i: Insn) -> u32 {
         if i.a() == 0 { 0 } else { self.reg.gpr[i.a()] }
     }
 
@@ -951,8 +975,7 @@ impl Cpu {
                 }
             }
 
-            // Floating point: unavailable when MSR[FP] is clear, otherwise
-            // not implemented in this cut (KERNEL-GAP K1).
+            // Floating point (`fpu`).
             O::Lfs
             | O::Lfsu
             | O::Lfd
@@ -1007,7 +1030,9 @@ impl Cpu {
                 if self.reg.msr & msr::FP == 0 {
                     return Err(Exception::FpUnavailable);
                 }
-                return Ok(Flow::Unimplemented);
+                if !self.float(bus, op, i)? {
+                    return Ok(Flow::Unimplemented);
+                }
             }
 
             // String instructions (note 4). Bytes fill each register from

@@ -4362,6 +4362,7 @@ dependencies = [
 name = "top-ppc"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 

@@ -9,8 +9,8 @@
 //! **State of this crate: skeleton.** The register model, the exception
 //! model and the address-translation structures are written from recalled
 //! manual content. The opcode numbers, the special-purpose register
-//! numbers and the `MSR` bits are checked against public tools \[3] \[4]. The executor covers the integer, branch and
-//! system instructions and reports everything else as
+//! numbers and the `MSR` bits are checked against public tools \[3] \[4]. The executor covers the integer, branch,
+//! system and floating-point instructions and reports everything else as
 //! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
 //! mnemonics.
 //!
@@ -98,6 +98,8 @@
 //! - U-5003: the exact rule that chooses the TLB way to replace.
 //! - U-5004: whether `tlbia` is implemented on the 603.
 //! - U-5005: reservation granularity and which events clear it.
+//! - U-5011: undefined halves after `mffs` and `fctiw`. U-5012: `NI` mode.
+//! - U-5013: estimate tables of `fres` and `frsqrte`.
 //! - U-5020: bus clock of the board (time base and decrementer rate).
 //!
 //! ## References
@@ -137,6 +139,7 @@ pub mod decode;
 pub mod disasm;
 pub mod exception;
 pub mod exec;
+pub mod fpu;
 pub mod mmu;
 pub mod reg;
 
