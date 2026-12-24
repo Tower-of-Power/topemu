@@ -66,7 +66,8 @@
 //! 6. `SB_SFRES` resets the system when `7611` is written. (official \[1],
 //!    confidence medium)
 //!
-//! The two DMA paths into the tile accelerator are in `ta_dma.rs`.
+//! The two DMA paths into the tile accelerator are in `ta_dma.rs`, the other
+//! DMA channels and the registers `140` to `154` in `bus_dma.rs`.
 //!
 //! ## References
 //!
