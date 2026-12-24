@@ -21,6 +21,7 @@
 //! | Module | Content |
 //! |---|---|
 //! | [`regs`] | registers, hidden segment parts, flags, reset state |
+//! | [`access`] | segment checks, linear addresses, operands on the bus |
 //! | [`descriptor`] | selectors, descriptors, gates, limit check |
 //! | [`paging`] | table addresses, permissions, page fault codes |
 //! | [`exception`] | vectors, error codes, double-fault rule |
@@ -119,6 +120,7 @@
     reason = "register and descriptor fields are fixed bit patterns, and the decoder is one pass"
 )]
 
+pub mod access;
 mod bus;
 pub mod decode;
 pub mod descriptor;
@@ -127,6 +129,7 @@ pub mod paging;
 pub mod regs;
 pub mod table;
 
+pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use exception::Exception;

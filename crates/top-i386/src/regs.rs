@@ -266,6 +266,17 @@ impl Registers {
         }
     }
 
+    /// Whether every field holds a value that the processor can reach, for a
+    /// check after a state load.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        const CR0_DEFINED: u32 = CR0_PE | CR0_MP | CR0_EM | CR0_TS | CR0_ET | CR0_PG;
+        self.eflags & !FLAGS_DEFINED == FLAGS_ONES
+            && self.cr0 & !CR0_DEFINED == 0
+            && (self.cr0 & CR0_PG == 0 || self.cr0 & CR0_PE != 0)
+            && self.level <= 3
+    }
+
     /// Whether a flag is set.
     #[must_use]
     pub const fn flag(&self, flag: u32) -> bool {
@@ -379,6 +390,64 @@ mod tests {
         assert_eq!(r.mode(), Mode::Real);
         assert_eq!(r.cpl(), 0);
         assert_eq!(r.cr0 & 0xff, 0x10);
+    }
+
+    #[test]
+    fn reset_state() {
+        let r = Registers::reset();
+        assert!(r.valid());
+        assert_eq!((r.eflags, r.eip, r.cr0), (2, 0xfff0, CR0_ET));
+        assert_eq!(r.gpr[gpr::EDX] >> 8, 0x23);
+        assert_eq!((r.idtr.base, r.idtr.limit), (0, 0x03ff));
+        for (index, s) in r.seg.iter().enumerate() {
+            let code = index == Seg::Cs as usize;
+            assert_eq!(s.selector, if code { 0xf000 } else { 0 });
+            assert_eq!(s.base, if code { 0xffff_0000 } else { 0 });
+            assert_eq!((s.limit, s.big), (0xffff, false));
+        }
+    }
+
+    #[test]
+    fn state_round_trip() {
+        struct Buffer<'a>(&'a mut [u8]);
+        impl top_state::Put for Buffer<'_> {
+            fn put(&mut self, bytes: &[u8]) {
+                let (to, rest) = core::mem::take(&mut self.0).split_at_mut(bytes.len());
+                to.copy_from_slice(bytes);
+                self.0 = rest;
+            }
+        }
+
+        let mut r = Registers::reset();
+        for (index, value) in r.gpr.iter_mut().enumerate() {
+            *value = 0x0101_0101 * (index as u32 + 1);
+        }
+        r.eflags |= VM | IOPL | CF;
+        r.cr0 |= CR0_PE | CR0_PG;
+        r.seg[Seg::Gs as usize].limit = u32::MAX;
+        r.seg[Seg::Gs as usize].big = true;
+        r.breakpoint[3] = 0x1234_5678;
+        r.level = 3;
+
+        let mut bytes = [0; Registers::FILE_LEN];
+        r.put_file(&mut Buffer(&mut bytes));
+        let mut restored = Registers::reset();
+        restored.get_file(&mut bytes.as_slice()).unwrap();
+        assert_eq!(restored, r);
+        assert!(restored.valid());
+    }
+
+    #[test]
+    fn unreachable_states_are_refused() {
+        let change = |f: fn(&mut Registers)| {
+            let mut r = Registers::reset();
+            f(&mut r);
+            r.valid()
+        };
+        assert!(!change(|r| r.eflags = 0));
+        assert!(!change(|r| r.eflags |= 1 << 15));
+        assert!(!change(|r| r.cr0 |= CR0_PG));
+        assert!(!change(|r| r.level = 4));
     }
 
     #[test]

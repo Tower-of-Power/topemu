@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::bus::Reply;
+use crate::regs::{CR0_PE, VM, gpr};
+
+/// One recorded cycle: address, data, word, write, clock.
+type Entry = (u32, u16, bool, bool, u32);
+
+/// Memory whose bytes equal the low byte of their address.
+#[derive(Default)]
+struct Board {
+    log: [Entry; 4],
+    count: usize,
+    wait: u32,
+}
+
+impl Board {
+    fn record(&mut self, entry: Entry) {
+        self.log[self.count] = entry;
+        self.count += 1;
+    }
+}
+
+impl Bus for Board {
+    fn read(&mut self, address: u32, word: bool, _: Purpose, clock: u32) -> Reply {
+        let low = address as u8;
+        // A byte cycle leaves noise in the high half.
+        let high = if word { low.wrapping_add(1) } else { 0xee };
+        let value = u16::from_le_bytes([low, high]);
+        self.record((address, value, word, false, clock));
+        Reply {
+            value,
+            wait: self.wait,
+        }
+    }
+
+    fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, clock: u32) -> u32 {
+        self.record((address, value, word, true, clock));
+        self.wait
+    }
+
+    fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+        unreachable!()
+    }
+
+    fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+        unreachable!()
+    }
+
+    fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
+        unreachable!()
+    }
+}
+
+fn protected(access: u8) -> Registers {
+    let mut r = Registers::reset();
+    r.cr0 |= CR0_PE;
+    for segment in &mut r.seg {
+        segment.access = access;
+    }
+    r
+}
+
+const STACK: Fault = Fault::new(Exception::Stack);
+const GENERAL: Fault = Fault::new(Exception::GeneralProtection);
+
+#[test]
+fn the_first_far_jump_ends_the_reset_state() {
+    let mut board = Board::default();
+    let mut r = Registers::reset();
+    let first = r.linear(Seg::Cs, r.eip, 1, Intent::Execute).unwrap();
+    assert_eq!(first, 0xffff_fff0);
+    let _ = Port::new(&mut board).read(first, Width::Byte, Purpose::Fetch);
+    assert_eq!(board.log[0].0, 0x00ff_fff0);
+
+    // The same selector as after reset now gives the usual base.
+    r.load_real(Seg::Cs, 0xf000);
+    assert_eq!(r.linear(Seg::Cs, 0xfff0, 1, Intent::Execute), Ok(0xf_fff0));
+    assert_eq!(r.seg[Seg::Cs as usize].limit, 0xffff);
+}
+
+#[test]
+fn real_mode_reaches_past_one_megabyte() {
+    let mut r = Registers::reset();
+    r.load_real(Seg::Ds, 0xffff);
+    assert_eq!(r.linear(Seg::Ds, 0xffff, 1, Intent::Read), Ok(0x10_ffef));
+}
+
+#[test]
+fn real_mode_checks_the_limit_only() {
+    let mut r = Registers::reset();
+    assert_eq!(r.linear(Seg::Ds, 0xffff, 2, Intent::Read), Err(GENERAL));
+    assert_eq!(r.linear(Seg::Ss, 0xffff, 2, Intent::Write), Err(STACK));
+    assert_eq!(r.linear(Seg::Ds, 0x1_0000, 1, Intent::Read), Err(GENERAL));
+    r.seg[Seg::Ds as usize].access = 0x9b;
+    assert_eq!(r.linear(Seg::Ds, 0, 1, Intent::Write), Ok(0));
+}
+
+#[test]
+fn a_real_mode_load_keeps_a_larger_limit() {
+    let mut r = Registers::reset();
+    r.seg[Seg::Ds as usize].limit = u32::MAX;
+    r.load_real(Seg::Ds, 0x1234);
+    let address = r.linear(Seg::Ds, 0x20_0000, 4, Intent::Read);
+    assert_eq!(address, Ok(0x21_2340));
+}
+
+#[test]
+fn a_real_mode_load_resets_the_access_rights_of_code_only() {
+    let mut r = Registers::reset();
+    for seg in [Seg::Cs, Seg::Ds] {
+        r.seg[seg as usize].access = 0x9b;
+        r.load_real(seg, 0);
+    }
+    assert_eq!(r.seg[Seg::Cs as usize].access, REAL_ACCESS);
+    assert_eq!(r.seg[Seg::Ds as usize].access, 0x9b);
+}
+
+#[test]
+fn protected_mode_checks_the_type() {
+    // Access byte, then whether a read and a write are allowed.
+    for (access, read, write) in [
+        (0x91, true, false),
+        (0x93, true, true),
+        (0x99, false, false),
+        (0x9b, true, false),
+        (0x00, false, false),
+    ] {
+        let r = protected(access);
+        let allowed = |intent| r.linear(Seg::Es, 0, 1, intent).is_ok();
+        assert_eq!(allowed(Intent::Read), read, "read {access:02x}");
+        assert_eq!(allowed(Intent::Write), write, "write {access:02x}");
+        assert!(r.linear(Seg::Cs, 0, 1, Intent::Execute).is_ok());
+    }
+    assert_eq!(
+        protected(0x91).linear(Seg::Ss, 0, 1, Intent::Write),
+        Err(STACK)
+    );
+}
+
+#[test]
+fn virtual_8086_mode_checks_the_type_of_its_own_segments() {
+    let mut r = protected(0xf3);
+    r.eflags |= VM;
+    assert!(r.linear(Seg::Cs, 0, 1, Intent::Write).is_ok());
+}
+
+#[test]
+fn operands_split_into_cycles_with_clock_offsets() {
+    let mut board = Board {
+        wait: 3,
+        ..Board::default()
+    };
+    let mut port = Port::new(&mut board);
+    port.idle(4);
+    assert_eq!(port.read(0x1001, Width::Dword, Purpose::Data), 0x0403_0201);
+    assert_eq!((port.clock(), port.waits()), (4 + 3 * 5, 9));
+    assert_eq!(
+        board.log[..3],
+        [
+            (0x1001, 0xee01, false, false, 4),
+            (0x1002, 0x0302, true, false, 9),
+            (0x1004, 0xee04, false, false, 14),
+        ]
+    );
+}
+
+#[test]
+fn writes_put_a_byte_in_the_low_half() {
+    let mut board = Board::default();
+    let mut port = Port::new(&mut board);
+    port.write(0x2001, 0x4433_2211, Width::Dword, Purpose::Data);
+    assert_eq!(
+        board.log[..3],
+        [
+            (0x2001, 0x11, false, true, 0),
+            (0x2002, 0x3322, true, true, 2),
+            (0x2004, 0x44, false, true, 4),
+        ]
+    );
+}
+
+#[test]
+fn physical_addresses_have_24_bits() {
+    let mut board = Board::default();
+    let mut port = Port::new(&mut board);
+    let _ = port.read(0x81ff_ffff, Width::Word, Purpose::Data);
+    assert_eq!((board.log[0].0, board.log[1].0), (0x00ff_ffff, 0));
+}
+
+#[test]
+fn registers_by_width() {
+    let mut r = Registers::reset();
+    r.gpr[gpr::ESP] = 0x1122_3344;
+    r.gpr[gpr::EAX] = 0x5566_7788;
+    assert_eq!(r.general(4, Width::Byte), 0x77);
+    assert_eq!(r.general(4, Width::Word), 0x3344);
+    assert_eq!(r.general(4, Width::Dword), 0x1122_3344);
+    r.set_general(4, Width::Byte, 0xaabb);
+    r.set_general(4, Width::Word, 0xcccc_dddd);
+    assert_eq!(r.gpr[gpr::EAX], 0x5566_bb88);
+    assert_eq!(r.gpr[gpr::ESP], 0x1122_dddd);
+    r.set_general(0, Width::Dword, 1);
+    assert_eq!(r.gpr[gpr::EAX], 1);
+}
