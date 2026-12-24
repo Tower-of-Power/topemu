@@ -51,8 +51,7 @@
 //! # References
 //!
 //! 1. Intel, *80386 Programmer's Reference Manual*, chapter 17, instruction
-//!    pages named above. See also crate rules 23 and 25 (src/lib.rs:227,
-//!    src/lib.rs:257).
+//!    pages named above. See also crate rules 23 and 25.
 //! 2. Intel, *Intel386 SX Microprocessor* data sheet (240187-008),
 //!    instruction clock table, pp. 81-94.
 
