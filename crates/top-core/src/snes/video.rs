@@ -14,8 +14,10 @@ use top_sppu::{
 use top_time::{DomainId, SnesTimebase, Time};
 
 use super::{
-    DebugObserver, DebugRequest, SNES_VIDEO_SOURCE, Snes, SnesDebugExt, SnesRunExt, SnesSample,
-    StopOutcome, machine::BusBeat, scheduler::run_play_fast,
+    DebugObserver, DebugRequest, FaultProbe, SNES_VIDEO_SOURCE, Snes, SnesDebugExt, SnesSample,
+    StopOutcome,
+    machine::BusBeat,
+    scheduler::{run_inner, run_play_fast},
 };
 use crate::System;
 use top_sdsp::SampleStems;
@@ -429,6 +431,19 @@ impl SnesAvStage {
         observer: &mut dyn DebugObserver,
         hooks: H,
     ) -> StopOutcome {
+        self.run_to_with_fault_probe(sys, target, request, observer, None, hooks)
+    }
+
+    #[allow(clippy::large_types_passed_by_value)]
+    fn run_to_with_fault_probe<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        hooks: H,
+    ) -> StopOutcome {
         let field = match self.field {
             Some(field) => field,
             None => self.begin_field(sys),
@@ -465,7 +480,7 @@ impl SnesAvStage {
                 first_line_origin: &mut first_line_origin,
                 cut_line_origin,
             };
-            sys.run_snes_with_hooks(target, request, &mut stage_obs, hooks)
+            run_inner(sys, target, request, &mut stage_obs, probe, false, hooks)
         };
         self.video_prefix = writer.prefix();
         self.first_line_origin = first_line_origin;
@@ -496,11 +511,25 @@ impl SnesAvStage {
         observer: &mut dyn DebugObserver,
         hooks: H,
     ) -> StopOutcome {
+        self.run_field_with_fault_probe(sys, request, observer, None, hooks)
+    }
+
+    /// Like [`Self::run_field_with_hooks`], with optional physical guest-fault
+    /// instrumentation.
+    #[must_use]
+    pub fn run_field_with_fault_probe<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        hooks: H,
+    ) -> StopOutcome {
         let target = match self.field {
             Some(field) => field.target,
             None => self.begin_field(sys).target,
         };
-        self.run_to_with_hooks(sys, target, request, observer, hooks)
+        self.run_to_with_fault_probe(sys, target, request, observer, probe, hooks)
     }
 
     /// Finalize the staged A/V arenas into a [`SnesPublishedField`].

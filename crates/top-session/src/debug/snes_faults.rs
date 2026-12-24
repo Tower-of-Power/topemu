@@ -95,7 +95,7 @@ impl SnesDebugSession {
     pub fn set_guest_diagnostics(&mut self, enabled: bool) {
         if enabled && self.faults.is_none() {
             let epoch = self.system.snes_debug_epoch();
-            let cold = epoch == 0 && self.system.cut() == Time::snes_master(0);
+            let cold = epoch == self.boot_epoch && self.system.cut() == Time::snes_master(0);
             self.faults = Some(Box::new(Faults {
                 probe: FaultProbe::default(),
                 collector: Collector::new(cold, epoch),
