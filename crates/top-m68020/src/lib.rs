@@ -72,6 +72,7 @@
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
 //! - `U-4960`: reserved values in a full extension word.
 //! - `U-4965`: ones in the reserved bits of a second word.
+//! - `U-4970`: stack frame written by a format error.
 //!
 //! # References
 //!

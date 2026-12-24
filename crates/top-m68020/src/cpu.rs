@@ -27,8 +27,10 @@
 //! the two long words at addresses 0 and 4 become the interrupt stack
 //! pointer and the program counter. [`Cpu::take_exception`] stacks a
 //! format `$0` or `$2` frame and reads the vector through `VBR`.
-//! [`Cpu::begin_rte`] restores that frame. Bus error is a separate
-//! machine call and belongs to C-17; this form has no such input.
+//! [`Cpu::begin_rte`] restores that frame. A rejected frame stays on
+//! the stack, and the format-error or privilege frame stacks the
+//! address of `RTE`. Bus error is a separate machine call and belongs
+//! to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
 //! field names its step in [`crate::pending`]. `reset_step` and the
@@ -225,7 +227,9 @@ impl Cpu {
     /// `instruction_address` is used only by format `$2`. The processor
     /// enters supervisor state, clears trace, stacks the frame, then
     /// reads the vector from `VBR`. Formats other than `$0` and `$2`
-    /// are left for a later step. (Official \[1] sections 6 and 6.4.)
+    /// are left for a later step. No data transfer may be open: a
+    /// leftover prefetch is abandoned. (Official \[1] sections 6 and
+    /// 6.4.)
     pub fn take_exception(
         &mut self,
         vector: crate::exception::Vector,
@@ -255,28 +259,36 @@ impl Cpu {
         let sr =
             (self.registers.sr | crate::state::SR_S) & !(crate::state::SR_T0 | crate::state::SR_T1);
         self.registers.set_sr(sr);
+        self.registers.stopped = false;
         self.sequencer = Sequencer::idle();
+        self.bus.transfer = None;
         self.bus.pipe = crate::bus::Pipe::empty(0);
     }
 
-    /// Starts `RTE`. The processor must be in supervisor state. It reads
-    /// the frame on the active supervisor stack and restores `SR` and
-    /// `PC`. An unknown format starts a format-error exception.
-    /// (Official \[1] section 6.2.)
-    pub fn begin_rte(&mut self) {
+    /// Starts `RTE` at `instruction_address`, the address of the `RTE`
+    /// opcode. The processor must be in supervisor state. It reads the
+    /// frame on the active supervisor stack without moving `A7`, then
+    /// restores `SR` and `PC` and adds 8 or 12 to `A7`. An unknown
+    /// format, or a format this step does not restore yet, starts a
+    /// format-error exception and leaves the rejected frame intact.
+    /// Privilege and format error stack `instruction_address`.
+    /// (Official \[1] sections 6.1.6, 6.1.8 and 6.1.12.)
+    pub fn begin_rte(&mut self, instruction_address: u32) {
         if !self.registers.supervisor() {
             self.take_exception(
                 crate::exception::Vector::PRIVILEGE,
                 crate::exception::Frame::Short,
-                self.registers.pc,
-                self.registers.pc,
+                instruction_address,
+                instruction_address,
             );
             return;
         }
+        self.pending.instruction_address = instruction_address;
         self.pending.exception_step = crate::pending::EXCEPTION_RTE;
         self.pending.frame_left = 4;
         self.pending.frame = 0;
         self.sequencer = Sequencer::idle();
+        self.bus.transfer = None;
         self.bus.pipe = crate::bus::Pipe::empty(0);
     }
 
@@ -525,24 +537,27 @@ impl Cpu {
         }
     }
 
-    /// Opens the next `RTE` read at the current supervisor stack
-    /// pointer: `SR`, `PC`, format, then the extra words of a longer
-    /// frame. Each completed read postincrements `A7`.
+    /// Opens the next `RTE` read at an offset from the unchanged
+    /// supervisor stack pointer: `SR`, `PC`, format, then the extra
+    /// words of a longer frame.
     fn open_rte_read(&mut self) {
-        let size = match self.pending.frame_left {
-            4 | 2 => Size::Word,
-            _ => Size::Long,
+        let (address, size) = match self.pending.frame_left {
+            4 => (self.registers.a[7], Size::Word),
+            3 => (self.registers.a[7].wrapping_add(2), Size::Long),
+            2 => (self.registers.a[7].wrapping_add(6), Size::Word),
+            _ => (self.registers.a[7].wrapping_add(8), Size::Long),
         };
         self.bus.open(BusUnit::read_request(
-            self.registers.a[7],
+            address,
             size,
             crate::bus::FC_SUPERVISOR_DATA,
         ));
     }
 
-    /// Consumes one `RTE` read and advances the stack pointer.
+    /// Consumes one `RTE` read. `A7` stays at the frame until the format
+    /// is accepted.
     fn finish_rte_read(&mut self, data: u32, size: u8) {
-        self.registers.a[7] = self.registers.a[7].wrapping_add(u32::from(size));
+        let _ = size;
         match self.pending.frame_left {
             4 => {
                 self.pending.saved_sr = low_word(data);
@@ -555,24 +570,14 @@ impl Cpu {
             2 => {
                 let format = low_word(data) >> 12;
                 let Some(frame) = crate::exception::Frame::from_code(format) else {
-                    self.take_exception(
-                        crate::exception::Vector::FORMAT_ERROR,
-                        crate::exception::Frame::Short,
-                        self.registers.pc,
-                        self.registers.pc,
-                    );
+                    self.take_rte_format_error();
                     return;
                 };
                 if !matches!(
                     frame,
                     crate::exception::Frame::Short | crate::exception::Frame::InstructionAddress
                 ) {
-                    self.take_exception(
-                        crate::exception::Vector::FORMAT_ERROR,
-                        crate::exception::Frame::Short,
-                        self.registers.pc,
-                        self.registers.pc,
-                    );
+                    self.take_rte_format_error();
                     return;
                 }
                 self.pending.frame = match frame {
@@ -589,8 +594,24 @@ impl Cpu {
         }
     }
 
-    /// Restores `SR` and `PC`. `A7` has already moved past the frame.
+    /// Starts the format-error exception for a rejected `RTE` frame.
+    /// `A7` still points at that frame. (Official \[1] section 6.1.12.)
+    fn take_rte_format_error(&mut self) {
+        let address = self.pending.instruction_address;
+        self.take_exception(
+            crate::exception::Vector::FORMAT_ERROR,
+            crate::exception::Frame::Short,
+            address,
+            address,
+        );
+    }
+
+    /// Restores `SR` and `PC` and frees the accepted frame.
     fn complete_rte(&mut self) {
+        let words = crate::exception::Frame::from_code(u16::from(self.pending.frame))
+            .unwrap_or(crate::exception::Frame::Short)
+            .words();
+        self.registers.a[7] = self.registers.a[7].wrapping_add(words * 2);
         self.registers.set_sr(self.pending.saved_sr);
         self.registers.pc = self.pending.saved_pc;
         self.pending.exception_step = crate::pending::EXCEPTION_IDLE;
