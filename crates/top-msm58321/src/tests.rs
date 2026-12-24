@@ -690,7 +690,7 @@ const DAY: u64 = 86_400;
 /// The slow way to let seconds pass with the console off.
 fn count(mut chip: Msm58321, seconds: u64) -> Msm58321 {
     let (control, writes) = (chip.control, chip.date_writes);
-    chip.set_control(Control::default());
+    chip.set_control(Control::LOW);
     chip.clock(seconds * SECOND);
     chip.set_control(control);
     chip.date_writes = writes;
@@ -710,7 +710,7 @@ fn seconds_away_are_the_same_as_counted_ones() {
         seed >> 8
     };
     let pins = [
-        Control::default(),
+        Control::LOW,
         IDLE,
         LATCH,
         WRITE,
