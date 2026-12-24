@@ -86,10 +86,24 @@ pub(super) fn stage(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let from_start = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     load_cartridge(&bytes).map_err(|error| refuse(Problem::channelf_cartridge(error)))?;
     let bios_dir = folders.path(DataFolder::Bios, config);
     let start = ChannelfStart::new(config, &bios_dir).map_err(refuse)?;
+    stage_start(config, folders, source, key, bytes, resolution, start)
+}
+
+/// Stage a cartridge with the firmware already chosen.
+fn stage_start(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    start: ChannelfStart,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let from_start = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     // A trial boot, so that a refusal leaves the running game alone.
     start.boot(&bytes).map_err(from_start)?;
     folders
@@ -161,7 +175,7 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: ImageErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use top_content::{
         Family, FamilyProvenance,
         firmware::channelf::{SLOTS, images},
@@ -170,19 +184,37 @@ mod tests {
 
     use super::*;
 
+    const RESOLUTION: FamilyResolution = FamilyResolution {
+        family: Family::Channelf,
+        provenance: FamilyProvenance::Extension,
+        conflicting_hints: false,
+    };
+
+    /// Stage a cartridge file with a program of this project, a branch to
+    /// itself, in place of the firmware.
+    pub(crate) fn stage_authored(
+        config: &Config,
+        folders: &Folders,
+        path: &Path,
+    ) -> Result<Staged, Refusal> {
+        let bytes = std::fs::read(path).unwrap();
+        let start = ChannelfStart {
+            firmware: Chips::authored(&[0x90, 0xff]),
+            paths: Default::default(),
+        };
+        let key = crate::game_key(&bytes);
+        let source = Source::file(path);
+        stage_start(config, folders, source, key, bytes, RESOLUTION, start)
+    }
+
     fn stage_file(dir: &Path, bytes: Vec<u8>) -> Problem {
         let path = dir.join("cart.chf");
         std::fs::write(&path, &bytes).unwrap();
         let key = crate::game_key(&bytes);
-        let resolution = FamilyResolution {
-            family: Family::Channelf,
-            provenance: FamilyProvenance::Extension,
-            conflicting_hints: false,
-        };
         let folders = Folders::legacy(dir.to_path_buf());
         let source = Source::file(&path);
         let config = Config::default();
-        let refusal = stage(&config, &folders, source, key, bytes, resolution);
+        let refusal = stage(&config, &folders, source, key, bytes, RESOLUTION);
         *refusal.err().expect("refused without firmware").problem
     }
 
