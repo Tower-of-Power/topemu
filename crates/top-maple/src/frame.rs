@@ -84,7 +84,8 @@ impl Address {
 }
 
 /// Maple commands and replies. The byte is signed in the specification;
-/// error replies are negative.
+/// error replies are negative. Codes 15 (microphone control) and 17 (camera
+/// control) also exist; they belong to devices that are not modelled yet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Command {

@@ -89,6 +89,9 @@
 //! \[3] does not list command 13 and gives the command table entry's bit
 //! positions only as a picture: those stay "recalled".
 
+#![no_std]
+#![forbid(unsafe_code)]
+
 pub mod device;
 pub mod frame;
 pub mod function;
