@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 
 use super::{
     Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeclaredBindings,
-    DeviceControls, DevicePath, Host, HostSource, Reading, Rest, Side, Sticks, Triggers, defaults,
-    players,
+    DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side, Sticks, Triggers,
+    defaults, players,
 };
 use crate::family::DeviceDecl;
 use top_host_api::controls::ControlSpec;
@@ -404,7 +404,7 @@ pub fn reverse(row: &mut [HostSource]) {
 }
 
 /// Where the sticks and the triggers of a row put its control now, from -1 to
-/// 1. Keys, buttons and the mouse are not looked at.
+/// 1. Keys, buttons, the mouse and the light at the pointer are not looked at.
 #[must_use]
 pub fn reading(
     row: &[HostSource],
@@ -420,6 +420,7 @@ pub fn reading(
         sticks,
         triggers,
         mouse: [0; 2],
+        probe: Probe::default(),
         calibrations: &bindings.1,
     };
     let mut furthest = 0.0_f64;
