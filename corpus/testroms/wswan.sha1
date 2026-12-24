@@ -1,0 +1,9 @@
+# Paths are relative to $TOP_CORPUS_DIR/testroms/wswan. See corpus/README.md.
+# WSCpuTest: https://github.com/FluBBaOfWard/WSCpuTest/releases/tag/v0.7.1
+# Archive WSCpuTest.zip SHA-1: 9ad82bcd00bf6dab0c33b48cd93e7275ac193844
+# Extract the archive under wscputest-0.7.1/.
+e51dc6eff8872af10859256a4b813c39a8eadbaa  wscputest-0.7.1/WSCpuTest.wsc
+# WSTimingTest: https://github.com/FluBBaOfWard/WSTimingTest/releases/tag/v0.2.0
+# Archive WSTimingTest.zip SHA-1: 53efcfca1349fa573a3dc6a8dd5c76fb108afc39
+# Extract the archive under wstimingtest-0.2.0/.
+5adeeb9db0493f2d558165f905ef3d6e82e15053  wstimingtest-0.2.0/timingtest.ws
