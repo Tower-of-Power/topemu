@@ -760,6 +760,7 @@ mod tests {
             (Family::Odyssey2, Some(System::Odyssey2)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
+            (Family::Odyssey, None),
         ] {
             assert_eq!(cheat_system(family), system, "{family:?}");
         }

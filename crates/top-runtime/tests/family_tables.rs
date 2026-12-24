@@ -341,6 +341,10 @@ fn every_recorded_file_is_detected_as_before() {
         assert!(marks.insert(name, bytes).is_none(), "used twice: {line}");
     }
     for family in families() {
+        // Its titles are in the build (ADR-0066 §3.1): no file is ever one.
+        if family == Family::Odyssey {
+            continue;
+        }
         let path = tests("families").join(format!("{}.txt", family_key(family)));
         let text = fs::read_to_string(&path).unwrap_or_default();
         assert!(
