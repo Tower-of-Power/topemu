@@ -81,6 +81,12 @@ fn encoded(machine: &Synced<Pipeline>) -> Vec<u8> {
     wire
 }
 
+/// The two images are equal. Only the first difference is told.
+fn assert_same(left: &[u8], right: &[u8]) {
+    let place = left.iter().zip(right).position(|(a, b)| a != b);
+    assert_eq!((place, left.len()), (None, right.len()));
+}
+
 fn decode(machine: &mut Synced<Pipeline>, wire: &[u8]) -> Result<(), StateError> {
     let scratch = &mut Scratch::new(Scalars::initial());
     top_state::decode(machine, Form::Positional, wire, scratch)
@@ -282,7 +288,7 @@ fn the_states_of_commands_are_possible() {
         let wire = encoded(&original);
         let mut copy = machine();
         decode(&mut copy, &wire).unwrap();
-        assert!(encoded(&copy) == wire, "{seed}");
+        assert_same(&encoded(&copy), &wire);
         assert_eq!(copy.sys.framebuffer, original.sys.framebuffer);
         copy.sys.objects.assert_stored();
     }
@@ -300,7 +306,7 @@ fn a_loaded_machine_continues_as_the_first() {
         }
         machine.sys.settle();
     }
-    assert!(encoded(&original) == encoded(&copy));
+    assert_same(&encoded(&original), &encoded(&copy));
 }
 
 #[test]
@@ -316,7 +322,7 @@ fn a_slot_brings_the_state_back() {
     // Drawing that has not settled is lost with the rest.
     assert!(!machine.sys.settled);
     top_state::load(&mut machine, &mut slot).unwrap();
-    assert!(encoded(&machine) == before);
+    assert_same(&encoded(&machine), &before);
     machine.sys.objects.assert_stored();
 }
 
@@ -365,7 +371,7 @@ fn damaged_states_never_panic() {
             refused += 1;
             continue;
         }
-        assert!(encoded(&copy) == damaged, "place {place}");
+        assert_same(&encoded(&copy), &damaged);
         for _ in 0..4 {
             command(&mut copy.sys, numbers);
         }
@@ -454,7 +460,7 @@ fn impossible_scalars_are_refused() {
         let refused = Err(StateError::InvalidScalar);
         assert_eq!(decode(&mut target, &wire), refused, "change {index}");
     }
-    assert!(encoded(&target) == before);
+    assert_same(&encoded(&target), &before);
 }
 
 #[test]
@@ -471,7 +477,7 @@ fn a_table_that_does_not_fit_is_refused() {
     let table = damaged.len() - original.sys.objects.blocks()[1].len();
     damaged[table] = 255;
     assert!(decode(&mut target, &damaged).is_err());
-    assert!(encoded(&target) == before);
+    assert_same(&encoded(&target), &before);
     assert!(target.sys.is_table(target.sys.objects.blocks()[1].id()));
     assert!(!target.sys.is_table(target.sys.objects.blocks()[0].id()));
 }
@@ -500,7 +506,7 @@ fn egl_starts_the_state_again() {
     gl.settle();
     let wire = encoded(&machine);
     decode(&mut machine, &wire).unwrap();
-    assert!(encoded(&machine) == wire);
+    assert_same(&encoded(&machine), &wire);
 
     let gl = &mut machine.sys;
     let size = [SURFACE_WIDTH / 80, SURFACE_HEIGHT / 80];
@@ -517,5 +523,5 @@ fn egl_starts_the_state_again() {
     gl.settle();
     let wire = encoded(&machine);
     decode(&mut machine, &wire).unwrap();
-    assert!(encoded(&machine) == wire);
+    assert_same(&encoded(&machine), &wire);
 }

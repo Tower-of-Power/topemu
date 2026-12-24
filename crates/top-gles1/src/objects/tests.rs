@@ -130,7 +130,7 @@ impl Numbers {
                     width: 8,
                     height: 4,
                     format: palette::PALETTE4_RGB5_A1,
-                    data: &data[..32 + 16 + 4 + 1],
+                    data: &data[..53],
                 };
                 commands.compressed_image(context, TEXTURE_2D, 0, &image);
             }
@@ -191,7 +191,7 @@ fn the_memory_holds_every_object() {
             objects.assert_stored();
         }
         objects.clear();
-        assert!(objects == Objects::new(PATH, 1 << 13));
+        assert_eq!(objects, Objects::new(PATH, 1 << 13));
     }
     assert!(refused > 0, "the memory was never full");
 }
@@ -250,6 +250,8 @@ fn samples() -> Objects {
     objects
 }
 
+type Change = fn(&mut Record);
+
 /// Every record of [`samples`] with a value that no command gives it.
 #[test]
 fn records_of_impossible_objects_are_refused() {
@@ -267,7 +269,7 @@ fn records_of_impossible_objects_are_refused() {
         Kind::Surface,
     ];
     assert_eq!(kinds(&samples()), want);
-    let changes: &[(usize, fn(&mut Record))] = &[
+    let changes: &[(usize, Change)] = &[
         // No texture is called zero, or two are called five.
         (zero, |r| r.name = 1),
         (zero, |r| r.name = 5),
