@@ -931,6 +931,8 @@ shell-compare-release = Bildschirm { $screen }: wartet, wieder laufen lassen
 shell-compare-advance = Bildschirm { $screen }: nur diesen ein Bild weiter
 # Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
 shell-compare-needs-pause = Zuerst pausieren.
+# Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
+shell-compare-rejoining = Beide Spiele kehren noch an ihre Stelle zurück.
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = Beide Bildschirme: Pause
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

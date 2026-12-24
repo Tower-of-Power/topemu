@@ -262,6 +262,17 @@ impl Shell {
                     if separators && GROUPS.contains(&index) {
                         group_gap(ui, compact);
                     }
+                    let waits = model.status.rejoining
+                        && matches!(
+                            command,
+                            Cmd::TogglePause
+                                | Cmd::Continue
+                                | Cmd::Reset
+                                | Cmd::RewindField
+                                | Cmd::LoadSlot(_)
+                                | Cmd::SaveSlot(_)
+                        );
+                    let enabled = enabled && !waits;
                     let selected = match command {
                         Cmd::RewindField => Some(model.status.rewinding),
                         Cmd::ToggleFastForward => Some(model.status.fast_forward.is_some()),
@@ -293,7 +304,11 @@ impl Shell {
                         && matches!(command, Cmd::SaveSlot(_))
                         && model.game.is_some_and(|game| game.video.is_some())
                     {
-                        let hint = t!("shell-save-needs-picture");
+                        let hint = if waits {
+                            t!("shell-compare-rejoining")
+                        } else {
+                            t!("shell-save-needs-picture")
+                        };
                         ui.ctx().accesskit_node_builder(response.id, |node| {
                             node.set_description(hint.as_str());
                         });

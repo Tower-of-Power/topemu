@@ -883,6 +883,10 @@ struct Desktop<I = SdlInput> {
     /// answer, so a test can order the core's work against that point.
     #[cfg(test)]
     after_hold_sent: Option<game_switch::AfterHoldSent>,
+    /// Called with screen 2 once both games stand on the bench, before they
+    /// are sent their states.
+    #[cfg(test)]
+    before_rejoin_loads: Option<locked::BeforeRejoinLoads>,
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
@@ -1181,6 +1185,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             launch_id: 0,
             #[cfg(test)]
             after_hold_sent: None,
+            #[cfg(test)]
+            before_rejoin_loads: None,
             performance: None,
             recording: None,
             last_present: None,
