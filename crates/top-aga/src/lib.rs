@@ -118,6 +118,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod access;
 pub mod beam;
 pub mod blit;
 pub mod blitter;
