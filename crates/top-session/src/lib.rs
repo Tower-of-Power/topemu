@@ -112,6 +112,8 @@ pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod psx;
+pub use psx::PsxSession;
 pub mod vb;
 pub use vb::VbSession;
 mod hosted_rewind;
