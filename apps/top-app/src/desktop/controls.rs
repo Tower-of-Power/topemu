@@ -280,7 +280,7 @@ fn describe_a7800_jack(
 }
 
 /// Keep the rows the controller in a `ColecoVision` port has.
-fn describe_coleco_rows(section: &mut PortBindings, device: u32) {
+fn describe_coleco_rows(section: &mut top_ui::settings::PortBindings, device: u32) {
     use top_session::coleco::{COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER};
     match device {
         COLECO_NONE => section.rows.clear(),

@@ -4,22 +4,22 @@
 option-coleco-port1 = Mando del puerto 1
     .help = Lo que está conectado a este puerto de la consola.
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-hand = Mando manual (Hand Controller)
+option-coleco-port1-hand = Mando manual
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-super-action = Super Action Controller
+option-coleco-port1-super-action = Mando Super Action
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
 option-coleco-port1-driving = Expansion Module #2 (volante)
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-roller = Roller Controller (usa los dos puertos)
+option-coleco-port1-roller = Mando Roller (usa los dos puertos)
 # Context: ColecoVision controls, a choice of Port 1 controller. Room: ~40 characters.
 option-coleco-port1-none = Nada conectado
 # Context: ColecoVision controls, what is plugged into controller port 2. Room: ~24 characters.
 option-coleco-port2 = Mando del puerto 2
     .help = Lo que está conectado a este puerto de la consola.
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port2-hand = Mando manual (Hand Controller)
+option-coleco-port2-hand = Mando manual
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port2-super-action = Super Action Controller
+option-coleco-port2-super-action = Mando Super Action
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
 option-coleco-port2-driving = Expansion Module #2 (volante)
 # Context: ColecoVision controls, a choice of Port 2 controller. Room: ~40 characters.

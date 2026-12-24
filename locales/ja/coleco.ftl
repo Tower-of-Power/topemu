@@ -4,22 +4,22 @@
 option-coleco-port1 = ポート 1 のコントローラー
     .help = 本体のこのポートに接続するものです。
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-hand = Hand Controller
+option-coleco-port1-hand = ハンドコントローラー
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-super-action = Super Action Controller
+option-coleco-port1-super-action = Super Action コントローラー
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
 option-coleco-port1-driving = Expansion Module #2（ハンドル）
 # Context: ColecoVision controls, a choice of Port 1 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port1-roller = Roller Controller（両ポートを使用）
+option-coleco-port1-roller = Roller コントローラー（両ポートを使用）
 # Context: ColecoVision controls, a choice of Port 1 controller. Room: ~40 characters.
 option-coleco-port1-none = 未接続
 # Context: ColecoVision controls, what is plugged into controller port 2. Room: ~24 characters.
 option-coleco-port2 = ポート 2 のコントローラー
     .help = 本体のこのポートに接続するものです。
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port2-hand = Hand Controller
+option-coleco-port2-hand = ハンドコントローラー
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
-option-coleco-port2-super-action = Super Action Controller
+option-coleco-port2-super-action = Super Action コントローラー
 # Context: ColecoVision controls, a choice of Port 2 controller. The English name is a product name. Room: ~40 characters.
 option-coleco-port2-driving = Expansion Module #2（ハンドル）
 # Context: ColecoVision controls, a choice of Port 2 controller. Room: ~40 characters.
