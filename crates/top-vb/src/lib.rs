@@ -3,9 +3,7 @@
 //! the hardware timer, the game pad port, the link port, wait control,
 //! interrupt levels and the game pak.
 //!
-//! **Skeleton.** Structures, constants, register access and the documented
-//! state machines. Nothing here has been compiled or run. The plan is
-//! `docs/research/vb/plan.md`; the machine assembly belongs to
+//! The plan is `docs/research/vb/plan.md`; the machine assembly belongs to
 //! `top-machine-vb`.
 //!
 //! # Overview
@@ -33,9 +31,9 @@
 //!
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*,
 //!    <https://www.virtual-boy.com/documents/virtual-boy-sacred-tech-scroll/>.
-//!    Read on 2026-12-23. Labels in the modules: `doc-verified` was read in
-//!    that session, `doc-recalled` was written from knowledge of the
-//!    document and must be re-read by the ticket of the unit.
+//!    The sections of the board units were read in full on 2026-12-24. The
+//!    modules state its rules without a label and mark every project choice
+//!    where it is silent.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -55,3 +53,6 @@ pub const MACHINE_TAG: [u8; 4] = *b"VBOY";
 
 /// Processor clock in hertz, and project ticks per second.
 pub const CPU_HZ: u32 = 20_000_000;
+
+#[cfg(test)]
+mod tests;

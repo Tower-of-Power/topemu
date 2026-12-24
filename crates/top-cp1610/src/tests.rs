@@ -272,6 +272,35 @@ fn interrupt_is_edge_latched_and_waits_for_an_interruptible_instruction() {
 }
 
 #[test]
+fn a_maskable_request_that_ends_untaken_is_forgotten() {
+    // NOP; EIS; NOP; NOP
+    let (mut cpu, mut memory) = start(&[0x0034, 0x0002, 0x0034, 0x0034]);
+    let request = Lines {
+        intrm: true,
+        ..QUIET
+    };
+    cpu.step(&mut memory, request);
+    for op in [Op::Eis, Op::Nop, Op::Nop] {
+        assert_eq!(cpu.step(&mut memory, QUIET).event, Event::Executed(op));
+    }
+}
+
+#[test]
+fn interrupt_entry_takes_twelve_cycles() {
+    // EIS; NOP
+    let (mut cpu, mut memory) = start(&[0x0002, 0x0034]);
+    let request = Lines {
+        intrm: true,
+        ..QUIET
+    };
+    cpu.step(&mut memory, request);
+    cpu.step(&mut memory, request);
+    let entry = cpu.step(&mut memory, request);
+    assert_eq!(entry.event, Event::Interrupt { maskable: true });
+    assert_eq!(entry.cycles, 12);
+}
+
+#[test]
 fn bus_request_is_granted_only_after_an_interruptible_instruction() {
     // MVO R0, $0050 (not interruptible); NOP
     let (mut cpu, mut memory) = start(&[0x0240, 0x0050, 0x0034]);

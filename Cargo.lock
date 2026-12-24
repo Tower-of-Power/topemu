@@ -3776,6 +3776,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-i8251"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-i8253"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-i8259"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-intv"
 version = "0.1.0"
 dependencies = [
@@ -4128,6 +4149,13 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-msm58321"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4795,6 +4823,13 @@ dependencies = [
 
 [[package]]
 name = "top-v810"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-vb"
 version = "0.1.0"
 dependencies = [
  "top-state",

@@ -203,3 +203,112 @@ fn an_8_bit_frame_buffer_takes_the_low_byte() {
         [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8]
     );
 }
+
+#[test]
+fn a_nested_call_keeps_the_first_return_address() {
+    let mut chip = Vdp1::new(Config);
+    // 00: call 40. 40: call 80. 80: return to 20. 20: return, no call is open.
+    // The commands draw nothing: all have the skip bit.
+    put(&mut chip, 0x00, &[0x6000, 0x40 / 8]);
+    put(&mut chip, 0x40, &[0x6000, 0x80 / 8]);
+    put(&mut chip, 0x80, &[0x7000]);
+    put(&mut chip, 0x20, &[0x7000]);
+    chip.write(reg::PTMR, 1);
+    let walk: [u16; 5] = core::array::from_fn(|_| {
+        chip.step_list();
+        chip.state().copr * 8
+    });
+    assert_eq!(walk, [0x00, 0x40, 0x80, 0x20, 0x40]);
+}
+
+#[test]
+fn an_endless_list_runs_until_it_is_stopped() {
+    let mut chip = Vdp1::new(Config);
+    put(&mut chip, 0, &[0x5000, 0]);
+    chip.write(reg::PTMR, 1);
+    for _ in 0..10_000 {
+        assert_eq!(chip.step_list(), Step::Skipped);
+    }
+    chip.change_frame();
+    assert_eq!(chip.step_list(), Step::Idle);
+    assert_eq!(chip.read(reg::EDSR), Some(0));
+    chip.write(reg::PTMR, 1);
+    assert_eq!(chip.step_list(), Step::Skipped);
+    chip.write(reg::ENDR, 0);
+    assert_eq!(chip.step_list(), Step::Idle);
+}
+
+#[test]
+fn every_clip_edge_belongs_to_the_drawn_part() {
+    // Draw a solid 8 x 8 sprite and check a 32 x 16 area against a rule.
+    let check = |pmod: u16, x: u16, y: u16, drawn: fn(usize, usize) -> bool| {
+        let mut chip = Vdp1::new(Config);
+        put(&mut chip, 0x1000, &[0x1111; 16]);
+        let mut system = CLIP_320;
+        system[10..12].copy_from_slice(&[20, 10]);
+        let mut user = [0; 16];
+        user[0] = 8;
+        user[6..8].copy_from_slice(&[2, 1]);
+        user[10..12].copy_from_slice(&[5, 3]);
+        run(&mut chip, &[system, user, sprite(0, pmod, 0, 8, x, y)]);
+        for row in 0..16 {
+            let expected: [u16; 32] = core::array::from_fn(|at| u16::from(drawn(at, row)));
+            assert_eq!(pixels::<32>(&chip, 0, row), expected, "line {row}");
+        }
+    };
+    // The lower right corner of system clipping is 20, 10.
+    check(0, 16, 8, |x, y| {
+        (16..=20).contains(&x) && (8..=10).contains(&y)
+    });
+    // The upper left corner is 0, 0: the sprite starts at -4, -4.
+    check(0, 0xFFFC, 0xFFFC, |x, y| x < 4 && y < 4);
+    // User clipping from 2, 1 to 5, 3, inside and outside.
+    check(0x0400, 0, 0, |x, y| {
+        (2..=5).contains(&x) && (1..=3).contains(&y)
+    });
+    check(0x0600, 0, 0, |x, y| {
+        x < 8 && y < 8 && !((2..=5).contains(&x) && (1..=3).contains(&y))
+    });
+}
+
+#[test]
+fn end_codes_and_transparency_work_in_each_colour_mode() {
+    // Pattern values 1, end, 2, 0, end, 3, 0, 0.
+    let nibbles: &[u16] = &[0x1F20, 0xF300];
+    let bytes: &[u16] = &[0x01FF, 0x0200, 0xFF03, 0];
+    let words: &[u16] = &[0x8001, 0x7FFF, 0x8002, 0, 0x7FFF, 0x8003, 0, 0];
+    // Mode, colour word, pattern, colours of 1, 2, 3, 0 and the end code.
+    let cases = [
+        (0, 0x1000, nibbles, [0x1001, 0x1002, 0x1003, 0x1000, 0x100F]),
+        (1, 0x0400, nibbles, [0x4001, 0x4002, 0x4003, 0x4000, 0x400F]),
+        (2, 0x1000, bytes, [0x1001, 0x1002, 0x1003, 0x1000, 0x103F]),
+        (3, 0x1000, bytes, [0x1001, 0x1002, 0x1003, 0x1000, 0x107F]),
+        (4, 0x1000, bytes, [0x1001, 0x1002, 0x1003, 0x1000, 0x10FF]),
+        (5, 0, words, [0x8001, 0x8002, 0x8003, 0, 0x7FFF]),
+    ];
+    let table: [u16; 16] = core::array::from_fn(|at| 0x4000 + u16::try_from(at).unwrap_or(0));
+    for (mode, colr, pattern, [one, two, three, zero, end]) in cases {
+        let draw = |pmod: u16| {
+            let mut chip = Vdp1::new(Config);
+            put(&mut chip, 0x1000, pattern);
+            put(&mut chip, 0x2000, &table);
+            run(
+                &mut chip,
+                &[CLIP_320, sprite(0, pmod | mode << 3, colr, 1, 0, 0)],
+            );
+            pixels::<8>(&chip, 0, 0)
+        };
+        // The part ends at the second end code; an end code is not drawn.
+        assert_eq!(draw(0), [one, 0, two, 0, 0, 0, 0, 0], "mode {mode}");
+        let opaque = draw(pmod::TRANSPARENT_OFF);
+        assert_eq!(opaque, [one, 0, two, zero, 0, 0, 0, 0], "mode {mode}");
+        let no_end = draw(pmod::END_CODE_OFF);
+        assert_eq!(no_end, [one, end, two, 0, end, three, 0, 0], "mode {mode}");
+        let all = draw(pmod::END_CODE_OFF | pmod::TRANSPARENT_OFF);
+        assert_eq!(
+            all,
+            [one, end, two, zero, end, three, zero, zero],
+            "mode {mode}"
+        );
+    }
+}
