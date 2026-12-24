@@ -306,7 +306,7 @@ struct Armed {
 
 /// A step in progress.
 #[derive(Clone, Copy)]
-struct Walk {
+pub(super) struct Walk {
     step: Step,
     /// Where it began. What happens at that clock is already on the screen.
     start: u64,
