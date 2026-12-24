@@ -249,14 +249,15 @@ impl Dspp {
             .peek(offset)
     }
 
-    /// Snapshots the retail FIFO status bytes and their CLIO `BADBITS` flags.
+    /// Snapshots the retail EI and EO FIFO status bytes. Ticks that report no
+    /// [`crate::TickEvents::fifo_activity`] leave them as they were.
     #[must_use]
-    pub fn host_fifo_status(&self) -> ([u8; 13], [u8; 4], u32) {
+    pub fn host_fifo_status(&self) -> ([u8; 13], [u8; 4]) {
         let input =
             core::array::from_fn(|channel| self.state.ei_fifo[channel].status().to_le_bytes()[0]);
         let output =
             core::array::from_fn(|channel| self.state.eo_fifo[channel].status().to_le_bytes()[0]);
-        (input, output, self.fifo_errors)
+        (input, output)
     }
 
     /// Sticky EI underflow and EO overflow bits in CLIO `BADBITS` positions.
