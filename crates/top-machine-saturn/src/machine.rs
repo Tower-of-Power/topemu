@@ -42,6 +42,7 @@ use top_saturn::profile::Profile;
 use top_saturn::timing::Standard;
 use top_sh7604::isa::{IsaHypotheses, Registers};
 use top_sh7604::{Config, Sh7604};
+use top_smpc::rtc::{Battery, Start};
 use top_state::{MemBlock, Pod, Put, StateError, Stateful};
 use top_time::{SaturnClock, SaturnStandard, SaturnTimebase, Time};
 
@@ -250,11 +251,12 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Power on.
+    /// Power on. `start` has the date and what the battery of the SMPC kept;
+    /// the machine knows no other time (ADR-0069).
     ///
     /// # Errors
     /// Without a boot ROM of 512 KiB there is no launch.
-    pub fn new(profile: Profile, boot_rom: &[u8]) -> Result<Self, BootRomSize> {
+    pub fn new(profile: Profile, boot_rom: &[u8], start: Start) -> Result<Self, BootRomSize> {
         if boot_rom.len() != BOOT_ROM_BYTES as usize {
             return Err(BootRomSize);
         }
@@ -264,7 +266,7 @@ impl Machine {
         });
         let mut machine = Self {
             processors: [processor(MASTER), processor(SLAVE)],
-            devices: Devices::new(time, profile, boot_rom.into()),
+            devices: Devices::new(time, profile, boot_rom.into(), start),
         };
         machine.show_reset(SLAVE);
         Ok(machine)
@@ -816,6 +818,18 @@ impl Machine {
                 pad.set_pressed(pressed);
                 pad.pressed() == pressed
             })
+    }
+
+    /// The clock and the settings that the battery of the SMPC keeps.
+    #[must_use]
+    pub const fn clock_battery(&self) -> Battery {
+        self.devices.hw.smpc.battery()
+    }
+
+    /// How many times the program set the clock (ADR-0069 K3).
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.devices.hw.smpc.date_writes()
     }
 
     /// The memory that the battery keeps, as its save file.

@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::BOOT_ROM_BYTES;
 use top_saturn::profile::Profile;
+use top_smpc::rtc::Start;
 use top_smpc::{Area, Command};
+use top_time::civil::CivilTime;
 use top_time::{SaturnClock, Time};
 
 use crate::machine::{BootRomSize, Horizon, Machine};
@@ -29,6 +31,12 @@ const UNCACHED_RAM: u32 = 0x2600_0000;
 const V_BLANK_ONLY: u32 = 0xBFFE;
 
 const NOP: u16 = 0x0009;
+
+const START: Start = Start {
+    now: CivilTime::Y2000,
+    away: None,
+    kept: None,
+};
 
 /// Just enough of an assembler.
 pub(super) struct Assembly {
@@ -171,7 +179,7 @@ pub(super) fn rom(slave: bool, more: impl FnOnce(&mut Assembly)) -> Vec<u8> {
 }
 
 fn machine_in(area: Area, rom: &[u8]) -> Machine {
-    Machine::new(Profile { area }, rom).ok().unwrap()
+    Machine::new(Profile { area }, rom, START).ok().unwrap()
 }
 
 pub(super) fn machine(rom: &[u8]) -> Machine {
@@ -230,7 +238,7 @@ pub(super) fn same(left: &Machine, right: &Machine) {
 fn a_boot_rom_of_another_size_is_refused() {
     let profile = Profile { area: Area::Japan };
     for size in [0, 0x4_0000, 0x8_0001] {
-        let refused = Machine::new(profile, &vec![0; size]).err();
+        let refused = Machine::new(profile, &vec![0; size], START).err();
         assert_eq!(refused, Some(BootRomSize));
     }
 }
@@ -745,4 +753,45 @@ fn two_bursts_that_meet_on_one_clock_both_end() {
     machine.run_until(target).unwrap();
     copy.run_until(target).unwrap();
     same(&copy, &machine);
+}
+
+#[test]
+fn the_clock_counts_the_seconds_of_the_machine() {
+    let rom = rom(false, |_| {});
+    let profile = Profile { area: Area::Japan };
+    let mut machine = machine(&rom);
+    let second = machine.devices.time.ticks_per_second();
+    machine.run_until(Time::saturn(second / 10)).unwrap();
+    // A machine that was off for some seconds, from the battery of the first.
+    let resumed = |now| {
+        let start = Start {
+            now,
+            away: Some(3 * 86_400 + 5),
+            kept: Some(machine.clock_battery()),
+        };
+        Machine::new(profile, &rom, start).ok().unwrap()
+    };
+    let mut later = resumed(CivilTime::Y2000);
+    assert_eq!(
+        later.clock_battery().clock,
+        [0x20, 0x00, 0x21, 0x04, 0, 0, 5]
+    );
+    // With seconds away the date of the host makes no difference.
+    let mut other = resumed(CivilTime::MAX);
+    same(&later, &other);
+    for machine in [&mut later, &mut other] {
+        // Not the whole second, to be quick.
+        machine.devices.hw.smpc.advance_clock(32_000);
+        let rest = 768 * machine.devices.time.smpc_rtc_clock();
+        machine
+            .run_until(Time::saturn(rest - second / 1_000))
+            .unwrap();
+        assert_eq!(machine.clock_battery().clock[6], 0x05);
+        machine
+            .run_until(Time::saturn(rest + second / 1_000))
+            .unwrap();
+        assert_eq!(machine.clock_battery().clock[6], 0x06);
+        assert_eq!(machine.date_writes(), 0);
+    }
+    same(&later, &other);
 }
