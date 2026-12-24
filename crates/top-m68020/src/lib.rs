@@ -97,6 +97,7 @@ pub mod exception;
 pub mod ext;
 pub mod second;
 pub mod state;
+pub mod timing;
 
 #[cfg(test)]
 mod tests;
