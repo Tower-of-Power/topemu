@@ -57,7 +57,7 @@ impl top_host_api::AudioSink for Frames {
 struct NoEffects;
 
 impl top_host_api::EffectSink for NoEffects {
-    fn push(&mut self, _: top_host_api::Effect) {}
+    fn stage(&mut self, _: top_host_api::Effect) {}
 }
 
 /// Run one field and return its picture size, its pixels and its sound.

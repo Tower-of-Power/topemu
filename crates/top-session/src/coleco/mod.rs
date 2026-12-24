@@ -49,6 +49,12 @@ const PCM_RATE: Ratio = Ratio {
     denominator: NonZeroU64::MIN,
 };
 const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
+/// Size of the retained picture, in ticks and lines.
+const PICTURE: [NonZeroU16; 2] = [
+    NonZeroU16::new(LINE_TICKS).unwrap(),
+    NonZeroU16::new(LINES).unwrap(),
+];
+const THREE: NonZeroU64 = NonZeroU64::new(3).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -92,11 +98,11 @@ impl ColecoSession {
     pub fn boot(boot: ColecoBoot, instance: NonZeroU64) -> Result<Self, PowerOnError> {
         let system = power_on(&boot, instance)?;
         let mut surface = Surface::new(
-            NonZeroU16::new(LINE_TICKS).unwrap(),
-            NonZeroU16::new(LINES).unwrap(),
+            PICTURE[0],
+            PICTURE[1],
             Ratio {
                 numerator: 4,
-                denominator: NonZeroU64::new(3).unwrap(),
+                denominator: THREE,
             },
         );
         surface.set_native_aperture(DOT_TICKS, DOT_TICKS * DOTS);
