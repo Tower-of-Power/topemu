@@ -124,6 +124,14 @@ error-image-part-chain = これは分割されたコピー機イメージの一�
 error-image-allocation = このファイルを読み込むためのメモリが足りませんでした。
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = このカートリッジのセーブデータがセーブメモリに収まらないため、ゲームを起動しませんでした。セーブなしで起動するには、このファイルを別の場所に移してください: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = ロードしたステートのセーブデータが異なるため、ゲーム内のセーブはセーブファイルに書き込まれなくなりました。ファイルは元のままです。新しい進行状況を残すにはステートをセーブしてください。ファイルの内容に戻すには、ゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = 実行中の別のゲームがこのセーブファイルを使っているため、ゲーム内のセーブはファイルに書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。ファイルを使うには、別のゲームを閉じてからこのゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = 別のプログラムがセーブファイルを変更したため、ゲーム内のセーブはファイルに書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。変更後のファイルを使うには、ゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = セーブファイルがこのゲームに合わないため、ファイルは元のまま残り、ゲーム内のセーブは書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = このカートリッジは { $bytes } バイトですが、選択した基板は { $capacity } バイトまでしか扱えません。このゲームの設定でより大きな基板を選んでください。
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.

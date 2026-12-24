@@ -47,6 +47,7 @@ use top_ui::shell::{
 
 use super::{
     Desktop, Dialog, Pending, Running,
+    game_runtime::{SAVE_DETACHED_SECONDS, save_detached},
     locked::{Bench, Second},
     slots,
     starting_two::Asked,
@@ -830,6 +831,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 _ => return,
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
+            Event::SaveDetached(notice) => {
+                let message = save_detached(notice.detached);
+                self.notify(format!("Screen 2: {message}"), SAVE_DETACHED_SECONDS);
+                return;
+            }
             _ => return,
         };
         match message {

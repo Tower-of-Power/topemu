@@ -139,6 +139,35 @@ fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
 }
 
 #[test]
+fn a_detached_save_says_why_and_the_game_goes_on() {
+    use top_session::save_set::{DetachReason, SaveNotice};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    let rom = write(dir.path(), "sample.md", &synthetic_cartridge());
+    app.open(&rom).unwrap();
+    let id = top_host_api::SaveId {
+        console: 0,
+        decl: 0,
+        at: top_host_api::DevicePath::CONSOLE,
+    };
+    for (detached, why) in [
+        (DetachReason::Loaded, "The loaded state"),
+        (DetachReason::Locked, "Another running game"),
+        (DetachReason::Replaced, "Another program"),
+        (DetachReason::Unfit, "does not fit"),
+    ] {
+        app.notice = None;
+        app.event(Event::SaveDetached(SaveNotice { id, detached }));
+        let (message, until) = app.notice.clone().unwrap();
+        assert!(message.contains(why), "{message}");
+        assert!(message.contains("no longer written"), "{message}");
+        assert!(until >= app.clock.now().as_secs_f64() + 10., "time to read");
+    }
+    assert!(app.game.is_some());
+    app.close().unwrap();
+}
+
+#[test]
 fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("config");
