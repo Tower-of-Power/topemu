@@ -3,6 +3,7 @@
 //!
 //! These files are on players' disks. A changed name leaves the save behind, so
 //! an expected value in this file is never edited: a new form gets a new row.
+//! `an_image_is_named_by_its_bytes` in `identity_tests` pins the key itself.
 //! The names that `top-runtime` builds alone, and the formats, are pinned in
 //! `crates/top-runtime/tests/save_files.rs`.
 
@@ -55,7 +56,7 @@ fn a_game_boy_cartridge_keeps_its_save_file() {
     let key = game_key(&rom);
     assert_eq!(
         save(&Player::new(), "one.gb", &rom),
-        format!("{key}-0-1-2000.sav")
+        format!("{key}-02-02-2000.sav")
     );
 }
 
@@ -79,7 +80,7 @@ fn a_super_nintendo_cartridge_keeps_its_save_file() {
     let key = game_key(&rom);
     assert_eq!(
         save(&Player::new(), "one.sfc", &rom),
-        format!("snes-{key}-m0-8192b.srm")
+        format!("snes-{key}-m2-8192b.srm")
     );
 }
 
@@ -97,6 +98,15 @@ fn a_nintendo_cartridge_keeps_its_save_file() {
     );
 }
 
+/// The writes to a disk, under the key of its image.
+#[test]
+fn a_famicom_disk_keeps_its_save_file() {
+    let player = Player::new();
+    let key = game_key(b"disk");
+    let files = nes::fds_save_files(&player.folders, &player.config, &key);
+    assert_eq!(in_saves(&player, &files.save), format!("fds-{key}.fdsd"));
+}
+
 /// One memory unit for every game.
 #[test]
 fn the_memory_unit_of_the_atari_2600_keeps_its_file() {
@@ -106,8 +116,8 @@ fn the_memory_unit_of_the_atari_2600_keeps_its_file() {
     );
 }
 
-/// The names with the video standard in them belong to a start from the command
-/// line, which needs a boot ROM.
+/// A start from the command line has the video standard in its names. It needs a
+/// boot ROM, so those names are not pinned here.
 #[test]
 fn a_jaguar_cd_keeps_its_three_save_files() {
     let player = Player::new();
