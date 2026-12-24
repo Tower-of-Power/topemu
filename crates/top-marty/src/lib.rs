@@ -316,9 +316,24 @@
 //!     hold. The console was measured at 55 to 65 and 68.4 to 68.9 µs,
 //!     `single-source (FMT)`. So 242 entries fit in a field.
 //! 58. **Sprite registers.** Register 6 takes its bit in bit 7 and gives it in
-//!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and the enable count from
-//!     the next transfer on, `consensus` \[3]\[4]. The first two lines of the
-//!     half are the pattern that clears the rest, U-4702.
+//!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and
+//!     the enable count from the next transfer on, `consensus` \[3]\[4]. The
+//!     first two lines of the half are the pattern that clears the rest,
+//!     U-4702.
+//! 59. **Plane window.** Byte n at `C0000h` has one bit of the eight pixels at
+//!     byte 4n of page 0, the first pixel in bit 7; bit 4 of `CFF83h` moves the
+//!     window 128 KiB on. `CFF81h` selects the plane of a read in bits 7-6 and
+//!     the planes of a write in bits 3-0. The write mask of port `0458h` has no
+//!     effect here. `consensus` \[3]\[4].
+//! 60. **FM-R display register.** Bits 2-0 and 5 of `CFF82h` show the planes of
+//!     layer 0 in 16 colours: a pixel without a bit that shows has colour 0,
+//!     which is transparent in the layer in front. Bit 4 shows the second half
+//!     of page 0; in a one-layer mode the bytes of page 1 stay. `consensus`
+//!     \[3]\[4]. What then shows in place of the second half is U-4744.
+//! 61. **FM-R registers.** Those at `CFF80h` are the ones at port `FF80h`.
+//!     `CFF86h` has vertical sync in bit 2 and one in bit 4, `consensus`
+//!     \[3]\[4]. What the others read is U-4743. A processor reset keeps
+//!     `CFF82h`, `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
@@ -341,6 +356,8 @@
 //! - U-4740: control register of the electronic volume.
 //! - U-4741: the converter's queue when it is full or empty.
 //! - U-4742: bit 3 of sprite register 6.
+//! - U-4743: what the FM-R display registers read.
+//! - U-4744: the FM-R display page past the end of page 0.
 //!
 //! # References
 //!
@@ -366,7 +383,8 @@
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
 //!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
-//!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`.
+//!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
+//!    `rtl/gatearray/towns_vram_ctrl.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!

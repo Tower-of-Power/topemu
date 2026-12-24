@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::boxed::Box;
 use alloc::vec;
+use alloc::vec::Vec;
 
 use super::*;
 
@@ -213,6 +214,33 @@ fn a_row_can_start_in_the_other_half_of_the_page() {
                 pixel[0]
             });
             assert_eq!(shown, expected);
+        }
+    }
+}
+
+#[test]
+fn only_page_0_of_a_one_layer_row_has_another_half() {
+    let mut blocks = Vec::new();
+    let half = PAGE / 2;
+    for (value, place) in (1..).zip([0, half, PAGE, PAGE + half]) {
+        blocks.push((place, [value; 4]));
+    }
+    let blocks: Vec<_> = blocks.iter().map(|(at, bytes)| (*at, &bytes[..])).collect();
+    let vram = memory(&blocks);
+    // Rows that start at the first and at the second half.
+    for (address, expected) in [(0, [[1, 3], [2, 3]]), (0x8000, [[2, 4], [1, 4]])] {
+        for (format, scale) in [(Format::Eight, 1), (Format::Sixteen, 0x101)] {
+            let count = if format == Format::Eight { 8 } else { 4 };
+            let row = Row::new((View::Whole, format), (0, count), 0, 1, address, true);
+            let row = row.expect("a row");
+            for (second, expected) in [false, true].into_iter().zip(expected) {
+                let mut pixels = [0; 8];
+                let pixels = &mut pixels[..count as usize];
+                row.in_half(second).read(&vram, pixels);
+                let (first, last) = pixels.split_at(count as usize / 2);
+                assert!(first.iter().all(|&pixel| pixel == expected[0] * scale));
+                assert!(last.iter().all(|&pixel| pixel == expected[1] * scale));
+            }
         }
     }
 }

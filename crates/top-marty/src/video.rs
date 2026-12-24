@@ -6,3 +6,4 @@ pub mod crtc;
 pub mod field;
 pub mod layer;
 pub mod output;
+pub mod planes;
