@@ -307,6 +307,7 @@ impl Core {
                 | Family::Atari8Bit
                 | Family::Gamecom
                 | Family::Intellivision
+                | Family::Psx
                 | Family::VirtualBoy
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor

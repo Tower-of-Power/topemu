@@ -989,6 +989,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Odyssey2 => key.starts_with("odyssey2-"),
         System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
+        System::Psx => slot(key).is_some_and(Slot::is_psx),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1098,6 +1099,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::IntvGrom => (
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
+        ),
+        Slot::PsxJapan => (
+            "PlayStation BIOS · Japan",
+            "Needed to run Japanese PlayStation discs.",
+        ),
+        Slot::PsxAmerica => (
+            "PlayStation BIOS · North America",
+            "Needed to run North American PlayStation discs.",
+        ),
+        Slot::PsxEurope => (
+            "PlayStation BIOS · Europe",
+            "Needed to run European PlayStation discs.",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",

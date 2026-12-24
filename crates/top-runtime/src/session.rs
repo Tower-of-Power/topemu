@@ -2822,6 +2822,49 @@ impl RuntimeSession for top_session::IntvSession {
     }
 }
 
+impl RuntimeSession for top_session::PsxSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::PsxSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(top_session::PsxSession::ticks_per_second(self)).unwrap_or(NonZeroU64::MIN)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::PsxSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        crate::CdTrayStatus::new(self.ejected(), self.image_count(), self.image_index())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
 impl RuntimeSession for top_session::OdysseySession {
     fn core(&mut self) -> &mut dyn CoreSession {
         self

@@ -586,7 +586,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     "Adapter firmware and live M92 require a 32X cartridge.",
                 ));
             }
-            return self.open_pcfx(config.unwrap_or(&defaults), path, symbols);
+            return self.open_disc(config.unwrap_or(&defaults), path, symbols);
         }
         let (rom, source) = crate::launch::read(&top_content::Source::file(path))?;
         let key = crate::game_key(&rom);
@@ -824,9 +824,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
-    /// A PC-FX disc or `HuEXE` program. A `symbols` file replaces the sidecar
-    /// search beside it.
-    fn open_pcfx(
+    /// A PC-FX or `PlayStation` disc or a `HuEXE` program. A `symbols` file
+    /// replaces the PC-FX sidecar search beside it.
+    fn open_disc(
         &mut self,
         config: &top_runtime::config::Config,
         path: &Path,
@@ -843,9 +843,9 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-        if staged.pcfx().is_none() {
+        if staged.pcfx().is_none() && staged.psx_titles().is_none() {
             return Err(io::Error::other(
-                "open takes a cartridge, a PC-FX disc or a HuEXE program.",
+                "open takes a cartridge, a PC-FX or PlayStation disc or a HuEXE program.",
             ));
         }
         if let Some(symbols) = symbols {

@@ -888,6 +888,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::Intellivision
+                            | top_content::Family::Psx
                             | top_content::Family::VirtualBoy
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes

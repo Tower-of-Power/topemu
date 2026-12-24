@@ -52,6 +52,7 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::Jaguar
         | Family::Gamecom
         | Family::Intellivision
+        | Family::Psx
         | Family::VirtualBoy => None,
     }
 }

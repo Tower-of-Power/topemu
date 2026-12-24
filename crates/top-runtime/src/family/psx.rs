@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The `PlayStation` outside a session: two controller connectors, the buttons
+//! on the console and the memory cards (ADR-0053, ADR-0070).
+
+use top_host_api::{
+    DevicePath, SaveDecl,
+    saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
+};
+use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
+
+use super::{DeviceDecl, FamilyRuntime, PortDecl};
+use crate::launch::psx::CARD_LEN;
+
+pub(super) struct PlayStation;
+
+const PADS: &[DeviceDecl] = &[DeviceDecl {
+    id: DIGITAL_PAD,
+    label: "Digital pad",
+    controls: Some(&PAD_CONTROLS),
+    keys: None,
+}];
+
+const PORTS: &[PortDecl] = &[
+    PortDecl {
+        path: DevicePath::port(0),
+        label: "Controller port 1",
+        devices: PADS,
+    },
+    PortDecl {
+        path: DevicePath::port(1),
+        label: "Controller port 2",
+        devices: PADS,
+    },
+    PortDecl {
+        path: DevicePath::CONSOLE,
+        label: "Console",
+        devices: &[DeviceDecl {
+            id: 0,
+            label: "Console",
+            controls: Some(&CONSOLE_CONTROLS),
+            keys: None,
+        }],
+    },
+];
+
+/// Row of the memory card.
+pub(crate) const CARD: usize = 0;
+
+/// A new card has nothing on it, and the console offers to format it.
+pub(crate) const SAVES: &[SaveDecl] = &[SaveDecl {
+    key: "card",
+    label: "Memory card",
+    owner: SaveOwner::Unit,
+    size: SaveSize::Fixed(CARD_LEN as u32),
+    form: SaveForm::Raw,
+    clock: ClockPart::None,
+    extension: "mcr",
+    first: FirstImage::Fill(0),
+}];
+
+impl FamilyRuntime for PlayStation {
+    fn ports(&self) -> &'static [PortDecl] {
+        PORTS
+    }
+
+    fn saves(&self) -> &'static [SaveDecl] {
+        SAVES
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::family::{check_ports, check_saves};
+
+    #[test]
+    fn the_lists_are_what_the_session_answers() {
+        let session = crate::launch::psx::tests::session();
+        assert_eq!(check_ports(PORTS, &session), Ok(()));
+        assert_eq!(check_saves("psx", SAVES), Ok(()));
+    }
+}

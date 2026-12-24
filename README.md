@@ -16,13 +16,15 @@ covers these systems:
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
+| Sony | PlayStation |
 | Mattel | Intellivision, Intellivision II |
 | Tiger | Game.com, Game.com Pocket Pro |
 
 Being listed does not mean that every game runs. The
 [compatibility pages](docs/compatibility/README.md) record what has been
 tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com,
-Intellivision and Virtual Boy have yet to be verified with real software.
+Intellivision, PlayStation and Virtual Boy have yet to be verified with real
+software.
 
 ## Build from source
 
@@ -36,7 +38,8 @@ cargo build --locked --release -p top-app
 The desktop executable is `target/release/topemu` (`topemu.exe` on Windows). Game
 images and console BIOS files are user-supplied. If a system requires a BIOS,
 configure your own file in the app. 3DO requires a user-supplied system BIOS
-for the selected console model. The project includes source for its open TMSS
+for the selected console model, and PlayStation one for the region of the disc.
+The project includes source for its open TMSS
 replacement.
 
 Atari Jaguar requires the console boot firmware and Jerry waveform ROM. Atari
