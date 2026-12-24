@@ -273,7 +273,7 @@ impl Step {
 
 /// The step and what it follows. A discarded pass brings it back.
 #[derive(Clone, Copy, Default)]
-struct Progress {
+pub(super) struct Progress {
     step: Option<Step>,
     /// Stack pointer after the last instruction or interrupt entry.
     sp: u16,
