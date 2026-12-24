@@ -41,8 +41,11 @@
 //!    `gayle.cpp:827-846`.)
 //! 6. Akiko's converter takes only accesses of a whole long word here; smaller
 //!    ones read 0 and write nothing (`U-4911`).
-//! 7. Akiko sends its vertical count to CIA-A every 313 lines. The other rate
-//!    belongs to the control register of the drive, which is not there yet.
+//! 7. Akiko sends its vertical count to CIA-A every 313 lines, on both
+//!    standards, and not from the vertical sync. The other rate, 262 lines,
+//!    belongs to bit 23 of the control register of the drive, which is not
+//!    there yet; it is 0 after reset. (Single source \[1] `custom.cpp`, see the
+//!    header of `top_cd32`; `U-4904`.)
 //! 8. **Power on.** Chip RAM holds the fill of the kernel, the save memory is
 //!    erased, and everything else is in its reset state. The processor reads
 //!    its stack pointer and its start address from the Kickstart ROM, which
@@ -65,7 +68,8 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-4907`: reads that no unit answers. `U-4908`: time of the processor's
+//! - `U-4904`: wiring of the CIA pair, with the source of the vertical count.
+//!   `U-4907`: reads that no unit answers. `U-4908`: time of the processor's
 //!   transfers. `U-4911`: small accesses to the converter. `U-4964`: phase of
 //!   the adapters' accesses.
 //!
