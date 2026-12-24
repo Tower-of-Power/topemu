@@ -513,7 +513,7 @@ impl A2600Symbols {
                     return Err(format!("{name}: not a DASM listing"));
                 }
                 let parsed = if self.source.full_bus {
-                    dasm::a7800_listing(text)
+                    dasm::relocated_listing(text)
                 } else {
                     dasm::listing(text)
                 };

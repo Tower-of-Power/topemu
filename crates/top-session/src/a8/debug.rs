@@ -214,7 +214,9 @@ impl A8Session {
             pc: u32::from(pc),
             bytes: bytes[..len].to_vec(),
             complete: true,
-            label: self.system.machine().backing(pc).and_then(storage_label),
+            label: self
+                .debugger_name(pc, None)
+                .or_else(|| self.system.machine().backing(pc).and_then(storage_label)),
         }
     }
 
@@ -449,14 +451,15 @@ impl Probe for A8Session {
             || !self.staging.memory.freezes.is_empty()
     }
 
-    /// Whether the breakpoint field takes text. The names are the qualified
-    /// addresses of the module header.
+    /// The breakpoint field takes imported names and qualified addresses.
     fn supports_labels(&self, master: SourceId) -> bool {
         master == SALLY
     }
 
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
-        let (address, condition) = qualified(name).ok_or(DebugError::InvalidTarget)?;
+        let (address, condition) = qualified(name)
+            .or_else(|| self.symbol_breakpoint(name))
+            .ok_or(DebugError::InvalidTarget)?;
         self.install_rule(
             Rule {
                 source: SALLY,
@@ -560,9 +563,13 @@ impl Probe for A8Session {
                 let line = ListingLine {
                     pc: u32::from(pc),
                     bytes: row.bytes.to_vec(),
-                    label: self.system.machine().backing(pc).and_then(storage_label),
-                    text: row.marked_text(),
-                    target: None,
+                    label: self
+                        .debugger_name(pc, None)
+                        .or_else(|| self.system.machine().backing(pc).and_then(storage_label)),
+                    text: self.listing_text(&row),
+                    target: row
+                        .target
+                        .and_then(|target| self.debugger_name(target, None)),
                 };
                 pc = pc.wrapping_add(u16::try_from(row.bytes.len()).unwrap_or_default());
                 Ok(line)
@@ -576,6 +583,11 @@ impl Probe for A8Session {
             return None;
         }
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        (master == SALLY).then_some(())?;
+        self.debugger_name(u16::try_from(pc).ok()?, bank)
     }
 
     fn a5200_video_tracking(&self) -> Option<bool> {

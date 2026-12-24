@@ -3185,11 +3185,12 @@ impl Staged {
         }
     }
 
-    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
             Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
+            Launch::A8(a8) => Some(a8.sidecars.diagnostics()),
             _ => None,
         }
     }

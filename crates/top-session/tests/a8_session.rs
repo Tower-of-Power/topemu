@@ -1038,6 +1038,102 @@ fn pc(machine: &A8Session) -> u32 {
 }
 
 #[test]
+fn imported_symbols_follow_the_live_rom_bank_and_stay_out_of_state() {
+    use top_session::a8::A8Symbols;
+
+    let mut machine = banked();
+    let state = machine.save_bytes(FILE).unwrap();
+    let debug = b"version\tmajor=2,minor=0\n\
+        seg\tid=0,name=\"LOW\",start=0xA000,ooffs=0x4000\n\
+        seg\tid=1,name=\"HIGH\",start=0xA000,ooffs=0x6000\n\
+        sym\tid=0,name=\"SecondBank\",val=0xA000,seg=0\n\
+        sym\tid=1,name=\"ThirdBank\",val=0xA000,seg=1\n";
+    let (symbols, diagnostics) = A8Symbols::import(&[
+        ("test.dbg", debug),
+        ("test.lab", b"Label table:\n00 A000 Unplaced\n"),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    machine.set_symbols(symbols, diagnostics);
+    assert_eq!(machine.save_bytes(FILE).unwrap(), state);
+    let listing =
+        |machine: &A8Session, address| machine.listing(SALLY, address, 1).unwrap().remove(0);
+    assert_eq!(
+        listing(&machine, 0xa000).label,
+        Some(("Bank 00 · ROM $00000".into(), 0))
+    );
+    assert_eq!(
+        machine.break_at_label("Unplaced"),
+        Err(DebugError::InvalidTarget)
+    );
+
+    let second = machine.break_at_label("SecondBank").unwrap();
+    let third = machine.break_at_label("ThirdBank").unwrap();
+    assert_eq!(debug_stop(&mut machine).stops[0].rule_id, second);
+    assert_eq!(
+        listing(&machine, 0xa000).label,
+        Some(("SecondBank".into(), 0))
+    );
+    assert_eq!(
+        listing(&machine, 0xd807).target,
+        Some(("SecondBank".into(), 0))
+    );
+    assert_eq!(debug_stop(&mut machine).stops[0].rule_id, third);
+    assert_eq!(
+        listing(&machine, 0xa000).label,
+        Some(("ThirdBank".into(), 0))
+    );
+    assert_eq!(machine.symbol_at(SALLY, 0xa000, Some(2)), None);
+}
+
+#[test]
+fn unqualified_symbols_are_visible_only_in_a_fixed_cartridge_window() {
+    use top_session::a8::A8Symbols;
+
+    let mut os = vec![0xea; 0x4000];
+    // Disable both XEGS cartridge windows, then stop in the OS.
+    os[0x1800..0x1808].copy_from_slice(&[0xa9, 0x80, 0x8d, 0x00, 0xd5, 0x4c, 0x05, 0xd8]);
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    let payload = vec![0xea; 0x8000];
+    let cart = resolve(&payload, Some(Scheme::SwitchableXegs32.cart_type()), &[]).unwrap();
+    let mut machine = A8Session::boot(
+        config(VideoStandard::Ntsc),
+        RomImages {
+            os: Some(os.into()),
+            ..RomImages::default()
+        },
+        A8FirmwareOrigin::Test,
+        Some(&cart),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let (symbols, diagnostics) =
+        A8Symbols::import(&[("game.sym", b"Switchable = $8000\nFixed = $A000\n")]);
+    machine.set_symbols(symbols, diagnostics);
+    assert_eq!(machine.symbol_at(SALLY, 0x8000, None), None);
+    assert_eq!(
+        machine.symbol_at(SALLY, 0xa000, None),
+        Some(("Fixed".into(), 0))
+    );
+
+    let after_disable = machine.break_at_label("OS:D805").unwrap();
+    assert_eq!(debug_stop(&mut machine).stops[0].rule_id, after_disable);
+    assert_eq!(machine.symbol_at(SALLY, 0xa000, None), None);
+}
+
+#[test]
+fn the_listing_prefers_a_player_name_to_a_register_name() {
+    use top_session::a8::A8Symbols;
+
+    let mut machine = session(VideoStandard::Ntsc);
+    let line = |machine: &A8Session| machine.listing(SALLY, 0xd806, 1).unwrap().remove(0);
+    assert_eq!(line(&machine).text, "STA $D01A ; COLBK");
+
+    let (symbols, diagnostics) = A8Symbols::import(&[("game.sym", b"Backdrop = $D01A\n")]);
+    machine.set_symbols(symbols, diagnostics);
+    assert_eq!(line(&machine).text, "STA $D01A ; Backdrop");
+}
+
+#[test]
 fn a_banked_breakpoint_stops_only_in_its_bank_and_leaves_the_run_unchanged() {
     let mut straight = banked();
     let expected = frame(&mut straight);
