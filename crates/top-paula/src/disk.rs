@@ -29,6 +29,11 @@
 //!    while it stays so. (Single source \[4].) Without a drive only a write to
 //!    the register can do this.
 //!
+//! 5. Paula tells Alice once in a line which of the three disk slots it wants.
+//!    A word that is ready takes the last slot, two words take the last two and
+//!    three take all. (Single source \[6], a capture of a read on an A500.) A
+//!    write is assumed to be the same (`U-4992`).
+//!
 //! The bit rate is 7 colour clocks for 2 microseconds and 14 for 4. The real
 //! controller follows the drive, so the rate without one is approximate.
 //!
@@ -172,6 +177,21 @@ impl Disk {
             self.half_word = halves & 1 != 0;
             let words = u32::from(self.words) + halves / 2;
             self.words = u8::try_from(words).map_or(FIFO_WORDS, |words| words.min(FIFO_WORDS));
+        }
+    }
+
+    /// The disk slots wanted in a line, bit 0 for the first of the three
+    /// (quirk 5). It never asks for more words than the transfer has left.
+    #[must_use]
+    pub const fn slots_wanted(&self) -> u8 {
+        if self.mode != READ && self.mode != WRITE {
+            return 0;
+        }
+        match (self.words, self.left) {
+            (0, _) | (_, 0) => 0b000,
+            (1, _) | (_, 1) => 0b100,
+            (2, _) | (_, 2) => 0b110,
+            _ => 0b111,
         }
     }
 

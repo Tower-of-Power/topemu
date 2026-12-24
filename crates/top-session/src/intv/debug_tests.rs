@@ -4,7 +4,8 @@ use core::num::NonZeroU64;
 
 use top_core::intv::{BoardProfile, Firmware, Model, VideoStandard};
 use top_host_api::{
-    CoreSession, FrameOutputs, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
+    CoreSession, FrameOutputs, IntvSticWindow, PcmBatch, ResetKind, RunControl, RunOutcome,
+    VideoOut,
 };
 
 use super::*;
@@ -442,4 +443,28 @@ fn a_listing_follows_the_code_and_its_prefix() {
     // A listing can start right behind the prefix.
     let row = &session.listing(CPU, 0x1036, 1).unwrap()[0];
     assert_eq!((row.text.as_str(), row.bytes.len()), ("MVII #$1234, R4", 6));
+}
+
+#[test]
+fn the_video_chip_is_shown_as_it_stands() {
+    let mut session = session();
+    // Card 0 of the character RAM, white, at the second place of the table.
+    session.edit_memory(BUS, 0x0402, &[0x08, 0x07]).unwrap();
+    session.edit_memory(BUS, 0x7001, &[0xf0]).unwrap();
+    let view = session.intv_ext().unwrap().intv_stic().unwrap();
+    assert_eq!((view.cells.len(), view.cards.len()), (240, 320));
+    assert_eq!(view.cells[1].word, 0x0807);
+    assert_eq!([view.cards[0][0], view.cards[256][0]], [0x5a, 0xf0]);
+    assert_eq!(view.background.len(), 160 * 96);
+    assert_eq!(view.background[8..16], [7, 7, 7, 7, 0, 0, 0, 0]);
+    let frame = view.frame;
+    assert_eq!((frame.cycle, frame.window), (0, IntvSticWindow::Registers));
+    assert!(frame.interrupt && !frame.requested && !frame.picture);
+    assert_eq!(frame.rows[..2], [3939, 3939 + 912]);
+    // Looking changes nothing.
+    assert_eq!(session.intv_ext().unwrap().intv_stic().unwrap(), view);
+    session.set_rule(breakpoint(0x1026)).unwrap();
+    stop(&mut session);
+    let later = session.intv_ext().unwrap().intv_stic().unwrap().frame;
+    assert!(later.cycle > 0);
 }

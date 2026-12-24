@@ -580,10 +580,10 @@ named; a range marked * is not measured.
 | `odyssey-rifle`, port 2 | `trigger` act pad B; `pump` act pad A; `light` abs 0..65535 springs to 0, `Light` |
 
 The session calls `odyssey_set_knob`, `odyssey_set_reset`, `odyssey_set_speed`
-and `odyssey_set_center` with the values as they come. It calls
-`odyssey_rifle_trigger(light)` when `trigger` goes from off to on. *Still
-lacks:* the session itself, `device_state` over the positions the board holds,
-and the meaning of the light level (U-4248).
+and `odyssey_set_center` with the values as they come. It passes
+the three values of the rifle to `odyssey_set_rifle`, and the machine takes a
+shot when `trigger` goes from off to on. *Still lacks:* the meaning of the light
+level (U-4248).
 
 **ColecoVision** (`session/coleco/input.rs`)
 

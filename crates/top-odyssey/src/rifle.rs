@@ -20,6 +20,8 @@
 //!    why the manual asks for two seconds between shots; a faster second
 //!    shot has a shorter window. That is not modelled (U-4248).
 //! 4. The rifle works only when the card links pin 24 to the supply.
+//! 5. A shot and a pump stroke act once, when their switch closes. A switch
+//!    that stays closed does nothing more, and light alone does nothing.
 
 /// The rifle as fitted to the accessory socket.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
@@ -30,6 +32,15 @@ pub struct Rifle {
     /// Light level at or above which a shot fires the crowbar.
     #[id(2)]
     pub threshold: u16,
+    /// The trigger is pulled.
+    #[id(3)]
+    pub trigger: bool,
+    /// The pump is back, which closes the reset switch.
+    #[id(4)]
+    pub pump: bool,
+    /// Light at the barrel, as the front end last gave it.
+    #[id(5)]
+    pub light: u16,
 }
 
 impl Rifle {
@@ -37,12 +48,16 @@ impl Rifle {
     pub const DETACHED: Self = Self {
         connected: false,
         threshold: u16::MAX,
+        trigger: false,
+        pump: false,
+        light: 0,
     };
 
     /// A connected rifle with its bias at mid range (provisional, U-4248).
     pub const CONNECTED: Self = Self {
         connected: true,
         threshold: u16::MAX / 2,
+        ..Self::DETACHED
     };
 
     /// Whether a trigger pull in front of `light` fires the crowbar.

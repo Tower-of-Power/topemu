@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -23,4 +25,4 @@ sha1 = { version = "0.10", default-features = false }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-core", "top-v30mz", "top-wswan"]
+deps = ["top-audio", "top-core", "top-v30mz", "top-wswan"]
