@@ -45,45 +45,66 @@ the renderer.
 
 ### 2. Time
 
-Append `DomainId::Dc` with the next free value at merge. It has one rate for all
-video modes and regions: **529,200,000,000 ticks per second**. This is the least
-common multiple of the three nominal clocks, so none of them is adjusted.
+Append `DomainId::Dc = 23`. It has one rate for all video modes and regions:
+**402,192,000,000 ticks per second**. This is the least common multiple of the
+three clocks, so none of them is rounded.
 
 | Edge or interval | Rate | Ticks |
 | --- | ---: | ---: |
-| Processor core clock | 200 MHz | 2,646 |
-| Bus clock | 100 MHz | 5,292 |
-| On-chip module clock | 50 MHz | 10,584 |
-| Pixel clock, VGA | 27 MHz | 19,600 |
-| Pixel clock, 15 kHz modes | 13.5 MHz | 39,200 |
-| Line of 858 pixel clocks, VGA | | 16,816,800 |
-| Frame of 525 such lines, VGA | | 8,828,820,000 |
-| Frame of 525 lines, NTSC interlaced | | 17,657,640,000 |
-| Frame of 625 lines of 864 clocks, PAL interlaced | | 21,168,000,000 |
-| Audio clock | 33.8688 MHz | 15,625 |
-| Sound sample | 44,100 Hz | 12,000,000 |
-| Maple bit | 2 MHz | 264,600 |
-| Disc sector, 12 times speed | 900 Hz | 588,000,000 |
-| Host sample | 48 kHz | 11,025,000 |
+| Processor core clock | 199.5 MHz | 2,016 |
+| Bus clock | 99.75 MHz | 4,032 |
+| On-chip module clock | 49.875 MHz | 8,064 |
+| Pixel clock, VGA | 27 MHz | 14,896 |
+| Pixel clock, 15 kHz modes | 13.5 MHz | 29,792 |
+| Line of 858 pixel clocks, VGA | | 12,780,768 |
+| Frame of 525 such lines, VGA | | 6,709,903,200 |
+| Frame of 525 lines, NTSC interlaced | | 13,419,806,400 |
+| Frame of 625 lines of 864 clocks, PAL interlaced | | 16,087,680,000 |
+| Audio clock | 33.8688 MHz | 11,875 |
+| Sound sample | 44,100 Hz | 9,120,000 |
+| Disc sector, 12 times speed | 900 Hz | 446,880,000 |
+| Host sample | 48 kHz | 8,379,000 |
 
 This replaces plan decision D5. Comparisons between processor, picture and
 sound need no conversion.
 
-**No existing domain fits.** The rate has to be a multiple of 200 MHz, 27 MHz
-and 33.8688 MHz, and no rate in `top-time` is.
+**The crystals.** The service manual's clock sheets show two sources for these
+clocks. One 13.5 MHz crystal (X302) feeds a clock generator, which gives the
+processor's input clock and 54 MHz for Holly. The audio clock, 33.8688 MHz,
+comes from the disc drive. The pixel and audio clocks are therefore stated.
+
+**The processor clock is inferred.** The sheets label the generator's output
+33.3 and 33.33 MHz, and the processor multiplies it by 6. Consoles run slower
+than the 200 MHz this suggests:
+
+| Reading | Processor | Pixel | Audio |
+| --- | ---: | ---: | ---: |
+| Flycast | 200 MHz | 27 MHz | 33.8688 MHz |
+| MAME | 200 MHz | 26.917136 MHz | 33.8688 MHz |
+| KallistiOS, stated as measured | 199,499,520 Hz | | |
+| Linux, from its module clock of 49,876,504 Hz | 199,506,016 Hz | | |
+
+The last two are 2,502 and 2,470 parts per million below 200 MHz, and 2 below
+and 30 above 199.5 MHz. A ratio of 133/54 in the generator gives exactly
+33.25 MHz, so 199.5 MHz. No document read states that ratio. MAME marks its
+pixel clock as not known: the value is 857 x 524 x 59.94, which counts one
+clock per line and one line per frame too few. With 858 and 525 the same product
+gives 27 MHz.
+
+**No existing domain fits.** The rate has to be a multiple of all three clocks,
+and no rate in `top-time` is.
 
 **The sound processor.** Its clock is U-5250. A divider of 4 or 12 from the audio
 clock falls on the grid. With 22.5792 MHz, two thirds of the audio clock, two
-periods are 46,875 ticks. The machine then saves the half period, and the grid
+periods are 35,625 ticks. The machine then saves the half period, and the grid
 stays.
 
-**What is still open.** The values are nominal: no document read states the
-crystals (U-5280). A corrected value goes through the rule of ADR-0056 §2: it is
-rounded to this grid when the difference is at most 2 parts per million, and it is
-a new timebase revision. A larger difference needs a saved remainder or a new
-domain.
+**What is still open.** The generator's ratio is part of U-5280. A corrected
+value goes through the rule of ADR-0056 §2: it is rounded to this grid when the
+difference is at most 2 parts per million, and it is a new timebase revision. A
+larger difference needs a saved remainder or a new domain.
 
-**Horizon.** The rule is that of ADR-0053 §2. The last edge is 403 days of play
+**Horizon.** The rule is that of ADR-0053 §2. The last edge is 530 days of play
 after the first.
 
 ### 3. Identity
@@ -125,18 +146,35 @@ its slot.
    change first runs to that position.
 3. The sound processor runs to the same position when the SH-4 touches sound
    memory or a sound register, and at each sound sample.
-4. DMA is served between steps. The transfers of Holly and of the SH-4 share
-   one bus and have it before the processor.
+4. DMA is served between two parts of a step (item 6), but never between the read
+   and the write of TAS.B. The transfers of Holly and of the SH-4 share one bus
+   and have it before the processor.
 5. When several events fall on the same tick, they are applied in this order:
    sync generator, renderer, tile accelerator, sound chip and its processor,
    drive, Maple, DMA, on-chip modules, interrupt controllers, SH-4. A cause comes
    before the unit that collects it.
-6. A state is cut between steps only. A DMA transfer, a rendering, a drive
-   command and a Maple transfer can be open at the cut. Their registers are part
-   of the state.
+6. A cut can fall inside a step. The SH-4 keeps a saved continuation:
+   - A step is a series of parts. Each part starts on a core clock and makes at
+     most one access outside the processor, at its start. The rest of the part
+     is waiting.
+   - A part runs when its start is before the cut. Nothing outside the processor
+     then carries a tick at or after the cut.
+   - The state holds the instruction, the next part, the operands read so far, a
+     pending delay slot with its target, and the tick of the next part. This also
+     covers exception entry, a cache block transfer and SLEEP.
+   - `Composition::normalize_target` of `top-core` accepts the host's target. The
+     machine rounds it up there to the next multiple of 2,016 ticks, a core clock.
+     That needs no knowledge of the length of a step, and no kernel change.
+7. A DMA transfer, a rendering, a drive command and a Maple transfer can be open
+   at the cut. Their registers are part of the state.
 
 Items 4 and 5 are a `choice`: no document read gives the winner of a tie. This
-order is tie revision 1. A change is a new revision and a new behaviour epoch.
+order is tie revision 1, and it lives in one function of `top-machine-dc`. A change
+is a new revision and a new behaviour epoch. The position of an access inside its
+part is a `choice` too (U-5204).
+
+`top-sh7750` runs a whole step in one call today. Its `Cpu::step` becomes a call
+that runs one part, before the machine is written.
 
 The time of an instruction in Exact comes from the documented issue rates and
 latencies, without a pipeline or cache timing model (plan decision D3, U-5204).
@@ -186,7 +224,7 @@ Each of these is a later ticket or group of the plan:
   that list them. Existing values keep their meaning.
 - The constants of `top-dc::timing` stay in hertz. The machine converts them to
   ticks from the table in §2.
-- Played time has a limit of 403 days along one line of saved states. The machine
+- Played time has a limit of 530 days along one line of saved states. The machine
   then stops with the horizon error.
 - A state holds about 26 MiB of memory: 16 MiB main, 8 MiB texture and 2 MiB
   sound. The cost for rewind is **UNVERIFIED**.
@@ -203,9 +241,15 @@ Each of these is a later ticket or group of the plan:
   exact tick.
 - **The core clock as the tick, with remainders for picture and sound.** The
   session limit would be longer, but no pixel or sample would fall on an edge.
+- **529,200,000,000 ticks per second**, for a processor of exactly 200 MHz. Both
+  measurements of a console contradict that clock.
+- **A grid for both 199.5 and 200 MHz.** It is 25 times finer than this one, and
+  the session limit falls to 21 days.
 - **A grid twice as fine**, to hold a 22.5792 MHz sound processor without a
   saved half period. It halves the session limit for a clock that is not known
   yet.
+- **Letting a step run past the cut.** Refused in ADR-0050 for a reason that holds
+  here: host input at the cut would arrive after accesses with a later tick.
 - **High-level boot and system calls.** That is a second behaviour to maintain,
   and not the hardware.
 
@@ -218,7 +262,9 @@ Each of these is a later ticket or group of the plan:
 - A program on the SH-4 and one on the sound processor write alternating words of
   sound memory. Two runs give the same interleaving.
 - Save, restore and run gives the same state as an uninterrupted run, with the
-  cut inside a DMA transfer, a rendering, a drive command and a Maple transfer,
+  cut at every core clock of a delayed branch with its slot, of a
+  read-modify-write, of a cache block transfer and of an exception entry, and
+  inside a DMA transfer, a rendering, a drive command and a Maple transfer,
   and during SLEEP.
 - A machine started a few steps before the horizon runs to the last step that
   fits, then returns the horizon error with its state unchanged.
