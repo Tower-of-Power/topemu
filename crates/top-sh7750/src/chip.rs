@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The whole SH7750: the core, its address map and the on-chip modules.
+//!
+//! # Overview
+//!
+//! **Official · \[2] §3.3 and the register tables; high unless stated.**
+//! [`Sh7750`] joins the core with everything that answers before the external
+//! bus. The machine implements [`External`], the bus with its 29 address bits,
+//! and does three things: it runs steps, it moves DMA units, and it advances
+//! each clock.
+//!
+//! | Logical address | Goes to |
+//! |---|---|
+//! | `00000000`–`7FFFFFFF` (P0, U0), `C0000000` (P3) | the TLB when MMUCR.AT is set, then the external bus |
+//! | `7C000000`–`7FFFFFFF` with CCR.OCE and ORA | the RAM of the operand cache, for data |
+//! | `80000000` (P1), `A0000000` (P2) | the external bus |
+//! | `E0000000`–`E3FFFFFF` | the store queues |
+//! | `F0000000`–`F7FFFFFF` | the arrays of the caches and the TLBs |
+//! | `FC000000`–`FFFFFFFF` | the registers |
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Area 7.** A page of the TLB at external `1C000000`–`1FFFFFFF` reaches
+//!    the registers, also from user mode. Without the TLB the area is reserved.
+//! 2. **Store queues.** Longwords and quadwords fill them. With SQMD set, user
+//!    mode gets an address error, whatever the TLB says. With AT set a write
+//!    is checked like a write to its page, and PREF like a read; PREF takes the
+//!    external address from the page instead of QACR.
+//! 3. **PREF elsewhere** does nothing and raises nothing.
+//! 4. **The cache block instructions** are checked against the TLB: OCBI like a
+//!    write, OCBP and OCBWB like a read. They move no data ([`crate::cache`]).
+//! 5. **Quadwords** are translated once and go out as two longwords, the lower
+//!    address first.
+//! 6. **Registers.** One access touches its register once. The registers of the
+//!    user break controller, and TEA, TRA, EXPEVT and INTEVT, change at the end
+//!    of the step part that writes them.
+//! 7. **Exceptions.** Address errors and TLB exceptions leave their page number
+//!    in PTEH. A TLB multiple hit resets the core and the modules like a manual
+//!    reset, but EXPEVT holds its code.
+//! 8. **An exception with SR.BL set** is a manual reset (**Official · \[2]
+//!    §5.5.3; high**; EXPEVT: U-5200). The step still returns
+//!    [`Event::Blocked`] with the cause.
+//! 9. **DMA** does not pass the caches or the TLB. A unit that reads or writes
+//!    a serial data register clears the request flag of the port.
+//! 10. **Time.** [`Cpu::clocks`] has the core clocks of a step.
+//! 11. **Stopped clocks.** STBCR stops a module: [`Sh7750::peripheral_clocks`]
+//!     does not advance it and [`Sh7750::dma_unit`] moves nothing.
+//!
+//! # Known unknowns
+//!
+//! - U-5211 — accesses that the manual does not define: reserved addresses,
+//!   wrong sizes, reads of the store queues, fetches from P4. Reads give zero
+//!   here and writes do nothing; a narrow access uses the bytes of its place.
+//! - U-5203 — the version register. The machine gives its value.
+//! - The H-UDI registers read zero.
+//!
+//! # References
+//!
+//! See the crate root header: \[2] chapters 3 to 5, 9 and 14.
+#![allow(clippy::cast_possible_truncation)] // Accesses narrower than registers.
+// A method path does not fit all lifetimes of `Inside`.
+#![allow(clippy::redundant_closure_for_method_calls)]
+use top_state::pod_struct;
+
+use crate::bsc::Bsc;
+use crate::bus::{Bus, CacheOp, Fault};
+use crate::cache::Cache;
+use crate::cpg::{Block, Cpg, Overflow, Reset};
+use crate::cpu::{Cpu, Event};
+use crate::dmac::{Dmac, Unit};
+use crate::exception::Exception;
+use crate::intc::Intc;
+use crate::mmu::{Access, Mmu};
+use crate::peripherals::ccn::{EXPEVT, INTEVT, PVR, QACR_AREA, QACR0, QACR1, TEA, TRA};
+use crate::peripherals::sci::{SCRDR1, SCTDR1};
+use crate::peripherals::scif::{SCFRDR2, SCFTDR2};
+use crate::peripherals::{
+    EXTERNAL_MASK, StoreQueues, is_store_queue, store_queue_index, store_queue_target,
+};
+use crate::port::Port;
+use crate::rtc::Rtc;
+use crate::sci::Sci;
+use crate::scif::Scif;
+use crate::tmu::Tmu;
+use crate::ubc::Ubc;
+
+/// Bytes of a burst: a cache line, a store queue, the largest DMA unit.
+pub const BURST: usize = 32;
+
+const P4: u32 = 0xE000_0000;
+/// First register address in P4.
+const REGISTERS: u32 = 0xFC00_0000;
+const CODE_MASK: u32 = 0xFFF;
+const TRA_MASK: u32 = 0x3FC;
+
+/// What the machine puts on the pins of the chip. Addresses have 29 bits and
+/// are aligned to the size; values are little endian.
+pub trait External {
+    fn read8(&mut self, address: u32) -> u8;
+    fn read16(&mut self, address: u32) -> u16;
+    fn read32(&mut self, address: u32) -> u32;
+    fn read_burst(&mut self, address: u32) -> [u8; BURST];
+    fn write8(&mut self, address: u32, value: u8);
+    fn write16(&mut self, address: u32, value: u16);
+    fn write32(&mut self, address: u32, value: u32);
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]);
+    /// The device on DMA `channel` takes a unit.
+    fn device_write(&mut self, _channel: usize, _data: &[u8]) {}
+    /// The device on DMA `channel` gives a unit.
+    fn device_read(&mut self, _channel: usize, _data: &mut [u8]) {}
+    /// The serial port with FIFOs has sent a byte.
+    fn scif_sent(&mut self, _byte: u8) {}
+    /// The other serial port has sent a byte and its multiprocessor bit.
+    fn sci_sent(&mut self, _byte: u8, _multiprocessor: bool) {}
+}
+
+/// Clocks until something in the chip happens by itself, `None` for never. The
+/// machine advances no clock further than this in one call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Horizon {
+    /// CPU clocks at ratio 1.
+    pub core: Option<u32>,
+    /// Bus clocks.
+    pub bus: Option<u32>,
+    /// Peripheral clocks.
+    pub peripheral: Option<u32>,
+    /// Clocks of the RTC crystal.
+    pub crystal: Option<u32>,
+}
+
+/// Everything on the chip but the core and the user break controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OnChip {
+    pub mmu: Mmu,
+    pub cache: Cache,
+    pub queues: StoreQueues,
+    pub intc: Intc,
+    pub tmu: Tmu,
+    pub dmac: Dmac,
+    pub scif: Scif,
+    pub sci: Sci,
+    pub rtc: Rtc,
+    pub cpg: Cpg,
+    pub bsc: Bsc,
+    pub port: Port,
+    qacr: [u32; 2],
+    version: u32,
+}
+pod_struct!(OnChip {
+    1 => mmu: Mmu,
+    2 => cache: Cache,
+    3 => queues: StoreQueues,
+    4 => intc: Intc,
+    5 => tmu: Tmu,
+    6 => dmac: Dmac,
+    7 => scif: Scif,
+    8 => sci: Sci,
+    9 => rtc: Rtc,
+    10 => cpg: Cpg,
+    11 => bsc: Bsc,
+    12 => port: Port,
+    13 => qacr: [u32; 2],
+    14 => version: u32,
+});
+
+impl OnChip {
+    fn new(mode: u32, version: u32) -> Self {
+        Self {
+            mmu: Mmu::new(),
+            cache: Cache::new(),
+            queues: StoreQueues::new(),
+            intc: Intc::new(),
+            tmu: Tmu::new(),
+            dmac: Dmac::new(),
+            scif: Scif::new(),
+            sci: Sci::new(),
+            rtc: Rtc::new(),
+            cpg: Cpg::new(mode & 7),
+            bsc: Bsc::new(mode),
+            port: Port::new(),
+            qacr: [0; 2],
+            version,
+        }
+    }
+
+    fn reset(&mut self, kind: Reset) {
+        if kind == Reset::Manual {
+            self.mmu.manual_reset();
+            self.rtc.manual_reset();
+        } else {
+            self.mmu.reset();
+            self.rtc.reset();
+            self.bsc.reset();
+            self.port.reset();
+        }
+        self.cache.reset();
+        self.intc.reset();
+        self.tmu.reset();
+        self.dmac.reset();
+        self.scif.reset();
+        self.sci.reset();
+        self.cpg.reset(kind);
+        self.update_lines();
+    }
+
+    /// Carries the request lines of the modules to the interrupt and DMA
+    /// controllers. Needed after a module was changed through its field.
+    pub fn update_lines(&mut self) {
+        let Self { intc, dmac, .. } = self;
+        self.scif.drive_dma(dmac);
+        self.sci.drive_dma(dmac);
+        self.tmu.drive(intc);
+        dmac.drive(intc);
+        self.scif.drive(intc);
+        self.sci.drive(intc);
+        self.rtc.drive(intc);
+        self.cpg.drive(intc);
+        self.bsc.drive(intc);
+        self.port.drive(intc);
+    }
+
+    /// Reads the register or array longword at a P4 address that is a multiple
+    /// of four. Zero when nothing is there.
+    fn read(&mut self, address: u32) -> u32 {
+        match address {
+            QACR0 => return self.qacr[0],
+            QACR1 => return self.qacr[1],
+            PVR => return self.version,
+            _ => {}
+        }
+        // Each address belongs to one module.
+        self.mmu
+            .read(address)
+            .or_else(|| self.cache.read(address))
+            .or_else(|| self.tmu.read(address))
+            .or_else(|| self.dmac.read(address))
+            .or_else(|| self.bsc.read(address))
+            .or_else(|| self.port.read(address))
+            .or_else(|| self.intc.read(address).map(u32::from))
+            .or_else(|| self.scif.read(address).map(u32::from))
+            .or_else(|| self.cpg.read(address).map(u32::from))
+            .or_else(|| self.rtc.read(address).map(u32::from))
+            .or_else(|| self.sci.read(address).map(u32::from))
+            .unwrap_or(0)
+    }
+
+    /// Writes the register or array longword at a P4 address that is a multiple
+    /// of four. Nothing happens when nothing is there.
+    fn write(&mut self, address: u32, value: u32) -> Result<(), Exception> {
+        match address {
+            QACR0 => self.qacr[0] = value & QACR_AREA,
+            QACR1 => self.qacr[1] = value & QACR_AREA,
+            _ => {
+                let half = value as u16;
+                let _ = self.mmu.write(address, value)?
+                    || self.cache.write(address, value)
+                    || self.tmu.write(address, value)
+                    || self.dmac.write(address, value)
+                    || self.port.write(address, value)
+                    || self.bsc.write(address, value)
+                    || self.intc.write(address, half)
+                    || self.scif.write(address, half)
+                    || self.cpg.write(address, half)
+                    || self.rtc.write(address, half)
+                    || self.sci.write(address, value as u8);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The SH7750.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sh7750 {
+    pub cpu: Cpu,
+    pub ubc: Ubc,
+    pub on_chip: OnChip,
+}
+pod_struct!(Sh7750 {
+    1 => cpu: Cpu,
+    2 => ubc: Ubc,
+    3 => on_chip: OnChip,
+});
+
+impl Sh7750 {
+    /// State after a power-on reset. `mode` holds the levels of the pins MD7 to
+    /// MD0, one bit each; `version` is what PVR reads.
+    #[must_use]
+    pub fn power_on(mode: u32, version: u32) -> Self {
+        let mut chip = Self {
+            cpu: Cpu::power_on(),
+            ubc: Ubc::new(),
+            on_chip: OnChip::new(mode, version),
+        };
+        chip.on_chip.update_lines();
+        chip
+    }
+
+    /// A reset from the pins or the watchdog.
+    pub fn reset(&mut self, kind: Reset) {
+        self.on_chip.reset(kind);
+        if kind == Reset::Manual {
+            self.cpu.reset(Exception::ManualReset);
+        } else {
+            self.cpu.reset(Exception::PowerOnReset);
+            self.ubc = Ubc::new();
+        }
+    }
+
+    /// Offers the pending interrupt to the core, between two steps. Returns the
+    /// INTEVT code of what it accepted.
+    pub fn interrupt(&mut self) -> Option<u32> {
+        self.on_chip.intc.offer(&mut self.cpu)
+    }
+
+    /// Runs one instruction, or a delayed branch and its slot.
+    pub fn step<E: External + ?Sized>(&mut self, external: &mut E) -> Event {
+        self.run(external, |ubc, cpu, inside, asid| {
+            ubc.step(cpu, inside, asid)
+        })
+    }
+
+    /// Runs the step up to and including its next access; `None` when the step
+    /// goes on with another part ([`Cpu::part`]).
+    pub fn part<E: External + ?Sized>(&mut self, external: &mut E) -> Option<Event> {
+        self.run(external, |ubc, cpu, inside, asid| {
+            ubc.part(cpu, inside, asid)
+        })
+    }
+
+    fn run<E: External + ?Sized, R: Copy + Into<Option<Event>>>(
+        &mut self,
+        external: &mut E,
+        run: impl FnOnce(&mut Ubc, &mut Cpu, &mut Inside<'_, E>, u32) -> R,
+    ) -> R {
+        let asid = self.on_chip.mmu.asid();
+        let mut inside = Inside {
+            external,
+            user: !self.cpu.regs.privileged(),
+            causes: Causes::of(&self.cpu),
+            ubc: self.ubc,
+            on_chip: &mut self.on_chip,
+            late: [None; 2],
+            touched: false,
+        };
+        let event = run(&mut self.ubc, &mut self.cpu, &mut inside, asid);
+        let Inside { late, touched, .. } = inside;
+        for (address, value) in late.into_iter().flatten() {
+            self.write_late(address, value);
+        }
+        if touched {
+            self.on_chip.update_lines();
+        }
+        match event.into() {
+            Some(Event::Exception(exception)) => self.after_exception(exception),
+            Some(Event::Blocked(_)) => self.reset(Reset::Manual),
+            _ => {}
+        }
+        event
+    }
+
+    /// Quirk 7.
+    fn after_exception(&mut self, exception: Exception) {
+        use Exception as E;
+        if matches!(
+            exception,
+            E::InstructionAddressError
+                | E::DataAddressErrorRead
+                | E::DataAddressErrorWrite
+                | E::InstructionTlbMiss
+                | E::InstructionTlbProtection
+                | E::InstructionTlbMultipleHit
+                | E::DataTlbMissRead
+                | E::DataTlbMissWrite
+                | E::DataTlbProtectionRead
+                | E::DataTlbProtectionWrite
+                | E::DataTlbMultipleHit
+                | E::InitialPageWrite
+        ) {
+            self.on_chip.mmu.fault(self.cpu.tea);
+        }
+        if exception.is_reset() {
+            self.on_chip.reset(Reset::Manual);
+            self.cpu.reset(exception);
+        }
+    }
+
+    /// A register that the running step had borrowed (quirk 6).
+    fn write_late(&mut self, address: u32, value: u32) {
+        match address {
+            TEA => self.cpu.tea = value,
+            TRA => self.cpu.tra = value & TRA_MASK,
+            EXPEVT => self.cpu.expevt = value & CODE_MASK,
+            INTEVT => self.cpu.intevt = value & CODE_MASK,
+            _ => {
+                self.ubc.write(address, value);
+            }
+        }
+    }
+
+    /// Moves the next DMA unit. `None` when no channel has one; otherwise the
+    /// unit it moved. The machine asks [`Cpu::holds_bus`] first.
+    pub fn dma_unit<E: External + ?Sized>(&mut self, external: &mut E) -> Option<Unit> {
+        let on_chip = &mut self.on_chip;
+        if !on_chip.cpg.clocked(Block::Dmac) {
+            return None;
+        }
+        let unit = on_chip.dmac.start()?;
+        let mut buffer = [0; BURST];
+        let data = &mut buffer[..unit.bytes as usize];
+        match unit.source {
+            None => external.device_read(unit.channel, data),
+            Some(address) if in_area_7(address) => on_chip.dma_read(address, data),
+            Some(address) => external_read(external, address & EXTERNAL_MASK, data),
+        }
+        match unit.destination {
+            None => external.device_write(unit.channel, data),
+            Some(address) if in_area_7(address) => on_chip.dma_write(address, data),
+            Some(address) => external_write(external, address & EXTERNAL_MASK, data),
+        }
+        on_chip.dmac.finish(unit);
+        on_chip.update_lines();
+        Some(unit)
+    }
+
+    /// Clocks that may pass before a request line can change by itself or a
+    /// serial port has sent a byte.
+    #[must_use]
+    pub fn horizon(&self) -> Horizon {
+        let chip = &self.on_chip;
+        let on = |block| chip.cpg.clocked(block);
+        let timers = chip.tmu.clocks_to_event().filter(|_| on(Block::Tmu));
+        let peripheral = [
+            timers.map(|clocks| u32::try_from(clocks).unwrap_or(u32::MAX)),
+            chip.scif.clocks_to_event().filter(|_| on(Block::Scif)),
+            chip.sci.clocks_to_event().filter(|_| on(Block::Sci)),
+        ];
+        Horizon {
+            core: chip.cpg.clocks_to_event(),
+            bus: chip.bsc.clocks_to_event(),
+            peripheral: peripheral.into_iter().flatten().min(),
+            crystal: chip.rtc.clocks_to_event(),
+        }
+    }
+
+    /// Advances the watchdog by CPU clocks at ratio 1. The machine carries out
+    /// what an overflow asks for, a reset with [`Sh7750::reset`].
+    pub fn core_clocks(&mut self, clocks: u32) -> Option<Overflow> {
+        let overflow = self.on_chip.cpg.advance(clocks);
+        if overflow.is_some() {
+            self.on_chip.update_lines();
+        }
+        overflow
+    }
+
+    /// Advances the refresh timer by bus clocks.
+    pub fn bus_clocks(&mut self, clocks: u32) {
+        self.on_chip.bsc.advance(clocks);
+        self.on_chip.bsc.drive(&mut self.on_chip.intc);
+    }
+
+    /// Advances the timers and the serial ports by peripheral clocks.
+    pub fn peripheral_clocks<E: External + ?Sized>(&mut self, clocks: u32, external: &mut E) {
+        let chip = &mut self.on_chip;
+        if chip.cpg.clocked(Block::Tmu) {
+            chip.tmu.advance(clocks);
+        }
+        if chip.cpg.clocked(Block::Scif) {
+            chip.scif.advance(clocks, |byte| external.scif_sent(byte));
+        }
+        if chip.cpg.clocked(Block::Sci) {
+            chip.sci
+                .advance(clocks, |byte, bit| external.sci_sent(byte, bit));
+        }
+        chip.update_lines();
+    }
+
+    /// Advances the real-time clock by clocks of its crystal, and the timer
+    /// channels that count its output.
+    pub fn crystal_clocks(&mut self, clocks: u32) {
+        let chip = &mut self.on_chip;
+        let cycles = chip.rtc.advance(clocks);
+        if chip.cpg.clocked(Block::Tmu) {
+            for _ in 0..cycles {
+                chip.tmu.rtc_clock();
+            }
+        }
+        chip.update_lines();
+    }
+}
+
+impl OnChip {
+    /// A DMA unit from a register (quirk 9).
+    fn dma_read(&mut self, address: u32, data: &mut [u8]) {
+        let address = address | P4;
+        let value = match address {
+            SCFRDR2 => self.scif.dma_read().into(),
+            SCRDR1 => self.sci.dma_read().into(),
+            _ => self.read(address & !3) >> (8 * (address & 3)),
+        };
+        for (to, from) in data.iter_mut().zip(value.to_le_bytes()) {
+            *to = from;
+        }
+    }
+
+    /// A DMA unit into a register.
+    fn dma_write(&mut self, address: u32, data: &[u8]) {
+        let address = address | P4;
+        let mut bytes = [0; 4];
+        for (to, from) in bytes.iter_mut().zip(data) {
+            *to = *from;
+        }
+        let value = u32::from_le_bytes(bytes);
+        match address {
+            SCFTDR2 => self.scif.dma_write(bytes[0]),
+            SCTDR1 => self.sci.dma_write(bytes[0]),
+            // The arrays, whose writes can raise an exception, are not in
+            // area 7.
+            _ => {
+                let _ = self.write(address & !3, value << (8 * (address & 3)));
+            }
+        }
+    }
+}
+
+const fn in_area_7(address: u32) -> bool {
+    (address >> 26) & 7 == 7
+}
+
+fn external_read<E: External + ?Sized>(external: &mut E, address: u32, data: &mut [u8]) {
+    match data.len() {
+        1 => data[0] = external.read8(address),
+        2 => data.copy_from_slice(&external.read16(address).to_le_bytes()),
+        BURST => data.copy_from_slice(&external.read_burst(address)),
+        _ => {
+            for (address, long) in (address..).step_by(4).zip(data.chunks_exact_mut(4)) {
+                long.copy_from_slice(&external.read32(address).to_le_bytes());
+            }
+        }
+    }
+}
+
+fn external_write<E: External + ?Sized>(external: &mut E, address: u32, data: &[u8]) {
+    if let Ok(block) = data.try_into() {
+        external.write_burst(address, block);
+        return;
+    }
+    match *data {
+        [byte] => external.write8(address, byte),
+        [low, high] => external.write16(address, u16::from_le_bytes([low, high])),
+        _ => {
+            for (address, long) in (address..).step_by(4).zip(data.chunks_exact(4)) {
+                external.write32(
+                    address,
+                    u32::from_le_bytes([long[0], long[1], long[2], long[3]]),
+                );
+            }
+        }
+    }
+}
+
+/// The registers that the core itself holds, from before the step.
+#[derive(Clone, Copy)]
+struct Causes {
+    tea: u32,
+    tra: u32,
+    expevt: u32,
+    intevt: u32,
+}
+
+impl Causes {
+    const fn of(cpu: &Cpu) -> Self {
+        Self {
+            tea: cpu.tea,
+            tra: cpu.tra,
+            expevt: cpu.expevt,
+            intevt: cpu.intevt,
+        }
+    }
+}
+
+/// What answers an access.
+enum Target {
+    /// The external bus, at 29 address bits.
+    External(u32),
+    /// The RAM of the operand cache, at this offset.
+    Ram(usize),
+    /// A register or an array, at its P4 address.
+    Register(u32),
+    /// Nothing.
+    Nothing,
+}
+
+/// The memory system as the core sees it during one step.
+struct Inside<'a, E: External + ?Sized> {
+    external: &'a mut E,
+    on_chip: &'a mut OnChip,
+    user: bool,
+    causes: Causes,
+    /// The user break controller from before the step.
+    ubc: Ubc,
+    /// Writes to registers that the step has borrowed, two for a quadword.
+    late: [Option<(u32, u32)>; 2],
+    /// A register was used: a request line may have changed.
+    touched: bool,
+}
+
+impl<E: External + ?Sized> Inside<'_, E> {
+    /// The target of an external address that the program names itself.
+    const fn direct(address: u32) -> Target {
+        let physical = address & EXTERNAL_MASK;
+        if in_area_7(physical) {
+            Target::Nothing
+        } else {
+            Target::External(physical)
+        }
+    }
+
+    /// The target of an address from the TLB (quirk 1).
+    const fn translated(physical: u32) -> Target {
+        if in_area_7(physical) {
+            Target::Register(physical | P4)
+        } else {
+            Target::External(physical)
+        }
+    }
+
+    fn data(&mut self, address: u32, access: Access) -> Result<Target, Fault> {
+        match address >> 29 {
+            4 | 5 => Ok(Self::direct(address)),
+            7 if is_store_queue(address) => {
+                self.check_queue(address, access)?;
+                Ok(Target::Nothing)
+            }
+            7 if address >= REGISTERS || address >> 27 == 0xF000_0000 >> 27 => {
+                Ok(Target::Register(address))
+            }
+            7 => Ok(Target::Nothing),
+            _ => {
+                if let Some(offset) = self.on_chip.cache.ram_offset(address) {
+                    return Ok(Target::Ram(offset));
+                }
+                if !self.on_chip.mmu.on() {
+                    return Ok(Self::direct(address));
+                }
+                self.translate(address, access).map(Self::translated)
+            }
+        }
+    }
+
+    fn translate(&mut self, address: u32, access: Access) -> Result<u32, Fault> {
+        self.on_chip
+            .mmu
+            .data(address, access, self.user)
+            .map_err(|exception| Fault { exception, address })
+    }
+
+    /// Quirk 2. Returns the external address when the TLB gives it.
+    fn check_queue(&mut self, address: u32, access: Access) -> Result<Option<u32>, Fault> {
+        if self.user && self.on_chip.mmu.queues_privileged() {
+            let exception = match access {
+                Access::Read => Exception::DataAddressErrorRead,
+                Access::Write => Exception::DataAddressErrorWrite,
+            };
+            return Err(Fault { exception, address });
+        }
+        if !self.on_chip.mmu.on() {
+            return Ok(None);
+        }
+        self.translate(address, access).map(Some)
+    }
+
+    fn register(&mut self, address: u32) -> u32 {
+        self.touched = true;
+        let place = address & !3;
+        let value = match place {
+            TEA => self.causes.tea,
+            TRA => self.causes.tra,
+            EXPEVT => self.causes.expevt,
+            INTEVT => self.causes.intevt,
+            _ => match self.ubc.read(place) {
+                Some(value) => value,
+                None => self.on_chip.read(place),
+            },
+        };
+        value >> (8 * (address & 3))
+    }
+
+    /// `logical` is the address that the program used.
+    fn set_register(&mut self, address: u32, value: u32, logical: u32) -> Result<(), Fault> {
+        self.touched = true;
+        let place = address & !3;
+        let value = value << (8 * (address & 3));
+        if matches!(place, TEA | TRA | EXPEVT | INTEVT) || self.ubc.read(place).is_some() {
+            let free = usize::from(self.late[0].is_some());
+            self.late[free] = Some((place, value));
+            return Ok(());
+        }
+        self.on_chip.write(place, value).map_err(|exception| Fault {
+            exception,
+            address: logical,
+        })
+    }
+
+    fn long(&mut self, target: &Target, offset: u32) -> u32 {
+        match *target {
+            Target::External(address) => self.external.read32(address + offset),
+            Target::Ram(at) => self.on_chip.cache.ram_read32(at + offset as usize),
+            Target::Register(address) => self.register(address + offset),
+            Target::Nothing => 0,
+        }
+    }
+
+    fn set_long(
+        &mut self,
+        target: &Target,
+        offset: u32,
+        value: u32,
+        logical: u32,
+    ) -> Result<(), Fault> {
+        match *target {
+            Target::External(address) => self.external.write32(address + offset, value),
+            Target::Ram(at) => self.on_chip.cache.ram_write32(at + offset as usize, value),
+            Target::Register(address) => {
+                return self.set_register(address + offset, value, logical);
+            }
+            Target::Nothing if is_store_queue(logical) => {
+                self.on_chip.queues.write(logical + offset, value);
+            }
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+}
+
+impl<E: External + ?Sized> Bus for Inside<'_, E> {
+    fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
+        let target = match address >> 29 {
+            4 | 5 => Self::direct(address),
+            7 => Target::Nothing,
+            _ if self.on_chip.mmu.on() => {
+                let physical = self
+                    .on_chip
+                    .mmu
+                    .fetch(address, self.user)
+                    .map_err(|exception| Fault { exception, address })?;
+                Self::direct(physical)
+            }
+            _ => Self::direct(address),
+        };
+        Ok(match target {
+            Target::External(address) => self.external.read16(address),
+            _ => 0,
+        })
+    }
+
+    fn read8(&mut self, address: u32) -> Result<u8, Fault> {
+        Ok(match self.data(address, Access::Read)? {
+            Target::External(address) => self.external.read8(address),
+            Target::Ram(offset) => self.on_chip.cache.ram_read8(offset),
+            Target::Register(address) => self.register(address) as u8,
+            Target::Nothing => 0,
+        })
+    }
+
+    fn read16(&mut self, address: u32) -> Result<u16, Fault> {
+        Ok(match self.data(address, Access::Read)? {
+            Target::External(address) => self.external.read16(address),
+            Target::Ram(offset) => self.on_chip.cache.ram_read16(offset),
+            Target::Register(address) => self.register(address) as u16,
+            Target::Nothing => 0,
+        })
+    }
+
+    fn read32(&mut self, address: u32) -> Result<u32, Fault> {
+        let target = self.data(address, Access::Read)?;
+        Ok(self.long(&target, 0))
+    }
+
+    fn read64(&mut self, address: u32) -> Result<u64, Fault> {
+        let target = self.data(address, Access::Read)?;
+        let high = self.long(&target, 0);
+        let low = self.long(&target, 4);
+        Ok((u64::from(high) << 32) | u64::from(low))
+    }
+
+    fn write8(&mut self, address: u32, value: u8) -> Result<(), Fault> {
+        match self.data(address, Access::Write)? {
+            Target::External(address) => self.external.write8(address, value),
+            Target::Ram(offset) => self.on_chip.cache.ram_write8(offset, value),
+            Target::Register(at) => return self.set_register(at, value.into(), address),
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+
+    fn write16(&mut self, address: u32, value: u16) -> Result<(), Fault> {
+        match self.data(address, Access::Write)? {
+            Target::External(address) => self.external.write16(address, value),
+            Target::Ram(offset) => self.on_chip.cache.ram_write16(offset, value),
+            Target::Register(at) => return self.set_register(at, value.into(), address),
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+
+    fn write32(&mut self, address: u32, value: u32) -> Result<(), Fault> {
+        let target = self.data(address, Access::Write)?;
+        self.set_long(&target, 0, value, address)
+    }
+
+    fn write64(&mut self, address: u32, value: u64) -> Result<(), Fault> {
+        let target = self.data(address, Access::Write)?;
+        self.set_long(&target, 0, (value >> 32) as u32, address)?;
+        self.set_long(&target, 4, value as u32, address)
+    }
+
+    fn prefetch(&mut self, address: u32) -> Result<(), Fault> {
+        if !is_store_queue(address) {
+            return Ok(());
+        }
+        let target = match self.check_queue(address, Access::Read)? {
+            Some(physical) => physical & !(BURST as u32 - 1),
+            None => store_queue_target(address, self.on_chip.qacr[store_queue_index(address)]),
+        };
+        let data = self.on_chip.queues.block(address);
+        self.external.write_burst(target, &data);
+        Ok(())
+    }
+
+    fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault> {
+        let access = match op {
+            CacheOp::Invalidate => Access::Write,
+            CacheOp::Purge | CacheOp::WriteBack => Access::Read,
+        };
+        if !is_store_queue(address) {
+            self.data(address, access)?;
+        }
+        Ok(())
+    }
+
+    fn load_tlb(&mut self) {
+        self.on_chip.mmu.load();
+    }
+
+    fn set_privileged(&mut self, privileged: bool) {
+        self.user = !privileged;
+    }
+}
