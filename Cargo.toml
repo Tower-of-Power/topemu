@@ -7,6 +7,7 @@ members = [
     "crates/top-sound-rig",
     "crates/top-music",
     "crates/top-sppu",
+    "crates/top-softfloat",
     "crates/top-state",
     "crates/top-state-derive",
     "crates/top-bus",

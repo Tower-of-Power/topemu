@@ -4318,6 +4318,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-softfloat"
+version = "0.1.0"
+
+[[package]]
 name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
