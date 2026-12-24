@@ -40,13 +40,15 @@
 //! 9. **Control registers** \[1, `MOV`]: paging without protection raises
 //!    exception 13 with code 0 \[1, 9.8.13]. The low 12 bits of `CR3` are zero
 //!    \[2, 4.4]. Undefined bits of `CR0` stay zero and `ET` can be written
-//!    (`inferred`, U-4729). The undefined flags stay.
+//!    (`inferred`, U-4729). The undefined flags stay. A write to `CR3`
+//!    flushes the translation cache, also with the value that it has
+//!    \[1, 5.2.5].
 //! 10. **Mode change** \[1, 10.3 and 14.5]: a write to `PE` leaves every hidden
 //!     segment part and the privilege level alone, so the code goes on in its
 //!     old segment until the first far transfer.
 //!
-//! Paging has its own ticket: until then a write that sets `PG` reports
-//! [`super::Step::Missing`]. So do the debug and test registers.
+//! The debug and test registers have their own ticket: until then they report
+//! [`super::Step::Missing`].
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
@@ -54,16 +56,18 @@
 use top_x86::{Width, ZF};
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, Exit, require};
+use super::{Checked, Execution, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Registers, TableRegister};
 use crate::table::Map;
 
 /// Busy bit of a task state segment, in the access byte.
-const BUSY: u8 = 2;
+pub(super) const BUSY: u8 = 2;
 /// Bits of `CR0` that `LMSW` can set and clear.
 const STATUS_WORD: u32 = CR0_MP | CR0_EM | CR0_TS;
 const CR0_WRITABLE: u32 = CR0_PE | STATUS_WORD | CR0_ET | CR0_PG;
@@ -91,7 +95,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.store(dst, value, Width::Dword);
             }
             (Map::Two, 0x22) => self.load_control(field)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -160,15 +164,16 @@ impl<B: Bus> Execution<'_, '_, B> {
                     Kind::Code { readable, .. } => field == 4 && readable,
                     _ => false,
                 };
-                let found = self.look_up(selector, accepts);
+                let found = self.look_up(selector, accepts)?;
                 self.set_zero(found.is_some());
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
-    fn load_local_table(&mut self, selector: Selector) -> Checked<()> {
+    /// Load `LDTR`.
+    pub(super) fn load_local_table(&mut self, selector: Selector) -> Checked<()> {
         if selector.is_null() {
             let table = &mut self.registers.ldtr;
             table.selector = selector.0;
@@ -176,26 +181,30 @@ impl<B: Bus> Execution<'_, '_, B> {
             return Ok(());
         }
         let descriptor = self
-            .tables(|this| this.global(selector))
+            .tables(|this| this.global(selector))?
             .filter(|(_, descriptor)| descriptor.kind() == Kind::Ldt);
         let (_, descriptor) = present(descriptor, selector)?;
         self.registers.ldtr = descriptor.segment(selector);
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
         Ok(())
     }
 
     fn load_task(&mut self, selector: Selector) -> Checked<()> {
         let task = self
-            .global(selector)
+            .global(selector)?
             .filter(|(_, descriptor)| matches!(descriptor.kind(), Kind::Tss { busy: false, .. }));
         let task = present(task, selector)?;
-        self.registers.tr = self.mark(task, selector, BUSY);
+        self.registers.tr = self.mark(task, selector, BUSY)?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(task.1));
         Ok(())
     }
 
     /// Entry of the global table. The null selector has none.
-    fn global(&mut self, selector: Selector) -> Option<(u32, Descriptor)> {
+    pub(super) fn global(&mut self, selector: Selector) -> Checked<Option<(u32, Descriptor)>> {
         if selector.is_null() || selector.local() {
-            return None;
+            return Ok(None);
         }
         self.descriptor(selector)
     }
@@ -206,20 +215,22 @@ impl<B: Bus> Execution<'_, '_, B> {
         &mut self,
         selector: Selector,
         accepts: impl FnOnce(Kind) -> bool,
-    ) -> Option<Descriptor> {
+    ) -> Checked<Option<Descriptor>> {
         if selector.is_null() {
-            return None;
+            return Ok(None);
         }
         self.tables(|this| {
-            let (entry, descriptor) = this.descriptor(selector)?;
+            let Some((entry, descriptor)) = this.descriptor(selector)? else {
+                return Ok(None);
+            };
             let kind = descriptor.kind();
             if !accepts(kind) || !this.visible(selector, descriptor) {
-                return None;
+                return Ok(None);
             }
             if matches!(kind, Kind::Data { .. } | Kind::Code { .. }) {
-                this.mark((entry, descriptor), selector, ACCESSED);
+                this.mark((entry, descriptor), selector, ACCESSED)?;
             }
-            Some(descriptor)
+            Ok(Some(descriptor))
         })
     }
 
@@ -232,7 +243,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             Kind::Data { .. } | Kind::Code { .. } | Kind::Ldt | Kind::Tss { .. } => true,
             _ => !limit,
         };
-        let found = self.look_up(selector, accepts);
+        let found = self.look_up(selector, accepts)?;
         self.set_zero(found.is_some());
         if let Some(descriptor) = found {
             let value = if limit {
@@ -278,7 +289,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 *cr0 = *cr0 & !STATUS_WORD | value & (STATUS_WORD | CR0_PE);
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
@@ -298,12 +309,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         match field {
             0 => {
                 value &= CR0_WRITABLE;
-                if value & CR0_PG != 0 {
-                    require(value & CR0_PE != 0)?;
-                    return Err(Exit::Missing);
-                }
+                require(value & CR0_PG == 0 || value & CR0_PE != 0)?;
             }
-            3 => value &= !0xfff,
+            3 => {
+                value &= !0xfff;
+                self.tlb.flush();
+            }
             _ => {}
         }
         *control(self.registers, field)? = value;
@@ -317,7 +328,7 @@ fn control(registers: &mut Registers, field: u8) -> Checked<&mut u32> {
         0 => Ok(&mut registers.cr0),
         2 => Ok(&mut registers.cr2),
         3 => Ok(&mut registers.cr3),
-        _ => Err(Exit::Missing),
+        _ => Err(UNKNOWN),
     }
 }
 

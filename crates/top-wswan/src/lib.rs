@@ -106,6 +106,7 @@
 //! - U-4371: the cartridge clock speed bit (`0x60` bit 0).
 //! - U-4373: key matrix polarity and the bits of Start, A and B.
 //! - U-4375: EEPROM busy time and power-on write-enable state.
+//! - U-4378: serial buffer behaviour at the edges.
 //!
 //! # References
 //!

@@ -28,7 +28,7 @@
 //!    spots stay dark until the button is let go.
 //! 6. **Wall.** It is lit from top to bottom unless the card puts the
 //!    120 kΩ of pin 10 in its height network. Then it starts where the
-//!    printed 2.7 V on VERT IN puts it, in the lower half of the picture.
+//!    voltage on VERT IN (2.7 V printed on BLAK) puts it, in the lower half of the picture.
 //! 7. **Player controls.** Each position voltage sits on a capacitor. A
 //!    glide link adds a large one to player 2's, and a RESET contact on the
 //!    same net empties it at once: the spot jumps to the bottom right, or
@@ -39,7 +39,7 @@
 use crate::{
     ball::{BallDrive, Lag},
     card::{BallSource, LinkSet, Wiring, flag},
-    controls::{ConsolePanel, Divider, PlayerUnit},
+    controls::{ConsolePanel, ControlCircuit, PlayerUnit},
     logic::{Crowbar, FlipFlop, Inputs, coincidence, coincidences, last_contact},
     profile::{BoardParams, BoardRun},
     rifle::Rifle,
@@ -47,10 +47,6 @@ use crate::{
     timing::{Beam, SyncTiming, VerticalLock, Window, rc_ticks},
     video::LineVideo,
 };
-
-/// Control voltage on VERT IN of the wall generator, as printed (6500-9).
-/// It places the short wall; the full one does not depend on it.
-const WALL_VERTICAL_MV: u16 = 2_700;
 
 /// Capacitors on the player controls, in tenths of a microfarad: C7 and C9,
 /// C8 and C10, and the two a card can add to player 2 (C12, C2).
@@ -126,21 +122,26 @@ impl Board {
     /// for a run whose parameters do not exist yet.
     #[must_use]
     pub fn new(run: BoardRun, lock: VerticalLock) -> Option<Self> {
-        let trimmers = run.params()?.trimmers;
+        let params = run.params()?;
+        let trimmers = params.trimmers;
         let sized = |width_ticks, height_ticks| SpotGenerator {
             h_control_mv: 0,
             v_control_mv: 0,
             width_ticks,
             height_ticks,
         };
-        let player = sized(trimmers.player_width, trimmers.player_height);
+        let player = |index: usize| sized(trimmers.player_width[index], trimmers.player_height);
         Some(Self {
             run,
-            timing: SyncTiming::nominal(lock),
+            timing: SyncTiming {
+                h_sync_width: params.h_sync_width,
+                v_sync_width: params.v_sync_width,
+                ..SyncTiming::nominal(lock)
+            },
             beam: Beam::COLD,
             spots: [
-                player,
-                player,
+                player(0),
+                player(1),
                 sized(trimmers.ball_width, trimmers.ball_height),
                 sized(trimmers.wall_width, trimmers.wall_height),
             ],
@@ -226,6 +227,7 @@ impl Board {
                         self.beam.line_start,
                         self.beam.field_start,
                         &self.timing,
+                        &params.curves,
                     );
                 }
             }
@@ -257,15 +259,16 @@ impl Board {
         let speed = self.panel.speed;
 
         let resetting = self.resetting();
-        self.drive_players(wiring, resetting);
+        self.drive_players(wiring, resetting, &params.controls);
 
         self.spots[SpotId::Wall.index()].h_control_mv =
             if wiring.flags & flag::WALL_POSITION_BIAS != 0 {
-                self.panel.shifted_wall_mv(params.supply_mv)
+                self.panel
+                    .shifted_wall_mv(params.supply_mv, &params.controls)
             } else {
-                self.panel.wall_mv()
+                self.panel.wall_mv(&params.controls)
             };
-        self.spots[SpotId::Wall.index()].v_control_mv = WALL_VERTICAL_MV;
+        self.spots[SpotId::Wall.index()].v_control_mv = params.controls.wall_vertical_mv;
         self.spots[SpotId::Wall.index()].height_ticks =
             if wiring.flags & flag::WALL_HEIGHT_BIAS != 0 {
                 params.trimmers.wall_short_height
@@ -298,15 +301,22 @@ impl Board {
         };
         self.ball.horizontal.step(target, dt, tau);
 
-        let owner = self.english_owner();
+        let live = self.players[self.english_owner()];
         let (target, tau) = network.vertical(
-            self.players[owner].english_mv(),
+            live.english_mv(&params.controls),
+            live.english_ohms(&params.controls),
             wiring.flags & flag::ENGLISH_SECOND != 0,
             resetting & wiring.ball_pull != 0,
         );
         self.ball.vertical.step(target, dt, tau);
 
+        let trimmers = &params.trimmers;
         let ball = &mut self.spots[SpotId::Ball.index()];
+        (ball.width_ticks, ball.height_ticks) = if wiring.flags & flag::RIFLE_POWERED != 0 {
+            (trimmers.target_width, trimmers.target_height)
+        } else {
+            (trimmers.ball_width, trimmers.ball_height)
+        };
         ball.h_control_mv = self.ball.horizontal.millivolts();
         ball.v_control_mv = self.ball.vertical.millivolts();
     }
@@ -321,7 +331,7 @@ impl Board {
     }
 
     /// Move the two players' position voltages by one line.
-    fn drive_players(&mut self, wiring: &Wiring, resetting: u8) {
+    fn drive_players(&mut self, wiring: &Wiring, resetting: u8, circuit: &ControlCircuit) {
         let dt = self.timing.line_ticks;
         let extra = |mask, cap| if wiring.flags & mask != 0 { cap } else { 0 };
         let added = [
@@ -336,18 +346,18 @@ impl Board {
             let position = &mut self.positions[index];
             let tau = |ohms, tenths| rc_ticks(ohms, tenths) / 10;
             position.horizontal.step(
-                unit.horizontal_mv(),
+                unit.horizontal_mv(circuit),
                 dt,
                 tau(
-                    Divider::HORIZONTAL.wiper_ohms(unit.horizontal),
+                    circuit.horizontal.wiper_ohms(unit.horizontal),
                     HORIZONTAL_CAP + across,
                 ),
             );
             position.vertical.step(
-                unit.vertical_mv(),
+                unit.vertical_mv(circuit),
                 dt,
                 tau(
-                    Divider::VERTICAL.wiper_ohms(unit.vertical),
+                    circuit.vertical.wiper_ohms(unit.vertical),
                     VERTICAL_CAP + down,
                 ),
             );
@@ -411,7 +421,9 @@ impl Board {
 mod tests {
     use super::{Board, PowerOn};
     use crate::{
+        ball::Lag,
         card::Card,
+        controls::ControlCircuit,
         logic::coincidence,
         profile::BoardRun,
         spot::SpotId,
@@ -420,14 +432,18 @@ mod tests {
     };
 
     fn board(card: Card) -> Board {
-        let mut board = Board::new(BoardRun::BlakRun2, VerticalLock::Locked).unwrap();
+        board_of(BoardRun::BlakRun2, card)
+    }
+
+    fn board_of(run: BoardRun, card: Card) -> Board {
+        let mut board = Board::new(run, VerticalLock::Locked).unwrap();
         board.insert(card.links(), PowerOn::default());
         board
     }
 
     #[test]
     fn runs_without_parameters_refuse_to_start() {
-        assert!(Board::new(BoardRun::Bk12, VerticalLock::Locked).is_none());
+        assert!(Board::new(BoardRun::Export50Hz, VerticalLock::Locked).is_none());
         assert!(board(Card::Card1).is_valid());
     }
 
@@ -550,10 +566,11 @@ mod tests {
         for (unit, horizontal) in board.players.iter_mut().zip([14_564, 50_972]) {
             unit.horizontal = horizontal;
             unit.vertical = u16::MAX / 2;
-            unit.english = 34_492;
+            unit.english = 25_180;
         }
-        assert_eq!(board.players[0].vertical_mv().abs_diff(3_000), 0);
-        assert!(board.players[0].english_mv().abs_diff(3_000) < 3);
+        assert_eq!(board.players[0].vertical_mv(&ControlCircuit::BLAK), 3_000);
+        // The ball waits at its height, so that nothing has to settle.
+        board.ball.vertical = Lag::at(3_000);
         // Every capacitor starts empty, so all spots start in one corner and
         // touch. The button that sends the ball right is held meanwhile.
         let sends_right = usize::from(matches!(card, Card::Card8 | Card::Card11));
@@ -588,6 +605,23 @@ mod tests {
     }
 
     #[test]
+    fn a_ball_is_returned_on_bk12_too() {
+        let mut board = board_of(BoardRun::Bk12, Card::Card1);
+        for (unit, horizontal) in board.players.iter_mut().zip([14_564, 50_972]) {
+            unit.horizontal = horizontal;
+            unit.english = 45_900;
+        }
+        board.players[0].reset = true;
+        run(&mut board, 120);
+        board.players[0].reset = false;
+        run(&mut board, 120);
+        board.players[1].reset = true;
+        board.step_line();
+        board.players[1].reset = false;
+        assert!(turns(&mut board, 300, |b| b.english.high) >= 4);
+    }
+
+    #[test]
     fn the_wall_returns_a_ball_served_at_it() {
         let mut board = ready(Card::Card8);
         // Both players stand at the right of the wall.
@@ -601,9 +635,7 @@ mod tests {
     }
 
     fn run(board: &mut Board, fields: u64) {
-        for _ in 0..fields * LOCKED_LINES {
-            board.step_line();
-        }
+        run_lines(board, fields * LOCKED_LINES);
     }
 
     #[test]
@@ -678,6 +710,36 @@ mod tests {
     }
 
     #[test]
+    fn each_run_sends_its_own_sync_and_sizes() {
+        let mut widths = [0; 3];
+        for (run, width) in [BoardRun::Blak1972Run1, BoardRun::BlakRun2, BoardRun::Bk12]
+            .into_iter()
+            .zip(&mut widths)
+        {
+            let mut board = board_of(run, Card::Card2);
+            run_lines(&mut board, 100);
+            let video = board.step_line().video;
+            assert_eq!(video.edges()[0].level, Level::Sync);
+            *width = video.edges()[1].offset;
+        }
+        assert!(widths[0] < widths[1] && widths[1] == widths[2]);
+
+        for (card, larger) in [(Card::Card1, false), (Card::Card10, true)] {
+            let mut board = board_of(BoardRun::Bk12, card);
+            board.step_line();
+            let [_, player, ball, _] = board.spots;
+            assert_eq!(ball.height_ticks > player.height_ticks, larger);
+            assert_eq!(ball.width_ticks > player.width_ticks, larger);
+        }
+    }
+
+    fn run_lines(board: &mut Board, lines: u64) {
+        for _ in 0..lines {
+            board.step_line();
+        }
+    }
+
+    #[test]
     fn the_wall_is_whole_or_in_the_lower_half() {
         for (card, whole) in [
             (Card::Card1, true),
@@ -687,7 +749,7 @@ mod tests {
             let mut board = board(card);
             board.step_line();
             let wall = board.spots[SpotId::Wall.index()];
-            let window = wall.v_window(0, &board.timing);
+            let window = wall.v_window(0, &board.timing, &board.run.params().unwrap().curves);
             assert_eq!(window.start == 0, whole);
             assert_eq!(window.end, board.timing.field_ticks);
             assert!(whole || window.start > board.timing.field_ticks / 2);

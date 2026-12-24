@@ -9,7 +9,10 @@
 //!    operand, an instruction that needs more bytes faults (`inferred`).
 //! 2. An undefined encoding raises exception 6. An instruction of more than
 //!    15 bytes raises exception 13 with error code 0 \[1, 9.8.13].
-//! 3. The bus delivers code in aligned words \[2, p. 80].
+//! 3. A page fault comes at the first byte that is in the page, so an
+//!    instruction that ends before it runs \[2, p. 19]. The reads of the page
+//!    tables are data cycles and take their clocks.
+//! 4. The bus delivers code in aligned words \[2, p. 80].
 //!
 //! # Not modelled yet
 //!
@@ -22,15 +25,18 @@ use crate::access::{Fault, Intent, Port};
 use crate::bus::Bus;
 use crate::decode::{Instruction, Source, Stop, decode};
 use crate::exception::Exception;
+use crate::paging::Access;
 use crate::regs::{Registers, Seg};
+use crate::translate::{Tlb, translate};
 
 /// Instruction bytes from `CS:EIP` on.
 struct Code<'r, 'p, 'b, B: Bus> {
-    registers: &'r Registers,
+    registers: &'r mut Registers,
+    tlb: &'r mut Tlb,
     port: &'p mut Port<'b, B>,
     /// Offset of the next byte; nothing after the last offset.
     offset: Option<u32>,
-    /// Address and content of the last word read.
+    /// Linear address and content of the last word read.
     word: Option<(u32, u32)>,
 }
 
@@ -45,7 +51,14 @@ impl<B: Bus> Source for Code<'_, '_, '_, B> {
         let start = address & !1;
         let word = match self.word {
             Some((at, word)) if at == start => word,
-            _ => self.port.fetch(start),
+            _ => {
+                let access = Access {
+                    write: false,
+                    user: self.registers.cpl() == 3,
+                };
+                let at = translate(self.registers, self.tlb, self.port, address, 1, access)?;
+                self.port.fetch(at)
+            }
         };
         self.word = Some((start, word));
         self.offset = offset.checked_add(1);
@@ -53,19 +66,27 @@ impl<B: Bus> Source for Code<'_, '_, '_, B> {
     }
 }
 
-/// Fetch and decode the instruction at `CS:EIP`. No register changes.
+/// Fetch and decode the instruction at `CS:EIP`. No register changes but `CR2`,
+/// by a page fault.
 ///
 /// # Errors
 ///
 /// The exception to raise with the address of this instruction.
-pub fn fetch<B: Bus>(registers: &Registers, port: &mut Port<'_, B>) -> Result<Instruction, Fault> {
+pub fn fetch<B: Bus>(
+    registers: &mut Registers,
+    tlb: &mut Tlb,
+    port: &mut Port<'_, B>,
+) -> Result<Instruction, Fault> {
+    let offset = Some(registers.eip);
+    let big = registers.seg[Seg::Cs as usize].big;
     let mut code = Code {
         registers,
+        tlb,
         port,
-        offset: Some(registers.eip),
+        offset,
         word: None,
     };
-    decode(&mut code, registers.seg[Seg::Cs as usize].big).map_err(|stop| match stop {
+    decode(&mut code, big).map_err(|stop| match stop {
         Stop::Undefined => Fault::new(Exception::InvalidOpcode),
         Stop::TooLong => Fault::new(Exception::GeneralProtection),
         Stop::Fetch(fault) => fault,

@@ -85,12 +85,20 @@ pub const fn recognised_levels(mask: u8) -> u8 {
 
 /// The enable registers IE0 and IE1 and the request registers IF0 and
 /// IF1. All are zero after reset.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct InterruptControl {
     #[id(1)]
     pub enable: [u8; 2],
     #[id(2)]
     pub request: [u8; 2],
+}
+
+impl InterruptControl {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        enable: [0; 2],
+        request: [0; 2],
+    };
 }
 
 impl InterruptControl {

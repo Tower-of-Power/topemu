@@ -13,3 +13,7 @@ VideoSink = "frame sink, called a few times per frame"
 Fn = "side-effect-free peeks given to an observer"
 [dyn_sites."crates/top-bus/src/telemetry.rs"]
 FnMut = "diagnostic drain, once per host poll"
+
+[single_view_sinks."crates/top-bus/src/av.rs"]
+FieldWriter = "arena of one view; ViewWriter holds one for each"
+"()" = "discards everything"

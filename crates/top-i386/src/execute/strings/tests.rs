@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::super::bench::{Bench, DATA, EXTRA, STACK, START};
+use super::super::bench::{Bench, DATA, EXTRA, STACK, START, TSS};
 use super::super::{Step, step};
 use super::*;
 use crate::access::Port;
@@ -337,7 +337,15 @@ fn cmps_reads_its_destination_first() {
     r.gpr[gpr::ESI] = 0x10;
     r.gpr[gpr::EDI] = 0x20;
     let mut order = Order([0; 2], 0);
-    assert_eq!(step(&mut r, &mut Port::new(&mut order)).0, Step::Done);
+    assert_eq!(
+        step(
+            &mut r,
+            &mut crate::translate::Tlb::new(),
+            &mut Port::new(&mut order)
+        )
+        .0,
+        Step::Done
+    );
     let address = |segment: u16, offset| (u32::from(segment) << 4) + offset;
     assert_eq!(order.0, [address(EXTRA, 0x20), address(DATA, 0x10)]);
 }
@@ -525,14 +533,10 @@ fn port_permission_applies_to_scalar_and_string_io() {
         b.r.level = 3;
         b.r.gpr[gpr::ECX] = 1;
         b.r.gpr[gpr::EDX] = PORT as u32;
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
-        assert_eq!(b.r, before);
-
+        // Without a task state segment no port is open.
+        b.faults(Exception::GeneralProtection);
         b.r.eflags |= IOPL | VM;
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
-        assert_eq!(b.r, before);
+        b.faults(Exception::GeneralProtection);
         assert_eq!(b.ram.accesses, 0);
 
         b.r.eflags &= !VM;
@@ -558,4 +562,103 @@ fn zero_count_skips_port_permission_and_invalid_memory() {
         assert_eq!(b.r, expected);
         assert_eq!(b.ram.accesses, 0);
     }
+}
+
+/// Code at level 3 with `IOPL` 0 and a port bitmap of `bytes` bytes at 68h, all
+/// clear, at the end of a 386 task state segment.
+fn mapped(code: &[u8], port: u16, bytes: u32) -> Bench {
+    let mut b = Bench::protected(code, 3);
+    b.task_stack(true, 0, 0x30);
+    b.poke(0, TSS + 0x66, 0x68, Width::Word);
+    b.r.tr.limit = 0x67 + bytes;
+    b.r.gpr[gpr::EDX] = port.into();
+    b.ram.accesses = 0;
+    b
+}
+
+const IN_BYTE: &[u8] = &[0xec];
+const IN_WORD: &[u8] = &[0xed];
+const IN_DWORD: &[u8] = &[0x66, 0xed];
+
+#[test]
+fn every_bit_of_the_operand_counts() {
+    for mode in [0, VM, VM | IOPL] {
+        for (code, count) in [(IN_BYTE, 1), (IN_WORD, 2), (IN_DWORD, 4)] {
+            for port in 0x40..0x48 {
+                for bit in 0x3f..0x4d_u32 {
+                    let mut b = mapped(code, port, 0x20);
+                    b.r.eflags |= mode;
+                    b.poke(0, TSS + 0x68 + bit / 8, 1 << (bit % 8), Width::Byte);
+                    let port = u32::from(port);
+                    if (port..port + count).contains(&bit) {
+                        b.faults(Exception::GeneralProtection);
+                        // The offset of the map and one word of it.
+                        assert_eq!(b.ram.accesses, 2);
+                    } else {
+                        b.done();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_port_bitmap_ends_with_the_task_state_segment() {
+    // Ten bytes: the map of ports 0 to 47h and the byte of ones.
+    for port in [0x00, 0x40, 0x47, 0x48] {
+        let mut b = mapped(IN_BYTE, port, 10);
+        b.poke(0, TSS + 0x68 + 9, 0xff, Width::Byte);
+        if port < 0x48 {
+            b.done();
+        } else {
+            b.faults(Exception::GeneralProtection);
+        }
+    }
+    // Without the ones the last byte is refused all the same (U-4734).
+    for (port, open) in [
+        (0x00, true),
+        (0x47, true),
+        (0x48, false),
+        (0x4f, false),
+        (0x50, false),
+        (0xffff, false),
+    ] {
+        let mut b = mapped(IN_BYTE, port, 10);
+        if open {
+            b.done();
+        } else {
+            b.faults(Exception::GeneralProtection);
+        }
+    }
+    // The byte of ones refuses an operand that begins on the last port.
+    let mut b = mapped(IN_WORD, 0x47, 10);
+    b.poke(0, TSS + 0x68 + 9, 0xff, Width::Byte);
+    b.faults(Exception::GeneralProtection);
+    // The whole port space, and an operand that leaves it.
+    let mut b = mapped(IN_BYTE, 0xffff, 0x2001);
+    b.done();
+    let mut b = mapped(IN_WORD, 0xffff, 0x2001);
+    b.poke(0, TSS + 0x68 + 0x2000, 0xff, Width::Byte);
+    b.faults(Exception::GeneralProtection);
+}
+
+#[test]
+fn a_task_without_a_port_bitmap_opens_no_port() {
+    // The map begins at the limit or behind it.
+    for base in [0x67, 0x68, 0xffff] {
+        let mut b = mapped(IN_BYTE, 0, 0);
+        b.poke(0, TSS + 0x66, base, Width::Word);
+        b.faults(Exception::GeneralProtection);
+    }
+    // The segment ends before the offset of the map.
+    let mut b = mapped(IN_BYTE, 0, 0);
+    b.r.tr.limit = 0x66;
+    b.faults(Exception::GeneralProtection);
+    assert_eq!(b.ram.accesses, 0);
+    // The 286 format.
+    let mut b = mapped(IN_BYTE, 0, 0x20);
+    b.r.tr.access = 0x83;
+    b.faults(Exception::GeneralProtection);
+    assert_eq!(b.ram.accesses, 0);
 }

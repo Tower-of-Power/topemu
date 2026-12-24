@@ -71,7 +71,7 @@ pub const fn warm_up_periods(register: u8) -> u32 {
 ///
 /// A write selects nothing. The STOP instruction, with bit 7 set, makes
 /// the selection count; with bit 7 clear it stops the chip.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct ClockControl {
     #[id(1)]
     pub register: u8,

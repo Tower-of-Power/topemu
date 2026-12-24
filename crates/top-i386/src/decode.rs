@@ -142,6 +142,27 @@ pub struct Instruction {
     pub length: u8,
 }
 
+impl Instruction {
+    /// Stands for the work that no instruction causes.
+    pub(crate) const NONE: Self = Self {
+        prefixes: Prefixes {
+            segment: None,
+            repeat: None,
+            lock: false,
+            operand: false,
+            address: false,
+        },
+        map: Map::One,
+        opcode: 0,
+        operand32: false,
+        address32: false,
+        modrm: None,
+        immediate: 0,
+        second: 0,
+        length: 0,
+    };
+}
+
 struct Reader<'a, S: Source> {
     source: &'a mut S,
     length: u8,

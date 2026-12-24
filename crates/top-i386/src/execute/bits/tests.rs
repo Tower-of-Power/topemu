@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use top_x86::{AF, PF, SF};
+use top_x86::{AF, PF, SF, ZF};
 
 use super::super::bench::{Bench, DATA, START};
 use super::*;
@@ -435,11 +435,19 @@ fn bit_scans_select_an_index_or_keep_destination() {
     for width in [Width::Word, Width::Dword] {
         for opcode in [0xbc, 0xbd] {
             for memory in [false, true] {
+                let top = width.bits() - 1;
+                let high = flag(width == Width::Dword, SF);
+                // The value, then index and flags of BSF and of BSR.
                 for (value, forward, reverse) in [
-                    (0, 0, 0),
-                    (1, 0, 0),
-                    (0x8080, 7, 15),
-                    (width.sign() | 4, 2, width.bits() - 1),
+                    (0, (0, ZF | PF), (0, ZF | PF)),
+                    (1, (0, SF | AF | PF), (0, SF | AF | PF | OF)),
+                    (3, (0, SF | AF | CF), (1, SF | AF | CF | OF)),
+                    (6, (1, 0), (2, SF | AF | PF | CF | OF)),
+                    (7, (0, SF | AF | PF | CF), (2, SF | AF | PF | CF)),
+                    (8, (3, PF), (3, SF | AF)),
+                    (0x8080, (7, 0), (15, high)),
+                    (width.sign() | 1, (0, AF | PF | OF), (top, AF | PF)),
+                    (width.sign() | 4, (2, 0), (top, AF | PF)),
                 ] {
                     let mut b = machine(width, &[0x0f, opcode, if memory { 7 } else { 0xc2 }]);
                     let old = 0xdead_beef;
@@ -449,7 +457,7 @@ fn bit_scans_select_an_index_or_keep_destination() {
                     b.r.eflags = (INITIAL & !ZF) | flag(value != 0, ZF) | CF;
                     b.poke(DATA, 0x300, value, width);
                     b.done();
-                    let index = if opcode == 0xbc { forward } else { reverse };
+                    let (index, flags) = if opcode == 0xbc { forward } else { reverse };
                     assert_eq!(
                         b.r.gpr[gpr::EAX],
                         if value == 0 {
@@ -458,12 +466,7 @@ fn bit_scans_select_an_index_or_keep_destination() {
                             old & !width.mask() | index
                         }
                     );
-                    let flags = if value == 0 {
-                        DF | ZF | PF | 2
-                    } else {
-                        INITIAL & !ZF | CF
-                    };
-                    assert_eq!(b.r.eflags, flags);
+                    assert_eq!(b.r.eflags, DF | 2 | flags, "{opcode:x} {value:x}");
                 }
             }
         }

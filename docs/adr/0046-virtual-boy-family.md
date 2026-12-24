@@ -151,6 +151,12 @@ The processor drives the machine, one processor phase per step.
 1. The interrupt lines are sampled before the phase.
 2. A bus request is granted and applied at the same tick, before the clock
    moves. No wait states are charged until U-4121 is settled.
+
+   *Note, 2026-12-24:* decided by the architecture guardian. Revision 1 of the
+   timing charges no waits, as the reference emulator does. One function of
+   `top-machine-vb`, `bus::wait_clocks`, takes the region and WCR and gives the
+   extra clocks of every beat. The parts run for those clocks before the grant.
+   A later measurement changes that function and raises the behaviour epoch.
 3. A clock phase, or a phase spent halted, advances the parts by one clock in
    this order: board units, sound chip, video chip.
 4. A change made by a part is seen by the processor at the next phase.

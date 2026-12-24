@@ -3376,6 +3376,7 @@ dependencies = [
 name = "top-cdi"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-mcd212",
  "top-scc68070",
  "top-state",
@@ -3682,6 +3683,7 @@ dependencies = [
 name = "top-gles1"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 
@@ -4005,8 +4007,12 @@ dependencies = [
 name = "top-machine-gamecom"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-gamecom",
+ "top-sm85",
  "top-sm8521",
+ "top-state",
  "top-time",
 ]
 
@@ -4036,6 +4042,20 @@ dependencies = [
  "top-mcs48",
  "top-odyssey2",
  "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-machine-psx"
+version = "0.1.0"
+dependencies = [
+ "top-gte",
+ "top-mdec",
+ "top-psx",
+ "top-psx-cdc",
+ "top-psx-gpu",
+ "top-psx-spu",
+ "top-r3000",
  "top-time",
 ]
 
@@ -4071,6 +4091,7 @@ dependencies = [
 name = "top-machine-wswan"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-v30mz",
  "top-wswan",
 ]
@@ -4233,6 +4254,13 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-mpeg1-audio"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4589,6 +4617,7 @@ dependencies = [
 name = "top-saturn"
 version = "0.1.0"
 dependencies = [
+ "top-scu",
  "top-smpc",
 ]
 
@@ -4695,6 +4724,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-smf"
+version = "0.1.0"
 
 [[package]]
 name = "top-smpc"
@@ -4828,6 +4861,7 @@ dependencies = [
  "top-core",
  "top-machine-a8",
  "top-machine-coleco",
+ "top-machine-gamecom",
  "top-machine-odyssey2",
  "top-machine-tdo",
  "top-state",
@@ -4964,6 +4998,7 @@ dependencies = [
 name = "top-vectors"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "sha1",
@@ -4979,6 +5014,7 @@ dependencies = [
  "top-state",
  "top-time",
  "top-tlcs900",
+ "top-v30mz",
  "top-ym2413",
  "top-z80",
 ]
@@ -4994,6 +5030,7 @@ dependencies = [
 name = "top-vr4300"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 

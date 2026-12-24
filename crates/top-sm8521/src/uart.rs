@@ -63,21 +63,20 @@ pub struct Uart {
     pub receive_pin: bool,
 }
 
-impl Default for Uart {
-    fn default() -> Self {
-        Self {
-            control: 0,
-            status: TRANSMIT_EMPTY,
-            received: 0,
-            send: 0,
-            send_left: 0,
-            send_wait: 0,
-            receive: 0,
-            receive_left: 0,
-            receive_wait: 0,
-            receive_pin: true,
-        }
-    }
+impl Uart {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        status: TRANSMIT_EMPTY,
+        received: 0,
+        send: 0,
+        send_left: 0,
+        send_wait: 0,
+        receive: 0,
+        receive_left: 0,
+        receive_wait: 0,
+        receive_pin: true,
+    };
 }
 
 /// The parity bit of a byte for a control register value.
@@ -99,6 +98,14 @@ impl Uart {
     #[must_use]
     pub const fn received(&self) -> u8 {
         self.received
+    }
+
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) const fn is_valid(&self) -> bool {
+        const fn side(left: u8, wait: u8, most: u8) -> bool {
+            left == 0 || (left <= most && wait != 0 && wait <= MATCHES_PER_BIT)
+        }
+        side(self.send_left, self.send_wait, 12) && side(self.receive_left, self.receive_wait, 11)
     }
 
     /// The level of the transmit pin.

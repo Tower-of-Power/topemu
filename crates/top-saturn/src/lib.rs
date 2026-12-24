@@ -8,7 +8,8 @@
 //! bridges that bus to the A-bus (cartridge slot, CD block) and the B-bus
 //! (VDP1, VDP2, SCSP), runs DMA on all three and collects the interrupts for
 //! the master. The audio subsystem (SCSP, a 68EC000 and 512 KiB of sound
-//! RAM) and the CD block have their own clocks. Official \[1].
+//! RAM) and the CD block have their own clocks. Official \[1] pp. 6 to 13 and
+//! \[6] p. 2.
 //!
 //! This crate holds what belongs to the board and to no single chip: the
 //! address decode ([`map`]), the clock tree and raster constants
@@ -26,21 +27,22 @@
 //!
 //! 1. **One bus, three owners.** The master SH-2, the slave SH-2 and the SCU
 //!    DMA take the CPU bus in turn. The cost of a hand-over is U-4803.
-//! 2. **Inter-processor signals.** A write of any size to the MINIT window
-//!    pulses the slave's free-running timer input capture pin; a write to
-//!    the SINIT window pulses the master's. Official \[2].
+//! 2. **Inter-processor signals.** A write to the MINIT window pulses the
+//!    slave's free-running timer input capture pin; a write to the SINIT
+//!    window pulses the master's. Official \[2] p. 1. A byte write does not.
+//!    Reading of \[5]; \[2] says to write 16 bits.
 //! 3. **Interrupt wiring.** The master receives the SCU's level and vector.
 //!    The slave receives V-blank-in and H-blank-in on its level pins.
-//!    Reading of \[2]; the levels and vectors on the slave side are
-//!    confirmed in research ticket R-03.
+//!    Levels and vectors are in [`wiring`].
 //! 4. **Clock change.** The system clock has two rates per video standard
 //!    and is switched by the SMPC at run time ([`timing::SystemClock`]).
 //!    Every device on the system clock changes speed together; the audio and
-//!    CD clocks do not. Official \[1]\[3]. The exact rationals are U-4800.
+//!    CD clocks do not. Official \[1] p. 6 and
+//!    \[3] pp. 3 and 30. The exact rationals are U-4800.
 //! 5. **Unmapped addresses.** What a read of an unmapped or write-only
-//!    address returns, and the extent of each mirror, is U-4801. The decode
-//!    reports such addresses as [`map::Region::Unmapped`] and decides
-//!    nothing.
+//!    address returns, and the extent of each mirror, is U-4801. The one
+//!    rule used here is [`bus::undriven`].
+//! 6. **Access costs.** See [`bus`].
 //!
 //! ## Known unknowns
 //!
@@ -50,25 +52,38 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *Saturn Overview Manual*: block diagram, memory map, clocks.
-//!    Page numbers are owed (research ticket R-01 in
-//!    `docs/research/saturn/plan.md`).
-//! 2. Sega, *Dual CPU User's Guide*: master and slave start, MINIT and SINIT.
-//! 3. Sega, *SMPC User's Manual*: clock change commands, area codes.
+//! 1. Sega, *Saturn Overview Manual*: block diagram, clocks.
+//!    Document ST-103-R1-040194.
+//! 2. Sega, *Dual CPU User's Guide*, document ST-202-R1-120994: master and
+//!    slave start, MINIT and SINIT.
+//! 3. Sega, *SMPC User's Manual*, document ST-169-R1-072694: clock change
+//!    commands, area codes.
 //! 4. Tower of Power, `docs/research/saturn/README.md` §§2, 3 and 12.
+//! 5. Mednafen, Saturn module, `src/ss/ss.cpp`, `src/ss/scu.inc` and
+//!    `src/ss/sh7095.inc`: read for behaviour that the documents leave open.
+//! 6. Sega, *SCU User's Manual*, document ST-097-R5-072694: the buses and the
+//!    memory map.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+#[cfg(test)]
+extern crate alloc;
+
+pub mod backup;
+pub mod bus;
 pub mod controller;
 pub mod map;
 pub mod profile;
 pub mod system_area;
 pub mod timing;
+pub mod wiring;
 
 /// The family machine tag for chunked state files. Provisional: the tag is
 /// assigned at integration (plan decision D16).
 pub const MACHINE_TAG: [u8; 4] = *b"SATN";
 
+#[cfg(test)]
+mod bus_tests;
 #[cfg(test)]
 mod tests;

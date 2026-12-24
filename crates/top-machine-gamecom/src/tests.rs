@@ -10,18 +10,18 @@ use top_sm8521::lcd::COLUMNS;
 use super::*;
 
 /// Ticks of the warm-up after a reset (ADR-0052 §2).
-const WARM_UP: u64 = 524_288;
+pub(crate) const WARM_UP: u64 = 524_288;
 /// Ticks of a line and of a picture at the values software is known to
 /// write (ADR-0052 §2).
-const LINE: u64 = 1_280;
-const PICTURE: u64 = 264_960;
+pub(crate) const LINE: u64 = 1_280;
+pub(crate) const PICTURE: u64 = 264_960;
 
 #[derive(Debug, Default, Eq, PartialEq)]
-struct Log {
+pub(crate) struct Log {
     /// Tick, column and the level of the top pixel.
-    columns: Vec<(u64, usize, u8)>,
-    pictures: Vec<u64>,
-    sounds: Vec<(u64, u16)>,
+    pub(crate) columns: Vec<(u64, usize, u8)>,
+    pub(crate) pictures: Vec<u64>,
+    pub(crate) sounds: Vec<(u64, u16)>,
 }
 
 impl Sink for Log {
@@ -39,16 +39,16 @@ impl Sink for Log {
 }
 
 /// MOV file, #value.
-const fn set(file: u8, value: u8) -> [u8; 3] {
+pub(crate) const fn set(file: u8, value: u8) -> [u8; 3] {
     [0x58, value, file]
 }
 
 /// HALT, then BR T back to it.
-const WAIT: [u8; 3] = [0xf1, 0xd8, 0xfd];
+pub(crate) const WAIT: [u8; 3] = [0xf1, 0xd8, 0xfd];
 
 /// Images with `program` at the reset address and each of `patches` at its
 /// address.
-fn media(program: &[u8], patches: &[(usize, &[u8])]) -> Media {
+pub(crate) fn media(program: &[u8], patches: &[(usize, &[u8])]) -> Media {
     let mut internal = vec![0xff; 0x1000];
     for (address, bytes) in [(0x1020, program)].iter().chain(patches) {
         internal[address - 0x1000..][..bytes.len()].copy_from_slice(bytes);
@@ -66,7 +66,7 @@ fn console(media: Media) -> Machine {
 
 /// The D/A register goes up by one on each interrupt of timer 0, every
 /// 3 x 1024 main periods.
-fn sample_player() -> Media {
+pub(crate) fn sample_player() -> Media {
     let program = [
         set(0x1d, 0xf0).as_slice(),
         &set(0x40, 0x88),
@@ -240,7 +240,7 @@ fn cuts_change_nothing() {
         let [a, b] = [&whole, &pieces].map(Machine::board);
         assert_eq!(a.cpu.registers(), b.cpu.registers());
         assert_eq!(a.memory.registers, b.memory.registers);
-        assert_eq!(a.memory.ram, b.memory.ram);
+        assert_eq!(a.memory.ram.bytes(), b.memory.ram.bytes());
     }
 }
 

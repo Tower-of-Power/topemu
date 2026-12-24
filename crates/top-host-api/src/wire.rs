@@ -517,6 +517,7 @@ tagged!(DomainId {
     18 Odyssey2;
     19 Gamecom;
     20 Psx;
+    22 Saturn;
 });
 
 records! {

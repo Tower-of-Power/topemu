@@ -706,7 +706,9 @@ impl Probe for crate::SmsSession {
         self.field_info
     }
     fn armed(&self) -> bool {
-        self.staging.debug.exec.obs.step.is_some() || !self.staging.debug.exec.obs.rules.is_empty()
+        self.staging.debug.exec.obs.step.is_some()
+            || !self.staging.debug.exec.obs.rules.is_empty()
+            || self.staging.debug.locks.iter().any(Option::is_some)
     }
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.staging

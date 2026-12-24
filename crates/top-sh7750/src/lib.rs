@@ -11,14 +11,15 @@
 //! # Status
 //!
 //! Exact interpreter core without the FPU vector and table instructions, the
-//! MMU, the caches and the on-chip modules. [`cpu::Cpu::step`] runs the
+//! MMU, the caches and most on-chip modules. [`cpu::Cpu::step`] runs the
 //! integer, transfer, branch, system control and scalar FPU instructions
 //! with delay slots, exceptions and interrupt acceptance, against the
 //! [`bus::Bus`] trait. The parts are the register model ([`regs`]), the
 //! exception model ([`exception`]), the decode table ([`mod@decode`]), the
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
-//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map, still
-//! data only. The next steps are listed at the end of this header.
+//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
+//! modules in it, the interrupt controller ([`intc`]) and the timers
+//! ([`tmu`]) work. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -161,8 +162,8 @@
 //!   functional difference from the SH7750.
 //! - U-5205 — FPU denormal results and the vector instructions.
 //! - U-5206 — MACH after a saturated MAC.W or MAC.L.
-//! - U-5207 — whether SR.BL masks the interrupt that ends SLEEP.
 //! - U-5208 — the operand ranges that trap before the result is known.
+//! - U-5209 — the order of GPIO, DMAC and REF among equal interrupt levels.
 //! - Instruction issue rates and latencies are not transcribed yet
 //!   ([`decode::Entry::issue`] is zero everywhere).
 //!
@@ -173,7 +174,7 @@
 //! 2. FIPR, FTRV, FSCA and FSRRA.
 //! 3. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
-//! 4. TMU, INTC, DMAC and SCIF.
+//! 4. DMAC, SCIF and the remaining on-chip modules.
 //! 5. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
@@ -195,6 +196,11 @@
 //!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
 //!    and issue rates of every SH family member. `tests/decode.rs` holds its
 //!    SH-4 encodings and checks the decode table word by word.
+//! 5. STMicroelectronics, *SH-4, ST40 System Architecture, Volume 1: System*
+//!    (ADCS 7153464G): the manual of a licensed SH-4. Its core modules (INTC,
+//!    TMU, RTC, CPG, WDT, SCIF, UBC) are those of the SH7750 with the same
+//!    register layout; its IRL pins have the opposite polarity and its DMAC is
+//!    a different block.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -205,13 +211,17 @@ pub mod cpu;
 pub mod decode;
 pub mod exception;
 pub mod fpu;
+pub mod intc;
 pub mod isa;
 pub mod mem;
 pub mod peripherals;
 pub mod regs;
+pub mod tmu;
 
 pub use bus::{Bus, CacheOp, Fault};
 pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
 pub use exception::{Exception, Interrupt, Vector};
+pub use intc::Intc;
 pub use regs::Registers;
+pub use tmu::Tmu;

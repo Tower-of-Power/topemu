@@ -67,8 +67,9 @@
 //!    between each pair of edge points, with an extra pixel where the line
 //!    steps diagonally so that no hole appears. Pixels can therefore be
 //!    plotted more than once, which shows with half transparency and mesh.
-//!    Official \[1] for the principle; the stepping rule that decides which
-//!    pixels are plotted and how often is U-4810.
+//!    Official \[1] for the principle. `draw.rs`, rules 9 to 14, has the
+//!    stepping rule that decides which pixels are plotted and how often
+//!    (U-4810).
 //! 3. **End codes and transparency.** In the palette modes the pattern value
 //!    of all ones is an end code that stops the texture line when it has
 //!    appeared twice, unless `ECD` is set, and value 0 is transparent unless
@@ -79,22 +80,23 @@
 //!    5-bit channel. These modes are defined only for RGB frame buffer
 //!    pixels. Official \[1].
 //! 5. **Frame change and erase.** With `VBE`, `FCM` and `FCT` all 0 the
-//!    buffers change every field and the displayed buffer is erased before it
-//!    is drawn. `FCM` alone erases in the next field, `FCM` with `FCT`
-//!    changes in the next field, and all three erase in V-blank and then
-//!    change; the other combinations are prohibited. `FCM` and `FCT` take
-//!    effect at the field change. Erase writes EWDR into the rectangle
-//!    EWLR..EWRR. Official \[1] pp. 38 to 40; the lines at which the erase and
-//!    the change happen are U-4811 (filed with the timing work).
+//!    buffers change every field and the new displayed buffer is erased line
+//!    by line after VDP2 has read it. `FCM` alone erases in the next field,
+//!    `FCM` with `FCT` changes in the next field, and all three erase in
+//!    V-blank and then change; the other combinations are prohibited.
+//!    Official \[1] pp. 38 to 41. The rules of the change and of the erase
+//!    unit are in `frame.rs`.
 //! 6. **Drawing takes time.** The draw-end signal goes to the SCU when the
 //!    list ends. The time per command and per pixel is not documented:
 //!    U-4812. Until it is settled a board supplies a cost table.
-//! 7. **Coordinates** are 16-bit signed words to which the local coordinate
-//!    offset is added; how many bits take part is part of U-4810.
+//! 7. **Coordinates** have 13 bits, signed, to which the local coordinate
+//!    offset of 11 bits is added. \[1] gives 11 bits; programs leave the upper
+//!    ones in a wrong state. Reading of \[3] and \[4].
 //!
 //! ## Known unknowns
 //!
 //! - U-4810: edge stepping and plotting rule for forward-mapped shapes.
+//! - U-4811: clocks of the erase, and the exact dot of the change.
 //! - U-4812: drawing time per command and per pixel.
 //! - U-4813: whether the user clipping rectangle includes its edges.
 //! - U-4814: nested calls and returns without a call.
@@ -105,11 +107,18 @@
 //!    command tables, drawing and frame buffer chapters. Page numbers are the
 //!    printed ones.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §4.2.
+//! 3. Mednafen, Sega Saturn module (`mednafen/ss/vdp1.c` in the libretro
+//!    fork), read for behaviour.
+//! 4. Ymir, `docs/dev-notes/` and the software renderer, read for behaviour.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod canvas;
 pub mod draw;
+mod frame;
+mod pattern;
+mod shape;
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
@@ -135,6 +144,24 @@ pub mod reg {
     pub const LOPR: u32 = 0x12;
     pub const COPR: u32 = 0x14;
     pub const MODR: u32 = 0x16;
+}
+
+/// TVMR bits.
+pub mod tvmr {
+    /// VDP2 reads the frame buffer through rotation.
+    pub const ROTATION: u16 = 1 << 1;
+    /// Erase in V-blank.
+    pub const VBE: u16 = 1 << 3;
+}
+
+/// FBCR bits.
+pub mod fbcr {
+    /// Double interlace: draw the odd lines.
+    pub const DIL: u16 = 1 << 2;
+    /// Double interlace drawing.
+    pub const DIE: u16 = 1 << 3;
+    /// High-speed shrink reads the odd columns.
+    pub const EOS: u16 = 1 << 4;
 }
 
 /// EDSR bits.
@@ -202,8 +229,7 @@ pub enum Kind {
     UserClipping,
     SystemClipping,
     LocalCoordinates,
-    /// A code \[1] does not define (3, 7 and B..F). Whether the chip
-    /// treats some of them as mirrors of defined codes is part of U-4810.
+    /// Codes C to F, which stop the list. Reading of \[3].
     Undefined(u8),
 }
 
@@ -340,11 +366,12 @@ impl Command {
         match self.ctrl & 0xF {
             0 => Kind::NormalSprite,
             1 => Kind::ScaledSprite,
-            2 => Kind::DistortedSprite,
+            // Codes 3, 7 and B act as their neighbours. Reading of \[3].
+            2 | 3 => Kind::DistortedSprite,
             4 => Kind::Polygon,
-            5 => Kind::Polyline,
+            5 | 7 => Kind::Polyline,
             6 => Kind::Line,
-            8 => Kind::UserClipping,
+            8 | 11 => Kind::UserClipping,
             9 => Kind::SystemClipping,
             10 => Kind::LocalCoordinates,
             code => Kind::Undefined(code.to_be_bytes()[1]),
@@ -454,10 +481,21 @@ pub struct Vdp1State {
     pub system_clip: [i16; 2],
     /// User clipping rectangle: left, top, right, bottom.
     pub user_clip: [i16; 4],
-    /// A manual frame change was requested and has not happened yet.
-    pub change_pending: bool,
-    /// A manual erase was requested and has not happened yet.
-    pub erase_pending: bool,
+    /// FBCR was written with FCM 1 since the last field.
+    pub manual_pending: bool,
+    /// TVMR, EWDR, EWLR and EWRR as the erase unit took them at the last
+    /// change of the buffers.
+    pub erase_shape: u16,
+    pub erase_data: u16,
+    pub erase_from: u16,
+    pub erase_to: u16,
+    /// The displayed buffer is erased in this field, and the next line to do.
+    pub field_erase: bool,
+    pub erase_line: u16,
+    /// The erase of a rotated buffer waits for the V-blank.
+    pub blank_erase_pending: bool,
+    /// The erase in V-blank runs.
+    pub blank_erase: bool,
 }
 
 pod_struct!(Vdp1State {
@@ -478,8 +516,15 @@ pod_struct!(Vdp1State {
     15 => local: [i16; 2],
     16 => system_clip: [i16; 2],
     17 => user_clip: [i16; 4],
-    18 => change_pending: bool,
-    19 => erase_pending: bool,
+    18 => manual_pending: bool,
+    19 => erase_shape: u16,
+    20 => erase_data: u16,
+    21 => erase_from: u16,
+    22 => erase_to: u16,
+    23 => field_erase: bool,
+    24 => erase_line: u16,
+    25 => blank_erase_pending: bool,
+    26 => blank_erase: bool,
 });
 
 impl Vdp1State {
@@ -505,8 +550,15 @@ impl Vdp1State {
             local: [0; 2],
             system_clip: [0; 2],
             user_clip: [0; 4],
-            change_pending: false,
-            erase_pending: false,
+            manual_pending: false,
+            erase_shape: 0,
+            erase_data: 0,
+            erase_from: 0,
+            erase_to: 0,
+            field_erase: false,
+            erase_line: 0,
+            blank_erase_pending: false,
+            blank_erase: false,
         }
     }
 
@@ -517,24 +569,6 @@ impl Vdp1State {
             | ((self.ptmr & 2) << 7)
             | ((self.fbcr & 0x1E) << 3)
             | (self.tvmr & 0xF)
-    }
-
-    /// The erase rectangle in pixels: left, top, right, bottom, both ends
-    /// included. The horizontal fields count 8 pixels, or 16 when a pixel is
-    /// 8 bits wide, and the right field names the unit after the last one.
-    /// `None` when that field is 0, which gives no last pixel. Official \[1]
-    /// pp. 47 and 137 for the units.
-    #[must_use]
-    pub fn erase_rectangle(&self) -> Option<(u32, u32, u32, u32)> {
-        let (_, _, pixel_bytes) = FrameShape::from_tvmr(self.tvmr).geometry();
-        let unit = if pixel_bytes == 1 { 16 } else { 8 };
-        let right = (u32::from((self.ewrr >> 9) & 0x7F) * unit).checked_sub(1)?;
-        Some((
-            u32::from((self.ewlr >> 9) & 0x3F) * unit,
-            u32::from(self.ewlr & 0x1FF),
-            right,
-            u32::from(self.ewrr & 0x1FF),
-        ))
     }
 }
 
@@ -676,11 +710,7 @@ impl Vdp1 {
             reg::TVMR => s.tvmr = value & 0xF,
             reg::FBCR => {
                 s.fbcr = value & 0x1F;
-                // FCM alone asks for a manual erase and FCM with FCT for a
-                // manual change; VBE adds the V-blank erase to the change
-                // (quirk 5).
-                s.erase_pending |= value & 3 == 2;
-                s.change_pending |= value & 3 == 3;
+                s.manual_pending |= value & 2 != 0;
             }
             reg::PTMR => {
                 s.ptmr = value & 3;
@@ -727,6 +757,9 @@ impl Stateful for Vdp1 {
             && st.ptmr <= 3
             && st.edsr <= 3
             && st.ewlr <= 0x7FFF
+            && st.erase_shape <= 0xF
+            && st.erase_from <= 0x7FFF
+            && st.erase_line <= 0x1FF
             && st.draw_buffer <= 1;
         let walk_fits = (st.next_command as usize) < VRAM_BYTES
             && (st.return_command as usize) < VRAM_BYTES
@@ -748,5 +781,9 @@ impl Stateful for Vdp1 {
 
 #[cfg(test)]
 mod draw_tests;
+#[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tests;

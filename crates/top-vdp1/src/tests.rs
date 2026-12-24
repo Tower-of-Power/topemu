@@ -2,6 +2,8 @@
 //! Values pinned against the VDP1 User's Manual (ST-013-R3-061694). Page
 //! numbers are the printed ones.
 
+extern crate alloc;
+
 use super::*;
 
 /// A table from its sixteen words.
@@ -35,12 +37,16 @@ fn the_control_word_gives_end_jump_zoom_flip_and_kind() {
         (0, Kind::NormalSprite),
         (1, Kind::ScaledSprite),
         (2, Kind::DistortedSprite),
+        (3, Kind::DistortedSprite),
         (4, Kind::Polygon),
         (5, Kind::Polyline),
         (6, Kind::Line),
+        (7, Kind::Polyline),
         (8, Kind::UserClipping),
         (9, Kind::SystemClipping),
         (10, Kind::LocalCoordinates),
+        (11, Kind::UserClipping),
+        (12, Kind::Undefined(12)),
         (15, Kind::Undefined(15)),
     ];
     for (code, kind) in kinds {
@@ -88,18 +94,6 @@ fn only_the_status_registers_can_be_read() {
 }
 
 #[test]
-fn manual_change_and_erase_follow_page_38() {
-    let mut chip = Vdp1::new(Config);
-    chip.write(reg::FBCR, 0);
-    assert!(!chip.state().erase_pending && !chip.state().change_pending);
-    chip.write(reg::FBCR, 2);
-    assert!(chip.state().erase_pending && !chip.state().change_pending);
-    let mut chip = Vdp1::new(Config);
-    chip.write(reg::FBCR, 3);
-    assert!(!chip.state().erase_pending && chip.state().change_pending);
-}
-
-#[test]
 fn drawing_starts_on_plot_trigger_one_and_ends_on_any_endr_write() {
     let mut chip = Vdp1::new(Config);
     assert_eq!(chip.write(reg::PTMR, 1), Effect::StartDrawing);
@@ -108,23 +102,20 @@ fn drawing_starts_on_plot_trigger_one_and_ends_on_any_endr_write() {
 }
 
 #[test]
-fn the_erase_rectangle_counts_8_or_16_pixels() {
-    let mut chip = Vdp1::new(Config);
-    // X1 = 1, Y1 = 2; X3 = 40, Y3 = 223.
-    chip.write(reg::EWLR, 1 << 9 | 2);
-    chip.write(reg::EWRR, 40 << 9 | 0xDF);
-    assert_eq!(chip.state().erase_rectangle(), Some((8, 2, 319, 223)));
-    chip.write(reg::TVMR, 1);
-    assert_eq!(chip.state().erase_rectangle(), Some((16, 2, 639, 223)));
-    chip.write(reg::EWRR, 223);
-    assert_eq!(chip.state().erase_rectangle(), None);
-}
-
-#[test]
 fn frame_shapes_fill_one_frame_buffer() {
     for code in 0..5 {
         let (width, height, bytes) = FrameShape::from_tvmr(code).geometry();
         assert_eq!((width * height * bytes) as usize, FRAME_BUFFER_BYTES);
+        // Every pixel has its own place.
+        let mut used = alloc::vec![0_u8; FRAME_BUFFER_BYTES / 8];
+        for y in 0..height {
+            for x in 0..width {
+                let at = FrameShape::from_tvmr(code).offset(x, y);
+                assert_eq!(at % bytes as usize, 0);
+                assert_eq!(used[at / 8] >> (at % 8) & 1, 0);
+                used[at / 8] |= 1 << (at % 8);
+            }
+        }
     }
 }
 

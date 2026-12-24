@@ -31,15 +31,17 @@
 //!    fetch itself faults, SR is not restored yet.
 //! 6. **TRAPA** writes TRA and saves the address of the next instruction.
 //! 7. **SLEEP** stops the core until an interrupt or a reset. PC already
-//!    points at the next instruction. Whether SR.BL masks the wake-up is
-//!    U-5207; this model does not accept a masked request and stays asleep.
+//!    points at the next instruction. A sleeping core accepts interrupts
+//!    whatever SR.BL says (**Official · \[5] §6.6.1 and figure 8; high**);
+//!    SR.IMASK still applies to maskable ones. SSR then holds the SR with BL
+//!    set.
 //! 8. **SR.BL set.** A general exception then does not enter its handler.
 //!    [`Event::Blocked`] reports it with every register unchanged (U-5200),
 //!    and the owner decides what the reset does to the rest of the chip.
 //!
 //! # Known unknowns
 //!
-//! - U-5200, U-5207.
+//! - U-5200.
 //! - PTEH.VPN, which address errors and TLB faults also write, belongs to
 //!   the MMU and is not modelled here.
 //! - Cycle counts: [`crate::decode::Entry::issue`] is not filled yet.
@@ -48,7 +50,7 @@
 //!
 //! # References
 //!
-//! See the crate root header: \[1], \[2] exception chapter, \[4].
+//! See the crate root header: \[1], \[2] exception chapter, \[4], \[5].
 #![allow(clippy::cast_sign_loss)]
 use top_state::pod_struct;
 
@@ -174,25 +176,28 @@ impl Cpu {
     /// Offers a maskable request with its INTEVT `code` and `level` (1–15)
     /// between two steps. Returns true when it was accepted.
     pub fn interrupt(&mut self, code: u32, level: u32) -> bool {
-        exception::accepts(self.regs.sr, level) && self.enter_interrupt(code)
+        let sr = if self.asleep() {
+            self.regs.sr & !sr::BL
+        } else {
+            self.regs.sr
+        };
+        exception::accepts(sr, level) && self.enter_interrupt(code)
     }
 
-    /// Offers the non-maskable interrupt between two steps. SR.BL holds it;
-    /// the owner clears the block first when `ICR.NMIB` allows it.
-    pub fn nmi(&mut self) -> bool {
-        self.enter_interrupt(exception::Interrupt::Nmi.code())
+    /// Offers the non-maskable interrupt between two steps. SR.BL holds it,
+    /// unless the core sleeps or `through_block` (`ICR.NMIB`) is set. Returns
+    /// true when it was accepted.
+    pub fn nmi(&mut self, through_block: bool) -> bool {
+        (through_block || self.asleep() || self.regs.sr & sr::BL == 0)
+            && self.enter_interrupt(exception::Interrupt::Nmi.code())
     }
 
     fn enter_interrupt(&mut self, code: u32) -> bool {
         let next = self.regs.pc;
-        match exception::enter_interrupt(&mut self.regs, code, next) {
-            Outcome::Entered { code } => {
-                self.intevt = code;
-                self.asleep = 0;
-                true
-            }
-            Outcome::BlockedReset { .. } => false,
-        }
+        exception::accept_interrupt(&mut self.regs, next);
+        self.intevt = code;
+        self.asleep = 0;
+        true
     }
 
     /// Runs one instruction, or a delayed branch and its slot.

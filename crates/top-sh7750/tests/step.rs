@@ -589,10 +589,27 @@ fn interrupts_and_sleep() {
     assert_eq!(cpu.regs.imask(), 4);
     // Entry blocks everything, the non-maskable interrupt included.
     assert!(!cpu.interrupt(code, 15));
-    assert!(!cpu.nmi());
+    assert!(!cpu.nmi(false));
     cpu.regs.set_sr(sr::MD | sr::IMASK);
-    assert!(cpu.nmi());
+    assert!(cpu.nmi(false));
     assert_eq!(cpu.intevt, 0x1C0);
+}
+
+#[test]
+fn sleep_ignores_the_block() {
+    let (mut cpu, mut ram) = (cpu(), Ram::new(&[0x001B]));
+    let status = cpu.regs.sr | sr::BL | (4 << sr::IMASK_SHIFT);
+    cpu.regs.set_sr(status);
+    assert!(!cpu.interrupt(0x400, 15));
+    assert_eq!(cpu.step(&mut ram), Event::Slept);
+    // The level mask still holds.
+    assert!(!cpu.interrupt(0x400, 4));
+    assert!(cpu.interrupt(0x400, 5));
+    assert_eq!((cpu.regs.ssr, cpu.regs.spc), (status, CODE + 2));
+    assert!(!cpu.asleep());
+    // Awake again, only an NMI that goes through the block enters.
+    assert!(!cpu.nmi(false));
+    assert!(cpu.nmi(true));
 }
 
 #[test]

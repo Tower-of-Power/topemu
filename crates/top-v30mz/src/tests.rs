@@ -836,7 +836,41 @@ fn bound() {
     assert_eq!(run_bound(0x0010).2.event, Event::Executed);
     assert_eq!(run_bound(0xfff0).2.event, Event::Executed);
     assert_eq!(run_bound(0x0011).2.event, Event::Interrupt(5));
-    assert_eq!(run_bound(0xffef).2.event, Event::Interrupt(5));
+    let (_, _, step) = run_bound(0xffef);
+    assert_eq!(step.event, Event::Interrupt(5));
+    assert_eq!(step.clocks, 21 + INTERRUPT_SEQUENCE_CLOCKS);
+
+    // The register encoding reads the pair at an address: BOUND DX, [BX + DI].
+    let (_, _, step) = run_with(&[0x62, 0xd7], |cpu, bus| {
+        cpu.regs.gpr[gpr::DX] = 0x0008;
+        cpu.regs.gpr[gpr::BX] = 0x0010;
+        cpu.regs.gpr[gpr::DI] = 0x0100;
+        bus.set_word(data(0x0110), 0xfff0);
+        bus.set_word(data(0x0112), 0x0010);
+    });
+    assert_eq!((step.event, step.clocks), (Event::Executed, 14));
+}
+
+/// An address of two registers costs two clocks, one for `LEA`, `LES`, `LDS`
+/// and `POP` \[7].
+#[test]
+fn two_register_address_clocks() {
+    // `ModRM` 0x07 is [BX] and 0x00 is [BX + SI], with SI zero.
+    for (opcode, extra) in [
+        (0x8a, 2),
+        (0x01, 2),
+        (0x8d, 1),
+        (0x8f, 1),
+        (0xc4, 1),
+        (0xc5, 1),
+    ] {
+        let one = base_clocks(&[opcode, 0x07], 0);
+        assert_eq!(
+            base_clocks(&[opcode, 0x00], 0),
+            one + extra,
+            "{opcode:#04x}"
+        );
+    }
 }
 
 /// With the trap flag set an instruction is followed by vector 1.
@@ -1386,7 +1420,9 @@ fn base_clocks(code: &[u8], flags: u16) -> u32 {
     .clocks
 }
 
-/// Every row of the clock table of \[4], register and memory forms.
+/// Every row of the clock table of \[4], register and memory forms, with the
+/// counts of \[7] where the measurement differs: `HLT`, `POPA`, `LEAVE`,
+/// `BOUND` and the near `JMP` through memory (U-4360).
 #[test]
 fn published_clock_table() {
     let check = |code: &[u8], clocks: u32| {
@@ -1491,7 +1527,7 @@ fn published_clock_table() {
         (&[0x50], 1),
         (&[0x58], 1),
         (&[0x60], 9),
-        (&[0x61], 8),
+        (&[0x61], 9),
         (&[0x68, 1, 0], 1),
         (&[0x6a, 1], 1),
         (&[0x8f, 0xc3], 1),
@@ -1504,7 +1540,7 @@ fn published_clock_table() {
         (&[0xc8, 0, 0, 1], 14),
         (&[0xc8, 0, 0, 2], 23),
         (&[0xc8, 0, 0, 5], 35),
-        (&[0xc9], 2),
+        (&[0xc9], 3),
         // Transfers, all to even addresses.
         (&[0xe8, 1, 0], 5),
         (&[0xe9, 1, 0], 4),
@@ -1515,7 +1551,7 @@ fn published_clock_table() {
         (&[0xff, 0x17], 6),
         (&[0xff, 0x1f], 12),
         (&[0xff, 0xe3], 4),
-        (&[0xff, 0x27], 5),
+        (&[0xff, 0x27], 6),
         (&[0xff, 0x2f], 10),
         (&[0xc3], 6),
         (&[0xc2, 2, 0], 6),
@@ -1525,7 +1561,7 @@ fn published_clock_table() {
         (&[0xcc], 9 + INTERRUPT_SEQUENCE_CLOCKS),
         (&[0xcd, 0x20], 10 + INTERRUPT_SEQUENCE_CLOCKS),
         (&[0xce], 6),
-        (&[0x62, 0x07], 13),
+        (&[0x62, 0x07], 14),
         // One-byte instructions.
         (&[0x27], 10),
         (&[0x2f], 11),
@@ -1543,7 +1579,7 @@ fn published_clock_table() {
         (&[0xd4, 10], 16),
         (&[0xd5, 10], 6),
         (&[0xd7], 5),
-        (&[0xf4], 9),
+        (&[0xf4], 12),
         (&[0xf5], 4),
         (&[0xf8], 4),
         (&[0xf9], 4),

@@ -5,7 +5,7 @@
 use top_state::Pod;
 
 use crate::{
-    clock::{ClockControl, HALF_TICKS_PER_SUB_PERIOD},
+    clock::{ClockControl, HALF_TICKS_PER_SUB_PERIOD, RESET_WARM_UP_PERIODS},
     dma::Dma,
     interrupt::{InterruptControl, Source},
     lcd::LcdControl,
@@ -152,29 +152,45 @@ pub struct RegisterFile {
     pub watchdog: Watchdog,
 }
 
-impl Default for RegisterFile {
+impl RegisterFile {
     /// The state after a hardware reset.
-    fn default() -> Self {
+    #[must_use]
+    pub const fn reset() -> Self {
         let mut cells = [0; FILE_LEN];
         cells[0x2b] = 0xff;
         Self {
             cells,
-            interrupts: InterruptControl::default(),
+            interrupts: InterruptControl::RESET,
             clock: ClockControl::reset(),
-            mmu: Mmu::default(),
-            lcd: LcdControl::default(),
-            dma: Dma::default(),
-            timers: [Timer::default(); 2],
-            clock_timer: ClockTimer::default(),
+            mmu: Mmu::RESET,
+            lcd: LcdControl::RESET,
+            dma: Dma::RESET,
+            timers: [Timer::RESET; 2],
+            clock_timer: ClockTimer::RESET,
             sub_phase: 0,
-            sound: Sound::default(),
-            uart: Uart::default(),
-            watchdog: Watchdog::default(),
+            sound: Sound::RESET,
+            uart: Uart::RESET,
+            watchdog: Watchdog::RESET,
         }
     }
 }
 
 impl RegisterFile {
+    /// Whether a restored state is one that a step of the board can leave.
+    /// It keeps the arithmetic of the peripherals in range.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.clock.warm_up <= RESET_WARM_UP_PERIODS
+            && self.lcd.is_valid()
+            && self.dma.bank < 0x80
+            && self.timers.iter().all(|timer| timer.is_valid())
+            && self.clock_timer.is_valid()
+            && self.sub_phase < HALF_TICKS_PER_SUB_PERIOD
+            && self.sound.is_valid()
+            && self.uart.is_valid()
+            && self.watchdog.is_valid()
+    }
+
     /// The level of the pins of port 0..3 when nothing outside drives
     /// them.
     #[must_use]

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Texture memory: the two address paths
+//!
+//! ## Overview
+//!
+//! The 8 MiB of texture memory are two banks of 4 MiB with a 32-bit bus each.
+//! The processor reaches the same cells in two ways. The 64-bit path puts the
+//! banks side by side: consecutive words alternate between them. The 32-bit
+//! path puts them one after the other. (official \[1] §2.4, confidence high)
+//!
+//! The owner keeps the memory, as one block of [`SIZE`] bytes in the order of
+//! the 64-bit path. Textures and display lists use that path, so they are
+//! contiguous in the block. The functions here take the block as a slice.
+//!
+//! ## Register map
+//!
+//! None. Address windows in SH-4 area 1:
+//!
+//! | Address | Path |
+//! |---|---|
+//! | `04000000–047FFFFF` | [`Path::Wide`], 64 bits |
+//! | `05000000–057FFFFF` | [`Path::Narrow`], 32 bits |
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. Bytes and halfwords keep their place inside their 32-bit word on both
+//!    paths. (follows from the bank layout, confidence high)
+//! 2. The processor cannot write single bytes. (community \[2], confidence
+//!    medium) [`write`] drops such a write. What the hardware does with it is
+//!    U-5230.
+//! 3. Offsets wrap at [`SIZE`]. The address decode with its mirrors belongs to
+//!    the board.
+//!
+//! ## Known unknowns
+//!
+//! U-5230 for byte writes. Access times and the arbitration between the
+//! processor, the display and the renderer are not modelled.
+//!
+//! ## References
+//!
+//! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
+//!    developer documentation, §2.4 "Texture memory".
+//! 2. Marcus Comstedt, *Dreamcast Programming*, "`PowerVR`".
+//!    <https://mc.pp.se/dc/pvr.html>
+
+pub use top_pvr2_format::texture::SIZE;
+use top_pvr2_format::texture::view32_to_view64;
+
+/// Bytes of the memory block.
+const BYTES: usize = SIZE as usize;
+
+/// How an access reaches the memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// 64-bit path: the banks interleave word by word.
+    Wide,
+    /// 32-bit path: bank 0, then bank 1.
+    Narrow,
+}
+
+impl Path {
+    /// Place in the memory block of the cell at `offset` on this path.
+    #[must_use]
+    pub const fn place(self, offset: u32) -> usize {
+        let offset = match self {
+            Self::Wide => offset & (SIZE - 1),
+            Self::Narrow => view32_to_view64(offset),
+        };
+        offset as usize
+    }
+}
+
+/// Reads `N` consecutive bytes from `offset` on. `offset` is aligned to `N`,
+/// which is a power of two.
+///
+/// # Panics
+///
+/// When `memory` is shorter than [`SIZE`].
+#[must_use]
+pub fn read<const N: usize>(memory: &[u8], path: Path, offset: u32) -> [u8; N] {
+    let mut out = [0; N];
+    let mut at = offset;
+    // A piece of at most one word is contiguous on both paths.
+    for piece in out.chunks_mut(4) {
+        let place = path.place(at);
+        piece.copy_from_slice(&memory[place..place + piece.len()]);
+        at = at.wrapping_add(4);
+    }
+    out
+}
+
+/// Writes consecutive bytes from `offset` on, which is aligned to their
+/// number, a power of two. A single byte is dropped (quirk 2).
+///
+/// # Panics
+///
+/// When `memory` is shorter than [`SIZE`].
+pub fn write(memory: &mut [u8], path: Path, offset: u32, bytes: &[u8]) {
+    debug_assert!(memory.len() >= BYTES);
+    if bytes.len() < 2 {
+        return;
+    }
+    let mut at = offset;
+    for piece in bytes.chunks(4) {
+        let place = path.place(at);
+        memory[place..place + piece.len()].copy_from_slice(piece);
+        at = at.wrapping_add(4);
+    }
+}

@@ -47,6 +47,10 @@ as 9. It says nothing about the CD-i chip.
 `top-xa-adpcm` does what the two sources agree on. The caller chooses with `ReservedRange` whether
 ranges 13–15 act as 9 or as 12; the CD-i follows MAME and takes 12. No byte is refused.
 
+The filter between the ADPCM rates and 44.1 kHz is not documented either. MAME
+(same file, `:422`) plays the samples at their own rate and models no conversion.
+`top_xa_adpcm::resample` uses an ideal filter with the exact ratios 7/6 and 7/3.
+
 ## How to resolve
 
 Record the digital or line output of a player for crafted sectors (maximum-amplitude input on

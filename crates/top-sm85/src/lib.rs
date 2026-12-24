@@ -74,7 +74,8 @@
 //!    board never sees those accesses. The addresses are a [`Layout`].
 //! 3. **Stack.** PUSH decrements the stack pointer and then stores; POP
 //!    loads and then increments \[1] p. 135. SYS bit 6 selects an 8-bit
-//!    or a 16-bit pointer \[1] p. 79.
+//!    or a 16-bit pointer \[1] p. 79. The 8-bit pointer stays in
+//!    `0000h..00FFh`, so a push from `00h` stores at `00FFh`.
 //! 4. **Interrupt entry and return.** The core pushes PC and then PS1,
 //!    and IRET pops PS1 and then PC \[1] pp. 79, 135. PS0 is not saved.
 //! 5. **Opcode map.** The first byte selects the form. The byte values
@@ -151,6 +152,8 @@ mod exec;
 pub mod state;
 pub mod table;
 
+#[cfg(test)]
+mod generated_tests;
 #[cfg(test)]
 mod tests;
 

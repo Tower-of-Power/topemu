@@ -4,12 +4,15 @@
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
 //! **State.** The crate holds the data model, the decoder, the executor, and
-//! the processor around it ([`Cpu`]) with real-mode interrupts and exceptions.
-//! In protected mode it loads data and stack segments and the system
-//! registers. Protected-mode transfers and interrupts, virtual 8086 mode,
-//! paging, debug and test registers and instruction clocks arrive with the CPU
-//! tickets of `docs/research/marty/plan.md`; until then such an instruction
-//! reports [`Event::Missing`].
+//! the processor around it ([`Cpu`]) with interrupts and exceptions. In
+//! protected mode it loads segments and the system registers, runs far jumps,
+//! calls and returns between privilege levels, enters interrupt and trap gates,
+//! switches tasks, and translates addresses through page tables. It runs virtual
+//! 8086 mode and asks the port permission bitmap. Debug and test registers and
+//! instruction clocks arrive with the CPU tickets of
+//! `docs/research/marty/plan.md`; until then such an instruction reports
+//! [`Event::Missing`]. The optional `census` feature records processor use
+//! through [`Port::counted`].
 //!
 //! # Overview
 //!
@@ -29,6 +32,7 @@
 //! | [`access`] | segment checks, linear addresses, operands on the bus |
 //! | [`descriptor`] | selectors, descriptors, gates, limit check |
 //! | [`paging`] | table addresses, permissions, page fault codes |
+//! | [`mod@translate`] | page table walk and translation cache |
 //! | [`exception`] | vectors, error codes, double-fault rule |
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
@@ -190,7 +194,8 @@
 //!     available, whereas a backlink return requires busy. Early faults
 //!     are in the old task. Save the outgoing state in its TSS, update
 //!     busy/backlink state, load TR, set CR0.TS and load incoming state
-//!     including CR3 for a 386 TSS. JMP and IRET release the old busy
+//!     including CR3 for a 386 TSS
+//!     with paging on. JMP and IRET release the old busy
 //!     bit; nested entries keep it set. Validate incoming LDTR, then
 //!     CS, SS and data selectors and finally the entry offset in the
 //!     new context. INT/exception delivery and nested IRET do not use
@@ -420,7 +425,6 @@
 //! The undefined fields below are documented by Intel (official). The
 //! corresponding SX silicon values are unknown unless measured. A value of the
 //! 386EX is `single-source (SingleStepTests)` \[3] and is what this crate does.
-//! Where the rule is unknown the flags stay.
 //!
 //! | Instruction or condition | Undefined field or result | Source | Measured result |
 //! |---|---|---|---|
@@ -428,14 +432,14 @@
 //! | SHL/SHR, masked count at or above operand width | CF at the width boundary and beyond lacks an explicit SX guarantee; the PRM describes repeated single shifts | \[1], pp. 3-11–3-13, 17-147–17-149 (unknown on SX) | 386EX: CF 0 past the width, but a byte shifted by 16 or 24 gives CF as by 8 |
 //! | ROL/ROR/RCL/RCR, multiple rotates | OF | \[1], pp. 17-136–17-138 | 386EX: OF of the last single step |
 //! | SHLD/SHRD, nonzero count | AF and OF in the instruction descriptions; at or above width the destination and all six arithmetic flags in the PRM pseudocode | \[1], pp. 17-155–17-158 | 386EX: AF set; OF of the last single step; a word count above 16 shifts the source in twice |
-//! | MUL / IMUL | SF, ZF, AF, PF | \[1], pp. 17-63–17-64, 17-116–17-117, B-1–B-2 | unknown; the 386EX changes them |
-//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | unknown; the 386EX changes them, also before a fault |
+//! | MUL / IMUL | SF, ZF, AF, PF | \[1], pp. 17-63–17-64, 17-116–17-117, B-1–B-2 | 386EX: those of the last step of a multiplication bit by bit (`execute::multiply`, rule 6) |
+//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | 386EX: those of one of the last steps of a division bit by bit, also before a fault (`execute::multiply`, rule 7) |
 //! | AAA / AAS | OF, SF, ZF, PF | \[1], pp. 17-18, 17-21, B-1 | 386EX: those of the byte addition or subtraction of 0 or 6 |
 //! | AAD / AAM | OF, AF, CF | \[1], pp. 17-19–17-20, B-1 | 386EX: AAD as the byte addition; AAM clears them |
 //! | DAA / DAS | OF | \[1], pp. 17-54–17-55, B-1 | 386EX: that of one byte addition or subtraction of the whole correction |
 //! | AND/OR/XOR/TEST | AF | \[1], pp. B-1–B-2 | 386EX: cleared |
 //! | BT/BTC/BTR/BTS | OF, SF, ZF, AF, PF | \[1], pp. 17-29–17-36, B-1 | 386EX: OF is the exclusive or of the two top bits of the operand rotated right by the bit number; the others stay |
-//! | BSF/BSR | OF, SF, AF, PF, CF; destination if source is zero (ZF=1) | \[1], pp. 17-27–17-28, B-1 | 386EX: with a zero source the destination stays and the flags are those of a zero result; otherwise unknown, and the 386EX changes them |
+//! | BSF/BSR | OF, SF, AF, PF, CF; destination if source is zero (ZF=1) | \[1], pp. 17-27–17-28, B-1 | 386EX: with a zero source the destination stays and the flags are those of a zero result; otherwise `execute::bits`, rule 5 |
 //! | MOV to/from CR, DR or TR | OF, SF, ZF, AF, PF, CF | \[1], p. 17-111, B-2 | unknown |
 //! | LAR | bits 16 to 19 of the result | \[1], `LAR` | unknown; zero here (U-4729) |
 //! | SIB with index=100b and scale≠00b | effective address | \[2], p. 100 | unknown (386EX scales base, single-source (`SingleStepTests`), \[3]) |
@@ -455,6 +459,15 @@
 //!   clocks and the counts missing from the data sheet.
 //! - U-4729 covers the open bits of the system register instructions.
 //! - U-4730 covers coprocessor escapes with no coprocessor.
+//! - U-4731 covers the stack pointer and a short task state segment in a
+//!   change of level.
+//! - U-4732 covers the external bit, the return address of exception 8 and the
+//!   level check of `F1h`, and two points of `IRET`.
+//! - U-4733 covers the replacement in the translation cache and the updates of
+//!   page table bits.
+//! - U-4734 covers 16-bit gates out of virtual 8086 mode and the end of the port
+//!   permission bitmap.
+//! - U-4735 covers the edges of a task switch.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -497,6 +510,7 @@
 
 pub mod access;
 mod bus;
+pub mod census;
 mod cpu;
 pub mod decode;
 pub mod descriptor;
@@ -508,9 +522,13 @@ pub mod paging;
 pub mod regs;
 pub mod table;
 pub mod timing;
+pub mod translate;
 
-pub use access::{Fault, Intent, Port};
+pub use access::{Fault, Intent, Port, Span};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+#[cfg(feature = "census")]
+pub use census::Census;
+pub use census::Feature;
 pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use disasm::{Line, disassemble};

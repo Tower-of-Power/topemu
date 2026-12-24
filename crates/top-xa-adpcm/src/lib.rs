@@ -78,6 +78,7 @@
 //!    \[3] as 9. The caller chooses with [`ReservedRange`].
 //! 8. **Emphasis.** The flag is exposed; the de-emphasis filter belongs to
 //!    the audio output stage and is not modelled here.
+//! 9. **Output rate.** [`resample`] converts to 44 100 Hz with exact ratios.
 //!
 //! The decoder is checked for every filter and range against vectors that
 //! `tools/xa_adpcm_vectors.py` computes from the published equations, with the
@@ -85,8 +86,8 @@
 //!
 //! ## Known unknowns
 //!
-//! - [U-4644]: rounding, feedback value, differing copies and reserved
-//!   ranges, as measured on hardware.
+//! - [U-4644]: rounding, feedback value, differing copies, reserved ranges
+//!   and the rate conversion filter, as measured on hardware.
 //!
 //! ## References
 //!
@@ -103,6 +104,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod resample;
+
+#[cfg(test)]
+mod resample_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

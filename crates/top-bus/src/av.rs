@@ -5,6 +5,10 @@ pub mod jag;
 pub mod md_layers;
 pub mod md_raster;
 pub mod pcfx;
+mod views;
+
+pub use views::{FrameSet, ViewId, ViewSet, ViewWriter, assert_forwards_views};
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
 /// Use the field or line source to select the format. Legacy SMS, GG and
@@ -224,6 +228,14 @@ pub trait FrameSink {
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// A line segment of one view of a machine that shows several (ADR-0063
+    /// §2). A sink that knows no views keeps the first. A sink that forwards
+    /// to another one must forward this too, or it drops an eye.
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        if view == ViewId::FIRST {
+            self.raster_span(origin, span, codes);
+        }
+    }
     /// A board reset restarted the raster at `origin`. A capture of whole
     /// fields drops the picture of the field cut short. PCM stays contiguous.
     fn field_restart(&mut self, _origin: u64) {}
@@ -374,6 +386,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
         self.video.raster_span(origin, span, codes);
+    }
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.video.view_span(view, origin, span, codes);
     }
     fn field_restart(&mut self, origin: u64) {
         self.video.field_restart(origin);
@@ -882,6 +897,22 @@ impl Field<'_> {
     /// because it may already contain a prefix of the stream.
     pub fn write_vid2(&self, h: &mut impl top_state::Put) -> Option<()> {
         self.write_video::<false>(h).ok()
+    }
+
+    /// Whether a referenced span needs the VID3 widths.
+    fn is_wide(&self) -> bool {
+        let wide = |value: u64| u32::try_from(value).is_err();
+        self.lines.iter().any(|line| {
+            let first = line.first_span as usize;
+            first
+                .checked_add(line.span_count as usize)
+                .and_then(|end| self.spans.get(first..end))
+                .is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|span| wide(span.start) || wide(span.period))
+                })
+        })
     }
 
     fn write_video<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {

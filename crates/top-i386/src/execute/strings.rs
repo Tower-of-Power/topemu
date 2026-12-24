@@ -38,9 +38,18 @@
 //!    them \[3], see crate rule 23. \[1, `REP`]
 //! 7. A byte immediate port number is zero-extended. Narrow accumulator
 //!    writes preserve the rest of EAX. Protected mode with CPL > IOPL and
-//!    virtual 8086 mode at any IOPL require the permission bitmap. Its
-//!    absence makes these accesses return Missing before any data cycle.
+//!    virtual 8086 mode at any IOPL ask the permission bitmap first.
 //!    \[1, `IN`, `OUT`, `INS`, `OUTS`]
+//! 8. The word at `66h` of a 386 task state segment is the offset of the
+//!    bitmap in that segment. The bit of a port is bit `port % 8` of byte
+//!    `port / 8`. All the bits of an operand must be clear, and a port behind
+//!    the limit of the segment counts as set: exception 13 with code 0
+//!    \[1, 8.3.2]\[2, 4.5]. A 286 task state segment has no bitmap, so it
+//!    refuses every port (`inferred`).
+//! 9. The bitmap is read as a word, whatever the port. This is `inferred` from
+//!    the byte of ones that \[2, 4.5] wants behind the map and inside the
+//!    limit; so the ports of the last byte inside the limit are refused.
+//!    \[1, 8.3.2] has an example that allows them (U-4734).
 //!
 //! # Known unknowns
 //!
@@ -48,6 +57,7 @@
 //!   in a repeated CMPS or SCAS and on a repeated instruction that overwrites
 //!   itself. Here each element fetches the instruction again, so it changes
 //!   at once; the 386EX goes on with the bytes it had fetched.
+//! - U-4734: the ports of the last byte of the task state segment.
 //!
 //! # References
 //!
@@ -59,13 +69,17 @@
 
 use top_x86::{Width, ZF, sub};
 
-use super::{Checked, Effect, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Target, UNKNOWN, require};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Repeat;
+use crate::descriptor::Kind;
 use crate::regs::{DF, Mode, Seg, gpr};
 
 const ACCUMULATOR: Target = Target::Register(gpr::EAX as u8);
+
+/// Field of a 386 task state segment with the offset of the port bitmap.
+const MAP_BASE: u32 = 0x66;
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn strings(&mut self) -> Checked<()> {
@@ -93,7 +107,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             0xa4 | 0xaa | 0xac => self.string_move(operation, width, address_width)?,
             0xa6 | 0xae => self.string_compare(operation, width, address_width)?,
             0x6c | 0x6e => self.string_io(operation, width, address_width)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
 
         let delta = if self.registers.flag(DF) {
@@ -122,14 +136,14 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(())
     }
 
-    fn string_source(&self, width: Width, address_width: Width) -> Checked<Target> {
+    fn string_source(&mut self, width: Width, address_width: Width) -> Checked<Target> {
         let segment = self.instruction.prefixes.segment.unwrap_or(Seg::Ds);
         let offset = self.registers.general(gpr::ESI as u8, address_width);
         self.locate(segment, offset, width, Intent::Read)
     }
 
     fn string_destination(
-        &self,
+        &mut self,
         width: Width,
         address_width: Width,
         intent: Intent,
@@ -173,12 +187,25 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(())
     }
 
-    fn check_port_permission(&self) -> Checked<()> {
-        match self.registers.mode() {
-            Mode::Virtual8086 => Err(Exit::Missing),
-            Mode::Protected if self.registers.cpl() > self.registers.iopl() => Err(Exit::Missing),
-            _ => Ok(()),
+    fn check_port_permission(&mut self, port: u16, width: Width) -> Checked<()> {
+        let r = &self.registers;
+        let open = match r.mode() {
+            Mode::Real => true,
+            Mode::Protected => r.cpl() <= r.iopl(),
+            Mode::Virtual8086 => false,
+        };
+        if open {
+            return Ok(());
         }
+        let task = r.tr;
+        let wide = matches!(task.kind(), Kind::Tss { wide: true, .. });
+        require(wide && task.contains(MAP_BASE, 2))?;
+        let map = self.read_system(task.base.wrapping_add(MAP_BASE), Width::Word)?;
+        let at = map + u32::from(port / 8);
+        require(task.contains(at, 2))?;
+        let bits = self.read_system(task.base.wrapping_add(at), Width::Word)?;
+        let tested = ((1 << width.bytes()) - 1) << (port % 8);
+        require(bits & tested == 0)
     }
 
     fn port_transfer(&mut self, port: u16, operand: Target, width: Width, input: bool) {
@@ -192,26 +219,26 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn accumulator_io(&mut self, opcode: u8, width: Width) -> Checked<()> {
-        self.check_port_permission()?;
         let port = if opcode < 0xec {
             self.instruction.immediate as u16
         } else {
             self.registers.gpr[gpr::EDX] as u16
         };
+        self.check_port_permission(port, width)?;
         self.port_transfer(port, ACCUMULATOR, width, opcode & 2 == 0);
         self.advance();
         Ok(())
     }
 
     fn string_io(&mut self, operation: u8, width: Width, address_width: Width) -> Checked<()> {
-        self.check_port_permission()?;
+        let port = self.registers.gpr[gpr::EDX] as u16;
+        self.check_port_permission(port, width)?;
         let input = operation == 0x6c;
         let operand = if input {
             self.string_destination(width, address_width, Intent::Write)?
         } else {
             self.string_source(width, address_width)?
         };
-        let port = self.registers.gpr[gpr::EDX] as u16;
         self.port_transfer(port, operand, width, input);
         Ok(())
     }

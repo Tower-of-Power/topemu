@@ -11,14 +11,13 @@
 //! refill vector), the chosen page is not valid, or a store reaches a page
 //! whose dirty bit is clear (modification). When more than one entry
 //! matches, the hardware sets `Status.TS`; this lookup takes the first and
-//! leaves that case to ticket CPU-14.
+//! leaves `TS` alone.
 //!
-//! Which segments are mapped at all, and the address-space checks of the
-//! three operating modes, are ticket CPU-13.
+//! The `segment` module tells which addresses are mapped.
 
 use top_state::pod_struct;
 
-use crate::Exception;
+use crate::{Cp0, Exception};
 
 /// Bits of `EntryHi` compared in a lookup before the page mask is applied:
 /// the region and the virtual page number of the pair.
@@ -31,6 +30,23 @@ const LO_VALID: u64 = 1 << 1;
 const LO_DIRTY: u64 = 1 << 2;
 /// Position of the page frame number in `EntryLo`, in units of 4 KiB.
 const LO_FRAME_SHIFT: u32 = 6;
+
+/// The bits of `EntryLo` that an entry stores, without the global bit.
+const LO_STORED: u64 = 0x03ff_fffe;
+/// The higher bit of each bit pair of a page mask. An entry keeps only these
+/// and widens each to its pair (`hardware-verified` \[3], test `PageMask
+/// after TLBWI/TLBR`).
+const MASK_PAIRS: u32 = 0x0155_4000;
+/// Position and value of the cache attribute that means "uncached".
+const LO_CACHE_SHIFT: u32 = 3;
+const LO_UNCACHED: u64 = 2;
+
+/// Result of a lookup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Translation {
+    pub physical: u32,
+    pub cached: bool,
+}
 
 /// Why a lookup failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,10 +101,43 @@ impl TlbEntry {
 }
 
 impl Tlb {
+    /// `TLBWI` and `TLBWR`: stores the four CP0 registers in an entry. The
+    /// page mask is normalised, the page number loses the bits under the
+    /// mask, and the global bit is the AND of the two that were written
+    /// (`hardware-verified` \[3], test `EntryLo0/1/Hi after TLBWI/TLBR`).
+    /// An index above 31 selects no entry; the write is dropped, which is not
+    /// asserted as hardware behaviour.
+    pub fn write_entry(&mut self, index: u32, cp0: &Cp0) {
+        let pairs = cp0.page_mask & MASK_PAIRS;
+        let page_mask = pairs | (pairs >> 1);
+        if let Some(entry) = self.entries.get_mut(index as usize) {
+            *entry = TlbEntry {
+                page_mask,
+                entry_hi: cp0.entry_hi & !u64::from(page_mask),
+                entry_lo0: cp0.entry_lo0 & LO_STORED,
+                entry_lo1: cp0.entry_lo1 & LO_STORED,
+                global: cp0.entry_lo0 & cp0.entry_lo1 & 1 != 0,
+            };
+        }
+    }
+
+    /// `TLBR`: loads the four CP0 registers from an entry. An index above 31
+    /// leaves them unchanged, with the same reservation as
+    /// [`Tlb::write_entry`].
+    pub fn read_entry(&self, index: u32, cp0: &mut Cp0) {
+        if let Some(entry) = self.entries.get(index as usize) {
+            let global = u64::from(entry.global);
+            cp0.page_mask = entry.page_mask;
+            cp0.entry_hi = entry.entry_hi;
+            cp0.entry_lo0 = entry.entry_lo0 | global;
+            cp0.entry_lo1 = entry.entry_lo1 | global;
+        }
+    }
+
     /// `TLBP`: the index of the first entry that matches the page number and
     /// identifier in `entry_hi`.
     #[must_use]
-    pub fn probe(&self, entry_hi: u64) -> Option<u32> {
+    pub fn find(&self, entry_hi: u64) -> Option<u32> {
         self.entries
             .iter()
             .position(|entry| entry.matches(entry_hi, entry_hi))
@@ -101,7 +150,7 @@ impl Tlb {
     ///
     /// `TlbLoad` or `TlbStore` on a miss or an invalid page, and
     /// `TlbModification` on a store to a page whose dirty bit is clear.
-    pub fn translate(&self, address: u64, asid: u64, store: bool) -> Result<u32, TlbFault> {
+    pub fn translate(&self, address: u64, asid: u64, store: bool) -> Result<Translation, TlbFault> {
         let refill = if store {
             Exception::TlbStore
         } else {
@@ -132,7 +181,10 @@ impl Tlb {
         }
         let offset_mask = entry.page_bytes() - 1;
         let frame = (page >> LO_FRAME_SHIFT) << 12;
-        Ok(((frame & !offset_mask) | (address & offset_mask)) as u32)
+        Ok(Translation {
+            physical: ((frame & !offset_mask) | (address & offset_mask)) as u32,
+            cached: (page >> LO_CACHE_SHIFT) & 7 != LO_UNCACHED,
+        })
     }
 }
 

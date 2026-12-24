@@ -4,7 +4,7 @@ use top_x86::OF;
 use super::*;
 use crate::bus::Reply;
 use crate::execute::bench::{Bench, CODE, DATA, Ram, STACK, START};
-use crate::regs::{CR0_PE, RF, gpr};
+use crate::regs::{RF, gpr};
 
 /// Segment of the handlers. The one of vector `v` is at offset `16 * v`.
 const HANDLERS: u16 = 0x0400;
@@ -544,24 +544,6 @@ fn shutdown_without_room_on_the_stack() {
 }
 
 #[test]
-fn protected_mode_delivery_is_missing_and_changes_nothing() {
-    let missing = |code: &[u8], flags: u32, prepare: fn(&mut Machine)| {
-        let mut m = Machine::with_flags(code, flags);
-        m.cpu.registers.cr0 |= CR0_PE;
-        prepare(&mut m);
-        let before = m.cpu;
-        m.runs(&[Event::Missing, Event::Missing]);
-        assert_eq!((m.cpu, m.ram.accesses), (before, 0));
-        assert_eq!(m.ram.acknowledges, 0);
-    };
-    missing(&[0xcd, 0x21], 0, |_| {});
-    missing(&[0x0f, 0xff], 0, |_| {});
-    missing(NOPS, IF, |m| m.line = true);
-    missing(NOPS, 0, |m| m.cpu.nmi());
-    missing(NOPS, 0, |m| m.cpu.trap = true);
-}
-
-#[test]
 fn state_round_trip() {
     extern crate std;
     use std::vec::Vec;
@@ -574,7 +556,7 @@ fn state_round_trip() {
     let mut cpu = Cpu::reset();
     cpu.activity = Activity::Halted;
     cpu.hold = Hold::All;
-    cpu.trap = true;
+    cpu.trap = DR6_BS;
     cpu.nmi = true;
     cpu.in_nmi = true;
     cpu.registers.eip = 0x1234;
@@ -583,15 +565,4 @@ fn state_round_trip() {
     let mut loaded = Cpu::reset();
     loaded.get_file(&mut file.0.as_slice()).unwrap();
     assert_eq!(loaded, cpu);
-}
-
-#[test]
-fn a_missing_delivery_takes_back_the_registers_of_pop_all() {
-    let mut m = Machine::new(&[0x61]);
-    m.cpu.registers.cr0 |= CR0_PE;
-    m.cpu.registers.gpr[gpr::ESP] = 0xfff1;
-    m.cpu.registers.gpr[gpr::EDI] = 0x7777;
-    let before = m.cpu;
-    assert_eq!(m.step(), Event::Missing);
-    assert_eq!(m.cpu, before);
 }

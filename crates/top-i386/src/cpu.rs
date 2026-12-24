@@ -23,10 +23,12 @@
 //!    sets a clear `IF`, maskable interrupts wait one more instruction. `STI`
 //!    with `IF` already set holds nothing (`inferred`).
 //! 5. **Non-maskable interrupt** \[2, pp. 18 and 44]: the input is an edge. From
-//!    its entry to the next complete `IRET` another edge waits, and only one is
+//!    its entry to the next `IRET` another edge waits, and only one is
 //!    remembered. \[2] says on p. 18 that maskable requests wait for the `IRET`
 //!    as well, but also that they are served if the handler has them enabled.
-//!    Here only `IF` holds them, as in \[1, 9.2.2].
+//!    Here only `IF` holds them, as in \[1, 9.2.2]. An `IRET` that faults also
+//!    lets the next edge in (`inferred`, U-4732: \[1, 9.2.1] asks only that it is
+//!    executed).
 //! 6. **Entry in real mode** \[1, 14.3 and `INT`]: push `FLAGS`, `CS` and `IP`
 //!    as words, clear `IF` and `TF`, and load `CS:IP` from the entry at
 //!    `IDTR.base + 4 * vector`. One doubleword read gets the entry before the
@@ -40,33 +42,84 @@
 //!    written (`inferred`). A non-maskable interrupt ends a shutdown if the
 //!    limit of the table is at least `0Fh` and `SP` is above 5. During the
 //!    handler of another one it does not (`inferred`).
+//!    In protected mode any fault during the delivery of exception 8 shuts the
+//!    processor down \[1, 9.8.8]. The table and the stack that a non-maskable
+//!    interrupt needs to end this shutdown are those of its own entry
+//!    (`inferred`).
 //! 9. **Halt** \[1, `HLT`]: any event that is delivered ends it and returns to
 //!    the instruction after `HLT`.
 //! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
-//!     `IRET` and `POPF`; a repeated one with its last element. A software
-//!     interrupt clears it once it is in its handler (`inferred`).
+//!     `IRET`, `POPF` and a switch to another task; a repeated one with its last
+//!     element. A software interrupt clears it once it is in its handler
+//!     (`inferred`).
+//! 11. **Entry in protected mode** is in `execute/gate.rs`. A fault during the
+//!     delivery of another exception goes by \[1, table 9-4]: one after the
+//!     other, exception 8, or shutdown. An interrupt or a trap counts as the
+//!     benign class. The handler of such a fault returns to the point where the
+//!     event came in (`inferred` for exception 8, U-4732). The external bit is
+//!     clear only for a software interrupt (`inferred` for an earlier exception,
+//!     U-4732: \[1, 9.7] speaks of events outside the program).
+//! 12. **Task switch**, in `execute/task.rs`: a fault behind its commit point
+//!     returns to the first instruction of the new task \[1, 7.5]. During the
+//!     delivery of an exception it still counts as a second one for rule 11
+//!     (`inferred`, U-4735). `TF` of the old task traps in the new one
+//!     (`inferred`, U-4735), and the T bit of the new one sets `BT` in `DR6`.
 //!
 //! # Not here yet
 //!
-//! Delivery in protected and virtual 8086 mode, breakpoints, the clocks of an
-//! entry other than its bus cycles, and the bus cycles that tell the board of a
-//! halt or a shutdown \[2, 5.4]: [`Event::Halted`] and [`Event::Shutdown`] tell
-//! it for now.
+//! Breakpoints, the clocks of an entry other than its bus cycles, and the bus
+//! cycles that tell the board of a halt or a shutdown \[2, 5.4]:
+//! [`Event::Halted`] and [`Event::Shutdown`] tell it for now.
+
+use core::mem;
 
 use top_state::Pod;
 use top_x86::Width;
 
-use crate::access::Port;
+use crate::access::{Fault, Port};
 use crate::bus::{Bus, Purpose};
-use crate::exception::Exception;
+use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::Note;
+use crate::exception::{Exception, Outcome};
+use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
-use crate::regs::{DR6_BS, IF, Mode, RF, Registers, Seg, TF};
+use crate::regs::{DR6_BS, DR6_BT, IF, Mode, RF, Registers, Seg, TF};
+use crate::translate::Tlb;
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
 const SHUTDOWN_EXIT_LIMIT: u16 = 0x0f;
 
 /// Highest stack pointer with which an NMI does not end a shutdown.
 const SHUTDOWN_STACK: u32 = 5;
+
+/// The delivery of an exception that returns to the instruction at `next`.
+const fn fault_call(fault: Fault, next: u32) -> Call {
+    Call {
+        vector: fault.exception.vector(),
+        next,
+        fault: Some(fault),
+        software: false,
+        external: true,
+        #[cfg(feature = "census")]
+        instruction: None,
+    }
+}
+
+impl Effect {
+    /// The processor accepts the next non-maskable interrupt.
+    const fn ends_nmi(self) -> bool {
+        matches!(self, Self::EndNmi | Self::TaskSwitch { returned: true, .. })
+    }
+
+    /// Cause of a debug trap before the first instruction of a new task.
+    const fn arrival_trap(self) -> u32 {
+        match self {
+            Self::TaskSwitch { trap: true, .. } => DR6_BT,
+            _ => 0,
+        }
+    }
+}
 
 /// What the processor does between events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -98,7 +151,7 @@ pub enum Event {
     /// Nothing: the processor waits for a reset or a non-maskable interrupt.
     Shutdown,
     /// The next thing to do is not implemented. No register changed.
-    Missing,
+    Missing(Feature),
 }
 
 /// The processor.
@@ -111,15 +164,18 @@ pub struct Cpu {
     activity: Activity,
     #[id(3)]
     hold: Hold,
-    /// The last instruction ran with `TF` set.
+    /// Causes of the debug trap that waits, as bits of `DR6`.
     #[id(4)]
-    trap: bool,
+    trap: u32,
     /// An edge on the non-maskable input waits.
     #[id(5)]
     nmi: bool,
     /// The handler of a non-maskable interrupt has not returned.
     #[id(6)]
     in_nmi: bool,
+    /// Page translations.
+    #[id(7)]
+    tlb: Tlb,
 }
 
 impl Cpu {
@@ -130,9 +186,10 @@ impl Cpu {
             registers: Registers::reset(),
             activity: Activity::Running,
             hold: Hold::None,
-            trap: false,
+            trap: 0,
             nmi: false,
             in_nmi: false,
+            tlb: Tlb::new(),
         }
     }
 
@@ -144,28 +201,33 @@ impl Cpu {
     /// Deliver the first pending event or run one instruction. `interrupt` is
     /// the level of the maskable interrupt input.
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
+        #[cfg(feature = "census")]
+        let before = self.registers;
+        let event = self.boundary(port, interrupt);
+        #[cfg(feature = "census")]
+        if let Event::Missing(feature) = event {
+            port.note(|| Note::Missing(feature, &before));
+        }
+        event
+    }
+
+    fn boundary<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
         let nmi = self.nmi && !self.in_nmi && self.hold != Hold::All;
         if self.activity == Activity::Shutdown {
-            if nmi
-                && self.registers.idtr.limit >= SHUTDOWN_EXIT_LIMIT
-                && self.registers.stack_pointer() > SHUTDOWN_STACK
-            {
+            if nmi && self.can_end_shutdown() {
                 return self.non_maskable(port);
             }
             return Event::Shutdown;
         }
-        if self.trap {
-            return self.single_step(port);
+        if self.trap != 0 {
+            return self.debug_trap(port);
         }
         if nmi {
             return self.non_maskable(port);
         }
         if interrupt && self.hold == Hold::None && self.registers.flag(IF) {
-            if self.registers.mode() != Mode::Real {
-                return Event::Missing;
-            }
             let vector = port.acknowledge();
-            return self.deliver(port, vector, self.registers.eip);
+            return self.deliver(port, self.external(vector));
         }
         if self.activity == Activity::Halted {
             return Event::Halted;
@@ -175,80 +237,186 @@ impl Cpu {
 
     fn instruction<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let before = self.registers;
-        let (step, effect) = step(&mut self.registers, port);
+        let (step, effect) = step(&mut self.registers, &mut self.tlb, port);
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
-                let event = self.deliver(port, fault.exception.vector(), before.eip);
-                if event == Event::Missing {
-                    // `POPA` changes registers before it faults.
-                    self.registers = before;
-                }
-                return event;
+                self.in_nmi &= !effect.ends_nmi();
+                let next = if matches!(effect, Effect::TaskSwitch { .. }) {
+                    self.registers.eip
+                } else {
+                    before.eip
+                };
+                return self.deliver(port, fault_call(fault, next));
             }
-            Step::Interrupt { vector, next } => {
-                let event = self.deliver(port, vector, next);
-                if event == Event::Interrupt(vector) {
-                    self.registers.eflags &= !RF;
-                }
-                return event;
+            Step::Interrupt {
+                vector,
+                next,
+                #[cfg(feature = "census")]
+                instruction,
+            } => {
+                return self.deliver(
+                    port,
+                    Call {
+                        vector,
+                        next,
+                        fault: None,
+                        software: true,
+                        external: false,
+                        #[cfg(feature = "census")]
+                        instruction: Some(instruction),
+                    },
+                );
             }
-            Step::Missing => return Event::Missing,
+            Step::Missing(feature) => return Event::Missing(feature),
         }
         self.hold = match effect {
             Effect::HoldAll => Hold::All,
             Effect::HoldMaskable if !before.flag(IF) => Hold::Maskable,
             _ => Hold::None,
         };
-        match effect {
-            Effect::Halt => self.activity = Activity::Halted,
-            Effect::EndNmi => self.in_nmi = false,
-            _ => {}
+        if effect == Effect::Halt {
+            self.activity = Activity::Halted;
         }
-        if !matches!(effect, Effect::EndNmi | Effect::KeepRestart) {
+        self.in_nmi &= !effect.ends_nmi();
+        if !matches!(
+            effect,
+            Effect::EndNmi | Effect::KeepRestart | Effect::TaskSwitch { .. }
+        ) {
             self.registers.eflags &= !RF;
         }
-        self.trap = before.flag(TF) && self.hold != Hold::All;
+        self.trap = effect.arrival_trap();
+        if before.flag(TF) && self.hold != Hold::All {
+            self.trap |= DR6_BS;
+        }
         Event::Instruction
     }
 
-    fn single_step<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
-        let event = self.deliver(port, Exception::Debug.vector(), self.registers.eip);
-        if event != Event::Missing {
-            self.trap = false;
-            self.registers.dr6 |= DR6_BS;
-        }
-        event
+    fn debug_trap<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+        #[cfg(feature = "census")]
+        port.note(|| Note::Exception(Exception::Debug.vector()));
+        self.registers.dr6 |= mem::take(&mut self.trap);
+        self.deliver(port, self.external(Exception::Debug.vector()))
     }
 
     fn non_maskable<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
-        let event = self.deliver(port, Exception::Nmi.vector(), self.registers.eip);
-        if event != Event::Missing {
-            self.nmi = false;
-            self.in_nmi = true;
-        }
+        let event = self.deliver(port, self.external(Exception::Nmi.vector()));
+        self.nmi = false;
+        self.in_nmi = true;
         event
     }
 
-    /// Enter the handler of a vector, or do what replaces it.
-    fn deliver<B: Bus>(&mut self, port: &mut Port<'_, B>, vector: u8, next: u32) -> Event {
-        if self.registers.mode() != Mode::Real {
-            return Event::Missing;
+    /// An event between two instructions.
+    const fn external(&self, vector: u8) -> Call {
+        Call {
+            vector,
+            next: self.registers.eip,
+            fault: None,
+            software: false,
+            external: true,
+            #[cfg(feature = "census")]
+            instruction: None,
         }
-        let double = Exception::DoubleFault.vector();
-        let (vector, next) = if self.in_table(vector) {
-            (vector, next)
-        } else {
-            (double, self.registers.eip)
+    }
+
+    /// Enter the handler of an event, or do what replaces it.
+    fn deliver<B: Bus>(&mut self, port: &mut Port<'_, B>, call: Call) -> Event {
+        #[cfg(feature = "census")]
+        if call.fault.is_some() {
+            port.note(|| Note::Exception(call.vector));
+        }
+        let event = match self.registers.mode() {
+            Mode::Real => self.deliver_real(port, &call),
+            Mode::Protected | Mode::Virtual8086 => self.deliver_protected(port, call),
         };
-        self.hold = Hold::None;
-        if self.in_table(vector) && self.enter(port, vector, next) {
-            self.activity = Activity::Running;
-            Event::Interrupt(vector)
-        } else {
-            self.activity = Activity::Shutdown;
-            Event::Shutdown
+        #[cfg(feature = "census")]
+        if let Event::Interrupt(vector) = event {
+            port.note(|| Note::Handler(vector));
         }
+        match event {
+            Event::Interrupt(_) => self.activity = Activity::Running,
+            Event::Shutdown => self.activity = Activity::Shutdown,
+            _ => return event,
+        }
+        self.hold = Hold::None;
+        event
+    }
+
+    fn deliver_real<B: Bus>(&mut self, port: &mut Port<'_, B>, call: &Call) -> Event {
+        #[cfg(feature = "census")]
+        let before = self.registers;
+        let found = self.in_table(call.vector);
+        let (vector, next) = if found {
+            (call.vector, call.next)
+        } else {
+            #[cfg(feature = "census")]
+            {
+                port.note(|| Note::DeliveryFault(Exception::DoubleFault.vector()));
+                port.note(|| Note::Exception(Exception::DoubleFault.vector()));
+            }
+            (Exception::DoubleFault.vector(), self.registers.eip)
+        };
+        if !self.in_table(vector) || !self.enter(port, vector, next) {
+            return Event::Shutdown;
+        }
+        if call.software && found {
+            self.registers.eflags &= !RF;
+            #[cfg(feature = "census")]
+            if let Some(instruction) = &call.instruction {
+                port.note(|| Note::Instruction(&before, &self.registers, instruction));
+            }
+        }
+        Event::Interrupt(vector)
+    }
+
+    /// Follow the faults of the delivery itself until a handler runs or the
+    /// processor shuts down.
+    fn deliver_protected<B: Bus>(&mut self, port: &mut Port<'_, B>, mut call: Call) -> Event {
+        let mut restart = self.registers.eip;
+        loop {
+            #[cfg(feature = "census")]
+            let before = self.registers;
+            let (step, effect) = gate::call(&mut self.registers, &mut self.tlb, port, &call);
+            let switched = matches!(effect, Effect::TaskSwitch { .. });
+            if switched {
+                restart = self.registers.eip;
+            }
+            let second = match step {
+                Step::Done => {
+                    self.trap |= effect.arrival_trap();
+                    if call.software && !switched {
+                        self.registers.eflags &= !RF;
+                    }
+                    #[cfg(feature = "census")]
+                    if let Some(instruction) = &call.instruction {
+                        port.note(|| Note::Instruction(&before, &self.registers, instruction));
+                    }
+                    return Event::Interrupt(call.vector);
+                }
+                Step::Fault(fault) => fault,
+                Step::Missing(feature) => return Event::Missing(feature),
+                Step::Interrupt { .. } => return Event::Missing(Feature::Instruction),
+            };
+            #[cfg(feature = "census")]
+            port.note(|| Note::DeliveryFault(second.exception.vector()));
+            let first = call.fault.map(|fault| fault.exception);
+            let fault = match first.map_or(Outcome::Serial, |e| e.followed_by(second.exception)) {
+                Outcome::Serial => second,
+                Outcome::Double => Fault::new(Exception::DoubleFault),
+                Outcome::Shutdown => return Event::Shutdown,
+            };
+            call = fault_call(fault, restart);
+            #[cfg(feature = "census")]
+            port.note(|| Note::Exception(call.vector));
+        }
+    }
+
+    /// Whether a non-maskable interrupt ends a shutdown. In protected mode its
+    /// own checks decide.
+    fn can_end_shutdown(&self) -> bool {
+        self.registers.mode() != Mode::Real
+            || self.registers.idtr.limit >= SHUTDOWN_EXIT_LIMIT
+                && self.registers.stack_pointer() > SHUTDOWN_STACK
     }
 
     /// Whether the whole real-mode entry of a vector is inside the table.

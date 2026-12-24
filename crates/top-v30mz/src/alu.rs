@@ -2,9 +2,9 @@
 //! Flag arithmetic on the register file: `top-x86` at this core's two operand
 //! widths. Operands of byte operations arrive already limited to eight bits.
 //!
-//! The results the manuals leave undefined follow \[9], `single-source
-//! (Mesen2)` (U-4372). Where they differ from the fixed rules of `top-x86`
-//! they are corrected here.
+//! The results the manuals leave undefined are those of \[6] and \[9],
+//! `test-measured` (U-4372). Where they differ from the fixed rules of
+//! `top-x86` they are corrected here.
 
 use top_x86::{Flagged, Width};
 

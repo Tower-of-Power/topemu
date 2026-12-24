@@ -10,38 +10,54 @@
 //! the string instructions, `lwarx` / `stwcx.`, the TLB instructions,
 //! `dcbz` and floating point (`fpu`).
 //!
-//! Not implemented, reported as [`Step::Unimplemented`] with the state
-//! untouched: `fres` and `frsqrte` (U-5013), `eciwx` / `ecowx` and `tlbia`
-//! (U-5004). Not modelled: instruction timing (the
+//! Not implemented, reported as [`Step::Unimplemented`]: `fres` and
+//! `frsqrte` (U-5013), the bus transfer of `eciwx` / `ecowx`, and loads and
+//! stores to a direct-store segment. Not modelled: instruction timing (the
 //! executor counts instructions only), the caches (the cache instructions
-//! other than `dcbz` do nothing), little-endian mode, trace exceptions and
-//! the instruction address breakpoint.
+//! other than `dcbz` only translate their address), little-endian mode,
+//! trace exceptions and the instruction address breakpoint.
 //!
 //! Numbered notes:
 //!
 //! 1. A divide by zero, and `0x8000_0000 / -1`, leave an undefined value in
-//!    `rD` \[2] ch. 8. This executor writes zero. What the 603 leaves is
-//!    U-5009.
+//!    `rD` \[2] ch. 8. This executor writes zero, as the reference emulator
+//!    does for every model but the 601 \[7]. What the 603 leaves is U-5009.
 //! 2. An access that crosses a page boundary translates both pages before
 //!    any byte moves, so a miss on the second page leaves memory untouched.
 //!    Whether the 603 can store to the first page before faulting on the
 //!    second is U-5010.
 //! 3. `rfi` restores the `MSR` bits listed in `reg::msr::SAVED` and clears
-//!    `TGPR` and `POW`. Whether it restores other bits is U-5007.
+//!    `TGPR` and `POW` \[2] p. 8-155.
 //! 4. The string instructions move one byte at a time, so an exception
 //!    part of the way through leaves the registers or the memory already
 //!    moved changed; the architecture allows this and the instruction is
 //!    restarted from its beginning \[2] ch. 8. A load string whose range
 //!    of registers includes `rA` or `rB` is an invalid form; this executor
 //!    performs it as written (U-5006).
+//! 5. A bus error on an instruction fetch stops the processor: the 603
+//!    repeats the fetch before it takes the machine check, and the second
+//!    error arrives while the first is pending \[3] p. C-21.
+//! 6. `stwcx.` stores whenever a reservation exists, whatever its address,
+//!    and translates its address as a store in either case \[1] p. 2-38,
+//!    table 5-8.
+//! 7. The cache instructions translate: `dcbst`, `dcbf` and `icbi` as
+//!    loads, `dcbi` and `dcbz` as stores. `dcbt` and `dcbtst` take a TLB
+//!    miss, which loads the entry, and ignore a protection violation \[1]
+//!    p. 5-22, table 5-8, \[2] ch. 8. All do nothing in a direct-store
+//!    segment \[3] p. C-18.
+//! 8. `lmw`, `stmw`, `lwarx` and `stwcx.` need a word-aligned address. The
+//!    two multiples report the address plus 4 in `DAR` \[1] p. 4-29.
 
 use top_state::Pod;
 
 use crate::bus::{Access, Bus, Size};
 use crate::decode::{Insn, Op, decode, rotate_mask};
-use crate::exception::{Exception, ProgramCause, TlbMiss, dsisr, isi};
+use crate::exception::{Exception, Fault, ProgramCause, TlbMiss, alignment, dsisr, isi};
 use crate::mmu::{self, Tlb};
-use crate::reg::{PVR_603_VERSION, Registers, cr, msr, spr, xer};
+use crate::reg::{EAR_IMPLEMENTED, PVR_603_VERSION, Registers, cr, hid0, msr, spr, xer};
+
+/// Bytes a reservation covers \[1] p. 2-37.
+const RESERVATION: u32 = 32;
 
 /// Latched interrupt requests, sampled at instruction boundaries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -65,10 +81,12 @@ pub enum Step {
     Executed(Op),
     /// An exception was taken; `pc` is at its vector.
     Exception(Exception),
-    /// The instruction is decoded but this executor does not implement it.
-    /// Nothing changed; `pc` still points at it.
+    /// This executor does not implement the instruction, or its access to
+    /// a direct-store segment. `pc` still points at it. Only a multiple or
+    /// string transfer that enters such a segment has moved data.
     Unimplemented(Op),
-    /// Machine check with `MSR[ME]` clear: the processor stops.
+    /// The processor stops: a machine check with `MSR[ME]` clear, or a bus
+    /// error on an instruction fetch (note 5).
     Checkstop,
 }
 
@@ -121,6 +139,17 @@ impl Cpu {
         self.reg.dec = self.reg.dec.wrapping_sub(ticks as u32);
     }
 
+    /// Another device writes `bytes` bytes at a physical address.
+    /// A write into the reserved block clears the reservation.
+    pub fn snoop_write(&mut self, address: u32, bytes: u32) {
+        let block = |address: u32| address & !(RESERVATION - 1);
+        let first = block(address);
+        let last = block(address.wrapping_add(bytes.saturating_sub(1)));
+        if self.reg.reserve_address.wrapping_sub(first) <= last.wrapping_sub(first) {
+            self.reg.reserve_valid = false;
+        }
+    }
+
     /// Execute one instruction or take one pending interrupt.
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Step {
         let pc = self.reg.pc;
@@ -130,7 +159,8 @@ impl Cpu {
         }
         let word = match self.fetch(bus, pc) {
             Ok(word) => word,
-            Err(exception) => return self.take(exception, pc),
+            // A fetch never reports a fault that needs the instruction.
+            Err(fault) => return self.fail(fault, Op::Illegal, pc),
         };
         let op = decode(word);
         match self.execute(bus, op, Insn(word), pc) {
@@ -143,7 +173,15 @@ impl Cpu {
                 Step::Executed(op)
             }
             Ok(Flow::Unimplemented) => Step::Unimplemented(op),
-            Err(exception) => self.take(exception, pc),
+            Err(fault) => self.fail(fault, op, pc),
+        }
+    }
+
+    fn fail(&mut self, fault: Fault, op: Op, pc: u32) -> Step {
+        match fault {
+            Fault::Exception(exception) => self.take(exception, pc),
+            Fault::DirectStore | Fault::Attributes => Step::Unimplemented(op),
+            Fault::Checkstop => Step::Checkstop,
         }
     }
 
@@ -183,8 +221,15 @@ impl Cpu {
     /// Translate an effective address (`mmu` header).
     ///
     /// # Errors
-    /// The DSI, ISI or TLB miss exception the access raises.
-    pub fn translate(&mut self, ea: u32, access: Access) -> Result<u32, Exception> {
+    /// The DSI, ISI or TLB miss exception the access raises, or
+    /// [`Fault::DirectStore`].
+    pub fn translate(&mut self, ea: u32, access: Access) -> Result<u32, Fault> {
+        self.resolve(ea, access, 0)
+    }
+
+    /// Translate; memory with any of the storage attributes `refused` is
+    /// [`Fault::Attributes`]. The order of the checks is \[1] table 4-3.
+    fn resolve(&mut self, ea: u32, access: Access, refused: u32) -> Result<u32, Fault> {
         let instruction = access == Access::Fetch;
         let write = access == Access::Write;
         let enable = if instruction { msr::IR } else { msr::DR };
@@ -198,23 +243,23 @@ impl Cpu {
             &self.reg.dbat
         };
         if let Some(hit) = mmu::bat_lookup(bats, ea, supervisor) {
-            return if hit.permission.allows(write) {
-                Ok(hit.physical)
+            return if !hit.permission.allows(write) {
+                Err(Self::protection(ea, instruction, write).into())
+            } else if hit.attributes & refused != 0 {
+                Err(Fault::Attributes)
             } else {
-                Err(Self::protection(ea, instruction, write))
+                Ok(hit.physical)
             };
         }
         let segment = self.reg.sr[(ea >> 28) as usize];
-        if segment & mmu::SR_T != 0 || (instruction && segment & mmu::SR_N != 0) {
-            // Direct-store segments are not supported by the 603; the
-            // exact DSISR value for a data access to one is U-5008.
-            return Err(if instruction {
-                Exception::Isi {
-                    srr1: isi::NO_EXECUTE,
-                }
-            } else {
-                Self::protection(ea, false, write)
-            });
+        if instruction && segment & (mmu::SR_T | mmu::SR_N) != 0 {
+            return Err(Exception::Isi {
+                srr1: isi::NO_EXECUTE,
+            }
+            .into());
+        }
+        if segment & mmu::SR_T != 0 {
+            return Err(Fault::DirectStore);
         }
         let vsid = segment & mmu::SR_VSID;
         let key_bit = if supervisor { mmu::SR_KS } else { mmu::SR_KP };
@@ -228,8 +273,11 @@ impl Cpu {
             (tlb.lookup(vsid, ea), tlb.victim_way(ea))
         };
         if let Some(entry) = found {
+            if entry.pte_low & refused != 0 {
+                return Err(Fault::Attributes);
+            }
             if !mmu::page_permission(key, entry.pte_low & mmu::PTE_PP).allows(write) {
-                return Err(Self::protection(ea, instruction, write));
+                return Err(Self::protection(ea, instruction, write).into());
             }
             // Crate header, note 2: a store through an entry whose changed
             // bit is clear goes to the store-miss handler.
@@ -251,9 +299,9 @@ impl Cpu {
         Err(Exception::TlbMiss(TlbMiss {
             instruction,
             store: write,
-            key,
             way,
-        }))
+        })
+        .into())
     }
 
     const fn protection(ea: u32, instruction: bool, write: bool) -> Exception {
@@ -270,20 +318,25 @@ impl Cpu {
         }
     }
 
-    fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Exception> {
-        let physical = self.translate(pc, Access::Fetch)?;
+    fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Fault> {
+        // Guarded memory cannot be executed \[1] table 5-3.
+        let physical = match self.resolve(pc, Access::Fetch, mmu::PTE_G) {
+            Err(Fault::Attributes) => {
+                return Err(Exception::Isi {
+                    srr1: isi::NO_EXECUTE,
+                }
+                .into());
+            }
+            other => other?,
+        };
+        // Note 5.
         bus.read(physical, Size::Word, Access::Fetch)
             .map(|word| word as u32)
-            .map_err(|_| Exception::MachineCheck)
+            .map_err(|_| Fault::Checkstop)
     }
 
     /// Load at most a word from an effective address.
-    pub(crate) fn load<B: Bus>(
-        &mut self,
-        bus: &mut B,
-        ea: u32,
-        size: Size,
-    ) -> Result<u32, Exception> {
+    pub(crate) fn load<B: Bus>(&mut self, bus: &mut B, ea: u32, size: Size) -> Result<u32, Fault> {
         self.load_wide(bus, ea, size).map(|value| value as u32)
     }
 
@@ -293,13 +346,13 @@ impl Cpu {
         bus: &mut B,
         ea: u32,
         size: Size,
-    ) -> Result<u64, Exception> {
+    ) -> Result<u64, Fault> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Read)?;
             return bus
                 .read(physical, size, Access::Read)
-                .map_err(|_| Exception::MachineCheck);
+                .map_err(|_| Exception::MachineCheck.into());
         }
         // Note 2: translate both pages first.
         self.translate(ea, Access::Read)?;
@@ -322,7 +375,7 @@ impl Cpu {
         ea: u32,
         size: Size,
         value: u32,
-    ) -> Result<(), Exception> {
+    ) -> Result<(), Fault> {
         self.store_wide(bus, ea, size, u64::from(value))
     }
 
@@ -333,13 +386,13 @@ impl Cpu {
         ea: u32,
         size: Size,
         value: u64,
-    ) -> Result<(), Exception> {
+    ) -> Result<(), Fault> {
         let bytes = size.bytes();
         if (ea & 0xFFF) + bytes <= 0x1000 {
             let physical = self.translate(ea, Access::Write)?;
             return bus
                 .write(physical, size, value)
-                .map_err(|_| Exception::MachineCheck);
+                .map_err(|_| Exception::MachineCheck.into());
         }
         self.translate(ea, Access::Write)?;
         self.translate(ea.wrapping_add(bytes - 1), Access::Write)?;
@@ -350,6 +403,16 @@ impl Cpu {
                 .map_err(|_| Exception::MachineCheck)?;
         }
         Ok(())
+    }
+
+    /// The refusal of a direct-store segment by the reservation and external
+    /// control instructions \[1] table 5-4, \[3] p. C-18.
+    const fn wrong_access(ea: u32, write: bool) -> Exception {
+        let store = if write { dsisr::STORE } else { 0 };
+        Exception::Dsi {
+            dar: ea,
+            dsisr: dsisr::WRONG_ACCESS | store,
+        }
     }
 
     /// `rA` as a base register: zero when the field is 0.
@@ -480,6 +543,8 @@ impl Cpu {
             spr::SRR1 => r.srr1,
             spr::SPRG0..=spr::SPRG3 => r.sprg[(number - spr::SPRG0) as usize],
             spr::EAR => r.ear,
+            spr::TBL_READ => r.tb as u32,
+            spr::TBU_READ => (r.tb >> 32) as u32,
             spr::PVR => PVR_603_VERSION | u32::from(self.revision),
             528..=535 => {
                 let index = (number - spr::IBAT0U) as usize;
@@ -513,12 +578,17 @@ impl Cpu {
             spr::CTR => r.ctr = value,
             spr::DSISR => r.dsisr = value,
             spr::DAR => r.dar = value,
-            spr::DEC => r.dec = value,
+            spr::DEC => {
+                // Bit 0 going from 0 to 1 is a request, written or counted
+                // \[2] p. 6-32.
+                self.lines.decrementer |= !r.dec & value & 0x8000_0000 != 0;
+                r.dec = value;
+            }
             spr::SDR1 => r.sdr1 = value,
             spr::SRR0 => r.srr0 = value,
             spr::SRR1 => r.srr1 = value,
             spr::SPRG0..=spr::SPRG3 => r.sprg[(number - spr::SPRG0) as usize] = value,
-            spr::EAR => r.ear = value,
+            spr::EAR => r.ear = value & EAR_IMPLEMENTED,
             spr::TBL_WRITE => r.tb = (r.tb & !0xFFFF_FFFF) | u64::from(value),
             spr::TBU_WRITE => r.tb = (r.tb & 0xFFFF_FFFF) | (u64::from(value) << 32),
             528..=535 => {
@@ -547,13 +617,7 @@ impl Cpu {
         clippy::too_many_lines,
         reason = "one arm per instruction, in table order"
     )]
-    fn execute<B: Bus>(
-        &mut self,
-        bus: &mut B,
-        op: Op,
-        i: Insn,
-        pc: u32,
-    ) -> Result<Flow, Exception> {
+    fn execute<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn, pc: u32) -> Result<Flow, Fault> {
         use Op as O;
         let (rs, ra, rb) = (
             self.reg.gpr[i.d()],
@@ -563,7 +627,10 @@ impl Cpu {
         let ca = self.reg.carry();
         let (rc, oe) = (i.rc(), i.oe());
         match op {
-            O::Illegal => return Err(Exception::Program(ProgramCause::Illegal)),
+            // The 603 decodes `tlbia` as illegal \[1] p. 5-17.
+            O::Illegal | O::Tlbia => {
+                return Err(Exception::Program(ProgramCause::Illegal).into());
+            }
 
             // Integer arithmetic.
             O::Addi => self.reg.gpr[i.d()] = self.base(i).wrapping_add(i.simm()),
@@ -780,7 +847,7 @@ impl Cpu {
             // Traps and system linkage.
             O::Twi => Self::trap(i.d() as u32, ra, i.simm())?,
             O::Tw => Self::trap(i.d() as u32, ra, rb)?,
-            O::Sc => return Err(Exception::SystemCall),
+            O::Sc => return Err(Exception::SystemCall.into()),
             O::Rfi => {
                 self.privileged()?;
                 // Note 3.
@@ -799,15 +866,10 @@ impl Cpu {
                 self.privileged()?;
                 self.reg.set_msr(rs);
             }
-            O::Mfspr => self.reg.gpr[i.d()] = self.read_spr(i.spr())?,
+            // The 603 ignores the bit that tells these two apart \[1]
+            // p. 2-38.
+            O::Mfspr | O::Mftb => self.reg.gpr[i.d()] = self.read_spr(i.spr())?,
             O::Mtspr => self.write_spr(i.spr(), rs)?,
-            O::Mftb => {
-                self.reg.gpr[i.d()] = match i.spr() {
-                    spr::TBL_READ => self.reg.tb as u32,
-                    spr::TBU_READ => (self.reg.tb >> 32) as u32,
-                    _ => return Err(Exception::Program(ProgramCause::Illegal)),
-                };
-            }
             O::Mfsr => {
                 self.privileged()?;
                 self.reg.gpr[i.d()] = self.reg.sr[i.sr()];
@@ -853,14 +915,13 @@ impl Cpu {
             | O::Lwzx
             | O::Lwzux
             | O::Lhbrx
-            | O::Lwbrx
-            | O::Lwarx => {
+            | O::Lwbrx => {
                 let update = matches!(op, O::Lbzux | O::Lhzux | O::Lhaux | O::Lwzux);
                 let base = if update { ra } else { self.base(i) };
                 let ea = base.wrapping_add(rb);
                 let size = match op {
                     O::Lbzx | O::Lbzux => Size::Byte,
-                    O::Lwzx | O::Lwzux | O::Lwbrx | O::Lwarx => Size::Word,
+                    O::Lwzx | O::Lwzux | O::Lwbrx => Size::Word,
                     _ => Size::Half,
                 };
                 let mut value = self.load(bus, ea, size)?;
@@ -868,16 +929,25 @@ impl Cpu {
                     O::Lhax | O::Lhaux => value = value as u16 as i16 as i32 as u32,
                     O::Lhbrx => value = u32::from((value as u16).swap_bytes()),
                     O::Lwbrx => value = value.swap_bytes(),
-                    O::Lwarx => {
-                        self.reg.reserve_address = ea;
-                        self.reg.reserve_valid = true;
-                    }
                     _ => {}
                 }
                 self.reg.gpr[i.d()] = value;
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
+            }
+
+            O::Lwarx => {
+                let ea = self.base(i).wrapping_add(rb);
+                if ea & 3 != 0 {
+                    return Err(alignment(i.0, ea).into());
+                }
+                let physical = self
+                    .translate(ea, Access::Read)
+                    .map_err(|fault| fault.or_direct_store(Self::wrong_access(ea, false)))?;
+                self.reg.gpr[i.d()] = self.load(bus, ea, Size::Word)?;
+                self.reg.reserve_address = physical & !(RESERVATION - 1);
+                self.reg.reserve_valid = true;
             }
 
             // Stores.
@@ -920,7 +990,13 @@ impl Cpu {
             }
             O::Stwcx => {
                 let ea = self.base(i).wrapping_add(rb);
-                let reserved = self.reg.reserve_valid && self.reg.reserve_address == ea;
+                if ea & 3 != 0 {
+                    return Err(alignment(i.0, ea).into());
+                }
+                // Note 6.
+                let reserved = self.reg.reserve_valid;
+                self.translate(ea, Access::Write)
+                    .map_err(|fault| fault.or_direct_store(Self::wrong_access(ea, true)))?;
                 if reserved {
                     self.store(bus, ea, Size::Word, rs)?;
                 }
@@ -931,6 +1007,10 @@ impl Cpu {
             }
             O::Lmw => {
                 let mut ea = self.base(i).wrapping_add(i.simm());
+                if ea & 3 != 0 {
+                    // Note 8.
+                    return Err(alignment(i.0, ea.wrapping_add(4)).into());
+                }
                 let mut register = i.d();
                 while register < 32 {
                     self.reg.gpr[register] = self.load(bus, ea, Size::Word)?;
@@ -940,6 +1020,9 @@ impl Cpu {
             }
             O::Stmw => {
                 let mut ea = self.base(i).wrapping_add(i.simm());
+                if ea & 3 != 0 {
+                    return Err(alignment(i.0, ea.wrapping_add(4)).into());
+                }
                 let mut register = i.d();
                 while register < 32 {
                     let value = self.reg.gpr[register];
@@ -950,13 +1033,64 @@ impl Cpu {
             }
 
             // Cache and synchronisation. The caches are not modelled.
-            O::Sync | O::Isync | O::Eieio | O::Dcbt | O::Dcbtst | O::Dcbst | O::Dcbf | O::Icbi => {}
-            O::Dcbi | O::Tlbsync => self.privileged()?,
-            O::Dcbz => {
-                let ea = self.base(i).wrapping_add(rb) & !31;
-                for offset in 0..8 {
-                    self.store(bus, ea + 4 * offset, Size::Word, 0)?;
+            O::Sync | O::Isync | O::Eieio => {}
+            O::Tlbsync => self.privileged()?,
+            // Note 7.
+            O::Dcbt | O::Dcbtst => {
+                let ea = self.base(i).wrapping_add(rb);
+                if let Err(miss @ Fault::Exception(Exception::TlbMiss(_))) =
+                    self.translate(ea, Access::Read)
+                {
+                    return Err(miss);
                 }
+            }
+            O::Dcbst | O::Dcbf | O::Icbi | O::Dcbi => {
+                let access = if op == O::Dcbi {
+                    self.privileged()?;
+                    Access::Write
+                } else {
+                    Access::Read
+                };
+                let ea = self.base(i).wrapping_add(rb);
+                match self.translate(ea, access) {
+                    Ok(_) | Err(Fault::DirectStore) => {}
+                    Err(fault) => return Err(fault),
+                }
+            }
+            // Memory that is write-through or not cached, and a locked data
+            // cache, raise the alignment exception \[1] table 5-4.
+            O::Dcbz => {
+                let ea = self.base(i).wrapping_add(rb);
+                let locked = self.reg.hid0 & hid0::DLOCK != 0;
+                match self.resolve(ea, Access::Write, mmu::PTE_W | mmu::PTE_I) {
+                    Ok(physical) if !locked => {
+                        for offset in 0..8 {
+                            bus.write((physical & !31) + 4 * offset, Size::Word, 0)
+                                .map_err(|_| Exception::MachineCheck)?;
+                        }
+                    }
+                    Ok(_) | Err(Fault::Attributes) => return Err(alignment(i.0, ea).into()),
+                    Err(Fault::DirectStore) => {}
+                    Err(fault) => return Err(fault),
+                }
+            }
+
+            // External control. The transfer to the device is not modelled.
+            O::Eciwx | O::Ecowx => {
+                let ea = self.base(i).wrapping_add(rb);
+                let write = op == O::Ecowx;
+                if self.reg.ear >> 31 == 0 {
+                    let store = if write { dsisr::STORE } else { 0 };
+                    return Err(Exception::Dsi {
+                        dar: ea,
+                        dsisr: dsisr::EXTERNAL_CONTROL | store,
+                    }
+                    .into());
+                }
+                let access = if write { Access::Write } else { Access::Read };
+                self.translate(ea, access)
+                    .map_err(|fault| fault.or_direct_store(Self::wrong_access(ea, write)))?;
+                return Ok(Flow::Unimplemented);
             }
 
             // Translation lookaside buffers.
@@ -1028,7 +1162,7 @@ impl Cpu {
             | O::Mffs
             | O::Mtfsf => {
                 if self.reg.msr & msr::FP == 0 {
-                    return Err(Exception::FpUnavailable);
+                    return Err(Exception::FpUnavailable.into());
                 }
                 if !self.float(bus, op, i)? {
                     return Ok(Flow::Unimplemented);
@@ -1073,11 +1207,6 @@ impl Cpu {
                     ea = ea.wrapping_add(1);
                     count -= 1;
                 }
-            }
-
-            // Not implemented in this cut.
-            O::Eciwx | O::Ecowx | O::Tlbia => {
-                return Ok(Flow::Unimplemented);
             }
         }
         Ok(Flow::Next)

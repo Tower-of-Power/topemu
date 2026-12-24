@@ -466,7 +466,7 @@ Approximate counts, for sizing only; none is used for a decision.
 What the PlayStation needs beyond the current CD contract:
 
 1. **XA sectors.** Mode 2 Form 1 / Form 2 classification, the subheader, and
-   the Form 1 error correction that `top-disc` records as open (U-0210). The
+   the Form 1 error correction are in `top_disc::mode2`. The
    drive delivers raw sectors, so correction is only needed for diagnostics
    and for import verification.
 2. **Subchannel from sidecar files.** The Q corruption of protected discs

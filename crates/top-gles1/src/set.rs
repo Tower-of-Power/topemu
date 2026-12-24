@@ -14,6 +14,7 @@
 use crate::consts::{TEXTURE0, blend, capability, face, fog, func, hint, hint_target};
 use crate::consts::{error, logic_op, pixel_store, shade, stencil_op};
 use crate::limits::{CLIP_PLANES, LIGHTS, STENCIL_MASK, TEXTURE_UNITS};
+use crate::real;
 use crate::state::{Context, F, F_ONE, F_ZERO};
 
 /// The outcome of checking one call; the error is one of [`crate::consts::error`].
@@ -21,11 +22,9 @@ type Checked<T = ()> = Result<T, u32>;
 
 /// `value` clamped to [0, 1]; a NaN becomes 0 (crate header, rule 8).
 fn clamp01(value: F) -> F {
-    let v = f32::from_bits(value);
-    if v >= 1.0 {
-        F_ONE
-    } else if v > 0.0 {
-        value
+    if real::is_positive(value) {
+        // Positive singles order as their bit patterns do.
+        value.min(F_ONE)
     } else {
         F_ZERO
     }
@@ -33,7 +32,7 @@ fn clamp01(value: F) -> F {
 
 /// `value` when it is greater than zero.
 fn positive(value: F) -> Checked<F> {
-    if f32::from_bits(value) > 0.0 {
+    if real::is_positive(value) {
         Ok(value)
     } else {
         Err(error::INVALID_VALUE)
@@ -42,7 +41,7 @@ fn positive(value: F) -> Checked<F> {
 
 /// `value` when it is zero or more.
 fn non_negative(value: F) -> Checked<F> {
-    if f32::from_bits(value) >= 0.0 {
+    if real::is_positive(value) || real::is_zero(value) {
         Ok(value)
     } else {
         Err(error::INVALID_VALUE)

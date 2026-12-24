@@ -60,6 +60,7 @@ mod tower;
 pub(crate) use adapter::AdapterWindow;
 pub(crate) use attached::{ConsoleSlot, NoExpansion};
 pub(crate) use cd_adapter::CdPort;
+pub(crate) use tower::KEY as OWNER_KEY;
 pub(crate) use tower::{ExpansionSide, Shape, SlotSide, Tower, TowerOf};
 mod board;
 mod chips;

@@ -12,11 +12,53 @@ pub const PARTIAL_ROM_LEN: usize = 0x1c_0000;
 /// Where a ROM of [`PARTIAL_ROM_LEN`] starts \[11]. The bank registers
 /// select the system ROM for the addresses below it.
 pub const PARTIAL_ROM_START: usize = MAX_ROM_LEN - PARTIAL_ROM_LEN;
-/// Where one flash-cartridge author saw the system look for the header
-/// \[7]. The author calls it a guess. The header fields, the icon and the
-/// check the firmware makes are U-4450; nothing in this crate reads a
-/// header yet.
-pub const HEADER_OFFSET_OBSERVED: usize = 0x4_0000;
+/// The cartridge address of the header (crate header, quirk 12).
+pub const HEADER_ADDRESS: usize = 0x4_0000;
+/// The length of the header in bytes.
+pub const HEADER_LEN: usize = 32;
+/// The mark at byte 5 of a header.
+pub const HEADER_MARK: [u8; 9] = *b"TigerDMGC";
+
+/// The fields of a cartridge header (crate header, quirk 12).
+///
+/// The hardware does not use it: the firmware reads it through the banked
+/// windows. It is here for a program that lists or checks cartridges.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Header {
+    /// The address the firmware calls, in a banked window.
+    pub entry: u16,
+    /// The 16 KiB bank of the ROM that holds the icon.
+    pub icon_bank: u8,
+    /// The left column of the 64 x 64 icon in that bank's picture.
+    pub icon_x: u8,
+    /// The top row of the icon.
+    pub icon_y: u8,
+    /// The title, nine characters.
+    pub title: [u8; 9],
+    /// The number that tells one program from another.
+    pub id: u16,
+}
+
+impl Header {
+    /// Read the fields, or `None` without the mark. The other fixed bytes
+    /// are not checked: which of them the firmware needs is U-4450.
+    #[must_use]
+    pub fn parse(bytes: &[u8; HEADER_LEN]) -> Option<Self> {
+        if bytes[5..14] != HEADER_MARK {
+            return None;
+        }
+        let mut title = [0; 9];
+        title.copy_from_slice(&bytes[17..26]);
+        Some(Self {
+            entry: u16::from_be_bytes([bytes[2], bytes[3]]),
+            icon_bank: bytes[14],
+            icon_x: bytes[15],
+            icon_y: bytes[16],
+            title,
+            id: u16::from_be_bytes([bytes[26], bytes[27]]),
+        })
+    }
+}
 
 /// Why a ROM image is refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -56,6 +98,12 @@ impl Cartridge {
         Ok(Self { rom })
     }
 
+    /// The ROM image.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     /// The length of the ROM in bytes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -66,6 +114,16 @@ impl Cartridge {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rom.is_empty()
+    }
+
+    /// The header, or `None` when the ROM has no marked header at
+    /// [`HEADER_ADDRESS`]. A ROM of 256 KiB or less repeats, so its first
+    /// bytes answer there.
+    #[must_use]
+    pub fn header(&self) -> Option<Header> {
+        Header::parse(&core::array::from_fn(|offset| {
+            self.read(HEADER_ADDRESS + offset)
+        }))
     }
 
     /// The byte at a cartridge address.

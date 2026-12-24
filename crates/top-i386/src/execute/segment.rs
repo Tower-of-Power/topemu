@@ -8,7 +8,8 @@
 //!    while it accesses a descriptor. That one locked sequence covers the
 //!    reads and the write of the accessed or busy bit, that both halves are
 //!    always read, the lower first, and that the write is one byte wide and
-//!    left out when the bit is already set, are `inferred`.
+//!    left out when the bit is already set, are `inferred`. A page fault in the
+//!    table can end it at any access.
 //! 3. **Data segments** \[1, `MOV`]: a null selector loads and makes the
 //!    register unusable. The other checks, in order: table limit; a data
 //!    segment or readable code; the larger of `CPL` and `RPL` not above the
@@ -21,21 +22,27 @@
 //! 5. **Accessed bit** \[1, 5.1.1]: set in the table by a load that passes
 //!    every check. A null selector leaves the rest of the hidden part as it
 //!    was (`inferred`); nothing can use it.
+//! 6. **Virtual 8086 mode** \[1, 15.1]\[2, 4.5]: a load reads no table and
+//!    cannot fault. The base is the selector times 16. The limit of `FFFFh`,
+//!    the 16-bit size and the access rights of level 3 data come with every
+//!    load (`inferred`), whatever the register held before.
 //!
-//! Loads of `CS` belong to the far transfers and virtual 8086 mode has its own
-//! ticket.
+//! A task switch checks presence before the privilege levels (rule 7 of
+//! `execute/task.rs`). Loads of `CS` in protected mode belong to the far transfers.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
 
 use top_x86::Width;
 
-use super::{Checked, Execution, Exit};
+use super::{Checked, Effect, Execution, Exit, UNKNOWN};
 use crate::access::Fault;
-use crate::bus::{Bus, Purpose};
+use crate::bus::Bus;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{Mode, Seg, Segment};
+use crate::regs::{Mode, Seg, Segment, VIRTUAL_ACCESS};
 
 /// Accessed bit of a code or data segment, in the access byte.
 pub(super) const ACCESSED: u8 = 1;
@@ -51,6 +58,20 @@ pub(super) fn names(exception: Exception, selector: Selector) -> Exit {
     })
 }
 
+/// Set the external bit in the error code of an exception, for an event that
+/// the program did not cause. The code of a page fault has other bits.
+pub(super) fn with_external(exit: Exit, external: bool) -> Exit {
+    match exit {
+        Exit::Fault(Fault { exception, code }) if exception != Exception::PageFault => {
+            Exit::Fault(Fault {
+                exception,
+                code: code | u16::from(external),
+            })
+        }
+        other => other,
+    }
+}
+
 impl<B: Bus> Execution<'_, '_, B> {
     /// Keep the bus for a sequence of descriptor accesses.
     pub(super) fn tables<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
@@ -63,24 +84,24 @@ impl<B: Bus> Execution<'_, '_, B> {
     /// Linear address and content of the table entry that a selector names,
     /// if it is inside its table. Entry 0 of the global table counts too: the
     /// caller refuses the null selector.
-    pub(super) fn descriptor(&mut self, selector: Selector) -> Option<(u32, Descriptor)> {
+    pub(super) fn descriptor(&mut self, selector: Selector) -> Checked<Option<(u32, Descriptor)>> {
         let r = &self.registers;
         let (base, limit) = if selector.local() {
             if r.ldtr.kind() != Kind::Ldt {
-                return None;
+                return Ok(None);
             }
             (r.ldtr.base, r.ldtr.limit)
         } else {
             (r.gdtr.base, r.gdtr.limit.into())
         };
         if !selector.within(limit) {
-            return None;
+            return Ok(None);
         }
         let entry = base.wrapping_add(selector.offset().into());
-        let low = self.port.read(entry, Width::Dword, Purpose::System);
+        let low = self.read_system(entry, Width::Dword)?;
         let high = entry.wrapping_add(4);
-        let high = self.port.read(high, Width::Dword, Purpose::System);
-        Some((entry, Descriptor { low, high }))
+        let high = self.read_system(high, Width::Dword)?;
+        Ok(Some((entry, Descriptor { low, high })))
     }
 
     /// Set bits in the access byte of a table entry. Returns the segment that
@@ -90,15 +111,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         (entry, descriptor): (u32, Descriptor),
         selector: Selector,
         bits: u8,
-    ) -> Segment {
+    ) -> Checked<Segment> {
         let mut segment = descriptor.segment(selector);
         if segment.access & bits != bits {
             segment.access |= bits;
             let at = entry.wrapping_add(ACCESS_BYTE);
             let access = segment.access.into();
-            self.port.write(at, access, Width::Byte, Purpose::System);
+            self.write_system(at, access, Width::Byte)?;
         }
-        segment
+        Ok(segment)
     }
 
     /// Whether the running code may use a descriptor through a selector.
@@ -121,7 +142,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             Mode::Protected if seg != Seg::Cs => {
                 self.tables(|this| this.protected_segment(seg, Selector(selector)))
             }
-            Mode::Protected | Mode::Virtual8086 => Err(Exit::Missing),
+            Mode::Protected => Err(UNKNOWN),
+            Mode::Virtual8086 => Ok(Segment::real(selector, VIRTUAL_ACCESS)),
         }
     }
 
@@ -137,31 +159,37 @@ impl<B: Bus> Execution<'_, '_, B> {
             segment.access = 0;
             return Ok(segment);
         }
-        let Some((entry, descriptor)) = self.descriptor(selector) else {
+        let Some((entry, descriptor)) = self.descriptor(selector)? else {
             return Err(invalid);
         };
         let level = self.registers.cpl();
-        let (allowed, absent) = if stack {
+        let (suitable, permitted, absent) = if stack {
             let writable = matches!(descriptor.kind(), Kind::Data { writable: true, .. });
             let same = selector.rpl() == level && descriptor.dpl() == level;
-            (writable && same, Exception::Stack)
+            (writable, same, Exception::Stack)
         } else {
             let readable = matches!(
                 descriptor.kind(),
                 Kind::Data { .. } | Kind::Code { readable: true, .. }
             );
             (
-                readable && self.visible(selector, descriptor),
+                readable,
+                self.visible(selector, descriptor),
                 Exception::NotPresent,
             )
         };
-        if !allowed {
+        // In a new task presence comes before privilege.
+        let late = matches!(self.effect, Effect::TaskSwitch { .. }) && !descriptor.present();
+        if !suitable || !permitted && !late {
             return Err(invalid);
         }
         if !descriptor.present() {
             return Err(names(absent, selector));
         }
-        Ok(self.mark((entry, descriptor), selector, ACCESSED))
+        let segment = self.mark((entry, descriptor), selector, ACCESSED)?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
+        Ok(segment)
     }
 }
 

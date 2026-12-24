@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Two-level page tables \[1, sections 5.2 and 6.4]. Pure address and
 //! permission rules; the walk itself, with its bus cycles and the translation
-//! cache, belongs to the execution tickets.
+//! cache, is in [`crate::translate`].
 
 /// Entry bit: present.
 pub const PRESENT: u32 = 1 << 0;

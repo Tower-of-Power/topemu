@@ -14,6 +14,9 @@ workspace = true
 top-v30mz = { path = "../top-v30mz" }
 top-wswan = { path = "../top-wswan" }
 
+[dev-dependencies]
+sha1 = { version = "0.10", default-features = false }
+
 [package.metadata.top-arch]
 layer = "machine"
 deps = ["top-v30mz", "top-wswan"]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Magnavox Odyssey (1972) machine
 //!
-//! Used in: Magnavox Odyssey, model 1TL200 (board run BLAK, second run).
+//! Used in: Magnavox Odyssey, model 1TL200 (board runs BLAK and BK12).
 //!
 //! ## Overview
 //!
@@ -49,8 +49,9 @@
 //! 5. **The rifle sees light, not a position.** The caller supplies the
 //!    brightness in front of the barrel when the trigger is pulled. Which
 //!    stretch of time the cell integrates is U-4248.
-//! 6. **Only one board run starts.** The other runs have no parameters yet
-//!    and are refused with [`LaunchError::RunNotCharacterised`] (U-4249).
+//! 6. **A 50 Hz unit does not start.** No schematic of one was found, so it
+//!    has no parameters and is refused with
+//!    [`LaunchError::RunNotCharacterised`] (U-4249).
 //!
 //! ## Not yet in this crate
 //!

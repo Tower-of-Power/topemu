@@ -3,6 +3,7 @@
 use super::super::Step;
 use super::super::bench::{Bench, STACK};
 use super::*;
+use crate::access::Fault;
 use crate::regs::{CF, CR0_PE, FLAGS_ONES, IF, IOPL};
 
 fn bench(code: &[u8], width: Width, big_stack: bool) -> Bench {

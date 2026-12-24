@@ -1573,6 +1573,28 @@ mod tests {
     }
 
     #[test]
+    fn a_palette_lock_arms_the_probe_until_it_is_released() {
+        use crate::PaletteEdit;
+        let mut session = boot(SMS, &[0x76], 1);
+        let edit = |locked| PaletteEdit::Set {
+            index: 0,
+            word: 3,
+            locked,
+        };
+        assert!(!session.probe().unwrap().armed());
+        // An edit that is not locked holds nothing.
+        session.edit_palette(edit(false)).unwrap();
+        assert!(!session.probe().unwrap().armed());
+
+        session.edit_palette(edit(true)).unwrap();
+        assert!(session.probe().unwrap().armed());
+        capture(&mut session, ExecutionPhase::Retained);
+        assert!(session.probe().unwrap().armed());
+        session.edit_palette(PaletteEdit::ResetLocks).unwrap();
+        assert!(!session.probe().unwrap().armed());
+    }
+
+    #[test]
     fn sms_palette_edits_and_locks_are_cleared_on_slot_load() {
         use crate::PaletteEdit;
         let mut session = boot(SMS, &[0x76], 1);

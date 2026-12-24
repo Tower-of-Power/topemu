@@ -169,6 +169,19 @@ copy of that hash from your local corpus or build commit
 `e6942030d25ffe3ba76c72b73a86da073ec857cc` with devkitARM, and update the
 manifest in a reviewed change.
 
+## WonderSwan test programs
+
+The [WonderSwan manifest](testroms/wswan.sha1) pins the processor and timing
+test programs that the `cpu_programs` integration test of
+`top-machine-wswan` runs. Its comment lines give each release page and the
+SHA-1 of the archive. Extract the archives into the directories the manifest
+names under `$TOP_CORPUS_DIR/testroms/wswan/`, then verify them from the
+TopEmu checkout. A missing program is skipped with a message.
+
+```sh
+(cd "$TOP_CORPUS_DIR/testroms/wswan" && sha1sum --strict -c -) < corpus/testroms/wswan.sha1
+```
+
 ## SNES SingleStepTests (`w65c816` and `spc700`)
 
 M-SNES pins two SingleStepTests vector repositories (both MIT-licensed). Vector
@@ -196,6 +209,26 @@ curl --fail --location --retry 3 \
   https://codeload.github.com/SingleStepTests/spc700/tar.gz/67d15f492b2740964abd4efd1229e0ec9c342228 \
   | tar -xz -C "$TOP_CORPUS_DIR/singlestep/spc700" --strip-components=1
 (cd "$TOP_CORPUS_DIR/singlestep/spc700" && sha256sum --strict -c --quiet - < "$REPO/corpus/singlestep/spc700.sha256")
+```
+
+## NEC V20 instruction vectors
+
+The `v30mz_v20` integration test of `top-vectors` runs the instructions the
+V30MZ shares with the V20 against the MIT-licensed [SingleStepTests/v20 set at
+`ac81c1125c0450da88b5bb420f015584afee58c9`](https://github.com/SingleStepTests/v20/tree/ac81c1125c0450da88b5bb420f015584afee58c9),
+captured from a V20. It reads the compressed binary files directly (360 files,
+about 560 MiB) and skips if they are absent. The test source lists what is
+masked or left out. The first thousand cases of each file run by default;
+`TOP_V20_CASES=10000` runs them all. Fetch and verify the files from the
+repository root (`REPO`):
+
+```sh
+mkdir -p "$TOP_CORPUS_DIR/singlestep/v20/v1_native_binary"
+cd "$TOP_CORPUS_DIR/singlestep/v20"
+sed -n 's/^[0-9a-f]*  //p' "$REPO/corpus/singlestep/v20.sha256" \
+  | xargs -P 8 -I{} curl --fail --location --retry 3 --silent --output {} \
+    https://raw.githubusercontent.com/SingleStepTests/v20/ac81c1125c0450da88b5bb420f015584afee58c9/{}
+sha256sum --strict -c --quiet "$REPO/corpus/singlestep/v20.sha256"
 ```
 
 ## HuC6280 instruction vectors

@@ -5,7 +5,7 @@ use super::super::{Port, Step, step};
 use super::*;
 use crate::bus::{Purpose, Reply};
 use crate::exception::Exception;
-use crate::regs::{CR0_PE, Registers};
+use crate::regs::Registers;
 use top_x86::CF;
 
 #[test]
@@ -286,22 +286,6 @@ fn control_transfer_faults_leave_registers_and_unwritten_slots_alone() {
     }
 }
 
-#[test]
-fn protected_far_transfers_report_missing_before_any_write() {
-    for code in [
-        &[0x9a, 0, 3, 0, 4][..],
-        &[0xea, 0, 3, 0, 4][..],
-        &[0xcb][..],
-    ] {
-        let mut b = Bench::new(code);
-        b.r.cr0 |= CR0_PE;
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
-        assert_eq!(b.r, before);
-        assert_eq!(b.peek(STACK, 0xffc, Width::Dword), 0);
-    }
-}
-
 struct ResetBus;
 
 impl Bus for ResetBus {
@@ -344,7 +328,12 @@ impl Bus for ResetBus {
 fn far_jump_from_reset_replaces_the_reset_base() {
     let mut registers = Registers::reset();
     assert_eq!(
-        step(&mut registers, &mut Port::new(&mut ResetBus)).0,
+        step(
+            &mut registers,
+            &mut crate::translate::Tlb::new(),
+            &mut Port::new(&mut ResetBus)
+        )
+        .0,
         Step::Done
     );
     assert_eq!(registers.seg[Seg::Cs as usize].selector, 0xf000);

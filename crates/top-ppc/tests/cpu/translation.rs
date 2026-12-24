@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exceptions, block translation, and the software-loaded TLBs.
 
-use top_ppc::exception::{ProgramCause, TlbMiss, program, tlb_miss};
+use top_ppc::exception::{ProgramCause, TlbMiss, machine_check, program, tlb_miss};
 use top_ppc::mmu::{
     PTE_C, PTE_R, Permission, bat_lookup, compare_word, page_permission, primary_hash, pteg_address,
 };
@@ -16,11 +16,10 @@ fn every_exception_enters_its_vector() {
         Exception::TlbMiss(TlbMiss {
             instruction,
             store,
-            key: true,
             way: true,
         })
     };
-    let marks = tlb_miss::KEY | tlb_miss::WAY | 0x5000_0000;
+    let marks = tlb_miss::WAY | 0x5000_0000;
     let program_cause = Exception::Program(ProgramCause::Illegal);
     let isi = Exception::Isi { srr1: 0x0800_0000 };
     let dsi = Exception::Dsi {
@@ -31,7 +30,7 @@ fn every_exception_enters_its_vector() {
     let next = msr::ME | msr::IP;
     for (exception, vector, cause, state) in [
         (Exception::SystemReset, 0x100, 0, next),
-        (Exception::MachineCheck, 0x200, 0, msr::IP),
+        (Exception::MachineCheck, 0x200, machine_check::TEA, msr::IP),
         (dsi, 0x300, 0, next),
         (isi, 0x400, 0x0800_0000, next),
         (Exception::External, 0x500, 0, next),
@@ -170,26 +169,24 @@ fn paged() -> Machine {
 
 #[test]
 fn a_miss_reports_what_the_handler_needs() {
-    let miss = |store, key| {
+    let miss = |store| {
         Step::Exception(Exception::TlbMiss(TlbMiss {
             instruction: false,
             store,
-            key,
             way: false,
         }))
     };
     let mut m = paged();
-    assert_eq!(m.step(d(32, 3, 4, 0)), miss(false, false));
+    assert_eq!(m.step(d(32, 3, 4, 0)), miss(false));
     assert_eq!((m.cpu.reg.pc, m.cpu.reg.srr0), (0x1100, CODE));
     assert_eq!(m.cpu.reg.dmiss, EA);
     assert_eq!(m.cpu.reg.dcmp, compare_word(VSID, EA));
     let hash = primary_hash(VSID, EA);
     assert_eq!(m.cpu.reg.hash1, pteg_address(TABLE, hash));
     assert_eq!(m.cpu.reg.hash2, pteg_address(TABLE, !hash & 0x7_FFFF));
-    // Kp applies in user state.
     let mut m = paged();
     m.cpu.reg.set_msr(msr::ME | msr::DR | msr::PR);
-    assert_eq!(m.step(d(36, 3, 4, 0)), miss(true, true));
+    assert_eq!(m.step(d(36, 3, 4, 0)), miss(true));
     assert_eq!(m.cpu.reg.pc, 0x1200);
     // An instruction fetch has its own registers.
     let mut m = paged();
@@ -297,4 +294,14 @@ fn protected_pages_raise_the_data_access_exception() {
     assert_eq!(m.step(d(36, 3, 4, 0)), Step::Exception(dsi));
     assert_eq!((m.cpu.reg.dar, m.cpu.reg.dsisr), (EA, dsisr));
     assert_eq!(m.cpu.reg.pc, 0x300);
+    // Kp applies in user state, Ks in supervisor state.
+    let mut m = paged();
+    m.cpu
+        .dtlb
+        .load(EA, false, compare_word(VSID, EA), 0x3000 | PTE_R);
+    m.run(d(32, 3, 4, 0));
+    m.cpu.reg.set_msr(msr::ME | msr::DR | msr::PR);
+    let dsisr = 0x0800_0000;
+    let dsi = Exception::Dsi { dar: EA, dsisr };
+    assert_eq!(m.step(d(32, 3, 4, 0)), Step::Exception(dsi));
 }

@@ -23,25 +23,24 @@
 //! 1. **Interrupts.** The board units and the video chip present five
 //!    request lines; the highest level goes to the processor's interrupt
 //!    input before every processor phase.
-//! 2. **Bus beats are applied at the request**, with no wait states. The
-//!    waits of WCR and the per-region access times are U-4121.
+//! 2. **Bus beats are applied at the request.** The parts first run for the
+//!    clocks that [`bus::wait_clocks`] gives for the region and WCR. They are
+//!    zero in this revision: the reference emulator charges the 16-bit bus
+//!    counts of the processor and no waits, and nobody has measured a console
+//!    (U-4121).
 //! 3. **The I/O space** of the processor is routed like memory: the board
 //!    has one address space.
 //! 4. **Byte access to the video chip.** A byte read takes its lane of
 //!    the halfword. A byte write to chip memory changes one byte. A byte
 //!    write to a chip register reaches both lanes (`top_vip`, behaviour 7).
-//!    The chip then takes 16 bits of the processor register, and `top-v810`
-//!    hands out 8 of them, so the high half is zero here (plan K5).
+//!    The chip then takes 16 bits of the processor register, which
+//!    `top_v810::Core::store_register` gives.
 //! 5. **Board registers** answer on the lowest byte lane of their
 //!    four-byte slot; the other lanes read zero. The documentation calls
 //!    their value undefined; zero is the project choice.
 //!
 //! ## What is not written yet
 //!
-//! - The processor profile. `top-v810` is the PC-FX profile today: its
-//!   identification register and the six instructions this console adds
-//!   are missing (plan K5, tickets VB-CPU1 and VB-CPU2). Until then this
-//!   machine cannot run console software.
 //! - The picture as a kernel output (plan D3, K1, K2; ticket VB-MACH2).
 //!   The machine hands out the columns and the sound samples of the chips
 //!   through [`machine::Output`].

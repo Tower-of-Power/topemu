@@ -9,8 +9,8 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4861 — CD block periodic report
 
-- **Question** — How often is the periodic report written while the drive is paused, playing, seeking and scanning? Does it overwrite a command response the host has not read yet, and which interrupt factor accompanies it?
+- **Question** — What is the exact interval of the periodic report while the drive is paused, seeks, scans or stands still, and at which point of a sector does the report come while it plays?
 - **Why it matters** — Software reads the drive position from the registers without sending a command and expects it to advance at the drive's rate.
-- **What the references say** — The CD Communication Interface manual describes the periodic report and its flag (official) without the period per state (unknown).
-- **How it could be settled** — Plan ticket R-10 for the reference emulator's model; a console program that logs the registers against the SH-2 timers in each drive state.
-- **Current implementation choice** — The crate can compose the report words and never writes them by itself yet (plan ticket CDB-04).
+- **What the references say** — A correction to page 31 of the CD Communication Interface manual in the technical bulletins (June 2, 1995) gives 13.3 ms at standard speed, 6.7 ms at double speed and 16.7 ms or less otherwise, and says that the report is not updated between a command and the read of its answer (official). The reference emulator uses 16.57 ms outside play (reading).
+- **How it could be settled** — A console program that logs the registers and the SCDQ factor against the SH-2 timers in each drive state.
+- **Current implementation choice** — One sector time during play and 16.57 ms otherwise. A read of CR4 counts as the read of the answer. The report runs on its own clock until the drive model exists (plan ticket CDB-05).

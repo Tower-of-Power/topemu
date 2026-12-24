@@ -8,9 +8,9 @@ use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use super::{Machine, Profile, S32xCd, ids};
 use crate::exec::{
-    BoundaryHistory, DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties_by,
+    DebugHistory, Hit, JointReceipts, Pass, Receipt, RunMark, flatten, site_order, take_ties_by,
 };
-use crate::md::MdPass;
+use crate::md::{MdPass, OWNER_KEY};
 use crate::{
     Composition, Exec, Execution, Inspect, Observer, Rewind, RuleMatch, RunFault, RunOutcome,
     StopSite, System,
@@ -25,7 +25,7 @@ enum Fault {
 
 struct Scan<R> {
     hits: Vec<Hit<Matches<R>>>,
-    receipts: BoundaryHistory,
+    receipts: JointReceipts,
     fault: Option<(Time, Fault)>,
     ceiling: Time,
 }
@@ -64,16 +64,16 @@ impl System<S32xCd> {
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {
         use crate::MasterSlot;
         let m = &self.machine.sys;
-        let live = self.receipts.epoch == self.debug_epoch;
+        let receipts = self.joint_receipts();
         if sub {
-            let owed = live && self.receipts.cd.boundaries[0][0].is_some();
+            let owed = receipts.second_instruction_end_announced(0);
             (
                 m.expansion.island.debug_sub_registers(),
                 m.expansion.island.debug_sub_pc(owed),
                 m.expansion.island.debug_raw_sub_pc(),
             )
         } else {
-            let owed = live && self.receipts.boundaries[0].is_some();
+            let owed = receipts.reference().instruction_end_announced(0);
             (
                 m.md.main_registers(),
                 m.md.debug_md_pc(MasterSlot::M68000, owed),
@@ -86,7 +86,7 @@ impl System<S32xCd> {
     #[must_use]
     pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
         let md = &self.machine.sys.md;
-        let owed = self.receipts.epoch == self.debug_epoch && self.receipts.boundaries[2].is_some();
+        let owed = self.receipts().instruction_end_announced(1);
         (
             md.sound_registers(),
             md.debug_md_pc(crate::MasterSlot::Z80, owed),
@@ -219,7 +219,6 @@ impl System<S32xCd> {
                 exec.resume.clear();
             }
         }
-        self.validate_receipts();
         let entry = RunMark::take(exec);
         let md_from = t.align_up(&crate::mcd::MD, from);
         self.machine.sys.slot.island.begin_capture(md_from);
@@ -267,7 +266,7 @@ impl System<S32xCd> {
     {
         let from = self.cut();
         let t = self.machine.sys.config.cd.timebase();
-        let entry_receipts = self.receipts;
+        let entry_receipts = self.joint_receipts();
         let mut announced = matching_receipts(exec, &entry_receipts, from, target, t);
         entry.restore(exec);
         let ceiling = exec
@@ -343,7 +342,10 @@ impl System<S32xCd> {
             cut,
             admissions: self.debug_admissions,
         });
-        self.receipts = retained.receipts;
+        let published = self
+            .access(&OWNER_KEY)
+            .accept_joint_receipts(&retained.receipts);
+        assert!(published, "receipts of the published cut");
         let stops = ordered_stops(ties, self.machine.sys.md.reverse_rank(), |hit| {
             if needs_activity(t, hit, from, cut)
                 && let SourceId::Master(id) = hit.source
@@ -368,7 +370,7 @@ impl System<S32xCd> {
         &mut self,
         exec: &mut Inspect<O>,
         equality: &mut Slot<Machine>,
-        receipts: &BoundaryHistory,
+        receipts: &JointReceipts,
     ) -> Result<Option<Scan<R>>, StateError>
     where
         O: Observer<Reason = Matches<R>> + Rewind,
@@ -469,7 +471,7 @@ pub(crate) fn after_instant(t: DomainTimebase, at: Time) -> Option<Time> {
 
 pub(crate) fn matching_receipts<O, R>(
     exec: &mut Inspect<O>,
-    receipts: &BoundaryHistory,
+    receipts: &JointReceipts,
     from: Time,
     target: Time,
     t: DomainTimebase,
@@ -478,11 +480,8 @@ where
     O: Observer<Reason = Matches<R>>,
 {
     receipts
-        .boundaries
-        .iter()
-        .chain(receipts.cd.boundaries.iter().flatten())
-        .flatten()
-        .filter(|b| t.cmp(b.at, from).is_ge() && t.cmp(b.at, target).is_le())
+        .announcements()
+        .filter(|b| t.cmp(b.at(), from).is_ge() && t.cmp(b.at(), target).is_le())
         .filter_map(|b| {
             if !O::ENABLED {
                 return None;
@@ -506,7 +505,7 @@ fn scan<O, R>(
     from: Time,
     target: Time,
     pass: Pass,
-    receipts: &BoundaryHistory,
+    receipts: &JointReceipts,
 ) -> Scan<R>
 where
     O: Observer<Reason = Matches<R>> + Rewind,
@@ -516,17 +515,14 @@ where
     let md_target = t.align_up(&crate::mcd::MD, target);
     let mut run = Execution::new(exec, md_target, S32xCd::table(exec.table_kind()));
     run.install_cd(t, machine.sys.md.reverse_rank());
-    run.seed_cd(&receipts.cd, Some(from));
-    run.irq_at = receipts.irq_at;
-    run.pass = pass;
-    run.with_exact_matches();
+    run.bound_cd(from);
+    let mut run = run.with_joint_matches::<S32xCd, _>(md_from, pass, receipts);
     if O::RULE_EVENTS && pass != Pass::Ties {
         for fact in receipts
-            .boundaries
-            .iter()
-            .flatten()
-            .filter(|b| t.cmp(b.at, from).is_ge())
-            .filter_map(|b| b.handler_fact())
+            .reference()
+            .announcements()
+            .filter(|b| t.cmp(b.at(), from).is_ge())
+            .filter_map(Receipt::handler_fact)
         {
             run.exec.obs.md_announced_handler(&fact);
         }
@@ -568,13 +564,16 @@ where
         );
         ceiling = earlier(t, ceiling, observed);
     }
-    let mut receipts = *receipts;
+    let mut report = run.finish_joint();
+    let mut receipts = receipts.clone();
     if advanced {
-        receipts.retain_exact(&run, target);
+        let accepted =
+            receipts.accept::<S32xCd>(&machine.sys, &report.pass.receipts, &report.second, target);
+        assert!(accepted, "a pass announces on the joint timeline");
     }
-    run.requests.retain(|hit| !hit.reason.is_empty());
+    report.pass.hits.retain(|hit| !hit.reason.is_empty());
     Scan {
-        hits: run.requests,
+        hits: report.pass.hits,
         receipts,
         fault,
         ceiling,

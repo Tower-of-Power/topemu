@@ -26,9 +26,9 @@
 //! - catch-up of video and sound to the clock offset of each access (plan
 //!   decision D3): the `clock` argument of the bus is received and not yet
 //!   used;
-//! - the sound output, the sound DMA unit and the serial port, whose ports
-//!   fall through to the raw register file below, and the cartridge EEPROM,
-//!   clock and flash, whose ports read as open bus;
+//! - the sound output and the sound DMA unit, whose ports fall through to the
+//!   raw register file below, the other end of the serial cable, and the
+//!   cartridge EEPROM, clock and flash, whose ports read as open bus;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
 //!   processor is left at its reset state.
 //!
@@ -78,6 +78,9 @@
 //!    array starts erased, all ones: the content a unit leaves the factory
 //!    with, and the owner data the boot ROM writes, are not reproduced, and
 //!    nothing persists it yet (plan ticket EEP1 and kernel gap 4).
+//! 8. **Serial port.** A byte takes ten bits of the selected speed, counted
+//!    at the end of each processor step. The send interrupt holds while the
+//!    port is on and its buffer is empty (`top_wswan::serial`, U-4378).
 //!
 //! ## Known unknowns
 //!
@@ -85,6 +88,7 @@
 //! - U-4364: effect of the frame length registers.
 //! - U-4375: internal EEPROM busy time and write enable at power-on.
 //! - U-4376: open-bus values outside the documented case.
+//! - U-4378: serial buffer behaviour at the edges.
 
 #![no_std]
 #![forbid(unsafe_code)]

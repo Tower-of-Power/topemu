@@ -2,7 +2,7 @@
 
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{
-    av::{FrameSink, GbApuSample, PcmBatch, PixelCode, Span},
+    av::{FrameSink, GbApuSample, PcmBatch, PixelCode, Span, ViewId},
     gb::{ApuInspection, GbRetain},
 };
 use top_host_api::{
@@ -176,6 +176,10 @@ impl<S: FrameSink> FrameSink for ApuTap<'_, S> {
         self.sink.span(span, codes);
     }
 
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.sink.view_span(view, origin, span, codes);
+    }
+
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.sink.pcm(batch);
     }
@@ -276,5 +280,16 @@ impl MonitorFilter {
             let pcm = (filtered + FRACTION / 2).div_euclid(FRACTION);
             i16::try_from(pcm.clamp(i64::from(i16::MIN), i64::from(i16::MAX))).unwrap_or(0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApuTap;
+    use top_core::av::assert_forwards_views;
+
+    #[test]
+    fn the_tap_forwards_views() {
+        assert_forwards_views(|sink, produce| produce(&mut ApuTap::new(sink, None)));
     }
 }

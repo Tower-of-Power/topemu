@@ -202,26 +202,31 @@ impl Spg {
         }
     }
 
+    /// True during horizontal or vertical blanking (quirk 3).
+    #[must_use]
+    pub fn blank(&self, regs: &CoreRegs) -> bool {
+        let horizontal = SpgPair(regs.read(SPG_HBLANK));
+        let vertical = SpgPair(regs.read(SPG_VBLANK));
+        let frame_line = if SpgControl(regs.read(SPG_CONTROL)).interlace() {
+            2 * self.line + u32::from(self.field2)
+        } else {
+            self.line
+        };
+        in_window(self.clock, horizontal.low(), horizontal.high())
+            || in_window(frame_line, vertical.low(), vertical.high())
+    }
+
     /// The value of `SPG_STATUS`.
     #[must_use]
     pub fn status(&self, regs: &CoreRegs) -> u32 {
         let control = SpgControl(regs.read(SPG_CONTROL));
         let width = SpgWidth(regs.read(SPG_WIDTH));
-        let horizontal = SpgPair(regs.read(SPG_HBLANK));
-        let vertical = SpgPair(regs.read(SPG_VBLANK));
-        let frame_line = if control.interlace() {
-            2 * self.line + u32::from(self.field2)
-        } else {
-            self.line
-        };
-        let blank = in_window(self.clock, horizontal.low(), horizontal.high())
-            || in_window(frame_line, vertical.low(), vertical.high());
         let field2 = self.field2 || control.force_field2();
         let hsync = self.clock <= width.hsync();
         let vsync = self.line < width.vsync();
         (self.line & 0x3FF)
             | (u32::from(field2) << 10)
-            | (u32::from(blank) << 11)
+            | (u32::from(self.blank(regs)) << 11)
             | (u32::from(hsync) << 12)
             | (u32::from(vsync) << 13)
     }

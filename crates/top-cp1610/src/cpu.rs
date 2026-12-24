@@ -1,88 +1,98 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Instruction execution over phase-labelled machine cycles.
+//! Instruction execution, one phase-labelled machine cycle at a time.
 //!
-//! One call to [`Cpu::step`] runs one whole instruction (or one interrupt
-//! entry) and issues every machine cycle of it through [`Bus::cycle`], so the
-//! board sees each bus phase in order. A resumable per-cycle form is plan
-//! ticket A3.
+//! [`Cpu::cycle`] issues exactly one bus phase and returns. The position
+//! inside an instruction, an interrupt entry, a bus release or the reset
+//! sequence is part of the state, so a machine can stop between any two
+//! cycles (ADR-0050 §5). The phase sequences are lib.rs note 2.
 
 use top_state::StateError;
 
 use crate::{
     Alu, Bus, DECLE_MASK, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Lines, Mode, Op, PC, Phase, Registers,
-    SP, ShiftKind, Snapshot, Unary, decode, state::FLAGS_MASK,
+    SP, ShiftKind, Snapshot, Unary, decode,
+    state::{Activity, FLAGS_MASK, Micro},
 };
 
-/// What a step did.
+/// What the processor finished. Every event leaves it at an instruction
+/// boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Event {
     /// One instruction ran.
     Executed(Op),
     /// An interrupt was entered. `maskable` tells which request.
     Interrupt { maskable: bool },
-    /// The bus was requested after an interruptible instruction. No cycle
-    /// ran: the board owns the bus until it releases the request, then calls
-    /// [`Cpu::step`] again.
-    BusGranted,
+    /// A bus request ended and the processor has the bus back.
+    BusReturned,
     /// The processor is halted. One idle cycle ran.
     Halted,
+    /// The reset sequence ended.
+    Reset,
 }
 
-/// Result of [`Cpu::step`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct Step {
-    /// Machine cycles issued through the bus during this step.
-    pub cycles: u8,
-    pub event: Event,
-}
+/// Cycles of an instruction fetch.
+const FETCH: u8 = 4;
 
-/// Counts the machine cycles of one step.
-struct Cycles<'a, B: Bus> {
-    bus: &'a mut B,
-    count: u8,
-}
-
-impl<B: Bus> Cycles<'_, B> {
-    fn cycle(&mut self, phase: Phase, driven: u16) -> u16 {
-        self.count += 1;
-        self.bus.cycle(phase, driven)
-    }
-
-    fn idle(&mut self, cycles: u8) {
-        for _ in 0..cycles {
-            self.cycle(Phase::Nact, 0);
+/// Machine cycles of an instruction (lib.rs note 2). A branch that is not
+/// taken ends two cycles earlier.
+pub(crate) const fn length(op: Op, double: bool) -> u8 {
+    match op {
+        Op::Hlt | Op::Sdbd | Op::Eis | Op::Dis | Op::Tci | Op::Clrc | Op::Setc => FETCH,
+        Op::Jump => 12,
+        Op::Shift { twice, .. } => {
+            if twice {
+                8
+            } else {
+                6
+            }
         }
-    }
-
-    /// `BAR`, `NACT`, `DTB`: three cycles.
-    fn read(&mut self, address: u16) -> u16 {
-        self.cycle(Phase::Bar, address);
-        self.idle(1);
-        self.cycle(Phase::Dtb, 0)
-    }
-
-    /// `BAR`, `NACT`, `DW`, `DWS`: four cycles.
-    fn write(&mut self, address: u16, data: u16) {
-        self.cycle(Phase::Bar, address);
-        self.idle(1);
-        self.cycle(Phase::Dw, data);
-        self.cycle(Phase::Dws, data);
-    }
-
-    /// `BAR`, `NACT`, `ADAR`, `NACT`: the word at `address` becomes the
-    /// latched address. Four cycles.
-    fn direct(&mut self, address: u16) {
-        self.cycle(Phase::Bar, address);
-        self.idle(1);
-        self.cycle(Phase::Adar, 0);
-        self.idle(1);
+        Op::Register {
+            op: Alu::Mov,
+            dst: 6..,
+            ..
+        } => 7,
+        Op::Register { .. }
+        | Op::Single { .. }
+        | Op::Gswd { .. }
+        | Op::Nop
+        | Op::Sin
+        | Op::Rswd { .. } => 6,
+        Op::Branch { .. } => 9,
+        Op::Mvo { mode, .. } => match mode {
+            Mode::Direct => 11,
+            Mode::Indirect(_) => 9,
+        },
+        Op::Memory { mode, .. } => match mode {
+            Mode::Direct => 10,
+            Mode::Indirect(pointer) => {
+                let read = if double { 10 } else { 8 };
+                if pointer as usize == SP {
+                    read + STACK_IDLE
+                } else {
+                    read
+                }
+            }
+        },
     }
 }
 
-/// A CP1610 at an instruction boundary.
+/// Idle cycles before the read through the stack pointer.
+const STACK_IDLE: u8 = 3;
+/// Cycles of an interrupt entry.
+pub(crate) const ENTRY: u8 = 9;
+/// Cycles of the reset sequence.
+pub(crate) const RESET: u8 = 5;
+/// Idle cycles between the end of a bus request and the next boundary.
+pub(crate) const RESUME: u8 = 2;
+
+/// The processor, at any machine cycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Cpu {
     state: Snapshot,
+}
+
+fn idle<B: Bus>(bus: &mut B) {
+    bus.cycle(Phase::Nact, 0);
 }
 
 impl Cpu {
@@ -112,6 +122,13 @@ impl Cpu {
         self.state.halted
     }
 
+    /// Whether the next cycle starts an instruction, an interrupt entry or a
+    /// bus release.
+    #[must_use]
+    pub const fn at_boundary(&self) -> bool {
+        matches!(self.state.micro.activity, Activity::Boundary)
+    }
+
     /// The serializable state.
     #[must_use]
     pub const fn snapshot(&self) -> Snapshot {
@@ -128,60 +145,69 @@ impl Cpu {
         Ok(())
     }
 
-    /// Hardware reset: the board supplies the start address during `IAB`.
-    /// Returns the machine cycles used.
-    pub fn reset<B: Bus>(&mut self, bus: &mut B) -> u8 {
-        let mut cycles = Cycles { bus, count: 0 };
-        cycles.idle(1);
-        let start = cycles.cycle(Phase::Iab, 0);
-        cycles.idle(3);
+    /// Hardware reset. The next five cycles are the reset sequence, in which
+    /// the board supplies the start address during `IAB`.
+    pub fn reset(&mut self) {
         self.state = Snapshot::COLD;
-        self.state.registers.r[PC] = start;
-        cycles.count
+        self.state.micro.activity = Activity::Reset;
     }
 
-    /// Runs one instruction, one interrupt entry, or reports a bus grant.
+    /// Runs one machine cycle and issues its bus phase.
     ///
-    /// `lines` are the request levels at this instruction boundary.
-    pub fn step<B: Bus>(&mut self, bus: &mut B, lines: Lines) -> Step {
+    /// `lines` are the request levels at the start of this cycle. The result
+    /// is what this cycle finished, if anything.
+    pub fn cycle<B: Bus>(&mut self, bus: &mut B, lines: Lines) -> Option<Event> {
         self.latch_requests(lines);
-        let mut cycles = Cycles { bus, count: 0 };
-        if self.state.halted {
-            cycles.idle(1);
-            return Step {
-                cycles: cycles.count,
-                event: Event::Halted,
-            };
+        if self.at_boundary() {
+            if self.state.halted {
+                idle(bus);
+                return Some(Event::Halted);
+            }
+            self.state.micro.activity = self.next_activity(lines);
+            if self.state.micro.activity == Activity::Released {
+                bus.bus_granted();
+            }
         }
+        let event = match self.state.micro.activity {
+            Activity::Boundary | Activity::Instruction => self.instruction(bus),
+            Activity::Interrupt => self.enter_interrupt(bus, false),
+            Activity::MaskableInterrupt => self.enter_interrupt(bus, true),
+            Activity::Released => {
+                if lines.busrq {
+                    idle(bus);
+                    return None;
+                }
+                self.state.micro.activity = Activity::Resuming;
+                Self::resume(bus, self.state.micro.step)
+            }
+            Activity::Resuming => Self::resume(bus, self.state.micro.step),
+            Activity::Reset => self.reset_cycle(bus),
+        };
+        if event.is_some() {
+            self.state.micro = Micro::IDLE;
+        } else {
+            self.state.micro.step += 1;
+        }
+        event
+    }
+
+    /// What starts at an instruction boundary. Bus requests come first, then
+    /// the non-maskable request (lib.rs note 3).
+    fn next_activity(&mut self, lines: Lines) -> Activity {
         if self.state.interruptible {
             if lines.busrq {
-                return Step {
-                    cycles: 0,
-                    event: Event::BusGranted,
-                };
+                return Activity::Released;
             }
             if self.state.intr_pending {
                 self.state.intr_pending = false;
-                return self.enter_interrupt(&mut cycles, false);
+                return Activity::Interrupt;
             }
             if self.state.intrm_pending && self.state.registers.interrupt_enable {
                 self.state.intrm_pending = false;
-                return self.enter_interrupt(&mut cycles, true);
+                return Activity::MaskableInterrupt;
             }
         }
-        let pc = self.state.registers.r[PC];
-        let word = cycles.read(pc);
-        cycles.idle(1);
-        self.state.registers.r[PC] = pc.wrapping_add(1);
-        let op = decode(word);
-        // The double-byte latch covers exactly the instruction after `SDBD`.
-        let double = core::mem::take(&mut self.state.registers.double_byte);
-        self.execute(&mut cycles, op, double);
-        self.state.interruptible = op.interruptible();
-        Step {
-            cycles: cycles.count,
-            event: Event::Executed(op),
-        }
+        Activity::Instruction
     }
 
     /// Requests are latched on their asserting edge. A maskable request that
@@ -198,59 +224,146 @@ impl Cpu {
         self.state.seen = lines;
     }
 
-    /// Stores the return address through R6 and takes the new program
-    /// counter from the board, in nine cycles (lib.rs note 9).
-    fn enter_interrupt<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, maskable: bool) -> Step {
-        let stack = self.state.registers.r[SP];
-        let pc = self.state.registers.r[PC];
-        cycles.cycle(Phase::Intak, stack);
-        cycles.idle(1);
-        cycles.cycle(Phase::Dw, pc);
-        cycles.cycle(Phase::Dws, pc);
-        cycles.idle(1);
-        self.state.registers.r[SP] = stack.wrapping_add(1);
-        let vector = cycles.cycle(Phase::Iab, 0);
-        cycles.idle(3);
-        self.state.registers.r[PC] = vector;
-        // The first instruction of the handler runs before the next sample.
-        self.state.interruptible = false;
-        Step {
-            cycles: cycles.count,
-            event: Event::Interrupt { maskable },
-        }
+    fn resume<B: Bus>(bus: &mut B, step: u8) -> Option<Event> {
+        idle(bus);
+        (step + 1 >= RESUME).then_some(Event::BusReturned)
     }
 
-    fn execute<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, op: Op, double: bool) {
+    fn reset_cycle<B: Bus>(&mut self, bus: &mut B) -> Option<Event> {
+        let step = self.state.micro.step;
+        if step == 1 {
+            self.state.registers.r[PC] = bus.cycle(Phase::Iab, 0);
+        } else {
+            idle(bus);
+        }
+        (step + 1 == RESET).then_some(Event::Reset)
+    }
+
+    /// Stores the return address through R6 and takes the new program
+    /// counter from the board, in nine cycles (lib.rs note 9).
+    fn enter_interrupt<B: Bus>(&mut self, bus: &mut B, maskable: bool) -> Option<Event> {
+        let step = self.state.micro.step;
+        let registers = &mut self.state.registers;
+        match step {
+            0 => {
+                bus.cycle(Phase::Intak, registers.r[SP]);
+            }
+            2 => {
+                bus.cycle(Phase::Dw, registers.r[PC]);
+            }
+            3 => {
+                bus.cycle(Phase::Dws, registers.r[PC]);
+                registers.r[SP] = registers.r[SP].wrapping_add(1);
+            }
+            5 => registers.r[PC] = bus.cycle(Phase::Iab, 0),
+            _ => idle(bus),
+        }
+        if step + 1 < ENTRY {
+            return None;
+        }
+        // The first instruction of the handler runs before the next sample.
+        self.state.interruptible = false;
+        Some(Event::Interrupt { maskable })
+    }
+
+    fn instruction<B: Bus>(&mut self, bus: &mut B) -> Option<Event> {
+        let step = self.state.micro.step;
+        let op = decode(self.state.micro.word);
+        match step {
+            0 => {
+                bus.cycle(Phase::Bar, self.state.registers.r[PC]);
+                return None;
+            }
+            1 => {
+                idle(bus);
+                return None;
+            }
+            2 => {
+                self.state.micro.word = bus.cycle(Phase::Dtb, 0) & DECLE_MASK;
+                self.advance_pc();
+                return None;
+            }
+            3 => {
+                idle(bus);
+                // The double-byte latch covers exactly the instruction after
+                // `SDBD`.
+                let latch = &mut self.state.registers.double_byte;
+                self.state.micro.double = core::mem::take(latch);
+                self.control(op);
+            }
+            _ => {
+                if self.execute(bus, op, step - FETCH) {
+                    return Some(self.finish(op));
+                }
+            }
+        }
+        (step + 1 == length(op, self.state.micro.double)).then(|| self.finish(op))
+    }
+
+    fn finish(&mut self, op: Op) -> Event {
+        self.state.interruptible = op.interruptible();
+        Event::Executed(op)
+    }
+
+    fn advance_pc(&mut self) {
+        let pc = &mut self.state.registers.r[PC];
+        *pc = pc.wrapping_add(1);
+    }
+
+    /// The instructions that end with their fetch.
+    fn control(&mut self, op: Op) {
         let registers = &mut self.state.registers;
         match op {
             Op::Hlt => self.state.halted = true,
             Op::Sdbd => registers.double_byte = true,
             Op::Eis => registers.interrupt_enable = true,
             Op::Dis => registers.interrupt_enable = false,
-            // The pulse of TCI leaves the chip on a pin the Intellivision
-            // does not connect (U-4301).
-            Op::Tci => {}
             Op::Clrc => registers.set_flag(FLAG_C, false),
             Op::Setc => registers.set_flag(FLAG_C, true),
-            Op::Jump => self.jump(cycles),
-            Op::Single { op, reg } => {
-                self.single(op, reg);
-                cycles.idle(2);
+            // The pulse of TCI leaves the chip on a pin the Intellivision
+            // does not connect (U-4301).
+            _ => {}
+        }
+    }
+
+    /// Cycle `step` after the fetch. Returns true when the instruction ends
+    /// before its full length.
+    fn execute<B: Bus>(&mut self, bus: &mut B, op: Op, step: u8) -> bool {
+        match op {
+            Op::Jump => self.jump(bus, step),
+            Op::Branch {
+                condition,
+                external,
+                backward,
+            } => return self.branch(bus, step, condition, external, backward),
+            Op::Mvo { mode, reg } => self.store(bus, step, mode, reg),
+            Op::Memory { op, mode, reg } => {
+                if self.operand(bus, step, mode) {
+                    self.load(op, reg);
+                }
             }
+            _ => {
+                idle(bus);
+                if step == 0 {
+                    self.internal(op);
+                }
+            }
+        }
+        false
+    }
+
+    /// The operations on registers, which use no bus.
+    fn internal(&mut self, op: Op) {
+        let registers = &mut self.state.registers;
+        match op {
+            Op::Single { op, reg } => self.single(op, reg),
             Op::Gswd { reg } => {
                 registers.r[usize::from(reg)] = u16::from(registers.flags) * 0x0101;
-                cycles.idle(2);
             }
-            // SIN pulses an unconnected pin (U-4301).
-            Op::Nop | Op::Sin => cycles.idle(2),
             Op::Rswd { reg } => {
                 registers.flags = registers.r[usize::from(reg)].to_le_bytes()[0] & FLAGS_MASK;
-                cycles.idle(2);
             }
-            Op::Shift { kind, reg, twice } => {
-                self.shift(kind, reg, twice);
-                cycles.idle(if twice { 4 } else { 2 });
-            }
+            Op::Shift { kind, reg, twice } => self.shift(kind, reg, twice),
             Op::Register { op, src, dst } => {
                 let left = registers.r[usize::from(dst)];
                 let right = registers.r[usize::from(src)];
@@ -260,35 +373,46 @@ impl Cpu {
                 } else {
                     self.alu(op, dst, left, right);
                 }
-                cycles.idle(if op == Alu::Mov && dst >= 6 { 3 } else { 2 });
             }
-            Op::Branch {
-                condition,
-                external,
-                backward,
-            } => self.branch(cycles, condition, external, backward),
-            Op::Mvo { mode, reg } => self.store(cycles, mode, reg),
-            Op::Memory { op, mode, reg } => {
-                let right = self.operand(cycles, mode, double);
-                let registers = &mut self.state.registers;
-                if op == Alu::Mov {
-                    registers.r[usize::from(reg)] = right;
-                } else {
-                    let left = registers.r[usize::from(reg)];
-                    self.alu(op, reg, left, right);
-                }
-            }
+            // SIN pulses an unconnected pin (U-4301).
+            _ => {}
         }
     }
 
-    /// The jump group: two more decles, twelve cycles in all (lib.rs note 7).
-    fn jump<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>) {
+    fn load(&mut self, op: Alu, reg: u8) {
+        let right = self.state.micro.operand;
         let registers = &mut self.state.registers;
-        let pc = registers.r[PC];
-        let first = cycles.read(pc) & DECLE_MASK;
-        let second = cycles.read(pc.wrapping_add(1)) & DECLE_MASK;
-        cycles.idle(2);
-        let next = pc.wrapping_add(2);
+        if op == Alu::Mov {
+            registers.r[usize::from(reg)] = right;
+        } else {
+            let left = registers.r[usize::from(reg)];
+            self.alu(op, reg, left, right);
+        }
+    }
+
+    /// The jump group: two more decles, then two idle cycles (lib.rs note 7).
+    fn jump<B: Bus>(&mut self, bus: &mut B, step: u8) {
+        match step {
+            0 | 3 => {
+                bus.cycle(Phase::Bar, self.state.registers.r[PC]);
+            }
+            2 => {
+                self.state.micro.operand = bus.cycle(Phase::Dtb, 0) & DECLE_MASK;
+                self.advance_pc();
+            }
+            5 => {
+                let second = bus.cycle(Phase::Dtb, 0) & DECLE_MASK;
+                self.advance_pc();
+                self.take_jump(second);
+            }
+            _ => idle(bus),
+        }
+    }
+
+    fn take_jump(&mut self, second: u16) {
+        let first = self.state.micro.operand;
+        let registers = &mut self.state.registers;
+        let next = registers.r[PC];
         match (first >> 8) & 3 {
             0 => registers.r[4] = next,
             1 => registers.r[5] = next,
@@ -417,102 +541,162 @@ impl Cpu {
         base != (code & 8 != 0)
     }
 
+    /// Returns true when the branch is not taken, which ends it.
     fn branch<B: Bus>(
         &mut self,
-        cycles: &mut Cycles<'_, B>,
+        bus: &mut B,
+        step: u8,
         condition: u8,
         external: bool,
         backward: bool,
-    ) {
-        let pc = self.state.registers.r[PC];
-        let displacement = cycles.read(pc);
-        let next = pc.wrapping_add(1);
-        let taken = if external {
-            cycles.bus.external_condition(condition)
-        } else {
-            self.condition(condition)
-        };
-        self.state.registers.r[PC] = if taken {
-            cycles.idle(2);
-            next.wrapping_add(if backward {
-                !displacement
-            } else {
-                displacement
-            })
-        } else {
-            next
-        };
+    ) -> bool {
+        match step {
+            0 => {
+                bus.cycle(Phase::Bar, self.state.registers.r[PC]);
+            }
+            2 => {
+                let displacement = bus.cycle(Phase::Dtb, 0);
+                self.advance_pc();
+                let taken = if external {
+                    bus.external_condition(condition)
+                } else {
+                    self.condition(condition)
+                };
+                if !taken {
+                    return true;
+                }
+                let pc = &mut self.state.registers.r[PC];
+                *pc = pc.wrapping_add(if backward {
+                    !displacement
+                } else {
+                    displacement
+                });
+            }
+            _ => idle(bus),
+        }
+        false
     }
 
-    /// `MVO`: eleven cycles direct, nine otherwise. The stored value is the
-    /// register before any address increment.
-    fn store<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, mode: Mode, reg: u8) {
-        let registers = &mut self.state.registers;
-        let value = registers.r[usize::from(reg)];
-        match mode {
+    /// `MVO`. The stored value is the register before any address increment.
+    fn store<B: Bus>(&mut self, bus: &mut B, step: u8, mode: Mode, reg: u8) {
+        if step == 0 {
+            self.state.micro.operand = self.state.registers.r[usize::from(reg)];
+        }
+        let value = self.state.micro.operand;
+        let data = match mode {
             Mode::Direct => {
-                let pc = registers.r[PC];
-                cycles.direct(pc);
-                registers.r[PC] = pc.wrapping_add(1);
-                cycles.cycle(Phase::Dw, value);
-                cycles.cycle(Phase::Dws, value);
+                if step < 4 {
+                    self.direct(bus, step);
+                    return;
+                }
+                step - 4
             }
             Mode::Indirect(pointer) => {
-                let index = usize::from(pointer);
-                let address = registers.r[index];
-                cycles.write(address, value);
-                if pointer >= 4 {
-                    registers.r[index] = address.wrapping_add(1);
+                if step == 0 {
+                    let register = &mut self.state.registers.r[usize::from(pointer)];
+                    bus.cycle(Phase::Bar, *register);
+                    if pointer >= 4 {
+                        *register = register.wrapping_add(1);
+                    }
+                    return;
                 }
+                if step == 1 {
+                    idle(bus);
+                    return;
+                }
+                step - 2
             }
+        };
+        match data {
+            0 => {
+                bus.cycle(Phase::Dw, value);
+            }
+            1 => {
+                bus.cycle(Phase::Dws, value);
+            }
+            _ => idle(bus),
         }
-        cycles.idle(1);
+    }
+
+    /// `BAR`, `NACT`, `ADAR`, `NACT`: the word after the instruction becomes
+    /// the latched address.
+    fn direct<B: Bus>(&mut self, bus: &mut B, step: u8) {
+        match step {
+            0 => {
+                bus.cycle(Phase::Bar, self.state.registers.r[PC]);
+                self.advance_pc();
+            }
+            2 => {
+                bus.cycle(Phase::Adar, 0);
+            }
+            _ => idle(bus),
+        }
     }
 
     /// Reads the memory operand of `MVI`, `ADD`, `SUB`, `CMP`, `AND`, `XOR`.
-    fn operand<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, mode: Mode, double: bool) -> u16 {
+    /// Returns true in the cycle that completes it.
+    fn operand<B: Bus>(&mut self, bus: &mut B, step: u8, mode: Mode) -> bool {
         match mode {
             // The double-byte latch has no documented effect on direct mode:
             // it is ignored here (U-4301).
-            Mode::Direct => {
-                let registers = &mut self.state.registers;
-                let pc = registers.r[PC];
-                cycles.direct(pc);
-                registers.r[PC] = pc.wrapping_add(1);
-                let value = cycles.cycle(Phase::Dtb, 0);
-                cycles.idle(1);
-                value
-            }
+            Mode::Direct => match step {
+                0..=3 => self.direct(bus, step),
+                4 => {
+                    self.state.micro.operand = bus.cycle(Phase::Dtb, 0);
+                    return true;
+                }
+                _ => idle(bus),
+            },
             Mode::Indirect(pointer) => {
+                let mut step = step;
                 if usize::from(pointer) == SP {
-                    let registers = &mut self.state.registers;
-                    registers.r[SP] = registers.r[SP].wrapping_sub(1);
-                    cycles.idle(3);
+                    if step < STACK_IDLE {
+                        idle(bus);
+                        if step == 0 {
+                            let stack = &mut self.state.registers.r[SP];
+                            *stack = stack.wrapping_sub(1);
+                        }
+                        return false;
+                    }
+                    step -= STACK_IDLE;
                 }
-                if double {
-                    // Through R1..R3 and R6 both reads use the same address
-                    // (lib.rs note 6; R6 is U-4301).
-                    let low = self.indirect(cycles, pointer) & 0x00ff;
-                    let high = self.indirect(cycles, pointer) & 0x00ff;
-                    (high << 8) | low
-                } else {
-                    let value = self.indirect(cycles, pointer);
-                    cycles.idle(1);
-                    value
-                }
+                return self.indirect(bus, step, pointer);
             }
         }
+        false
     }
 
-    fn indirect<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, pointer: u8) -> u16 {
-        let index = usize::from(pointer);
-        let registers = &mut self.state.registers;
-        let address = registers.r[index];
-        let value = cycles.read(address);
-        if matches!(pointer, 4 | 5 | 7) {
-            registers.r[index] = address.wrapping_add(1);
+    /// Through R1..R3 and R6 both reads of a double-byte operand use the
+    /// same address (lib.rs note 6; R6 is U-4301).
+    fn indirect<B: Bus>(&mut self, bus: &mut B, step: u8, pointer: u8) -> bool {
+        let double = self.state.micro.double;
+        let register = &mut self.state.registers.r[usize::from(pointer)];
+        match step {
+            0 => {
+                bus.cycle(Phase::Bar, *register);
+            }
+            3 if double => {
+                bus.cycle(Phase::Bar, *register);
+            }
+            2 | 5 => {
+                let value = bus.cycle(Phase::Dtb, 0);
+                if matches!(pointer, 4 | 5 | 7) {
+                    *register = register.wrapping_add(1);
+                }
+                let operand = &mut self.state.micro.operand;
+                if !double {
+                    *operand = value;
+                    return true;
+                }
+                if step == 5 {
+                    *operand |= (value & 0x00ff) << 8;
+                    return true;
+                }
+                *operand = value & 0x00ff;
+            }
+            _ => idle(bus),
         }
-        value
+        false
     }
 }
 

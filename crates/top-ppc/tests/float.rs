@@ -251,7 +251,8 @@ fn conversions_to_integer_saturate() {
         for (extended, expected) in [(14, nearest), (15, truncated)] {
             let mut m = Machine::new(0).operands(0, operand, 0);
             m.run(status(3, 0, 5, extended));
-            assert_eq!(m.cpu.reg.fpr[3] as u32, expected, "{operand:016x}");
+            let value = 0xFFF8_0000_0000_0000 | expected;
+            assert_eq!(m.cpu.reg.fpr[3], value, "{operand:016x}");
         }
     }
     let mut m = Machine::new(f::VE).operands(0, SNAN, 0);
@@ -319,7 +320,8 @@ fn status_register_moves() {
     assert_ne!(m.cpu.reg.fpscr & f::FEX, 0);
     // mffs. copies the register and puts its first field in CR1.
     m.run(status(3, 0, 0, 583) | 1);
-    assert_eq!(m.cpu.reg.fpr[3] as u32, m.cpu.reg.fpscr);
+    let copy = 0xFFF8_0000_0000_0000 | u64::from(m.cpu.reg.fpscr);
+    assert_eq!(m.cpu.reg.fpr[3], copy);
     assert_eq!(m.cpu.reg.cr, 0b1100 << 24);
     // mcrfs cr0,1 copies UX ZX XX VXSNAN and clears them; FX stays.
     m.run(status(0, 1 << 2, 0, 64));
@@ -381,4 +383,25 @@ fn estimates_are_not_guessed() {
     ] {
         assert_eq!(Machine::new(0).step(word), Step::Unimplemented(op));
     }
+}
+
+/// `FPSCR[NI]`: a denormal result becomes a zero of the same sign.
+#[test]
+fn the_non_ieee_mode_has_no_denormal_results() {
+    let power = |n: i64| ((n + 1023) as u64) << 52;
+    let zero = 0b00010 << 12;
+    let minus_zero = 0b10010 << 12;
+    for (sign, class) in [(0, zero), (SIGN, minus_zero)] {
+        // Double: 2^-1000 * 2^-40. Single: 2^-100 * 2^-30.
+        for (opcode, a, c) in [(63, -1000, -40), (59, -100, -30)] {
+            let operands = [power(a) | sign, 0, power(c)];
+            let (value, fpscr) = result(opcode, 25, f::NI, operands);
+            assert_eq!(value, sign);
+            assert_eq!(fpscr & f::FPRF, class);
+            let (value, _) = result(opcode, 25, 0, operands);
+            assert_ne!(value, sign);
+        }
+    }
+    // Normal results are not touched.
+    assert_eq!(result(63, 21, f::NI, [ONE, ONE, 0]).0, TWO);
 }
