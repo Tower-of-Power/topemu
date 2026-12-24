@@ -20,10 +20,11 @@
 //! interfaces, the interrupt controller, the PIF command bits and the CIC
 //! seeds. Behaviour is plan group IO (`docs/research/n64/plan.md`).
 //!
-//! Evidence labels: `doc-verified` means read in the cited page on
-//! 2026-12-23; `doc-recalled` means stated from knowledge of the cited page
-//! and re-read by the matching R-SPEC ticket; `derived` is arithmetic on
-//! verified values. Nothing here was taken from an emulator.
+//! Evidence labels: `hardware-verified` means an expected result of \[7],
+//! whose author ran it on consoles; `doc-verified` means read in the cited
+//! page on 2026-12-23 or 2026-12-24; `doc-recalled` means stated from
+//! knowledge of the cited page and re-read by the matching R-SPEC ticket;
+//! `derived` is arithmetic on verified values.
 //!
 //! # Register / port map
 //!
@@ -62,7 +63,7 @@
 //!    boards and 11.2 on PAL boards (`doc-verified` \[3], "Derivation of
 //!    numbers"), which gives the rationals in [`clock`] (`derived`).
 //! 3. Six RCP interrupt sources are latched in the MIPS interface, masked,
-//!    and merged into one processor interrupt line (`doc-recalled` \[1]). See
+//!    and merged into one processor interrupt line (`doc-verified` \[1]). See
 //!    [`mi::Mi`].
 //! 4. The audio interrupt is raised when a buffer starts playing, not when
 //!    it ends (`doc-verified` \[4]).
@@ -96,6 +97,9 @@
 //!    <https://n64brew.dev/wiki/Peripheral_Interface>.
 //! 6. N64brew wiki, *PIF-NUS* and *CIC-NUS*,
 //!    <https://n64brew.dev/wiki/PIF-NUS>, <https://n64brew.dev/wiki/CIC-NUS>.
+//! 7. n64-systemtest, a test ROM run on consoles by its author (MIT),
+//!    <https://github.com/lemmy-64/n64-systemtest>, commit
+//!    `196f5421173220eb2f63a7a99c64795dc0ea0698`.
 
 #![no_std]
 #![forbid(unsafe_code)]

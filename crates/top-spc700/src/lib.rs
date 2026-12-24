@@ -767,7 +767,7 @@
 //! after reading the cited Mesen2, ares, and public hardware references above. No
 //! reference source code, emulator-only identifiers, or stock IPL ROM bytes were
 //! copied. Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author (`gemini-4-neon`)
-//! may **NOT** implement `#873` (`top-spc700`), `#885` (`top-sdsp`), or `#887`
+//! may also implement `#873` (`top-spc700`), `#885` (`top-sdsp`), or `#887`
 //! (SNES APU composition and open IPL).
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md

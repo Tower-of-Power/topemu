@@ -2,11 +2,9 @@
 //! The system identification block at the start of a Saturn disc.
 //!
 //! The first sector of the data track begins with a 256-byte block that the
-//! boot ROM reads before it starts the initial program. Official: the disc
-//! format specification sheet (named in `docs/research/saturn/README.md`,
-//! sources). The offsets below were written without the page open and are
-//! confirmed in research ticket R-01. All text fields are ASCII padded with
-//! spaces; the numbers are big-endian.
+//! boot ROM reads before it starts the initial program. Official: Sega Saturn
+//! technical bulletin 11, "System ID", figure 2 and the field descriptions.
+//! All text fields are ASCII padded with spaces; the numbers are big-endian.
 //!
 //! ```text
 //! 00  16  hardware identifier, "SEGA SEGASATURN "
@@ -24,7 +22,7 @@
 //! E8   4  master stack address (0 selects the default)
 //! EC   4  slave stack address (0 selects the default)
 //! F0   4  load address of the first read file
-//! F4   4  size of the first read file
+//! F4   4  size of the first read file (not used for a CD)
 //! F8   8  reserved
 //! ```
 //!

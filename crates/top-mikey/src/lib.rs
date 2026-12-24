@@ -1028,9 +1028,9 @@
 //! research author inspected Gearlynx (`29d44b80`), `lynx-tests` (`a920f011` /
 //! `b583dc43`), Felix (`f5a9cda3`), Holani (`7871f5cc`), MAME (`043dda96`),
 //! and period Epyx/Atari Lynx hardware documentation to write this
-//! specification in our own words. A separate clean-room Stage 2 agent will
-//! implement `top-mikey` solely from this header, the M-LYNX ADR, and tests,
-//! without opening any reference emulator source code or running the oracle.
+//! specification in our own words. Stage 2 implements `top-mikey` from this
+//! header, the M-LYNX ADR, and tests. Its author may read the references and
+//! run the oracle, and copies no reference emulator source code.
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md
 //! [clean-room]: ../../../docs/process/CLEAN-ROOM.md

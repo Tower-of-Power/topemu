@@ -89,8 +89,9 @@
 //! 2. NEC / `VideoLogic`, *`PowerVR` Series 2 (`CLX2`) hardware
 //!    specification*, as summarised in reference 1.
 //! 3. Marcus Comstedt, *Dreamcast Programming*, public hardware notes:
-//!    "`PowerVR` registers", "Tile accelerator", "Twiddled textures".
-//!    <https://mc.pp.se/dc/>
+//!    "`PowerVR`". <https://mc.pp.se/dc/pvr.html>
+//! 4. `KallistiOS`, the homebrew system library: register, interrupt event
+//!    and parameter declarations. <https://github.com/KallistiOS/KallistiOS>
 
 #![no_std]
 #![forbid(unsafe_code)]

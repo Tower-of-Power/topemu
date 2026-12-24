@@ -39,4 +39,4 @@ Run a reset-sentinel probe across `PON`, `SOFTRES`, `SOFTRES|CLRDIP`, and forced
 
 ## Provenance
 
-Updated by Stage 1 clean-room research reading official vendor PDFs and pinned Opera/MAME source; this researcher will not implement `top-clio`.
+Updated by Stage 1 clean-room research reading official vendor PDFs and pinned Opera/MAME source.

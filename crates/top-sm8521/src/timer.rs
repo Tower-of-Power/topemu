@@ -116,17 +116,32 @@ impl ClockTimer {
         self.phase = 0;
     }
 
+    /// Sub-oscillator periods in one count.
+    const fn unit(self) -> u32 {
+        if self.register & CLOCK_MINUTES == 0 {
+            SECOND
+        } else {
+            60 * SECOND
+        }
+    }
+
+    /// Sub-oscillator periods until the next count, or `None` when the
+    /// timer is stopped.
+    #[must_use]
+    pub const fn until_count(self) -> Option<u32> {
+        if self.register & CLOCK_RUN == 0 {
+            return None;
+        }
+        Some(self.unit() - self.phase)
+    }
+
     /// Advance by sub-oscillator periods and return the number of
     /// counts, each of which is an interrupt request.
     pub fn advance(&mut self, periods: u32) -> u32 {
         if self.register & CLOCK_RUN == 0 {
             return 0;
         }
-        let unit = if self.register & CLOCK_MINUTES == 0 {
-            SECOND
-        } else {
-            60 * SECOND
-        };
+        let unit = self.unit();
         let elapsed = self.phase + periods;
         self.phase = elapsed % unit;
         let counts = elapsed / unit;

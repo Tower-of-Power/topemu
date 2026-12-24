@@ -83,7 +83,7 @@ impl ResetCause {
 }
 
 /// Latches of [`System`]. All zero at power-on, `single-source (Geartowns)`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct SystemState {
     /// Causes not read yet, one bit each.
     #[id(1)]
@@ -111,6 +111,18 @@ pub struct SystemState {
 }
 
 impl SystemState {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        reset_cause: 0,
+        reset_pending: false,
+        power_off: false,
+        nmi_mask: false,
+        expansion_nmi: false,
+        serial_control: 0,
+        serial_bit: 0,
+        latches: [0; 4],
+    };
+
     /// # Errors
     /// A latch has a bit that its port does not store.
     pub fn validate(&self) -> Result<(), StateError> {
@@ -153,7 +165,7 @@ impl System {
     pub fn new(serial_rom: [u8; SERIAL_ROM_SIZE]) -> Self {
         Self {
             serial_rom,
-            state: SystemState::default(),
+            state: SystemState::POWER_ON,
         }
     }
 

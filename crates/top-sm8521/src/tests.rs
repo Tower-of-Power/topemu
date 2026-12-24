@@ -7,8 +7,12 @@ extern crate std;
 use std::{boxed::Box, vec, vec::Vec};
 
 use crate::{
-    clock::{ClockControl, SystemClock, system_clock, warm_up_periods},
+    clock::{
+        ClockControl, HALF_TICKS_PER_SUB_PERIOD, MAIN_CLOCK_HZ, SystemClock, system_clock,
+        warm_up_periods,
+    },
     dma::{Dma, DmaBus, OVERWRITE, SOURCE_PIXELS_LEFT, SOURCE_ROWS_UP, START, Space},
+    file::{MAX_ADVANCE, REGISTERS, RegisterFile, TIMER_REGISTERS},
     interrupt::{InterruptControl, Source, recognised_levels},
     lcd::{COLUMN_LEN, DISPLAY_ON, LcdControl, SECOND_PAGE, VIDEO_RAM_LEN},
     mmu::Mmu,
@@ -306,4 +310,59 @@ fn dma_extended_ram() {
     dma.destination = [2, 3];
     dma.run(&mut memory, 40);
     assert_eq!(memory.extended[192], 0b00_00_10_00);
+}
+
+/// Register map: every register has its reset value, and a plain one
+/// keeps what is written.
+#[test]
+fn register_file() {
+    let mut file = RegisterFile::default();
+    for register in REGISTERS.iter().chain(&TIMER_REGISTERS) {
+        let address = u16::from(register.address);
+        assert_eq!(file.read(address), register.reset, "{}", register.name);
+    }
+    for register in REGISTERS {
+        let address = u16::from(register.address);
+        file.write(address, 0xa5);
+        let kept = if register.plain { 0xa5 } else { 0x25 };
+        assert_eq!(file.read(address), kept, "{}", register.name);
+    }
+    // A write to one register reached no other.
+    for register in REGISTERS {
+        let kept = if register.plain { 0xa5 } else { 0x25 };
+        assert_eq!(file.read(u16::from(register.address)), kept);
+    }
+    // The waves and the reserved addresses are memory.
+    for address in [0x18, 0x3e, 0x60, 0x7f] {
+        file.write(address, 0x5a);
+        assert_eq!(file.read(address), 0x5a);
+    }
+}
+
+/// Quirk 13: the sub oscillator loses no time when the divider changes.
+#[test]
+fn time_base_is_exact() {
+    let mut file = RegisterFile::default();
+    file.write(0x54, CLOCK_RUN);
+    let mut total = 0;
+    // main/2, /4, /8, /16, /32 and sub/2, in turn, with odd lengths.
+    let codes = [0x20, 0x18, 0x10, 0x08, 0x00, 0x38];
+    for (step, code) in codes.into_iter().cycle().take(6000).enumerate() {
+        file.write(0x1a, code);
+        total += file.advance(u32::try_from(step % 13).unwrap());
+        let half_ticks = file.clock_timer.phase * HALF_TICKS_PER_SUB_PERIOD + file.sub_phase;
+        assert_eq!(half_ticks, 2 * total);
+    }
+    assert!(total < MAIN_CLOCK_HZ);
+    file.write(0x1a, 0x20);
+    let cycles = file.until_request().unwrap();
+    assert_eq!(cycles, (MAIN_CLOCK_HZ - total).div_ceil(2));
+    let (whole, rest) = (cycles / MAX_ADVANCE, cycles % MAX_ADVANCE);
+    for _ in 0..whole {
+        file.advance(MAX_ADVANCE);
+    }
+    file.advance(rest - 1);
+    assert_eq!(file.read(0x13), 0);
+    file.advance(1);
+    assert_eq!(file.read(0x13), 0x10);
 }

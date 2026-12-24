@@ -406,8 +406,8 @@
 //!
 //! Stage 1 exposed the author to Mesen2, Mednafen pce, Geargrafx, MAME and
 //! ares source for these components. The spec uses observed behavior and
-//! independently stated mapping rules. Implementation is a separate clean-room
-//! stage. No runtime oracle or hardware probe was run.
+//! independently stated mapping rules. Implementation follows from this spec
+//! and copies no reference code. No runtime oracle or hardware probe was run.
 //!
 //! Mesen2 at `20ba206cef5ba207c21203176d02cb9f43dda9fb`, under `Core/PCE/`.
 //!

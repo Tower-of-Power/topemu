@@ -166,7 +166,7 @@ fn console_latches_store_their_bits() {
     assert!(s.state.validate().is_err());
     s.state = SystemState {
         reset_cause: 4,
-        ..SystemState::default()
+        ..SystemState::POWER_ON
     };
     assert!(s.state.validate().is_err());
 }

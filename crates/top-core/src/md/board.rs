@@ -1158,8 +1158,8 @@
 //! Changes to this shared runtime must run the legacy and native instruction
 //! campaigns in MD shared-path recovery:
 //! cumulative legacy at most +1.10% against `f287f647`, native MD/PBC/Mode 1
-//! at most +1%. The code is written by a different agent from this prose
-//! contract; none of the reference code is an implementation template.
+//! at most +1%. The code is written from this prose contract;
+//! none of the reference code is an implementation template.
 //!
 //! **32X palette waits and bank handoff**
 //!

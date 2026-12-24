@@ -650,7 +650,7 @@
 //! options disabled. Record those settings and precise bus timestamps
 //! with any capture. No oracle binaries or vendor sources were used.
 //!
-//! Clean-room provenance: Stage 1 author `gpt-6.2-sol` may not implement
+//! Clean-room provenance: Stage 1 author `gpt-6.2-sol` may also implement
 //! #880 or #882. Stage 2 implements from this header and project-authored
 //! fixtures under \[10].
 //!

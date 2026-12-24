@@ -37,11 +37,15 @@ drops the fraction, feeds back the clipped value, reads the second copy of each 
 (bytes 4–7 and 12–15), ignores the high bits of the filter number and limits the range to 12
 for both widths. A comment there says that some decoders treat ranges 13–15 as 9.
 
+psx-spx, *CDROM Format*, XA-ADPCM sections (documentation of another console with the same
+coding, <https://psx-spx.consoledev.net/cdromformat/>) agrees on the added half, the clipped
+feedback, the second copy, the ignored filter bits and the ranges up to 12. It treats ranges 13–15
+as 9. It says nothing about the CD-i chip.
+
 ## Current behaviour
 
-`Predictor::step` sums both products in 1/64 units, rounds the sum to nearest with halves upwards, adds the scaled sample,
-clips, and feeds back the clipped value. `decode_unit` reads the first copy of a parameter and
-returns `None` for an invalid one, leaving the choice to the caller.
+`top-xa-adpcm` does what the two sources agree on. The caller chooses with `ReservedRange` whether
+ranges 13–15 act as 9 or as 12; the CD-i follows MAME and takes 12. No byte is refused.
 
 ## How to resolve
 

@@ -88,7 +88,7 @@ impl Roms {
 }
 
 /// Latches of the board that change what a memory cycle does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Latches {
     /// Latches of the map.
     #[id(1)]
@@ -106,13 +106,21 @@ pub struct Latches {
 }
 
 impl Latches {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        switches: Switches::POWER_ON,
+        protect_vector: false,
+        font_window: false,
+        text_written: false,
+    };
+
     /// A processor reset, by software or after a shutdown: the low view goes
     /// back to its start, so the reset vector is in the ROM. The protections
     /// stay.
     pub fn processor_reset(&mut self) {
         self.switches = Switches {
             backup_protect: self.switches.backup_protect,
-            ..Switches::default()
+            ..Switches::POWER_ON
         };
         self.font_window = false;
     }
@@ -140,7 +148,7 @@ impl Memory {
             settings: block(SETTINGS, MemClass::Durable, SETTINGS_RAM_SIZE),
             backup: block(BACKUP, MemClass::Durable, BACKUP_RAM_SIZE),
             roms,
-            latches: Latches::default(),
+            latches: Latches::POWER_ON,
         }
     }
 

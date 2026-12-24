@@ -30,8 +30,8 @@ The research-side [Mesen2 oracle recipe] records which exports were
 actually verified. Its end-frame hook is at VBlank entry, so align captures
 by equivalent device phase before comparing. Shared Mesen tooling, ca65,
 the SingleStepTests 65x harness and debugger generalization follow D12.
-Reuse the infrastructure landed first by M-SNES, M-NES or M-PCE. Keep
-implementation and reference-source research separate per the
+Reuse the infrastructure landed first by M-SNES, M-NES or M-PCE. Copy no
+reference source; whoever reads it may also implement, per the
 [clean-room policy].
 
 ## Decision

@@ -516,8 +516,8 @@
 //! **Research provenance.** The spec author read ares processor and NGP
 //! integration source, MAME CPU, TMP95C061 and NGP driver source, Mednafen
 //! NGP interpreter source in Beetle and RACE's TLCS-900/H source (\[8]–\[12]).
-//! This author must never implement this CPU. Use an unexposed implementer
-//! working from this spec, the extract and independent tests.
+//! This author may also implement this CPU. The implementation is written
+//! from this spec, the extract and independent tests, with nothing copied.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -202,7 +202,7 @@ fn rom_overlay_refuses_another_rom_and_another_result() {
 }
 
 #[test]
-fn rom_overlay_applies_a_wrapped_bps_and_ups_patch() {
+fn rom_overlay_applies_wrapped_bps_ups_and_xdelta_patches() {
     let base = image();
     let mut result = base.clone();
     result[4..6].copy_from_slice(b"XY");
@@ -218,20 +218,22 @@ fn rom_overlay_applies_a_wrapped_bps_and_ups_patch() {
     ups.extend([size, size, small(4), 4 ^ b'X', 5 ^ b'Y', 0]);
     let ups = checked(ups, &base, &result);
 
+    // One window over the whole base: copy 4 bytes, add 2, copy 26 from 6.
+    let mut xdelta = b"\xd6\xc3\xc4\0\0".to_vec();
+    xdelta.extend([1, 32, 0, 13, 32, 0, 2, 4, 2]);
+    xdelta.extend([b'X', b'Y', 20, 3, 19, 26, 0, 6]);
+
     let overlay = "[overlay]\nform = \"patch\"\npatch = \"a.patch\"\n";
-    for patch in [&bps, &ups] {
+    for patch in [&bps, &ups, &xdelta] {
         assert_eq!(run(&base, overlay, &[("a.patch", patch)]).unwrap(), result);
     }
-    // Not a patch, and a VCDIFF patch, which format 1 does not name.
-    for other in [b"text".as_slice(), b"\xd6\xc3\xc4\0\0"] {
-        assert_eq!(
-            run(&base, overlay, &[("a.patch", other)]),
-            Err(OverlayProblem::Patch {
-                path: "a.patch".into(),
-                error: PatchError::UnknownFormat
-            })
-        );
-    }
+    assert_eq!(
+        run(&base, overlay, &[("a.patch", b"text")]),
+        Err(OverlayProblem::Patch {
+            path: "a.patch".into(),
+            error: PatchError::UnknownFormat
+        })
+    );
 }
 
 #[test]

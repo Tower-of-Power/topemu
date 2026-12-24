@@ -3212,6 +3212,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-akiko"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-antic"
 version = "0.1.0"
 dependencies = [
@@ -3348,6 +3355,13 @@ dependencies = [
  "top-cheats",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-cdblock"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -3522,6 +3536,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-dc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-disc"
 version = "0.1.0"
 dependencies = [
@@ -3542,6 +3563,15 @@ name = "top-enhance"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+]
+
+[[package]]
+name = "top-gamecom"
+version = "0.1.0"
+dependencies = [
+ "top-sm85",
+ "top-sm8521",
+ "top-state",
 ]
 
 [[package]]
@@ -3654,6 +3684,13 @@ dependencies = [
 
 [[package]]
 name = "top-hg51b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-holly"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4115,6 +4152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-n64"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
@@ -4403,6 +4447,13 @@ dependencies = [
  "top-time",
  "top-workbench",
  "ureq",
+]
+
+[[package]]
+name = "top-saturn"
+version = "0.1.0"
+dependencies = [
+ "top-smpc",
 ]
 
 [[package]]
@@ -4723,6 +4774,7 @@ name = "top-v30mz"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-x86",
 ]
 
 [[package]]
@@ -4779,6 +4831,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vsu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
@@ -4811,6 +4870,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-x86"
+version = "0.1.0"
+
+[[package]]
 name = "top-xa-adpcm"
 version = "0.1.0"
 dependencies = [
@@ -4839,6 +4902,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-zeebo"
+version = "0.1.0"
 
 [[package]]
 name = "tracing"

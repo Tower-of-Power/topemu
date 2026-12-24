@@ -376,8 +376,8 @@
 //!    `src/mame/atari/jaguar.cpp`, `jaguar_a.cpp`,
 //!    <https://github.com/mamedev/mame>.
 //!
-//! Provenance: written by a research agent that read \[5] and \[6]; it does
-//! not implement this component.
+//! Provenance: written by a research agent that read \[5] and \[6]; it may
+//! also implement this component.
 
 #![no_std]
 #![forbid(unsafe_code)]

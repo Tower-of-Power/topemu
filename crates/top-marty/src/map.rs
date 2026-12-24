@@ -83,7 +83,7 @@ pub struct Location {
 
 /// Latches that change the map. All zero after reset, `single-source
 /// (Geartowns)`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Switches {
     /// Port `0404h` bit 7: main memory at `C0000h`-`EFFFFh` instead of the
     /// FM-R windows.
@@ -106,6 +106,15 @@ pub struct Switches {
 }
 
 impl Switches {
+    /// At power-on, and after a processor reset except for the protection.
+    pub const POWER_ON: Self = Self {
+        main_ram: false,
+        boot_ram: false,
+        dictionary: false,
+        dictionary_bank: 0,
+        backup_protect: 0,
+    };
+
     /// Write one of the mapping ports. Returns false for any other port.
     pub const fn write(&mut self, port: u16, value: u8) -> bool {
         match port {
@@ -194,7 +203,7 @@ mod tests {
 
     #[test]
     fn reset_vector_is_in_the_system_rom() {
-        let s = Switches::default();
+        let s = Switches::POWER_ON;
         assert_eq!(decode(0xff_fff0, s), at(Region::SystemRom, 0x3_fff0));
         assert_eq!(decode(0x0f_fff0, s), at(Region::SystemRom, 0x3_fff0));
         assert_eq!(decode(0x100_0000, s), at(Region::MainRam, 0));
@@ -202,7 +211,7 @@ mod tests {
 
     #[test]
     fn switches_uncover_main_memory() {
-        let mut s = Switches::default();
+        let mut s = Switches::POWER_ON;
         assert_eq!(decode(0x0c_0000, s).region, Region::VramPlanes);
         assert_eq!(decode(0x0d_0000, s).region, Region::Open);
         assert!(s.write(0x0480, 1) && s.write(0x0484, 0x12));
@@ -233,7 +242,7 @@ mod tests {
         use Region::{
             DictionaryRom, MainRam, Open, SettingsRam, SystemRom, Text, TextRegisters, VramPlanes,
         };
-        let mut s = Switches::default();
+        let mut s = Switches::POWER_ON;
         check(
             s,
             0,
@@ -282,7 +291,7 @@ mod tests {
             SpriteRam, SystemRom, VramOneLayer, VramTwoLayers, WaveRam,
         };
         check(
-            Switches::default(),
+            Switches::POWER_ON,
             0x20_0000,
             &[
                 (0x5f_ffff, Open, 0x20_0000),
@@ -311,7 +320,7 @@ mod tests {
 
     #[test]
     fn backup_blocks_are_protected_one_by_one() {
-        let mut s = Switches::default();
+        let mut s = Switches::POWER_ON;
         assert!(s.write(0x0486, 0x04));
         assert!(s.backup_writable(0x1fff) && !s.backup_writable(0x2000));
         assert!(!s.backup_writable(0x3fff) && s.backup_writable(0x4000));
@@ -322,7 +331,7 @@ mod tests {
         let s = Switches {
             dictionary: true,
             dictionary_bank: 15,
-            ..Switches::default()
+            ..Switches::POWER_ON
         };
         for address in (0..0x100_0000).step_by(0x80) {
             for address in [address, address + 0x7f] {
