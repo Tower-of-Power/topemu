@@ -3574,6 +3574,8 @@ dependencies = [
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-holly",
+ "top-pvr2",
  "top-state",
  "top-time",
 ]
