@@ -1029,6 +1029,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
         }
+        if key == top_runtime::content_key::CHANNELF_EMPTY {
+            return Some(System::Channelf);
+        }
         if top_runtime::content_key::is_odyssey_card(key) {
             return Some(System::Odyssey);
         }
