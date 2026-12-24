@@ -307,6 +307,13 @@ impl Mcs48 {
         matches!(self.state.phase, Phase::Fetch)
     }
 
+    /// Whether the next cycle starts an interrupt entry instead of the
+    /// instruction at PC (note 6).
+    #[must_use]
+    pub const fn takes_interrupt(&self) -> bool {
+        self.at_instruction_boundary() && self.pending_vector().is_some()
+    }
+
     /// Applies `RESET` (note 11). A, CY, AC, RAM and the timer value keep
     /// their contents.
     pub fn reset(&mut self) {
