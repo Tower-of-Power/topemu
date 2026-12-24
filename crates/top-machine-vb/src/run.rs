@@ -389,7 +389,7 @@ impl VirtualBoyExt for System<VirtualBoy> {
             return Err(StateError::InvalidScalar);
         }
         self.access(&owner::KEY).edit(|machine| {
-            machine.finish_write();
+            machine.finish_writes();
             let mut cpu = machine.settled_cpu();
             if !edit(&mut cpu) {
                 return Err(StateError::InvalidScalar);
@@ -405,7 +405,7 @@ impl VirtualBoyExt for System<VirtualBoy> {
             if !addresses(bytes).all(|(address, _)| machine.writable(address)) {
                 return Err(StateError::InvalidScalar);
             }
-            machine.finish_write();
+            machine.finish_writes();
             for (address, &value) in addresses(bytes) {
                 machine.parts.write_byte(address, value);
             }
