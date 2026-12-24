@@ -21,7 +21,7 @@
 //! - **Listing.** `SDBD` makes the immediate operand of the next instruction
 //!   one word longer. A listing that starts right behind one takes the latch
 //!   of the processor at the program counter, and elsewhere guesses from the
-//!   two words before.
+//!   sixteen words before.
 //! - **Edits** reach the RAMs, those of the cartridge too, and the registers
 //!   between two instructions. They write storage and make no access.
 //!

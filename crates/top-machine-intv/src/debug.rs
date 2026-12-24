@@ -53,6 +53,9 @@ pub const CPU: u8 = 0;
 /// Event address of a change of the call depth, past the last bus address.
 pub const FLOW: u32 = 0x1_0000;
 
+/// Words read before an address to find where the instructions start.
+const LOOK_BACK: u16 = 16;
+
 /// An instruction in memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Instruction {
@@ -133,17 +136,36 @@ impl Machine {
 
     /// The instruction at `address`. Whether it is behind `SDBD` comes from
     /// the processor when it is about to run there. Elsewhere it is a guess
-    /// from the word before, unless that is an operand of the word before it.
+    /// from the [`LOOK_BACK`] words before.
     #[must_use]
     pub fn instruction_at(&self, address: u16) -> Instruction {
         let registers = self.cpu().registers();
         let double = if self.between_instructions() && registers.r[top_cp1610::PC] == address {
             registers.double_byte
         } else {
-            let before = |words: u16| decode(self.board().peek(address.wrapping_sub(words)));
-            before(1) == Op::Sdbd && before(2).length() == 1
+            self.looks_double(address)
         };
         self.decoded(address, double)
+    }
+
+    /// Whether the word before `address` reads as `SDBD` and not as the operand
+    /// of an instruction. The words can only tell when they are read from the
+    /// front, and a reading that starts inside an instruction finds the right
+    /// starts after a few of them.
+    fn looks_double(&self, address: u16) -> bool {
+        if decode(self.board().peek(address.wrapping_sub(1))) != Op::Sdbd {
+            return false;
+        }
+        let mut left = LOOK_BACK;
+        let mut instruction = self.decoded(address.wrapping_sub(LOOK_BACK), false);
+        loop {
+            let length = u16::try_from(instruction.len()).unwrap_or(1);
+            if length >= left {
+                return length == left && decode(instruction.words[0]) == Op::Sdbd;
+            }
+            left -= length;
+            instruction = self.instruction_after(&instruction);
+        }
     }
 
     /// The instruction behind another in memory.

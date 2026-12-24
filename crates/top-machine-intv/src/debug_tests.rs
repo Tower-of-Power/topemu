@@ -313,8 +313,8 @@ fn steps_visit_every_instruction_across_interrupts_and_bus_requests() {
     }
     assert_eq!(interrupts, 1);
     assert_eq!(visited, expected);
-    let released = whole.system.machine().board().frame().row > 0;
-    assert!(released, "the window has a bus request");
+    // The first row of the picture was copied, so the processor let the bus go.
+    assert_eq!(whole.system.machine().board().frame().table_row, 1);
 }
 
 #[test]
@@ -454,4 +454,18 @@ fn an_immediate_operand_is_longer_behind_sdbd() {
     registers.double_byte = false;
     run.system.intv_edit_registers(&registers).unwrap();
     assert_eq!(run.system.machine().instruction_at(0x102f).words().len(), 2);
+}
+
+#[test]
+fn an_operand_with_the_code_of_sdbd_is_no_prefix() {
+    let mut run = Run::new(Want::Nothing);
+    // NOPs, then MVII #$0001, R1 and MVII #$0034, R4.
+    let code = [0x02b9, 0x0001, 0x02bc, 0x0034, 0x0012];
+    let words = core::iter::repeat_n(0x0034, 16).chain(code);
+    let words: Vec<(u16, u16)> = (0x0230..).zip(words).collect();
+    run.system.intv_write_ram(&words).unwrap();
+    let machine = run.system.machine();
+    let instruction = machine.instruction_at(0x0242);
+    assert_eq!(instruction.to_string(), "MVII #$0034, R4");
+    assert_eq!(instruction.words().len(), 2);
 }
