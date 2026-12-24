@@ -67,11 +67,8 @@ fn serve(cpu: &mut Cpu, memory: &mut Memory) {
                 let count = usize::from(transfer.cycle_bytes(crate::bus::Port::Long));
                 memory.bytes[address..address + count].copy_from_slice(&bytes[..count]);
                 cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
-            } else if transfer.size == 2 {
-                let word = memory.read_word(transfer.driven_address());
-                cpu.complete_waiting_transfer(u32::from(word) << 16, crate::bus::Port::Long);
             } else {
-                let data = memory.read_long(transfer.driven_address());
+                let data = memory.read_cycle(transfer, crate::bus::Port::Long);
                 cpu.complete_waiting_transfer(data, crate::bus::Port::Long);
             }
             continue;
