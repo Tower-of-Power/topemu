@@ -2195,6 +2195,46 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_arms_the_probe_and_a_search_does_not() {
+        use top_host_api::{
+            MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+            MemorySearchSignedness, MemorySearchWidth,
+        };
+
+        let mut session = bll_session(OVERWRITE_99_PROGRAM);
+        assert!(!session.probe().unwrap().armed());
+        let request = MemorySearchRequest {
+            space: api::DRAM,
+            address: 0x80,
+            len: 32,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Little,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        };
+        session
+            .probe()
+            .unwrap()
+            .memory_search_start(request)
+            .unwrap();
+        assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+        assert!(!session.probe().unwrap().armed());
+
+        let id = session
+            .probe()
+            .unwrap()
+            .add_freeze(api::DRAM, 0x80, 1)
+            .unwrap();
+        assert!(session.probe().unwrap().armed());
+        run_one_frame(&mut session);
+        assert!(session.probe().unwrap().armed());
+        session.probe().unwrap().remove_freeze(id).unwrap();
+        assert!(!session.probe().unwrap().armed());
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)] // Exercises search, freeze, last-writer, profiler, and zero-cost Play.
     fn lynx_search_freeze_last_writer_and_profiler_jsr_rts_irq() {
         // 1. Search, refine, freeze from search result, and freeze reassertion at field end.

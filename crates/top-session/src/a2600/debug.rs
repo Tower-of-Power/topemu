@@ -450,8 +450,10 @@ impl Probe for A2600Session {
             .collect()
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debug.armed()
+        self.debug.armed() || self.debug.edit.has_freezes()
     }
 
     fn a2600_render(&self) -> Option<A2600RenderOptions> {

@@ -1726,6 +1726,47 @@ fn live_memory_edit_and_freeze_count_as_outside_writes() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    let mut session = debugger_session();
+    let _ = finish_field(&mut session);
+    assert!(!session.probe().unwrap().armed());
+    let request = MemorySearchRequest {
+        space: WRAM,
+        address: 0x0110,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session
+        .probe()
+        .unwrap()
+        .memory_search_start(request)
+        .unwrap();
+    assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+    assert!(!session.probe().unwrap().armed());
+
+    let id = session
+        .probe()
+        .unwrap()
+        .add_freeze(WRAM, 0x0110, 1)
+        .unwrap();
+    assert!(session.probe().unwrap().armed());
+    let _ = finish_field(&mut session);
+    assert!(session.probe().unwrap().armed());
+    session.probe().unwrap().remove_freeze(id).unwrap();
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
 fn live_claim_removes_the_debugger() {
     let mut session = debugger_session();
     session.test_claim_ipl_override = Some(IplIdentity::StockIpl([0xAB; 32]));

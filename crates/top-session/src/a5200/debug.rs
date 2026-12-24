@@ -427,11 +427,14 @@ impl Probe for A5200Session {
             })
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.staging
             .inspect
             .as_ref()
             .is_some_and(|inspect| inspect.obs.stopping())
+            || !self.frozen_dram().is_empty()
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
