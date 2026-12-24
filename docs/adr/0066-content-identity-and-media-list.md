@@ -18,6 +18,7 @@
 
 Code citations were read at `d916a73a5`. The keys and stems of §2.5 are pinned by
 tests since step 1 (`apps/top-app/src/launch/identity_tests.rs`).
+Step 2 put every form of §1.4 in `crates/top-runtime/src/content_key.rs`.
 Added 2026-12-24: the role `floppy` (§2.13, step 10), asked for by the FM Towns
 Marty.
 
@@ -441,9 +442,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   the list and the fingerprint. This is what refuses a wrong medium. File names
   only keep the player from meeting the refusal.
 - S4. **With nothing attached, the slot stem is exactly today's.** With an
-  attachment it is `<slug>-set-<…>` (K3) over the complete list, except for S7. The same title
-  with another second medium therefore shows other slots, and finds its old
-  ones when the first medium is put back.
+  attachment it is `<slug>-set-<…>` (K3) over the complete list, except for S7.
+  The same title with another second medium therefore shows other slots, and
+  finds its old ones when the first medium is put back.
 - S5. Frozen exceptions, because their stems exist: the modem's `xband-…`, the
   32X `32x-cd-mode1-…`, the folder `cd-…` of a cartridge with a disc in the Mega
   CD, the folder `mdplus-…`, the cabinet id, the link's `gg-link-…`, and the
@@ -780,7 +781,7 @@ The guardian answered on 2026-12-24.
 
 ## 9. Unverified
 
-- Steps 2 to 10 are not built. Step 1 is, and its vectors corrected three rows of
+- Steps 3 to 10 are not built. Step 1 is, and its vectors corrected three rows of
   the first version of this document: the XEGS (it has a key and does not
   start), a cartridge with a disc in the Mega CD, and MD+ (both have a folder of
   their own for states, not the stem of the cartridge).

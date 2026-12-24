@@ -12,6 +12,7 @@ pub use audio::snes_spc;
 mod clock;
 pub mod config;
 pub mod content;
+pub mod content_key;
 pub mod diagnostics;
 mod driver;
 mod events;
