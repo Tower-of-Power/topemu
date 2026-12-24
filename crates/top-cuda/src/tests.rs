@@ -309,6 +309,7 @@ fn a_collision_repeats_the_packet() {
         }
         machine.cuda.run(start, &mut machine.bench);
         machine.bench.output = true;
+        machine.bench.register = 1;
         machine.cuda.set_host(false, true);
         machine.interrupt();
         assert!(!machine.bench.treq);

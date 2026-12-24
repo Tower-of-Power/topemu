@@ -100,7 +100,8 @@
 //! 4. The power off and restart commands have no answer. (Reference \[4].)
 //! 5. Polling sends Talk register 0 to the device that answered last. When
 //!    nobody answers and a device asks for service, the next address in the
-//!    device map follows. An empty map allows all addresses.
+//!    device map follows. An empty map allows all addresses
+//!    but 0.
 //! 6. One-second mode 1 sends the clock, mode 2 a header, mode 3 a tick. The
 //!    first packet after a change, a packet after a missed one, and every
 //!    fourth carry the clock in every mode. (Reference \[4].)
@@ -447,7 +448,10 @@ impl Cuda {
 
     /// Forgets the transaction and the settings of the host; the clock and
     /// the parameter memory stay. The owner calls it with the machine reset
-    /// and then hands the levels of [`Self::pins`] to its 6522.
+    /// and then hands the levels of [`Self::pins`] to its 6522. It also
+    /// resets the I²C devices, because a read under way gets no stop, and
+    /// repeats its own lines with [`Self::set_host`], because a TIP that
+    /// stays low starts a command only there.
     pub const fn reset(&mut self) {
         let old = *self;
         *self = Self::new();
