@@ -4682,6 +4682,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-scsi"
+version = "0.1.0"
+
+[[package]]
 name = "top-scsp"
 version = "0.1.0"
 dependencies = [
