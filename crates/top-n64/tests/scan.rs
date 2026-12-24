@@ -292,6 +292,48 @@ fn active_area() {
 }
 
 #[test]
+fn an_early_replicated_line_repeats_its_first_pixels() {
+    let mut memory = Memory {
+        halves: vec![(0xffff, 3); BYTES / 2],
+    };
+    // Two dots show one pixel. 32 pixels of 32 bits, and 64 of 16 bits.
+    for (depth, copy, limit) in [(ctrl::TYPE_32, 64, 64), (ctrl::TYPE_16, 128, 128)] {
+        let mut vi = picture(depth | ctrl::AA_MODE, 160, 0x200, 0x400);
+        for start in [40, limit - 1, limit] {
+            vi.write(Register::HVideo as u32, start << 16 | 500);
+            let line = field(&mut vi, &mut memory)[18];
+            for dot in start + 8..493 {
+                let garbage = start < limit && (dot - start) / copy & 1 != 0;
+                assert_eq!(line[dot as usize] == 0, garbage, "{depth} {start} {dot}");
+            }
+        }
+    }
+}
+
+#[test]
+fn both_fields_use_the_same_line_numbers() {
+    // Pins a choice of the model, not a console result: U-5162.
+    let mut memory = Memory {
+        halves: vec![(0xffff, 3); BYTES / 2],
+    };
+    let mode = ctrl::TYPE_16 | ctrl::AA_MODE | ctrl::SERRATE;
+    let mut vi = picture(mode, 160, 0x400, 0x400);
+    vi.write(Register::VTotal as u32, 524);
+    field(&mut vi, &mut memory);
+    for parity in [0, 1] {
+        let mut lines = 0;
+        while vi.get(Register::VCurrent) != parity {
+            vi.next_line();
+            lines += 1;
+            assert!(lines < 1000, "no field {parity}");
+        }
+        let lines = field(&mut vi, &mut memory);
+        let lit = (0..263).filter(|line| lines[*line][200] != 0);
+        assert!(lit.eq(18..42), "field {parity}");
+    }
+}
+
+#[test]
 fn the_position_goes_on_when_registers_change() {
     // Each row of the frame buffer has its number as the colour.
     let halves = (0..BYTES / 2)

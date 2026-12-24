@@ -98,6 +98,7 @@
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
 //! - U-5169: words after the program counter, and writes of 5 to 7 bytes.
+//! - U-5170: noise of the video interface.
 //!
 //! # References
 //!
