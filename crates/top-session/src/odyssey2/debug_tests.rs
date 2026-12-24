@@ -525,7 +525,7 @@ fn draws_the_same_picture(model: Model) {
     let log = session.debugger.log().unwrap();
     let replayed = log.colours(session.machine(), session.cut());
     // The replay starts and ends where the field does.
-    let codes = &session.capture.codes;
+    let codes = Probe::field(&session).unwrap().codes;
     assert_eq!(replayed.len(), codes.len());
     assert!(replayed.len() > 100_000);
     let blank = PixelCode::SOURCE_BLANK;
@@ -542,7 +542,8 @@ fn draws_the_same_picture(model: Model) {
     }
 
     let view = session.odyssey2_video_log().unwrap();
-    assert_eq!(view.classes.len(), usize::from(view.columns * view.lines));
+    let cells = usize::from(view.columns) * usize::from(view.lines);
+    assert_eq!(view.classes.len(), cells);
     for class in [0x01, 0x10, 0x20] {
         assert!(view.classes.iter().any(|bits| bits & class != 0), "{class}");
     }
