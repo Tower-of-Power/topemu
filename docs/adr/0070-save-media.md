@@ -273,6 +273,10 @@ names.
   So a deleted settings file finds the same card again, and all games share it, as
   on a console whose card is never taken out. The file appears with the first
   write.
+  *Added 2026-12-24:* `text` is as in ADR-0066 K3, a big-endian `u64` length and
+  the UTF-8 bytes; `u32 port` is big endian; `sockets` is the path's three bytes
+  in order, unused ones 0. `save_names::default_unit` in `top-runtime` is the one
+  function that computes this id, and a test vector pins it.
 - **U7.** Which card is in which socket is a setting of the entry, stored under
   its key as ADR-0066 B6 stores attachments, with the unit id instead of a digest.
   A card per game is therefore a choice and needs no other rule.
