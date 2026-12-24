@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Client state: the vertex arrays and buffer bindings (specification table 6.6 and the
-//! buffer object state of OpenGL ES 1.1, exposed on this machine as an extension).
+//! Client state: the vertex arrays and buffer bindings (specification tables 6.4 and
+//! 6.5; buffer objects are exposed on this machine as an extension).
 //!
 //! A pointer is a guest address: the array data stays in guest memory, or in a buffer
 //! object when the array's buffer binding is not zero (then the pointer is an offset).

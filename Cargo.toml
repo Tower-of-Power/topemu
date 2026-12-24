@@ -107,6 +107,7 @@ members = [
     "crates/top-jrisc",
     "crates/top-mikey",
     "crates/top-suzy",
+    "crates/top-gles1",
     "crates/top-tom",
     "crates/top-madam",
     "crates/top-clio",
