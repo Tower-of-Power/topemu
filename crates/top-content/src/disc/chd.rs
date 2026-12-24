@@ -1429,8 +1429,10 @@ pub(super) fn import(
             },
         );
     }
-    let mut manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
-    manifest.sidecar = source.sidecar.clone();
+    let manifest = crate::disc::DiscManifest {
+        sidecar: source.sidecar.clone(),
+        ..chd_manifest(&source, &toc, &hashes, &anomalies, &h)
+    };
     let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
     source.fingerprint = fingerprint;
     source.digest = digest;

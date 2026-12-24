@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Host disc import for console family selection. The CD-i, PlayStation and
+//! Host disc import for console family selection. The CD-i, `PlayStation` and
 //! Saturn signatures are specified in `family/boot.rs`, and the PC-FX boot
 //! record in `family/pcfx.rs`. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
 //! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.

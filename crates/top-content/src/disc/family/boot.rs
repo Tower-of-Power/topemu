@@ -7,7 +7,7 @@
 //! 2. A CD Bridge PVD can explicitly name `CD-RTOS CD-BRIDGE`. That
 //!    identifies a bridge candidate. Other layouts and the player's full
 //!    application discovery are open under U-4695. Official \[3].
-//! 3. PlayStation boots the ISO root's SYSTEM.CNF BOOT entry on the cdrom
+//! 3. `PlayStation` boots the ISO root's `SYSTEM.CNF` BOOT entry on the cdrom
 //!    device, or PSX.EXE by default. BOOT2 is outside this rule. \[4].
 //! 4. Saturn's first data block begins with the SYSTEM ID hardware field.
 //!    Dreamcast has a different hardware ID at the start of its boot data
@@ -20,7 +20,7 @@
 //! - \[2] Philips and Sony CD-i Ready application note (October 1991,
 //!   tentative), <https://icdia.co.uk/docs/index.html>
 //! - \[3] DICOM PS3.12 F.2.2, <https://dicom.nema.org/medical/Dicom/2015c/output/chtml/part12/sect_F.2.2.html>
-//! - \[4] Sony PlayStation Operating System manual, application boot,
+//! - \[4] Sony `PlayStation` Operating System manual, application boot,
 //!   <https://psx.arthus.net/sdk/Psy-Q/DOCS/Devrefs/os.pdf#page=15>;
 //!   psx-spx (single-source for fallback), <https://psx-spx.consoledev.net/cdromfileformats/>
 //! - \[5] Sega Disc Format Standard Specification, System ID (official),
