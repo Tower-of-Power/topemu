@@ -29,6 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
+//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -450,11 +451,43 @@
 //!     of a play, of each round of a repeat, and after a frame without the
 //!     bit. That the console has it is `single-source (Geartowns)`; the filter
 //!     is our own, within 0.08 dB of the curve up to 20 kHz, U-4752.
+//! 76. **Floppy ports.** The controller is at `0200h`, `0202h`, `0204h` and
+//!     `0206h`. Port `0208h` takes the interrupt enable in bit 0, double
+//!     density in bit 1, the side in bit 2, the motor in bit 4 and the clock in
+//!     bit 5, 2 MHz if it is 0 or 1 MHz, `official` \[1, section 9.2]; the side
+//!     that 1 selects is a `choice`, U-4703. It reads ready in bit 1 and the disk
+//!     change in bit 0, and zero while no drive is selected. Port `020Ch`
+//!     selects a drive with bits 0-3, of which the lowest counts, and bit 6 is
+//!     the high speed, taken when the selection goes from none to some. Bit 0
+//!     of `020Eh` exchanges drives 0 and 1 with 2 and 3. The console has drive
+//!     0. The other ports read `FFh`, `single-source (Geartowns)`. The enable
+//!     hides a request but does not lose it, `single-source (FMT)`. A DMA
+//!     cycle carries one byte, also as a word, and none without a request,
+//!     `single-source (Geartowns)`.
+//! 77. **Floppy drive.** It is ready with a disk 363 ms after the motor starts,
+//!     and 480 ms after the disk goes in with the motor on,
+//!     `single-source (Geartowns)`; a console took 430 to 530 ms. There the
+//!     second time only starts when software reads `0208h`; here it always
+//!     starts with the disk, `choice`. While the drive is ready the index hole
+//!     shows for 2.9% of each turn. The turn has 360 rpm for a 2HD disk or the
+//!     high speed, otherwise 300 rpm. The disk change is set without a disk,
+//!     and after a new one until the head steps. An empty drive reports a
+//!     protected disk. The head goes from cylinder 0 to 82.
+//!     `single-source (Geartowns)`. The place of the disk in its turn follows
+//!     the time since power-on, and a reset leaves the head where it is,
+//!     `choice`. Without a turning disk no index comes, so a transfer that was
+//!     under way stays busy until a forced end or a new disk, `inferred` from
+//!     the controller; Geartowns ends its search.
+//! 78. **Floppy head.** The head reads 55 ms after the controller loads it,
+//!     `single-source (Geartowns)`. The controller model keeps it loaded until
+//!     a command lifts it, where a console lifts it by itself after 15 turns
+//!     without a command.
 //!
 //! # Known unknowns
 //!
 //! - U-4701: which of two sprites covers the other.
 //! - U-4702: the first two lines of the sprite half.
+//! - U-4703: which side of a floppy disk the side bit selects.
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4706: the PCM chip marked RU6101MF.
@@ -501,14 +534,15 @@
 //!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
 //!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
-//!    `disc5-pass-fail/c210_regs.c`.
+//!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
 //!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`,
 //!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
-//!    `audio/audio_inline.h`.
+//!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
+//!    `drive/fdc_inline.h`, `drive/mb8877.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
@@ -537,6 +571,7 @@ pub mod cd;
 pub mod clock;
 pub mod dma;
 pub mod firmware;
+pub mod floppy;
 pub mod fm;
 pub mod glyph;
 pub mod interrupt;
