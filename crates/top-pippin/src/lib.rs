@@ -23,7 +23,7 @@
 //!
 //! No Apple document with the map was found. The rows marked "reference"
 //! are what the reference emulator decodes \[2]; \[3] agrees except where a
-//! note says so. The flash storage is not decoded here yet.
+//! note says so.
 //!
 //! ```text
 //! range                     unit                              confidence

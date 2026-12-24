@@ -3,7 +3,7 @@
 
 use top_pippin::{
     clock::ClockGenerator,
-    dma::{Channel, Progress},
+    dma::{Channel, Direction, Progress},
     interrupt::InterruptController,
     map::{DmaChannel, Interrupt, Region, Unit},
     memory::Memory,
@@ -15,8 +15,10 @@ use crate::{
     beam::Beam,
     desktop::Desktop,
     disc::Disc,
+    flash::Storage,
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
+    sound::Sound,
 };
 
 /// The interrupt source of each DMA channel.
@@ -37,6 +39,9 @@ const SOURCES: [Interrupt; 11] = [
 pub(crate) const CHANNELS: usize = SOURCES.len();
 /// The channel of the SCSI controller with the drive.
 const DISC_CHANNEL: usize = DmaChannel::ScsiFast as usize;
+/// The channels of the audio codec.
+const SOUND_OUT: usize = DmaChannel::AudioOut as usize;
+const SOUND_IN: usize = DmaChannel::AudioIn as usize;
 
 /// Everything on the board but the processor.
 pub struct Board {
@@ -49,6 +54,8 @@ pub struct Board {
     pub(crate) picture: Picture,
     pub(crate) desktop: Desktop,
     pub(crate) disc: Disc,
+    pub(crate) sound: Sound,
+    pub(crate) flash: Storage,
     /// Tick up to which the raster has run: the start of the present part.
     pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
@@ -114,6 +121,16 @@ fn channel_register(offset: u32) -> Option<(usize, u32)> {
     (channel < CHANNELS).then_some((channel, inside & 0xFF))
 }
 
+/// `size` bytes at `offset` of the little-endian registers that `read` gives
+/// by the offset of their word. `None` when no register is there.
+fn lanes(offset: u32, size: Size, read: impl FnOnce(u32) -> Option<u32>) -> Option<u64> {
+    let first = (offset & 3) as usize;
+    let bytes = read(offset & !3)?.to_le_bytes();
+    let lanes = bytes.get(first..first + size.bytes() as usize)?;
+    let value = lanes.iter();
+    Some(value.fold(0, |value, &byte| value << 8 | u64::from(byte)))
+}
+
 impl Board {
     pub(crate) fn new(memory: Memory) -> Self {
         let mut board = Self {
@@ -126,6 +143,8 @@ impl Board {
             picture: Picture::default(),
             desktop: Desktop::new(),
             disc: Disc::new(),
+            sound: Sound::new(),
+            flash: Storage::new(),
             now: 0,
             refusal: None,
             stored: [None; 2],
@@ -175,13 +194,27 @@ impl Board {
         &self.disc
     }
 
+    /// The flash storage.
+    #[must_use]
+    pub const fn flash(&self) -> &Storage {
+        &self.flash
+    }
+
+    /// The audio codec.
+    #[must_use]
+    pub const fn sound(&self) -> &Sound {
+        &self.sound
+    }
+
     /// Runs the devices to tick `now` and the edges on it. All but the
     /// raster stop at their last change; [`Self::settle`] brings them to the
     /// tick.
     ///
     /// The disc has no line to the others but through the interrupt
     /// controller and its channel, which come after all of them, so its
-    /// changes need no order with theirs.
+    /// changes need no order with theirs. The same is true of the codec, which
+    /// runs on its own ([`Sound::run`]), and of the flash storage, which only
+    /// the processor sees.
     pub(crate) fn run_devices(&mut self, now: u64) {
         while let Some(due) = self.disc.due(now) {
             self.run_disc(due);
@@ -191,9 +224,11 @@ impl Board {
             self.run_desktop(due);
         }
         self.run_raster(now);
+        self.flash.run(now);
     }
 
-    /// Runs every device to tick `now`, with nothing left behind it.
+    /// Runs every device but the codec to tick `now`, with nothing left
+    /// behind it.
     pub(crate) fn settle(&mut self, now: u64) {
         self.run_devices(now);
         self.run_disc(now);
@@ -307,6 +342,7 @@ impl Board {
         for channel in &mut self.channels {
             channel.reset();
         }
+        self.sound.reset();
         self.disc.reset();
         self.drive_disc_lines();
     }
@@ -329,6 +365,12 @@ impl Board {
                 Progress::Transfer(direction) if number == DISC_CHANNEL => {
                     moved = self.disc.transfer(self.now, direction, channel, &mut bus);
                 }
+                Progress::Transfer(Direction::ToDevice) if number == SOUND_OUT => {
+                    self.sound.fill(channel, &mut bus);
+                }
+                Progress::Transfer(Direction::ToMemory) if number == SOUND_IN => {
+                    self.sound.drain(channel, &mut bus);
+                }
                 _ => {}
             }
         }
@@ -344,18 +386,6 @@ impl Board {
             Some((channel, register)) => self.channels[channel].read(register),
             None => self.interrupts.read(offset),
         }
-    }
-
-    /// Reads `size` bytes at `offset`, or `None` when no register is there.
-    fn io_read(&self, offset: u32, size: Size) -> Option<u64> {
-        let first = (offset & 3) as usize;
-        let bytes = self.io_register(offset & !3)?.to_le_bytes();
-        let lanes = bytes.get(first..first + size.bytes() as usize)?;
-        Some(
-            lanes
-                .iter()
-                .fold(0, |value, &byte| value << 8 | u64::from(byte)),
-        )
     }
 
     /// Writes a whole register. Returns `false` when there is none.
@@ -396,7 +426,8 @@ impl Bus for Board {
         };
         let value = match reach(unit) {
             Reach::Bridge => return self.memory.read(address, size, kind),
-            Reach::IoController => self.io_read(offset, size),
+            Reach::IoController => lanes(offset, size, |word| self.io_register(word)),
+            Reach::Sound => lanes(offset, size, |word| self.sound.read(word)),
             Reach::Video => {
                 let blank = self.beam.in_vertical_blank();
                 self.video.read(offset, size, blank).map(u64::from)
@@ -404,6 +435,7 @@ impl Bus for Board {
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
             Reach::Disc => self.disc_read(offset, size).map(u64::from),
+            Reach::Flash => Some(self.flash.read(offset, size)),
             Reach::Refused(_) => None,
         };
         Ok(value.unwrap_or_else(|| {
@@ -419,6 +451,9 @@ impl Bus for Board {
         let done = match reach(unit) {
             Reach::Bridge => return self.memory.write(address, size, value),
             Reach::IoController => self.io_write(offset, size, value),
+            Reach::Sound => {
+                size == Size::Word && self.sound.write(offset, (value as u32).swap_bytes())
+            }
             Reach::Video => {
                 self.write_video(address, offset, size, value as u32);
                 return Ok(());
@@ -426,6 +461,10 @@ impl Bus for Board {
             Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
             Reach::Via => self.via_write(offset, size, value as u8),
             Reach::Disc => self.disc_write(offset, size, value as u8),
+            Reach::Flash => {
+                self.flash.write(self.now, offset, size, value);
+                true
+            }
             Reach::Refused(_) => false,
         };
         if !done {
