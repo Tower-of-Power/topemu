@@ -29,7 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
-//! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes |
+//! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -209,6 +209,14 @@
 //!     The layer behind has no transparent pixels, even where the one in front
 //!     is off, and nor has a one-layer mode: they show their colour.
 //!     `consensus` \[3]\[4].
+//! 37. **Write mask.** Two registers of 16 bits, behind port `0458h`, give one
+//!     mask bit for each bit of a 32-bit group; a zero keeps the bit in memory.
+//!     It covers writes through both linear windows, and all bits are ones at
+//!     power-on. `consensus` \[3]\[4].
+//! 38. **Video memory waits.** A read cycle holds the processor for 5.07 clocks
+//!     and a write cycle for 3.39; the later cycles of one read operand overlap
+//!     the first and take 3.28. Fitted to loops measured on a console,
+//!     `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
