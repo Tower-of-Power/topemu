@@ -27,7 +27,9 @@
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
-//! | [`video`] | television field generator |
+//! | [`dma`] | DMA controller, its two devices, the high address byte |
+//! | [`cd`] | command interface of the CD controller |
+//! | [`video`] | television field generator, display controller |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -155,9 +157,31 @@
 //! 26. **CD request.** Status bit 7 rises with the answer and again with each
 //!     packet that is left when one was read, if the last command asked for the
 //!     interrupt; only control bit 7 or a reset clears it. `consensus` \[3]\[4].
+//! 27. **Display controller registers.** The index has five bits. The
+//!     registers keep all 16 bits, `single-source (Geartowns)`. The high byte of
+//!     register `1Eh` is live: the display windows, the field and the syncs,
+//!     `official` \[1, section 7.2]. The syncs are those of the television
+//!     field, `single-source (Geartowns)`.
+//! 28. **Start and timing.** The controller does not make the television
+//!     field: a start joins the field that runs, `single-source (FMT)`. The
+//!     counters run on after a stop, which only blanks the picture. The line
+//!     length, the parity of the field length and the dot clock take effect at
+//!     the next field; the windows and the first half line at once.
+//!     `single-source (Geartowns)`. Bit 0 of the line length register counts
+//!     as one, `official`.
+//! 29. **24 and 31 kHz modes.** From a line rate of 23 600 Hz, two controller
+//!     lines pass in one television line, and the counters start 22 television
+//!     lines into the field. The field bit alternates only if the field has an
+//!     odd number of half lines; below that rate it always does.
+//!     `single-source (Geartowns)`, U-4704.
+//! 30. **Display windows.** A layer does not show in horizontal sync or after
+//!     the end of the line; the window bits of register `1Eh` follow the
+//!     programmed edges. `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
+//! - U-4704: 24 and 31 kHz modes in the television field.
+//! - U-4705: exact dot clocks.
 //! - U-4710: high byte of a DMA address.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
 //! - U-4711: memory expansion.
@@ -173,19 +197,19 @@
 //! 2. `fmtowns-tests`, commit `248c37a0`: `disc1-cpu-board/t12_memory.c`,
 //!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
 //!    `disc5-pass-fail/c313_irq.c`,
-//!    `disc2-video/t21_sync.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
+//!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, the text window and
-//!    the sync status of `video.cpp`, the
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`, the
 //!    wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
-//!    `rtl/cdrom/cd_sub_mpu.sv`.
+//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
