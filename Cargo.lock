@@ -3371,6 +3371,7 @@ name = "top-cd32"
 version = "0.1.0"
 dependencies = [
  "top-aga",
+ "top-paula",
  "top-state",
 ]
 
@@ -4662,6 +4663,7 @@ version = "0.1.0"
 dependencies = [
  "top-disc",
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
