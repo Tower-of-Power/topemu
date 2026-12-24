@@ -3,8 +3,8 @@
 
 use alloc::vec;
 
+use top_cart::vb::Pak;
 use top_v810::Event;
-use top_vb::pak::Pak;
 use top_vip::Column;
 
 use crate::machine::{Machine, Output};
@@ -21,7 +21,7 @@ fn pak() -> Pak {
     for (bytes, word) in rom[0x3f0..].chunks_exact_mut(2).zip(program) {
         bytes.copy_from_slice(&word.to_le_bytes());
     }
-    Pak::new(rom, 0).expect("the sizes are powers of two")
+    Pak::new(rom, Some(0)).expect("the sizes are powers of two")
 }
 
 #[derive(Default)]
