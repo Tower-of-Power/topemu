@@ -1116,7 +1116,14 @@ impl<P: Profile> Cpu<P> {
         }
     }
 
-    fn fault<B: Bus>(&mut self, bus: &mut B, entry: u16, req: CycleReq, uop: Uop<P::Act>) {
+    fn fault<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        entry: u16,
+        req: CycleReq,
+        uop: Uop<P::Act>,
+        data: u32,
+    ) {
         let s = &mut self.st;
         if entry == P::EXCEPTIONS.halt {
             self.halt(bus);
@@ -1129,7 +1136,7 @@ impl<P: Profile> Cpu<P> {
         } else {
             s.addr
         };
-        P::capture_fault(s, req, uop, entry == P::EXCEPTIONS.address_error);
+        P::capture_fault(s, req, uop, entry == P::EXCEPTIONS.address_error, data);
         self.enter(entry);
     }
 
@@ -1295,7 +1302,7 @@ impl<P: Profile> Cpu<P> {
             // A Pin has no decode and no /BERR (ADR-0007 §7.3 b). Halting on
             // one would leave the pulse mask set and the core unresettable.
             match P::node(self.st.upc).fault.bus_error(&P::EXCEPTIONS) {
-                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop),
+                Some(BusErrorTarget::Entry(entry)) => self.fault(bus, entry, req, uop, result.data),
                 Some(BusErrorTarget::SpuriousVector24) => {
                     self.st.vector = 24;
                     self.advance(bus, commit);
@@ -1489,7 +1496,7 @@ impl<P: Profile> Cpu<P> {
                 });
             }
             self.charge(bus, P::clocks(self.st.upc, uop));
-            self.fault(bus, entry, req, uop);
+            self.fault(bus, entry, req, uop, 0);
             return Stop::Bound;
         }
         if !self.st.announced {
