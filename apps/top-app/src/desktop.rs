@@ -705,7 +705,7 @@ struct Running {
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
     sc_capture: bool,
-    source: top_content::Source,
+    locator: top_content::Locator,
     cd: Option<disc::Mounted>,
     mdplus: Option<mdplus::Mounted>,
     xband: Option<crate::launch::xband::Mounted>,
@@ -1912,12 +1912,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .game
                 .as_ref()
                 .filter(|game| game.family == top_content::Family::GameGear && !game.linked)
-                .map(|game| GgInsert {
-                    source: game.source.clone(),
-                    patch: game
-                        .patched
-                        .clone()
-                        .map(|bytes| (game.title.clone(), bytes)),
+                .and_then(|game| {
+                    Some(GgInsert {
+                        source: game.locator.file()?.clone(),
+                        patch: game
+                            .patched
+                            .clone()
+                            .map(|bytes| (game.title.clone(), bytes)),
+                    })
                 }),
         };
     }

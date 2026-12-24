@@ -239,6 +239,27 @@ the other at most one instruction early or late. The bus position of item 3
 keeps the cost right. Exact order inside an instruction needs a processor that
 can stop between two accesses, and can come later with a new epoch.
 
+> **Note, 2026-12-24, the step loop.** `top-sh7604` can stop between two
+> accesses, so the machine uses that from the start. A step is one stop point of
+> a processor, one access of a DMA controller, one unit of an SCU transfer, or
+> the device events before the next owner. Items 1 to 6 hold for this step, and
+> an access of one processor is seen by the other in its place, not up to an
+> instruction early or late.
+>
+> Item 3 has one more case. If an SCU transfer could start no later than the
+> access, or an event asks for a reset or a clock change, the access is refused.
+> Nothing has happened, the request stays in the saved state of the processor,
+> and it is made again when the processor is next. The write half of a `TAS`
+> does not give way to a transfer.
+>
+> The horizon error of §2 comes while two lines are left, because a step is
+> decided before its length is known and is never longer than that. The machine
+> is then unchanged. Tests: `the_last_step_before_the_horizon_is_followed_by_an_error`,
+> `a_late_slave_starts_at_the_clock_of_the_master`,
+> `a_cut_between_an_interrupt_and_its_acceptance_changes_nothing`,
+> `a_cut_while_the_slave_is_held_changes_nothing` and
+> `a_forged_clock_or_nmi_line_is_refused`.
+
 ### 5. Picture
 
 1. VDP1 draws into its emulated frame buffers in software, and that is the Exact

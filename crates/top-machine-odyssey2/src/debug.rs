@@ -64,15 +64,19 @@ pub enum Space {
     /// Output latches of ports 1 and 2, at addresses 1 and 2. Address 0 is
     /// unused and reads zero.
     Port = 4,
+    /// The three-bit stack pointer, at address 0. A cycle that moves it makes
+    /// a write.
+    Stack = 5,
 }
 
 impl Space {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Program,
         Self::Internal,
         Self::External,
         Self::Video,
         Self::Port,
+        Self::Stack,
     ];
 
     /// Number of addresses.
@@ -84,6 +88,7 @@ impl Space {
             Self::External => 0x80,
             Self::Video => 0x100,
             Self::Port => 3,
+            Self::Stack => 1,
         }
     }
 }
@@ -159,6 +164,7 @@ impl Machine {
                 2 => Some(self.console.port2),
                 _ => Some(0),
             },
+            Space::Stack => Some(self.cpu.registers().stack_pointer()),
         }
     }
 
@@ -222,6 +228,7 @@ impl Machine {
         let at = self.now();
         let entry = self.cpu.takes_interrupt();
         let before = self.cpu.registers().ram;
+        let stack = self.cpu.registers().stack_pointer();
         let mut watched = Watched {
             sink,
             accesses: [None; CYCLE_ACCESSES],
@@ -240,8 +247,15 @@ impl Machine {
                 data,
                 write: true,
             });
+        let pointer = registers.stack_pointer();
+        let moved = (pointer != stack).then_some(Access {
+            space: Space::Stack,
+            address: 0,
+            data: pointer,
+            write: true,
+        });
         let last = self.now() - 1;
-        for access in stores.chain(accesses.into_iter().flatten()) {
+        for access in stores.chain(moved).chain(accesses.into_iter().flatten()) {
             let event = ProbeEvent::After {
                 master: CPU,
                 addr: access_address(access.space, access.address),

@@ -8,9 +8,6 @@ use top_state::{Pod, StateError};
 
 use crate::clock::{MICROSECOND, SERIAL_TIMER, TIMER};
 
-/// Time that a write to port `006Ch` holds the processor, on top of the bus
-/// cycle. A read does not wait. `single-source (FMT)`.
-pub const WAIT_HOLD: u64 = MICROSECOND;
 /// What port `006Ch` reads, `single-source (Geartowns)`.
 pub const WAIT_READ: u8 = 0;
 

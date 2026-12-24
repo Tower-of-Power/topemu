@@ -36,7 +36,8 @@ impl Condition for Cond {
 mod sealed {
     pub trait Sealed {}
 }
-impl sealed::Sealed for Mc68000 {}
+pub(crate) use sealed::Sealed;
+impl Sealed for Mc68000 {}
 
 /// One processor of the family.
 pub trait Profile: Tables {}
@@ -46,7 +47,7 @@ impl<P: Tables> Profile for P {}
 /// profile's own tables, which only its engine and a validated savestate make.
 /// They return references: a row returned by value is packed and unpacked in
 /// every bus cycle, for the one field that is read.
-pub trait Tables: sealed::Sealed + Sized + 'static {
+pub trait Tables: Sealed + Sized + 'static {
     type Act: Copy + 'static;
     type Cond: Condition;
 

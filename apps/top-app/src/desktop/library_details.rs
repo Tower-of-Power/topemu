@@ -223,6 +223,7 @@ pub(super) fn save_files(
         Some(Family::Odyssey2) => Some(crate::launch::odyssey2::save_files(folders, config, key)),
         Some(Family::Intellivision) => Some(crate::launch::intv::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
+        Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
         Some(Family::PcEngine | Family::SuperGrafx) => {
             Some(crate::launch::pce::save_files(folders, config, key))

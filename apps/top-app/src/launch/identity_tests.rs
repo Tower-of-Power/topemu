@@ -221,13 +221,28 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A 32 KiB XEGS cartridge, named so by its header.
+fn xegs_cartridge() -> Vec<u8> {
+    let mut bytes = b"CART\0\0\0\x0c\0\0\0\0\0\0\0\0".to_vec();
+    bytes.resize(16 + 0x8000, 0xea);
+    let sum: u32 = bytes[16..].iter().map(|byte| u32::from(*byte)).sum();
+    bytes[8..12].copy_from_slice(&sum.to_be_bytes());
+    bytes
+}
+
 /// These need stock firmware to start. The refusal carries the key, and the
 /// start takes its files from the function called here.
 #[test]
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, Vec<u8>, Files, &str); 5] = [
+    let rows: [(&str, Vec<u8>, Files, &str); 6] = [
+        (
+            "xegs.car",
+            xegs_cartridge(),
+            a8::save_files,
+            "a8-@.slot1.state",
+        ),
         (
             "one.a52",
             vec![0xea; 0x4000],
@@ -300,17 +315,17 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
     }
 }
 
-/// The desktop knows this system but does not start it, so it has a key and no
-/// state file.
+/// A start with no cartridge has no file to hash, so its word is its name.
 #[test]
-fn an_xegs_cartridge_has_a_key_and_does_not_start() {
+fn an_xegs_console_start_keeps_its_state_files() {
     let player = Player::new();
-    let mut bytes = b"CART\0\0\0\x0c\0\0\0\0\0\0\0\0".to_vec();
-    bytes.resize(16 + 0x8000, 0xea);
-    let sum: u32 = bytes[16..].iter().map(|byte| u32::from(*byte)).sum();
-    bytes[8..12].copy_from_slice(&sum.to_be_bytes());
-    let refusal = player.stage(&player.file("one.car", &bytes)).err().unwrap();
-    assert_eq!(refusal.key, Some(game_key(&bytes)));
+    for (key, slot) in [
+        (a8::BUILT_IN_GAME_KEY, "a8-empty.slot1.state"),
+        (a8::BASIC_KEY, "a8-basic-empty.slot1.state"),
+    ] {
+        let files = a8::save_files(&player.folders, &player.config, key);
+        assert_eq!(player.slot(&files), slot);
+    }
 }
 
 #[test]

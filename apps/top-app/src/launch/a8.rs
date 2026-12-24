@@ -54,8 +54,8 @@ pub(crate) const KEYBOARD_KEY: &str = "a8.keyboard";
 pub(crate) const BUILT_IN_GAME: &str = "Atari XEGS (built-in game)";
 pub(crate) const BASIC: &str = "Atari XEGS (BASIC)";
 /// Their settings keys.
-pub(crate) const BUILT_IN_GAME_KEY: &str = "a8-game";
-pub(crate) const BASIC_KEY: &str = "a8-basic";
+pub(crate) const BUILT_IN_GAME_KEY: &str = "a8-empty";
+pub(crate) const BASIC_KEY: &str = "a8-basic-empty";
 
 /// Whether `path` names a start with no cartridge, and if so whether it is
 /// BASIC.
@@ -441,15 +441,7 @@ fn ready(
             &source.path,
         ))
     })?;
-    // A cartridge has the folder every game has. A console start has no file
-    // to hash, so its two keys name their states directly.
-    let files = if console_key(key) {
-        console_files(folders, config, key)
-    } else {
-        folders
-            .game(config, key, Some(&source.title()))
-            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?
-    };
+    let files = save_files(folders, config, key);
     let board = BoardStatus {
         short: label.clone(),
         full: label,
@@ -463,7 +455,7 @@ fn ready(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key: key.to_owned(),
         files,
         board,
@@ -478,14 +470,20 @@ fn ready(
     })
 }
 
-/// Savestate paths of a console start. The console has no cartridge saves, so
-/// the save path is never written.
-fn console_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+/// Savestate paths of one game (ADR-0066 §2.5): `a8-<key>` for a cartridge,
+/// and the key itself for a start with no cartridge. The console has no
+/// cartridge saves, so the save path is never written.
+pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
+    let stem = if console_key(key) {
+        key.to_owned()
+    } else {
+        format!("a8-{key}")
+    };
     GameFiles {
-        save: saves.join(format!("a8-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("a8-{key}.slot{}.state", i + 1))),
+        save: saves.join(format!("{stem}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
         notice: None,
     }
 }

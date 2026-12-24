@@ -728,7 +728,7 @@ pub(super) fn stage(
     resolution: top_content::FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -883,7 +883,7 @@ pub(super) fn stage(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board: board_status,

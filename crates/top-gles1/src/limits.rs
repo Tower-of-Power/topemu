@@ -33,6 +33,10 @@ pub const STENCIL_MASK: u32 = (1 << STENCIL_BITS) - 1;
 /// Fraction bits of window coordinates: the specification minimum of table 6.20, because the
 /// console's own precision is not documented (crate header, rule 2).
 pub const SUBPIXEL_BITS: u32 = 4;
+/// The largest width and height of the viewport in pixels. The console's is not documented; this
+/// one keeps the coverage and the interpolation of a fragment within 64-bit integers (crate
+/// header, rules 7 and 40).
+pub const MAX_VIEWPORT: i32 = 4096;
 /// The largest point size and line width in pixels, the edge of the largest texture. The
 /// console's limits are not documented (crate header, rule 32).
 pub const MAX_WIDTH: i64 = 1024;

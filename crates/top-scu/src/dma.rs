@@ -193,6 +193,12 @@ impl ScuState {
             .find(|level| self.runs[*level].has(ACTIVE))
     }
 
+    /// Whether some level has work to do.
+    #[must_use]
+    pub fn dma_active(&self) -> bool {
+        self.running_level().is_some()
+    }
+
     pub(super) fn start_level(&mut self, level: usize) {
         let run = &mut self.runs[level];
         if run.has(ACTIVE) {
@@ -269,7 +275,25 @@ impl Scu {
     /// Whether some level has work to do.
     #[must_use]
     pub fn dma_active(&self) -> bool {
-        self.state.running_level().is_some()
+        self.state.dma_active()
+    }
+
+    /// Whether the next step of the running level uses the bus of the
+    /// processors: all but a transfer between the A-bus and the B-bus.
+    #[must_use]
+    pub fn dma_on_cpu_bus(&self) -> bool {
+        const fn outside(address: u32) -> bool {
+            on_a_bus(address) || on_b_bus(address)
+        }
+        let running = self.state.running_level();
+        running.is_some_and(|level| {
+            let run = &self.state.runs[level];
+            if run.remaining == 0 {
+                !outside(run.table)
+            } else {
+                !(outside(run.read) && outside(run.write))
+            }
+        })
     }
 
     /// Do one step of the highest running level: read a table entry or move

@@ -5,7 +5,7 @@
 //! (`docs/research/pippin/README.md`) establishes: the models, the address
 //! map, a bus over RAM, frame buffer, ROM and host bridge for the `top-ppc`
 //! core, and the frame-buffer pixel formats. The interrupt controller and the DMA channels
-//! are units with their own tests, not on the bus yet. The devices are
+//! are units that `top-machine-pippin` puts on the bus. The devices are
 //! decoded and not modelled: an access to one is reported, not guessed.
 //!
 //! ## Overview
@@ -132,7 +132,7 @@
 //!   `sys/arch/macppc/macppc/pic_ohare.c`.
 //!
 //! Savestate identity (machine tag, chunk ids, memory block ids, schema
-//! rows) is not defined here: integration assigns the numbers.
+//! rows) is in `top-machine-pippin`.
 
 #![no_std]
 #![forbid(unsafe_code)]

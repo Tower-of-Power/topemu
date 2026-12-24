@@ -3613,6 +3613,56 @@ fn sega_disc_details_show_and_change_the_disc_system() {
     )));
 }
 
+/// A title of the build has no file, so what needs one is absent, not
+/// disabled (ADR-0066 rule B2).
+#[test]
+fn a_title_of_the_build_has_no_file_commands() {
+    use top_ui::game_list::{CartridgeDetails, Game, GameId, System};
+    let game = |built_in| Game {
+        id: GameId(9),
+        title: "Synthetic card".into(),
+        details: CartridgeDetails {
+            built_in,
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: None,
+        catalogue_system: System::GameGear,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    let model = ShellModel::default();
+    for built_in in [false, true] {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        script.shell.library.set_games([game(built_in)]);
+        script
+            .shell
+            .library
+            .set_status(top_ui::game_list::LibraryStatus {
+                folders: 1,
+                ..Default::default()
+            });
+        script.frame(model, []);
+        let page = script.frame(model, []);
+        for tab in ["Soundtrack", "ROM hacks"] {
+            assert_eq!(page.find(Role::Tab, tab).is_none(), built_in, "{tab}");
+        }
+        for tab in ["Details", "Saves", "Cheats"] {
+            page.node(Role::Tab, tab);
+        }
+        assert_eq!(
+            page.find(Role::Button, "More game actions").is_none(),
+            built_in
+        );
+    }
+}
+
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
     use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};

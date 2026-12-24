@@ -305,6 +305,12 @@ impl Board {
         }
     }
 
+    /// Writes a word to a register of the companion chip, as the processor
+    /// does.
+    pub fn write_device(&mut self, address: u32, word: u32) {
+        self.write_register(decode(address), address, word);
+    }
+
     fn write_register(&mut self, region: Region, address: u32, word: u32) {
         let index = address >> 2;
         let (source, request) = match region {

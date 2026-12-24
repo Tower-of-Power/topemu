@@ -805,6 +805,8 @@ impl RuntimeSession for top_session::SnesSession {
         top_host_api::PortSet::device(self, 1)
     }
 
+    /// The runtime doubles the lines of a field, so an interlaced picture
+    /// scales by the same line count as a progressive one.
     fn active_lines(&self) -> Option<u32> {
         Some(self.av_info().height)
     }
@@ -2755,6 +2757,57 @@ impl RuntimeSession for top_session::IntvSession {
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::VbSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::VbSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::VbSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::VbSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.battery_write()?;
+        Some(save_image(write, base))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_battery(id, ack);
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::VbSession::take_save_notice(self)
     }
 }
 

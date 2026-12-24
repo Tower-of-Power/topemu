@@ -1065,11 +1065,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn frame(
-        &mut self,
-        probe: &mut SyntheticRiscProbe,
-        events: impl IntoIterator<Item = UiEvent>,
-    ) -> Tree {
+    fn frame(&mut self, probe: &mut dyn Probe, events: impl IntoIterator<Item = UiEvent>) -> Tree {
         self.tick += 1;
         let mut view = self.workspace.view_request().capture(probe);
         self.workspace.accept_tools(&mut view);
@@ -1127,7 +1123,7 @@ impl Harness {
         }
     }
 
-    fn click(&mut self, probe: &mut SyntheticRiscProbe, tree: &Tree, label: &str) -> Tree {
+    fn click(&mut self, probe: &mut dyn Probe, tree: &Tree, label: &str) -> Tree {
         let (id, _) = tree.find_clickable(label);
         self.frame(probe, [Tree::click_event(id)]);
         self.frame(probe, [])
@@ -1135,7 +1131,7 @@ impl Harness {
 
     fn memory_frame(
         &mut self,
-        probe: &mut SyntheticRiscProbe,
+        probe: &mut dyn Probe,
         events: impl IntoIterator<Item = UiEvent>,
     ) -> Tree {
         self.tick += 1;
@@ -1161,7 +1157,7 @@ impl Harness {
 
     fn memory_click(
         &mut self,
-        probe: &mut SyntheticRiscProbe,
+        probe: &mut dyn Probe,
         tree: &Tree,
         role: Role,
         label: &str,
@@ -1355,6 +1351,55 @@ fn a_console_of_signals_shows_them_instead_of_a_processor() {
     let state = harness.frame(&mut probe, []);
     assert!(state.contains_substring("the console has no power"));
     assert!(!state.contains_substring("Player 1"));
+}
+
+#[test]
+fn the_debugger_of_the_odyssey_has_signals_and_neither_processor_nor_memory() {
+    use top_core::odyssey::{Card, Config};
+    use top_session::OdysseySession;
+
+    let config = Config {
+        links: Card::Card1.links(),
+        ..Config::default()
+    };
+    let mut session = OdysseySession::boot(config, core::num::NonZeroU64::MIN).unwrap();
+    let mut harness = Harness::default();
+    harness.frame(&mut session, []);
+    let state = harness.frame(&mut session, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    assert!(state.contains_substring("Signals on line 0"));
+    assert!(!session.armed());
+    harness.click(&mut session, &state, "Step line");
+    assert!(session.armed());
+
+    harness.workspace.open_memory_window();
+    harness.memory_frame(&mut session, []);
+    let memory = harness.memory_frame(&mut session, []);
+    assert!(
+        memory.contains_substring("This machine has no memory."),
+        "{:#?}",
+        memory.texts()
+    );
+    assert!(!memory.contains_substring("Waiting for memory"));
+}
+
+#[test]
+fn a_profile_that_runs_out_of_processors_shows_no_cost() {
+    let mut probe = SyntheticRiscProbe::new();
+    let mut harness = Harness::default();
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    let state = harness.click(&mut probe, &state, "Profiler");
+    let state = harness.click(&mut probe, &state, "Start capture");
+    assert!(state.contains_substring("RISC32 profile"));
+    // The panel stays selected and the capture on when the list is empty.
+    probe.cpus = &[];
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    for text in ["profile", "instructions", "NaN", "inf"] {
+        assert!(!state.contains_substring(text), "{:#?}", state.texts());
+    }
 }
 
 #[test]

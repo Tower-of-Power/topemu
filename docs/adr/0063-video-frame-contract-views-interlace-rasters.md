@@ -191,12 +191,17 @@ in the code of each dot.
 | --- | --- | --- |
 | Mega Drive family, libretro | `md_interlace`: `bob` (default), `weave`, `single` | same key, values, default and bytes |
 | Mega Drive family, desktop | the option exists but nothing reads it; the native field is shown | `bob` and `single` still show the native field, because bob only repeats its rows. `weave` starts to work |
-| SNES | no option; the session fills a 448 or 478-row picture, two rows per line in 240p and alternate rows in interlace | unchanged, option not offered |
+| SNES | no option; the session fills a 448 or 478-row picture, two rows per line in 240p and alternate rows in interlace | same picture, now made by the shared code: `snes.interlace` offered, default `weave` |
 | PC-FX | no option; the session weaves into 480 rows | unchanged, option not offered |
 | 3DO | no option; each 240 or 288-row field shown alone | `tdo.interlace` offered, default `single` |
 
 SNES and PC-FX may move to the shared code later, each in its own pull request
 that shows which pictures change.
+
+*Note, 2026-12-24 (#3664):* SNES has moved. Its session hands out a progressive
+picture with doubled rows and an interlaced field with one row per line. One
+picture changes: the first interlaced field after a progressive picture repeats
+its own rows, where the session kept rows of the older picture.
 
 *Rejected:* a woven canonical frame (it would hold half of an older field and
 halve the cut rate); a deinterlacer per family (three exist, with different
@@ -368,9 +373,10 @@ of the display, the host's speed or an option.
      equal in the family's timing module.
    - Ticks count from the zero of the time that the machine's cuts carry. A reset that is
      a power cycle moves the cells only if it restarts that time; otherwise they go on.
-   - A field of `G` or more always ends a frame step. So nothing changes for the
-     Virtual Boy, the Atari 2600, the Lynx or any family whose fields cannot be
-     that short. Those families do not write the test at all.
+   - A field of `G` or more always ends a frame step. So a family whose fields cannot
+     be shorter, such as the Virtual Boy, does not write the test at all. A family
+     on main keeps its frame steps as they are, also where a program can make short
+     fields (Atari 2600), because the test would change how its movies and rewind count.
    - Shorter fields are joined until the first one that crosses a cell. There are
      never more than two frame steps in one nominal field, whatever the program does.
    - The test needs only the ends of two consecutive fields. A run that stops and
@@ -491,7 +497,7 @@ The state holds the last image and its rectangles.
 5. The deinterlacer tests of `top-libretro` pass from `top-gfx` unedited. The
    sequence 240p, 480i, 240p never shows a row of the earlier mode.
 6. Desktop pictures of a Mega Drive interlaced field are byte-equal for `bob`
-   and `single` before and after step 6. SNES and PC-FX pictures are unchanged.
+   and `single` before and after step 6. SNES (until #3664) and PC-FX pictures are unchanged.
 7. A field with periods 10 and 8 on different lines resolves with whole cells
    and no row wider than `max_width`.
 8. A free-running odyssey field of 262.2 lines is `aligned`, and the two parts

@@ -3049,6 +3049,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "dac_profile"
             | "md_interlace"
             | "tdo.interlace"
+            | "snes.interlace"
             | "32x_video_view"
             // Audio: per-channel mutes.
             | "md_fm_1"

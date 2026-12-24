@@ -2,8 +2,10 @@
 //! Clock chip on ports `0070h` and `0080h` (quirk 90). The chip itself is
 //! `top-msm58321`.
 
-use top_msm58321::{Control, Msm58321, Time};
+use top_msm58321::{Control, FIRST_COUNT, Msm58321};
+pub use top_msm58321::{DIGITS, Time};
 use top_state::{Pod, StateError};
+use top_time::civil::CivilTime;
 
 use crate::clock::{RTC_HZ, Rate};
 
@@ -15,6 +17,16 @@ const SELECT: u8 = 0x80;
 const READ: u8 = 0x04;
 const WRITE: u8 = 0x02;
 const ADDRESS_WRITE: u8 = 0x01;
+
+/// What the clock starts from at power-on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// This date. Nothing was kept, or the player wants another date.
+    Date(CivilTime),
+    /// What [`Rtc::registers`] gave when the console was last on, and the
+    /// seconds since then.
+    Kept { registers: [u8; DIGITS], away: u64 },
+}
 
 /// The clock chip and the two latches that drive its pins.
 ///
@@ -31,10 +43,19 @@ pub struct Rtc {
 }
 
 impl Rtc {
-    /// The board at power-on, with the date the chip starts from.
+    /// The board at power-on.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(start: Start) -> Self {
         let mut chip = Msm58321::new();
+        // Tick 0 is the beginning of a second.
+        chip.clock(FIRST_COUNT.into());
+        match start {
+            Start::Date(date) => chip.set_time(date.civil().into()),
+            Start::Kept { registers, away } => {
+                chip.set_registers(registers);
+                chip.advance(away);
+            }
+        }
         chip.set_data(0);
         Self { chip, now: 0 }
     }
@@ -59,9 +80,16 @@ impl Rtc {
         self.chip.time()
     }
 
-    /// Set the clock, as the session does at power-on.
-    pub fn set_time(&mut self, time: Time) {
-        self.chip.set_time(time);
+    /// What the battery keeps.
+    #[must_use]
+    pub const fn registers(&self) -> [u8; DIGITS] {
+        self.chip.registers()
+    }
+
+    /// How many times software loaded a digit of the date or time.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.chip.date_writes()
     }
 
     /// Read a port. It has no effect on the chip.
@@ -101,12 +129,6 @@ impl Rtc {
         } else {
             Err(StateError::InvalidScalar)
         }
-    }
-}
-
-impl Default for Rtc {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

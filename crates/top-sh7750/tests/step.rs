@@ -320,8 +320,7 @@ fn cache_and_tlb_forms_reach_the_bus() {
 }
 
 #[test]
-fn every_defined_word_has_an_implementation_or_is_a_vector_form() {
-    let missing = [Op::Fipr, Op::Ftrv, Op::Fsca, Op::Fsrra];
+fn every_defined_word_has_an_implementation() {
     for entry in decode::ENTRIES {
         let (mut cpu, mut ram) = (cpu(), Ram::new(&[entry.pattern]));
         cpu.regs.r = [DATA; 16];
@@ -330,15 +329,11 @@ fn every_defined_word_has_an_implementation_or_is_a_vector_form() {
         // The entry with both register fields zero uses R0 as an address.
         ram.code(CODE + 2, &[0x0009]);
         let event = cpu.step(&mut ram);
-        if missing.contains(&entry.op) {
-            assert_eq!(event, Event::Unimplemented(entry.op));
-        } else {
-            assert!(
-                !matches!(event, Event::Unimplemented(_) | Event::Blocked(_)),
-                "{:?}",
-                entry.op
-            );
-        }
+        assert!(
+            !matches!(event, Event::Unimplemented(_) | Event::Blocked(_)),
+            "{:?}",
+            entry.op
+        );
         assert_eq!(
             matches!(event, Event::ExecutedPair),
             entry.flags & flag::DELAYED != 0 && !matches!(entry.op, Op::Bts),
