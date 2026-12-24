@@ -24,8 +24,11 @@ doc-valid-idents = [
     "SuperCart",
     "SuperGame",
     "SuperGrafx",
+    "SwanCrystal",
     "TopEmu",
     "TurboGrafx",
     "VBlank",
     "VDraw",
+    "WSdev",
+    "WonderSwan",
 ]

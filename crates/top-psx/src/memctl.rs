@@ -52,30 +52,45 @@
 //! Common delay register: four 4-bit fields, bits 3..0 recovery, 7..4 hold,
 //! 11..8 floating, 15..12 pre-strobe.
 //!
-//! RAM size register: bit 7 adds one cycle when code and data are fetched
-//! from RAM at once; bits 11..9 select the RAM window. The other bits are
-//! not understood \[1].
+//! RAM size register:
+//!
+//! | Bits | Field |
+//! |---|---|
+//! | 2..0 | how long a DMA transfer can hold off a refresh |
+//! | 3 | byte masking by column strobe instead of write enable; later CPUs |
+//! | 5..4 | refresh period: 256 + 64 × value cycles |
+//! | 7 | one wait cycle between two consecutive accesses |
+//! | 8, 9 | upper size bit of the second and of the first bank |
+//! | 10 | second bank present |
+//! | 11 | lower size bit of both banks |
+//! | 6, 15..12 | not known, read back as written |
 //!
 //! # Behaviour and quirks
 //!
-//! 1. The values in the register table are what the firmware writes, not
-//!    the state at power-on. The power-on values and the exact set of bits
-//!    each register keeps are not documented (U-4583). [`MemoryControl::new`]
-//!    starts with every register zero and says so.
+//! 1. The values in the register table are what the firmware writes. At
+//!    power-on every region has the longest read and write delay \[1]. The
+//!    other power-on values, and some of the writable bits, are not
+//!    documented (U-4583).
 //! 2. How the delay fields add up to the cycle count of one access is only
 //!    partly documented, and differs for the first and the following
 //!    accesses of a sequence. This module exposes the fields and computes no
 //!    cycle count (U-4501).
-//! 3. RAM window values \[1]: 0 = 1 MiB; 1 = 4 MiB; 2 = 1 MiB then 1 MiB
-//!    floating; 3 = 4 MiB then 4 MiB floating; 4 = 2 MiB; 5 = 8 MiB (the
-//!    firmware's choice: the 2 MiB of a retail console repeat four times);
-//!    6 = 2 MiB then 2 MiB floating; 7 = 8 MiB. The rest of the 8 MiB range
-//!    is locked. What a locked or floating address does is U-4581.
+//! 3. **RAM banks.** Two banks follow each other from address zero. Each is
+//!    1 MiB shifted left by its two size bits. An address past the enabled
+//!    banks raises a bus error \[1].
+//! 4. The firmware selects one bank of 8 MiB although a retail console has
+//!    2 MiB, which is why RAM appears four times. Some titles rely on it
+//!    \[1]. The first boards get `0x0b80` instead of `0x0b88` \[1].
+//! 5. The upper byte of the two base registers is always `0x1f`. Bits
+//!    31..16 of the common delay register read as zero \[1], so the value
+//!    the firmware writes reads back as `0x1125`.
+//! 6. An access past the window size of a region raises a bus error \[1]
+//!    and sets its address error flag.
 //!
 //! # Known unknowns
 //!
 //! - U-4501: bus wait cycles per region and access width.
-//! - U-4581: locked and floating parts of the RAM window.
+//! - U-4581: reads of an enabled bank with no chips behind it.
 //! - U-4583: power-on values and writable bits of these registers.
 //!
 //! # References
@@ -133,6 +148,12 @@ pub const FIRMWARE_RAM_SIZE: u32 = 0x0000_0b88;
 
 /// Bits 23..21 of a delay and size register always read zero \[1].
 const DELAY_SIZE_ZERO: u32 = 0x00e0_0000;
+/// The fixed upper byte of a base register (quirk 5).
+const BASE_FIXED: u32 = 0x1f00_0000;
+/// The bits of a base register that software cannot change.
+const BASE_FIXED_BITS: u32 = 0xff00_0000;
+/// The bits the common delay register keeps (quirk 5).
+const COMMON_DELAY_BITS: u32 = 0xffff;
 /// The address error flag of a delay and size register \[1].
 const ADDRESS_ERROR: u32 = 1 << 28;
 
@@ -256,36 +277,41 @@ impl CommonDelay {
     }
 }
 
-/// How the first 8 MiB answer, from bits 11..9 of the RAM size register
-/// (quirk 3). Sizes are in bytes; the rest of the 8 MiB is locked.
+/// The two RAM banks a RAM size value configures (quirk 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RamWindow {
-    /// Bytes that answer as RAM, starting at address zero.
-    pub present: u32,
-    /// Bytes after them whose data lines float.
-    pub floating: u32,
+pub struct RamBanks {
+    /// Bytes of the first bank, from address zero.
+    pub first: u32,
+    /// Bytes of the second bank, right after the first; zero when it is
+    /// disabled.
+    pub second: u32,
 }
 
-impl RamWindow {
-    /// Decodes the window field of a RAM size value.
+impl RamBanks {
+    /// Decodes the bank fields of a RAM size value.
     #[must_use]
     pub const fn from_ram_size(value: u32) -> Self {
         const MIB: u32 = 0x0010_0000;
-        let (present, floating) = match (value >> 9) & 7 {
-            0 => (MIB, 0),
-            1 => (4 * MIB, 0),
-            2 => (MIB, MIB),
-            3 => (4 * MIB, 4 * MIB),
-            4 => (2 * MIB, 0),
-            6 => (2 * MIB, 2 * MIB),
-            _ => (8 * MIB, 0),
+        let low = (value >> 11) & 1;
+        let first = MIB << (((value >> 8) & 2) | low);
+        let second = if value & (1 << 10) == 0 {
+            0
+        } else {
+            MIB << (((value >> 7) & 2) | low)
         };
-        Self { present, floating }
+        Self { first, second }
+    }
+
+    /// The end of the enabled banks. Accesses from here on raise a bus
+    /// error.
+    #[must_use]
+    pub const fn end(self) -> u32 {
+        self.first + self.second
     }
 }
 
 /// The memory control block and the RAM size register.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryControl {
     registers: [u32; REGISTERS],
     ram_size: u32,
@@ -296,13 +322,22 @@ pod_struct!(MemoryControl {
     2 => ram_size: u32,
 });
 
+impl Default for MemoryControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MemoryControl {
-    /// Every register zero. This is a placeholder for the undocumented
-    /// power-on state, not a hardware fact (quirk 1, U-4583).
+    /// The power-on state: the longest delays (quirk 1). Every field that
+    /// is not documented is zero (U-4583).
     #[must_use]
     pub const fn new() -> Self {
+        const SLOWEST: u32 = 0xff;
         Self {
-            registers: [0; REGISTERS],
+            registers: [
+                BASE_FIXED, BASE_FIXED, SLOWEST, SLOWEST, SLOWEST, SLOWEST, SLOWEST, SLOWEST, 0,
+            ],
             ram_size: 0,
         }
     }
@@ -310,8 +345,10 @@ impl MemoryControl {
     /// The state after the firmware's start-up writes (register table).
     #[must_use]
     pub const fn after_firmware() -> Self {
+        let mut registers = FIRMWARE_VALUES;
+        registers[Register::CommonDelay as usize] &= COMMON_DELAY_BITS;
         Self {
-            registers: FIRMWARE_VALUES,
+            registers,
             ram_size: FIRMWARE_RAM_SIZE,
         }
     }
@@ -344,10 +381,10 @@ impl MemoryControl {
         self.ram_size
     }
 
-    /// The RAM window the RAM size register selects.
+    /// The RAM banks the RAM size register configures.
     #[must_use]
-    pub const fn ram_window(&self) -> RamWindow {
-        RamWindow::from_ram_size(self.ram_size)
+    pub const fn ram_banks(&self) -> RamBanks {
+        RamBanks::from_ram_size(self.ram_size)
     }
 
     /// Reads the word at a byte offset from `0x1f80_1000`. `None` means the
@@ -377,8 +414,10 @@ impl MemoryControl {
         *slot = if delay_size {
             let error = *slot & ADDRESS_ERROR & !value;
             (value & !(DELAY_SIZE_ZERO | ADDRESS_ERROR)) | error
+        } else if index == Register::CommonDelay as usize {
+            value & COMMON_DELAY_BITS
         } else {
-            value
+            BASE_FIXED | (value & !BASE_FIXED_BITS)
         };
         true
     }
@@ -391,8 +430,8 @@ impl MemoryControl {
         }
     }
 
-    /// Writes the RAM size register.
+    /// Writes the RAM size register. The upper half does not exist.
     pub fn write_ram_size(&mut self, value: u32) {
-        self.ram_size = value;
+        self.ram_size = value & 0xffff;
     }
 }
