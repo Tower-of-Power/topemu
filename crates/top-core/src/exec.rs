@@ -3850,8 +3850,8 @@ mod tests {
         }
     }
 
-    /// Every run of a debug build also checks a machine of its composition: an
-    /// observation clock needs a declared second domain.
+    /// Lists the declarations only: `cd_observation_clock` needs a machine, so
+    /// each run of a debug build checks it against the declaration instead.
     #[test]
     fn only_the_mega_cd_unit_declares_a_second_domain() {
         macro_rules! second_domains {
@@ -3865,6 +3865,11 @@ mod tests {
         for (name, domain) in second_domains![
             crate::Md,
             crate::S32x,
+            crate::x32::S32xProfile<true>,
+            crate::x32::S32xProfile<false, false>,
+            crate::x32::S32xProfile<true, false>,
+            crate::x32::S32xPeer,
+            crate::x32::S32xPeer<true>,
             crate::a2600::A2600,
             crate::a5200::A5200,
             crate::a7800::A7800,
