@@ -844,10 +844,11 @@ impl SmsSession {
             .filter(|_| history && info.complete);
         let monocular = eye.filter(|_| history && info.complete && self.settings.monocular());
         if history && (eye.is_none() || aperture.is_none()) {
-            self.staging.eyes.clear();
+            self.staging.eyes.forget_pair();
         }
+        let chosen = self.settings.shows_eye(eye);
         if (ctl.video || stereo.is_some() || monocular.is_some())
-            && self.settings.shows_eye(eye)
+            && (chosen || !self.staging.eyes.can_repeat(info.index))
             && let Some(aperture) = aperture
         {
             self.surface.clear();
@@ -894,9 +895,21 @@ impl SmsSession {
                     .present_monocular(&mut self.surface, info.index, eye);
             }
             if ctl.video {
+                if chosen {
+                    self.staging.eyes.note_shown(info.index);
+                }
                 out.video = VideoOut::Software(self.surface.frame(self.field_info.insert(info)));
             }
+        } else if ctl.video && aperture.is_none() && !self.staging.eyes.has_shown() {
+            // The LCD has no known picture here (U-0402) and the host holds
+            // none of this timeline. Blank its screen once. This says nothing
+            // about what the LCD shows.
+            self.surface.clear();
+            self.staging.eyes.note_shown(info.index);
+            out.video = VideoOut::Software(self.surface.frame(self.field_info.insert(info)));
         } else if ctl.video {
+            // The one-eye view leaves this field out, or the LCD has no known
+            // picture. The host holds a picture of this timeline.
             out.video = VideoOut::Duplicate;
         }
         if ctl.audio && pcm.complete && !pcm.frames.is_empty() {

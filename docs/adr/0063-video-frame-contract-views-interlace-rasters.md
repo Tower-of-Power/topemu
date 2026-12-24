@@ -405,13 +405,25 @@ input latency. The rules for a session are new:
    prediction of run-ahead counts, because that is what the host holds.
 3. After a power-on, reset, state load, rewind, or a change of an option or a
    debugger layer that changes the picture, the next picture is `Software`.
+   *Corrected 2026-12-24 (step B):* the rollback of run-ahead is not such a load if the
+   session keeps its note. But a post made in the discarded part counts as a post: the
+   next picture is `Software`.
 4. The picture that a rewind restores is whole, never a repeat.
 5. A raster machine does not mark. The Virtual Boy scans its panel again when the
    program draws nothing, and that is a new field.
+   *Corrected 2026-12-24 (step B):* it may mark a field that an option leaves out, or
+   that has no known picture. A field that is shown is never marked.
 
 The note of what was handed out is in the session. It is not saved.
-The Master System session already returns `Duplicate` when a run ends without a
-finished picture. Step B checks it against these rules.
+The Master System session returns `Duplicate` in the two cases of the exception to
+rule 5. *Step B, 2026-12-24:*
+
+- *3D glasses set to one eye.* A field of the other eye repeats the last picture that the
+  chosen eye saw, if that picture is of this timeline and at most four fields old.
+  Otherwise the field is shown. So one field of the other eye can appear after a load.
+- *The Game Gear LCD in 240-line mode*, whose picture is unknown
+  ([U-0402](../unknowns/U-0402-sms-vdp-ntsc-240.md)). The first picture of a timeline is
+  then a blank screen, and the next ones repeat it. This claims nothing about the LCD.
 
 **12.5 Pacing.** The timer paces by the tick of each cut, so frame steps of unequal
 length need nothing new. `AvInfo::fps` is the nominal rate of frame steps: 60000/1001 for Zeebo,
