@@ -3776,6 +3776,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-m48t08"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-m68000"
 version = "0.1.0"
 dependencies = [
