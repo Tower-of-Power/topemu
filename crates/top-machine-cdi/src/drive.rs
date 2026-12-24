@@ -26,7 +26,7 @@ const CONTROL_DATA: u8 = 4;
 const PACK_BITS: u8 = 0x3f;
 
 /// The mechanism, as the user left it. The discs are host media.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Tray {
     #[id(1)]
     pub(crate) open: bool,
