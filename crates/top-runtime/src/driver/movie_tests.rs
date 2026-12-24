@@ -644,23 +644,6 @@ fn an_unbound_movie_plays_after_it_was_bound() {
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }
 
-/// A refusal gives no finished field. The driver must not depend on it.
-fn wrong_float_mode_stop(field_finalized: bool) -> top_host_api::StopReason {
-    let cut = Time::md(0);
-    top_host_api::StopReason {
-        cut,
-        stops: Vec::new(),
-        device_errors: vec![top_host_api::DeviceFault {
-            source: top_host_api::SourceId(0),
-            code: 0,
-            diagnostics: vec![top_host_api::Diagnostic::FloatMode],
-        }],
-        step_pending: false,
-        field_target: cut,
-        field_finalized,
-    }
-}
-
 /// ADR-0068 section 2.3, F3: the way back is the newest capture from before
 /// the run, and the movie ends at the last cut without the input of the run.
 #[test]
@@ -679,7 +662,7 @@ fn a_run_under_a_wrong_float_mode_leaves_no_trace() {
     while rig.events.try_recv().is_ok() {}
 
     rig.pad(&[Button::Down]);
-    rig.driver.spoiled_run = Some(wrong_float_mode_stop(false));
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
     rig.run(1);
     let stopped = |event| matches!(event, Event::Stopped(stop) if stop.wrong_float_mode());
     assert!(std::iter::from_fn(|| rig.events.try_recv().ok()).any(stopped));
@@ -707,7 +690,7 @@ fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
     rig.pad(&[Button::Left]);
     rig.run(5);
     rig.pad(&[Button::Down]);
-    rig.driver.spoiled_run = Some(wrong_float_mode_stop(true));
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(true));
     rig.run(1);
     let movie = rig.stop();
     assert_eq!(movie.end, 5);
@@ -727,7 +710,7 @@ fn a_movie_that_goes_on_after_a_wrong_float_mode_claims_nothing() {
     rig.record();
     rig.run(5);
     rig.pad(&[Button::Down]);
-    rig.driver.spoiled_run = Some(wrong_float_mode_stop(false));
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
     rig.run(1);
     assert!(!rig.driver.movie.status().unwrap().tainted);
     rig.run(2);

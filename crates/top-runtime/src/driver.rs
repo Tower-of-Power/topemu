@@ -561,12 +561,31 @@ fn setup<S: RuntimeSession + 'static>(
 }
 
 /// The results of the run are not to be used (ADR-0068 section 2.3).
-fn wrong_float_mode(outcome: &RunOutcome) -> bool {
+pub(crate) fn wrong_float_mode(outcome: &RunOutcome) -> bool {
     matches!(outcome, RunOutcome::Stopped(stop) if stop.wrong_float_mode())
 }
 
+/// The stop of a run under a wrong floating-point mode. A refusal gives no
+/// finished field. The driver must not depend on it.
+#[cfg(test)]
+pub(crate) fn wrong_float_mode_stop(field_finalized: bool) -> top_host_api::StopReason {
+    let cut = top_host_api::Time::md(0);
+    top_host_api::StopReason {
+        cut,
+        stops: Vec::new(),
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_host_api::SourceId(0),
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::FloatMode],
+        }],
+        step_pending: false,
+        field_target: cut,
+        field_finalized,
+    }
+}
+
 /// The machine stands at the end of a field, with results that hold.
-fn field_finished(outcome: &RunOutcome) -> bool {
+pub(crate) fn field_finished(outcome: &RunOutcome) -> bool {
     match outcome {
         RunOutcome::FrameDone => true,
         RunOutcome::Stopped(stop) => stop.field_finalized && !stop.wrong_float_mode(),
