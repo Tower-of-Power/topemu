@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 31] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 32] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -36,6 +36,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 31] = [
     ("pce", Family::PcEngine.label()),
     ("sgx", Family::SuperGrafx.label()),
     ("jag", Family::Jaguar.label()),
+    ("coleco", Family::ColecoVision.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
@@ -82,6 +83,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::PcEngine => "pce",
         Family::SuperGrafx => "sgx",
         Family::Jaguar => "jag",
+        Family::ColecoVision => "coleco",
     }
 }
 
@@ -126,6 +128,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
         Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
         Some("jag") => FamilyChoice::Explicit(Family::Jaguar),
+        Some("coleco") => FamilyChoice::Explicit(Family::ColecoVision),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
@@ -427,7 +430,7 @@ fn is_media(path: &Path) -> bool {
         "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
         "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
         "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd", "atx",
-        "cas", "xex", "obx", "exe", "com",
+        "cas", "xex", "obx", "exe", "com", "col",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

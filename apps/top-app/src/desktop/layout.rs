@@ -289,7 +289,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         status_model.keypad = self
             .game
             .as_ref()
-            .is_some_and(|game| game.a5200.is_some() || !game.jag_keypad_ports().is_empty());
+            .is_some_and(|game| game.a5200.is_some() || !game.twelve_key_ports().is_empty());
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(

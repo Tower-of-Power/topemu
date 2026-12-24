@@ -218,6 +218,7 @@ pub(super) fn save_files(
         Some(Family::GameBoy | Family::GameBoyColor) => {
             Some(crate::launch::gb::save_files(folders, config, key))
         }
+        Some(Family::ColecoVision) => Some(crate::launch::coleco::save_files(folders, config, key)),
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
@@ -246,6 +247,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         Family::GameBoy | Family::GameBoyColor => {
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
+        Family::ColecoVision => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),

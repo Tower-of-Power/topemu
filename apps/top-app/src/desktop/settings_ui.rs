@@ -729,6 +729,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Jaguar {
                         (page.in_use, page.problem) =
                             launch::jag::cartridge_status(config, &key, &bytes, &source);
+                    } else if resolution.family == Family::ColecoVision {
+                        (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
@@ -1108,6 +1110,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             game.refresh = true;
                         }
                     }
+                }
+            }
+            return Ok(());
+        }
+        if launch::coleco::PORT_KEYS.contains(&changed_key.as_str()) {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if game.family == Family::ColecoVision
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    // Both ports: one controller can fill the two of them.
+                    let devices = launch::coleco::devices(&self.config.settings, &game.key);
+                    for (port, device) in [0, 1].into_iter().zip(devices) {
+                        game.core.send(Command::SetPortDevice { port, device })?;
+                    }
+                    game.refresh = true;
                 }
             }
             return Ok(());

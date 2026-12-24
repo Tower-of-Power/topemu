@@ -15,8 +15,8 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
-        default_a78_bindings, default_bindings, default_gb_bindings, default_gba_bindings,
-        default_gg_bindings, default_jag_bindings, default_libretro_bindings,
+        default_a78_bindings, default_bindings, default_coleco_bindings, default_gb_bindings,
+        default_gba_bindings, default_gg_bindings, default_jag_bindings, default_libretro_bindings,
         default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
         default_ngcd_bindings, default_ngp_bindings, default_pce_bindings, default_sms_bindings,
         default_snes_bindings,
@@ -215,6 +215,8 @@ pub struct Config {
     pub a52_bindings: Vec<Binding>,
     #[serde(default = "default_jag_bindings")]
     pub jag_bindings: Vec<Binding>,
+    #[serde(default = "default_coleco_bindings")]
+    pub coleco_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
     #[serde(default = "default_neogeo_bindings")]
@@ -268,6 +270,8 @@ pub struct Config {
     pub game_a52_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_jag_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_coleco_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -329,6 +333,7 @@ impl Default for Config {
             a26_bindings: default_a26_bindings(),
             a52_bindings: default_a52_bindings(),
             jag_bindings: default_jag_bindings(),
+            coleco_bindings: default_coleco_bindings(),
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
             gb_bindings: default_gb_bindings(),
@@ -353,6 +358,7 @@ impl Default for Config {
             game_a26_bindings: BTreeMap::new(),
             game_a52_bindings: BTreeMap::new(),
             game_jag_bindings: BTreeMap::new(),
+            game_coleco_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
             game_gb_bindings: BTreeMap::new(),
@@ -385,6 +391,7 @@ impl Config {
             Layout::Atari2600 => &self.a26_bindings,
             Layout::Atari5200 => &self.a52_bindings,
             Layout::Jaguar => &self.jag_bindings,
+            Layout::ColecoVision => &self.coleco_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
             Layout::GameBoy => &self.gb_bindings,
@@ -408,6 +415,7 @@ impl Config {
             Layout::Atari2600 => &mut self.a26_bindings,
             Layout::Atari5200 => &mut self.a52_bindings,
             Layout::Jaguar => &mut self.jag_bindings,
+            Layout::ColecoVision => &mut self.coleco_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
             Layout::GameBoy => &mut self.gb_bindings,
@@ -432,6 +440,7 @@ impl Config {
             Layout::Atari2600 => &self.game_a26_bindings,
             Layout::Atari5200 => &self.game_a52_bindings,
             Layout::Jaguar => &self.game_jag_bindings,
+            Layout::ColecoVision => &self.game_coleco_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
             Layout::GameBoy => &self.game_gb_bindings,
@@ -455,6 +464,7 @@ impl Config {
             Layout::Atari2600 => &mut self.game_a26_bindings,
             Layout::Atari5200 => &mut self.game_a52_bindings,
             Layout::Jaguar => &mut self.game_jag_bindings,
+            Layout::ColecoVision => &mut self.game_coleco_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
             Layout::GameBoy => &mut self.game_gb_bindings,

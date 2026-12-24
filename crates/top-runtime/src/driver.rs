@@ -1247,8 +1247,8 @@ impl Driver<'_> {
             Command::A5200Keypad { port, keys } => {
                 self.update_input(|input| input.set_a5200_keys(port, keys));
             }
-            Command::JagKeypad { port, keys } => {
-                self.update_input(|input| input.set_jag_keys(port, keys));
+            Command::TwelveKeypad { port, keys } => {
+                self.update_input(|input| input.set_twelve_keys(port, keys));
             }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));

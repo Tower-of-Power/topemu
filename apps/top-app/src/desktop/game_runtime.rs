@@ -882,6 +882,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         game.family,
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
+                            | top_content::Family::ColecoVision
                             | top_content::Family::Lynx
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
@@ -998,12 +999,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     at: None,
                     // Atari 2600, Atari 7800 and Atari Lynx have no soft reset
                     // (ADR-0027 D11, ADR-0038). Reset here is the power switch.
+                    // So is the ColecoVision's until its button is there (#3651).
                     kind: top_host_api::HostEventKind::Reset(
                         if matches!(
                             game.family,
                             top_content::Family::Atari2600
                                 | top_content::Family::Atari7800
                                 | top_content::Family::Lynx
+                                | top_content::Family::ColecoVision
                         ) {
                             top_host_api::ResetKind::PowerOn
                         } else {
@@ -1048,7 +1051,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
                 let a5200 = game.a5200.is_some();
-                if !a5200 && game.family != top_content::Family::Jaguar {
+                if !a5200
+                    && !matches!(
+                        game.family,
+                        top_content::Family::Jaguar | top_content::Family::ColecoVision
+                    )
+                {
                     return Ok(());
                 }
                 let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
@@ -1059,7 +1067,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let command = if a5200 {
                     Command::A5200Keypad { port, keys }
                 } else {
-                    Command::JagKeypad { port, keys }
+                    Command::TwelveKeypad { port, keys }
                 };
                 (command, None)
             }

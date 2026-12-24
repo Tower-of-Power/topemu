@@ -77,7 +77,7 @@ impl State {
         *held = keys;
     }
 
-    fn take(&mut self) -> [u16; 2] {
+    pub(super) fn take(&mut self) -> [u16; 2] {
         let keys = [
             self.held[0] | self.pressed[0],
             self.held[1] | self.pressed[1],
@@ -87,7 +87,7 @@ impl State {
     }
 }
 
-fn keypad_rows(keys: u16) -> [u8; 4] {
+pub(super) fn keypad_rows(keys: u16) -> [u8; 4] {
     std::array::from_fn(|row| u8::try_from((keys >> (3 * row)) & 7).unwrap_or(0))
 }
 
@@ -103,18 +103,30 @@ fn on_slot(control: Control, slot: u8) -> Option<Control> {
 impl Input {
     /// The keys the on-screen keypad holds on one port, one bit per key in
     /// [`JAG_KEYPAD_LEGENDS`] order.
-    pub(crate) fn set_jag_keys(&mut self, port: u8, keys: u16) {
+    pub(crate) fn set_twelve_keys(&mut self, port: u8, keys: u16) {
         self.jaguar.set(usize::from(port), keys & 0x0fff);
     }
 
     /// The controls bound to a keypad key of a port: the player's choice, or
     /// the default keyboard key and controller button.
     fn jag_keypad_controls(&self, port: usize, key: usize) -> [Option<Control>; 2] {
+        self.keypad_controls(Profile::JagKeypad, port, key, jag_keypad_button(key))
+    }
+
+    /// The same for either twelve-key pad, with the controller button its
+    /// key starts on.
+    pub(super) fn keypad_controls(
+        &self,
+        profile: Profile,
+        port: usize,
+        key: usize,
+        button: Option<Button>,
+    ) -> [Option<Control>; 2] {
         let action = JAG_KEYPAD_FIRST + u16::try_from(key).unwrap_or(0);
         let custom = self
             .profiles
             .devices
-            .get(&(port, Profile::JagKeypad))
+            .get(&(port, profile))
             .and_then(|rows| rows.get(&action));
         if let Some(&control) = custom {
             return [control, None];
@@ -132,7 +144,7 @@ impl Input {
             .unwrap_or_else(|| u8::try_from(port).unwrap_or(0));
         [
             jag_keypad_key(port, key).map(Control::Key),
-            jag_keypad_button(key).map(|button| Control::Gamepad(slot, button)),
+            button.map(|button| Control::Gamepad(slot, button)),
         ]
     }
 

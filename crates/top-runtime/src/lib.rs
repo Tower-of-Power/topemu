@@ -169,9 +169,9 @@ pub enum Command {
         port: u8,
         keys: u16,
     },
-    /// The keys the Jaguar on-screen keypad holds on one port, one bit per
-    /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
-    JagKeypad {
+    /// The keys the on-screen twelve-key keypad (Jaguar, `ColecoVision`) holds
+    /// on one port, one bit per key in [`input::JAG_KEYPAD_LEGENDS`] order.
+    TwelveKeypad {
         port: u8,
         keys: u16,
     },

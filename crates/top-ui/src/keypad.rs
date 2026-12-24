@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6) and
-//! the Jaguar.
+//! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6), the
+//! Jaguar and the `ColecoVision`.
 //!
 //! # Overview
 //!
 //! Every 5200 controller has Start, Pause, Reset and twelve number keys, and
-//! many games do not start without them. A Jaguar pad has the twelve number
-//! keys. This floating window offers them over the running game: the game is
+//! many games do not start without them. A Jaguar pad and a `ColecoVision`
+//! controller have the twelve number keys. This floating window offers them over the running game: the game is
 //! not paused and the keyboard stays with the game. Keys carry the game's own
 //! names when the catalogue knows them. The player may add a picture of their
 //! own above the keys, such as a scan of the game's overlay card.
@@ -43,10 +43,12 @@ pub enum KeypadKind {
     /// The twelve number keys; bit 0 is `1`, then across and down to `#` at
     /// bit 11.
     Jaguar,
+    /// The keys and bits of [`Self::Jaguar`].
+    ColecoVision,
 }
 
-/// The Jaguar keys as the pad lays them out.
-const JAG_MARKS: [[&str; 3]; 4] = [
+/// The Jaguar and `ColecoVision` keys as the controllers lay them out.
+const TWELVE_MARKS: [[&str; 3]; 4] = [
     ["1", "2", "3"],
     ["4", "5", "6"],
     ["7", "8", "9"],
@@ -57,7 +59,7 @@ impl KeypadKind {
     const fn rows(self) -> usize {
         match self {
             Self::Atari5200 => ROWS.len(),
-            Self::Jaguar => JAG_MARKS.len(),
+            Self::Jaguar | Self::ColecoVision => TWELVE_MARKS.len(),
         }
     }
 
@@ -68,7 +70,9 @@ impl KeypadKind {
                 let key = ROWS[row][column];
                 (face(key), key.mask())
             }
-            Self::Jaguar => (JAG_MARKS[row][column].into(), 1 << (row * 3 + column)),
+            Self::Jaguar | Self::ColecoVision => {
+                (TWELVE_MARKS[row][column].into(), 1 << (row * 3 + column))
+            }
         }
     }
 }
@@ -238,6 +242,7 @@ impl Keypad {
         let id = match model.kind {
             KeypadKind::Atari5200 => "a5200 keypad",
             KeypadKind::Jaguar => "jaguar keypad",
+            KeypadKind::ColecoVision => "coleco keypad",
         };
         let shown = Window::new(t!("keypad-title"))
             .id(Id::unique(id))

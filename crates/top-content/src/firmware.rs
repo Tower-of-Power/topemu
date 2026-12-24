@@ -360,6 +360,7 @@ pub enum Slot {
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
+    ColecoBios,
 }
 
 impl Slot {
@@ -373,7 +374,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -396,6 +397,7 @@ impl Slot {
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
+        Self::ColecoBios,
     ];
 
     #[must_use]
@@ -424,6 +426,7 @@ impl Slot {
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
+            Self::ColecoBios => "coleco-bios",
         }
     }
 
@@ -446,6 +449,7 @@ impl Slot {
             Self::A8Basic => a8::BASIC_LEN as u64,
             Self::A8XegsGame => a8::GAME_LEN as u64,
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
+            Self::ColecoBios => 0x2000,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -553,6 +557,13 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    // Consensus of MAME and openMSX: docs/research/coleco/README.md, firmware.
+    Known {
+        slot: Slot::ColecoBios,
+        sha1: "45bedc4cbdeac66c7df59e9e599195c778d86a92",
+        revision: "Original (60 Hz)",
+        cd: None,
+    },
     Known {
         slot: Slot::A5200Stock,
         sha1: "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530",
@@ -950,6 +961,7 @@ impl Dump {
                     | Slot::A7800HscRom
                     | Slot::A5200Stock
                     | Slot::A5200Open
+                    | Slot::ColecoBios
             ))
             && self.known.is_none()
         {

@@ -1126,6 +1126,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari7800 => ("7800", ""),
         System::Atari5200 => ("5200", ""),
         System::Atari8Bit => ("A8", ""),
+        System::ColecoVision => ("CV", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
         System::Gba => ("GBA", "sys:gba"),

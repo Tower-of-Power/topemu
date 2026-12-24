@@ -9,6 +9,7 @@ mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
+mod coleco;
 mod jaguar;
 mod profiles;
 pub use a5200::{
@@ -21,6 +22,8 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
+pub use coleco::coleco_keypad_button;
+pub(crate) use coleco::default_coleco_bindings;
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use profiles::{Profile, ProfileBindings};
 
@@ -134,10 +137,13 @@ pub enum Layout {
     /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
     /// device profile.
     Jaguar,
+    /// `ColecoVision`: stick, four buttons and the speed roller. The keypad
+    /// is a device profile.
+    ColecoVision,
 }
 
 impl Layout {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -156,6 +162,7 @@ impl Layout {
         Self::PcFx,
         Self::Atari5200,
         Self::Jaguar,
+        Self::ColecoVision,
     ];
 
     #[must_use]
@@ -192,6 +199,7 @@ impl Layout {
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
+            Self::ColecoVision => ("coleco_bindings", "game_coleco_bindings"),
         }
     }
 
@@ -228,6 +236,9 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
+        }
+        if self == Self::ColecoVision {
+            return default_coleco_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -1367,6 +1378,9 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
+        }
+        if self.layout == Layout::ColecoVision {
+            return self.latch_coleco(field, cut, devices, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);

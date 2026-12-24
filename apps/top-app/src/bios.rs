@@ -995,6 +995,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         ]
         .into_iter()
         .any(|slot| key == slot.key()),
+        System::ColecoVision => key == Slot::ColecoBios.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
@@ -1072,6 +1073,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari XEGS combined firmware",
             "Verified 32 KiB ROM containing the game, BASIC and OS.",
         ),
+        Slot::ColecoBios => ("ColecoVision BIOS", "Needed to run ColecoVision games."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",

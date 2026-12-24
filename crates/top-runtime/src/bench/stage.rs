@@ -1279,9 +1279,9 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.set_a5200_keys(port, keys));
             }
-            Command::JagKeypad { port, keys } => {
+            Command::TwelveKeypad { port, keys } => {
                 self.controls
-                    .update(index, |input| input.set_jag_keys(port, keys));
+                    .update(index, |input| input.set_twelve_keys(port, keys));
             }
             Command::A5200Sticks(sticks) => {
                 self.controls

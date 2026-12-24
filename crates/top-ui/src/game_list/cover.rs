@@ -72,6 +72,7 @@ impl BoxAspect {
             | System::Fds
             | System::Snes
             | System::Lynx
+            | System::ColecoVision
             | System::PcEngine
             | System::PcEngineCd
             | System::PcEngineLd
@@ -115,6 +116,7 @@ fn system_of(system: &str) -> Option<System> {
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
+        "ColecoVision" | "Coleco - ColecoVision" => System::ColecoVision,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
@@ -495,6 +497,7 @@ mod tests {
             System::Fds,
             System::Snes,
             System::Lynx,
+            System::ColecoVision,
             System::PcEngine,
             System::PcEngineCd,
             System::SuperGrafx,

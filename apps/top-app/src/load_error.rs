@@ -42,6 +42,9 @@ pub(crate) enum ProblemKind {
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
+    ColecoFirmware(top_runtime::launch::coleco::FirmwareError),
+    /// A `ColecoVision` image that fits no known cartridge board.
+    ColecoCartridge(top_runtime::launch::coleco::CartridgeError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
     /// The Atari 5200 BIOS is missing or is not a known image.
@@ -241,6 +244,11 @@ impl ProblemKind {
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
+            Self::ColecoFirmware(error) => coleco_firmware_text(locale, error),
+            Self::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty) => {
+                t!(locale => "error-empty-file")
+            }
+            Self::ColecoCartridge(_) => t!(locale => "error-coleco-cartridge"),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
             Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
@@ -371,6 +379,22 @@ fn gba_firmware_text(
             locale => "error-gba-bios-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
+        ),
+    }
+}
+
+fn coleco_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::coleco::FirmwareError,
+) -> String {
+    use top_runtime::launch::coleco::FirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::ColecoBios);
+    match error {
+        FirmwareError::Missing => t!(locale => "error-coleco-bios-missing", slot = slot.as_str()),
+        FirmwareError::Unusable(detail) => t!(
+            locale => "error-coleco-bios-unusable",
+            slot = slot.as_str(),
+            detail = detail.as_str()
         ),
     }
 }
@@ -738,6 +762,19 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Gba),
             ..Self::typed(ProblemKind::GbaFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn coleco_firmware(error: top_runtime::launch::coleco::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::ColecoVision),
+            ..Self::typed(ProblemKind::ColecoFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn coleco_cartridge(error: top_runtime::launch::coleco::CartridgeError) -> Self {
+        Self::typed(ProblemKind::ColecoCartridge(error), "", error.to_string())
     }
 
     pub(crate) fn lynx_firmware(error: top_runtime::launch::lynx::LynxFirmwareError) -> Self {
@@ -1848,6 +1885,11 @@ pub(crate) mod tests {
         for kind in [
             ProblemKind::A5200Firmware(A5200FirmwareProblem::Missing),
             ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
+            ProblemKind::ColecoFirmware(top_runtime::launch::coleco::FirmwareError::Missing),
+            ProblemKind::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty),
+            ProblemKind::ColecoCartridge(
+                top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },
+            ),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The controller screens of a running game: the on-screen keypad and the
-//! player's picture over it (Atari 5200 and Jaguar), and the 5200's joystick
-//! calibration.
+//! player's picture over it (Atari 5200, Jaguar and `ColecoVision`), and the
+//! 5200's joystick calibration.
 
 use std::{
     io::{self, Cursor},
@@ -55,29 +55,33 @@ struct Picture {
 
 /// The per-game option naming the player's picture above a Jaguar keypad.
 const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
+/// The same for a `ColecoVision` keypad.
+const COLECO_OVERLAY_KEY: &str = "coleco.overlay";
 
 const fn overlay_key(kind: KeypadKind) -> &'static str {
     match kind {
         KeypadKind::Atari5200 => launch::OVERLAY_KEY,
         KeypadKind::Jaguar => JAG_OVERLAY_KEY,
+        KeypadKind::ColecoVision => COLECO_OVERLAY_KEY,
     }
 }
 
 impl super::Running {
-    /// The Jaguar ports whose controller has a keypad: the pad, Team Tap and
-    /// the two rotaries.
-    pub(super) fn jag_keypad_ports(&self) -> Vec<u8> {
-        if self.family != top_content::Family::Jaguar {
-            return Vec::new();
-        }
+    /// The Jaguar and `ColecoVision` ports whose controller has twelve keys.
+    /// On a Jaguar: the pad, Team Tap and the two rotaries.
+    pub(super) fn twelve_key_ports(&self) -> Vec<u8> {
+        use top_session::coleco::{COLECO_HAND, COLECO_ROLLER, COLECO_SUPER_ACTION};
+        let has_keys = |device: u32| match self.family {
+            top_content::Family::Jaguar => (1..=4).contains(&device),
+            top_content::Family::ColecoVision => {
+                [COLECO_HAND, COLECO_SUPER_ACTION, COLECO_ROLLER].contains(&device)
+            }
+            _ => false,
+        };
         let status = self.core.runtime.status();
         (0_u8..)
             .zip([status.port_one_device, status.port_two_device])
-            .filter_map(|(port, device)| {
-                (1..=4)
-                    .contains(&device.unwrap_or_default())
-                    .then_some(port)
-            })
+            .filter_map(|(port, device)| has_keys(device.unwrap_or_default()).then_some(port))
             .collect()
     }
 
@@ -86,8 +90,12 @@ impl super::Running {
         if let Some(running) = self.a5200 {
             return Some((KeypadKind::Atari5200, running.ports(), running.labels));
         }
-        let ports = self.jag_keypad_ports();
-        (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
+        let kind = match self.family {
+            top_content::Family::Jaguar => KeypadKind::Jaguar,
+            top_content::Family::ColecoVision => KeypadKind::ColecoVision,
+            _ => return None,
+        };
+        Some((kind, self.twelve_key_ports(), None))
     }
 }
 
@@ -323,7 +331,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let command = if game.a5200.is_some() {
             Command::A5200Keypad { port, keys }
         } else {
-            Command::JagKeypad { port, keys }
+            Command::TwelveKeypad { port, keys }
         };
         self.send_controller(command);
     }

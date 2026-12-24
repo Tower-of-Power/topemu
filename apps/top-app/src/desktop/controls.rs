@@ -279,6 +279,25 @@ fn describe_a7800_jack(
     section.title.push_str(note);
 }
 
+/// Keep the rows the controller in a `ColecoVision` port has.
+fn describe_coleco_rows(section: &mut PortBindings, device: u32) {
+    use top_session::coleco::{COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER};
+    match device {
+        COLECO_NONE => section.rows.clear(),
+        // The rows after the two side buttons are the Super Action
+        // Controller's.
+        COLECO_HAND | COLECO_ROLLER => section.rows.truncate(6),
+        COLECO_DRIVING => {
+            // Left and right turn the wheel, the left button is the pedal.
+            section.rows.truncate(5);
+            for row in section.rows.iter_mut().take(2) {
+                row.inactive = true;
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> Layout {
     family.map_or(Layout::MegaDrive, input_layout)
 }
@@ -289,6 +308,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::MegaDrive
         | top_content::Family::Atari8Bit => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::ColecoVision => Layout::ColecoVision,
         top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
@@ -368,6 +388,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if crate::launch::pcfx::game_key(&game.key) {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::PCFX_MOUSE));
+            }
+            if game.family == top_content::Family::ColecoVision {
+                return [status.port_one_device, status.port_two_device]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| {
+                        matches!(
+                            device,
+                            top_session::coleco::COLECO_DRIVING
+                                | top_session::coleco::COLECO_ROLLER
+                        )
+                    });
             }
             if game.family == top_content::Family::Jaguar {
                 // The ST and Amiga mice, controller codes 5 to 7.
@@ -1144,6 +1176,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| crate::launch::jag::PORTS.contains(&option.key.as_str()))
                     .collect()
+            } else if layout == Layout::ColecoVision {
+                crate::launch::coleco::option_schema().1
             } else if layout == Layout::PcFx {
                 crate::launch::pcfx::options()
                     .into_iter()
@@ -1237,6 +1271,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if device == 0 || device >= 5 {
                     section.rows.clear();
                 }
+            }
+            self.player_cards(&mut page, layout, game);
+            return page;
+        }
+        if layout == Layout::ColecoVision {
+            let devices =
+                crate::launch::coleco::devices(&self.config.settings, game.unwrap_or_default());
+            for (section, device) in page.ports.iter_mut().zip(devices) {
+                describe_coleco_rows(section, device);
             }
             self.player_cards(&mut page, layout, game);
             return page;
@@ -1868,6 +1911,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | Layout::Nes
                     | Layout::PcFx
                     | Layout::Jaguar
+                    | Layout::ColecoVision
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1878,6 +1922,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     Layout::PcFx => &crate::launch::pcfx::PORTS,
                     Layout::Jaguar => &crate::launch::jag::PORTS,
+                    Layout::ColecoVision => &crate::launch::coleco::PORT_KEYS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1905,8 +1950,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
             }
-            if layout == Layout::Jaguar {
-                let devices = self.jag_devices(Some(game));
+            if matches!(layout, Layout::Jaguar | Layout::ColecoVision) {
+                let devices = if layout == Layout::Jaguar {
+                    self.jag_devices(Some(game))
+                } else {
+                    crate::launch::coleco::devices(&self.config.settings, game)
+                };
                 if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
                     for (port, device) in [0, 1].into_iter().zip(devices) {
                         if let Err(error) = running

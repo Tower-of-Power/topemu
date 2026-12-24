@@ -234,7 +234,7 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::RewindHold(false)
         | Command::Console(_)
         | Command::A5200Keypad { .. }
-        | Command::JagKeypad { .. }
+        | Command::TwelveKeypad { .. }
         | Command::A5200Sticks(_)
         | Command::SetBindings(_)
         | Command::SetSeatBindings { .. }

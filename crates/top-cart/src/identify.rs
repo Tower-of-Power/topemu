@@ -41,7 +41,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "col",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -349,6 +349,9 @@ pub enum Family {
     Jaguar,
     /// Atari 400/800, XL, XE and XEGS with one library entry (ADR-0039).
     Atari8Bit,
+    /// `ColecoVision` cartridges (ADR-0045). Two leading bytes are the only
+    /// mark, so they count when nothing else names the image.
+    ColecoVision,
 }
 
 impl From<sms::System> for Family {
@@ -400,6 +403,7 @@ impl Family {
             Self::SuperGrafx => "SuperGrafx",
             Self::Jaguar => "Jaguar",
             Self::Atari8Bit => "Atari XEGS",
+            Self::ColecoVision => "ColecoVision",
         }
     }
 
@@ -539,6 +543,8 @@ pub struct FamilyCandidates {
     cart_header: Option<Family>,
     /// The contents are a Jaguar cartridge or executable ([`jaguar`]).
     jaguar: bool,
+    /// A `ColecoVision` cartridge header under a name that says nothing.
+    coleco: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -638,6 +644,7 @@ impl FamilyCandidates {
                                 | Family::PcEngine
                                 | Family::SuperGrafx
                                 | Family::Jaguar
+                                | Family::ColecoVision
                         )
                     })
                     .map(Family::label)
@@ -875,6 +882,9 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_jaguar(choice) {
             return Ok(resolution);
         }
+        if let Some(resolution) = self.resolve_coleco(choice) {
+            return Ok(resolution);
+        }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
         }
@@ -897,7 +907,54 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_atari(choice, adapter_header) {
             return Ok(resolution);
         }
-        self.resolve_sega(choice, adapter_header)
+        let sega = self.resolve_sega(choice, adapter_header);
+        // Two bytes are weak evidence: only an image nothing else claims.
+        if choice == FamilyChoice::Auto
+            && self.coleco
+            && self.declaration.is_none()
+            && self.a7800.is_none()
+            && matches!(
+                sega,
+                Err(FamilyError::AmbiguousAtari
+                    | FamilyError::Foreign(Foreign::NotCartridge | Foreign::InvalidImage(_)))
+            )
+        {
+            return Ok(FamilyResolution {
+                family: Family::ColecoVision,
+                provenance: FamilyProvenance::Header,
+                conflicting_hints: false,
+            });
+        }
+        sega
+    }
+
+    /// Identify `ColecoVision` for routing. The board loader decides whether
+    /// the image fits a cartridge. A filename does not outrank the contents
+    /// of another system.
+    fn resolve_coleco(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let coleco = Family::ColecoVision;
+        if matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason)) if reason != Foreign::NotCartridge
+        ) {
+            return None;
+        }
+        let other = self.strong_family_hint();
+        let provenance = match choice {
+            FamilyChoice::Explicit(family) if family == coleco => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if other.is_some() => return None,
+            FamilyChoice::Auto if self.extension == Some(coleco) => FamilyProvenance::Extension,
+            FamilyChoice::Auto if self.declaration == Some(coleco) => FamilyProvenance::Declaration,
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family: coleco,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration, other]
+                .into_iter()
+                .flatten()
+                .any(|family| family != coleco),
+        })
     }
 
     fn has_lynx_header(self) -> bool {
@@ -1552,6 +1609,14 @@ fn a5200_extension(name: FileName<'_>) -> bool {
     name.has_extension("a52") || name.has_extension("car")
 }
 
+/// The two bytes the console's firmware looks for at the start of a cartridge
+/// of the original board, in an image of a size that board can hold.
+fn coleco_header(name: FileName<'_>, head: &[u8], len: u64) -> bool {
+    cart_raw_name(name)
+        && (0x1000..=0x8000).contains(&len)
+        && (head.starts_with(&[0xaa, 0x55]) || head.starts_with(&[0x55, 0xaa]))
+}
+
 fn jaguar_extension(name: FileName<'_>) -> bool {
     name.extension.is_some_and(jaguar::owned_extension)
 }
@@ -1583,6 +1648,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyAdvance)
             } else if jaguar_extension(name) {
                 Some(Family::Jaguar)
+            } else if ext.eq_ignore_ascii_case("col") {
+                Some(Family::ColecoVision)
             } else if ["sfc", "smc", "swc", "fig"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1680,6 +1747,7 @@ pub fn identify_family(
     }
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
+        coleco: coleco_header(name, head, len),
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         cart_header,
         extension,

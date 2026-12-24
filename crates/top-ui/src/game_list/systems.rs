@@ -52,6 +52,7 @@ pub enum System {
     Jaguar,
     JaguarCd,
     Atari8Bit,
+    ColecoVision,
 }
 
 pub struct SystemInfo {
@@ -79,7 +80,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 33] = [
+    pub const ROWS: [Self; 34] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -89,6 +90,7 @@ impl System {
         Self::JaguarCd,
         Self::Lynx,
         Self::Atari8Bit,
+        Self::ColecoVision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -183,6 +185,13 @@ impl System {
                 "Atari Lynx",
                 Color32::from_rgb(180, 155, 113),
                 "LYNX",
+            ),
+            Self::ColecoVision => info(
+                "coleco.colecovision",
+                "Coleco - ColecoVision",
+                "ColecoVision",
+                Color32::from_rgb(136, 172, 124),
+                "CV",
             ),
             Self::PcEngine => info(
                 "nec.pce",
@@ -320,7 +329,7 @@ impl System {
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 31] = [
+    pub const CATALOG: [Self; 32] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
@@ -328,6 +337,7 @@ impl System {
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
+        Self::ColecoVision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,

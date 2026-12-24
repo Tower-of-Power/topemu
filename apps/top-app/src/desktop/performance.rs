@@ -24,6 +24,7 @@ enum System {
     Mld,
     Atari2600,
     Atari5200,
+    ColecoVision,
     Atari8Bit,
     Pocket,
     NeoGeo,
@@ -61,6 +62,7 @@ impl System {
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
                 Family::Atari5200 => Self::Atari5200,
+                Family::ColecoVision => Self::ColecoVision,
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
@@ -110,7 +112,10 @@ impl System {
                     | Stage::TdoDspp
             );
         }
-        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(
+            self,
+            Self::GameBoyAdvance | Self::Atari5200 | Self::ColecoVision
+        ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -225,6 +230,9 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Atari5200) => {
                 "Console (6502, ANTIC, GTIA, POKEY)"
+            }
+            Stage::Scheduler if matches!(self, Self::ColecoVision) => {
+                "Console (Z80, TMS9928A, SN76489A)"
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
@@ -654,6 +662,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::PcEngine, _) => "pce",
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
+                (Family::ColecoVision, _) => "coleco",
                 (Family::Atari8Bit, _) => "a8",
                 (Family::Jaguar, _) => "jag",
             }

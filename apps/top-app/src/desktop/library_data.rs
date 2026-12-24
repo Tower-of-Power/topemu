@@ -84,8 +84,9 @@ fn database_system(family: Option<Family>) -> Option<&'static str> {
     match family? {
         Family::Sg1000 => Some("sg1000"),
         Family::Jaguar => Some(games_index::JAGUAR),
-        // The games repository publishes no SC-3000 or Atari 2600 catalogue.
-        Family::Sc3000 | Family::Atari2600 => None,
+        // The games repository publishes no SC-3000, Atari 2600 or
+        // ColecoVision catalogue.
+        Family::Sc3000 | Family::Atari2600 | Family::ColecoVision => None,
         family => Some(top_runtime::content::family_key(family)),
     }
 }
