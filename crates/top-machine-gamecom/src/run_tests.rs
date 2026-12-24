@@ -89,7 +89,9 @@ fn check_cut(images: &Media, cut: u64, end: u64, expected: StateHash) {
     let mut scratch = system.state_scratch();
     let (bytes, entries) = system.gamecom_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; bytes];
-    let length = system.gamecom_save_file(&mut file, &mut scratch).unwrap();
+    let length = system
+        .gamecom_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
     let rest = run_to(&mut system, end);
     assert_eq!(hash(&mut system), expected, "stopped at {cut}");
 
@@ -107,6 +109,15 @@ fn check_cut(images: &Media, cut: u64, end: u64, expected: StateHash) {
     assert_eq!(fresh.cut(), Time::gamecom(cut));
     assert_eq!(run_to(&mut fresh, end), rest);
     assert_eq!(hash(&mut fresh), expected, "file at {cut}");
+
+    system.load(&mut slot).unwrap();
+    let mut image = vec![0; system.gamecom_positional_len()];
+    system.gamecom_encode(&mut image, &mut scratch).unwrap();
+    let mut fresh = power_on(images.clone());
+    assert_eq!(fresh.gamecom_fingerprint(), system.gamecom_fingerprint());
+    fresh.gamecom_decode(&image, &mut scratch).unwrap();
+    assert_eq!(run_to(&mut fresh, end), rest);
+    assert_eq!(hash(&mut fresh), expected, "image at {cut}");
 }
 
 /// ADR-0052, acceptance tests: the cuts fall in the warm-up, inside

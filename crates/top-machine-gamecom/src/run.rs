@@ -10,8 +10,8 @@ use top_core::{
 };
 use top_gamecom::{input::Inputs, profile::Model};
 use top_state::{
-    Scratch, Slot, StateError, Synced,
-    file::{self, Directory, LoadReport, MediaPolicy},
+    Form, Scratch, Slot, StateError, Synced,
+    file::{self, Directory, LoadReport, MediaPolicy, SessionChunk},
     xxh64,
 };
 use top_time::{DomainId, Time};
@@ -177,14 +177,17 @@ pub trait GamecomExt {
         scratch: &mut Scratch<Machine>,
     ) -> Result<(usize, usize), file::Error>;
 
-    /// Writes a state file and returns its length.
+    /// Writes a state file with the chunks of the session after the
+    /// machine's, and returns its length.
     ///
     /// # Errors
-    /// Refuses a short buffer or a provisional machine.
+    /// Refuses a short buffer, a provisional machine or a chunk key that is
+    /// not a session's.
     fn gamecom_save_file(
         &self,
         output: &mut [u8],
         scratch: &mut Scratch<Machine>,
+        chunks: &[SessionChunk<'_>],
     ) -> Result<usize, file::Error>;
 
     /// Replaces the machine's state with a state file.
@@ -198,6 +201,33 @@ pub trait GamecomExt {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error>;
+
+    /// Digest of the launch: model, media, wiring and behaviour epoch.
+    fn gamecom_fingerprint(&self) -> [u8; 16];
+
+    /// Length of the state image of [`GamecomExt::gamecom_encode`].
+    fn gamecom_positional_len(&self) -> usize;
+
+    /// Writes the state in the compact form of this build, for rewind.
+    ///
+    /// # Errors
+    /// Refuses a short buffer or a provisional machine.
+    fn gamecom_encode(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
+    /// Replaces the machine's state with a compact image.
+    ///
+    /// # Errors
+    /// Refuses an incompatible or invalid image and leaves the machine
+    /// alone.
+    fn gamecom_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
 }
 
 impl GamecomExt for System<Gamecom> {
@@ -280,10 +310,11 @@ impl GamecomExt for System<Gamecom> {
         &self,
         output: &mut [u8],
         scratch: &mut Scratch<Machine>,
+        chunks: &[SessionChunk<'_>],
     ) -> Result<usize, file::Error> {
-        self.machine()
-            .params
-            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+        self.machine().params.with_file_identity(|id| {
+            file::encode_with_session(self.state(), id, output, scratch, chunks)
+        })
     }
 
     fn gamecom_load_file(
@@ -298,5 +329,30 @@ impl GamecomExt for System<Gamecom> {
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
             })
         })
+    }
+
+    fn gamecom_fingerprint(&self) -> [u8; 16] {
+        self.machine().identity().fingerprint
+    }
+
+    fn gamecom_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn gamecom_encode(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, output, scratch)
+    }
+
+    fn gamecom_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
     }
 }
