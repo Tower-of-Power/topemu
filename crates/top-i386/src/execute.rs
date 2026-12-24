@@ -31,8 +31,10 @@ mod data;
 mod events;
 mod flow;
 mod multiply;
+mod segment;
 mod stack;
 mod strings;
+mod system;
 
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
@@ -41,7 +43,7 @@ use crate::bus::{Bus, Purpose};
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
-use crate::regs::{Mode, Registers, Seg, Segment};
+use crate::regs::{Registers, Seg};
 use crate::table::Map;
 
 /// What one call of [`step`] did.
@@ -93,6 +95,14 @@ impl From<Fault> for Exit {
 
 /// Result of the part of an instruction before its commit point.
 type Checked<T> = Result<T, Exit>;
+
+/// Raise exception 13 with code 0 unless the instruction is allowed.
+fn require(allowed: bool) -> Checked<()> {
+    if allowed {
+        return Ok(());
+    }
+    Err(Fault::new(Exception::GeneralProtection).into())
+}
 
 /// An operand that has passed every check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +201,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::One, 0x6c..=0x6f | 0xa4..=0xa7 | 0xaa..=0xaf | 0xe4..=0xe7 | 0xec..=0xef) => {
                 self.strings()
             }
+            // ARPL, descriptor tables, control registers, CLTS.
+            (Map::One, 0x63) | (Map::Two, 0x00..=0x03 | 0x06 | 0x20 | 0x22) => self.system(),
             // The rest moves data or computes; it reports what it lacks.
             _ => self.data(),
         }
@@ -274,40 +286,37 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
     }
 
-    /// Read a memory operand of two parts, the first of the operand size and
-    /// the second of `width`. A 16-bit address wraps between them; neither
-    /// part may cross the limit, and the second is checked after the first is
-    /// read (`single-source (SingleStepTests)`). That a 32-bit address wraps
-    /// at 4 GiB in the same way is `inferred`.
-    fn load_pair(&mut self, width: Width) -> Checked<(u32, u32)> {
+    /// Segment and offsets of a memory operand of two parts, the first of
+    /// `first` bytes. A 16-bit address wraps between them (`single-source
+    /// (SingleStepTests)`). That a 32-bit address wraps at 4 GiB in the same
+    /// way is `inferred`.
+    fn pair(&self, first: Width) -> Checked<(Seg, u32, u32)> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
             return Err(Exit::Missing);
         };
-        let (seg, operand) = (address.segment, self.operand());
         let start = address.offset(&self.registers.gpr);
-        let mut next = start.wrapping_add(operand.bytes());
+        let mut next = start.wrapping_add(first.bytes());
         if !address.wide {
             next &= 0xffff;
         }
-        let first = self.locate(seg, start, operand, Intent::Read)?;
-        let first = self.load(first, operand);
-        let second = self.locate(seg, next, width, Intent::Read)?;
-        Ok((first, self.load(second, width)))
+        Ok((address.segment, start, next))
+    }
+
+    /// Read a memory operand of two parts. Neither part may cross the limit,
+    /// and the second is checked after the first is read (`single-source
+    /// (SingleStepTests)`).
+    fn load_pair(&mut self, first: Width, second: Width) -> Checked<(u32, u32)> {
+        let (seg, start, next) = self.pair(first)?;
+        let low = self.locate(seg, start, first, Intent::Read)?;
+        let low = self.load(low, first);
+        let high = self.locate(seg, next, second, Intent::Read)?;
+        Ok((low, self.load(high, second)))
     }
 
     /// Read the far pointer that the `ModRM` byte names: offset, selector.
     fn far_pointer(&mut self) -> Checked<(u32, u16)> {
-        let (offset, selector) = self.load_pair(Width::Word)?;
+        let (offset, selector) = self.load_pair(self.operand(), Width::Word)?;
         Ok((offset, selector as u16))
-    }
-
-    /// The hidden part that a load of `selector` gives. The caller installs it
-    /// at its commit point.
-    fn segment(&self, seg: Seg, selector: u16) -> Checked<Segment> {
-        match self.registers.mode() {
-            Mode::Real => Ok(self.registers.real_segment(seg, selector)),
-            Mode::Protected | Mode::Virtual8086 => Err(Exit::Missing),
-        }
     }
 
     /// Bits of the stack pointer in use.

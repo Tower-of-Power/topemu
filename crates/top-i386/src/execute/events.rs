@@ -16,18 +16,11 @@
 
 use top_x86::{OF, Width};
 
-use super::{Checked, Effect, Execution, Exit};
+use super::{Checked, Effect, Execution, Exit, require};
 use crate::access::Fault;
 use crate::bus::Bus;
 use crate::exception::Exception;
 use crate::regs::{IF, Mode, RF, Seg, merge_flags, popf_writable};
-
-fn require(allowed: bool) -> Checked<()> {
-    if allowed {
-        return Ok(());
-    }
-    Err(Fault::new(Exception::GeneralProtection).into())
-}
 
 impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn events(&mut self) -> Checked<()> {
@@ -67,7 +60,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn bound(&mut self) -> Checked<()> {
         let width = self.operand();
-        let (lower, upper) = self.load_pair(width)?;
+        let (lower, upper) = self.load_pair(width, width)?;
         let signed = |value| width.sign_extend(value) as i32;
         let lower = signed(lower);
         let upper = signed(upper);

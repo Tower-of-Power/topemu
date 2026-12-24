@@ -78,8 +78,8 @@ const MULTIPLY: u32 = SF | ZF | AF | PF;
 const SCAN: u32 = OF | SF | AF | PF | CF;
 const DIVIDE: u32 = OF | SF | ZF | AF | PF | CF;
 
-/// Opcodes that the crate does not execute yet, by file name: `CLTS`, `WAIT`.
-const MISSING: [&str; 2] = ["0F06", "9B"];
+/// Opcodes that the crate does not execute yet, by file name: `WAIT`.
+const MISSING: [&str; 1] = ["9B"];
 
 const HLT: u8 = 0xf4;
 
