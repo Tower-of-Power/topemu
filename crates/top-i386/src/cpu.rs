@@ -26,7 +26,7 @@
 //!    its entry to the next complete `IRET` another edge waits, and only one is
 //!    remembered. \[2] says on p. 18 that maskable requests wait for the `IRET`
 //!    as well, but also that they are served if the handler has them enabled.
-//!    Here only `IF` holds them, as in \[1, 9.2.1].
+//!    Here only `IF` holds them, as in \[1, 9.2.2].
 //! 6. **Entry in real mode** \[1, 14.3 and `INT`]: push `FLAGS`, `CS` and `IP`
 //!    as words, clear `IF` and `TF`, and load `CS:IP` from the entry at
 //!    `IDTR.base + 4 * vector`. The pushes come first, and one doubleword read
@@ -38,15 +38,20 @@
 //!    stack has no room, as with `SP` 1, 3 or 5 \[1, `INT`]. A second handler
 //!    would use the same stack, so there is no attempt to enter one. Nothing is
 //!    written (`inferred`). A non-maskable interrupt ends a shutdown if the
-//!    limit of the table is at least `0Fh` and the stack has room. During the
+//!    limit of the table is at least `0Fh` and `SP` is above 5. During the
 //!    handler of another one it does not (`inferred`).
 //! 9. **Halt** \[1, `HLT`]: any event that is delivered ends it and returns to
 //!    the instruction after `HLT`.
+//! 10. **Restart flag** \[1, 12.3]: a complete instruction clears `RF`, except
+//!     `IRET` and `POPF`. A software interrupt clears it once it is in its
+//!     handler (`inferred`).
 //!
 //! # Not here yet
 //!
-//! Delivery in protected and virtual 8086 mode, breakpoints, and the clocks of
-//! an entry other than its bus cycles.
+//! Delivery in protected and virtual 8086 mode, breakpoints, the clocks of an
+//! entry other than its bus cycles, and the bus cycles that tell the board of a
+//! halt or a shutdown \[2, 5.4]: [`Event::Halted`] and [`Event::Shutdown`] tell
+//! it for now.
 
 use top_state::Pod;
 use top_x86::Width;
@@ -55,10 +60,13 @@ use crate::access::Port;
 use crate::bus::{Bus, Purpose};
 use crate::exception::Exception;
 use crate::execute::{Effect, Step, step};
-use crate::regs::{DR6_BS, IF, Mode, Registers, Seg, TF};
+use crate::regs::{DR6_BS, IF, Mode, RF, Registers, Seg, TF};
 
 /// Lowest limit of the interrupt table with which an NMI ends a shutdown.
 const SHUTDOWN_EXIT_LIMIT: u16 = 0x0f;
+
+/// Highest stack pointer with which an NMI does not end a shutdown.
+const SHUTDOWN_STACK: u32 = 5;
 
 /// What the processor does between events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -138,7 +146,10 @@ impl Cpu {
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
         let nmi = self.nmi && !self.in_nmi && self.hold != Hold::All;
         if self.activity == Activity::Shutdown {
-            if nmi && self.registers.idtr.limit >= SHUTDOWN_EXIT_LIMIT {
+            if nmi
+                && self.registers.idtr.limit >= SHUTDOWN_EXIT_LIMIT
+                && self.registers.stack_pointer() > SHUTDOWN_STACK
+            {
                 return self.non_maskable(port);
             }
             return Event::Shutdown;
@@ -170,7 +181,13 @@ impl Cpu {
             Step::Fault(fault) => {
                 return self.deliver(port, fault.exception.vector(), before.eip);
             }
-            Step::Interrupt { vector, next } => return self.deliver(port, vector, next),
+            Step::Interrupt { vector, next } => {
+                let event = self.deliver(port, vector, next);
+                if event == Event::Interrupt(vector) {
+                    self.registers.eflags &= !RF;
+                }
+                return event;
+            }
             Step::Missing => return Event::Missing,
         }
         self.hold = match effect {
@@ -182,6 +199,9 @@ impl Cpu {
             Effect::Halt => self.activity = Activity::Halted,
             Effect::EndNmi => self.in_nmi = false,
             _ => {}
+        }
+        if !matches!(effect, Effect::EndNmi | Effect::KeepRestart) {
+            self.registers.eflags &= !RF;
         }
         self.trap = before.flag(TF) && self.hold != Hold::All;
         Event::Instruction

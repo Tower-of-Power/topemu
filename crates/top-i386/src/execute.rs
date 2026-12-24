@@ -75,8 +75,11 @@ pub(crate) enum Effect {
     HoldMaskable,
     /// Load of `SS`: interrupts and debug traps wait for one more instruction.
     HoldAll,
-    /// `IRET`: the processor accepts the next non-maskable interrupt.
+    /// `IRET`: the processor accepts the next non-maskable interrupt, and `RF`
+    /// stays as loaded.
     EndNmi,
+    /// `POPF`: `RF` stays.
+    KeepRestart,
 }
 
 impl From<Fault> for Exit {

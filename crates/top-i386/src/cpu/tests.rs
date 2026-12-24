@@ -2,8 +2,9 @@
 use top_x86::OF;
 
 use super::*;
+use crate::bus::Reply;
 use crate::execute::bench::{Bench, CODE, DATA, Ram, STACK, START};
-use crate::regs::{CR0_PE, gpr};
+use crate::regs::{CR0_PE, RF, gpr};
 
 /// Segment of the handlers. The one of vector `v` is at offset `16 * v`.
 const HANDLERS: u16 = 0x0400;
@@ -141,12 +142,75 @@ fn maskable_interrupt_needs_the_flag() {
 
 #[test]
 fn acknowledge_is_locked_with_four_clocks_between_the_cycles() {
-    let mut m = Machine::new(NOPS);
-    let holds = m.ram.holds;
-    let mut port = Port::new(&mut m.ram);
-    assert_eq!(port.acknowledge(), LINE);
-    assert_eq!(port.clock(), 8);
-    assert_eq!(m.ram.holds, holds + 2);
+    /// What the board sees, with its clock.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Seen {
+        Hold(bool, u32),
+        Acknowledge(bool, u32),
+    }
+    struct Board([Option<Seen>; 4], usize);
+    impl Board {
+        fn see(&mut self, seen: Seen) {
+            self.0[self.1] = Some(seen);
+            self.1 += 1;
+        }
+    }
+    impl Bus for Board {
+        fn read(&mut self, _: u32, _: bool, _: Purpose, _: u32) -> Reply {
+            unreachable!()
+        }
+        fn write(&mut self, _: u32, _: u16, _: bool, _: Purpose, _: u32) -> u32 {
+            unreachable!()
+        }
+        fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+            unreachable!()
+        }
+        fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+            unreachable!()
+        }
+        fn hold_allowed(&mut self, allowed: bool, clock: u32) {
+            self.see(Seen::Hold(allowed, clock));
+        }
+        fn interrupt_acknowledge(&mut self, second: bool, clock: u32) -> Reply {
+            self.see(Seen::Acknowledge(second, clock));
+            // The first value does not count, nor does the high byte.
+            let value = if second { 0xff48 } else { 0x99 };
+            Reply { value, wait: 1 }
+        }
+    }
+    let mut board = Board([None; 4], 0);
+    let mut port = Port::new(&mut board);
+    assert_eq!((port.acknowledge(), port.clock()), (0x48, 10));
+    let expected = [
+        Seen::Hold(false, 0),
+        Seen::Acknowledge(false, 0),
+        Seen::Acknowledge(true, 7),
+        Seen::Hold(true, 10),
+    ];
+    assert_eq!(board.0, expected.map(Some));
+}
+
+#[test]
+fn a_complete_instruction_clears_the_restart_flag() {
+    // IRETD loads RF, POPFD keeps it, the NOP clears it.
+    let mut m = Machine::new(&[0x66, 0xcf]);
+    let code = (usize::from(CODE) << 4) + 0x300;
+    m.ram.bytes[code..code + 3].copy_from_slice(&[0x66, 0x9d, 0x90]);
+    let frame = [0x300, u32::from(CODE), RF, 0];
+    for (value, at) in frame.into_iter().zip((0x1000..).step_by(4)) {
+        let at = (usize::from(STACK) << 4) + at;
+        m.ram.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for kept in [true, true, false] {
+        m.runs(&[I]);
+        assert_eq!(m.cpu.registers.flag(RF), kept);
+    }
+    // A fault does not complete its instruction; a software interrupt does.
+    for (code, vector, kept) in [(&[0x0f, 0xff], 6, true), (&[0xcd, 0x21], 0x21, false)] {
+        let mut m = Machine::with_flags(code, RF);
+        m.runs(&[Event::Interrupt(vector)]);
+        assert_eq!(m.cpu.registers.flag(RF), kept);
+    }
 }
 
 #[test]
@@ -270,6 +334,19 @@ fn a_second_edge_waits_for_the_return() {
 }
 
 #[test]
+fn the_return_of_a_nested_handler_lets_the_next_edge_in() {
+    let mut m = Machine::new(NOPS);
+    // INT 21h as the handler of vector 2.
+    let at = (usize::from(HANDLERS) << 4) + 0x20;
+    m.ram.bytes[at..at + 2].copy_from_slice(&[0xcd, 0x21]);
+    m.cpu.nmi();
+    m.runs(&[NMI, Event::Interrupt(0x21)]);
+    m.cpu.nmi();
+    m.runs(&[I, NMI]);
+    assert_eq!((m.stacked(0), m.stacked(1)), (0x22, HANDLERS.into()));
+}
+
+#[test]
 fn an_nmi_handler_can_enable_maskable_interrupts() {
     let mut m = Machine::new(NOPS);
     // STI, NOP, IRET as the handler of vector 2.
@@ -388,6 +465,23 @@ fn shutdown_without_an_entry_for_exception_8() {
         m.cpu.hold = Hold::Maskable;
         m.runs(&[Event::Shutdown, Event::Shutdown]);
         assert_eq!((m.cpu.registers, m.ram.accesses), (before, 0));
+        m.cpu.nmi();
+        m.runs(&[end]);
+    }
+}
+
+#[test]
+fn an_nmi_needs_a_stack_pointer_above_5_to_end_a_shutdown() {
+    for (pointer, end) in [
+        (0, Event::Shutdown),
+        (2, Event::Shutdown),
+        (4, Event::Shutdown),
+        (6, NMI),
+    ] {
+        let mut m = Machine::new(&[0xcd, 0x21]);
+        m.cpu.registers.idtr.limit = 0x0f;
+        m.cpu.registers.gpr[gpr::ESP] = 0xabcd_0000 | pointer;
+        m.runs(&[Event::Shutdown]);
         m.cpu.nmi();
         m.runs(&[end]);
     }

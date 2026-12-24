@@ -185,6 +185,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let writable = popf_writable(r.cpl(), r.iopl(), self.instruction.operand32);
         r.eflags = merge_flags(r.eflags, image, writable);
         self.set_stack_pointer(after);
+        self.effect = Effect::KeepRestart;
         Ok(())
     }
 
