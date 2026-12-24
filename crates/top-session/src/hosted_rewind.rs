@@ -378,7 +378,7 @@ impl HostedRewindRing {
         if let Some(packed) = payload
             && let Payload::Raw(raw) = &entry.payload
         {
-            entry.payload = Payload::Packed(packed, raw.len());
+            entry.payload = Payload::Packed(Arc::new(packed), raw.len());
             replaced = true;
         }
         if let Some(SmallPicture::Drawn(packed)) = picture
@@ -996,7 +996,7 @@ mod tests {
         for index in 0..3 {
             assert!(ring.capture(Time::nes(index), &[0; 256], None).is_some());
         }
-        ring.entries[1].payload = Payload::Packed(Box::new([2, 0]), 2);
+        ring.entries[1].payload = Payload::Packed(Arc::new(Box::new([2, 0])), 2);
         let before = ring.usage();
         assert_eq!(ring.rewind(Time::nes(2), 1), Err(StateError::Invalid));
         assert_eq!(ring.usage(), before);

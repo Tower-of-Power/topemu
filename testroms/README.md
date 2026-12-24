@@ -346,6 +346,11 @@ The [PC Engine fixtures](pce/README.md) reuse the
 Lynx. The fixture directory documents the HuCard mailbox, the CD boot record
 skeleton, and the build and verification commands.
 
+## ColecoVision (GNU Binutils)
+
+Seven programs for the console board, among them one that measures the sound
+chip's stall on a console (U-4001). See [coleco/README.md](coleco/README.md).
+
 ## SNES (ca65 + wla-spc700)
 
 SNES fixtures in `testroms/snes/` use two pinned assemblers:

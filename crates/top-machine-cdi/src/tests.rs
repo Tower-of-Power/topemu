@@ -15,6 +15,7 @@ use top_cdi::{firmware::SYSTEM_ROM_BYTES, timing::Standard};
 use top_core::{Execution, Play};
 use top_m68000::{Inputs, M68000};
 use top_mcd212::{beam::Line, regs::Channel};
+use top_scc68070::frame::{self, LongFrame};
 use top_state::{MemBlock, Stateful};
 use top_time::{CdiStandard, CdiTimebase, Time};
 
@@ -34,8 +35,8 @@ const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 /// Program start in the ROM, after the two reset vectors.
 const START: usize = 8;
 const ROM: u32 = 0x0040_0000;
-const CDIC: u32 = 0x0030_0000;
-const SLAVE: u32 = 0x0031_0000;
+pub(crate) const CDIC: u32 = 0x0030_0000;
+pub(crate) const SLAVE: u32 = 0x0031_0000;
 const CSR1: u32 = 0x004f_fff0;
 pub(crate) const DCR1: u32 = 0x004f_fff2;
 /// DCR1 bit of a 30 MHz crystal.
@@ -49,9 +50,11 @@ const NOWHERE: u32 = 0x0060_0000;
 
 /// Lines and faults that the board reported.
 #[derive(Default)]
-struct Seen {
-    lines: Vec<(u64, Line, Vec<u32>)>,
+pub(crate) struct Seen {
+    pub(crate) lines: Vec<(u64, Line, Vec<u32>)>,
     faults: Vec<(u64, u32)>,
+    reruns: Vec<(u32, u16)>,
+    pub(crate) sound: Vec<[i16; 2]>,
 }
 
 impl Sink for Seen {
@@ -62,15 +65,25 @@ impl Sink for Seen {
     fn mmu_fault(&mut self, tick: u64, address: u32) {
         self.faults.push((tick, address));
     }
+
+    fn refused_rerun(&mut self, _: u64, pc: u32, special: u16) {
+        self.reruns.push((pc, special));
+    }
+
+    fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {
+        let first = usize::try_from(first).unwrap();
+        self.sound.resize(first, [0; 2]);
+        self.sound.extend_from_slice(frames);
+    }
 }
 
 // Programs
 
 #[derive(Default)]
-struct Asm(Vec<u16>);
+pub(crate) struct Asm(Vec<u16>);
 
 impl Asm {
-    fn words(mut self, words: &[u16]) -> Self {
+    pub(crate) fn words(mut self, words: &[u16]) -> Self {
         self.0.extend_from_slice(words);
         self
     }
@@ -80,7 +93,7 @@ impl Asm {
         self.words(&[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])])
     }
 
-    fn move_word(self, value: u16, to: u32) -> Self {
+    pub(crate) fn move_word(self, value: u16, to: u32) -> Self {
         self.words(&[0x33fc, value]).long(to)
     }
 
@@ -88,7 +101,7 @@ impl Asm {
         self.words(&[0x13fc, value.into()]).long(to)
     }
 
-    fn move_long(self, value: u32, to: u32) -> Self {
+    pub(crate) fn move_long(self, value: u32, to: u32) -> Self {
         self.words(&[0x23fc]).long(value).long(to)
     }
 
@@ -105,7 +118,7 @@ impl Asm {
         ROM + u32::try_from(START + 2 * self.0.len()).unwrap()
     }
 
-    fn rom(self) -> Vec<u8> {
+    pub(crate) fn rom(self) -> Vec<u8> {
         let mut rom = vec![0; SYSTEM_ROM_BYTES];
         rom[..4].copy_from_slice(&0x0000_8000_u32.to_be_bytes());
         rom[4..8].copy_from_slice(&(ROM + u32::try_from(START).unwrap()).to_be_bytes());
@@ -129,7 +142,7 @@ pub(crate) fn run<S: Sink>(
 ) {
     let mut play = Play;
     let mut exec = Execution::new_reference(&mut play, Time::cdi(to), resource_table());
-    advance(board, master, &mut exec, from, sink);
+    advance(board, master, &mut exec, from, sink).unwrap();
 }
 
 pub(crate) fn processor(config: Config) -> M68000 {
@@ -151,10 +164,10 @@ pub(crate) struct Script {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Done {
+pub(crate) struct Done {
     grant: u64,
     end: u64,
-    data: u32,
+    pub(crate) data: u32,
     status: CycleStatus,
 }
 
@@ -177,7 +190,7 @@ const fn read(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Word, 0)
 }
 
-const fn read_byte(addr: u32) -> CycleReq {
+pub(crate) const fn read_byte(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Byte, 0)
 }
 
@@ -185,7 +198,7 @@ pub(crate) const fn write(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Word, data)
 }
 
-const fn write_byte(addr: u32, data: u32) -> CycleReq {
+pub(crate) const fn write_byte(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Byte, data)
 }
 
@@ -255,7 +268,13 @@ impl Master for Script {
 }
 
 /// Lets the boot overlay pass, then makes these cycles from tick `from`.
-fn script(board: &mut Board, from: u64, to: u64, ops: &[CycleReq], sink: &mut Seen) -> Vec<Done> {
+pub(crate) fn script(
+    board: &mut Board,
+    from: u64,
+    to: u64,
+    ops: &[CycleReq],
+    sink: &mut Seen,
+) -> Vec<Done> {
     let mut script = Script::new(from, ops);
     run(board, &mut script, from, to, sink);
     assert_eq!(script.done.len(), ops.len(), "a cycle did not end");
@@ -575,6 +594,84 @@ fn a_bus_error_reaches_the_handler() {
     let mut cpu = processor(HZ50);
     run(&mut board, &mut cpu, 0, 4 * LINE, &mut ());
     assert_eq!(word(&board, 0x2000), 0xbeef);
+}
+
+/// Where the MMU has no segment and the bus no device.
+const REFUSED: u32 = 0x00a0_0000;
+
+/// Turns the MMU on. Segments 0 and 2 stay where they are, and segment 3 shows
+/// the first DRAM bank again.
+fn translated(mut program: Asm) -> Asm {
+    for (descriptor, (segment, base)) in (0..).zip([(0, 0), (2, 0x1000), (3, 0)]) {
+        let at = 0x8000_8040 + 8 * descriptor;
+        program = program
+            .move_long(0x3800_07ff, at)
+            .move_long((0x80 | segment << 4) << 16 | base, at + 4);
+    }
+    program.move_byte(0x80, 0x8000_8001)
+}
+
+/// Reads [`REFUSED`] with a handler that sets these bits of the special
+/// status word and returns.
+fn return_from_a_refused_read(mmu: bool, bits: u16) {
+    let program = Asm::default().words(&[0x6010]);
+    // The handler of the bus error, then the one of the format error.
+    let handler = program.here();
+    let program = program.words(&[0x006f, bits, 8, 0x4e73]);
+    let format_error = program.here();
+    let program = program.words(&[0x31fc, 0xbad0, 0x2002, 0x60fe]);
+    let program = program
+        .move_long(handler, 8)
+        .move_long(format_error, 0x38)
+        .move_word(1, CSR1);
+    let program = if mmu {
+        // The stack is in the segment that is somewhere else.
+        translated(program).words(&[0x2e7c]).long(0x0060_8000)
+    } else {
+        program
+    };
+    // MOVE.W REFUSED,D0
+    let program = program.words(&[0x3039]).long(REFUSED);
+    let next = program.here();
+    let program = program.words(&[0x4e71; 3]).move_word(0x600d, 0x2000).spin();
+
+    let mut board = board(HZ50, program.rom());
+    let mut cpu = machine::Processor::power_on(machine::processor(HZ50), machine::REGISTERS, 0);
+    let mut seen = Seen::default();
+    run(&mut board, &mut cpu, 0, 6 * LINE, &mut seen);
+
+    let special = frame::SSW_DF | frame::SSW_RW | 5 | if mmu { frame::SSW_BM } else { 0 } | bits;
+    let expected = LongFrame {
+        // The last MOVE that sets flags wrote $80 to turn the MMU on.
+        sr: if mmu { 0x2708 } else { 0x2700 },
+        pc: next,
+        vector: frame::VECTOR_BUS_ERROR,
+        ssw: special,
+        fault_address: REFUSED,
+        ir: 0x3039,
+        irc: 0x4e71,
+        ..LongFrame::default()
+    };
+    let bottom = 0x8000 - frame::LONG_FRAME_BYTES as usize;
+    let stacked: [u16; 17] = core::array::from_fn(|index| word(&board, bottom + 2 * index));
+    assert_eq!(stacked, expected.words());
+    assert_eq!(seen.faults.len(), usize::from(mmu));
+    let results = [word(&board, 0x2000), word(&board, 0x2002)];
+    if expected.reruns() {
+        assert_eq!(results, [0, 0xbad0]);
+        assert_eq!(seen.reruns, [(handler + 6, special)]);
+    } else {
+        assert_eq!(results, [0x600d, 0]);
+        assert_eq!(seen.reruns, []);
+    }
+}
+
+#[test]
+fn only_a_return_that_asks_for_a_rerun_is_reported() {
+    for mmu in [false, true] {
+        return_from_a_refused_read(mmu, frame::SSW_RR);
+        return_from_a_refused_read(mmu, 0);
+    }
 }
 
 #[test]

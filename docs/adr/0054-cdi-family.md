@@ -55,8 +55,7 @@ interrupt levels and own the DMA channels. Neither crate names the other; the
 board in `top-cdi` joins them, and `top-machine-cdi` schedules them. The saved
 state of the processor is `Scc68070Scalars`, chunk `SC70`, at path
 `[1, 0, 0, 0]`. The design is in `docs/research/cdi/m68000-68070-profile.md`.
-The profile still runs as a 68000; what the 68070 does otherwise comes with the
-next pull requests of that design.
+The header of the profile lists what the 68070 does otherwise.
 
 ### 2. Time
 
@@ -200,14 +199,18 @@ disassembled for it.
 
 **When to lift the deferral:** at the first of these:
 
-1. `RTE` from format `F` with the rerun bit asking for a rerun (the profile
-   already logs it);
+1. `RTE` from format `F` with the rerun bit asking for a rerun. The profile raises
+   vector 14, which `Bus::stack_boundary` reports, and leaves the frame on the
+   stack;
 2. a write that turns the MMU on, followed by a bus error raised by the MMU.
 
-The machine reports both events through its diagnostic channel with the program
-counter and the tick, in every build. They change nothing in the run. When
-either comes from real firmware, the log line goes to the architecture guardian,
-who lifts the deferral.
+The machine reports both events to its host in every build, as a `Report` of
+`top-machine-cdi`: the first with the tick, the address of the `RTE` and the
+special status word, the second with the tick and the address of every access that
+the MMU refused. They change nothing in the run. A return with the rerun bit off
+is not reported, since it needs nothing. When either event comes from real
+firmware, the report goes to the architecture guardian, who lifts the deferral.
+The host session does not show the reports yet.
 
 An MMU that is turned on and never faults does not need P4.
 

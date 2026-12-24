@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use top_time::Time;
 
-use super::{Slot, Synced, changed};
+use super::{Slot, Synced};
 use crate::{PAGE, Put, StateError, Stateful, memory::origin};
 
 /// Which page a difference belongs to: the place of its block in the order of
@@ -30,11 +30,12 @@ pub(super) struct Place {
 pub struct UndoRecord {
     pub(super) from: Time,
     to: Time,
-    /// Exclusive-or of the scalars in their Positional encoding.
-    pub(super) scalars: Vec<u8>,
+    /// Length of the scalars in their Positional encoding.
+    pub(super) scalars: usize,
     /// In ascending order, each with the length of its bytes in `bytes`.
     pub(super) places: Vec<(Place, usize)>,
-    /// Exclusive-or of the pages, in the order of `places`.
+    /// Exclusive-or of the scalars and then of the pages, in the order of
+    /// `places`.
     pub(super) bytes: Vec<u8>,
 }
 
@@ -60,28 +61,58 @@ impl UndoRecord {
     /// Bytes of host memory that the record keeps.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
-        self.scalars.capacity()
-            + self.bytes.capacity()
-            + self.places.capacity() * size_of::<(Place, usize)>()
+        self.bytes.capacity() + self.places.capacity() * size_of::<(Place, usize)>()
+    }
+
+    /// Takes the differences out, so that they can be packed. The record cannot
+    /// be used until [`Self::put_bytes`] brings the same bytes back.
+    #[must_use]
+    pub fn take_bytes(&mut self) -> Vec<u8> {
+        self.places.shrink_to_fit();
+        core::mem::take(&mut self.bytes)
+    }
+
+    /// Brings back what [`Self::take_bytes`] took.
+    ///
+    /// # Errors
+    /// Refuses another number of bytes.
+    pub fn put_bytes(&mut self, bytes: Vec<u8>) -> Result<(), StateError> {
+        if bytes.len() != self.len() {
+            return Err(StateError::Layout);
+        }
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    /// How many bytes belong to the record, taken out or not.
+    fn len(&self) -> usize {
+        self.scalars + self.places.iter().map(|&(_, len)| len).sum::<usize>()
+    }
+
+    fn whole(&self) -> bool {
+        self.bytes.len() == self.len()
     }
 
     /// One record for two neighbours: from the newer end of `self` to the
     /// older end of `older`.
     ///
     /// # Errors
-    /// Refuses records that do not meet at a cut, or of two layouts.
+    /// Refuses records that do not meet at a cut, or of two layouts, or without
+    /// their bytes.
     pub fn join(&self, older: &Self) -> Result<Self, StateError> {
-        if self.to != older.from || self.scalars.len() != older.scalars.len() {
+        if self.to != older.from || self.scalars != older.scalars || !self.whole() || !older.whole()
+        {
             return Err(StateError::Layout);
         }
         let mut joined = Self {
             from: self.from,
             to: older.to,
-            scalars: self.scalars.clone(),
+            scalars: self.scalars,
             places: Vec::with_capacity(self.places.len().max(older.places.len())),
             bytes: Vec::with_capacity(self.bytes.len().max(older.bytes.len())),
         };
-        xor(&mut joined.scalars, &older.scalars);
+        joined.bytes.extend_from_slice(&self.bytes[..self.scalars]);
+        xor(&mut joined.bytes, &older.bytes[..self.scalars]);
         let (mut left, mut right) = (self.differences(), older.differences());
         let (mut a, mut b) = (left.next(), right.next());
         loop {
@@ -124,7 +155,7 @@ impl UndoRecord {
     }
 
     fn differences(&self) -> impl Iterator<Item = (Place, &[u8])> {
-        let mut rest = self.bytes.as_slice();
+        let mut rest = &self.bytes[self.scalars..];
         self.places.iter().map(move |&(place, len)| {
             let (bytes, tail) = rest.split_at(len);
             rest = tail;
@@ -151,26 +182,29 @@ pub fn save_with_undo<S: Stateful>(
     if !slot.valid {
         return Err(StateError::Envelope);
     }
+    let mut bytes = slot.take_wire(&machine.sys);
+    machine.sys.save_scalars(&mut slot.scalars);
+    slot.wire = positional(&machine.sys, &slot.scalars);
+    xor(&mut bytes, &slot.wire);
+    bytes.reserve_exact(slot.record_len.saturating_sub(bytes.len()));
     let mut record = UndoRecord {
         from: machine.cut,
         to: slot.cut,
-        scalars: positional(&machine.sys, &slot.scalars),
+        scalars: bytes.len(),
         places: Vec::new(),
-        bytes: Vec::new(),
+        bytes,
     };
-    machine.sys.save_scalars(&mut slot.scalars);
-    xor(
-        &mut record.scalars,
-        &positional(&machine.sys, &slot.scalars),
-    );
+    let incremental = slot.cursor.matches(machine.lineage);
+    let synced = slot.cursor.synced;
     let mut images = slot.blocks.iter_mut().enumerate();
     machine.sys.blocks(|b| {
         let (block, image) = images.next().expect("slot layout checked");
-        for (page, new) in b.pages().enumerate() {
+        for (page, &stamp) in b.stamp.iter().enumerate() {
             let back = core::mem::take(&mut image.back[page]);
-            if !back && !changed(b, slot.cursor, machine.lineage, page) {
+            if !back && incremental && stamp < synced {
                 continue;
             }
+            let new = b.page(page);
             let old = image
                 .page(page)
                 .unwrap_or_else(|| origin(b.base.as_ref(), page, new.len()));
@@ -181,12 +215,13 @@ pub fn save_with_undo<S: Stateful>(
             record.bytes.extend_from_slice(old);
             xor(&mut record.bytes[start..], new);
             record.places.push((Place { block, page }, new.len()));
-            image.origin[page] = b.stamp[page] == 0;
+            image.origin[page] = stamp == 0;
             if !image.origin[page] {
                 image.data[page * PAGE..][..new.len()].copy_from_slice(new);
             }
         }
     });
+    slot.record_len = record.bytes.len();
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
     Ok(record)
@@ -210,23 +245,27 @@ pub fn undo<S: Stateful>(
     if !slot.valid || slot.cut != record.from {
         return Err(StateError::Envelope);
     }
+    if slot.wire.is_empty() {
+        slot.wire = positional(&machine.sys, &slot.scalars);
+    }
+    let mut wire = slot.wire.clone();
+    if wire.len() != record.scalars || !record.whole() {
+        return Err(StateError::Layout);
+    }
+    xor(&mut wire, &record.bytes[..record.scalars]);
     for (place, bytes) in record.differences() {
         let image = slot.blocks.get(place.block).ok_or(StateError::Layout)?;
         if place.page >= image.origin.len() || image.page_len(place.page) != bytes.len() {
             return Err(StateError::Layout);
         }
     }
-    let mut wire = positional(&machine.sys, &slot.scalars);
-    if wire.len() != record.scalars.len() {
-        return Err(StateError::Layout);
-    }
-    xor(&mut wire, &record.scalars);
     let mut scalars = slot.scalars;
     machine
         .sys
         .get_positional(&mut scalars, &mut wire.as_slice())?;
 
     slot.scalars = scalars;
+    slot.wire = wire;
     slot.cut = record.to;
     for (Place { block, page }, bytes) in record.differences() {
         let image = &mut slot.blocks[block];
@@ -238,6 +277,18 @@ pub fn undo<S: Stateful>(
         image.back[page] = true;
     }
     Ok(())
+}
+
+impl<S: Stateful> Slot<S> {
+    /// The encoding of the scalars, for a caller that replaces them.
+    fn take_wire(&mut self, sys: &S) -> Vec<u8> {
+        let wire = core::mem::take(&mut self.wire);
+        if wire.is_empty() {
+            positional(sys, &self.scalars)
+        } else {
+            wire
+        }
+    }
 }
 
 struct Bytes(Vec<u8>);

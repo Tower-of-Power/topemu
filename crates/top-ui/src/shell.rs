@@ -230,10 +230,12 @@ impl ShellModel<'_> {
             && self.status.hosted_core.is_none()
             && !self.converter()
             && (self.status.events_open || !self.status.integrity)
-            && self
-                .status
-                .cd
-                .is_none_or(|disc| !matches!(disc.kind, DiscKind::MegaLd | DiscKind::PcFx { .. }))
+            && self.status.cd.is_none_or(|disc| {
+                !matches!(
+                    disc.kind,
+                    DiscKind::MegaLd | DiscKind::PcFx { .. } | DiscKind::Psx
+                )
+            })
             && self.status.linked_gg.is_none()
     }
 
@@ -378,6 +380,14 @@ pub enum ShellCommand {
     OpenNeoGeoCd,
     OpenTdo,
     OpenPcfx,
+    /// The Atari XEGS with no cartridge: BASIC, or the built-in game.
+    OpenXegs {
+        basic: bool,
+    },
+    /// Plug the Atari XEGS keyboard in or out.
+    XegsKeyboard(bool),
+    /// Open the Atari XEGS on-screen keyboard.
+    ShowXegsKeyboard,
     OpenMegaLd {
         japan: bool,
     },
@@ -445,6 +455,10 @@ pub enum ShellCommand {
     /// Open the keypad from a controller: it takes the pads until a key is
     /// pressed or it closes.
     OpenKeypadForPad,
+    /// Show or hide the switches and knobs of the running console.
+    ToggleConsolePanel,
+    /// Open them from a controller, which moves in them.
+    OpenConsolePanelForPad,
     /// Record the travel of port 1's joystick (Atari 5200).
     CalibrateStick,
     ToggleFullscreen,
@@ -463,6 +477,8 @@ pub enum ShellCommand {
     OpenBios,
     SetIntegrityMode(bool),
     SetIntegerScaling(bool),
+    /// Open or close the window of the player's image over the picture.
+    ToggleScreenOverlay,
     OpenDebugger,
     OpenEvents,
     OpenMemoryWindow,
@@ -836,7 +852,15 @@ impl Hotkey {
                 t!("shell-menu-resume")
             }
             Self::TogglePause => t!("shell-menu-pause"),
-            Self::Reset if model.status.console().is_some() => t!("shell-menu-power"),
+            // The XEGS has a Reset key; the others' button is their power.
+            Self::Reset
+                if model
+                    .status
+                    .console()
+                    .is_some_and(|console| !console.is_xegs()) =>
+            {
+                t!("shell-menu-power")
+            }
             // The toolbar's names (UX-A2): the slot is the item's
             // description.
             Self::LoadSlot => t!("shell-menu-load-state"),
@@ -875,10 +899,11 @@ impl Hotkey {
                 .status
                 .console()
                 .is_some_and(ConsoleReading::colour_wired),
-            Self::GameReset
-            | Self::ConsoleSelect
-            | Self::LeftDifficulty
-            | Self::RightDifficulty => model.status.console().is_some(),
+            Self::ConsoleSelect => model.status.console().is_some(),
+            Self::GameReset | Self::LeftDifficulty | Self::RightDifficulty => model
+                .status
+                .console()
+                .is_some_and(|console| !console.is_xegs()),
             Self::ConsolePause => model.status.console().is_some_and(ConsoleReading::is_7800),
             Self::StepInstruction
                 if model.status.cd.is_some()
@@ -1231,6 +1256,7 @@ impl Shell {
             QuickAction::Rewind => rewind,
             QuickAction::Reset => Hotkey::Reset.enabled(&model, self.slot),
             QuickAction::Keypad => model.status.keypad,
+            QuickAction::Console => model.status.console_panel,
             QuickAction::Resume
             | QuickAction::States
             | QuickAction::Controllers
@@ -1246,6 +1272,7 @@ impl Shell {
             slots: game.slots,
             enabled,
             load_states: !model.status.integrity && !model.status.rejoining,
+            screen_keyboard: model.status.console().is_some_and(ConsoleReading::is_xegs),
         };
         let mut living_output = self.living_room.show_quick_menu(
             ui,
@@ -1709,7 +1736,10 @@ impl Shell {
             QuickMenuItem::Rewind => rewind,
             QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
             QuickMenuItem::Keypad => model.status.keypad,
+            QuickMenuItem::Console => model.status.console_panel,
         });
+        self.quick_menu
+            .set_screen_keyboard(model.status.console().is_some_and(ConsoleReading::is_xegs));
         let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
             return;
         };
@@ -1731,6 +1761,12 @@ impl Shell {
             // The game plays on under the keypad.
             QuickMenuItem::Keypad => {
                 out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
+            }
+            QuickMenuItem::Console => {
+                out.extend([
+                    ShellCommand::CloseQuickMenu,
+                    ShellCommand::OpenConsolePanelForPad,
+                ]);
             }
             // Settings open over the menu, which is there again after them.
             QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
@@ -2404,12 +2440,24 @@ impl Shell {
                             out,
                         );
                     }
-                    if model.status.keypad {
+                    // The XEGS keyboard is on the Console menu.
+                    if model.status.keypad
+                        && !model.status.console().is_some_and(ConsoleReading::is_xegs)
+                    {
                         menu_item(
                             ui,
                             &t!("shell-menu-keypad"),
                             true,
                             ShellCommand::ToggleKeypad,
+                            out,
+                        );
+                    }
+                    if model.status.console_panel {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-console-panel"),
+                            true,
+                            ShellCommand::ToggleConsolePanel,
                             out,
                         );
                     }
@@ -2439,6 +2487,7 @@ impl Shell {
                             DiscKind::NeoGeoCd
                                 | DiscKind::Tdo
                                 | DiscKind::PcFx { .. }
+                                | DiscKind::Psx
                                 | DiscKind::Fds
                         )
                     }) {
@@ -2933,6 +2982,13 @@ impl Shell {
                 out.push(ShellCommand::SetIntegerScaling(!model.integer_scaling));
                 ui.close();
             }
+            menu_item(
+                ui,
+                &t!("shell-menu-screen-overlay"),
+                model.game.is_some(),
+                ShellCommand::ToggleScreenOverlay,
+                out,
+            );
             // Only offered while the shader is off (M8).
             if model.status.shader_off.is_some() {
                 menu_item(
@@ -3478,6 +3534,8 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
         ConsoleBoot::Tdo => ShellCommand::OpenTdo,
         ConsoleBoot::PcFx => ShellCommand::OpenPcfx,
+        ConsoleBoot::XegsGame => ShellCommand::OpenXegs { basic: false },
+        ConsoleBoot::XegsBasic => ShellCommand::OpenXegs { basic: true },
     }
 }
 

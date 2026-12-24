@@ -23,7 +23,7 @@
 //! | Card slot, 44 contacts | A game card: links only, no parts | [`Config::links`] |
 //! | Player unit 1 and 2 | Three knobs and RESET each | [`OdysseyExt::odyssey_set_knob`], [`OdysseyExt::odyssey_set_reset`] |
 //! | Console panel | SPEED and CENTER | [`OdysseyExt::odyssey_set_speed`], [`OdysseyExt::odyssey_set_center`] |
-//! | Accessory jack | The rifle | [`Config::rifle`], [`OdysseyExt::odyssey_rifle_trigger`], [`OdysseyExt::odyssey_rifle_pump`] |
+//! | Accessory jack | The rifle | [`Config::rifle`], [`OdysseyExt::odyssey_set_rifle`] |
 //! | Antenna output | Composite video, three levels | [`OdysseyExt::run_odyssey_with_output`] |
 //!
 //! ## Behavior and quirks
@@ -44,8 +44,9 @@
 //!    inside a line cuts nothing: the line stays in the state until it ends
 //!    (ADR-0047 §5). The knobs are absolute positions (plan decision D9).
 //! 5. **The rifle sees light, not a position.** The caller supplies the
-//!    brightness in front of the barrel when the trigger is pulled. Which
-//!    stretch of time the cell integrates is U-4248.
+//!    brightness in front of the barrel with the trigger and the pump. A shot
+//!    is taken once, when the trigger goes from off to on. Which stretch of
+//!    time the cell integrates is U-4248.
 //! 6. **A 50 Hz unit does not start.** No schematic of one was found, so it
 //!    has no parameters and is refused with
 //!    [`LaunchError::RunNotCharacterised`] (U-4249).
@@ -59,11 +60,6 @@
 //!    horizontal sync. In the free profile a field edge cuts a line, which
 //!    then ends one field and opens the next. The host chooses how bright a
 //!    level is (U-4250).
-//!
-//! ## Not yet in this crate
-//!
-//! - The card as a library entry and the picture's light as the rifle's input.
-//!   Each waits for the shared architecture (plan section 5: K1, K6).
 //!
 //! ## Known unknowns
 //!

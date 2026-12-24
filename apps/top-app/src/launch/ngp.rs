@@ -28,13 +28,14 @@ use top_content::{
         ngp::{self as firmware, Role},
     },
 };
+use top_host_api::clock::ClockChoice;
 use top_runtime::{
     Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
-    ngp_store::ngp_store_dir,
+    ngp_desktop::FIXED_CLOCK, ngp_store::ngp_store_dir,
 };
 use top_session::{
     NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY,
-    NGP_RUN_AHEAD_KEY, NgpRtcChoice,
+    NGP_RUN_AHEAD_KEY,
 };
 use top_ui::settings::{BiosRow, DataFolder};
 
@@ -364,55 +365,6 @@ fn stored_run_ahead(config: &Config, key: &str) -> Option<NonZeroU8> {
         .filter(|depth| depth.get() <= 2)
 }
 
-/// The `$91–97` calendar of a local date: BCD year, month, day, hour, minute
-/// and second, then the leap-year counter over the weekday. The console keeps
-/// two digits for the year. A date outside 2000 to 2099 starts at the
-/// BIOS's own fixed calendar.
-pub(crate) fn calendar(
-    year: i32,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
-    weekday: u8,
-) -> [u8; 7] {
-    let bcd = |value: u8| ((value / 10) << 4) | (value % 10);
-    let Some(short) = year
-        .checked_sub(2000)
-        .and_then(|years| u8::try_from(years).ok())
-        .filter(|years| *years <= 99)
-    else {
-        return top_runtime::ngp_desktop::FIXED_CALENDAR;
-    };
-    [
-        bcd(short),
-        bcd(month),
-        bcd(day),
-        bcd(hour),
-        bcd(minute),
-        bcd(second),
-        ((short % 4) << 4) | (weekday % 7),
-    ]
-}
-
-/// Sample the host clock once, for a console that starts from host time.
-fn host_rtc() -> io::Result<NgpRtcChoice> {
-    let now = top_platform_sdl::local_clock()?;
-    Ok(NgpRtcChoice::Host {
-        now: now.unix_seconds,
-        calendar: calendar(
-            now.year,
-            now.month,
-            now.day,
-            now.hour,
-            now.minute,
-            now.second,
-            now.weekday,
-        ),
-    })
-}
-
 impl NgpStart {
     pub(super) fn symbols(&self) -> &top_session::ngp_symbols::NgpSymbols {
         &self.symbols
@@ -422,13 +374,12 @@ impl NgpStart {
         &self.symbol_diagnostics
     }
 
-    fn rtc(&self) -> io::Result<NgpRtcChoice> {
+    /// Where the clock starts. The host is read only if the setting asks for it.
+    fn clock(&self) -> io::Result<ClockChoice> {
         if self.fixed_clock {
-            Ok(NgpRtcChoice::Fixed(
-                top_runtime::ngp_desktop::FIXED_CALENDAR,
-            ))
+            Ok(FIXED_CLOCK)
         } else {
-            host_rtc()
+            super::clock::host_now().map(ClockChoice::Host)
         }
     }
 
@@ -453,7 +404,7 @@ impl NgpStart {
                 model: start.role,
                 bios: start.bios.clone(),
                 cartridge: Some(top_runtime::ngp_cartridge(bytes)),
-                rtc: start.rtc()?,
+                clock: start.clock()?,
                 factory: start.factory,
             };
             let mut desktop = NgpDesktop::open(&start.store, launch)?;
@@ -482,6 +433,7 @@ pub(super) fn stage(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -602,16 +554,16 @@ pub(crate) fn headless(
                 .map_err(|problem| io::Error::other(problem.summary))?,
         )
     };
-    let rtc = if option(config, key, NGP_RTC_KEY) == Some("host") {
-        host_rtc()?
+    let clock = if option(config, key, NGP_RTC_KEY) == Some("host") {
+        ClockChoice::Host(super::clock::host_now()?)
     } else {
-        NgpRtcChoice::Fixed(top_runtime::ngp_desktop::FIXED_CALENDAR)
+        FIXED_CLOCK
     };
     let session = top_session::NgpSession::boot(top_session::NgpBoot {
         model: role,
         bios,
         cartridge: Some(top_runtime::ngp_cartridge(image)),
-        rtc,
+        clock,
         loaded: None,
         factory: false,
         instance: std::num::NonZeroU64::MIN,
@@ -705,26 +657,6 @@ mod tests {
             .insert(NGP_MODEL_KEY.into(), "auto".into());
         assert_eq!(model(&config, "game"), Role::Ngpc);
         assert_eq!(model(&config, "other"), Role::Ngp);
-    }
-
-    #[test]
-    fn the_calendar_is_bcd_with_the_leap_counter_over_the_weekday() {
-        // Saturday 2026-12-19 08:05:09: 26 % 4 = 2, weekday 6.
-        assert_eq!(
-            calendar(2026, 12, 19, 8, 5, 9, 6),
-            [0x26, 0x12, 0x19, 0x08, 0x05, 0x09, 0x26]
-        );
-        // A leap year has counter zero. Sunday is weekday zero.
-        assert_eq!(calendar(2024, 2, 29, 23, 59, 59, 0)[6], 0x00);
-        // The console cannot say a year outside 2000 to 2099.
-        assert_eq!(
-            calendar(1999, 1, 1, 0, 0, 0, 5),
-            top_runtime::ngp_desktop::FIXED_CALENDAR
-        );
-        assert_eq!(
-            calendar(2100, 1, 1, 0, 0, 0, 5),
-            top_runtime::ngp_desktop::FIXED_CALENDAR
-        );
     }
 
     #[test]

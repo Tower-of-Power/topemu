@@ -44,11 +44,8 @@
     reason = "sizes and offsets are below 8 MiB, and fields are fixed-width bit patterns"
 )]
 
-use alloc::boxed::Box;
-use alloc::vec;
-
 use top_rdp::{Dram, TextureSource};
-use top_state::pod_struct;
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 use crate::map::{RDRAM_BYTES, RDRAM_EXPANDED_BYTES};
 use crate::mi::{Mi, state};
@@ -189,22 +186,56 @@ impl Module {
 }
 
 /// Registers of the interface and of all modules, for a saved state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Channel {
     pub ri: Ri,
     pub modules: [Module; MODULES],
 }
 
+impl Default for Channel {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Channel {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            ri: Ri::default(),
+            modules: [Module::default(); MODULES],
+        }
+    }
+}
+
+/// The two stores in a saved state (ADR-0059 §3).
+const BYTES: MemId = MemId {
+    path: [0; 4],
+    key: 1,
+};
+const NINTH: MemId = MemId {
+    path: [0; 4],
+    key: 2,
+};
+
 /// Main memory with its controller.
-#[derive(Clone, Debug)]
 pub struct Rdram {
-    bytes: Box<[u8]>,
+    bytes: MemBlock,
     /// Ninth bits, one byte for eight; bit 7 belongs to the first byte.
-    ninth: Box<[u8]>,
+    ninth: MemBlock,
     channel: Channel,
     /// Every module is at its place and readable, so an address is an index.
     /// Follows from `channel`.
     direct: bool,
+}
+
+impl core::fmt::Debug for Rdram {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rdram")
+            .field("fitted", &self.fitted())
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Rdram {
@@ -217,8 +248,8 @@ impl Rdram {
             RDRAM_BYTES
         };
         Self {
-            bytes: vec![0; bytes].into_boxed_slice(),
-            ninth: vec![0; bytes / 8].into_boxed_slice(),
+            bytes: MemBlock::new(BYTES, MemClass::Volatile, bytes),
+            ninth: MemBlock::new(NINTH, MemClass::Volatile, bytes / 8),
             channel: Channel::default(),
             direct: false,
         }
@@ -245,18 +276,29 @@ impl Rdram {
     /// All bytes, in the order of the modules.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.bytes()
     }
 
     /// All ninth bits, one byte for eight; bit 7 belongs to the first byte.
     #[must_use]
     pub fn ninth(&self) -> &[u8] {
-        &self.ninth
+        self.ninth.bytes()
     }
 
-    /// Both stores, to restore a saved state.
-    pub fn stores(&mut self) -> (&mut [u8], &mut [u8]) {
-        (&mut self.bytes, &mut self.ninth)
+    /// Both stores: the bytes and the ninth bits.
+    #[must_use]
+    pub const fn blocks(&self) -> [&MemBlock; 2] {
+        [&self.bytes, &self.ninth]
+    }
+
+    pub const fn blocks_mut(&mut self) -> [&mut MemBlock; 2] {
+        [&mut self.bytes, &mut self.ninth]
+    }
+
+    /// Writes bytes that [`Rdram::request`] has found.
+    fn put(&mut self, index: usize, bytes: &[u8]) {
+        let written = self.bytes.write(index, bytes);
+        debug_assert!(written, "a found address is inside the store");
     }
 
     #[must_use]
@@ -355,18 +397,20 @@ impl Rdram {
     /// Ninth bits of the 8 bytes around an index, moved so that the bit of
     /// the byte at the index is bit 7.
     fn ninth_from(&self, index: usize) -> u32 {
-        u32::from(self.ninth[index / 8]) << (index % 8) & 0xff
+        u32::from(self.ninth.bytes()[index / 8]) << (index % 8) & 0xff
     }
 
     fn set_ninth(&mut self, index: usize, bit: bool) {
         let mask = 0x80 >> (index % 8);
-        let byte = &mut self.ninth[index / 8];
-        *byte = *byte & !mask | if bit { mask } else { 0 };
+        let byte = self.ninth.bytes()[index / 8];
+        let value = byte & !mask | if bit { mask } else { 0 };
+        let written = value == byte || self.ninth.set(index / 8, value);
+        debug_assert!(written, "a found address is inside the store");
     }
 
     /// Stores bytes with the ninth bits of rule 8.
     fn store(&mut self, start: usize, bytes: &[u8]) {
-        self.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+        self.put(start, bytes);
         for (index, value) in (start..).zip(bytes) {
             let bit = value & 1 != 0;
             if index % 2 == 0 {
@@ -412,7 +456,7 @@ impl Rdram {
             self.store(index, value);
             return;
         }
-        self.bytes[index..index + value.len()].copy_from_slice(value);
+        self.put(index, value);
         for at in index..index + value.len() {
             // The byte with the ninth bits of its word, if it was written.
             let bits = value.get((at | 3) - index).copied().unwrap_or(0);
@@ -451,7 +495,9 @@ impl Ram for Rdram {
     fn read(&mut self, address: u32, bytes: &mut [u8]) {
         let (first, rest) = bytes.split_at_mut(bytes.len().min(Self::left(address)));
         match self.request(address) {
-            Some((index, true)) => first.copy_from_slice(&self.bytes[index..index + first.len()]),
+            Some((index, true)) => {
+                first.copy_from_slice(&self.bytes.bytes()[index..index + first.len()]);
+            }
             _ => first.fill(0),
         }
         if !rest.is_empty() {
@@ -494,13 +540,13 @@ impl Dram for Rdram {
         let Some((index, true)) = self.request(address & !1) else {
             return (0, 0);
         };
-        let value = u16::from_be_bytes([self.bytes[index], self.bytes[index + 1]]);
+        let value = u16::from_be_bytes([self.bytes.bytes()[index], self.bytes.bytes()[index + 1]]);
         (value, (self.ninth_from(index) >> 6) as u8)
     }
 
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
         if let Some((index, _)) = self.request(address & !1) {
-            self.bytes[index..index + 2].copy_from_slice(&value.to_be_bytes());
+            self.put(index, &value.to_be_bytes());
             self.set_ninth(index, hidden & 2 != 0);
             self.set_ninth(index + 1, hidden & 1 != 0);
         }
@@ -508,7 +554,7 @@ impl Dram for Rdram {
 
     fn write_byte(&mut self, address: u32, value: u8, hidden: bool) {
         if let Some((index, _)) = self.request(address) {
-            self.bytes[index] = value;
+            self.put(index, &[value]);
             self.set_ninth(index, hidden);
         }
     }

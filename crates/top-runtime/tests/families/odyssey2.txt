@@ -3,6 +3,8 @@ picker odyssey2 "Odyssey² / Videopac"
 firmware odyssey2-c52-firmware 1024
 firmware odyssey2-characters 512
 firmware odyssey2-firmware 1024
+firmware odyssey2-voice-processor 2048
+firmware odyssey2-voice-speech 16384
 layout odyssey2_bindings game_odyssey2_bindings ports=2
 default odyssey2_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
 default odyssey2_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}

@@ -39,6 +39,7 @@ the same file. Where a new row goes:
     [island_local_cells."<path>"]   -> ISLAND_LOCAL_CELLS cell, reason
     [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
     [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
+    [render_jobs]                   -> RENDER_JOBS        "<path>" = "reason"
     [host_float]                    -> HOST_FLOAT         "<path>" = ["<crate>"]
 Create the file if it does not exist: the lint reads every *.toml there and
 refuses unknown keys and a row that two files declare. Rules stay here.
@@ -114,6 +115,9 @@ source, not an AST analysis; each names the ADR rule it approximates:
     assignment to `upc` outside the engine.
   * `Inspect` instantiated outside test crates only with `Mux` or a
     family's single observer (INSPECT_OBSERVERS).
+  * Only the files in RENDER_JOBS ask a run policy for its executor or name
+    `Workers` or `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
+    first render job and the proof of its shipped copies.
 
 Views (ADR-0063 section 2):
   * A shipped `FrameSink` either defines `view_span` or is listed in
@@ -130,6 +134,10 @@ State and selector rules (ADR-0007 sections 9 and 12.2):
     comparison traits, selector comparisons, aliases and raw dispatch.
     Generated selector definitions are indexed, and their bodies and
     test-only items are outside the selector checks.
+  * Only the crate root names a directory that one processor's lock section
+    leaves out (section 12.1), or an item re-exported from it, and it
+    re-exports by name. A file that globs the crate root and reaches the
+    directory's types by inference alone is not seen.
 
 Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
 tools/tablegen exists, schemas/*.lock, actions.lock and continuations.lock
@@ -210,6 +218,10 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
+# ADR-0071 H8: top-session packs the rewind history with lz4_flex's block
+# functions and asks for no default feature, but the host's 7z reader turns
+# `std` and `frame` (which brings twox-hash) on for the whole build.
+HISTORY_CODEC = {("top-session", "lz4_flex", "0.14.2"), ("top-session", "twox-hash", "2.1.5")}
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
@@ -297,6 +309,9 @@ class DataTables:
     # `Cell` and `RefCell` are Send but not Sync, so the Send assertion on each
     # island still holds and rustc refuses a second island's reference.
     island_local_cells: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Shipped files that may ask for the executor of render jobs, or name the
+    # policy that carries it (ADR-0068 section 3.1).
+    render_jobs: dict[str, str] = field(default_factory=dict)
     # Bound state structs that still derive Default (ADR-0007 section 9,
     # #1919). Only shrink this list: state each power-on value and delete the
     # entry.
@@ -355,6 +370,7 @@ def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
                              lambda name, row: tables.derived_power_on.update({name: set(row)})),
         "single_view_sinks": (is_reasons, "a table of type = reason",
                               tables.single_view_sinks.__setitem__),
+        "render_jobs": (is_text, "a reason", tables.render_jobs.__setitem__),
         "host_float": (is_names, "a list of crate names",
                        lambda name, row: tables.host_float.update({name: set(row)})),
     }
@@ -443,6 +459,8 @@ STD_SITES = _DATA.std_sites
 ISLAND_LOCAL_CELLS = _DATA.island_local_cells
 DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
+RENDER_JOBS = _DATA.render_jobs
+RENDER_JOBS_RE = re.compile(r"\b(?:With)?Workers\b|\bworkers\s*\(")
 HOST_FLOAT = _DATA.host_float
 
 
@@ -1191,9 +1209,11 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             # (Eq, Hash and PartialEq implementations with no std requirement).
             libc_no_std = (dep_name == "libc" and packages[dep_id]["version"] == "0.2.191"
                            and features <= {"default", "std", "extra_traits"})
-            if "std" in features and not libc_no_std:
+            history_codec = (name, dep_name, packages[dep_id]["version"]) in HISTORY_CODEC
+            if "std" in features and not (libc_no_std or history_codec):
                 errors.append(f"'{name}' resolves '{dep_name}' with the std feature")
-            if dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST:
+            if (dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST
+                    and not history_codec):
                 errors.append(f"'{name}' may not resolve external dependency '{dep_name}'")
             # A proc-macro and a build script run on the build host. What
             # they depend on does not link into the pure crate.
@@ -1538,6 +1558,12 @@ COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
 COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
 COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
 GENERATED_SELECTORS = {"top-m68000": {"tables.rs", "scc68070/tables.rs"}, "top-z80": {"tables.rs"}}
+# The actions of a processor. A second processor in a crate has its own ones in
+# `OwnAct`, and its `Act` also names those it shares.
+ACTION_SELECTORS = {"Act", "OwnAct"}
+# Directories one processor's lock section leaves out (ADR-0007 §12.1). The
+# generator reads the same file.
+LEFT_OUT = "tools/tablegen/left-out.txt"
 PRIMITIVE_TYPES = {
     "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
     "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
@@ -1950,10 +1976,17 @@ def import_paths(rust, start, end, prefix=()):
         start = stop + 1
 
 
-def imports(rust):
+def placed_imports(rust):
+    """Each import with the token index of its `use`."""
     for i, word in enumerate(rust.words):
         if word == "use":
-            yield from import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"}))
+            for path, name in import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"})):
+                yield i, path, name
+
+
+def imports(rust):
+    for _, path, name in placed_imports(rust):
+        yield path, name
 
 
 class RustFile:
@@ -2545,9 +2578,9 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         scope = inner[name]
         return resolved_module(file, path)[:len(scope)] != scope
 
-    for path, name in imports(rust):
+    for i, path, _ in placed_imports(rust):
         if path[-1] in inner and outer(path[-1], path):
-            file.report(errors, root, 0, f"import of another processor's selector {path[-1]} (D2)")
+            report(i, f"import of another processor's selector {path[-1]}")
     for i, word in enumerate(words):
         if word not in selectors:
             continue
@@ -2601,7 +2634,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         pats = [(start, guard, arrow, stop, set(named(rust.text(start, guard), self_type(i))))
                 for start, guard, arrow, stop in arms]
         selected = {ty for _, _, _, _, names in pats for ty, _ in names}
-        act = "Act" in selected or (
+        act = ACTION_SELECTORS & selected or (
             not selectors and ACTION_SCRUTINEE_RE.fullmatch(rust.text(i + 1, brace)))
         def has_catchall(start, guard):
             while words[start] == "(" and rust.ends.get(start) == guard - 1:
@@ -2630,7 +2663,7 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
             missing = selectors[ty] - covered
             if missing:
                 report(i, f"selector {ty} dispatch omits {', '.join(sorted(missing))}")
-        if "Act" in selected:
+        if ACTION_SELECTORS & selected:
             for _, _, arrow, stop, _ in pats:
                 if any(file.source[rust.offsets[k]].isdigit() or words[k] in constants
                        for k in range(arrow + 1, stop)):
@@ -2701,6 +2734,53 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
                 report(i, "comparison against a named selector variant")
 
 
+def check_left_out_directories(root, errors, files=None, *, rules: ArchitectureRules | None = None):
+    """Only the crate root names a directory a lock section leaves out (ADR-0007 §12.1).
+
+    The section would otherwise hash code that reaches a file it does not hash.
+    """
+    listed = root / LEFT_OUT
+    if not listed.is_file():
+        return
+    rules = rules if rules is not None else architecture_rules(root, errors)
+    files = files if files is not None else rust_files(root, rules.chip_crates)
+    for number, row in enumerate(listed.read_text(encoding="utf-8").splitlines(), 1):
+        if not row.strip() or row.startswith("#"):
+            continue
+        fields = row.split()
+        if len(fields) != 3:
+            errors.append(f"{LEFT_OUT}: line {number}: expected section, crate and directory")
+            continue
+        _, package, directory = fields
+        source, *module = Path(directory).parts
+        if source != "src" or not module:
+            errors.append(f"{LEFT_OUT}: line {number}: {directory} is not a directory under src/")
+            continue
+        module = tuple(module)
+        chip = [file for file in files if file.package == package]
+        crate_root = next((file for file in chip if not file.module), None)
+        if crate_root is None or not any(file.module[:len(module)] == module for file in chip):
+            errors.append(f"{LEFT_OUT}: {package} has no {directory} that the lint reads")
+            continue
+        # A re-export gives the module's items a second name.
+        used = list(placed_imports(crate_root.rust))
+        names = {module[-1]} | {name for _, path, name in used
+                                if module[-1] in path and name != "*"}
+        for i, path, name in used:
+            if name == "*" and names.intersection(path):
+                crate_root.report(errors, root, crate_root.rust.offsets[i],
+                                  f"glob import from {directory}: the crate root names what it "
+                                  "re-exports (ADR-0007 §12.1)")
+        for file in chip:
+            if file is crate_root or file.module[:len(module)] == module:
+                continue
+            for i, word in enumerate(file.rust.words):
+                if word in names:
+                    file.report(errors, root, file.rust.offsets[i],
+                                f"names {word} of {directory}, which a lock section of this crate "
+                                "leaves out (ADR-0007 §12.1)")
+
+
 def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureRules | None = None) -> None:
     """No assignment to `upc` outside the engine (ADR-0004 s.5.1, 17)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
@@ -2718,6 +2798,32 @@ def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureR
                         f"engine in chip crate '{package}'; actions return "
                         "a Cond and never assign upc (ADR-0004 section 5.1)"
                     )
+
+
+def check_render_jobs(root: Path, errors: list[str]) -> None:
+    """The executor of render jobs only where a row allows it (ADR-0068 s.3.1)."""
+    used = set()
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in production_rs_files(crate_dir):
+            if "orkers" not in path.read_text(encoding="utf-8"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            # The whole text: a call may have a line break before its parenthesis.
+            code = production_code(path)
+            lines = {code.count("\n", 0, found.start()) + 1
+                     for found in RENDER_JOBS_RE.finditer(code)}
+            for lineno in sorted(lines):
+                used.add(rel)
+                if rel not in RENDER_JOBS:
+                    errors.append(
+                        f"{rel}:{lineno}: names the executor of render jobs; "
+                        "a family gets its RENDER_JOBS row with its first "
+                        "render job (ADR-0068 sections 3.1 and 7)"
+                    )
+    for rel in sorted(RENDER_JOBS.keys() - used):
+        errors.append(f"{rel}: RENDER_JOBS entry is unused; remove it")
 
 
 def check_inspect_mux(root: Path, errors: list[str]) -> None:
@@ -2840,8 +2946,10 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     files = rust_files(root, rules.core_layer)
     check_scalar_defaults(root, errors, files, rules=rules)
     check_action_matches(root, errors, files, rules=rules)
+    check_left_out_directories(root, errors, files, rules=rules)
     check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
+    check_render_jobs(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)
 

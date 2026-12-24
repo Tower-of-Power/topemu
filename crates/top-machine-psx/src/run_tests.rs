@@ -16,6 +16,7 @@ use top_time::Time;
 
 use crate::{
     Machine, Psx, PsxExt,
+    debug::tests as debug,
     run::owner,
     tests::{Program, card_of, data_disc},
 };
@@ -339,9 +340,24 @@ fn a_frame_that_cannot_be_read_stops_the_run() {
     system.load(&mut slot).unwrap();
     assert_eq!(
         system.run_until(&mut Play, end, &mut recovery),
-        RunOutcome::MediaFault { cut, fault }
+        RunOutcome::MediaFault {
+            cut,
+            fault: fault.clone()
+        }
     );
     assert_eq!(hash(&mut system), stopped);
+    // A debugger that waits for something else keeps the same interval.
+    system.load(&mut slot).unwrap();
+    let mut heard = debug::Log::default();
+    let outcome = debug::seek(
+        &mut system,
+        &mut debug::watch(debug::Want::Nothing),
+        end.edge,
+        &mut heard,
+    );
+    assert_eq!(outcome, RunOutcome::MediaFault { cut, fault });
+    assert_eq!(hash(&mut system), stopped);
+    assert_eq!(heard.heard(), log.frames.len());
 
     let mut scratch = system.state_scratch();
     let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();
@@ -358,4 +374,62 @@ fn a_frame_that_cannot_be_read_stops_the_run() {
     lost.store(false, Ordering::Relaxed);
     run_to(&mut system, end.edge);
     assert_eq!(hash(&mut system), expected);
+}
+
+/// Crate note 16: the button acts once, and its position is saved.
+#[test]
+fn the_reset_button_acts_as_it_goes_down() {
+    let mut system = power_on();
+    let tick = system.machine().board().timebase().system_clock();
+    run_to(&mut system, 1_000 * tick);
+    let start = 0xbfc0_0000;
+    assert_ne!(system.machine().cpu().pc(), start);
+    system.psx_set_reset_button(true, &mut ()).unwrap();
+    assert_eq!(system.machine().cpu().pc(), start);
+    assert!(system.machine().reset_button());
+
+    run_to(&mut system, 2_000 * tick);
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let held = hash(&mut system);
+    system.psx_set_reset_button(true, &mut ()).unwrap();
+    assert_eq!(hash(&mut system), held);
+    system.psx_set_reset_button(false, &mut ()).unwrap();
+    assert_ne!(system.machine().cpu().pc(), start);
+    assert_ne!(hash(&mut system), held);
+    system.load(&mut slot).unwrap();
+    assert!(system.machine().reset_button());
+}
+
+/// Crate note 20.
+#[test]
+fn the_power_switch_leaves_what_is_plugged_in() {
+    let mut fresh = power_on();
+    let first = hash(&mut fresh);
+    run_to(&mut fresh, 5_000_000);
+    assert_ne!(hash(&mut fresh), first);
+    let mut fresh = Psx::power_cycle(&fresh, NonZeroU64::MIN).unwrap();
+    assert_eq!(fresh.cut(), Time::psx(0));
+    assert_eq!(hash(&mut fresh), first);
+
+    let (mut system, _) = with_disc();
+    system.psx_set_pad(1, true).unwrap();
+    system.psx_set_buttons(1, button::START).unwrap();
+    system.psx_set_card(1, Some(&card_of(9))).unwrap();
+    let whole = hash(&mut system);
+    let mut again = Psx::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(hash(&mut again), whole);
+
+    system.psx_move_lid(LidAction::Open).unwrap().unwrap();
+    run_to(&mut system, 5_000_000);
+    let mut again = Psx::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    let machine = again.machine();
+    assert_eq!(machine.lid(), (true, Some(0)));
+    assert_eq!(machine.buttons(0), None);
+    assert_eq!(machine.buttons(1), Some(button::START));
+    assert_eq!(machine.card(1), Some(&card_of(9)[..]));
+    // The state of an open lid is one that loads.
+    let mut slot = again.slot();
+    again.save(&mut slot).unwrap();
+    again.load(&mut slot).unwrap();
 }

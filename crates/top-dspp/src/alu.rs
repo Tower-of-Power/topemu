@@ -147,18 +147,11 @@ fn alu(asel: u16, a: i32, b: i32) -> (i32, u8) {
         _ => (a, false),
     };
     let y = signed20(full);
-    let mut flags = 0;
-    for (set, flag) in [
-        (y < 0, N),
-        (!(MIN..=MAX).contains(&full), V),
-        (carry, C),
-        (y >> 4 == 0, Z),
-        (y.trailing_zeros() >= 4, X),
-    ] {
-        if set {
-            flags |= flag;
-        }
-    }
+    let flags = (u8::from(y < 0) * N)
+        | (u8::from(full != y) * V)
+        | (u8::from(carry) * C)
+        | (u8::from(y >> 4 == 0) * Z)
+        | (u8::from(y.trailing_zeros() >= 4) * X);
     (y, flags)
 }
 

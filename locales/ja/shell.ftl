@@ -261,6 +261,8 @@ shell-palette-performance-panel = パフォーマンスパネルの表示切り�
 shell-palette-fullscreen = フルスクリーン
 # Context: Command palette row that turns integer scaling of the picture on or off. Same as the View menu item. Room: ~32 characters.
 shell-palette-integer-scaling = 整数倍拡大
+# Context: View menu item and command palette row: opens the window for the player's own image over the picture of the game, like the plastic sheets once put on a television. Room: ~32 characters.
+shell-menu-screen-overlay = 画面オーバーレイ…
 # Context: Command palette row, shown only while the shader is off after a failure, that tries the chosen shader again. Room: ~32 characters.
 shell-palette-retry-shader = シェーダーを再び有効にする
 # Context: Command palette row, Developer view only, that opens the Music editor. Same as the Tools menu item. Room: ~32 characters.
@@ -2146,8 +2148,84 @@ keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して�
 keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
+screen-overlay-title = 画面オーバーレイ
+# Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.
+screen-overlay-show = 表示する
+# Context: Screen overlay window: screen reader name of the list of the game's overlays.
+screen-overlay-slot = オーバーレイ
+# Context: Screen overlay window: one row of the list of overlays; $slot is its number, 1 to 8, and $file the name of its file. Room: ~28 characters.
+screen-overlay-named = { $slot }: { $file }
+# Context: Screen overlay window: stands for the file name in a row that has no file. Room: ~16 characters.
+screen-overlay-empty = なし
+# Context: Screen overlay window: help for a row that has no file. Room: three lines.
+screen-overlay-empty-help = テレビに貼るシートのように、画面に重ねる PNG 画像を選んでください。透明な部分からゲームが見えます。
+# Context: Screen overlay window button: picks a PNG file. Room: ~22 characters.
+screen-overlay-choose = 画像を選ぶ…
+# Context: Screen overlay window button: takes the image out of this row. The file is kept. Room: ~22 characters.
+screen-overlay-remove = 取り除く
+# Context: Screen overlay window: the chosen file cannot be shown. Room: two lines.
+screen-overlay-unreadable = この画像は表示できません。PNG ファイルを選んでください。
+# Context: Shown when the chosen overlay has a file name that cannot be stored. Room: one or two sentences.
+screen-overlay-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Screen overlay window: slider for the left edge of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-left = 左
+# Context: Screen overlay window: slider for the top edge of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-top = 上
+# Context: Screen overlay window: slider for the width of the image, in percent of the picture's width. Room: ~16 characters.
+screen-overlay-width = 幅
+# Context: Screen overlay window: slider for the height of the image, in percent of the picture's height. Room: ~16 characters.
+screen-overlay-height = 高さ
+# Context: Screen overlay window: slider for how opaque the image is. Room: ~16 characters.
+screen-overlay-opacity = 不透明度
+# Context: Screen overlay window: slider for the light of the room on the front of the image. Room: ~16 characters.
+screen-overlay-room = 部屋の明るさ
+# Context: Screen overlay window: help under the room light slider. Room: three lines.
+screen-overlay-room-help = 画面の暗い部分でシートがどれだけ見えるかを決めます。
+# Context: Screen overlay window button: puts the image back over the whole picture. Room: ~28 characters.
+screen-overlay-reset = 画面全体に重ねる
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = ジョイスティック調整（ポート { $port }）
+# Context: Title of the stick calibration dialog; $number is the player's controller, from 1. Room: one line.
+calibration-title-left-stick = コントローラー{ $number } 左スティックの調整
+# Context: Title of the stick calibration dialog; $number is the player's controller, from 1. Room: one line.
+calibration-title-right-stick = コントローラー{ $number } 右スティックの調整
+# Context: Title of the dialog that adjusts one stick, trigger or knob. $control is the control and its port. Room: one line.
+adjust-title = { $control }の調整
+# Context: Adjust dialog, above a bar that follows the player's stick or trigger; also the bar's accessible name. Room: one line.
+adjust-place = 現在の位置
+# Context: Adjust dialog, choice for a knob: it goes where the stick is. Room: ~26 characters.
+adjust-follow = スティックに合わせる
+# Context: Adjust dialog, choice for a knob: it turns for as long as the stick is held. Room: ~26 characters.
+adjust-turn = 倒している間だけ回す
+# Context: Adjust dialog, slider in percent: how far or fast the control moves. Room: ~20 characters.
+adjust-sensitivity = 感度
+# Context: Adjust dialog, slider in percent: travel near the rest of a stick or trigger that does nothing. Room: ~20 characters.
+adjust-dead-zone = デッドゾーン
+# Context: Adjust dialog button: exchanges the control's two directions. Room: ~18 characters.
+adjust-reverse = 反転
+# Context: Adjust dialog button: puts the knob of the running game in its middle. Room: ~18 characters.
+adjust-center = 中央に戻す
+# Context: Adjust dialog button: opens the calibration of the stick. Room: ~22 characters.
+adjust-calibrate = スティックを調整…
+# Context: Adjust dialog button that closes it. Every change is already in use. Room: ~16 characters.
+adjust-done = 完了
+# Context: Game menu item, command palette row and quick menu item: shows the switches and knobs on the case of the emulated console. Room: ~24 characters.
+shell-menu-console-panel = 本体のスイッチ
+# Context: Title of the window with the switches and knobs on the case of the emulated console. Room: ~24 characters.
+console-panel-title = 本体のスイッチ
+# Context: Console controls window: a switch is on. Room: ~8 characters.
+console-panel-on = オン
+# Context: Console controls window: a switch is off. Room: ~8 characters.
+console-panel-off = オフ
+# Context: Console controls window, button beside a knob: puts it in its middle. Room: ~12 characters.
+console-panel-center = 中央
+# Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
+console-panel-center-for = { $control }を中央に戻す
+# Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
+console-panel-pad-hint = 上下で選び、左右で変更します。下のボタンは切り替え、または中央に戻します。右のボタンで閉じます。
+# Context: Console controls window, while a recorded movie plays. Room: one line.
+console-panel-movie = 再生中の記録がこれらを操作しています。
 # Context: Joystick calibration, step 1. Room: two lines.
 calibration-rest = スティックから指を離して「次へ」を選んでください。
 # Context: Joystick calibration, step 2. Room: two lines.

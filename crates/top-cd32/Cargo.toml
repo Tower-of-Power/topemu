@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 top-aga = { path = "../top-aga" }
+top-paula = { path = "../top-paula" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]

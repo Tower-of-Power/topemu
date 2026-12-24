@@ -27,20 +27,34 @@ pub mod cell {
     pub const BACKGROUND: u8 = 3;
 }
 
-/// A colour of the picture.
+/// A colour of the picture. The numbers are the codes of the picture source
+/// and never change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u8)]
 pub enum Colour {
-    Black,
-    White,
-    Red,
-    Green,
-    Blue,
-    LightGrey,
-    LightGreen,
-    LightBlue,
+    Black = 0,
+    White = 1,
+    Red = 2,
+    Green = 3,
+    Blue = 4,
+    LightGrey = 5,
+    LightGreen = 6,
+    LightBlue = 7,
 }
 
 impl Colour {
+    /// Every colour, in the order of its number.
+    pub const ALL: [Self; 8] = [
+        Self::Black,
+        Self::White,
+        Self::Red,
+        Self::Green,
+        Self::Blue,
+        Self::LightGrey,
+        Self::LightGreen,
+        Self::LightBlue,
+    ];
+
     /// Red, green and blue as both references show them. No measurement of
     /// a console's output backs the values (U-4081).
     #[must_use]
@@ -86,6 +100,17 @@ impl WriteLatches {
     #[must_use]
     pub const fn colour(self) -> u8 {
         (self.port1 & PORT1_COLOUR) >> 6
+    }
+}
+
+/// The colour a cell value shows on a background.
+fn shown(background: Colour, value: u8) -> Colour {
+    match value {
+        cell::BACKGROUND => background,
+        _ if background == Colour::Black => Colour::White,
+        cell::GREEN => Colour::Green,
+        cell::RED => Colour::Red,
+        _ => Colour::Blue,
     }
 }
 
@@ -192,14 +217,15 @@ impl Video {
     /// colour is white.
     #[must_use]
     pub fn colour(&self, column: usize, row: usize) -> Option<Colour> {
+        Some(shown(self.background(row)?, self.cell(column, row)?))
+    }
+
+    /// The colours of a whole row, or `None` below the last row.
+    #[must_use]
+    pub fn row_colours(&self, row: usize) -> Option<[Colour; COLUMNS]> {
         let background = self.background(row)?;
-        Some(match self.cell(column, row)? {
-            cell::BACKGROUND => background,
-            _ if background == Colour::Black => Colour::White,
-            cell::GREEN => Colour::Green,
-            cell::RED => Colour::Red,
-            _ => Colour::Blue,
-        })
+        let cells = self.cells.bytes().get(row * COLUMNS..)?.first_chunk()?;
+        Some(cells.map(|value| shown(background, value)))
     }
 
     /// The vertical row counter that feeds the tone taps: 0 to 65 on the

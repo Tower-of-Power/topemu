@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+use alloc::vec::Vec;
+
 use super::*;
 use crate::clock::GRID_HZ;
 use crate::video::layer::VRAM_SIZE;
@@ -665,4 +667,98 @@ fn a_fetch_ends_with_its_line() {
         assert_eq!(count(&crtc, [Some(Format::Eight), None]), Some(rest));
     }
     assert_eq!(Crtc::POWER_ON.next_fetch(0, [None; 2]), None);
+}
+
+/// The lines of the picture that start in the field at `uptime`.
+fn rasters(crtc: &Crtc, uptime: u64) -> Vec<(u32, Raster)> {
+    (0..1024)
+        .filter_map(|line| Some((line, crtc.raster(line, uptime)?)))
+        .collect()
+}
+
+#[test]
+fn a_line_stands_where_the_beam_reaches_it() {
+    const START: u64 = 3 * FIELD;
+    // First and last line of the picture, with their television lines.
+    for (mode, first, last) in [
+        (VGA_31, (0, 5), (257, 262)),
+        (TEXT_24, (0, 22), (240, 262)),
+        (WIDE_15, (3, 0), (265, 262)),
+        (GAME_15, (3, 0), (265, 262)),
+    ] {
+        let crtc = running(mode);
+        let rasters = rasters(&crtc, START + 12_345);
+        let ends = [rasters.first(), rasters.last()].map(|end| end.map(|end| (end.0, end.1.line)));
+        assert_eq!(ends, [Some(first), Some(last)]);
+        for pair in rasters.windows(2) {
+            assert_eq!(pair[1].0, pair[0].0 + 1);
+            assert_eq!(pair[1].1.line, pair[0].1.line + 1);
+        }
+        for (line, raster) in rasters {
+            let nominal = START + u64::from(raster.line) * LINE;
+            assert!(raster.start.abs_diff(nominal) < LINE / 10);
+            // A line is as long as its dots, but for less than two of them.
+            let clocks = u64::from(mode[1]) + 1;
+            assert!((LINE - clocks * raster.dot).abs_diff(0) < 2 * raster.dot);
+            // The counters show no line before the picture of a high rate.
+            if raster.line >= 22 || !crtc.timing.is_some_and(Timing::high_rate) {
+                let at = |time| crtc.palette_scan(time);
+                assert_eq!(at(raster.start), Some(Scan { line, clock: 0 }));
+                assert_ne!(
+                    at(raster.start - 1).map(|scan| scan.line),
+                    Some(line),
+                    "{line}"
+                );
+            }
+        }
+    }
+    assert_eq!(Crtc::POWER_ON.raster(10, START), None);
+}
+
+#[test]
+fn the_space_of_a_field_holds_any_mode() {
+    // The longest line, and the shortest that is not of a high rate.
+    for clock in 0..4 {
+        let shortest = DOT_CLOCKS[usize::from(clock)].periods(GRID_HZ) / HIGH_LINE_RATE + 1;
+        for hst in [0xffff, shortest as u16] {
+            let crtc = running([0x40, hst, 0, 0xffff, 0, 0, 0, 0, clock]);
+            assert_eq!(crtc.timing.map(Timing::high_rate), Some(false));
+            let lines = rasters(&crtc, 0).len();
+            assert!(lines <= FIELD_LINES, "{lines}");
+            let dots = lines * (usize::from(hst) + 1);
+            assert!(dots <= FIELD_DOTS, "{dots}");
+        }
+    }
+    assert_eq!(DOT_CLOCKS[2].period(), 1372);
+}
+
+#[test]
+fn the_fields_differ_in_a_high_rate_or_with_an_offset() {
+    assert!(!Crtc::POWER_ON.interlaced());
+    for mode in [VGA_31, TEXT_24] {
+        assert!(running(mode).interlaced());
+    }
+    let mut crtc = running(GAME_15);
+    assert!(!crtc.interlaced());
+    set(&mut crtc, FO0 + 4, 0x100);
+    assert!(crtc.interlaced());
+    // A layer without a window does not count.
+    set(&mut crtc, VDS0 + 2, 0x20a);
+    assert!(!crtc.interlaced());
+}
+
+#[test]
+fn a_line_behind_the_end_of_time_has_no_place() {
+    let last = u64::MAX - u64::MAX % FIELD;
+    for mode in [GAME_15, VGA_31, TEXT_24] {
+        let crtc = running(mode);
+        for line in 0..2000 {
+            let here = crtc.raster(line, last).map(|raster| raster.start);
+            let first = crtc.raster(line, 0).map(|raster| raster.start);
+            assert_eq!(here, first.and_then(|start| last.checked_add(start)));
+        }
+    }
+    assert!(!Crtc::POWER_ON.has_clock(1) && Crtc::POWER_ON.has_clock(0));
+    let crtc = running(VGA_31);
+    assert!(crtc.has_clock(799) && !crtc.has_clock(800));
 }

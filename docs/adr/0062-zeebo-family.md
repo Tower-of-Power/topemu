@@ -195,8 +195,8 @@ procedure call standard (plan D6).
 
 This order is a `choice`, because no document read gives it ([U-5462](../unknowns/U-5462-zeebo-event-loop-order.md)).
 It is tie revision 1 and lives in one function of `top-machine-zeebo`. A post on
-the tick of a field edge is shown one field later. `top-zeebo::timing::next_field_boundary`
-gives that same edge today and changes with the first machine.
+the tick of a field edge is shown one field later. `top_zeebo::timing::field_edge_after`
+gives that edge.
 
 ### 6. What a saved state holds
 
@@ -247,6 +247,10 @@ one of three places:
 4. A game can post a part of its surface scaled to a part of the display. The
    field contract has no place for the two rectangles. Until #3230 decides it, a
    scaled post stops the machine with a diagnostic.
+   *2026-12-24:* decided by ADR-0063 §12.6. The function is `PostedFrame::compose` of
+   `top-zeebo`, with the choices [U-5434](../unknowns/U-5434-zeebo-scaled-post-filter.md)
+   and [U-5435](../unknowns/U-5435-zeebo-scaled-post-origin.md). The machine stops only
+   for a rectangle that is empty or outside.
 5. The region selects the video standard, `PalM` in Brazil and `Ntsc` in Mexico. It
    changes no clock and nothing that a game sees.
 6. The software renderer is the Exact model. A renderer on the host's graphics

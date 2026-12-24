@@ -21,14 +21,16 @@
 //! differ, and the 68000 crate is a generated micro-program pinned by
 //! another family's savestate identity.
 //!
-//! This crate is a skeleton: the programming model and cache
-//! ([`state`]), the decoder of the first word ([`decode`]) and of the
-//! words that select an operation ([`second`]), the indexed addressing
-//! extension words ([`ext`]) and the exception vectors and frames
-//! ([`exception`]). Execution, the bus contract and timing are tickets C-3
-//! to C-21 of the plan. There is no shared bus trait: the processor runs
-//! for a number of clocks, keeps its open transfer as saved data, and the
-//! machine crate arbitrates (ADR-0057 section 5).
+//! The programming model and cache are in [`state`], the first-word
+//! decoder in [`decode`], the second words in [`second`], the indexed
+//! extension words in [`ext`], the exception vectors and frames in
+//! [`exception`], address calculation in [`ea`], the bus unit in [`bus`],
+//! the saved continuation in [`cpu`] and the fields later steps save in
+//! [`pending`]. The machine calls
+//! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
+//! never receives a read or write callback. Instruction families and the
+//! published timing tables are later tickets. There is no shared bus
+//! trait (ADR-0057 section 5).
 //!
 //! # Register model
 //!
@@ -70,6 +72,7 @@
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
 //! - `U-4960`: reserved values in a full extension word.
 //! - `U-4965`: ones in the reserved bits of a second word.
+//! - `U-4970`: stack frame written by a format error.
 //!
 //! # References
 //!
@@ -87,13 +90,20 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod bus;
 pub mod cond;
+pub mod cpu;
 pub mod decode;
+mod disasm;
 pub mod ea;
 pub mod exception;
 pub mod ext;
+pub mod kernel;
+pub mod pending;
 pub mod second;
 pub mod state;
+
+pub use disasm::{Disassembly, disassemble};
 
 #[cfg(test)]
 mod tests;

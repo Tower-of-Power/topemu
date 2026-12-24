@@ -211,6 +211,21 @@ impl Board {
         &self.frame
     }
 
+    /// The constants of the frame sequence.
+    #[must_use]
+    pub const fn timing(&self) -> &Timing {
+        &self.timing
+    }
+
+    /// The character memories.
+    #[must_use]
+    pub fn graphics(&self) -> Graphics<'_> {
+        Graphics {
+            grom: &self.firmware.grom,
+            gram: &self.gram,
+        }
+    }
+
     /// The displayed area in colour numbers. Rows are drawn as the frame
     /// advances; the picture is complete when [`Self::frame`] restarts.
     #[must_use]
@@ -228,6 +243,87 @@ impl Board {
     #[must_use]
     pub const fn sound(&self) -> &AyChip {
         &self.sound
+    }
+
+    /// The address latch and the last bus cycle.
+    pub(crate) const fn latch(&self) -> &Latch {
+        &self.latch
+    }
+
+    /// The word a device holds at `address`, without the effects of a read
+    /// and whether or not the access windows of the STIC are open. An address
+    /// nobody answers has the floating bus.
+    #[must_use]
+    pub fn peek(&self, address: u16) -> u16 {
+        let byte = |bytes: &[u8], offset: u16| {
+            bytes
+                .get(usize::from(offset))
+                .map_or(FLOATING_BUS, |byte| u16::from(*byte))
+        };
+        match stic_decode::read(address) {
+            Some(Target::Register(index)) => return self.stic.peek(index),
+            Some(Target::Grom(offset)) => return byte(&self.firmware.grom, offset),
+            Some(Target::Gram(offset)) => return byte(&self.gram, offset),
+            Some(Target::ModeStrobe) | None => {}
+        }
+        match self.region(address) {
+            // A copy, because a read moves the select latch of the chip.
+            Some(Region::Psg(offset)) => read_sound(&mut { self.sound }, self.controllers, offset),
+            Some(region) => self.read_memory(region),
+            None => self.read_cartridge(address),
+        }
+    }
+
+    /// Position in the cartridge image of the word that answers at `address`
+    /// now. `None` where the image does not answer.
+    #[must_use]
+    pub fn cartridge_offset(&self, address: u16) -> Option<usize> {
+        if stic_decode::read(address).is_some_and(|target| target != Target::ModeStrobe)
+            || self.region(address).is_some()
+        {
+            return None;
+        }
+        self.cartridge.as_ref()?.image_offset(address)
+    }
+
+    /// Whether [`Self::poke`] stores at `address`.
+    pub(crate) fn is_ram(&self, address: u16) -> bool {
+        match stic_decode::read(address) {
+            Some(Target::Gram(_)) => return true,
+            Some(Target::Register(_) | Target::Grom(_)) => return false,
+            Some(Target::ModeStrobe) | None => {}
+        }
+        match self.region(address) {
+            Some(region) => matches!(region, Region::ScratchRam(_) | Region::SystemRam(_)),
+            None => self
+                .cartridge
+                .as_ref()
+                .is_some_and(|cartridge| cartridge.ram_target(address).is_some()),
+        }
+    }
+
+    /// Stores a word in RAM without a bus access. Other addresses keep what
+    /// they have.
+    pub(crate) fn poke(&mut self, address: u16, data: u16) {
+        if !self.is_ram(address) {
+            return;
+        }
+        if let Some(Target::Gram(offset)) = stic_decode::read(address) {
+            if let Some(byte) = self.gram.get_mut(usize::from(offset)) {
+                *byte = data.to_le_bytes()[0];
+            }
+            return;
+        }
+        match self.region(address) {
+            Some(Region::ScratchRam(offset)) => self.ram.write_scratch(offset, data),
+            Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
+            Some(_) => {}
+            None => {
+                if let Some(cartridge) = &mut self.cartridge {
+                    cartridge.store(address, data);
+                }
+            }
+        }
     }
 
     pub(crate) const fn mixer(&self) -> PsgMixer {
@@ -329,19 +425,29 @@ impl Board {
             }
             Some(Target::ModeStrobe) | None => {}
         }
-        if let Some(region) = memory::region(address, self.profile.model.has_extension()) {
-            return self.read_console(region);
+        match self.region(address) {
+            Some(Region::Psg(offset)) => read_sound(&mut self.sound, self.controllers, offset),
+            Some(region) => self.read_memory(region),
+            None => self.read_cartridge(address),
         }
+    }
+
+    const fn region(&self, address: u16) -> Option<Region> {
+        memory::region(address, self.profile.model.has_extension())
+    }
+
+    fn read_cartridge(&self, address: u16) -> u16 {
         self.cartridge
             .as_ref()
             .and_then(|cartridge| cartridge.read(address))
             .unwrap_or(FLOATING_BUS)
     }
 
-    fn read_console(&mut self, region: Region) -> u16 {
+    /// What a memory of the console holds. The sound chip is not one.
+    fn read_memory(&self, region: Region) -> u16 {
         match region {
             Region::ScratchRam(offset) => self.ram.read_scratch(offset),
-            Region::Psg(offset) => self.read_sound(offset).map_or(FLOATING_BUS, u16::from),
+            Region::Psg(_) => FLOATING_BUS,
             Region::SystemRam(offset) => self.ram.read_system(offset),
             Region::ExecutiveExtension(offset) => self
                 .firmware
@@ -355,17 +461,6 @@ impl Board {
                 .get(usize::from(offset))
                 .map_or(FLOATING_BUS, |word| word & DECLE_MASK),
         }
-    }
-
-    /// Reads a sound chip register. A port set as input reads its hand
-    /// controller.
-    fn read_sound(&mut self, offset: u16) -> Option<u8> {
-        let register = psg::REGISTER_ORDER.as_slice().get(usize::from(offset))?;
-        self.sound.write_select(*register);
-        self.sound.read_data_with_ports(
-            self.controllers[RIGHT].port(),
-            self.controllers[LEFT].port(),
-        )
     }
 
     fn write(&mut self, address: u16, data: u16) {
@@ -507,6 +602,18 @@ impl Board {
         self.advance(output);
         value
     }
+}
+
+/// Reads a sound chip register. A port set as input reads its hand
+/// controller.
+fn read_sound(sound: &mut AyChip, controllers: [Contacts; 2], offset: u16) -> u16 {
+    let Some(register) = psg::REGISTER_ORDER.as_slice().get(usize::from(offset)) else {
+        return FLOATING_BUS;
+    };
+    sound.write_select(*register);
+    sound
+        .read_data_with_ports(controllers[RIGHT].port(), controllers[LEFT].port())
+        .map_or(FLOATING_BUS, u16::from)
 }
 
 /// The board with somewhere to put its output, as the processor drives it.

@@ -108,9 +108,9 @@ the video clock. No rate in `top-time` is a multiple of 187.5 MHz.
 4. The behaviour epoch starts at 1. The identity also carries the timebase
    revision (§2), the tie revision and the RDP cost revision (§4), the video
    standard, and whether the machine started from a PIF image or by direct boot (§6).
-5. Append one video source, `SourceId::N64Vi`, with the next free value at
-   merge. Its samples are RGB888: the output has more than five bits for each
-   colour in both frame buffer formats.
+5. Append one video source, `SourceId::N64Vi = 32`. Its samples use
+   `PixelLayout::Rgb888` (ADR-0063): the filters and the gamma of the interface
+   give eight bits for each colour in both frame buffer formats.
 6. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
@@ -167,6 +167,17 @@ ADR-0060 §4 does. Each unit then keeps a continuation in its state:
 | VI | One line. | The current line, the leap position, and the latched active area. |
 | AI | One sample. | The current buffer position, the pending buffer, and the tick of the next sample. |
 | SI and PIF | One transfer, then one Joybus byte. | The PIF memory, the channel and byte reached, and the tick of the next byte. |
+
+*Note, 2026-12-24:* the first machine has larger parts than this table. A row
+of the table is what a later machine may refine, with a new tie revision.
+
+- A run stops before the first part at or after the target. The target is not
+  rounded, because every unit keeps the tick of its next part.
+- A transfer of the signal processor moves at once, at the end of its time. The
+  peripheral interface moves up to 128 bytes at a time, at the end of theirs.
+- A texture load is one part, with the cost of all its rows.
+- A transfer of the serial interface with its joybus frame is one part. The PIF
+  memory changes at the end.
 
 A part that has started before the target is complete, and its effects carry
 positions before the target. Nothing carries a position at or after it.
@@ -269,13 +280,17 @@ Until a PIF image is available, the first machine starts by direct boot.
 - one Exact profile
 - power on, reset, run, stop, save and restore
 
+*Note, 2026-12-24:* FlashRAM, the banked SRAM, the Controller Pak and the Rumble
+Pak are in the first machine too. The reset button needs the full boot path: the
+processor starts again in the boot ROM, which a direct boot does not have.
+
 ### 8. Out of scope
 
 Each of these is a later ticket or a checklist line of the epic:
 
 - the 64DD, which is a separate crate that plugs into the expansion port; no
   ticket before it may close that port
-- paks, the Transfer Pak, FlashRAM and the cartridge clock
+- the Transfer Pak, paks with banks, and the cartridge clock
 - the voice unit
 - a renderer on the host's graphics hardware
 - replacements for microcode at function level
@@ -291,7 +306,7 @@ Each of these is a later ticket or a checklist line of the epic:
 - Played time has a limit, as in ADR-0053: 253 days in the shortest case.
 - The state is large: 8 MiB of RDRAM, 1 MiB of hidden bits, and the caches.
   The cost of a rewind point is **UNVERIFIED**.
-- Speed is **UNVERIFIED**. Nothing assembled has run.
+- Speed is **UNVERIFIED**. No measurement was made.
 
 ## Alternatives considered
 
@@ -331,6 +346,6 @@ Each of these is a later ticket or a checklist line of the epic:
 
 ## Unverified and open questions
 
-- The machine is not written, so nothing in §§3 to 7 has been built or run.
+- The machine is `crates/top-machine-n64`. It has run synthetic programs only.
 - No PIF image has run on this board, and no test ROM has run at all.
 - Hardware questions: [U-5103](../unknowns/U-5103-n64-vr4300-bus-timing.md), [U-5122](../unknowns/U-5122-n64-rsp-pipeline-timing.md), [U-5135](../unknowns/U-5135-n64-rdp-command-timing.md), [U-5155](../unknowns/U-5155-n64-vi-out-of-specification-values.md) and [U-5166](../unknowns/U-5166-n64-pif-timing.md).

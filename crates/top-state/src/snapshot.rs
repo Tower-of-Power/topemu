@@ -293,6 +293,10 @@ impl Image {
 
 pub struct Slot<S: Stateful> {
     scalars: S::Scalars,
+    /// `scalars` in their Positional encoding, or empty when not yet needed.
+    wire: Vec<u8>,
+    /// Bytes of the last undo record. The next one is often as long.
+    record_len: usize,
     blocks: Vec<Image>,
     cursor: Cursor,
     identity: [u8; 16],
@@ -317,6 +321,8 @@ impl<S: Stateful> Slot<S> {
         });
         Self {
             scalars: seed,
+            wire: Vec::new(),
+            record_len: 0,
             blocks,
             cursor: Cursor::default(),
             identity: machine.identity,
@@ -361,6 +367,7 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     machine.canonical()?;
     slot.check(machine)?;
     machine.sys.save_scalars(&mut slot.scalars);
+    slot.wire.clear();
     let mut images = slot.blocks.iter_mut();
     machine.sys.blocks(|b| {
         let image = images.next().expect("slot layout checked");
@@ -1608,7 +1615,7 @@ mod tests {
         let there = save_with_undo(&mut live, &mut mirror).unwrap();
         assert_eq!((there.from(), there.to()), (Time::md(2), Time::md(1)));
         assert_eq!((there.pages(), mirror.committed_pages()), (2, 2));
-        assert_eq!(there.bytes.len(), PAGE + 77);
+        assert_eq!(there.bytes.len() - there.scalars, PAGE + 77);
 
         // Changed and changed back: the joined record is empty.
         assert!(live.sys.ram.fill(9 * PAGE - 1, 2, 0));
@@ -1642,10 +1649,19 @@ mod tests {
         refuse(StateError::Layout, &|record| record.places[0].0.page = 10);
         // The last page is shorter than the difference.
         refuse(StateError::Layout, &|record| record.places[0].0.page = 9);
-        refuse(StateError::Layout, &|record| record.scalars.push(0));
+        refuse(StateError::Layout, &|record| record.scalars += 1);
+        refuse(StateError::Layout, &|record| record.bytes.push(0));
+        refuse(StateError::Layout, &|record| drop(record.take_bytes()));
         // Not a boolean any more.
-        refuse(StateError::InvalidScalar, &|record| record.scalars[2] = 8);
-        undo(&live, &mut mirror, &good).unwrap();
+        refuse(StateError::InvalidScalar, &|record| record.bytes[2] = 8);
+        let mut packed = good.clone();
+        let mut bytes = packed.take_bytes();
+        bytes.push(0);
+        assert_eq!(packed.put_bytes(bytes.clone()), Err(StateError::Layout));
+        bytes.pop();
+        packed.put_bytes(bytes).unwrap();
+        assert_eq!(packed, good);
+        undo(&live, &mut mirror, &packed).unwrap();
         load(&mut live, &mut mirror).unwrap();
         assert_eq!((live.cut(), live.sys.ram.get(3)), (Time::md(0), Some(0)));
         assert!(!live.sys.st.enabled);

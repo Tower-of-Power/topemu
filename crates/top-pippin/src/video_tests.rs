@@ -78,13 +78,20 @@ fn registers_read_back_in_any_lane() {
     video.write(0x04, Size::Word, 0x1122_3344).unwrap();
     video.write(0x06, Size::Half, 0xAABB).unwrap();
     video.write(0x05, Size::Byte, 0xCC).unwrap();
-    let read = |offset, size| video.read(offset, size, false);
+    let read = |offset, size| video.read(offset, size, Pins::default());
     assert_eq!(read(0x04, Size::Word), Some(0x11CC_AABB));
     assert_eq!(read(0x04, Size::Half), Some(0x11CC));
     assert_eq!(read(0x07, Size::Byte), Some(0xBB));
     assert_eq!(read(0x8C, Size::Byte), Some(0xA5));
     assert_eq!(read(0x68, Size::Word), Some(0xCA00_0000));
-    assert_eq!(video.read(0x68, Size::Word, true), Some(0xC800_0000));
+    for (blank, tray_open, value) in [
+        (true, false, 0xC800_0000),
+        (false, true, 0xC200_0000),
+        (true, true, 0xC000_0000),
+    ] {
+        let pins = Pins { blank, tray_open };
+        assert_eq!(video.read(0x68, Size::Word, pins), Some(value));
+    }
     // Two registers at once, a gap and the end.
     for (offset, size) in [
         (0x04, Size::Double),
@@ -125,4 +132,30 @@ fn a_line_comes_from_its_row() {
     memory[48..50].copy_from_slice(&[0x04, 0x00]);
     assert!(video.scan_out(&memory, 1, &mut out[..1]));
     assert_eq!(out[0], [0xFF, 0, 0]);
+}
+
+#[test]
+fn the_vertical_blank_waits_for_software() {
+    let bit = 1 << 21;
+    let levels = |video: &VideoController| video.read(0x78, Size::Word, Pins::default()).unwrap();
+    let mut video = VideoController::new();
+    video.enter_blank();
+    assert_eq!((levels(&video), video.interrupt()), (bit, false));
+    video.write(0x7C, Size::Word, !bit).unwrap();
+    assert!(!video.interrupt());
+    video.write(0x7C, Size::Word, bit).unwrap();
+    assert!(video.interrupt());
+    // Neither a write to the levels nor another bit clears it.
+    video.write(0x78, Size::Word, 0).unwrap();
+    video.write(0x80, Size::Word, !bit).unwrap();
+    assert!(video.interrupt());
+    // A byte of the clear register is enough.
+    video.write(0x81, Size::Byte, 0x20).unwrap();
+    assert_eq!((levels(&video), video.interrupt()), (0, false));
+    video.write(0x90, Size::Half, 0x0020).unwrap();
+    assert_eq!((levels(&video), video.interrupt()), (bit, true));
+    for offset in [0x80, 0x90] {
+        assert_eq!(video.read(offset, Size::Word, Pins::default()), Some(0));
+    }
+    assert!(video.is_valid());
 }

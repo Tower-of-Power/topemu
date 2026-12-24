@@ -514,12 +514,27 @@ pub enum SourceId {
     /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
     /// (ADR-0054).
     CdiMcd212 = 30,
+    /// Nintendo 64 video interface, after its filters and gamma, as RGB888
+    /// (ADR-0059 §3).
+    N64Vi = 32,
+    /// Fairchild Channel F cell picture, colour numbers 0 to 7 with the row's
+    /// background resolved, 128 cells to a line (ADR-0049).
+    ChannelfCells = 33,
     /// Apple Pippin video controller, after its colour table, as RGB888
     /// (ADR-0058 §3).
     PippinVideo = 34,
+    /// Sega Dreamcast video output with its border, one sample for each frame
+    /// buffer pixel, as RGB888 (ADR-0060 §3).
+    DcHolly = 35,
+    /// FM Towns Marty output control, after its palettes, as RGB888
+    /// (ADR-0055 §6).
+    MartyVideo = 36,
+    /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
+    /// monochrome chip in all three components (ADR-0051 §3).
+    WswanLcd = 38,
 }
 
-const _: () = assert!(SourceId::PippinVideo as u8 <= 0x7f);
+const _: () = assert!(SourceId::WswanLcd as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -536,9 +551,14 @@ impl SourceId {
     #[must_use]
     pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 | Self::PippinVideo => {
-                PixelLayout::Rgb888
-            }
+            Self::TdoClio
+            | Self::JagTom
+            | Self::PsxGpu
+            | Self::CdiMcd212
+            | Self::N64Vi
+            | Self::PippinVideo
+            | Self::DcHolly
+            | Self::MartyVideo => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -564,7 +584,9 @@ impl SourceId {
             | Self::A8Gtia
             | Self::GamecomLcd
             | Self::I8244
-            | Self::Stic => PixelLayout::Native,
+            | Self::Stic
+            | Self::ChannelfCells
+            | Self::WswanLcd => PixelLayout::Native,
         }
     }
 }
@@ -1601,7 +1623,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 32] = [
+        const SOURCES: [SourceId; 37] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1633,7 +1655,12 @@ mod tests {
             SourceId::Stic,
             SourceId::OdysseySummer,
             SourceId::CdiMcd212,
+            SourceId::N64Vi,
+            SourceId::ChannelfCells,
             SourceId::PippinVideo,
+            SourceId::DcHolly,
+            SourceId::MartyVideo,
+            SourceId::WswanLcd,
         ];
         const {
             let mut i = 0;
@@ -1646,14 +1673,14 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 34
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags, of the `PlayStation`, of the CD-i and of the Pippin, written out by
-    /// hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation`, of the CD-i, of the Nintendo 64, of the
+    /// Pippin, of the Dreamcast and of the Marty, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1677,8 +1704,17 @@ mod tests {
             (SourceId::PsxGpu, 0x9900_0000),
             (SourceId::CdiMcd212, 0x1e12_3456),
             (SourceId::CdiMcd212, 0x9e00_0000),
+            (SourceId::N64Vi, 0x2012_3456),
+            (SourceId::N64Vi, 0xa000_0000),
+            (SourceId::ChannelfCells, 0x2100_0007),
+            (SourceId::ChannelfCells, 0x2104_0000),
             (SourceId::PippinVideo, 0x2212_3456),
             (SourceId::PippinVideo, 0xa200_0000),
+            (SourceId::DcHolly, 0x2312_3456),
+            (SourceId::DcHolly, 0xa300_0000),
+            (SourceId::MartyVideo, 0x2412_3456),
+            (SourceId::MartyVideo, 0xa400_0000),
+            (SourceId::WswanLcd, 0x2600_0fff),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

@@ -242,6 +242,9 @@ impl Stateful for TdoMachine {
             .dspp
             .load_state(&src.dspp)
             .expect("validated DSPP state");
+        // The host's FIFO status is the chip's, whatever a file says.
+        let (input, output) = self.bus.dspp.host_fifo_status();
+        self.bus.clio.sync_dspp_fifos(input, output);
         self.bus
             .xbus
             .load_state(src.xbus)

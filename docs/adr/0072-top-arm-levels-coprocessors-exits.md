@@ -152,7 +152,8 @@ decided today.
 *Changed on 2026-12-24, while step 2 was measured.* The first form gave `Class` one
 variant for each family and the matches of the others a last arm. With the first new
 variant `gba-heavy` rose by 0.24 %, over its limit in §7. This is the fallback that
-this section named, without the extra variant it had.
+this section named, without the extra variant it had. It measures +0.16 %, inside the
+limit but not at the base: a later step has 0.04 points left in that row.
 
 **2.3 State of a level.** The status word is already a whole `u32`, so Q, GE, J, E
 and A need no field. `V6` adds the exclusive monitor: armed or not, address, size.
@@ -466,8 +467,8 @@ They stand with their sections: §2.5, §3, §4.4 and §5.
 
 ## Unverified and open questions
 
-- That a longer `match` with folded arms costs ARMv4T nothing. Step 2 measures it, and
-  §2.2 has the fallback.
+- Why `gba-heavy` is 0.16 % above its base after step 2, with the text of its decoder
+  unchanged. Probably the layout of the program; not looked into.
 - No public test set for ARMv5TE and ARMv6 was found
   ([U-5403](../unknowns/U-5403-zeebo-armv6-instruction-tests.md)). The tests come from the
   manual, and LLVM was the second opinion for decode.

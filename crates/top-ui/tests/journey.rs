@@ -1101,6 +1101,54 @@ fn a_first_run_asks_for_a_folder_beside_titles_of_the_build() {
     assert_eq!(state.list_size(), 1);
 }
 
+/// What the package of a title of the build held is in its details, a line
+/// for each game. Other games have no such heading.
+#[test]
+fn the_details_of_a_title_of_the_build_show_what_the_box_held() {
+    let lines = ["Synthetic Ski: a sheet.", "Synthetic Zoo: 28 cards."];
+    let mut shelf = Shelf::default();
+    let game = |id, title: &str, box_contents| Game {
+        id: GameId(id),
+        title: title.into(),
+        details: top_ui::game_list::CartridgeDetails {
+            built_in: true,
+            box_contents,
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("Mega Drive".into()),
+        catalogue_system: System::MegaDrive,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    shelf.list.set_games([
+        game(1, "Card one", Some(lines.join("\n"))),
+        game(2, "Card two", None),
+    ]);
+    shelf.list.set_status(LibraryStatus {
+        folders: 1,
+        ..LibraryStatus::default()
+    });
+    for (title, shown) in [("Card one", true), ("Card two", false)] {
+        let mut frame = |events: Vec<UiEvent>| {
+            let list = &mut shelf.list;
+            shelf.ui.pass([1440, 800], events, false, |ui| {
+                list.show(ui);
+            })
+        };
+        let state = frame(vec![]);
+        frame(vec![state.action(Role::Button, title, Action::Focus)]);
+        frame(vec![]);
+        let state = frame(vec![]);
+        for text in ["In the box", lines[0], lines[1]] {
+            assert_eq!(state.shows(text), shown, "{title}: {text}");
+        }
+    }
+}
+
 #[test]
 fn large_library_virtualizes_rows_at_both_ends() {
     let mut shelf = Shelf::default();
@@ -1395,6 +1443,9 @@ mod settings {
         fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
             self.native.dependent_edits(key, from, to)
         }
+        fn redraws_held_picture(&self, key: &str) -> bool {
+            self.native.redraws_held_picture(key)
+        }
 
         fn categories(&self) -> &[OptionCategory] {
             &self.categories
@@ -1435,6 +1486,10 @@ mod settings {
             let mut s = Self::default();
             s.schema.categories = s.schema.native.categories().to_vec();
             s.schema.options = s.schema.native.schema().to_vec();
+            assert!(
+                s.schema
+                    .redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY)
+            );
             s.schema.categories.push(OptionCategory {
                 key: "empty".into(),
                 label: "Empty".into(),

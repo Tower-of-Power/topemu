@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+use alloc::vec;
 use core::num::NonZeroU64;
 
-use top_core::odyssey2::{CHARACTER_ROM_LEN, CharacterRom, FIRMWARE_LEN, Model};
+use top_core::odyssey2::{CHARACTER_ROM_LEN, Cartridge, CharacterRom, FIRMWARE_LEN, Model};
 use top_host_api::{
-    CoreSession, FrameOutputs, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
+    CoreSession, FrameOutputs, PcmBatch, PixelCode, ResetKind, RunControl, RunOutcome, VideoOut,
 };
 
 use super::*;
@@ -11,6 +12,10 @@ use crate::odyssey2::Odyssey2Boot;
 
 /// Calls a subroutine that counts in R5, and counts in R4.
 fn session() -> Odyssey2Session {
+    session_with(None)
+}
+
+fn session_with(cartridge: Option<Cartridge>) -> Odyssey2Session {
     let mut firmware = Box::new([0; FIRMWARE_LEN]);
     firmware[..2].copy_from_slice(&[0x04, 0x10]); // $000: JMP $010
     firmware[0x10..0x15].copy_from_slice(&[
@@ -19,12 +24,21 @@ fn session() -> Odyssey2Session {
         0x04, 0x10, // $013: JMP $010
     ]);
     firmware[0x20..0x22].copy_from_slice(&[0x1d, 0x83]); // $020: INC R5; RET
+    boot(firmware, cartridge, Model::Odyssey2)
+}
+
+fn boot(
+    firmware: Box<[u8; FIRMWARE_LEN]>,
+    cartridge: Option<Cartridge>,
+    model: Model,
+) -> Odyssey2Session {
     Odyssey2Session::boot(
         Odyssey2Boot {
-            model: Model::Odyssey2,
+            model,
             firmware,
             characters: CharacterRom([0; CHARACTER_ROM_LEN]),
-            cartridge: None,
+            voice: None,
+            cartridge,
         },
         NonZeroU64::MIN,
     )
@@ -354,4 +368,241 @@ fn a_listing_follows_the_code() {
         let text = session.disassemble(CPU, row.pc, &row.bytes);
         assert_eq!(text.as_deref(), Some(row.text.as_str()));
     }
+}
+
+/// 4 KiB: bank 0 goes to bank 1 and bank 1 to bank 0, at the same addresses.
+fn two_banks() -> Odyssey2Session {
+    let mut dump = vec![0; 0x1000];
+    for (bank, select) in dump.chunks_exact_mut(0x800).zip([0xfd, 0xfc]) {
+        // $400: MOV A,#select; OUTL P1,A; JMP $400
+        bank[..5].copy_from_slice(&[0x23, select, 0x39, 0x84, 0x00]);
+    }
+    let mut session = session_with(Some(Cartridge::from_dump(dump).unwrap()));
+    let entry = RegisterPoke {
+        master: CPU,
+        name: "PC",
+        value: 0x400,
+    };
+    session.poke_registers(&[entry]).unwrap();
+    session
+}
+
+fn execute(space: AddressSpace, address: u64) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses: address..=address,
+            kind: AccessKind::Execute,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+#[test]
+fn a_breakpoint_in_the_image_stops_in_its_bank_only() {
+    let mut session = two_banks();
+    let id = session.set_rule(execute(CARTRIDGE, 0x803)).unwrap();
+    for _ in 0..3 {
+        let reason = stop(&mut session);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert!(matches!(
+            reason.stops[0].detail,
+            StopDetail::Access {
+                space: AccessSpace::Architectural(CARTRIDGE),
+                address: 0x803,
+                kind: AccessKind::Execute,
+                ..
+            }
+        ));
+        assert_eq!(pc(&session), 0x403);
+        assert_eq!(session.machine().cartridge_bank(), 1);
+        let shown = session.odyssey2_processor().unwrap().cartridge.unwrap();
+        assert_eq!((shown.bank, shown.banks, shown.next), (1, 2, Some(0x803)));
+        assert_eq!(
+            session.odyssey2_bank_rule().unwrap(),
+            execute(CARTRIDGE, 0x803)
+        );
+    }
+    // The other bank uses the same address.
+    session.clear_rule(id).unwrap();
+    let program = execute(space_id(Space::Program), 0x403);
+    session.set_rule(program).unwrap();
+    let mut banks = [0; 4].map(|_: u8| {
+        stop(&mut session);
+        session.machine().cartridge_bank()
+    });
+    banks.sort_unstable();
+    assert_eq!(banks, [0, 0, 1, 1]);
+}
+
+#[test]
+fn a_bank_change_is_an_access() {
+    let mut session = two_banks();
+    let rule = watch(Space::Port, 0, AccessKind::Write);
+    session.set_rule(rule).unwrap();
+    for _ in 0..4 {
+        let reason = stop(&mut session);
+        let StopDetail::Access { value, .. } = reason.stops[0].detail else {
+            panic!("{:?}", reason.stops[0].detail);
+        };
+        assert_eq!(value, Some(session.machine().cartridge_bank().into()));
+    }
+}
+
+#[test]
+fn the_image_is_a_space_of_a_cartridge_only() {
+    let empty = session();
+    assert_eq!(empty.memory_len(CARTRIDGE), None);
+    assert!(empty.odyssey2_bank_rule().is_err());
+    let mut session = session();
+    assert!(session.set_rule(execute(CARTRIDGE, 0)).is_err());
+
+    let mut session = two_banks();
+    assert_eq!(session.memory_len(CARTRIDGE), Some(0x1000));
+    let mut seen = [0; 2];
+    session.peek(CARTRIDGE, 0x800, &mut seen).unwrap();
+    assert_eq!(seen, [0x23, 0xfc]);
+    assert!(session.peek(CARTRIDGE, 0xfff, &mut seen).is_err());
+    assert_eq!(
+        session.edit_memory(CARTRIDGE, 0, &[0]),
+        Err(DebugError::Refused)
+    );
+    let outside = execute(CARTRIDGE, 0x1000);
+    assert_eq!(session.set_rule(outside), Err(DebugError::InvalidTarget));
+    let mut read = execute(CARTRIDGE, 0);
+    let RuleSelector::Access { kind, .. } = &mut read.selector else {
+        unreachable!();
+    };
+    *kind = AccessKind::Read;
+    assert_eq!(session.set_rule(read), Err(DebugError::Unsupported));
+}
+
+/// Shows a sprite and the grid, and then writes a counter to the colour
+/// register and to a sprite that is locked.
+fn painter(model: Model) -> Odyssey2Session {
+    let mut firmware = Box::new([0; FIRMWARE_LEN]);
+    let mut code = vec![0x23, 0xb7, 0x39]; // MOV A,#$B7; OUTL P1,A
+    for (register, value) in [
+        (0x00, 100), // sprite 0: line, column, colour, first row
+        (0x01, 60),
+        (0x02, 0x08),
+        (0x80, 0xff),
+        (0xc2, 0x18), // two horizontal bars
+        (0xe3, 0x3c), // four vertical bars
+        (0xa0, 0x28), // objects and grid on
+    ] {
+        code.extend([0xb8, register, 0x23, value, 0x90]); // MOVX @R0,A
+    }
+    let [again, _] = u16::try_from(code.len()).unwrap().to_le_bytes();
+    code.extend([
+        0x1d, 0xfd, // INC R5; MOV A,R5
+        0xb8, 0xa3, 0x90, // MOV R0,#$A3; MOVX @R0,A
+        0xb8, 0x01, 0x90, // MOV R0,#$01; MOVX @R0,A
+        0x04, again, // JMP
+    ]);
+    firmware[..code.len()].copy_from_slice(&code);
+    boot(firmware, None, model)
+}
+
+#[test]
+fn the_video_log_draws_the_same_picture() {
+    for model in [Model::Odyssey2, Model::VideopacG7000] {
+        draws_the_same_picture(model);
+    }
+}
+
+fn draws_the_same_picture(model: Model) {
+    let mut session = painter(model);
+    assert!(session.odyssey2_video_log().is_none());
+    session.set_odyssey2_video_log(true).unwrap();
+    for _ in 0..3 {
+        assert!(run(&mut session).0.is_none());
+    }
+    let log = session.debugger.log().unwrap();
+    let replayed = log.colours(session.machine(), session.cut());
+    // The replay starts and ends where the field does.
+    let codes = Probe::field(&session).unwrap().codes;
+    assert_eq!(replayed.len(), codes.len());
+    assert!(replayed.len() > 100_000);
+    let blank = PixelCode::SOURCE_BLANK;
+    for (&(line, half_dot, colour), code) in replayed.iter().zip(codes) {
+        // Port 1 leaves the luminance line off.
+        let shown = Some(code.0)
+            .filter(|&code| code & blank == 0)
+            .map(|code| code & 0xf);
+        assert_eq!(
+            colour.map(u32::from),
+            shown,
+            "line {line}, half dot {half_dot}"
+        );
+    }
+
+    let view = session.odyssey2_video_log().unwrap();
+    let cells = usize::from(view.columns) * usize::from(view.lines);
+    assert_eq!(view.classes.len(), cells);
+    for class in [0x01, 0x10, 0x20] {
+        assert!(view.classes.iter().any(|bits| bits & class != 0), "{class}");
+    }
+    assert!(view.classes.iter().all(|bits| bits & 0xce == 0));
+    assert!(!view.writes.is_empty());
+    assert!(view.writes.iter().all(|write| match write.register {
+        0xa3 => !write.ignored,
+        register => register == 0x01 && write.ignored,
+    }));
+    // The background changes exactly where a write is said to show first.
+    let class = |line: u16, half_dot: u16| {
+        let index = usize::from(line) * usize::from(view.columns) + usize::from(half_dot);
+        view.classes[index]
+    };
+    let mut changes = 0;
+    for pair in replayed.windows(2) {
+        let [(line, before, Some(old)), (next, half_dot, Some(new))] = *pair else {
+            continue;
+        };
+        if line == next && old != new && class(line, before) | class(line, half_dot) == 0 {
+            changes += 1;
+            assert!(
+                view.writes.iter().any(|write| {
+                    (write.register, write.line, write.half_dot) == (0xa3, line, half_dot)
+                }),
+                "line {line}, half dot {half_dot}"
+            );
+        }
+    }
+    assert!(changes > 10, "{changes}");
+    session.set_odyssey2_video_log(false).unwrap();
+    assert!(session.odyssey2_video_log().is_none());
+}
+
+#[test]
+fn the_video_log_does_not_depend_on_stops_and_changes_nothing() {
+    let mut plain = painter(Model::Odyssey2);
+    let mut logged = painter(Model::Odyssey2);
+    let mut stopped = painter(Model::Odyssey2);
+    logged.set_odyssey2_video_log(true).unwrap();
+    stopped.set_odyssey2_video_log(true).unwrap();
+    let rule = watch(Space::Video, 0xa3, AccessKind::Write);
+    let id = stopped.set_rule(rule).unwrap();
+    for _ in 0..4 {
+        assert!(!stop(&mut stopped).field_finalized);
+    }
+    stopped.clear_rule(id).unwrap();
+    for _ in 0..2 {
+        for session in [&mut plain, &mut logged, &mut stopped] {
+            assert!(run(session).0.is_none());
+        }
+        assert_eq!(plain.digests, logged.digests);
+        assert_eq!(plain.digests, stopped.digests);
+        assert_eq!(logged.odyssey2_video_log(), stopped.odyssey2_video_log());
+    }
+    // The log goes on after the last rule is gone, and a reset empties it.
+    stopped.reset(ResetKind::PowerOn).unwrap();
+    assert!(stopped.odyssey2_video_log().unwrap().writes.is_empty());
+    run(&mut stopped);
+    assert!(!stopped.odyssey2_video_log().unwrap().writes.is_empty());
 }

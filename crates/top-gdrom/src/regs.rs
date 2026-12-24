@@ -29,10 +29,11 @@
 //!
 //! Bit 2 software reset, bit 1 interrupt disable.
 //!
-//! All tables: official \[1] §8.4.4 of the crate header. The software reset
-//! bit is documented as not used; programs send the ATA command instead.
+//! All tables: official \[1] §8.4.4 and \[2] §3.4 of the crate header. The
+//! software reset bit is documented as not used; programs send the ATA
+//! command instead.
 
-use top_state::pod_struct;
+use top_state::{pod_enum, pod_struct};
 
 use crate::packet::PACKET_LEN;
 
@@ -173,9 +174,14 @@ pub enum DriveStatus {
     NoDisc = 7,
     /// Read retry.
     Retry = 8,
-    /// Read error.
+    /// The table of contents could not be read.
     Error = 9,
 }
+
+pod_enum!(DriveStatus: u8 {
+    Busy = 0, Pause = 1, Standby = 2, Play = 3, Seek = 4, Scan = 5, Open = 6, NoDisc = 7,
+    Retry = 8, Error = 9,
+});
 
 /// Disc format, the high four bits of the sector number register.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -194,15 +200,15 @@ pub enum DiscFormat {
     GdRom = 0x8,
 }
 
+pod_enum!(DiscFormat: u8 { CdDa = 0, CdRom = 1, CdRomXa = 2, CdI = 3, GdRom = 8 });
+
 /// The sector number register value for a drive status and a disc format.
 #[must_use]
 pub const fn sector_number(status: DriveStatus, format: DiscFormat) -> u8 {
     ((format as u8) << 4) | status as u8
 }
 
-/// The task file and the packet being received. Drive mechanics (position,
-/// spin state, the data being transferred) are added with the packet layer
-/// (plan tickets GD-03 onwards).
+/// The task file and the packet being received.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GdRomState {
     /// Status register.
@@ -215,8 +221,6 @@ pub struct GdRomState {
     pub reason: u8,
     /// Sector count register as last written.
     pub sector_count: u8,
-    /// Sector number register (drive status and disc format).
-    pub sector_number: u8,
     /// Byte count, low and high registers.
     pub byte_count: u16,
     /// Drive select register.
@@ -237,20 +241,16 @@ pod_struct!(GdRomState {
     3 => features: u8,
     4 => reason: u8,
     5 => sector_count: u8,
-    6 => sector_number: u8,
-    7 => byte_count: u16,
-    8 => drive_select: u8,
-    9 => control: u8,
-    10 => interrupt: bool,
-    11 => packet: [u8; PACKET_LEN],
-    12 => packet_fill: u8,
+    6 => byte_count: u16,
+    7 => drive_select: u8,
+    8 => control: u8,
+    9 => interrupt: bool,
+    10 => packet: [u8; PACKET_LEN],
+    11 => packet_fill: u8 => 0..13,
 });
 
 impl GdRomState {
-    /// The task file after a reset with no disc: the packet-device
-    /// signature of quirk 4 of the crate header. The status value after a
-    /// reset is not recorded by the documents read (U-5261) and is left
-    /// clear here.
+    /// The task file after a reset (quirk 4 of the crate header).
     #[must_use]
     pub const fn reset() -> Self {
         Self {
@@ -259,7 +259,6 @@ impl GdRomState {
             features: 0,
             reason: 0x01,
             sector_count: 0x01,
-            sector_number: sector_number(DriveStatus::NoDisc, DiscFormat::CdDa),
             byte_count: 0xEB14,
             drive_select: 0,
             control: 0,

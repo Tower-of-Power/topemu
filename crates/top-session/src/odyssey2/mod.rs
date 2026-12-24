@@ -26,7 +26,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Slot, System, av,
     odyssey2::{
-        FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2, Odyssey2Ext, VideoStandard,
+        CartridgePort, FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2,
+        Odyssey2Ext, VideoStandard,
     },
 };
 use top_host_api::{
@@ -50,8 +51,10 @@ mod cheats;
 mod debug;
 mod input;
 mod keys;
+mod processor_view;
 #[cfg(test)]
 mod tests;
+mod video_log;
 mod video_view;
 
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
@@ -208,6 +211,7 @@ impl Odyssey2Session {
             pcm.first = self.system.odyssey2_audio_position();
             pcm.frames.clear();
             pcm.complete = true;
+            self.debugger.open_field(&self.system);
         }
         let mut writer = av::FieldWriter::new(
             &mut self.capture.lines,
@@ -335,7 +339,10 @@ fn power_on(
         boot.model,
         boot.firmware.clone(),
         boot.characters,
-        boot.cartridge.clone(),
+        CartridgePort {
+            voice: boot.voice.clone(),
+            cartridge: boot.cartridge.clone(),
+        },
         instance,
     )
 }

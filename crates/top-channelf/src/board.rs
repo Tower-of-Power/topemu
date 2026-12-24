@@ -39,6 +39,19 @@ const SECOND_CHIP: PsuMask = PsuMask {
 /// The data bus when nobody drives it (U-4084).
 const UNDRIVEN: u8 = 0xff;
 
+/// What the board hands on while it runs. Clocks count from power-on.
+pub trait Output {
+    /// A scanline starts at this clock. No cell changes before it ends.
+    fn line(&mut self, _clock: u64, _video: &Video) {}
+
+    /// The sound output held this level up to this clock. Calls come in
+    /// order and leave no gap.
+    fn sound_until(&mut self, _clock: u64, _level: u16) {}
+}
+
+/// No output.
+impl Output for () {}
+
 /// Board state that belongs to no chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardState {
@@ -172,10 +185,19 @@ impl Board {
     /// that clock, and returns the cycle with a flag that is true when it
     /// closed an instruction.
     pub fn step_cycle(&mut self, cartridge: &mut impl Cartridge, panel: Panel) -> (Cycle, bool) {
+        self.step(cartridge, panel, &mut ())
+    }
+
+    fn step(
+        &mut self,
+        cartridge: &mut impl Cartridge,
+        panel: Panel,
+        output: &mut impl Output,
+    ) -> (Cycle, bool) {
         let cycle = self.cpu.request();
         let (start, end) = self.span(cycle);
-        self.end_line(start, end, end + 1);
-        let closed = self.end_cycle(cycle, cartridge, panel);
+        self.end_line(start, end, end + 1, output);
+        let closed = self.end_cycle(cycle, end, cartridge, panel, output);
         self.state.phi = end;
         self.state.cycle_phi = 0;
         (cycle, closed)
@@ -185,20 +207,34 @@ impl Board {
     /// and stops there. The events of `target` itself wait for the next run.
     /// A target in the past does nothing. Returns the number of machine
     /// cycles that ended.
-    pub fn run_until(&mut self, target: u64, cartridge: &mut impl Cartridge, panel: Panel) -> u64 {
+    pub fn run_until(
+        &mut self,
+        target: u64,
+        cartridge: &mut impl Cartridge,
+        panel: Panel,
+        output: &mut impl Output,
+    ) -> u64 {
+        if self.state.phi >= target {
+            return 0;
+        }
+        if self.state.phi == 0 {
+            // The first line starts at power-on, where no line ends.
+            output.line(0, &self.video);
+        }
         let mut cycles = 0;
         while self.state.phi < target {
             let (start, end) = self.span(self.cpu.request());
             if end < target {
-                self.step_cycle(cartridge, panel);
+                self.step(cartridge, panel, output);
                 cycles += 1;
             } else {
-                self.end_line(start, end, target);
+                self.end_line(start, end, target, output);
                 self.state.phi = target;
                 // At most the length of one machine cycle.
                 self.state.cycle_phi = u8::try_from(target - start).unwrap_or(u8::MAX);
             }
         }
+        output.sound_until(target, self.sound());
         cycles
     }
 
@@ -210,12 +246,13 @@ impl Board {
 
     /// Runs the retrace of a scanline that ends in a machine cycle after its
     /// first clock, unless it already ran or falls on `before` or later.
-    fn end_line(&mut self, start: u64, end: u64, before: u64) {
+    fn end_line(&mut self, start: u64, end: u64, before: u64, output: &mut impl Output) {
         let line_end = end - end % u64::from(self.timing.phi_per_line);
         // A cycle is shorter than a line, so it meets one line end at most.
         if line_end <= start || line_end < self.state.phi || line_end >= before {
             return;
         }
+        output.sound_until(line_end, self.sound());
         let ports = self.firmware[0].state().port;
         let latches = WriteLatches {
             port1: self.cpu.port_latch(1),
@@ -224,11 +261,20 @@ impl Board {
         };
         let _frame_wrapped = self.video.end_line(latches);
         self.envelope.end_line();
+        output.line(line_end, &self.video);
     }
 
     /// The effects of a machine cycle, all at its end.
-    fn end_cycle(&mut self, cycle: Cycle, cartridge: &mut impl Cartridge, panel: Panel) -> bool {
+    fn end_cycle(
+        &mut self,
+        cycle: Cycle,
+        end: u64,
+        cartridge: &mut impl Cartridge,
+        panel: Panel,
+        output: &mut impl Output,
+    ) -> bool {
         let port0 = self.cpu.port_latch(0);
+        let port5 = self.firmware[0].state().port[1];
         // Neither firmware chip has its interrupt pins wired, so their
         // requests reach nobody and they never answer an acknowledge.
         let first = PsuPins {
@@ -272,7 +318,12 @@ impl Board {
         if latch != port0 {
             self.video.write_port0(latch);
         }
-        self.envelope.write_port5(self.firmware[0].state().port[1]);
+        let latch = self.firmware[0].state().port[1];
+        if latch != port5 {
+            let level = tone::level(port5, self.video.row_counter());
+            output.sound_until(end, self.envelope.output(level));
+            self.envelope.write_port5(latch);
+        }
         if self.state.reset {
             self.state.reset = false;
             self.cpu.reset();

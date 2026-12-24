@@ -211,6 +211,7 @@ pub struct MapleHost {
     phase: Phase,
     /// Next address of the table.
     #[id(9)]
+    #[range(0..0x2000_0000)]
     cursor: u32,
     /// Instruction word of the current entry.
     #[id(10)]

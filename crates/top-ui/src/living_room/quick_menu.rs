@@ -114,6 +114,8 @@ pub enum QuickAction {
     Reset,
     /// The Atari 5200 on-screen keypad, listed only for that console.
     Keypad,
+    /// The switches and knobs of the console, where it has some.
+    Console,
     Controllers,
     Display,
     Settings,
@@ -124,7 +126,7 @@ pub enum QuickAction {
 
 impl QuickAction {
     /// Every action, in the order the menu lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Resume,
         Self::SaveState,
         Self::LoadState,
@@ -132,6 +134,7 @@ impl QuickAction {
         Self::Rewind,
         Self::Reset,
         Self::Keypad,
+        Self::Console,
         Self::Controllers,
         Self::Display,
         Self::Settings,
@@ -151,6 +154,7 @@ impl QuickAction {
             Self::Rewind => "living-room-quick-rewind",
             Self::Reset => "living-room-quick-reset",
             Self::Keypad => "living-room-quick-keypad",
+            Self::Console => "living-room-quick-console-panel",
             Self::Controllers => "living-room-quick-controllers",
             Self::Display => "living-room-quick-display",
             Self::Settings => "living-room-quick-settings",
@@ -175,11 +179,12 @@ impl QuickAction {
             Self::Rewind => 4,
             Self::Reset => 5,
             Self::Keypad => 6,
-            Self::Controllers => 7,
-            Self::Display => 8,
-            Self::Settings => 9,
-            Self::BackHome => 10,
-            Self::QuitGame => 11,
+            Self::Console => 7,
+            Self::Controllers => 8,
+            Self::Display => 9,
+            Self::Settings => 10,
+            Self::BackHome => 11,
+            Self::QuitGame => 12,
         }
     }
 }
@@ -216,6 +221,8 @@ pub(crate) struct QuickGame<'a> {
     /// A state can be loaded now (not in integrity mode), from any slot
     /// that holds one.
     pub load_states: bool,
+    /// The keypad action opens an on-screen keyboard instead.
+    pub screen_keyboard: bool,
 }
 
 /// The quick menu's panel width, in reference pixels.
@@ -730,6 +737,13 @@ impl LivingRoom {
                     .extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
                 self.close_quick_menu();
             }
+            QuickAction::Console => {
+                out.commands.extend([
+                    ShellCommand::CloseQuickMenu,
+                    ShellCommand::OpenConsolePanelForPad,
+                ]);
+                self.close_quick_menu();
+            }
             QuickAction::States => {
                 let target = Target {
                     shelf: ShelfKey::States,
@@ -961,7 +975,12 @@ fn draw_root(
     let rows: Vec<Row> = QuickAction::ALL
         .into_iter()
         .map(|action| {
-            let mut row = Row::new(ItemKey::Quick(action), action.label());
+            let label = if action == QuickAction::Keypad && game.screen_keyboard {
+                t!("a8-console-screen-keyboard")
+            } else {
+                action.label()
+            };
+            let mut row = Row::new(ItemKey::Quick(action), label);
             match action {
                 QuickAction::SaveState => {
                     row.value = Some(t!("living-room-slot", number = game.slot.get()));
@@ -1393,7 +1412,7 @@ mod tests {
             assert_eq!(action.index(), position, "{action:?}");
         }
         assert_eq!(QuickAction::ALL[0], QuickAction::Resume);
-        assert_eq!(QuickAction::ALL[11], QuickAction::QuitGame);
+        assert_eq!(QuickAction::ALL[12], QuickAction::QuitGame);
     }
 
     #[test]

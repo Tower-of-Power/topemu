@@ -15,14 +15,14 @@
 //! `viacuda.h`, `grandcentral.cpp` 209 and `taos.cpp` 43-52, which also puts
 //! the television encoder at `0x44`).
 
-use top_adb::{Data, Device, Link, transact};
+use top_adb::Data;
 use top_cuda::{Answer, CLOCK_HZ, Cuda, Pins, clocks_from_us};
 use top_pippin::clock::{BUS_ADDRESS, ClockGenerator};
 use top_state::Pod;
 use top_time::PippinTimebase;
 use top_via6522::{PORT_B, Register, Via};
 
-use crate::beam::Beam;
+use crate::{applejack::Ports, beam::Beam, clock::Clock};
 
 const TREQ: u8 = 0x08;
 const BYTEACK: u8 = 0x10;
@@ -30,14 +30,6 @@ const TIP: u8 = 0x20;
 
 /// Address of the television encoder on the serial bus.
 const ENCODER: u8 = 0x44;
-
-/// A clock whose edges are not on the grid: `clocks` edges in `ticks` ticks,
-/// counted from tick zero, so that no remainder has to be saved. An edge belongs
-/// to the first tick at or after it.
-struct Clock {
-    ticks: u64,
-    clocks: u64,
-}
 
 const VIA: Clock = Clock {
     ticks: PippinTimebase::VIA_CLOCK.0,
@@ -50,26 +42,6 @@ const CUDA: Clock = Clock {
 };
 const _: () =
     assert!(CUDA.ticks * CLOCK_HZ as u64 == CUDA.clocks * PippinTimebase::TICKS_PER_SECOND);
-
-impl Clock {
-    /// Edges after tick zero, up to and including those of `tick`.
-    const fn edges(&self, tick: u64) -> u64 {
-        tick / self.ticks * self.clocks + tick % self.ticks * self.clocks / self.ticks
-    }
-
-    /// The tick of an edge.
-    const fn tick(&self, edge: u64) -> u64 {
-        let whole = (edge / self.clocks).saturating_mul(self.ticks);
-        whole.saturating_add((edge % self.clocks * self.ticks).div_ceil(self.clocks))
-    }
-
-    /// Edges after `from`, up to and including those of `to`.
-    fn between(&self, from: u64, to: u64) -> u32 {
-        // The parts stop at every event, and the VIA has one within 65,536
-        // clocks.
-        u32::try_from(self.edges(to) - self.edges(from)).unwrap_or(u32::MAX)
-    }
-}
 
 /// What the devices on the serial bus of the Cuda remember of a transfer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -119,51 +91,11 @@ pub(crate) fn program_clock(
     known
 }
 
-/// No unit is plugged into a controller port yet.
-enum Nobody {}
-
-impl Device for Nobody {
-    fn link(&self) -> &Link {
-        match *self {}
-    }
-
-    fn link_mut(&mut self) -> &mut Link {
-        match *self {}
-    }
-
-    fn reset(&mut self) {
-        match *self {}
-    }
-
-    fn flush(&mut self) {
-        match *self {}
-    }
-
-    fn talk(&self, _: u8) -> Option<Data> {
-        match *self {}
-    }
-
-    fn sent(&mut self, _: u8) {
-        match *self {}
-    }
-
-    fn listen(&mut self, _: u8, _: &Data) {
-        match *self {}
-    }
-
-    fn wants_service(&self) -> bool {
-        match *self {}
-    }
-
-    fn knows_handler(&self, _: u8) -> bool {
-        match *self {}
-    }
-}
-
 /// The parts around the Cuda at tick `now`.
 struct Around<'a> {
     via: &'a mut Via,
     wires: &'a mut Wires,
+    ports: &'a mut Ports,
     generator: &'a mut ClockGenerator,
     beam: &'a mut Beam,
     now: u64,
@@ -186,7 +118,7 @@ impl top_cuda::Board for Around<'_> {
 
     fn desktop_bus(&mut self, command: u8, data: &[u8]) -> Answer {
         // A Listen carries 2 to 8 bytes. With another length none is sent.
-        let outcome = transact::<Nobody>(&mut [], command, Data::new(data));
+        let outcome = self.ports.transact(command, Data::new(data));
         let mut answer = Answer {
             service: outcome.service_request,
             clocks: clocks_from_us(outcome.duration_us()),
@@ -274,6 +206,7 @@ pub struct Desktop {
     pub(crate) via: Via,
     pub(crate) cuda: Cuda,
     wires: Wires,
+    pub(crate) ports: Ports,
     at: u64,
     pub(crate) off: bool,
     /// Tick of the next change that either can make on its own, or an
@@ -287,6 +220,7 @@ impl Desktop {
             via: Via::new(),
             cuda: Cuda::new(),
             wires: Wires::IDLE,
+            ports: Ports::new(),
             at: 0,
             off: false,
             next: 0,
@@ -305,6 +239,12 @@ impl Desktop {
         &self.cuda
     }
 
+    /// The controller ports.
+    #[must_use]
+    pub const fn ports(&self) -> &Ports {
+        &self.ports
+    }
+
     /// Whether the program has switched the machine off (crate note 22).
     #[must_use]
     pub const fn is_off(&self) -> bool {
@@ -320,10 +260,11 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn load(&mut self, via: &Via, scalars: &CudaScalars) {
+    pub(crate) fn load(&mut self, via: &Via, scalars: &CudaScalars, ports: Ports) {
         self.via = *via;
         self.cuda = scalars.cuda;
         self.wires = scalars.wires;
+        self.ports = ports;
         self.at = scalars.at;
         self.off = scalars.off;
         self.plan();
@@ -366,6 +307,7 @@ impl Desktop {
         let mut around = Around {
             via: &mut self.via,
             wires: &mut self.wires,
+            ports: &mut self.ports,
             generator,
             beam,
             now,

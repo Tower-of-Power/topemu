@@ -9,6 +9,7 @@ pub fn run(canvas: CanvasFactory<'_>) {
     dither_matches_reference(canvas);
     a_fractional_scale_takes_the_reference_texel_or_its_neighbour(canvas);
     point_sampled_meshes_match_every_reference_pixel(canvas);
+    a_film_over_the_picture_matches_the_reference(canvas);
     a_mesh_that_is_not_finite_is_refused(canvas);
     textures_outlive_a_surface_and_not_a_device(canvas);
     surface_lifecycle(canvas);
@@ -301,6 +302,21 @@ fn point_sampled_meshes_match_every_reference_pixel(canvas: CanvasFactory<'_>) {
         });
         assert!(expected[0] != expected[1] && expected[1] != expected[2]);
         assert_eq!(expected, actual, "{first:?} then {second:?}");
+    }
+}
+/// The two passes of a screen overlay (ADR-0074).
+fn a_film_over_the_picture_matches_the_reference(canvas: CanvasFactory<'_>) {
+    for (film, tolerance) in [(scenes::FILM_EXACT, 0), (scenes::FILM_ROUNDED, 2)] {
+        for room in [0, 89, 255] {
+            let expected = scenes::film_scene(&mut Reference::default(), film, room);
+            let actual = scenes::film_scene(&mut backend(canvas), film, room);
+            for (a, e) in actual.iter().zip(&expected) {
+                assert!(
+                    a.iter().zip(e).all(|(a, e)| a.abs_diff(*e) <= tolerance),
+                    "room {room}: {a:?} for {e:?}"
+                );
+            }
+        }
     }
 }
 /// SDL's software renderer converts positions and texel coordinates to
