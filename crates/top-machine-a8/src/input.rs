@@ -171,6 +171,17 @@ impl Inputs {
         input
     }
 
+    /// Whether a release of `key` waits in the queue.
+    pub(super) fn releases(&self, key: ConsoleKey) -> bool {
+        self.queue[..usize::from(self.len)].iter().any(|item| {
+            matches!(
+                item.input(),
+                Some(PanelInput::Console(ConsoleInput { key: queued, pressed: false }))
+                    if queued == key
+            )
+        })
+    }
+
     pub(super) fn valid_at(&self, cut: u64) -> bool {
         self.queue
             .split_at_checked(usize::from(self.len))

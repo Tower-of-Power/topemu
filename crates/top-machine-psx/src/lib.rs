@@ -101,7 +101,6 @@
 //!
 //! # What is not written yet
 //!
-//! - Compressed audio from the disc (crate `top-psx-cdc`, note 23).
 //! - Everything for the parallel port. A digital pad fits in either connector
 //!   and a memory card in either slot.
 //! - Card files. The host gives and takes the plain contents of a card.

@@ -195,7 +195,7 @@ New: the SH-4, Holly (CORE, tile accelerator, system bus), the AICA, the GD-ROM 
 
 | Suite | What it covers | Licence | Confidence |
 | --- | --- | --- | --- |
-| SingleStepTests `sh4` | Per-instruction JSON vectors for the SH-4 (state before and after, bus activity). | Stated as MIT on the collection; to verify per repository. | `secondary` |
+| SingleStepTests `sh4` | Per-instruction JSON vectors for the SH-4 (state before and after, bus activity). | MIT (its `LICENSE`). Made with the interpreter of an emulator, not on a console; no exceptions, no MACL, MACH or PREF. | `secondary` |
 | `arm7wrestler` Dreamcast port | The ARM instruction test run on the AICA's processor. | To verify. | `secondary` |
 | KallistiOS examples and tests | PowerVR lists, modifier volumes, texture formats, Maple devices, the sound driver, network. Programs, not pass / fail suites: each needs a reference picture. | KOS licence (BSD-like) for the library and its own examples. | `consensus` |
 | 240p Test Suite, Dreamcast version | Video modes, cable types, geometry, audio sync. | GPL-2.0. | `consensus` |
