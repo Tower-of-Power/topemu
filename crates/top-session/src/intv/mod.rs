@@ -12,7 +12,7 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Play, Slot, System, av,
     intv::{
-        BoardProfile, Cartridge, Contacts, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
+        BoardProfile, Cartridge, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
         IntellivisionExt, LINE_CODES, Machine, Model, PowerOnError,
     },
 };
@@ -36,7 +36,7 @@ mod input;
 #[cfg(test)]
 mod tests;
 
-pub use input::INTV_HAND;
+pub use input::{HAND, INTV_HAND};
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
 const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
@@ -134,9 +134,6 @@ pub struct IntvSession {
     /// Whether the surface holds a field of the present timeline.
     shown: bool,
     digests: Option<FrameDigests>,
-    /// Contacts the host holds, left hand controller first. The pad and the
-    /// keypad arrive as separate events and share one unit.
-    input: [Contacts; 2],
     devices: Vec<PortDevice>,
     model: Model,
     options: Vec<OptionDef>,
@@ -172,7 +169,6 @@ impl IntvSession {
             surface,
             shown: false,
             digests: None,
-            input: [Contacts::RELEASED; 2],
             devices: input::devices(),
             model: profile.model,
             options: intv_option_schema(),
@@ -380,6 +376,9 @@ impl CoreSession for IntvSession {
 
     /// Input acts at the cut; the machine takes no later timestamp.
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Device { path, input } = event.kind {
+            return self.device_event(event.at, path, &input);
+        }
         let cut = self.cut();
         match event.at {
             Some(at) if at.domain != cut.domain => return Err(EventError::Unsupported),
@@ -389,7 +388,8 @@ impl CoreSession for IntvSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
-            kind => self.controller_event(&kind),
+            HostEventKind::AtariKeypad { port, rows } => self.keypad_event(port, rows),
+            _ => Err(EventError::Unsupported),
         }
     }
 
@@ -449,7 +449,6 @@ impl CoreSession for IntvSession {
                 self.system = Intellivision::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
                 *self.recovery = self.system.slot();
-                self.input = [Contacts::RELEASED; 2];
                 self.after_restore();
                 Ok(())
             }
