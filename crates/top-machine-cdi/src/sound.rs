@@ -58,9 +58,13 @@ impl Attenuator {
         if self.muted {
             return [0; 2];
         }
-        let [ll, lr, rr, rl] = self
-            .steps
-            .map(|step| GAINS.get(usize::from(step)).copied().unwrap_or(0));
+        let [ll, lr, rr, rl] = self.steps.map(|step| {
+            GAINS
+                .as_slice()
+                .get(usize::from(step))
+                .copied()
+                .unwrap_or(0)
+        });
         let (left, right) = (i64::from(left), i64::from(right));
         [left * ll + right * rl, left * lr + right * rr]
             .map(|sum| (sum + (1 << (GAIN_SHIFT - 1))) >> GAIN_SHIFT)
