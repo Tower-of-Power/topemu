@@ -528,10 +528,10 @@ fn load_immediate() {
             d.p = 0xFFFF_FFFF_FFFE;
         }),
         vector(121, "10 0110 0 0000000000000000000000011", nothing, |d| {
-            d.ra0 = 3
+            d.ra0 = 3;
         }),
         vector(121, "10 0111 0 0000000000000000000000100", nothing, |d| {
-            d.wa0 = 4
+            d.wa0 = 4;
         }),
         vector(121, "10 1010 0 0000000000000111111111111", nothing, |d| {
             d.lop = 0x0FFF;
@@ -545,10 +545,14 @@ fn load_immediate() {
     ]);
 }
 
+/// Page of `MVI`, page of `JMP`, the condition bits, the flags with which it
+/// holds and those with which it does not.
+type Condition = (u16, u16, &'static str, &'static [u32], &'static [u32]);
+
 /// The ten conditions of `MVI`, pp. 122 to 131, and of `JMP`, pp. 143 to
 /// 152: both pages, the seven condition bits, flags that hold and flags that
 /// do not.
-const CONDITIONS: [(u16, u16, &str, &[u32], &[u32]); 10] = [
+const CONDITIONS: [Condition; 10] = [
     (122, 143, "1100001", &[Z, Z | S | C | T0], &[0, S | C | T0]),
     (123, 144, "1000001", &[0, S | C | T0], &[Z]),
     (124, 145, "1100010", &[S], &[0, Z | C | T0]),
