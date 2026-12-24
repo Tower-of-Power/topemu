@@ -85,7 +85,7 @@ pub use identify::{
     PBC_KEY, PBC_LABEL, ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, XegsCartFact,
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
-pub use locator::Locator;
+pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
 pub use top_cart::{jaguar, lynx::has_bll_signature};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.

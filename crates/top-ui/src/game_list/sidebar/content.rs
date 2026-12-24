@@ -70,7 +70,7 @@ impl Panel<'_> {
         let more = self.controls.pop_if(|id| *id == self.id.with("more"));
         self.compatibility(ui, model);
         self.pictures(ui, model);
-        let tab = self.tabs(ui);
+        let tab = self.tabs(ui, model.game);
         ui.add_space(space::SM);
         let mut select_version = None;
         match tab {
@@ -408,7 +408,11 @@ impl Panel<'_> {
         }
     }
 
-    fn tabs(&mut self, ui: &mut Ui) -> Tab {
+    fn tabs(&mut self, ui: &mut Ui, game: &Game) -> Tab {
+        // The tab stays from game to game, and this one may not have it.
+        if !self.state.tab.applies(game) {
+            self.state.tab = Tab::Details;
+        }
         ui.add_space(space::MD);
         let slot = self.id.with("tabs");
         let selected = self.state.tab;
@@ -423,7 +427,7 @@ impl Panel<'_> {
                 node.set_role(egui::Role::TabList);
                 node.set_label(t!("library-details-sections"));
             });
-            for tab in Tab::ALL {
+            for tab in Tab::ALL.into_iter().filter(|tab| tab.applies(game)) {
                 let active = tab == selected;
                 let id = if active { slot } else { slot.with(tab.key()) };
                 let (sense, accessible) = self.sense(ui, id, false);
@@ -546,14 +550,13 @@ impl Panel<'_> {
         // publisher and compatibility sit above the tabs (UX-A5).
         let size_name = t!("library-column-size");
         let played_name = t!("library-column-last-played");
-        details_grid(
-            ui,
-            self.id.with("details grid"),
-            &[
-                (size_name.as_str(), size.as_deref()),
-                (played_name.as_str(), played),
-            ],
-        );
+        let facts = [
+            (size_name.as_str(), size.as_deref()),
+            (played_name.as_str(), played),
+        ];
+        // A title of the build has no size.
+        let shown = &facts[usize::from(game.details.built_in)..];
+        details_grid(ui, self.id.with("details grid"), shown);
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
@@ -564,6 +567,10 @@ impl Panel<'_> {
     /// the id, so switching it applies that default (UX-A5).
     fn technical(&mut self, ui: &mut Ui, model: &Model<'_>) {
         let game = model.game;
+        // Nothing here exists without a file.
+        if game.details.built_in {
+            return;
+        }
         let crc = model
             .hashes
             .filter(|_| game.catalogue_system != System::JaguarCd)
@@ -890,21 +897,24 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
                 }
-                if ui
-                    .add_enabled(
-                        !game.details.missing,
-                        egui::Button::new(t!("library-find-rom-hacks")),
-                    )
-                    .clicked()
+                let file = !game.details.built_in;
+                if file
+                    && ui
+                        .add_enabled(
+                            !game.details.missing,
+                            egui::Button::new(t!("library-find-rom-hacks")),
+                        )
+                        .clicked()
                 {
                     action = Some(GameListCommand::FindHacks(game.id));
                 }
-                if ui
-                    .add_enabled(
-                        !game.details.missing,
-                        egui::Button::new(t!("shell-menu-apply-patch-file")),
-                    )
-                    .clicked()
+                if file
+                    && ui
+                        .add_enabled(
+                            !game.details.missing,
+                            egui::Button::new(t!("shell-menu-apply-patch-file")),
+                        )
+                        .clicked()
                 {
                     action = Some(GameListCommand::ApplyPatchFile(game.id));
                 }
@@ -921,15 +931,17 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::Disc(game.id, choice));
                 }
-                let show = ui.add_enabled(
-                    game.details.file.is_some(),
-                    egui::Button::new(t!("library-show-in-folder")),
-                );
-                if focus_first && game.details.missing && show.enabled() {
-                    show.request_focus();
-                }
-                if show.clicked() {
-                    action = Some(GameListCommand::Reveal(game.id));
+                if file {
+                    let show = ui.add_enabled(
+                        game.details.file.is_some(),
+                        egui::Button::new(t!("library-show-in-folder")),
+                    );
+                    if focus_first && game.details.missing && show.enabled() {
+                        show.request_focus();
+                    }
+                    if show.clicked() {
+                        action = Some(GameListCommand::Reveal(game.id));
+                    }
                 }
                 if let Some(hashes) = model.hashes
                     && ui.button(t!("library-copy-hashes")).clicked()

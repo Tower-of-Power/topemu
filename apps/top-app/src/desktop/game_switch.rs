@@ -830,8 +830,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if !self.library.settled(&running.source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
-            self.library_meta
-                .ran_as(&running.source.clone().into(), system);
+            self.library_meta.ran_as(&running.source, system);
         }
         self.game = Some(running);
         self.read_watch_list();

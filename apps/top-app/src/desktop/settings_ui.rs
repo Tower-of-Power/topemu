@@ -171,6 +171,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.options.localize_tdo(&locale);
         self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
+        // The rows of the build are named by catalogue messages.
+        if !self.library.built_in().is_empty() {
+            self.publish_library();
+        }
     }
 
     /// Install the CJK fallback faces for the interface locale: the system
