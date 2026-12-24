@@ -68,6 +68,7 @@ members = [
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
     "crates/top-workbench",
+    "crates/top-cd32",
     "crates/top-io",
     "crates/top-m92",
     "crates/top-mpeg1",
