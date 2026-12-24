@@ -18,8 +18,8 @@
 //! SM8502..SM8506 parts (`official (family)` \[1]). The register map and
 //! the other blocks come from the reference emulator
 //! (`single-source (MAME)` \[4]), read for this crate and restated here.
-//! The sound generator, the UART, the ports and the watchdog are not
-//! modelled yet (plan tickets MCU4, MCU7, MCU8, MCU9).
+//! The sound generator, the UART, the port directions and the watchdog
+//! are registers without behaviour (plan tickets MCU4, MCU7, MCU8, MCU9).
 //!
 //! Clock. The main oscillator runs from 1.5 to 12 MHz and the sub
 //! oscillator at 32,768 Hz \[1] p. 86. The crystal on this board is not
@@ -38,7 +38,7 @@
 //! 001Ah  CKC   clock control           reset 00h
 //! 0020h..0023h  P0C..P3C port control
 //! 0024h..0028h  MMU0..MMU4
-//! 002Bh..002Eh  URTT URTR URTS URTC    UART
+//! 002Bh..002Eh  URTT URTR URTS URTC    UART, reset FFh 00h 42h 00h
 //! 0030h  LCDC  7 on, 6 page, 5..4 grey scale
 //! 0031h  LCH   5 line of 200 or 160 dots, 4..0 horizontal timing
 //! 0032h  LCV   7 blank (read), 6..5 lines, 4..0 blank width
@@ -110,6 +110,13 @@
 //!     inside the 8 KiB page or RAM and the 16 KiB ROM page \[4].
 //! 11. **DMA start.** The reference runs a copy only while the core is
 //!     in HALT, all at once, and charges no time for it (U-4433).
+//! 12. **Register file.** A register without a model here, and a
+//!     reserved address, reads the last value written \[4]. DMBR keeps
+//!     seven bits \[4].
+//! 13. **Time base.** One tick is one main-oscillator period. The sub
+//!     oscillator is 337.5 ticks at the assumed crystal (U-4420), kept as
+//!     a fraction, so a divider change loses no time. A new divider
+//!     applies to the whole instruction that writes it (`inferred`).
 //!
 //! # Known unknowns
 //!
@@ -140,6 +147,7 @@
 
 pub mod clock;
 pub mod dma;
+pub mod file;
 pub mod interrupt;
 pub mod lcd;
 pub mod mmu;

@@ -143,3 +143,47 @@ pub fn mono_block(luma: &[i16; 64], signed: bool) -> [u8; 64] {
     }
     out
 }
+
+/// Joins pixel bytes into words, the first byte in the lowest bits.
+fn words<const N: usize>(bytes: impl Iterator<Item = u8>) -> [u32; N] {
+    let mut out = [0u32; N];
+    for (index, byte) in bytes.take(N * 4).enumerate() {
+        out[index / 4] |= u32::from(byte) << (index % 4 * 8);
+    }
+    out
+}
+
+/// Packs a monochrome block at 4 bits per pixel (crate header, note 13).
+#[must_use]
+pub fn pack_mono4(pixels: &[u8; 64]) -> [u32; 8] {
+    words(
+        pixels
+            .chunks_exact(2)
+            .map(|pair| (pair[0] >> 4) | (pair[1] & 0xf0)),
+    )
+}
+
+/// Packs a monochrome block at 8 bits per pixel (crate header, note 13).
+#[must_use]
+pub fn pack_mono8(pixels: &[u8; 64]) -> [u32; 16] {
+    words(pixels.iter().copied())
+}
+
+/// Packs a colour block at 24 bits per pixel (crate header, note 13).
+#[must_use]
+pub fn pack_colour24(pixels: &[[u8; 3]; 64]) -> [u32; 48] {
+    words(pixels.iter().flatten().copied())
+}
+
+/// Packs a colour block at 15 bits per pixel (crate header, note 13).
+/// `bit15` is the value of the top bit of every pixel.
+#[must_use]
+pub fn pack_colour15(pixels: &[[u8; 3]; 64], bit15: bool) -> [u32; 32] {
+    words(pixels.iter().flat_map(|&[red, green, blue]| {
+        let colour = u16::from(red >> 3)
+            | (u16::from(green >> 3) << 5)
+            | (u16::from(blue >> 3) << 10)
+            | (u16::from(bit15) << 15);
+        colour.to_le_bytes()
+    }))
+}

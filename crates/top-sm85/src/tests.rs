@@ -713,3 +713,20 @@ fn savestate_identity() {
     other.load_scalars(&saved);
     assert_eq!(other.snapshot(), cpu.snapshot());
 }
+
+/// Quirk 7: the trap enters through entry 15, and IRET goes back to the
+/// byte that raised it.
+#[test]
+fn illegal_trap_round_trip() {
+    let mut ram = Ram::program(&[0x58, 0xf0, 0x1d, 0x59]);
+    ram.bytes[0x101e] = 0x30;
+    ram.bytes[0x3000] = 0xf9;
+    let mut cpu = Sm85::new(LAYOUT);
+    run(&mut cpu, &mut ram, 1);
+    let before = cpu.registers();
+    assert_eq!(cpu.step(&mut ram), Step::Illegal { opcode: 0x59 });
+    cpu.interrupt(&mut ram, 15);
+    assert_eq!(cpu.registers().pc, 0x3000);
+    run(&mut cpu, &mut ram, 1);
+    assert_eq!(cpu.registers(), before);
+}

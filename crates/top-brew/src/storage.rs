@@ -8,7 +8,7 @@
 //! Whether file names compare with or without regard to case on the console is not
 //! sourced; [`is_save_path`] compares exactly and the importer keeps names as found.
 
-pub use top_brew::limits::{FILE_SYSTEM_BYTES, SAVE_DATA_BYTES, SAVE_DIRECTORY};
+use crate::limits::{SAVE_DATA_BYTES, SAVE_DIRECTORY};
 
 /// Name of the directory that holds one directory per title.
 pub const MODULE_ROOT: &str = "mod";

@@ -24,8 +24,8 @@
 //!    later one wins. A range that ends past the end of the image as the
 //!    ranges before it left it needs `grow = true`, which fills any gap with
 //!    zeros.
-//! 3. **`patch`** (§4.4). An IPS, BPS or UPS file, applied as [`patch`] does.
-//!    Format 1 names these three, so a VCDIFF file is refused.
+//! 3. **`patch`** (§4.4). An IPS, BPS, UPS or xdelta (VCDIFF) file, applied as
+//!    [`patch`] does. Its first bytes give the format, not its name.
 //! 4. **Checksum** (§4.4, frozen). `md-checksum = "fix"` writes the sum of
 //!    the big-endian words from offset 0x200 at 0x18E, after every range. The
 //!    bytes are part of the result. It needs a Mega Drive cartridge stored in
@@ -52,7 +52,7 @@ use top_cart::{Format, Image};
 use crate::{
     Family,
     pack::{Asset, Body, ByteRange, GameIdentity, Overlay, Pack, PackError},
-    patch::{self, PatchError, PatchFormat},
+    patch::{self, PatchError},
 };
 
 /// Where the Mega Drive header keeps its checksum.
@@ -200,9 +200,7 @@ fn read(pack: &mut Pack, asset: &Asset) -> Result<Vec<u8>, OverlayProblem> {
 
 fn apply_patch(pack: &mut Pack, beneath: &[u8], asset: &Asset) -> Result<Vec<u8>, OverlayProblem> {
     let bytes = read(pack, asset)?;
-    // Format 1 of the envelope names three patch formats (ADR-0043 §4.4).
     patch::detect(&bytes)
-        .filter(|format| *format != PatchFormat::Vcdiff)
         .ok_or(PatchError::UnknownFormat)
         .and_then(|format| patch::apply(format, beneath, &bytes))
         .map_err(|error| OverlayProblem::Patch {

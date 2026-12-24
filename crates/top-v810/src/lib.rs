@@ -816,7 +816,7 @@
 //! Research for S-FX-CPU #643 examined the NEC manuals and documentation,
 //! Mednafen's accurate PC-FX CPU source, and the pinned `PCFXemu` timing
 //! reports and code comments. The author of this header is exposed to
-//! those implementations and will not implement this CPU. Stage 2 uses
+//! those implementations and may also implement this CPU. Stage 2 uses
 //! this specification and its own fixtures. All tables and rules here
 //! express hardware facts or named reference behavior in original wording;
 //! no implementation source, vendor code, media or dumps are included.

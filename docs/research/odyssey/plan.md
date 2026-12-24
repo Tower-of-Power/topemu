@@ -42,7 +42,8 @@ most carry no licence. Rejected: adopting one of them as the contract
 under the "reference emulator decides" rule. Where the manual is silent,
 the value comes from a circuit simulation of the manual's own part values
 (D3), then from a capture of a real console when one exists. Simulators
-may be used as black boxes for a sanity check, by a research thread only.
+may be run for a sanity check and read as evidence, by anyone; no code is
+copied or transliterated.
 
 **D2. Closed-form sub-circuits, not a general circuit simulator.** Each
 module becomes a small state machine or formula: an oscillator is a

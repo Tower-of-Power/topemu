@@ -511,7 +511,7 @@ Named from their documentation only.
 |---|---|---|
 | Mednafen (`psx` module) | GPL-2.0 | long-standing accuracy baseline with a software renderer; command-line driven; last release 1.32.1; already this project's reference for two other systems |
 | Beetle PSX (libretro) | GPL-2.0 | Mednafen's module as a libretro core, with extra speed options: same lineage, so one voice; runs under `top-libretro-host` |
-| DuckStation | CC BY-NC-ND 4.0, some files PolyForm Strict (since September 2024; GPL-3.0 before) | very active, aims at playability and speed, ships cheat and patch databases; its licence forbids derived work: black-box comparison only |
+| DuckStation | CC BY-NC-ND 4.0, some files PolyForm Strict (since September 2024; GPL-3.0 before) | very active, aims at playability and speed, ships cheat and patch databases; its licence forbids derived work: comparison reference; may be read, no code copied or transliterated, nothing bundled |
 | PCSX-Redux | GPL-2.0 | development emulator with a debugger, a GDB server, Lua scripting and a command-line build; calls itself experimental |
 | ares (`ps1` core) | ISC | accuracy-first project; the source of the SingleStepTests `r3000` set |
 | MAME (`psx` driver) | GPL-2.0-or-later overall, most files BSD-3-Clause | scriptable (Lua, debugger); covers the arcade boards on the same chipset; its accuracy for the console was not verified here |
@@ -520,7 +520,8 @@ Named from their documentation only.
 
 Proposal for the reference row of the clean-room policy (decision D2):
 **Mednafen `psx`** as the reference, then compare with PCSX-Redux, ares, MAME
-and, as a black box, DuckStation.
+and DuckStation (may be read; no code copied or transliterated; nothing
+bundled).
 
 ## 6. Open questions
 

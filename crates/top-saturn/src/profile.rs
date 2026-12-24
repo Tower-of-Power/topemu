@@ -53,7 +53,7 @@ impl Profile {
     }
 
     /// The letter that a disc's system area must list for this console to
-    /// accept it. Reading of the disc format sheet, confirmed in R-01.
+    /// accept it. Official: technical bulletin 11, area symbol list.
     #[must_use]
     pub const fn area_symbol(self) -> u8 {
         match self.area {

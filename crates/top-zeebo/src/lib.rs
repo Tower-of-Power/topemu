@@ -10,15 +10,15 @@
 //! (`docs/research/zeebo/README.md`).
 //!
 //! The machine built on this crate does not emulate the chipset (plan D1): it runs a
-//! game's ARM code and re-implements the operating environment (`top-brew`) and OpenGL ES
-//! (`top-gles1`). This crate therefore holds the console as a *profile*: the numbers and
-//! names that are properties of this console and not of BREW in general.
+//! game's ARM code and re-implements the operating environment and OpenGL ES. This crate
+//! holds the hardware side as a *profile*: the numbers and names that are properties of the
+//! console. It does not name the operating environment; only the machine crate names both
+//! and checks the limits of one against the other.
 //!
 //! - [`hardware`]: the inventory, for the debugger and the documentation of the machine.
 //! - [`timing`]: clocks as exact rationals; the field grid a posted frame lands on.
 //! - [`video`]: the surface a game draws and how it reaches the screen.
 //! - [`pad`]: the gamepad as a USB HID part.
-//! - [`storage`]: where a title and its save data live.
 //!
 //! # Memory map
 //!
@@ -50,7 +50,7 @@
 //!
 //! - Zeebo Inc., *Zeebo Developer Guide* 0.97: §2.1 (technical specifications), §3.1
 //!   (hardware architecture), §3.1.6 (display), §5.1 (memory), §6.1 (gamepad), §7.1
-//!   (frame buffer), §8.3 (surface scaling), §11.2 (TV output), §11.3 (save data), §11.9
+//!   (frame buffer), §8.3 (surface scaling), §11.2 (TV output), §11.9
 //!   (known issues).
 //! - ITU-R BT.470 / BT.1700: System M line and field rates, NTSC and PAL-M subcarriers.
 //! - `docs/research/zeebo/README.md` §1, §2; `docs/research/zeebo/plan.md` D1, D5, D9, D13.
@@ -65,9 +65,11 @@
 
 pub mod hardware;
 pub mod pad;
-pub mod storage;
 pub mod timing;
 pub mod video;
+
+#[cfg(test)]
+mod tests;
 
 /// The family machine tag for chunked state files. Provisional: the guardian assigns the
 /// registered value at integration.
