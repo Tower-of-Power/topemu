@@ -3,6 +3,7 @@
 //! of ADR-0050 §3, and their validation (lib.rs note 7).
 
 use sha2::{Digest, Sha256};
+use top_audio::PsgMixer;
 use top_ay::{AySnapshot, AyVariant};
 use top_cp1610::{Activity, Snapshot};
 use top_intv::{
@@ -22,6 +23,7 @@ use crate::{
     BEHAVIOUR_EPOCH, Cartridge, Firmware, LEFT, MACHINE_TAG, Machine, RIGHT,
     board::BoardScalars,
     cartridge::{LatchKind, Latches, SLOT_PATH},
+    output::mixer_valid,
     run::valid_cut,
 };
 
@@ -31,6 +33,7 @@ const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 const SOUND_PATH: [u8; 4] = [3, 0, 0, 0];
 const LEFT_PATH: [u8; 4] = [7, 1, 0, 0];
 const RIGHT_PATH: [u8; 4] = [7, 2, 0, 0];
+const AUDIO_PATH: [u8; 4] = [8, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"IVBD";
 const BOARD_VERSION: u16 = 1;
@@ -161,7 +164,7 @@ struct VideoScalars {
 }
 
 /// Every scalar of the machine, one instance per unit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Scalars {
     #[id(1)]
     board: BoardScalars,
@@ -177,6 +180,8 @@ pub struct Scalars {
     left: Contacts,
     #[id(7)]
     right: Contacts,
+    #[id(8)]
+    audio: PsgMixer,
 }
 
 macro_rules! instances {
@@ -188,6 +193,7 @@ macro_rules! instances {
         $visit!(slot, Latches, SLOT_PATH, *b"IVSL", 1_u16);
         $visit!(left, Contacts, LEFT_PATH, *b"IVHC", 1_u16);
         $visit!(right, Contacts, RIGHT_PATH, *b"IVHC", 1_u16);
+        $visit!(audio, PsgMixer, AUDIO_PATH, *b"IVAU", 1_u16);
     };
 }
 
@@ -219,6 +225,7 @@ impl Machine {
             slot: board.cartridge().map_or(Latches::COLD, Cartridge::latches),
             left: board.controllers[LEFT],
             right: board.controllers[RIGHT],
+            audio: board.mixer(),
         }
     }
 }
@@ -242,7 +249,13 @@ impl Stateful for Machine {
         self.restore_cpu(&s.cpu).expect("validated processor");
         let board = self.board_mut();
         board
-            .restore(&s.board, &s.video.registers, &s.video.frame, &s.sound)
+            .restore(
+                &s.board,
+                &s.video.registers,
+                &s.video.frame,
+                &s.sound,
+                s.audio,
+            )
             .expect("validated sound chip");
         board.controllers[LEFT] = s.left;
         board.controllers[RIGHT] = s.right;
@@ -281,6 +294,7 @@ impl Stateful for Machine {
             || s.board.cycles != cycles
             || u64::from(s.video.frame.cycle) != frame
             || u64::from(s.sound.prescaler) != cycles * 2 % 16
+            || !mixer_valid(&s.audio, cut.edge)
         {
             return Err(StateError::InvalidScalar);
         }

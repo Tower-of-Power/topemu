@@ -13,7 +13,7 @@ use top_intv::{
     },
     controller::Key,
 };
-use top_state::StateHash;
+use top_state::{StateHash, scalar_hash};
 
 use super::*;
 use crate::{LEFT, Model, RIGHT, VideoStandard};
@@ -174,7 +174,8 @@ fn the_kernel_run_equals_the_plain_loop_wherever_it_stops() {
             plain.cycle();
         }
         assert_eq!(plain.now(), cut.edge);
-        assert_eq!(system.machine().scalars(), plain.scalars());
+        let words = |machine: &Machine| scalar_hash([0; 4], *b"TEST", &machine.scalars());
+        assert_eq!(words(system.machine()), words(&plain));
     }
     // One interrupt per frame, and a main loop that keeps counting. The run
     // ends a few cycles into the fourth frame, before its handler counts.
