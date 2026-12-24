@@ -526,4 +526,10 @@ fn a_restored_drive_goes_on_with_the_read() {
     let mut wrong = host.drive.state();
     wrong.format = 9;
     assert!(copy.drive.load_state(wrong).is_err());
+
+    // A bus that nobody holds asks for no byte.
+    let mut wrong = CdDrive::new(&PROFILE, ID, MEMORY).state();
+    assert!(copy.drive.load_state(wrong).is_ok());
+    wrong.req = true;
+    assert!(copy.drive.load_state(wrong).is_err());
 }

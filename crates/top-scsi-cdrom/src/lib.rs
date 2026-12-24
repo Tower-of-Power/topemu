@@ -300,7 +300,13 @@ impl CdDrive {
         if matches!(state.phase, 4 | 5)
             || matches!(state.resume, 4 | 5)
             || usize::from(state.format) >= self.profile.formats.len()
-            || (state.phase == ScsiPhase::DataIn as u8 && state.req && state.fifo_len == 0)
+            || match state.phase() {
+                ScsiPhase::DataIn => state.req && state.fifo_len == 0,
+                ScsiPhase::DataOut => state.fifo_len > u32::from(state.list),
+                ScsiPhase::MessageOut => state.awaiting_ack_low && state.message_pos == 0,
+                ScsiPhase::BusFree => state.req,
+                _ => false,
+            }
         {
             return Err(StateError::InvalidScalar);
         }
