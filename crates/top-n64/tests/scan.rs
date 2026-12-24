@@ -303,7 +303,7 @@ fn an_early_replicated_line_repeats_its_first_pixels() {
             vi.write(Register::HVideo as u32, start << 16 | 500);
             let line = field(&mut vi, &mut memory)[18];
             for dot in start + 8..493 {
-                let garbage = start < limit && (dot - start) / copy & 1 != 0;
+                let garbage = start < limit && ((dot - start) / copy) & 1 != 0;
                 assert_eq!(line[dot as usize] == 0, garbage, "{depth} {start} {dot}");
             }
         }
