@@ -19,7 +19,8 @@
 //! 5. A session with a declared device takes all its input here. Its pointer
 //!    goes out in every field as a `Gun` event, for each port that declares
 //!    one and for port 0 of a session with a contact pointer. Light sources
-//!    and typed keys are not sampled yet.
+//!    are not sampled yet.
+//! 6. The declared keys of a device are read in [`keys`], beside its controls.
 //!
 //! # Default bindings
 //!
@@ -36,12 +37,14 @@ use serde::{Deserialize, Serialize};
 use top_host_api::controls::{
     AXES, Axis, ControlKind, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
 };
-use top_host_api::{DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time};
+use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time};
 
 use super::{
     A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
     Triggers, apply_change,
 };
+
+mod keys;
 
 /// Ports looked at for declared devices.
 const PORTS: u32 = 8;
@@ -215,11 +218,12 @@ impl DeclaredBindings {
     }
 }
 
-/// A declared device at the cut of a field.
+/// A device that declares controls, keys or both, at the cut of a field.
 #[derive(Clone, Debug)]
 pub(crate) struct Declared {
     path: DevicePath,
-    controls: &'static DeviceControls,
+    controls: Option<&'static DeviceControls>,
+    keys: Option<&'static DeviceKeys>,
     state: Option<DeviceInput>,
 }
 
@@ -227,10 +231,12 @@ pub(crate) struct Declared {
 /// the units plugged into it.
 pub(crate) fn declared_devices(ports: &dyn PortSet) -> Vec<Declared> {
     fn visit(ports: &dyn PortSet, path: DevicePath, found: &mut Vec<Declared>) {
-        if let Some(controls) = ports.controls(path) {
+        let (controls, keys) = (ports.controls(path), ports.keys(path));
+        if controls.is_some() || keys.is_some() {
             found.push(Declared {
                 path,
                 controls,
+                keys,
                 state: ports.device_state(path),
             });
         }
@@ -268,7 +274,8 @@ fn players(devices: &[Declared]) -> Vec<u8> {
     let mut next = 0;
     let mut players: Vec<u8> = Vec::with_capacity(devices.len());
     for device in devices {
-        let points = device.controls.controls.iter().any(|control| {
+        let controls = device.controls.map_or(&[][..], |device| device.controls);
+        let points = controls.iter().any(|control| {
             matches!(control.kind, ControlKind::Pointer { .. }) || control.hint == Hint::Light
         });
         let held = parent(device.path)
@@ -278,7 +285,7 @@ fn players(devices: &[Declared]) -> Vec<u8> {
             player
         } else if points
             || device.path == DevicePath::CONSOLE
-            || device.controls.controls.is_empty()
+            || controls.is_empty() && device.keys.is_none()
         {
             0
         } else {
@@ -296,12 +303,12 @@ struct Seat {
     player: u8,
     /// The player's keys, by pad button.
     keys: Vec<super::Binding>,
-    /// Pad buttons that a control of the device has.
+    /// Pad buttons that a control or a key of the device has.
     taken: BTreeSet<Button>,
 }
 
 impl Seat {
-    fn new(controls: &DeviceControls, player: u8) -> Self {
+    fn new(controls: &DeviceControls, keys: Option<&DeviceKeys>, player: u8) -> Self {
         let port = [Port::One, Port::Two].get(usize::from(player)).copied();
         Self {
             player,
@@ -313,7 +320,13 @@ impl Seat {
             taken: controls
                 .controls
                 .iter()
-                .filter_map(|control| match control.hint {
+                .map(|control| control.hint)
+                .chain(
+                    keys.into_iter()
+                        .flat_map(|keys| keys.keys)
+                        .map(|key| key.hint),
+                )
+                .filter_map(|hint| match hint {
                     Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)).copied(),
                     _ => None,
                 })
@@ -380,8 +393,13 @@ const fn directions(axis: Axis) -> (Button, Button) {
 }
 
 /// The default sources of every control, in declaration order.
-fn defaults(path: DevicePath, controls: &DeviceControls, player: u8) -> Vec<Vec<HostSource>> {
-    let mut seat = Seat::new(controls, player);
+fn defaults(
+    path: DevicePath,
+    controls: &DeviceControls,
+    keys: Option<&DeviceKeys>,
+    player: u8,
+) -> Vec<Vec<HostSource>> {
+    let mut seat = Seat::new(controls, keys, player);
     let left_stick = controls
         .controls
         .iter()
@@ -601,6 +619,7 @@ struct Line {
 struct Device {
     path: DevicePath,
     controls: &'static DeviceControls,
+    keys: Option<&'static DeviceKeys>,
     player: u8,
     /// The sources of each control, in declaration order.
     lines: Vec<Vec<Line>>,
@@ -615,10 +634,11 @@ struct Device {
 }
 
 impl Device {
-    fn new(seen: &Declared, player: u8) -> Self {
+    fn new(seen: &Declared, controls: &'static DeviceControls, player: u8) -> Self {
         Self {
             path: seen.path,
-            controls: seen.controls,
+            controls,
+            keys: seen.keys,
             player,
             lines: Vec::new(),
             accepted: None,
@@ -628,8 +648,15 @@ impl Device {
         }
     }
 
+    fn is(&self, seen: &Declared, controls: &DeviceControls, player: u8) -> bool {
+        self.path == seen.path
+            && self.controls == controls
+            && self.keys == seen.keys
+            && self.player == player
+    }
+
     fn bind(&mut self, bindings: &DeclaredBindings) {
-        let defaults = defaults(self.path, self.controls, self.player);
+        let defaults = defaults(self.path, self.controls, self.keys, self.player);
         self.lines = self
             .controls
             .controls
@@ -834,11 +861,15 @@ fn turns(lines: &[Line], host: &Host<'_>) -> f64 {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
+    /// The devices with controls.
     devices: Vec<Device>,
+    keys: keys::State,
     bindings: DeclaredBindings,
 }
 
 impl State {
+    /// Whether no device has controls. The session then has an older layout,
+    /// also when a device has keys.
     pub(super) fn is_empty(&self) -> bool {
         self.devices.is_empty()
     }
@@ -849,7 +880,13 @@ impl State {
             for device in &mut self.devices {
                 device.bind(&self.bindings);
             }
+            self.keys.bind(&self.bindings);
         }
+    }
+
+    /// Whether a device has keys.
+    pub(super) fn has_keys(&self) -> bool {
+        !self.keys.is_empty()
     }
 
     /// The machine moved without the player: read its positions again.
@@ -857,30 +894,38 @@ impl State {
         for device in &mut self.devices {
             device.stale = true;
         }
+        self.keys.loaded();
     }
 
     pub(super) fn observe(&mut self, seen: &[Declared]) {
-        let same =
-            self.devices.len() == seen.len()
-                && self.devices.iter().zip(seen).all(|(device, seen)| {
-                    device.path == seen.path && device.controls == seen.controls
-                });
+        let players = players(seen);
+        self.keys.observe(seen, &players, &self.bindings);
+        let seen: Vec<_> = seen
+            .iter()
+            .zip(players)
+            .filter_map(|(seen, player)| Some((seen, seen.controls?, player)))
+            .collect();
+        let same = self.devices.len() == seen.len()
+            && self
+                .devices
+                .iter()
+                .zip(&seen)
+                .all(|(device, &(seen, controls, player))| device.is(seen, controls, player));
         if !same {
             let mut old = std::mem::take(&mut self.devices);
-            for (seen, player) in seen.iter().zip(players(seen)) {
+            for &(seen, controls, player) in &seen {
                 let known = old
                     .iter()
-                    .position(|device| device.path == seen.path && device.controls == seen.controls)
-                    .map(|index| old.swap_remove(index))
-                    .filter(|device| device.player == player);
+                    .position(|device| device.is(seen, controls, player))
+                    .map(|index| old.swap_remove(index));
                 self.devices.push(known.unwrap_or_else(|| {
-                    let mut device = Device::new(seen, player);
+                    let mut device = Device::new(seen, controls, player);
                     device.bind(&self.bindings);
                     device
                 }));
             }
         }
-        for (device, seen) in self.devices.iter_mut().zip(seen) {
+        for (device, (seen, ..)) in self.devices.iter_mut().zip(seen) {
             if device.stale {
                 device.recall(seen.state);
             }

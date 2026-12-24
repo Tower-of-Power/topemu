@@ -1225,8 +1225,51 @@ impl InputProvider for ScriptedInput {
     }
 }
 
-pub struct Input {
+/// The host's provider, and the changes that the present field's poll gave.
+struct Host {
     provider: Box<dyn InputProvider>,
+    changes: Vec<ControlChange>,
+}
+
+impl Host {
+    fn new(provider: impl InputProvider + 'static) -> Self {
+        Self {
+            provider: Box::new(provider),
+            changes: Vec::new(),
+        }
+    }
+
+    fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+        self.provider.poll(field, &mut |next| {
+            self.changes.push(next);
+            change(next);
+        });
+    }
+
+    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
+        self.provider.poll_with_sc_capture(field, &mut |next| {
+            self.changes.push(next);
+            change(next);
+        })
+    }
+}
+
+impl std::ops::Deref for Host {
+    type Target = dyn InputProvider;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.provider
+    }
+}
+
+impl std::ops::DerefMut for Host {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.provider
+    }
+}
+
+pub struct Input {
+    provider: Host,
     bindings: Vec<Binding>,
     pressed: BTreeSet<Control>,
     last_field: Option<u64>,
@@ -1274,7 +1317,7 @@ impl Input {
         layout: Layout,
     ) -> Self {
         Self {
-            provider: Box::new(provider),
+            provider: Host::new(provider),
             bindings,
             pressed: BTreeSet::new(),
             last_field: None,
@@ -1300,7 +1343,7 @@ impl Input {
 
     /// Read the controls from another provider.
     pub(crate) fn set_provider(&mut self, provider: impl InputProvider + 'static) {
-        self.provider = Box::new(provider);
+        self.provider = Host::new(provider);
     }
 
     /// Whether the session reads a whole keyboard matrix.
@@ -1412,7 +1455,6 @@ impl Input {
         self.previous_devices = devices;
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
     pub(crate) fn latch(
         &mut self,
         field: u64,
@@ -1424,6 +1466,24 @@ impl Input {
             return Ok(());
         }
         self.last_field = Some(field);
+        let held = self.declared.has_keys().then(|| self.pressed.clone());
+        self.provider.changes.clear();
+        let result = self.latch_layout(field, cut, devices, &mut push);
+        let Some(held) = held else {
+            return result;
+        };
+        let changes = std::mem::take(&mut self.provider.changes);
+        result.and(self.latch_keys(held, &changes, cut, push))
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
+    fn latch_layout(
+        &mut self,
+        field: u64,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
         self.observe_devices(devices);
         if !self.declared.is_empty() {
             return self.latch_declared(field, cut, push);
