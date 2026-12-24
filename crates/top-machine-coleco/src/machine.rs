@@ -43,6 +43,8 @@ const MODULE_RAM: MemId = MemId {
 
 const VIDEO_INPUT: NonZeroU32 = NonZeroU32::new(timing::VIDEO_INPUT_TICKS).unwrap();
 const AY_TICKS: u64 = timing::AY_INPUT_TICKS as u64;
+// `Psg` divides the shared grid itself; both sides must mean the same clock.
+const _: () = assert!(top_psg::MASTER_TICKS_PER_INPUT == timing::PSG_INPUT_TICKS as u64);
 
 /// Time D7 of a connector stays high after a firing edge: 500 us rounded to
 /// a tick (`single-source`, U-4009).

@@ -10,6 +10,7 @@ use top_coleco::{
     cart::{Cartridge, Standard},
     controller::{Encoder, HandController, KEY_CODES, Pin9Edge, SuperAction},
     memory::FIRMWARE_LEN,
+    profile::FirmwareRole,
     sgm, timing,
 };
 
@@ -51,7 +52,12 @@ fn write_port(machine: &mut Machine, tick: u64, port: u8, value: u8) {
 #[test]
 fn firmware_is_required() {
     let error = Machine::new(Config::default(), None, Cartridge::Empty).err();
-    assert_eq!(error, Some(LaunchError::MissingFirmware));
+    assert_eq!(
+        error,
+        Some(LaunchError::MissingFirmware {
+            role: FirmwareRole::Console
+        })
+    );
 }
 
 #[test]
@@ -193,10 +199,14 @@ fn video_ports_repeat_every_two_addresses() {
 #[test]
 fn every_sound_port_reaches_the_sound_chip() {
     let mut machine = machine(Expansion::None);
+    let mut tick = 0;
     for port in 0xe0..=0xffu8 {
         // Channel 1 attenuation, a new value for each port.
         let attenuation = port & 0x0f;
-        write_port(&mut machine, 0, port, 0x90 | attenuation);
+        write_port(&mut machine, tick, port, 0x90 | attenuation);
+        // The chip takes the byte within its next 32 clocks.
+        tick += 32 * u64::from(timing::PSG_INPUT_TICKS);
+        machine.advance_sound(tick);
         assert_eq!(machine.sound().tone_registers().1[0], attenuation);
     }
 }
@@ -278,7 +288,7 @@ fn module_sound_clock_does_not_depend_on_the_cuts() {
         assert_eq!(whole.module_sound(), cut.module_sound());
         levels.extend(whole.module_sound().map(|output| output.a));
     }
-    assert!(levels.iter().any(|level| *level == 0));
+    assert!(levels.contains(&0));
     assert!(levels.iter().any(|level| *level != 0));
     assert_eq!(400 * 1_237 / u64::from(timing::AY_INPUT_TICKS), 5_497);
 }
