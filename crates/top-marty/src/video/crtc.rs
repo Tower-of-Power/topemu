@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Display controller \[1, sections 7.2 and 7.3]: 32 registers behind ports
 //! `0440h`, `0442h` and `0443h`, its counters, and the display windows of the
-//! two layers (quirks 27-30).
+//! two layers and what each shows on a line (quirks 27-30, 32 and 33).
 //!
 //! The counters restart with each television field, so their position is a
 //! function of the time in the field and of the timing latched at its start.
@@ -9,6 +9,7 @@
 use top_state::{Pod, StateError};
 
 use super::field::Beam;
+use super::layer::{Format, Row, View};
 use crate::clock::{FIELD, LINE, Rate};
 
 /// Width of horizontal sync.
@@ -23,7 +24,20 @@ const VST: usize = 0x08;
 const HDS0: usize = 0x09;
 /// Vertical window of layer 0: start, end. Layer 1 follows.
 const VDS0: usize = 0x0d;
-/// Control register 0. Bit 15 starts the controller.
+/// Start address of layer 0, in units of the view. Layer 1 is four further, as
+/// for the next three.
+const FA0: usize = 0x11;
+/// Clock where the fetch of layer 0 starts.
+const HAJ0: usize = 0x12;
+/// Units that the second field of layer 0 adds.
+const FO0: usize = 0x13;
+/// Units from one line of layer 0 to the next.
+const LO0: usize = 0x14;
+/// Zoom factors less one: horizontal and vertical of layer 0, then of layer 1,
+/// from the lowest four bits.
+const ZOOM: usize = 0x1b;
+/// Control register 0. Bit 15 starts the controller; bits 4 and 5 let the
+/// addresses of a row of layer 0 and 1 carry out of 256 units.
 const CR0: usize = 0x1c;
 /// Control register 1. Bits 1 and 0 select the dot clock.
 const CR1: usize = 0x1d;
@@ -72,6 +86,15 @@ impl Timing {
     }
 }
 
+/// Where the fetch of a layer starts, from the registers `FA` and `HAJ`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Origin {
+    #[id(1)]
+    address: u16,
+    #[id(2)]
+    clock: u16,
+}
+
 /// Place of the counters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
@@ -106,6 +129,9 @@ pub struct Crtc {
     /// Timing of the running field. None until the first start.
     #[id(3)]
     timing: Option<Timing>,
+    /// Fetch starts of the layers in the running field.
+    #[id(4)]
+    origins: [Origin; 2],
 }
 
 impl Crtc {
@@ -122,8 +148,8 @@ impl Crtc {
         }
     }
 
-    /// Write a port.
-    pub fn write(&mut self, port: u16, value: u8) {
+    /// Write a port at `uptime`.
+    pub fn write(&mut self, port: u16, value: u8, uptime: u64) {
         let index = self.selected();
         let mut bytes = self.registers[index].to_le_bytes();
         match port {
@@ -136,6 +162,15 @@ impl Crtc {
             _ => return,
         }
         self.registers[index] = u16::from_le_bytes(bytes);
+        // A layer takes its fetch start until its window opens, and then again
+        // at the next field.
+        for layer in 0..2 {
+            if (index == FA0 + 4 * layer || index == HAJ0 + 4 * layer)
+                && !self.opened(layer, uptime)
+            {
+                self.latch_origin(layer);
+            }
+        }
         // The first start joins the running field. The counters never stop
         // again.
         if index == CR0 && self.started() && self.timing.is_none() {
@@ -161,6 +196,21 @@ impl Crtc {
             clock: (self.registers[CR1] & 3) as u8,
             odd: self.registers[VST] & 1 == 0,
         });
+        self.latch_origin(0);
+        self.latch_origin(1);
+    }
+
+    fn latch_origin(&mut self, layer: usize) {
+        self.origins[layer] = Origin {
+            address: self.registers[FA0 + 4 * layer],
+            clock: self.registers[HAJ0 + 4 * layer],
+        };
+    }
+
+    /// Whether the counters have reached the first line of a layer.
+    fn opened(&self, layer: usize, uptime: u64) -> bool {
+        self.position(uptime)
+            .is_some_and(|place| place.half_line >= self.programmed_window(layer).top)
     }
 
     /// Whether the start bit is set. Without it the picture is blank.
@@ -218,6 +268,41 @@ impl Crtc {
             top: register(VDS0),
             bottom: register(VDS0 + 1),
         }
+    }
+
+    /// What a layer shows on the line that starts at `half_line`, in the second
+    /// field of a picture or not. None outside its window. The owner gives the
+    /// format, which output control selects.
+    #[must_use]
+    pub fn row(
+        &self,
+        layer: usize,
+        (view, format): (View, Format),
+        half_line: u32,
+        second_field: bool,
+    ) -> Option<Row> {
+        let layer = layer & 1;
+        let window = self.window(layer)?;
+        if !(window.top..window.bottom).contains(&half_line) {
+            return None;
+        }
+        let register = |first: usize| u32::from(self.registers[first + 4 * layer]);
+        let zoom = self.registers[ZOOM].to_le_bytes()[layer];
+        let [across, down] = [zoom & 0x0f, zoom >> 4].map(|factor| u32::from(factor) + 1);
+        let line = (half_line - window.top) / 2 / down;
+        let mut address = u32::from(self.origins[layer].address);
+        address = address.wrapping_add(line.wrapping_mul(register(LO0)));
+        if second_field {
+            address = address.wrapping_add(register(FO0));
+        }
+        Row::new(
+            (view, format),
+            (window.left, window.right),
+            u32::from(self.origins[layer].clock),
+            across,
+            address,
+            self.registers[CR0] & 0x10 << layer != 0,
+        )
     }
 
     /// High byte of the status register: vertical windows of layers 1 and 0,
