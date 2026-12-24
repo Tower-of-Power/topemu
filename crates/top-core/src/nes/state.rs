@@ -1583,6 +1583,7 @@ impl FileMachine for NesMachine {
         let version = match epoch {
             PRIOR_FILE_EPOCH_V5 => PRIOR_NESB_VERSION_V5,
             PRIOR_FILE_EPOCH_V6 => PRIOR_NESB_VERSION_V6,
+            PRIOR_FILE_EPOCH_BOARDS => NesMachine::VERSION,
             _ => return None,
         };
         let identity = self.boot_identity.as_ref()?;
@@ -1619,11 +1620,13 @@ pub struct NesBootMedia<'a> {
     pub tape: Option<&'a NesTapeImage>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 19;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 20;
 const PRIOR_FILE_EPOCH_V5: u32 = 17;
 const PRIOR_NESB_VERSION_V5: u16 = 5;
 const PRIOR_FILE_EPOCH_V6: u32 = 18;
 const PRIOR_NESB_VERSION_V6: u16 = 6;
+/// Before the corrections to mappers 45, 112 and 215. The layout is the current one.
+const PRIOR_FILE_EPOCH_BOARDS: u32 = 19;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
@@ -1963,7 +1966,7 @@ impl NesStateExt for System<Nes> {
     ) -> Result<LoadReport, Error> {
         if !matches!(
             file::image_epoch(bytes)?,
-            PRIOR_FILE_EPOCH_V5 | PRIOR_FILE_EPOCH_V6 | BEHAVIOUR_EPOCH
+            PRIOR_FILE_EPOCH_V5 | PRIOR_FILE_EPOCH_V6 | PRIOR_FILE_EPOCH_BOARDS | BEHAVIOUR_EPOCH
         ) {
             return Err(Error::Identity("NES behaviour epoch"));
         }

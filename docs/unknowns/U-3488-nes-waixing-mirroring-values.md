@@ -29,4 +29,4 @@ On a cartridge of each board, write 0 to 3 to `$A000` and record `CIRAM A10` for
 
 ## Current implementation choice
 
-Only bit 0 counts: 0 is vertical and 1 is horizontal mirroring (`crates/top-cart/src/nes/mmc3.rs:271-277`, reached from `crates/top-cart/src/nes/tier2/mmc3_clones.rs:271-274`).
+Only bit 0 counts: 0 is vertical and 1 is horizontal mirroring (`crates/top-cart/src/nes/mmc3.rs:271-277`, reached from `crates/top-cart/src/nes/tier2/mmc3_clones.rs:287-290`).

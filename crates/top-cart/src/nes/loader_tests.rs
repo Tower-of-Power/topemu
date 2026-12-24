@@ -720,6 +720,7 @@ fn unlicensed_unif_board_names_resolve_and_mount() {
         ("UNL-Sachen-8259B", 138, 0),
         ("UNL-Sachen-8259C", 139, 0),
         ("UNL-Sachen-8259D", 137, 0),
+        ("UNL-Sachen-74LS374N", 150, 0),
         ("UNL-8237", 215, 0),
         ("UNL-8237A", 215, 1),
     ] {
