@@ -346,6 +346,27 @@ fn only_a_state_of_the_timeline_loads_during_a_recording() {
     assert_eq!(player.paused_by(), REPRODUCED);
 }
 
+/// The picture and the label of a save are not part of the movie. Either form
+/// of the file goes back to its place.
+#[test]
+fn a_recording_knows_the_file_in_a_save_and_not_its_envelope() {
+    let clock = VirtualClock::default();
+    let mut rig = pattern(&clock);
+    rig.record();
+    rig.run(3);
+    let label = "slot".into();
+    let Reply::State(slot) = rig.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    let file = top_session::slot_file(&slot).unwrap().to_vec();
+    assert_ne!(file, slot);
+    for bytes in [slot, file] {
+        rig.run(2);
+        rig.driver.command(Command::Load(bytes)).unwrap();
+        assert_eq!(rig.driver.movie.status().unwrap().turn, 3);
+    }
+}
+
 #[test]
 fn a_take_over_cuts_the_movie_and_counts_a_rerecord() {
     let clock = VirtualClock::default();

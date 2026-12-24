@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Every save that the driver answers can be listed as a slot (#4130).
+//!
+//! The driver makes that so for any session, so a new family needs no row here.
 use std::num::NonZeroU64;
+
+use top_host_api::{FrameRef, PixelFormat, Ratio};
 
 use super::*;
 use crate::tests::VirtualClock;
-use top_session::{Directory, inspect_slot};
+use top_session::{Directory, SlotInfo, inspect_slot, slot_file, wrap_slot};
 
 fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driver<'_> {
     let (_commands, inbox) = mpsc::channel();
@@ -40,32 +44,50 @@ fn save(driver: &mut Driver<'_>) -> Vec<u8> {
     slot
 }
 
-/// Save after some fields, list the slot and load it again.
+/// Save after some fields, list the slot, and load it in both forms.
 fn assert_listable<S: RuntimeSession + 'static>(family: &str, session: S) {
     let clock = VirtualClock::default();
     let mut driver = driver(&clock, session);
     for _ in 0..3 {
         driver.command(Command::RunField).unwrap();
     }
+    let cut = driver.session.cut();
     let slot = save(&mut driver);
     let mut directory = Directory::new(128);
     let info = inspect_slot(&slot, &mut directory)
         .unwrap_or_else(|error| panic!("{family}: the slot cannot be listed: {error:?}"));
     assert_eq!(info.label, "Level 2", "{family}");
-    let cut = driver.session.cut();
-    driver.command(Command::RunField).unwrap();
-    driver.command(Command::Load(slot)).unwrap();
-    assert_eq!(driver.session.cut(), cut, "{family}");
+    // By the clock: the first field of a console may be a short one.
+    assert!((1..=3).contains(&info.field), "{family}: {}", info.field);
+    let shown = driver.session.restored_picture();
+    let shown = shown.unwrap_or_else(|| panic!("{family} has no picture"));
+    let again = wrap_slot(0, [0; 32], "", Some(shown), &[]).unwrap();
+    let mut directory = Directory::new(128);
+    let expected = inspect_slot(&again, &mut directory).unwrap().thumbnail_rgb;
+    assert!(info.thumbnail_rgb == expected, "{family}: another picture");
+
+    // A file from before the envelope loads too.
+    let plain = slot_file(&slot).unwrap().to_vec();
+    assert!(plain == driver.session.save_user("").unwrap(), "{family}");
+    for file in [slot, plain] {
+        driver.command(Command::RunField).unwrap();
+        assert_ne!(driver.session.cut(), cut, "{family}");
+        driver.command(Command::Load(file)).unwrap();
+        assert_eq!(driver.session.cut(), cut, "{family}");
+    }
 }
 
-#[test]
-fn an_atari_2600_save_can_be_listed() {
+fn atari_2600() -> top_session::A2600Session {
     let mut rom = vec![0xea; 4096];
     rom[..3].copy_from_slice(&[0x4c, 0x00, 0xf0]);
     rom[0xffc..0xffe].copy_from_slice(&0xf000u16.to_le_bytes());
     let settings = top_session::A2600Settings::new(top_core::a2600::Config::default());
-    let session = top_session::A2600Session::new(settings, rom.into(), None, NonZeroU64::MIN);
-    assert_listable("Atari 2600", session.unwrap());
+    top_session::A2600Session::new(settings, rom.into(), None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn an_atari_2600_save_can_be_listed() {
+    assert_listable("Atari 2600", atari_2600());
 }
 
 #[test]
@@ -80,4 +102,92 @@ fn a_nes_save_can_be_listed() {
     let config = top_core::nes::NesConfig::ntsc();
     let session = top_session::NesSession::boot(config, &rom, NonZeroU64::MIN);
     assert_listable("NES", session.unwrap());
+}
+
+/// Its file starts with a magic of its own.
+#[test]
+fn a_virtual_boy_save_can_be_listed() {
+    // A branch to itself at the reset vector.
+    let mut rom = vec![0; 0x400];
+    rom[0x3f0..0x3f2].copy_from_slice(&0x8a00_u16.to_le_bytes());
+    let session = crate::launch::vb::boot(rom.into(), None, []);
+    assert_listable("Virtual Boy", session.unwrap());
+}
+
+#[test]
+fn a_save_that_the_session_can_list_itself_is_not_changed() {
+    let clock = VirtualClock::default();
+    let mut driver = driver(&clock, crate::tests::native(None));
+    driver.command(Command::RunField).unwrap();
+    let slot = save(&mut driver);
+    assert!(slot == driver.session.save_user("Level 2").unwrap());
+    assert!(slot_file(&slot).unwrap() == slot);
+}
+
+#[test]
+fn a_damaged_envelope_is_refused_and_changes_nothing() {
+    let clock = VirtualClock::default();
+    let mut driver = driver(&clock, atari_2600());
+    driver.command(Command::RunField).unwrap();
+    let slot = save(&mut driver);
+    driver.command(Command::RunField).unwrap();
+    let cut = driver.session.cut();
+    let changed = |at: usize| {
+        let mut slot = slot.clone();
+        slot[at] ^= 1;
+        slot
+    };
+    // The version, the label, the session's file and the checksum.
+    let last = slot.len() - 1;
+    let short = [9, 12, 60].map(|length| slot[..length].to_vec());
+    let damaged = [9, 54, last - 100, last].map(changed);
+    for damaged in damaged.into_iter().chain(short) {
+        assert!(inspect_slot(&damaged, &mut Directory::new(128)).is_err());
+        assert!(matches!(
+            driver.command(Command::Load(damaged)),
+            Err(CommandError::Load(GuardError::Load(_)))
+        ));
+        assert_eq!(driver.session.cut(), cut);
+    }
+}
+
+#[test]
+fn a_slot_shows_each_pixel_format_and_black_without_a_picture() {
+    let (width, height) = SlotInfo::THUMBNAIL_SIZE;
+    let square = Ratio {
+        numerator: 1,
+        denominator: NonZeroU64::MIN,
+    };
+    let first = |frame: Option<FrameRef<'_>>| {
+        let slot = wrap_slot(7, [1; 32], "a", frame, b"file").unwrap();
+        assert_eq!(slot_file(&slot).unwrap(), b"file");
+        let mut directory = Directory::new(1);
+        let info = inspect_slot(&slot, &mut directory).unwrap();
+        assert_eq!((info.field, info.content), (7, [1; 32]));
+        assert_eq!(info.thumbnail_rgb.len(), width * height * 3);
+        [
+            info.thumbnail_rgb[0],
+            info.thumbnail_rgb[1],
+            info.thumbnail_rgb[2],
+        ]
+    };
+    let pixel = |pixels: &[u8], format| {
+        let pitch = u32::try_from(pixels.len()).unwrap();
+        first(Some(FrameRef {
+            pixels,
+            width: 1,
+            height: 1,
+            pitch,
+            format,
+            aspect: square,
+            field: None,
+        }))
+    };
+    let wide = 0xff12_3456_u32.to_ne_bytes();
+    assert_eq!(pixel(&wide, PixelFormat::Xrgb8888), [0x12, 0x34, 0x56]);
+    let orange = 0xfbe0_u16.to_ne_bytes();
+    assert_eq!(pixel(&orange, PixelFormat::Rgb565), [255, 125, 0]);
+    let red = 0x7c00_u16.to_ne_bytes();
+    assert_eq!(pixel(&red, PixelFormat::Rgb1555), [255, 0, 0]);
+    assert_eq!(first(None), [0; 3]);
 }

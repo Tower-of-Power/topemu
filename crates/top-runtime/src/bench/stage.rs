@@ -1379,7 +1379,10 @@ impl<'a> Stage<'a> {
             Command::Input(event) => self.seat_input(seat, event)?,
             Command::Save { label } => {
                 let machine = self.machines.get(seat).ok_or_else(unsupported)?;
-                let saved = machine.session.save_user(&label);
+                let session = &mut *machine.session;
+                let saved = session
+                    .save_user(&label)
+                    .and_then(|file| crate::session::listable(session, &label, file));
                 return saved.map(Reply::State).map_err(CommandError::State);
             }
             Command::Load(bytes) => self.seat_load(seat, bytes)?,
@@ -1559,6 +1562,10 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
+        // The log of the bench keeps the session's file, without its envelope.
+        let file = top_session::slot_file(&bytes).map_err(refused)?;
+        let inner = (file.len() != bytes.len()).then(|| file.to_vec());
+        let bytes = inner.unwrap_or(bytes);
         if self.machines.bench.is_none() || matches!(self.status(), BenchStatus::Interrupted(_)) {
             return Err(refused(StateError::Refused));
         }
