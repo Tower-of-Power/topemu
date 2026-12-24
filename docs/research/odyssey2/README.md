@@ -505,7 +505,7 @@ machine names are `odyssey2` (8244), `videopac` (8245), `videopacf` (C52),
 |---|---|---|
 | [`tools/odyssey2_oracle.py`](../../../tools/odyssey2_oracle.py) | one still picture per seed from pseudo-random video registers and character data, with the collision register and the status bits of one frame | `crates/top-i8244/tests/reference_frames.rs` for the chip, `crates/top-machine-odyssey2/tests/reference_board.rs` for the console that runs the program |
 | [`tools/mcs48_oracle.py`](../../../tools/mcs48_oracle.py) | one frame of instructions per seed from pseudo-random programs: PC, A, stack pointer, port latches, internal RAM and machine cycles before each instruction | `crates/top-mcs48/tests/reference_trace.rs` |
-| [`tools/odyssey2_board_oracle.py`](../../../tools/odyssey2_board_oracle.py) | the same records for programs that work the board: port latches, external RAM, video registers, held keys and joysticks, and every cartridge board without a processor of its own, on three consoles | `crates/top-machine-odyssey2/tests/reference_board.rs` |
+| [`tools/odyssey2_board_oracle.py`](../../../tools/odyssey2_board_oracle.py) | the same records for programs that work the board: port latches, external RAM, video registers except those that follow the beam, held keys and joysticks, and the cartridge boards that `top-odyssey2` has, on three consoles | `crates/top-machine-odyssey2/tests/reference_board.rs` |
 
 Each tool describes its file format and its limits. The captures are not
 committed, and the tests are ignored unless they are asked for. The first

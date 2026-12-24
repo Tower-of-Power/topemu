@@ -53,14 +53,15 @@ BOARDS = [
     ("o2_rom", 0x800), ("o2_rom", 0x1000), ("o2_rom", 0x2000),
     ("o2_ktaa", 0xC00), ("o2_ktaa", 0x1800), ("o2_ktaa", 0x3000),
     ("o2_ktaa", 0x1000), ("o2_ktaa", 0x2000), ("o2_ktaa", 0x4000),
-    ("o2_rally", 0x2000), ("o2_rally", 0x4000), ("o2_4in1", 0x1000),
+    ("o2_rally", 0x2000), ("o2_rally", 0x3000), ("o2_rally", 0x4000), ("o2_4in1", 0x1000),
 ]
 # Where the held keys may be: positions 10 and 11 have no key.
 KEYS = [code for code in range(48) if code not in (10, 11)]
 VIDEO_N, RAM_N, COPY = 0x08, 0x10, 0x40
 BEAM = {0xA1, 0xA2, 0xA4, 0xA5}
 BEAM |= {address + 0x10 for address in BEAM}
-# Two frames of a PAL console take 14,300 machine cycles.
+# The keys arrive with the second frame. This takes 20,600 machine cycles, and
+# two frames of a PAL console take 14,300.
 DELAY = [0xBF, 40, 0xBE, 0x00, 0xEE, 0x14, 0xEF, 0x12]
 START = 0x10
 # MOVP A,@A; RET. In the last bytes of each cartridge page.
@@ -133,6 +134,17 @@ class Program:
         return bytes(image), halt
 
 
+def reference_dump(slot, cartridge):
+    """The dump as MAME wants it: the latched board only in powers of two.
+
+    The 12 KiB board has a 4 KiB part that ignores A12 and an 8 KiB part, so
+    16 KiB with the first part twice is the same board.
+    """
+    if slot == "o2_rally" and len(cartridge) == 0x3000:
+        return cartridge[:0x1000] + cartridge
+    return cartridge
+
+
 def software_list(slot, cartridge):
     """A list with the one cartridge, which is how MAME is told its board."""
     size = len(cartridge)
@@ -190,9 +202,11 @@ def capture(mame, seed, work, out):
         (work / "roms" / name).mkdir(parents=True, exist_ok=True)
         (work / "roms" / name / f"charset_{name}.bin").write_bytes(bytes(0x200))
     (work / "roms" / "videopac" / "oracle").mkdir()
-    (work / "roms" / "videopac" / "oracle" / "cart.bin").write_bytes(cartridge)
+    (work / "roms" / "videopac" / "oracle" / "cart.bin").write_bytes(
+        reference_dump(slot, cartridge))
     (work / "hash").mkdir()
-    (work / "hash" / "videopac.xml").write_text(software_list(slot, cartridge))
+    (work / "hash" / "videopac.xml").write_text(software_list(
+        slot, reference_dump(slot, cartridge)))
     trace = work / "cpu.trace"
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env.update(SDL_VIDEODRIVER="dummy", ORACLE_OUT=str(work),

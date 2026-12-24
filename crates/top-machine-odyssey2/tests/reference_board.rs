@@ -122,6 +122,9 @@ fn replay(path: &Path) -> Result<(), String> {
     let cartridge = PROGRAMS + FIRMWARE;
     let trace = cartridge + len;
     let board = board(parts.next().unwrap(), len);
+    if case.len() <= trace || (case.len() - trace) % RECORD != 0 {
+        return Err(format!("{name}: the trace is cut"));
+    }
     let mut machine = Machine::new(
         model,
         firmware(&case[PROGRAMS..cartridge]),
@@ -186,6 +189,12 @@ fn draw(path: &Path) -> Result<(), String> {
     rom.0.copy_from_slice(&case[ROM..SIZE]);
     let mut picture = Picture::new(width);
     let program = PICTURE + picture.dots.len();
+    let height = u16::from_le_bytes([case[SIZE + 2], case[SIZE + 3]]);
+    if height != LAST_PICTURE_LINE + 1 || case.len() != program + FIRMWARE {
+        return Err(format!(
+            "{name}: not a picture of {height} lines and its firmware"
+        ));
+    }
     let mut machine = Machine::new(
         model(name.split('-').next().unwrap()),
         firmware(&case[program..]),
