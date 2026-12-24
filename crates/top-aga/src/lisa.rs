@@ -36,8 +36,7 @@
 //! 6. While `ECSENA` is clear, `BRDRBLNK`, `BRDNTRAN`, `ZDCLKEN`, `BRDSPRT`
 //!    and `EXTBLKEN` have no effect, but a write still stores them
 //!    ([`effective_bplcon3`]). (Official \[2].)
-//! 7. Reset sets `PF2OF` to 3 and both sprite banks to 1, which is what the
-//!    older chipsets do. (Official \[2].)
+//! 7. Reset sets `PF2OF` to 3 and both sprite banks to 1. (Official \[2].)
 //! 8. The delay from a write to the first pixel that shows it is
 //!    `U-4902`.
 //!

@@ -25,7 +25,8 @@
 //! $096  DMACON    all three chips in [1] and the list by name of [2]
 //! $0F8-$0FE       BPL7PTx and BPL8PTx: [2] does not mark them as new, but
 //!                 no earlier chip fetches those planes
-//! $1C4  HBSTRT    [1]: Alice. [2]: both chips, used here ($1C6 also)
+//! $1C4  HBSTRT    [1]: Alice. [2]: both chips by address, Lisa alone by
+//!                 name. Both are used here ($1C6 also)
 //! $1D0-$1DA       reserved in [1]; the names are from [2] ($1E6-$1EE also)
 //! $1FE  no-op     an address without a register in both
 //! ```

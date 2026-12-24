@@ -7,8 +7,8 @@ use crate::blitter::{fill, logic};
 use crate::copper::{Compare, Instruction, move_allowed};
 use crate::counter::{Counter, Edge, LOLDIS, PAL, Totals};
 use crate::lisa::{
-    BPLCON3_RESET, BRDRBLNK, ECSENA, LOCT, Palette, TRANSPARENT, bank, effective_bplcon3,
-    plane_count,
+    BPLCON3_RESET, BPLCON4_RESET, BRDRBLNK, ECSENA, LOCT, Palette, TRANSPARENT, bank,
+    effective_bplcon3, plane_count,
 };
 use crate::regs::{Access, AudioField, Reg, Revision, SpriteField};
 
@@ -215,16 +215,15 @@ fn ntsc_lines_alternate_and_give_the_four_field_pattern() {
         let (clocks, _) = run_field(&mut counter, totals, true);
         *field = (long_field, start, clocks);
     }
-    let lengths = fields.map(|(long, _, clocks)| (long, clocks));
     // 262 lines hold 131 of each length; 263 lines hold one more of the
     // length they begin with.
-    for (long, clocks) in lengths {
-        let base = 131 * (227 + 228);
-        if long {
-            assert!(clocks == base + 227 || clocks == base + 228);
-        } else {
-            assert_eq!(clocks, base);
-        }
+    for (long_field, long_line, clocks) in fields {
+        let extra = match (long_field, long_line) {
+            (false, _) => 0,
+            (true, false) => 227,
+            (true, true) => 228,
+        };
+        assert_eq!(clocks, 131 * (227 + 228) + extra);
     }
     assert_ne!(fields[0].0, fields[1].0);
     // The pattern repeats after four fields and not after two.
@@ -268,6 +267,10 @@ fn position_registers_follow_the_manual() {
     assert_eq!(counter.vposr(Standard::Pal), 0x2300);
     counter.write_vhposw(0x1007);
     assert_eq!((counter.line, counter.clock), (0x10, 7));
+    // The high line bits belong to the other register.
+    counter.line = 0x72C;
+    counter.write_vhposw(0x1007);
+    assert_eq!(counter.line, 0x710);
 }
 
 #[test]
@@ -285,6 +288,7 @@ fn counters_written_past_the_end_run_to_their_width() {
 
 #[test]
 fn lisa_keeps_old_copper_lists_safe() {
+    assert_eq!((BPLCON3_RESET, BPLCON4_RESET), (0x0C00, 0x0011));
     assert_eq!(effective_bplcon3(0, 0xFFFF), 0xFFC8);
     assert_eq!(effective_bplcon3(ECSENA, 0xFFFF), 0xFFFF);
     assert_eq!(effective_bplcon3(0, BPLCON3_RESET | BRDRBLNK), 0x0C00);
