@@ -87,6 +87,7 @@
 //! - `U-4968`: writes next to the DMA slot that uses the register, and the
 //!   lines of the vertical blank strobes.
 //! - `U-4993`: corner cases of the colour modes.
+//! - `U-4994`: corner cases of sprites, collisions and the border.
 //!
 //! # References
 //!
@@ -118,11 +119,13 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod access;
 pub mod beam;
 pub mod blit;
 pub mod blitter;
 pub mod copper;
 pub mod counter;
+pub mod interrupts;
 pub mod joy;
 pub mod late;
 pub mod lisa;

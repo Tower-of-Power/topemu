@@ -4,7 +4,9 @@ use crate::{
     controls::{ExternalRam, Joysticks, Key, Keyboard, stick},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{Clock, Firmware, Model, VideoStandard},
+    voice::{VOICE_INTERNAL_LEN, VoiceBoard, VoiceRoms, t0},
 };
+use top_sp0256::Sp0256;
 
 /// Every enable of port 1 inactive.
 const IDLE: u8 = p1::KEYBOARD_N | p1::VIDEO_N | p1::RAM_N;
@@ -266,4 +268,91 @@ fn latch_takes_writes_outside_the_ram() {
     assert!(!Board::Latched.loads_latch(selected | p1::RAM_N, 0x80));
     assert!(!Board::Latched.loads_latch(selected | p1::COPY, 0x80));
     assert!(!Board::Standard.loads_latch(selected, 0x80));
+}
+
+/// Only the RAM selected, which opens the strobe of the slot.
+const VOICE: u8 = p1::VIDEO_N | p1::KEYBOARD_N;
+
+#[test]
+fn the_voice_takes_phrases_outside_the_reset() {
+    let mut board = VoiceBoard::POWER_ON;
+    let mut speech = Sp0256::COLD;
+    for (port1, address) in [
+        (VOICE | p1::RAM_N, 0x85),
+        (VOICE | p1::COPY, 0x85),
+        (VOICE, 0x7f),
+    ] {
+        board.write(&mut speech, port1, address, 0x20);
+        assert!(!t0(&speech), "{port1:02x} {address:02x}");
+    }
+    // The first address of the strobe, with the video chip selected too.
+    board.write(&mut speech, VOICE & !p1::VIDEO_N, 0x80, 0x20);
+    assert!(t0(&speech));
+    board.write(&mut speech, VOICE, 0x86, 0x00);
+    assert!(board.held() && !t0(&speech) && speech.standby());
+    board.write(&mut speech, VOICE, 0x86, 0xff);
+    assert!(!board.held() && speech.standby());
+    board.write(&mut speech, VOICE, 0x86, 0xff);
+    assert!(t0(&speech));
+    assert!(board.validate().is_ok());
+}
+
+#[test]
+fn a_phrase_can_jump_to_the_speech_roms_outside_the_processor() {
+    // Instructions as the stream sends them, first bit lowest: the page
+    // register, the jump with address bits 11 to 8, address bits 7 to 0.
+    // Branch addresses arrive highest bit first.
+    let page = |page: u8| (page << 4).reverse_bits();
+    let jump = 0xe0;
+    let mut internal = [0; VOICE_INTERNAL_LEN];
+    internal[0x0a..0x0d].copy_from_slice(&[page(4), jump, 0x12_u8.reverse_bits()]);
+    internal[0x0e..0x11].copy_from_slice(&[page(8), jump, 0x34_u8.reverse_bits()]);
+    // A loud tone for one period, and the end of the phrase. Opcode 7 loads
+    // the amplitude and the period.
+    let mut module = [0; 0x20];
+    module[0x12..0x15].copy_from_slice(&[0x71, 0x3f, 0x00]);
+    let mut cartridge = [0; 0x40];
+    cartridge[0x34..0x37].copy_from_slice(&[0x71, 0x3f, 0x00]);
+    for (address, base) in [(0x85, 0x4012), (0x87, 0x8034)] {
+        let mut board = VoiceBoard::POWER_ON;
+        let mut speech = Sp0256::COLD;
+        board.write(&mut speech, VOICE, address, 0x20);
+        let roms = VoiceRoms {
+            internal: &internal,
+            module: &module,
+            cartridge: &cartridge,
+        };
+        assert!(!speech.ready());
+        let first = board.sample(&mut speech, roms);
+        assert!(speech.ready() && !speech.standby());
+        assert_ne!(first, 0);
+        let reached = board.position().address;
+        assert!((base..base + 4).contains(&reached), "{reached:04x}");
+        for _ in 0..200 {
+            board.sample(&mut speech, roms);
+        }
+        assert!(speech.standby());
+        assert_eq!(board.sample(&mut speech, roms), 0);
+    }
+}
+
+#[test]
+fn an_empty_speech_address_reads_zero() {
+    let roms = VoiceRoms {
+        internal: &[1; VOICE_INTERNAL_LEN],
+        module: &[2; 4],
+        cartridge: &[],
+    };
+    for (address, byte) in [
+        (0x0fff, 0),
+        (0x1000, 1),
+        (0x17ff, 1),
+        (0x1800, 0),
+        (0x4003, 2),
+        (0x4004, 0),
+        (0x8000, 0),
+        (0xffff, 0),
+    ] {
+        assert_eq!(roms.byte(address), byte, "{address:04x}");
+    }
 }

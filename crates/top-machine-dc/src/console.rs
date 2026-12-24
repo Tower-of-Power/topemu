@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The board with its memories, as the processor's bus reaches it.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use top_dc::board::{Board, Memories};
+use top_dc::{ConsoleProfile, graphics, map};
+use top_gdrom::{GdRom, Identity};
+use top_holly::bus_dma::Channel;
+use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
+use top_holly::render::Duration;
+use top_maple::Controller;
+use top_pvr2::series::{Canvas, Series, collect};
+use top_sh7750::chip::{BURST, External, Owed};
+use top_time::DcTimebase;
+
+use crate::schedule::{self, Schedule};
+
+/// Channel of the processor's DMA controller that feeds the tile accelerator.
+pub const TA_CHANNEL: usize = 2;
+/// Tiles that are drawn before their pixels are stored. The result does not
+/// depend on it.
+const CANVASES: usize = 4;
+
+pub struct Memory {
+    pub boot: Box<[u8]>,
+    pub flash: Box<[u8]>,
+    pub main: Box<[u8]>,
+    pub texture: Box<[u8]>,
+    pub sound: Box<[u8]>,
+}
+
+impl Memory {
+    pub fn lend(&mut self) -> Memories<'_> {
+        Memories {
+            boot: &self.boot,
+            flash: &mut self.flash,
+            main: &mut self.main,
+            texture: &mut self.texture,
+            sound: &mut self.sound,
+        }
+    }
+}
+
+/// Everything but the processor.
+pub struct Console {
+    pub board: Board,
+    pub memory: Memory,
+    pub profile: ConsoleProfile,
+    pub ports: [Option<Controller>; 4],
+    pub schedule: Schedule,
+    /// The tick of the running part.
+    pub now: u64,
+    /// The running part has used a device or an on-chip register, so the
+    /// schedule and the lines have to be looked at again.
+    pub touched: bool,
+    /// Sound samples that the host has not taken yet.
+    pub audio: Vec<[i16; 2]>,
+    /// Work space of the renderer: its input and its tiles.
+    frozen: Vec<u8>,
+    canvases: Vec<Canvas>,
+}
+
+/// A drive without a disc, at power on.
+pub fn drive() -> GdRom {
+    GdRom::new(Identity::BLANK, None)
+}
+
+impl Console {
+    pub fn new(profile: ConsoleProfile, memory: Memory) -> Self {
+        Self {
+            board: Board::power_on(drive()),
+            memory,
+            profile,
+            ports: [None; 4],
+            schedule: Schedule::power_on(),
+            now: 0,
+            touched: false,
+            audio: Vec::new(),
+            frozen: Vec::new(),
+            canvases: Vec::new(),
+        }
+    }
+
+    /// Ticks of a pixel clock.
+    pub fn pixel(&self) -> u64 {
+        if FbRCtrl(self.board.core.read(FB_R_CTRL)).vclk_undivided() {
+            DcTimebase::VIDEO_CLOCK
+        } else {
+            2 * DcTimebase::VIDEO_CLOCK
+        }
+    }
+
+    /// Gives the parts that count without events their time up to `tick`.
+    pub fn settle(&mut self, tick: u64) {
+        self.board.now = schedule::nanoseconds(tick);
+        let schedule = &mut self.schedule;
+        let cycles = schedule::crystal_cycles(tick);
+        self.board.clock.run(cycles - schedule.crystal);
+        schedule.crystal = cycles;
+        let pixel = self.pixel();
+        let pixels = (tick - self.schedule.raster) / pixel;
+        if pixels > 0 {
+            self.schedule.raster += pixels * pixel;
+            self.board.raster(clocks(pixels));
+        }
+        let render = tick / schedule::BUS;
+        let passed = render - self.schedule.render;
+        if passed > 0 {
+            self.schedule.render = render;
+            self.board.render(clocks(passed));
+        }
+    }
+
+    /// Counts the clocks of the on-chip modules up to `tick` as given.
+    pub fn owed_at(&mut self, tick: u64) -> Owed {
+        let given = &mut self.schedule.on_chip;
+        let mut owed = [0; 3];
+        for (n, period) in [schedule::CORE, schedule::BUS, schedule::MODULE]
+            .into_iter()
+            .enumerate()
+        {
+            let all = tick / period;
+            owed[n] = clocks(all - given[n]);
+            given[n] = all;
+        }
+        let [core, bus, peripheral] = owed;
+        Owed {
+            core,
+            bus,
+            peripheral,
+        }
+    }
+
+    /// An access to `address` begins (crate quirk 2).
+    fn reach(&mut self, address: u32) {
+        let plain = match address >> 26 {
+            1 | 3 => true,
+            // While the drive's DMA runs, the ROM raises an error.
+            0 => address < map::BOOT_ROM_LEN && !self.board.bus_dma.busy(Channel::Drive),
+            _ => false,
+        };
+        if !plain {
+            self.settle(self.now);
+            self.touched = true;
+        }
+    }
+
+    /// The render that `STARTRENDER` asked for (crate quirk 6).
+    pub fn start_render(&mut self) {
+        let input = graphics::snapshot(&self.board.core, &self.memory.texture);
+        let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
+        let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
+        if !self.board.start_render(Duration {
+            isp: end,
+            tsp: end,
+            video: end,
+        }) {
+            return;
+        }
+        self.frozen.clear();
+        self.frozen.extend_from_slice(&self.memory.texture);
+        self.canvases.resize_with(CANVASES, Canvas::default);
+        let input = graphics::snapshot(&self.board.core, &self.frozen);
+        let mut series = Series::new(&input.registers);
+        loop {
+            let tiles = series.deal(&input, &mut self.canvases);
+            if tiles.is_empty() {
+                break;
+            }
+            for tile in &mut *tiles {
+                tile.draw(&input);
+            }
+            collect(&input, tiles, &mut self.memory.texture);
+        }
+    }
+}
+
+/// A number of clocks between two events. Something happens at every sound
+/// sample, so it is small.
+fn clocks(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+impl External for Console {
+    fn read8(&mut self, address: u32) -> u8 {
+        self.reach(address);
+        self.board.read8(address, &mut self.memory.lend())
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        self.reach(address);
+        self.board.read16(address, &mut self.memory.lend())
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        self.reach(address);
+        self.board.read32(address, &mut self.memory.lend())
+    }
+
+    fn read_burst(&mut self, address: u32) -> [u8; BURST] {
+        self.reach(address);
+        self.board.read_burst(address, &mut self.memory.lend())
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        self.reach(address);
+        self.board.write8(address, value, &mut self.memory.lend());
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        self.reach(address);
+        self.board.write16(address, value, &mut self.memory.lend());
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        self.reach(address);
+        self.board.write32(address, value, &mut self.memory.lend());
+    }
+
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
+        self.reach(address);
+        self.board
+            .write_burst(address, data, &mut self.memory.lend());
+    }
+
+    fn device_write(&mut self, channel: usize, data: &[u8]) {
+        self.touched = true;
+        if channel != TA_CHANNEL {
+            return;
+        }
+        self.schedule.demanded = false;
+        if let Ok(unit) = data.try_into() {
+            self.board.channel_2_unit(unit, &mut self.memory.lend());
+        }
+    }
+
+    fn owed(&mut self) -> Owed {
+        self.touched = true;
+        self.owed_at(self.now)
+    }
+}
