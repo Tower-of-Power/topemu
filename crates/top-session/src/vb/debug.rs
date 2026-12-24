@@ -8,7 +8,7 @@
 //!   other spaces are single memories, counted from zero, and their rules
 //!   hold wherever the memory answers.
 //! - **Breakpoints** stop before the instruction. **Watchpoints** stop one
-//!   processor clock after the access; the machine reports nothing before one.
+//!   processor clock after the access; there is no event before one.
 //!   A word is two accesses of 16 bits, and each has its own value. Conditions,
 //!   counts and marks are refused.
 //! - **Registers** are those that the instruction to come will find
@@ -280,7 +280,8 @@ impl Trigger {
                 (kind == filter.kind
                     && (filter.lanes == 0 || filter.lanes & lanes != 0)
                     && filter.value.is_none_or(|want| want == value)
-                    && (0..bytes).any(|byte| window.covers(&filter.addresses, addr + byte)))
+                    && (0..bytes)
+                        .any(|byte| window.covers(&filter.addresses, addr.wrapping_add(byte))))
                 .then_some(StopDetail::Access {
                     space: filter.space,
                     address: window.offset(addr),
@@ -859,7 +860,7 @@ impl Probe for VbSession {
         let address = window.address(address, out.len())?;
         let parts = self.machine().parts();
         for (at, byte) in (0..).zip(out) {
-            *byte = parts.read_byte(address + at);
+            *byte = parts.read_byte(address.wrapping_add(at));
         }
         Ok(())
     }

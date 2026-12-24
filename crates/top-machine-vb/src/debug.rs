@@ -6,9 +6,9 @@
 //! The processor is master [`CPU`]. Every event is dated at the processor
 //! clock of its phase:
 //!
-//! - `InsnEnd` when an instruction retires, right after the observer gets the
-//!   kernel's record of a retired V810 instruction, which carries the name of
-//!   the PC-FX.
+//! - `InsnEnd` when an instruction retires. Right before it, the observer gets
+//!   the kernel's record of a retired V810 instruction, which is named after the
+//!   PC-FX.
 //! - `Insn` before the first fetch of an instruction. A stop comes before it.
 //! - An application on the resource [`EXCEPTION`] when an exception or an
 //!   interrupt enters its handler, or stops the processor for good. `addr`
@@ -24,7 +24,8 @@
 //! the crate header), and the last thing an instruction does takes no time. So
 //! the results of an instruction that ends exactly at the cut are not in the
 //! registers yet. [`Machine::settled_cpu`] has them, and it is what a
-//! debugger shows and edits.
+//! debugger shows and edits. The save of a fatal exception takes bus time, so
+//! at a cut inside it the registers are those from before the end.
 
 use alloc::vec::Vec;
 
@@ -143,8 +144,8 @@ const fn kind(beat: &Beat) -> CycleKind {
 
 impl Machine {
     /// The processor with everything done that takes no time and that it
-    /// owes at this clock: the end of the instruction before, and the entry
-    /// of an exception. The machine goes on in the same way from either.
+    /// owes at this clock: the end of the instruction before, the progress of
+    /// a bit string, and the entry of an exception. The machine goes on in the same way from either.
     #[must_use]
     pub fn settled_cpu(&self) -> NvcCpu {
         let mut cpu = self.cpu.clone();
@@ -152,7 +153,7 @@ impl Machine {
             let mut next = cpu.clone();
             next.set_interrupts(self.interrupt_lines());
             match next.advance(&Wiring) {
-                Event::Retired(_) | Event::Exception(_) => cpu = next,
+                Event::Retired(_) | Event::StringProgress | Event::Exception(_) => cpu = next,
                 _ => return cpu,
             }
         }

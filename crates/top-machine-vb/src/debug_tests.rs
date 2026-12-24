@@ -7,16 +7,21 @@ use top_bus::{
     Apply, CycleKind, Event, Observer, PcfxRetirement, ProbeEvent,
     av::{FrameSink, PcmBatch, PixelCode, Retain, Span, ViewId},
 };
+use top_cart::vb::Pak;
 use top_core::{
     Flow, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, System, TableKind,
     run::StopWorkspace,
 };
 use top_state::StateError;
 use top_time::Time;
+use top_v810::Event as V810Event;
 
 use crate::{
-    CLOCK, VirtualBoy, VirtualBoyExt, button,
+    CLOCK, VirtualBoy, VirtualBoyExt,
+    bus::PAK_RAM,
+    button,
     debug::EXCEPTION,
+    machine::Machine,
     run_tests::{hash, power_on, run_to},
 };
 
@@ -397,4 +402,36 @@ fn only_memory_can_be_edited_and_all_of_it_or_none() {
         assert_eq!(refused, Err(StateError::InvalidScalar), "{address:#x}");
     }
     assert_eq!(hash(&mut system), before);
+}
+
+/// A bit string gives its registers new values before it ends.
+#[test]
+fn the_settled_processor_has_the_progress_of_a_bit_string() {
+    const LENGTH: usize = 28;
+    let program: [u16; 10] = [
+        0xbfa0, 0x0500, // MOVHI 0x0500, r0, r29: to work RAM
+        0xbfc0, 0x0700, // MOVHI 0x0700, r0, r30: from the ROM
+        0xa380, 96, // MOVEA 96, r0, r28
+        0x4340, 0x4360, // MOV 0, r26 and MOV 0, r27
+        0x7c0b, // MOVBSU
+        0x8a00, // BR to itself
+    ];
+    let reset: [u16; 3] = [0xbfe0, 0x0700, 0x181f]; // MOVHI 0x0700, r0, r31; JMP [r31]
+    let mut rom = vec![0; 0x400].into_boxed_slice();
+    for (start, code) in [(0, &program[..]), (0x3f0, &reset)] {
+        for (pair, word) in rom[start..].chunks_exact_mut(2).zip(code) {
+            pair.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    let mut machine = Machine::new(Pak::new(rom, None, PAK_RAM).unwrap());
+    let mut left = Vec::new();
+    for _ in 0..5_000 {
+        let before = machine.cpu().registers()[LENGTH];
+        let settled = machine.settled_cpu().registers()[LENGTH];
+        if machine.step(&mut ()) == V810Event::StringProgress {
+            assert_eq!(settled, machine.cpu().registers()[LENGTH]);
+            left.push([before, settled]);
+        }
+    }
+    assert_eq!(left, [[96, 64], [64, 32], [32, 0]]);
 }
