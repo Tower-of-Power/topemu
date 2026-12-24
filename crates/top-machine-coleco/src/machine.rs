@@ -44,9 +44,16 @@ const MODULE_RAM: MemId = MemId {
 const VIDEO_INPUT: NonZeroU32 = NonZeroU32::new(timing::VIDEO_INPUT_TICKS).unwrap();
 const AY_TICKS: u64 = timing::AY_INPUT_TICKS as u64;
 
-/// Length of the encoder interrupt pulse in ticks. **Placeholder**: one
-/// video line, pending U-4009. The reference emulator's value replaces it.
-pub const ONE_SHOT_TICKS: u64 = timing::LINE_TICKS as u64;
+/// Time D7 of a connector stays high after a firing edge: 500 us rounded to
+/// a tick (`single-source`, U-4009).
+pub const ONE_SHOT_TICKS: u64 = 80_540;
+
+/// Length of the interrupt pulse of a firing edge: 11 us rounded to a tick
+/// (`single-source`, U-4009).
+pub const INT_PULSE_TICKS: u64 = 1_772;
+
+/// What the processor samples when nothing drives the data bus (note 4).
+const UNDRIVEN: u8 = 0xff;
 
 /// Processor configuration of this board: NMOS Z80A at a third of the video
 /// input, on the shared 161,079,525 Hz grid.
@@ -91,10 +98,10 @@ pub struct Machine {
     ay_phase: u64,
     /// Tick up to which both sound chips have run.
     sound_reached: u64,
-    /// Tick at which each connector's one-shot pulse ends.
+    /// Tick at which D7 of each connector falls again.
     one_shot_until: [u64; 2],
-    /// Last byte driven on the data bus, for undriven reads.
-    bus: u8,
+    /// Tick at which each connector releases the interrupt line.
+    int_until: [u64; 2],
 }
 
 impl Machine {
@@ -137,7 +144,7 @@ impl Machine {
             ay_phase: 0,
             sound_reached: 0,
             one_shot_until: [0; 2],
-            bus: 0xff,
+            int_until: [0; 2],
         })
     }
 
@@ -206,12 +213,11 @@ impl Machine {
             }
             Region::Cartridge(address) => self.cartridge.access(address, Access::Read, true),
         };
-        self.settle(driven)
+        driven.unwrap_or(UNDRIVEN)
     }
 
     /// Memory write cycle at an address.
     pub fn write_memory(&mut self, address: u16, value: u8) {
-        self.bus = value;
         let state = self.module.as_ref().map(SuperGameModule::state);
         match memory::decode(address, state) {
             Region::Firmware(_) | Region::Expansion(_) => {}
@@ -255,10 +261,10 @@ impl Machine {
             PortRead::Controller(connector) => {
                 let lines = self.bay.lines(connector, self.mode);
                 let pulse = tick < self.one_shot_until[connector.index()];
-                Some(lines.byte(!pulse))
+                Some(lines.byte(pulse))
             }
         };
-        Ok(self.settle(driven))
+        Ok(driven.unwrap_or(UNDRIVEN))
     }
 
     /// Port write cycle at a tick. `emit` receives the video chip's output
@@ -275,7 +281,6 @@ impl Machine {
         value: u8,
         emit: impl FnMut(ti::Event),
     ) -> Result<(), ti::Error> {
-        self.bus = value;
         match io::decode_write(port) {
             PortWrite::Expansion => {
                 let request = self
@@ -355,23 +360,24 @@ impl Machine {
     /// note 3).
     #[must_use]
     pub const fn int_asserted(&self, tick: u64) -> bool {
-        tick < self.one_shot_until[0] || tick < self.one_shot_until[1]
+        tick < self.int_until[0] || tick < self.int_until[1]
+    }
+
+    /// Turn the encoder on one connector by one quadrature step at a tick.
+    /// A connector whose unit has no encoder ignores it.
+    pub const fn turn(&mut self, connector: ControllerPort, forward: bool, tick: u64) {
+        if let Some(encoder) = self.bay.encoder_mut(connector) {
+            let edge = encoder.step(forward);
+            self.encoder_edge(connector, edge, tick);
+        }
     }
 
     /// Report an encoder edge on one connector at a tick. A falling edge
-    /// fires that connector's one-shot (placeholder polarity, U-4009).
+    /// fires that connector's one-shot; an edge while it runs restarts it.
     pub const fn encoder_edge(&mut self, connector: ControllerPort, edge: Pin9Edge, tick: u64) {
         if matches!(edge, Pin9Edge::Falling) {
             self.one_shot_until[connector.index()] = tick.saturating_add(ONE_SHOT_TICKS);
+            self.int_until[connector.index()] = tick.saturating_add(INT_PULSE_TICKS);
         }
-    }
-
-    /// Resolve a read: a driven byte replaces the bus latch, an undriven
-    /// read returns it (crate note 4).
-    const fn settle(&mut self, driven: Option<u8>) -> u8 {
-        if let Some(value) = driven {
-            self.bus = value;
-        }
-        self.bus
     }
 }
