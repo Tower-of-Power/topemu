@@ -337,12 +337,24 @@ fn input_at_a_cut_is_there_for_the_events_of_that_clock() {
     }
     assert!(on_time > 0, "a cut on the clock of the read");
     let mut system = boot(&program, None);
-    let fifth = Panel {
-        buttons: 0x10,
+    let none = Panel {
+        buttons: 0x20,
         ..panel
     };
-    assert!(system.channelf_set_panel(fifth).is_err());
+    assert!(system.channelf_set_panel(none).is_err());
     assert_eq!(system.machine().panel(), Panel::default());
+
+    // Reset acts when it goes down, not while it is held.
+    let held = Panel {
+        buttons: button::RESET,
+        ..Panel::default()
+    };
+    system.channelf_set_panel(held).unwrap();
+    assert!(system.machine().board().state().reset);
+    run_to(&mut system, 40);
+    assert!(!system.machine().board().state().reset);
+    system.channelf_set_panel(held).unwrap();
+    assert!(!system.machine().board().state().reset);
 }
 
 /// The clock of the first event that makes `done` true, from `clock` on.

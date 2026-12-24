@@ -104,6 +104,7 @@ mod embedded;
 mod error;
 pub(crate) use embedded::{EmbeddedCue, FileRange};
 mod family;
+mod gdi;
 mod import;
 mod mdplus;
 mod model;

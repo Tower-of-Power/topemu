@@ -15,7 +15,7 @@ The vertical video register counts half-lines. The *Video Interface* page of the
 
 ## Current code path
 
-`crates/top-n64/src/scan.rs` compares line numbers without the field bit, so both fields start at the same line number. Nothing tells the host yet which field is the upper one. If the lines of field 1 start half a line later, as their half-line numbers say, field 1 is the lower one.
+`crates/top-n64/src/scan.rs` compares line numbers without the field bit, so both fields start at the same line number. `crates/top-machine-n64/src/output.rs` calls field 0 the upper one for the host. If the lines of field 1 start half a line later, as their half-line numbers say, field 1 is the lower one.
 
 ## How to settle
 

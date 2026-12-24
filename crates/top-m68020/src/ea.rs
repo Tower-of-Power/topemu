@@ -26,6 +26,19 @@
 //! The indexed modes are followed by an extension word, decoded in
 //! [`crate::ext`]; with the full format they also cover the base
 //! displacement and memory indirect modes of the 68020.
+//!
+//! Address calculation of the 68000 modes and of the brief extension
+//! word is in this module. Displacements are sign-extended to 32 bits.
+//! A word index is sign-extended; a long index is used as-is; the scale
+//! is 1, 2, 4 or 8. `(An)+` and `-(An)` step by the operand size, except
+//! that a byte access through `A7` steps by two. The program-counter
+//! value of a PC-relative mode is the address of the extension word.
+//! Absolute short sign-extends the 16-bit address. (Official \[2]
+//! sections 2.2.3 to 2.2.7, 2.2.11, 2.2.12 and 2.2.16 to 2.2.18.)
+//!
+//! The EC020 drives only `A23..A0`. Calculation keeps all 32 bits; the
+//! bus unit masks the address when it opens a transfer. (Official \[1]
+//! section 3.3.)
 
 /// An effective-address mode. The payload is the register number.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,4 +205,53 @@ impl Size {
             Self::Long => 0x8000_0000,
         }
     }
+}
+
+/// A resolved effective address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effective {
+    /// The operand is `Dn`.
+    DataRegister(u8),
+    /// The operand is `An`.
+    AddressRegister(u8),
+    /// The operand is in memory at this 32-bit address.
+    Memory(u32),
+    /// The operand is immediate data, already masked to the size.
+    Immediate(u32),
+}
+
+/// Bytes by which `(An)+` or `-(An)` steps. A byte access through the
+/// stack pointer steps by two. (Official \[2] sections 2.2.4 and 2.2.5.)
+#[must_use]
+pub const fn step_bytes(register: u8, size: Size) -> u32 {
+    if register == 7 && matches!(size, Size::Byte) {
+        2
+    } else {
+        size.bytes()
+    }
+}
+
+/// Sign-extends a 16-bit displacement or absolute short address.
+#[must_use]
+pub const fn sign_extend_word(word: u16) -> u32 {
+    let [high, low] = word.to_be_bytes();
+    let fill = if high & 0x80 != 0 { 0xFF } else { 0 };
+    u32::from_be_bytes([fill, fill, high, low])
+}
+
+/// The scaled index of a brief extension word.
+#[must_use]
+pub fn scaled_index(index: crate::ext::Index, registers: &crate::state::Registers) -> u32 {
+    let raw = if index.address {
+        registers.a[usize::from(index.register)]
+    } else {
+        registers.d[usize::from(index.register)]
+    };
+    let value = if index.long {
+        raw
+    } else {
+        let [_, _, high, low] = raw.to_be_bytes();
+        sign_extend_word(u16::from_be_bytes([high, low]))
+    };
+    value.wrapping_shl(u32::from(index.scale))
 }
