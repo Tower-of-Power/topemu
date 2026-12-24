@@ -386,14 +386,17 @@ mod tests {
     fn a_step_into_another_block_leaves_the_first() {
         let mut bench = Bench::new();
         bench.wave.fill(0x80);
+        let mut frames = 0;
         // Almost 32 bytes a frame, from the end of block 14 on.
         bench.channel(0, 0, 0, 0xffff, 0, 0xef);
         bench.chip.write_register(SILENCE, 0xfe);
-        for blocks in [&[][..], &[14], &[14, 15]] {
-            while bench.left.len() < blocks.len() {
+        // The ends of the two blocks are 256 and 4352 bytes away.
+        for (frame, blocks) in [(8, &[][..]), (9, &[14]), (136, &[14]), (137, &[14, 15])] {
+            while frames < frame {
                 bench.frame();
+                frames += 1;
             }
-            assert_eq!(bench.left, blocks);
+            assert_eq!(bench.left, blocks, "{frame}");
         }
         assert!(bench.address(0) < 0x20 << 11);
         // Every channel reports for itself.
