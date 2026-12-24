@@ -15,6 +15,6 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **What the references say** — Nothing states it. Native software runs under a 32-bit DOS extender, which makes protected mode certain and paging likely. The console's devices sit below 16 MB while the computers' sit above 2 GB, so the system software must hide the difference somewhere.
 
-**How it could be settled** — The feature census described in section 3.2 of the research note: counters in the exact interpreter over the system ROM, the boot paths and a sample of titles.
+**How it could be settled** — The interpreter now has the counters described in section 3.2 of the research note behind the `census` feature. The system ROM, boot paths and a sample of titles still need to be run.
 
 **Current implementation choice** — The processor implements every feature in the end; the census only orders the tickets.

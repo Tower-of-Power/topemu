@@ -236,6 +236,8 @@ pub struct Port<'a, B: Bus> {
     clock: u32,
     waits: u32,
     locked: bool,
+    #[cfg(feature = "census")]
+    census: Option<&'a mut crate::census::Census>,
 }
 
 impl<'a, B: Bus> Port<'a, B> {
@@ -246,6 +248,24 @@ impl<'a, B: Bus> Port<'a, B> {
             clock: 0,
             waits: 0,
             locked: false,
+            #[cfg(feature = "census")]
+            census: None,
+        }
+    }
+
+    /// Start an instruction and record its activity in the supplied census.
+    #[cfg(feature = "census")]
+    pub const fn counted(bus: &'a mut B, census: &'a mut crate::census::Census) -> Self {
+        Self {
+            census: Some(census),
+            ..Self::new(bus)
+        }
+    }
+
+    #[cfg(feature = "census")]
+    pub(crate) fn note<'n>(&mut self, note: impl FnOnce() -> crate::census::Note<'n>) {
+        if let Some(census) = self.census.as_deref_mut() {
+            census.record(note());
         }
     }
 

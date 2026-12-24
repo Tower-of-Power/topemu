@@ -34,6 +34,8 @@ use super::{Checked, Effect, Execution, Exit, Step};
 use crate::access::{Fault, Port};
 use crate::bus::Bus;
 use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::{Far, Note};
 use crate::decode::Instruction;
 use crate::descriptor::{Descriptor, Kind};
 use crate::exception::{Exception, gate_error};
@@ -52,6 +54,8 @@ pub(crate) struct Call {
     pub software: bool,
     /// The program did not cause it.
     pub external: bool,
+    #[cfg(feature = "census")]
+    pub instruction: Option<Instruction>,
 }
 
 /// Deliver an event through the interrupt table of protected mode. Any result
@@ -73,7 +77,12 @@ pub(crate) fn call<B: Bus>(
     match execution.gate(call) {
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
-        Err(Exit::Interrupt { vector, next }) => Step::Interrupt { vector, next },
+        Err(Exit::Interrupt { vector, next }) => Step::Interrupt {
+            vector,
+            next,
+            #[cfg(feature = "census")]
+            instruction: Instruction::NONE,
+        },
         Err(Exit::Missing(feature)) => Step::Missing(feature),
     }
 }
@@ -156,6 +165,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         self.switch_level(level, code, segment, stack.pointer);
         self.registers.eip = gate.offset;
         self.registers.eflags &= !cleared;
+        #[cfg(feature = "census")]
+        self.port.note(|| {
+            let kind = if matches!(descriptor.kind(), Kind::InterruptGate { .. }) {
+                Far::InterruptGate
+            } else {
+                Far::TrapGate
+            };
+            Note::Far(kind, inner)
+        });
         Ok(())
     }
 

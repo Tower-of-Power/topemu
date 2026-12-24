@@ -15,7 +15,10 @@ fn calls(code: &[u8], vector: u8) {
     b.r.eflags |= OF;
     let before = b.r;
     let next = START + code.len() as u32;
-    assert_eq!(b.step(), Step::Interrupt { vector, next });
+    assert!(
+        matches!(b.step(), Step::Interrupt { vector: v, next: n, .. }
+        if (v, n) == (vector, next))
+    );
     assert_eq!((b.r, b.ram.accesses), (before, 0));
 }
 
