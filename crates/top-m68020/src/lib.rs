@@ -24,8 +24,9 @@
 //! The programming model and cache are in [`state`], the first-word
 //! decoder in [`decode`], the second words in [`second`], the indexed
 //! extension words in [`ext`], the exception vectors and frames in
-//! [`exception`], address calculation in [`ea`], the bus unit in [`bus`]
-//! and the saved continuation in [`cpu`]. The machine calls
+//! [`exception`], address calculation in [`ea`], the bus unit in [`bus`],
+//! the saved continuation in [`cpu`] and the fields later steps save in
+//! [`pending`]. The machine calls
 //! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
 //! never receives a read or write callback. Instruction families and the
 //! published timing tables are later tickets. There is no shared bus

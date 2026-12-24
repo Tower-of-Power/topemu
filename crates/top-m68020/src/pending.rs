@@ -2,8 +2,9 @@
 //! Saved state that later steps need and that a cut must keep.
 //!
 //! These fields are unused until the step named on each one. They are
-//! saved now so the first identity row of `Cpu` is already the long-lived
-//! layout. (ADR-0057 section 5.)
+//! saved now so C-16, C-18, C-21 and C-13 do not have to widen `Cpu`
+//! after the first identity row. Later steps may still add fields of
+//! their own. (ADR-0057 section 5.)
 
 use top_state::pod_struct;
 
@@ -54,8 +55,9 @@ pub struct Pending {
     pub instruction_address: u32,
     /// C-16 and C-18: vector contents assembled so far.
     pub vector_data: u32,
-    /// C-21: overlap clocks still owed after a write.
-    pub pending_clocks: u8,
+    /// C-21: overlap clocks still owed after a write. A Chip RAM write
+    /// can be denied for many colour clocks, so the count is 32 bits.
+    pub pending_clocks: u32,
     /// C-13: second operand address of `CAS2`.
     pub cas2_address: u32,
     /// C-13: compare value of `CAS`, or the first compare of `CAS2`.
@@ -82,7 +84,7 @@ pod_struct!(Pending {
     11 => saved_pc: u32,
     12 => instruction_address: u32,
     13 => vector_data: u32,
-    14 => pending_clocks: u8,
+    14 => pending_clocks: u32,
     15 => cas2_address: u32,
     16 => cas_compare: u32,
     17 => cas2_compare: u32,
