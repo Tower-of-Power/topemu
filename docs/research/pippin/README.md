@@ -139,7 +139,7 @@ a mode register set and the filter.
 | Item | Value | Confidence |
 |---|---|---|
 | Controller bus | Apple Desktop Bus on a console-specific connector; two ports | `secondary` \[R1] |
-| Standard controller | "AppleJack": direction pad, trackball (a relative pointing device), face and shoulder buttons. A wireless version exists | `secondary` \[R1]; button count and the ADB handler ID and register layout are U-5066 |
+| Standard controller | "AppleJack": direction pad, trackball (a relative pointing device), face and shoulder buttons. A wireless version exists | `secondary` \[R1]; 18 switch numbers (`official`), 13 of them with a known switch (`reference`); address, handler ID and packet in `crates/top-machine-pippin/src/applejack.rs`, open details in U-5066 |
 | Other ADB devices | Keyboard and mouse work as on a Macintosh; several titles expect a keyboard or accept one | `recalled` |
 | ADB transceiver | The Cuda microcontroller, reached through a VIA shift register and three handshake lines | `recalled` \[R5] |
 | Serial | Two ports on an SCC (8530 family); one is GeoPort-capable and carries the modem (14.4 kbit/s, later 33.6 kbit/s) | `secondary` \[R1]; chip `recalled` |
