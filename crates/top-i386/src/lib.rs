@@ -504,6 +504,7 @@
 
 pub mod access;
 mod bus;
+pub mod census;
 mod cpu;
 pub mod decode;
 pub mod descriptor;
@@ -519,6 +520,7 @@ pub mod translate;
 
 pub use access::{Fault, Intent, Port, Span};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+pub use census::Feature;
 pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use disasm::{Line, disassemble};

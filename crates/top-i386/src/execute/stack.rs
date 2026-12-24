@@ -39,7 +39,7 @@
 
 use top_x86::Width;
 
-use super::{Checked, Effect, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 use crate::decode::Place;
@@ -52,10 +52,10 @@ impl<B: Bus> Execution<'_, '_, B> {
         let i = self.instruction;
         match (i.map, i.opcode) {
             (Map::One, 0x06 | 0x0e | 0x16 | 0x1e) => {
-                self.push_selector(Seg::from_field(i.opcode >> 3).ok_or(Exit::Missing)?)?;
+                self.push_selector(Seg::from_field(i.opcode >> 3).ok_or(UNKNOWN)?)?;
             }
             (Map::One, 0x07 | 0x17 | 0x1f) => {
-                self.pop_selector(Seg::from_field(i.opcode >> 3).ok_or(Exit::Missing)?)?;
+                self.pop_selector(Seg::from_field(i.opcode >> 3).ok_or(UNKNOWN)?)?;
             }
             (Map::Two, 0xa0) => self.push_selector(Seg::Fs)?,
             (Map::Two, 0xa1) => self.pop_selector(Seg::Fs)?,
@@ -79,7 +79,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 let source = self.place(self.operand(), Intent::Read)?;
                 self.push_from(source)?;
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -137,7 +137,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 gpr[gpr::ESP] = self.joined_stack_pointer(after);
                 self.locate(address.segment, address.offset(&gpr), width, Intent::Write)?
             }
-            (None, None) => return Err(Exit::Missing),
+            (None, None) => return Err(UNKNOWN),
         };
         match destination {
             Target::Memory(_) => {

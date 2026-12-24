@@ -31,9 +31,10 @@
 
 use top_x86::Width;
 
-use super::{Checked, Execution, Exit};
+use super::{Checked, Execution, Exit, UNKNOWN};
 use crate::access::Fault;
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Mode, Seg, Segment};
@@ -122,7 +123,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             Mode::Protected if seg != Seg::Cs => {
                 self.tables(|this| this.protected_segment(seg, Selector(selector)))
             }
-            Mode::Protected | Mode::Virtual8086 => Err(Exit::Missing),
+            Mode::Protected => Err(UNKNOWN),
+            Mode::Virtual8086 => Err(Exit::Missing(Feature::Virtual8086)),
         }
     }
 

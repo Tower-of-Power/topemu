@@ -71,6 +71,7 @@ use top_x86::Width;
 
 use crate::access::{Fault, Port};
 use crate::bus::{Bus, Purpose};
+use crate::census::Feature;
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
@@ -124,7 +125,7 @@ pub enum Event {
     /// Nothing: the processor waits for a reset or a non-maskable interrupt.
     Shutdown,
     /// The next thing to do is not implemented. No register changed.
-    Missing,
+    Missing(Feature),
 }
 
 /// The processor.
@@ -189,7 +190,7 @@ impl Cpu {
         }
         if interrupt && self.hold == Hold::None && self.registers.flag(IF) {
             if self.registers.mode() == Mode::Virtual8086 {
-                return Event::Missing;
+                return Event::Missing(Feature::Virtual8086);
             }
             let vector = port.acknowledge();
             return self.deliver(port, self.external(vector));
@@ -209,7 +210,7 @@ impl Cpu {
                 let in_nmi = self.in_nmi;
                 self.in_nmi &= effect != Effect::EndNmi;
                 let event = self.deliver(port, fault_call(fault, before.eip));
-                if event == Event::Missing {
+                if matches!(event, Event::Missing(_)) {
                     // `POPA` changes registers before it faults.
                     self.registers = before;
                     self.in_nmi = in_nmi;
@@ -228,7 +229,7 @@ impl Cpu {
                     },
                 );
             }
-            Step::Missing => return Event::Missing,
+            Step::Missing(feature) => return Event::Missing(feature),
         }
         self.hold = match effect {
             Effect::HoldAll => Hold::All,
@@ -249,7 +250,7 @@ impl Cpu {
 
     fn single_step<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let event = self.deliver(port, self.external(Exception::Debug.vector()));
-        if event != Event::Missing {
+        if !matches!(event, Event::Missing(_)) {
             self.trap = false;
             self.registers.dr6 |= DR6_BS;
         }
@@ -258,7 +259,7 @@ impl Cpu {
 
     fn non_maskable<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
         let event = self.deliver(port, self.external(Exception::Nmi.vector()));
-        if event != Event::Missing {
+        if !matches!(event, Event::Missing(_)) {
             self.nmi = false;
             self.in_nmi = true;
         }
@@ -281,7 +282,7 @@ impl Cpu {
         let event = match self.registers.mode() {
             Mode::Real => self.deliver_real(port, &call),
             Mode::Protected => self.deliver_protected(port, call),
-            Mode::Virtual8086 => Event::Missing,
+            Mode::Virtual8086 => Event::Missing(Feature::Virtual8086),
         };
         match event {
             Event::Interrupt(_) => self.activity = Activity::Running,
@@ -321,7 +322,8 @@ impl Cpu {
                     return Event::Interrupt(call.vector);
                 }
                 Step::Fault(fault) => fault,
-                _ => return Event::Missing,
+                Step::Missing(feature) => return Event::Missing(feature),
+                Step::Interrupt { .. } => return Event::Missing(Feature::Instruction),
             };
             let first = call.fault.map(|fault| fault.exception);
             let fault = match first.map_or(Outcome::Serial, |e| e.followed_by(second.exception)) {

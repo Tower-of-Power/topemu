@@ -333,7 +333,7 @@ fn a_task_switch_is_still_missing() {
         let mut b = transfer(true, GATE, 0, CODE_SEGMENT);
         b.gate(ENTRY, TARGET, 0, kind, 0);
         let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
+        assert_eq!(b.step(), Step::Missing(Feature::TaskSwitch));
         assert_eq!(b.r, before);
     }
 }

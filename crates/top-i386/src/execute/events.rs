@@ -17,9 +17,10 @@
 
 use top_x86::OF;
 
-use super::{Checked, Effect, Execution, Exit, require};
+use super::{Checked, Effect, Execution, Exit, UNKNOWN, require};
 use crate::access::Fault;
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::exception::Exception;
 use crate::regs::{IF, Mode, NT, RF, Seg, merge_flags, popf_writable};
 
@@ -48,7 +49,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.effect = Effect::HoldMaskable;
                 }
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -78,7 +79,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             Mode::Real => self.real_return()?,
             // The return to another task is part of the task switch.
             Mode::Protected if !self.registers.flag(NT) => self.far_return(true)?,
-            _ => return Err(Exit::Missing),
+            Mode::Protected => return Err(Exit::Missing(Feature::TaskSwitch)),
+            Mode::Virtual8086 => return Err(Exit::Missing(Feature::Virtual8086)),
         }
         Ok(())
     }

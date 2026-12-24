@@ -559,34 +559,43 @@ fn a_frame_wraps_between_slots() {
 
 #[test]
 fn what_is_still_missing_changes_nothing() {
-    let missing = |mut m: Machine| {
+    let missing = |mut m: Machine, feature| {
         let before = m.b.r;
         let memory = m.b.ram.bytes.clone();
-        assert_eq!(m.step(), Event::Missing);
+        assert_eq!(m.step(), Event::Missing(feature));
         assert_eq!(m.b.r, before);
         assert_eq!(m.b.ram.bytes, memory);
     };
     // A task gate.
     let mut m = Machine::new(&[0xcd, LINE], 0);
     m.gate(LINE, 0x85);
-    missing(m);
+    missing(m, Feature::TaskSwitch);
     // The same for the fault of POPA, which has loaded registers.
     let mut m = Machine::new(&[0x61], 0);
     m.gate(12, 0x85);
     m.b.r.gpr[gpr::ESP] = 0xfff1;
     m.b.r.gpr[gpr::EDI] = 0x7777;
-    missing(m);
+    missing(m, Feature::TaskSwitch);
     // A return to another task, and one to virtual 8086 mode.
     let mut m = Machine::new(&[0xcf], 0);
     m.b.r.eflags |= NT;
-    missing(m);
+    missing(m, Feature::TaskSwitch);
     let mut m = Machine::new(&[0x66, 0xcf], 0);
     m.b.poke(STACK, 0x1008, VM, Width::Dword);
-    missing(m);
+    missing(m, Feature::Virtual8086);
+    // Debug and test registers.
+    for (opcode, feature) in [
+        (0x21, Feature::DebugRegisters),
+        (0x23, Feature::DebugRegisters),
+        (0x24, Feature::TestRegisters),
+        (0x26, Feature::TestRegisters),
+    ] {
+        missing(Machine::new(&[0x0f, opcode, 0xf8], 0), feature);
+    }
     // Virtual 8086 mode itself. The request stays on its line.
     let mut m = Machine::new(&[0xcd, LINE], 3);
     m.b.r.eflags |= VM | IOPL | IF;
     m.b.r.load_real(Seg::Ds, DATA);
     m.line = true;
-    missing(m);
+    missing(m, Feature::Virtual8086);
 }

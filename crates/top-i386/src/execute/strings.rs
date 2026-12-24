@@ -59,9 +59,10 @@
 
 use top_x86::{Width, ZF, sub};
 
-use super::{Checked, Effect, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::decode::Repeat;
 use crate::regs::{DF, Mode, Seg, gpr};
 
@@ -93,7 +94,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             0xa4 | 0xaa | 0xac => self.string_move(operation, width, address_width)?,
             0xa6 | 0xae => self.string_compare(operation, width, address_width)?,
             0x6c | 0x6e => self.string_io(operation, width, address_width)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
 
         let delta = if self.registers.flag(DF) {
@@ -175,8 +176,10 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn check_port_permission(&self) -> Checked<()> {
         match self.registers.mode() {
-            Mode::Virtual8086 => Err(Exit::Missing),
-            Mode::Protected if self.registers.cpl() > self.registers.iopl() => Err(Exit::Missing),
+            Mode::Virtual8086 => Err(Exit::Missing(Feature::Virtual8086)),
+            Mode::Protected if self.registers.cpl() > self.registers.iopl() => {
+                Err(Exit::Missing(Feature::PortBitmap))
+            }
             _ => Ok(()),
         }
     }

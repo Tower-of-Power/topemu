@@ -534,12 +534,12 @@ fn port_permission_applies_to_scalar_and_string_io() {
         b.r.gpr[gpr::ECX] = 1;
         b.r.gpr[gpr::EDX] = PORT as u32;
         let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
+        assert_eq!(b.step(), Step::Missing(Feature::PortBitmap));
         assert_eq!(b.r, before);
 
         b.r.eflags |= IOPL | VM;
         let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
+        assert_eq!(b.step(), Step::Missing(Feature::Virtual8086));
         assert_eq!(b.r, before);
         assert_eq!(b.ram.accesses, 0);
 

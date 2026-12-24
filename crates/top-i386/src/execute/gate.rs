@@ -33,6 +33,7 @@ use super::far::{Stack, check, enter, width};
 use super::{Checked, Effect, Execution, Exit, Step};
 use crate::access::{Fault, Port};
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::decode::Instruction;
 use crate::descriptor::{Descriptor, Kind};
 use crate::exception::{Exception, gate_error};
@@ -72,21 +73,22 @@ pub(crate) fn call<B: Bus>(
     match execution.gate(call) {
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
-        Err(_) => Step::Missing,
+        Err(Exit::Interrupt { vector, next }) => Step::Interrupt { vector, next },
+        Err(Exit::Missing(feature)) => Step::Missing(feature),
     }
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
     fn gate(&mut self, call: &Call) -> Checked<()> {
         if self.registers.mode() != Mode::Protected {
-            return Err(Exit::Missing);
+            return Err(Exit::Missing(Feature::Virtual8086));
         }
         let level = self.registers.cpl();
         let descriptor = self.gate_entry(call)?;
         let (wide, cleared) = match descriptor.kind() {
             Kind::InterruptGate { wide } => (wide, IF | TF | NT),
             Kind::TrapGate { wide } => (wide, TF | NT),
-            _ => return Err(Exit::Missing),
+            _ => return Err(Exit::Missing(Feature::TaskSwitch)),
         };
         let size = width(wide);
         let gate = descriptor.gate();

@@ -57,6 +57,7 @@ use super::segment::{ACCESSED, names};
 use super::{Checked, Execution, Exit, Target};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
+use crate::census::Feature;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Seg, Segment, VM, gpr};
@@ -158,7 +159,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.same_level(code, gate.offset, width(wide), call)
                 }
             }
-            Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing),
+            Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing(Feature::TaskSwitch)),
             _ => Err(names(Exception::GeneralProtection, selector)),
         }
     }
@@ -353,7 +354,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let flags = flags.map(|slot| self.load(slot, size));
         let old_level = self.registers.cpl();
         if old_level == 0 && flags.is_some_and(|image| image & VM != 0) {
-            return Err(Exit::Missing);
+            return Err(Exit::Missing(Feature::Virtual8086));
         }
         let flags = flags.map(|image| self.returned_flags(image));
         let level = selector.rpl();
