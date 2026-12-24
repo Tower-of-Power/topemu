@@ -16,7 +16,8 @@ use alloc::boxed::Box;
 use crate::CdMedia;
 
 /// Discs of one title, in the order the title numbers them.
-#[derive(Clone)]
+/// The default set is empty: no disc present.
+#[derive(Clone, Default)]
 pub struct DiscSet(Box<[CdMedia]>);
 
 impl DiscSet {

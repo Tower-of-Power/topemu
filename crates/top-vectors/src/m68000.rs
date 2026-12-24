@@ -5,7 +5,10 @@ use top_m68000::{
 };
 use top_time::{ClockDef, DomainId, Ratio};
 
-use crate::{M68000Registers, Registers as VectorRegisters, RigInputs, Vector, VectorMaster};
+use crate::{
+    M68000Registers, Registers as VectorRegisters, RigInputs, RowKind, Trace, TransactionRow,
+    Vector, VectorMaster,
+};
 
 impl VectorMaster for M68000 {
     fn from_vector(vector: &Vector) -> Result<(Self, Scalars), &'static str> {
@@ -19,8 +22,12 @@ impl VectorMaster for M68000 {
     }
 }
 
-/// The MC68000's vectors also run on the SCC68070 profile.
+/// The MC68000's vectors also run on the SCC68070 profile, for their results.
+/// Leave out those of [`differs_on_scc68070`]. A CD-i board has 24 address bits.
 impl VectorMaster for Cpu<Scc68070> {
+    const RESULTS_ONLY: bool = true;
+    const ADDRESS_MASK: u32 = 0x00ff_ffff;
+
     fn from_vector(vector: &Vector) -> Result<(Self, Scc68070Scalars), &'static str> {
         load(vector).map(|(cpu, seed)| (cpu, seed.into()))
     }
@@ -30,6 +37,30 @@ impl VectorMaster for Cpu<Scc68070> {
     fn registers(&self) -> VectorRegisters {
         registers(self)
     }
+}
+
+/// Whether an MC68000 vector ends in another state on the SCC68070: `RTE`, and
+/// everything that enters an exception, because the frames differ. An entry is a
+/// longword read from the vector table followed by a fetch at its value.
+#[must_use]
+pub fn differs_on_scc68070(vector: &Vector) -> bool {
+    const RTE: u16 = 0x4e73;
+    let (VectorRegisters::M68000(initial), Trace::M68000(rows)) = (&vector.initial, &vector.trace)
+    else {
+        return false;
+    };
+    let entry = |rows: &[TransactionRow]| {
+        let [high, low, fetch] = rows else {
+            return false;
+        };
+        rows.iter().all(|row| row.kind == RowKind::Read)
+            && (high.signals.function_code, high.addr % 4) == (5, 0)
+            && high.addr < 0x400
+            && (low.signals.function_code, low.addr) == (5, high.addr + 2)
+            && fetch.signals.function_code == 6
+            && fetch.addr == (high.data << 16 | low.data) & 0x00ff_fffe
+    };
+    initial.ird == RTE || rows.windows(3).any(entry)
 }
 
 fn load<P: Profile>(vector: &Vector) -> Result<(Cpu<P>, Scalars), &'static str> {

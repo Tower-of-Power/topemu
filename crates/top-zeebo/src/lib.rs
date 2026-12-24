@@ -42,8 +42,8 @@
 //! # Known unknowns
 //!
 //! U-5401 (core revision), U-5402 (clock chain), U-5430 (frame post), U-5431
-//! (rasterisation rules), U-5440 (audio synthesis), U-5451 (system software identities),
-//! U-5470 (motion controller). None blocks this crate: every value here is either sourced
+//! (rasterisation rules), U-5434 and U-5435 (scaled posts), U-5440 (audio synthesis), U-5451
+//! (system software identities), U-5470 (motion controller). None blocks this crate: every value here is either sourced
 //! or marked as a model.
 //!
 //! # References

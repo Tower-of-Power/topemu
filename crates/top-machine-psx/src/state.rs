@@ -2,14 +2,17 @@
 //! Saved state: launch identity, one scalar instance per unit on the paths
 //! of ADR-0053 §3, and their validation (crate note 12).
 
+use alloc::{sync::Arc, vec::Vec};
+
 use sha2::{Digest, Sha256};
+use top_disc::{CdMedia, DiscSet, DiscType, Lid};
 use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
     ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
     MemoryCard, MemoryControl, SerialPort, Timers, dma,
 };
-use top_psx_cdc::{Cdc, Controller, ControllerState};
+use top_psx_cdc::{Cdc, Controller, ControllerState, DriveState};
 use top_psx_gpu::Gpu;
 use top_psx_spu::Spu;
 use top_r3000::Cpu;
@@ -32,7 +35,7 @@ use crate::{
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
 const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, empty drive, two memory card slots";
+const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, CD drive, two memory card slots";
 /// Memory starts at zero.
 const POWER: PowerOn = PowerOn {
     seed: 0,
@@ -57,17 +60,19 @@ const LONGEST_WINDOW: u32 = 128;
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     profile: ConsoleProfile,
-    firmware: Medium,
+    /// The firmware, then the discs in the order of the set.
+    media: Arc<[Medium]>,
     tables: u64,
     fingerprint: [u8; 16],
 }
 
 impl Parameters {
-    pub(crate) fn new(profile: ConsoleProfile, firmware: &[u8]) -> Self {
-        let firmware = Medium {
+    pub(crate) fn new(profile: ConsoleProfile, firmware: &[u8], discs: &DiscSet) -> Self {
+        let mut media = Vec::from([Medium {
             hash: Sha256::digest(firmware).into(),
             len: firmware.len() as u64,
-        };
+        }]);
+        media.extend(discs.discs().iter().map(disc_medium));
         let tables = Machine::resource_table().fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -79,13 +84,16 @@ impl Parameters {
         hash.update(POWER.seed.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        hash.update(firmware.hash);
-        hash.update(firmware.len.to_be_bytes());
+        hash.update((media.len() as u64).to_be_bytes());
+        for medium in &media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             profile,
-            firmware,
+            media: media.into(),
             tables,
             fingerprint,
         }
@@ -100,14 +108,16 @@ impl Parameters {
     }
 
     /// A copy that outlives a mutable borrow of the machine.
-    pub(crate) const fn detached(&self) -> Self {
+    pub(crate) fn detached(&self) -> Self {
         Self {
-            firmware: Medium {
-                hash: self.firmware.hash,
-                len: self.firmware.len,
-            },
+            media: Arc::clone(&self.media),
             ..*self
         }
+    }
+
+    /// Discs in the set of this launch.
+    fn discs(&self) -> usize {
+        self.media.len() - 1
     }
 
     /// Passes the launch identity to the state file codec.
@@ -130,8 +140,38 @@ impl Parameters {
                     bytes: &self.tables.to_be_bytes(),
                 },
             ],
-            manifest: core::slice::from_ref(&self.firmware),
+            manifest: &self.media,
         })
+    }
+}
+
+/// What the machine sees of a disc: its contents, its table of contents and
+/// what is known of the lead-in.
+fn disc_medium(disc: &CdMedia) -> Medium {
+    let mut hash = Sha256::new();
+    hash.update(b"PlayStation disc");
+    hash.update(disc.media_digest());
+    let lead_in = disc.lead_in();
+    let kind = lead_in.disc_type.map(DiscType::to_byte);
+    hash.update([u8::from(kind.is_some()), kind.unwrap_or(0)]);
+    hash.update([u8::from(lead_in.wobble.is_some())]);
+    hash.update(lead_in.wobble.unwrap_or_default());
+    hash.update([disc.tracks().len() as u8]);
+    for (index, track) in disc.tracks().iter().enumerate() {
+        hash.update(track.start.to_be_bytes());
+        hash.update(track.index_one.to_be_bytes());
+        hash.update([u8::from(track.data), disc.control(index).unwrap_or(0)]);
+    }
+    let sessions = disc.layout().map_or(&[][..], |layout| layout.sessions());
+    hash.update([sessions.len() as u8]);
+    for session in sessions {
+        hash.update([session.first_track, session.last_track]);
+        hash.update(session.start.to_be_bytes());
+        hash.update(session.lead_out.to_be_bytes());
+    }
+    Medium {
+        hash: hash.finalize().into(),
+        len: u64::from(disc.lead_out()),
     }
 }
 
@@ -184,6 +224,15 @@ struct DiscScalars {
 }
 
 #[derive(Clone, Copy, Pod)]
+struct DriveScalars {
+    #[id(1)]
+    drive: DriveState,
+    /// The position in the set of the disc under the lid.
+    #[id(2)]
+    disc: Option<u8>,
+}
+
+#[derive(Clone, Copy, Pod)]
 struct FrontScalars {
     #[id(1)]
     port: ControllerPort,
@@ -222,6 +271,8 @@ pub struct Scalars {
     serial: SerialPort,
     #[id(14)]
     sound: Sound,
+    #[id(15)]
+    drive: DriveScalars,
 }
 
 macro_rules! instances {
@@ -238,7 +289,8 @@ macro_rules! instances {
         $visit!(mdec, top_mdec::Snapshot, [1, 2, 0, 0], *b"PXMD", 1_u16);
         $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 1_u16);
         $visit!(spu, top_psx_spu::State, [3, 0, 0, 0], *b"PXSP", 1_u16);
-        $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 1_u16);
+        $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 3_u16);
+        $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);
         $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 1_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
         $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
@@ -268,6 +320,7 @@ impl Machine {
         let board = &self.board;
         let [pad_one, pad_two] = board.front.pads();
         let [card_one, card_two] = board.front.cards();
+        let (controller, drive) = board.drive.state();
         Scalars {
             board: BoardScalars {
                 model: model(&self.params.profile),
@@ -290,7 +343,7 @@ impl Machine {
             spu: *board.spu.state(),
             disc: DiscScalars {
                 host: board.cdc.snapshot(),
-                controller: *board.drive.state(),
+                controller: *controller,
             },
             front: FrontScalars {
                 port: board.controller,
@@ -302,6 +355,10 @@ impl Machine {
             card_two,
             serial: board.serial,
             sound: board.sound,
+            drive: DriveScalars {
+                drive: *drive,
+                disc: board.lid.disc(),
+            },
         }
     }
 }
@@ -326,7 +383,7 @@ impl Chips {
             gpu: Gpu::new(generation(profile)),
             spu: Spu::new(),
             cdc: Cdc::new(),
-            drive: Controller::new(identity(profile)),
+            drive: Controller::new(identity(profile), false),
         };
         chips.cpu.restore(&s.cpu)?;
         chips.geometry.restore(s.geometry)?;
@@ -334,7 +391,7 @@ impl Chips {
         chips.gpu.restore(s.gpu)?;
         chips.spu.restore(&s.spu)?;
         chips.cdc.restore(s.disc.host)?;
-        chips.drive.restore(&s.disc.controller)?;
+        chips.drive.restore(&s.disc.controller, &s.drive.drive)?;
         Ok(chips)
     }
 }
@@ -366,6 +423,11 @@ impl Stateful for Machine {
         board.spu = chips.spu;
         board.cdc = chips.cdc;
         board.drive = chips.drive;
+        let open = board.drive.is_open();
+        let Some(lid) = Lid::from_parts(&board.discs, open, s.drive.disc) else {
+            unreachable!("the kernel validates a state before it loads it");
+        };
+        board.lid = lid;
         board.clock = s.board.clock;
         board.open = s.board.open;
         board.window = s.board.window;
@@ -395,6 +457,7 @@ impl Stateful for Machine {
         };
         if s.board.model == model(&params.profile)
             && s.board.open >> dma::CHANNELS == 0
+            && s.drive.disc.is_none_or(|disc| usize::from(disc) < params.discs())
             && s.board.window <= LONGEST_WINDOW
             && s.board.stopped < LONGEST_STOP
             && s.board.next_window <= LONGEST_WINDOW
@@ -428,6 +491,7 @@ impl Stateful for Machine {
         f(&self.board.scratchpad);
         f(self.board.video_memory.block());
         f(self.board.sound_memory.block());
+        f(self.board.sectors.block());
         for card in &self.board.card_memory {
             f(card.block());
         }
@@ -438,6 +502,7 @@ impl Stateful for Machine {
         f(&mut self.board.scratchpad);
         f(self.board.video_memory.block_mut());
         f(self.board.sound_memory.block_mut());
+        f(self.board.sectors.block_mut());
         for card in &mut self.board.card_memory {
             f(card.block_mut());
         }

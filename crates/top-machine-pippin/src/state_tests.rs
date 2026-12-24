@@ -5,13 +5,19 @@ use alloc::{format, vec::Vec};
 use top_pippin::video::Timing;
 use top_ppc::Size;
 
+use top_time::civil::CivilTime;
+
 use super::*;
-use crate::tests::Program;
+use crate::{Launch, tests::Program};
 
 fn machine(module_mib: usize, first: u8) -> Machine {
     let mut rom = Program::new().image();
     rom[0] = first;
-    Machine::new(Model::Atmark, module_mib, rom).unwrap()
+    Machine::new(Launch {
+        module_mib,
+        ..Launch::new(Model::Atmark, rom, CivilTime::Y2000)
+    })
+    .unwrap()
 }
 
 #[test]
@@ -51,6 +57,8 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"PNVD"),
             ([2, 1, 0, 0], *b"PNCK"),
             ([3, 0, 0, 0], *b"PNIO"),
+            ([5, 0, 0, 0], *b"PNVI"),
+            ([5, 1, 0, 0], *b"PNCU"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -145,8 +153,11 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    assert_eq!(check(CORE, |s| s.board.clock = 1), Ok(()));
-    assert!(check(1, |s| s.board.clock = 1).is_err());
+    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at) = (1, CORE);
+    assert_eq!(check(CORE, ahead), Ok(()));
+    // The VIA and the Cuda have run to the cut.
+    assert!(check(CORE, |s| s.board.clock = 1).is_err());
+    assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
 }
 

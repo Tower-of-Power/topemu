@@ -21,6 +21,9 @@ pub enum Reach {
     Video,
     /// The colour table, which the raster reads at the end of each line.
     ColourTable,
+    /// The VIA and the Cuda behind it. Both run to the position of the
+    /// access, with the raster, whose clock the Cuda can change.
+    Via,
     /// A unit that is decoded and not modelled, by the name of its error.
     Refused(&'static str),
 }
@@ -47,7 +50,7 @@ pub const fn reach(unit: Unit) -> Reach {
         }
         Unit::Audio => Reach::Refused("Pippin audio codec is not modelled"),
         Unit::Floppy => Reach::Refused("Pippin floppy controller is not modelled"),
-        Unit::Via => Reach::Refused("Pippin VIA is not modelled"),
+        Unit::Via => Reach::Via,
         Unit::ChipSelect(_) => Reach::Refused("Pippin I/O chip select is not modelled"),
     }
 }
@@ -90,6 +93,10 @@ impl Refusal {
                 Reach::Refused(name) => name,
                 Reach::Bridge => "Pippin host bridge does not answer DMA in this model",
                 Reach::IoController => "Pippin I/O controller register is not modelled",
+                Reach::Via => match master {
+                    Master::Processor => "Pippin VIA answers single bytes only in this model",
+                    Master::Channel(_) => "Pippin VIA does not answer DMA in this model",
+                },
                 Reach::Video | Reach::ColourTable => match master {
                     Master::Processor => PICTURE_REGISTER,
                     Master::Channel(_) => {
