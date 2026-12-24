@@ -23,9 +23,14 @@
 //! 4. **Return**: the `RPL` of the popped selector is the level to return to,
 //!    never a more privileged one. An outer level has its stack pointer above
 //!    the parameters; the operand of `RET` releases them on both stacks. Data
-//!    segments that the outer level may not use become null.
+//!    segments that the outer level may not use become null; the test looks at
+//!    the loaded segment, not at the table again (`inferred`). The slot of the
+//!    offset is checked before the selector, although the listing of `RET` has
+//!    it later: only an expand-down stack can show the difference.
 //! 5. **Stack pointer**: a stack switch loads `SP` or `ESP` by the B bit of the
 //!    new stack segment; the upper half stays for `SP` (`inferred`, U-4731).
+//!    With a 16-bit stack a frame wraps between slots at 64 KiB, as single
+//!    pushes and pops do (`inferred`, U-4731).
 //! 6. **Commit**: every check comes before the first write. Then the accessed
 //!    bits change, then the stack, then the registers. The parameters are all
 //!    read before the first write. This order is `inferred`.
