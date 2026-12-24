@@ -268,6 +268,20 @@ fn exchange_values_and_bus_hold() {
 }
 
 #[test]
+fn a_lock_prefix_holds_the_bus_until_the_instruction_ends() {
+    let mut b = Bench::new(&[0xf0, 0x01, 0x06, 0x20, 0]);
+    b.r.gpr[gpr::EAX] = 3;
+    b.poke(DATA, OFFSET, 4, Width::Word);
+    b.done();
+    assert_eq!(b.peek(DATA, OFFSET, Width::Word), 7);
+    assert_eq!(b.ram.holds, 2);
+
+    let mut b = Bench::new(&[0xf0, 0x01, 0x06, 0xff, 0xff]);
+    b.faults(Exception::GeneralProtection);
+    assert_eq!(b.ram.holds, 2);
+}
+
+#[test]
 fn general_moves() {
     for width in WIDTHS {
         let w = wide_opcode(width);

@@ -220,7 +220,16 @@ fn multiple_stack_slots_can_fault_after_prior_accesses() {
     b.r.gpr[gpr::ESP] = 0xfff1;
     b.poke(STACK, 0xfff1, 0x1111, Width::Word);
     b.faults(Exception::Stack);
-    assert_eq!(b.ram.accesses, 12);
+    assert_eq!(b.ram.accesses, 14);
+}
+
+#[test]
+fn pop_all_checks_the_slot_it_discards() {
+    for (width, pointer) in [(Width::Word, 0xfff9), (Width::Dword, 0xfff1)] {
+        let mut b = bench(&[0x61], width, false);
+        b.r.gpr[gpr::ESP] = pointer;
+        b.faults(Exception::Stack);
+    }
 }
 
 #[test]

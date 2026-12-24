@@ -10,10 +10,10 @@
 //!    memory destination uses the incremented pointer (inferred from the
 //!    instruction ordering contract). POP into SP or ESP installs the popped
 //!    value in the operand-width portion of the register \[1, `POP`].
-//! 3. PUSHA saves the original SP or ESP in the fifth slot. POPA skips that
-//!    slot. If a later push faults, earlier writes stay (inferred); stack
-//!    limit failures use #SS, including real-mode PUSHA at odd SP 7–15, where
-//!    the manual names #GP (inferred) \[1, `PUSHA`, `POPA`].
+//! 3. PUSHA saves the original SP or ESP in the fifth slot. POPA reads
+//!    that slot and drops the value. If a later push faults, earlier writes
+//!    stay (inferred). Stack limit failures use #SS, including real-mode PUSHA
+//!    at odd SP 7–15, where the manual names #GP (inferred) \[1, `PUSHA`, `POPA`].
 //! 4. PUSHFD clears VM and RF in the image (inferred). POPF preserves those
 //!    bits and observes privilege restrictions on IF and IOPL. In virtual
 //!    8086 mode both instructions require IOPL 3 \[1, `PUSHF`, `POPF`, 15.4].
@@ -155,12 +155,11 @@ impl<B: Bus> Execution<'_, '_, B> {
         let mut pointer = self.stack_pointer();
         let mut values = self.registers.gpr;
         for (index, value) in values.iter_mut().enumerate().rev() {
-            if index == gpr::ESP {
-                pointer = pointer.wrapping_add(width.bytes()) & self.stack_mask();
-                continue;
-            }
             let (slot, after) = self.pop_slot(pointer, width)?;
-            *value = (*value & !width.mask()) | self.load(slot, width);
+            let popped = self.load(slot, width);
+            if index != gpr::ESP {
+                *value = (*value & !width.mask()) | popped;
+            }
             pointer = after;
         }
         self.registers.gpr = values;
