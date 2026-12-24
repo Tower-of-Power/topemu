@@ -231,6 +231,8 @@ pub enum BlitterRequest {
     /// Nothing.
     #[default]
     None,
+    /// An internal cycle. The processor can use this slot for a transfer.
+    Idle,
     /// An access.
     Access,
     /// The last write of an operation (quirk 4).
@@ -253,16 +255,37 @@ impl Allocator {
     /// Decides the owner of `slot` and counts the wait of the processor. Call
     /// it once per colour clock.
     pub fn grant(&mut self, slot: Slot, dmacon: u16, requests: Requests) -> Owner {
-        let owner = self.owner(slot, dmacon, requests);
+        self.grant_with_blitter(slot, dmacon, requests).0
+    }
+
+    /// Decides the owner and whether the Blitter can advance. An internal
+    /// Blitter cycle can coincide with a processor transfer, provided
+    /// the processor did not take the slot through the wait rule.
+    pub fn grant_with_blitter(
+        &mut self,
+        slot: Slot,
+        dmacon: u16,
+        requests: Requests,
+    ) -> (Owner, bool) {
+        let yields = requests.processor
+            && self.waited >= PROCESSOR_PATIENCE
+            && dmacon & BLTPRI == 0
+            && blitter_can_yield(requests.blitter);
+        let owner = Self::owner(slot, dmacon, requests, yields);
+        let blitter_advances = owner == Owner::Blitter
+            || (requests.blitter == BlitterRequest::Idle
+                && enabled(dmacon, BLTEN)
+                && !yields
+                && matches!(owner, Owner::Free | Owner::Processor));
         self.waited = if requests.processor && owner != Owner::Processor {
             (self.waited + 1).min(PROCESSOR_PATIENCE)
         } else {
             0
         };
-        owner
+        (owner, blitter_advances)
     }
 
-    fn owner(self, slot: Slot, dmacon: u16, requests: Requests) -> Owner {
+    fn owner(slot: Slot, dmacon: u16, requests: Requests, yields: bool) -> Owner {
         if let Some(owner) = above_the_copper(slot, dmacon, requests) {
             return owner;
         }
@@ -273,11 +296,12 @@ impl Allocator {
                 CopperTurn::None => {}
             }
         }
-        let yields = requests.processor
-            && self.waited >= PROCESSOR_PATIENCE
-            && dmacon & BLTPRI == 0
-            && blitter_can_yield(requests.blitter);
-        if requests.blitter != BlitterRequest::None && enabled(dmacon, BLTEN) && !yields {
+        if matches!(
+            requests.blitter,
+            BlitterRequest::Access | BlitterRequest::Final
+        ) && enabled(dmacon, BLTEN)
+            && !yields
+        {
             Owner::Blitter
         } else if requests.processor {
             Owner::Processor

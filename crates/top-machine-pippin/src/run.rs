@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: composition, power on and host access at a cut.
 
-use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64};
 
 use top_bus::av::{Field, FieldWriter, FrameSink};
@@ -9,7 +8,7 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunFault, RunOutcome, System, TableKind, run::RunMark,
 };
-use top_pippin::model::Model;
+use top_cuda::Kept;
 use top_state::{
     Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
@@ -18,7 +17,7 @@ use top_state::{
 use top_time::{DomainId, PippinTimebase, Time};
 
 use crate::{
-    machine::{BuildError, Machine, Stop},
+    machine::{BuildError, Launch, Machine, Stop},
     output,
     reach::Refused,
     state::Scalars,
@@ -54,19 +53,16 @@ impl fmt::Display for PowerOnError {
 impl core::error::Error for PowerOnError {}
 
 impl Pippin {
-    /// Powers a console on at tick zero, with a memory module of
-    /// `module_mib` mebibytes, 0 for none. The caller has identified the ROM
+    /// Powers a console on at tick zero. The caller has identified the ROM
     /// image.
     ///
     /// # Errors
     /// As [`Machine::new`], or a state layout the kernel cannot represent.
     pub fn power_on(
-        model: Model,
-        module_mib: usize,
-        rom: Box<[u8]>,
+        launch: Launch<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(model, module_mib, rom).map_err(PowerOnError::Build)?;
+        let machine = Machine::new(launch).map_err(PowerOnError::Build)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::pippin(0));
@@ -99,7 +95,7 @@ fn execute<X: Exec>(
     }
     if result.is_ok() {
         // The edges since the start of the last part.
-        machine.board.run_raster(target);
+        machine.board.settle(target);
     }
     machine.board.picture.deliver(sink);
     machine.board.picture.wanted = false;
@@ -200,6 +196,16 @@ pub trait PippinExt {
     /// since the one before it ended. `None` before the first has ended, and
     /// after the output starts again until the next one has.
     fn pippin_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
+
+    /// Whether the program has switched the console off (crate note 22). The
+    /// reset button starts it again.
+    fn pippin_is_off(&self) -> bool;
+
+    /// What the battery keeps now.
+    fn pippin_kept(&self) -> Kept;
+
+    /// Times that the program set the clock (ADR-0069 K3).
+    fn pippin_date_writes(&self) -> u64;
 
     /// The unit, the address and the program behind a run that ended with
     /// `UnknownHardware` at this cut.
@@ -310,6 +316,18 @@ impl PippinExt for System<Pippin> {
 
     fn pippin_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
         output::finish_field(self, writer)
+    }
+
+    fn pippin_is_off(&self) -> bool {
+        self.machine().board.desktop.is_off()
+    }
+
+    fn pippin_kept(&self) -> Kept {
+        self.machine().board.desktop.cuda().kept()
+    }
+
+    fn pippin_date_writes(&self) -> u64 {
+        self.machine().board.desktop.cuda().date_writes()
     }
 
     fn pippin_refused(&self) -> Option<Refused> {
