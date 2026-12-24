@@ -40,6 +40,45 @@ impl Memory {
         self.writes += 1;
         self.write_long(address, value);
     }
+
+    fn read_word(&mut self, address: u32) -> u16 {
+        let address = (address as usize) & (MEM - 1);
+        u16::from_be_bytes(self.bytes[address..address + 2].try_into().unwrap())
+    }
+
+    fn write_word(&mut self, address: u32, value: u16) {
+        let address = (address as usize) & (MEM - 1);
+        self.bytes[address..address + 2].copy_from_slice(&value.to_be_bytes());
+    }
+}
+
+fn serve(cpu: &mut Cpu, memory: &mut Memory) {
+    for _ in 0..32 {
+        if cpu.pending.exception_step == crate::pending::EXCEPTION_IDLE
+            && cpu.pending.reset_step == crate::pending::RESET_IDLE
+            && cpu.waiting_transfer().is_some()
+        {
+            return;
+        }
+        if let Some(transfer) = cpu.waiting_transfer() {
+            if transfer.write {
+                let bytes = transfer.cycle_write_bytes(crate::bus::Port::Long);
+                let address = (transfer.driven_address() as usize) & (MEM - 1);
+                let count = usize::from(transfer.cycle_bytes(crate::bus::Port::Long));
+                memory.bytes[address..address + count].copy_from_slice(&bytes[..count]);
+                cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
+            } else if transfer.size == 2 {
+                let word = memory.read_word(transfer.driven_address());
+                cpu.complete_waiting_transfer(u32::from(word), crate::bus::Port::Long);
+            } else {
+                let data = memory.read_long(transfer.driven_address());
+                cpu.complete_waiting_transfer(data, crate::bus::Port::Long);
+            }
+            continue;
+        }
+        let _ = cpu.run(8);
+    }
+    panic!("bus did not settle");
 }
 
 const SAVE: usize = 4096;
@@ -526,4 +565,65 @@ fn reset_from_master_state_keeps_the_master_stack_pointer() {
     cpu.complete_waiting_transfer(0x0000_3000, crate::bus::Port::Long);
     assert_eq!(cpu.registers.a[7], 0x0000_3000);
     assert_eq!(cpu.registers.msp, 0x4000);
+}
+
+#[test]
+fn a_short_frame_is_stacked_and_the_vector_is_read_through_vbr() {
+    let mut memory = Memory::new();
+    memory.write_long(0x0080, 0x0000_0500);
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.registers.sr = 0x2700;
+    cpu.take_exception(
+        crate::exception::Vector(32),
+        crate::exception::Frame::Short,
+        0x0000_1234,
+        0,
+    );
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.a[7], 0x1FF8);
+    assert_eq!(memory.read_word(0x1FF8), 0x2700);
+    assert_eq!(memory.read_long(0x1FFA), 0x0000_1234);
+    assert_eq!(memory.read_word(0x1FFE), 0x0080);
+    assert_eq!(cpu.registers.pc, 0x0000_0500);
+    assert!(cpu.registers.supervisor());
+}
+
+#[test]
+fn rte_restores_a_short_frame() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1FF8, 0x2700);
+    memory.write_long(0x1FFA, 0x0000_1234);
+    memory.write_word(0x1FFE, 0x0080);
+    let mut cpu = Cpu::new(0x0500);
+    cpu.registers.a[7] = 0x1FF8;
+    cpu.registers.set_sr(0x2700);
+    cpu.begin_rte();
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.sr, 0x2700);
+    assert_eq!(cpu.registers.pc, 0x0000_1234);
+    assert_eq!(cpu.registers.a[7], 0x2000);
+    assert!(cpu.registers.supervisor());
+}
+
+#[test]
+fn a_six_word_frame_stacks_the_instruction_address() {
+    let mut memory = Memory::new();
+    memory.write_long(0x0024, 0x0000_0600);
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.registers.set_sr(0x2700);
+    cpu.take_exception(
+        crate::exception::Vector::TRACE,
+        crate::exception::Frame::InstructionAddress,
+        0x0000_1236,
+        0x0000_1234,
+    );
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.a[7], 0x1FF4);
+    assert_eq!(memory.read_word(0x1FF4), 0x2700);
+    assert_eq!(memory.read_long(0x1FF6), 0x0000_1236);
+    assert_eq!(memory.read_word(0x1FFA), 0x2024);
+    assert_eq!(memory.read_long(0x1FFC), 0x0000_1234);
+    assert_eq!(cpu.registers.pc, 0x0000_0600);
 }
