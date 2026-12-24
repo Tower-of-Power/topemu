@@ -23,13 +23,19 @@ pub const fn free_run(port: u16, uptime: u64) -> u8 {
     if port & 1 == 0 { low } else { high }
 }
 
+/// Second switch of the buzzer, the FM-R register `CFF98h`: a read turns it on
+/// and a write turns it off. The buzzer sounds with this switch or with the
+/// sound bit of port `0060h`. `consensus` \[3]\[4].
+pub const BUZZER_SWITCH: u16 = 0xff98;
+
 const CLEAR_TIMEOUT_0: u8 = 0x80;
 const SOUND_GATE: u8 = 0x04;
 const ENABLES: u8 = 0x03;
 
 /// Timer channels 0-5, ports `0040h`-`0056h`, and their interrupt control at
-/// `0060h`. Channels 0 and 1 time interrupts, 2 is the buzzer, 4 clocks the
-/// serial port; 3 and 5 have no clock, they are reserved.
+/// `0060h`, with the second switch of the buzzer at [`BUZZER_SWITCH`]. Channels
+/// 0 and 1 time interrupts, 2 is the buzzer, 4 clocks the serial port; 3 and 5
+/// have no clock, they are reserved.
 ///
 /// Times are grid ticks since power-on. The owner calls [`Self::advance`]
 /// before every access, at [`Self::next_event`] and before it saves the state.
@@ -49,9 +55,12 @@ pub struct ChannelTimers {
     /// Interrupt enables of channels 0 and 1, in the same bits.
     #[id(5)]
     enables: u8,
-    /// The buzzer output reaches the mixer.
+    /// Sound bit of port `0060h`.
     #[id(6)]
     sound: bool,
+    /// The switch at [`BUZZER_SWITCH`].
+    #[id(7)]
+    switch: bool,
 }
 
 impl ChannelTimers {
@@ -69,11 +78,22 @@ impl ChannelTimers {
             timeouts: 0b10,
             enables: 0,
             sound: false,
+            switch: false,
         }
     }
 
-    /// Let time pass until `now`.
+    /// Let time pass until `now` where nothing listens to the buzzer.
     pub fn advance(&mut self, now: u64) {
+        self.play(now, |_, _| {});
+    }
+
+    /// Let time pass until `now`. `buzzer` gets the level of the buzzer with
+    /// the time from which it holds, `None` while no switch lets it sound:
+    /// first the level at the start, then each change.
+    pub fn play(&mut self, now: u64, mut buzzer: impl FnMut(u64, Option<bool>)) {
+        let audible = self.sound || self.switch;
+        buzzer(self.now, audible.then(|| self.low.output(2)));
+        let first = self.now / TIMER;
         let pulses = |period| now / period - self.now / period;
         let (low, serial) = (pulses(TIMER), pulses(SERIAL_TIMER));
         for channel in 0..2 {
@@ -82,8 +102,13 @@ impl ChannelTimers {
                 self.timeouts |= 1 << channel;
             }
         }
-        // The caller of the buzzer and of the serial port reads the levels.
-        let _ = self.low.clock(2, low);
+        let edges = self.low.clock(2, low);
+        if audible {
+            for edge in edges {
+                buzzer((first + edge.offset) * TIMER, Some(edge.level));
+            }
+        }
+        // The serial port reads the level of its clock.
         let _ = self.high.clock(1, serial);
         self.now = now;
     }
@@ -111,12 +136,6 @@ impl ChannelTimers {
         self.timeouts & self.enables != 0
     }
 
-    /// Whether the buzzer output reaches the mixer.
-    #[must_use]
-    pub const fn sound_gate(&self) -> bool {
-        self.sound
-    }
-
     /// Output level of a channel, 0-5.
     #[must_use]
     pub fn output(&self, channel: usize) -> bool {
@@ -129,6 +148,7 @@ impl ChannelTimers {
 
     /// Read a port. A counter gives its next byte.
     pub fn read(&mut self, port: u16) -> u8 {
+        self.switch |= port == BUZZER_SWITCH;
         match port {
             0x0040 | 0x0042 | 0x0044 | 0x0046 => self.low.read(register(port)),
             0x0050 | 0x0052 | 0x0054 | 0x0056 => self.high.read(register(port)),
@@ -159,6 +179,7 @@ impl ChannelTimers {
                 self.enables = value & ENABLES;
                 self.sound = value & SOUND_GATE != 0;
             }
+            BUZZER_SWITCH => self.switch = false,
             _ => {}
         }
     }
