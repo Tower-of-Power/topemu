@@ -308,7 +308,7 @@ fn write_chd(units: &[Option<[u8; 2448]>], tracks: &[Vec<u8>], tag: [u8; 4]) -> 
         } else {
             at + 16 + payload.len() as u64
         };
-        out.extend_from_slice(tag);
+        out.extend_from_slice(&tag);
         out.push(0);
         let len = u32::try_from(payload.len()).unwrap();
         out.push(u8::try_from((len >> 16) & 0xff).unwrap());
@@ -439,7 +439,7 @@ fn legacy_chgt_is_refused() {
             chgd(2, "AUDIO", 44_996, 44_992, 0, "MODE1"),
             chgd(3, "MODE1", 4, 0, 0, "MODE1"),
         ],
-        b"CHGT",
+        *b"CHGT",
     );
     assert_eq!(open_chd(&bytes).err(), Some(crate::ImportError::Format));
 }
