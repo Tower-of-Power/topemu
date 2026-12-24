@@ -1240,15 +1240,16 @@ fn a_condition_that_cannot_be_evaluated_is_recorded_and_disables_the_rule() {
         })
         .unwrap();
 
-    // Both rules meet the same fetch. It is still ahead of the machine at this
-    // stop, so the failure is not part of the history yet.
+    // Both rules meet the same fetch. It starts where the previous cycle ends, so
+    // the machine is past it at this stop and the next run does not meet it again.
     let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
         panic!("breakpoint missed");
     };
     assert_eq!(stop.stops.len(), 1);
     assert_eq!(stop.stops[0].rule_id, plain);
     assert_eq!(session.rule_status(plain).unwrap().actions, 1);
-    assert_eq!(session.rule_status(failing).unwrap().unavailable, 0);
+    assert!(!stop.stops[0].pending);
+    assert_eq!(session.rule_status(failing).unwrap().unavailable, 1);
     session.clear_rule(plain).unwrap();
 
     for _ in 0..2 {
