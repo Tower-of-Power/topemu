@@ -365,25 +365,22 @@ fn a_sally_stop_remains_armed_for_the_next_execution() {
 #[test]
 fn a_queued_console_release_is_reported_and_survives_a_state() {
     let mut machine = session(VideoStandard::Ntsc);
-    let option = |tick, pressed| {
-        event(
-            tick,
-            a8::Input::Console {
-                key: a8::ConsoleKey::Option,
-                pressed,
-            },
-        )
-    };
+    let release = event(
+        5_000_000,
+        a8::Input::Console {
+            key: a8::ConsoleKey::Option,
+            pressed: false,
+        },
+    );
     let contact = |machine: &A8Session| {
         let [start, select, option] = machine.console_contacts();
         assert_eq!([start, select], [ConsoleContact::default(); 2]);
         (option.pressed, option.releasing)
     };
-    assert_eq!(contact(&machine), (false, false));
-    // Two fields of 262 lines from the power-on, and a tick inside the third.
-    machine
-        .push_events(&[option(0, true), option(5_000_000, false)])
-        .unwrap();
+    // This power-on holds Option to switch BASIC off, and nobody releases it.
+    assert_eq!(contact(&machine), (true, false));
+    // A tick inside the third field.
+    machine.push_events(&[release]).unwrap();
     frame(&mut machine);
     assert_eq!(contact(&machine), (true, true));
     let state = machine.save_bytes(FILE).unwrap();

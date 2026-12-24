@@ -277,6 +277,7 @@ pub struct Config {
     pub game_jag_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_a8_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_odyssey2_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
