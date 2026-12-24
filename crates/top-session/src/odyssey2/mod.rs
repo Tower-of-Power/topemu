@@ -52,6 +52,7 @@ mod input;
 mod keys;
 #[cfg(test)]
 mod tests;
+mod video_view;
 
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
 pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
