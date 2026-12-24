@@ -7,8 +7,9 @@ pub const MIB: usize = 1024 * 1024;
 /// Sizes of the memory expansion modules, in mebibytes.
 pub const EXPANSION_MIB: [usize; 4] = [2, 4, 8, 16];
 
-/// Most RAM the chipset decodes, on-board plus expansion.
-pub const RAM_LIMIT: usize = 32 * MIB;
+/// Sizes a RAM bank can have, in mebibytes; an absent bank has none. A 2 MB
+/// module fills both banks of the expansion slot with 1 MB.
+pub const BANK_MIB: [usize; 4] = [1, 4, 8, 16];
 
 /// The three consoles. No Macintosh model belongs here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,11 +23,12 @@ pub enum Model {
 }
 
 impl Model {
-    /// On-board RAM in bytes, where a source states it. `None` is U-5022.
+    /// The two on-board RAM banks in bytes, where a source states them.
+    /// `None` is U-5022. The frame buffer is not part of them.
     #[must_use]
-    pub const fn onboard_ram(self) -> Option<usize> {
+    pub const fn onboard_banks(self) -> Option<[u32; 2]> {
         match self {
-            Self::Atmark => Some(6 * MIB),
+            Self::Atmark => Some([4 * MIB as u32, MIB as u32]),
             Self::AtWorld | Self::Kmp2000 => None,
         }
     }

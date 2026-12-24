@@ -1,52 +1,67 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RAM and ROM behind the processor bus (crate header, notes 1 and 2).
+//! RAM, frame buffer and ROM behind the processor bus (crate header, notes
+//! 1 and 2).
 
 use alloc::boxed::Box;
 
 use top_ppc::{Access, Bus, BusFault, Size};
 use top_state::{MemBlock, MemClass, MemId};
 
-use crate::map::{ROM_BYTES, Region, decode};
-use crate::model::RAM_LIMIT;
+use crate::map::{BANKS, FRAME_BUFFER_BYTES, ROM_BYTES, Region, decode};
+use crate::model::{BANK_MIB, MIB};
 
 /// Why a [`Memory`] could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryError {
     /// The ROM image is not 4 MiB long.
     RomSize,
-    /// The RAM size is zero or above the chipset limit.
+    /// The first bank is absent, or a bank has a size that does not exist.
     RamSize,
 }
 
-/// RAM and ROM of one machine.
+/// Savestate identities of the two memories, assigned by integration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryIds {
+    pub ram: MemId,
+    pub frame_buffer: MemId,
+}
+
+/// RAM, frame buffer and ROM of one machine.
 pub struct Memory {
+    /// The installed banks one after the other.
     ram: MemBlock,
+    banks: [u32; BANKS],
+    frame_buffer: MemBlock,
     rom: Box<[u8]>,
     /// Accesses that selected no modelled unit, and writes to ROM.
     pub unanswered: u64,
 }
 
 impl Memory {
-    /// Build the memory of a machine. `ram_id` is the savestate identity of
-    /// the RAM block, assigned by integration.
+    /// Build the memory of a machine whose banks hold `banks` bytes.
     ///
     /// # Errors
     /// [`MemoryError`] when a size is not one the board can have.
-    pub fn new(ram_id: MemId, ram_bytes: usize, rom: Box<[u8]>) -> Result<Self, MemoryError> {
+    pub fn new(ids: MemoryIds, banks: [u32; BANKS], rom: Box<[u8]>) -> Result<Self, MemoryError> {
         if rom.len() != ROM_BYTES {
             return Err(MemoryError::RomSize);
         }
-        if ram_bytes == 0 || ram_bytes > RAM_LIMIT {
+        let exists =
+            |&bytes: &u32| BANK_MIB.contains(&(bytes as usize / MIB)) && bytes as usize % MIB == 0;
+        if banks[0] == 0 || !banks.iter().all(|bytes| *bytes == 0 || exists(bytes)) {
             return Err(MemoryError::RamSize);
         }
+        let ram_bytes = banks.iter().sum::<u32>() as usize;
         Ok(Self {
-            ram: MemBlock::new(ram_id, MemClass::Volatile, ram_bytes),
+            ram: MemBlock::new(ids.ram, MemClass::Volatile, ram_bytes),
+            banks,
+            frame_buffer: MemBlock::new(ids.frame_buffer, MemClass::Volatile, FRAME_BUFFER_BYTES),
             rom,
             unanswered: 0,
         })
     }
 
-    /// The RAM block, for savestates and for video scan-out.
+    /// The RAM block, for savestates.
     #[must_use]
     pub const fn ram(&self) -> &MemBlock {
         &self.ram
@@ -57,9 +72,31 @@ impl Memory {
         &mut self.ram
     }
 
-    fn region(&self, address: u32) -> Region {
-        // The RAM size is at most 32 MiB, so it fits 32 bits.
-        decode(address, self.ram.len() as u32)
+    /// The frame buffer, for savestates and for video scan-out.
+    #[must_use]
+    pub const fn frame_buffer(&self) -> &MemBlock {
+        &self.frame_buffer
+    }
+
+    /// The frame buffer, for savestate loading.
+    pub const fn frame_buffer_mut(&mut self) -> &mut MemBlock {
+        &mut self.frame_buffer
+    }
+
+    /// The region that holds all `len` bytes at `address`. The banks are
+    /// adjacent in the block and not in the address space, so an access
+    /// must not run from one into the next.
+    fn region(&self, address: u32, len: u32) -> Region {
+        let region = decode(address, &self.banks);
+        match region {
+            Region::Ram(offset)
+                if decode(address.wrapping_add(len - 1), &self.banks)
+                    != Region::Ram(offset + len - 1) =>
+            {
+                Region::BankHole
+            }
+            region => region,
+        }
     }
 }
 
@@ -75,12 +112,17 @@ fn read_be(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
 }
 
 impl Bus for Memory {
-    fn read(&mut self, address: u32, size: Size, _access: Access) -> Result<u64, BusFault> {
+    fn read(&mut self, address: u32, size: Size, access: Access) -> Result<u64, BusFault> {
         let len = size.bytes() as usize;
-        let value = match self.region(address) {
+        let value = match self.region(address, size.bytes()) {
             Region::Ram(offset) => read_be(self.ram.bytes(), offset as usize, len),
+            Region::FrameBuffer(offset) => read_be(self.frame_buffer.bytes(), offset as usize, len),
             Region::Rom(offset) => read_be(&self.rom, offset as usize, len),
-            Region::Unknown => None,
+            Region::BankHole | Region::Unknown if access != Access::Fetch => {
+                self.unanswered += 1;
+                return Ok(u64::MAX >> (64 - 8 * len));
+            }
+            Region::BankHole | Region::Unknown | Region::Device(..) => None,
         };
         if value.is_none() {
             self.unanswered += 1;
@@ -89,19 +131,19 @@ impl Bus for Memory {
     }
 
     fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
-        let len = size.bytes() as usize;
-        match self.region(address) {
-            Region::Ram(offset) => {
-                let bytes = value.to_be_bytes();
-                if self.ram.write(offset as usize, &bytes[8 - len..]) {
-                    return Ok(());
-                }
-            }
-            Region::Rom(_) => {
+        let bytes = value.to_be_bytes();
+        let bytes = &bytes[8 - size.bytes() as usize..];
+        let done = match self.region(address, size.bytes()) {
+            Region::Ram(offset) => self.ram.write(offset as usize, bytes),
+            Region::FrameBuffer(offset) => self.frame_buffer.write(offset as usize, bytes),
+            Region::BankHole | Region::Unknown | Region::Rom(_) => {
                 self.unanswered += 1;
                 return Ok(());
             }
-            Region::Unknown => {}
+            Region::Device(..) => false,
+        };
+        if done {
+            return Ok(());
         }
         self.unanswered += 1;
         Err(BusFault)
