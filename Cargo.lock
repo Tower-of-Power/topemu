@@ -4103,6 +4103,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-dc"
+version = "0.1.0"
+dependencies = [
+ "top-dc",
+ "top-gdrom",
+ "top-holly",
+ "top-maple",
+ "top-pvr2",
+ "top-sh7750",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-gamecom"
 version = "0.1.0"
 dependencies = [
