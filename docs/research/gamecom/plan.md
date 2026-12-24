@@ -191,17 +191,16 @@ The eleven measurements in §17 of the research note. The first three in value: 
 
 ## 10. State (2026-12-24)
 
-Three crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
-core runs synthetic programs through the board bus. No firmware or cartridge code has run yet,
-and there is no machine crate.
+Four crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
+core runs synthetic programs through the board bus. No firmware or cartridge code has run yet.
 
 | Crate | Content | Missing |
 |---|---|---|
 | `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |
 | `top-sm8521` | Everything in the data sheet: register file, clocks and standby, interrupts, timers, clock timer, watchdog, MMU, LCD controller, DMA copy, wave channels, D/A register, UART, ports. | The sound of the noise channel (U-4441), the port interrupt (U-4428), the duration of a copy (U-4433). |
 | `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Savestate chunks, saving the extended RAM to the host. |
+| `top-machine-gamecom` | The run loop on the time grid of ADR-0052, with a picture and a sound stream. | The kernel composition: saved state, the kernel's streams, input events, launch by digest. |
 
-`top-machine-gamecom` is not started. It needs the kernel integration numbers.
 
 ### What the reference read (R-REF) settled
 
@@ -234,6 +233,6 @@ U-4425. U-4428 (port interrupt) and U-4429 (timer 1 output on P37) came from the
 
 ### The next steps
 
-1. MAC0, the machine crate, once the integration numbers are assigned.
+1. The kernel composition and saved state of `top-machine-gamecom`.
 2. R-DS: find the SM8500 series instruction manual. It would settle U-4421, U-4422 and U-4423.
 3. CPU7, the generated instruction tests.

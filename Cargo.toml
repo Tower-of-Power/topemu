@@ -157,6 +157,7 @@ members = [
     "crates/top-sm85",
     "crates/top-sm8521",
     "crates/top-gamecom",
+    "crates/top-machine-gamecom",
     "crates/top-cp1610",
     "crates/top-agb-ppu",
     "crates/top-aica",

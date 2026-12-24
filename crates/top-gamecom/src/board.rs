@@ -159,6 +159,16 @@ pub struct Unsupported {
     pub opcode: u8,
 }
 
+/// How long one step took.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Elapsed {
+    /// Main-oscillator periods.
+    pub periods: u32,
+    /// Whether the main oscillator ran, which drives the LCD controller
+    /// and the sound generator.
+    pub main: bool,
+}
+
 /// Why the firmware images are refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum FirmwareError {
@@ -237,7 +247,7 @@ impl Board {
     ///
     /// # Errors
     /// Stops on an instruction that is not established.
-    pub fn step(&mut self, budget: u32) -> Result<u32, Unsupported> {
+    pub fn step(&mut self, budget: u32) -> Result<Elapsed, Unsupported> {
         match self.memory.registers.watchdog.take_expiry() {
             Some(Expiry::Reset) => self.reset(),
             Some(Expiry::Interrupt) => {
@@ -255,8 +265,13 @@ impl Board {
             let ticks = budget.clamp(1, memory.registers.clock.warm_up);
             memory.registers.clock.warm_up -= ticks;
             memory.registers.run(ticks, true);
-            return Ok(ticks);
+            return Ok(Elapsed {
+                periods: ticks,
+                main: true,
+            });
         }
+        let main = memory.registers.clock.main_runs();
+        let elapsed = |periods| Ok(Elapsed { periods, main });
         let registers = self.cpu.registers();
         if let Some(source) = memory
             .registers
@@ -273,12 +288,12 @@ impl Board {
                     // STOP changed the clock instead of stopping.
                     self.cpu.wake();
                 }
-                Ok(ticks)
+                elapsed(ticks)
             }
             Step::Illegal { .. } => {
                 self.cpu
                     .interrupt(memory, Source::IllegalInstruction.vector());
-                Ok(memory.registers.advance(TRAP_CYCLES))
+                elapsed(memory.registers.advance(TRAP_CYCLES))
             }
             Step::Unsupported { opcode } => Err(Unsupported {
                 address: self.cpu.registers().pc,
@@ -291,11 +306,14 @@ impl Board {
                     .until_request(false)
                     .map_or(limit, |request| request.min(limit));
                 memory.registers.run(ticks, false);
-                Ok(ticks)
+                Ok(Elapsed {
+                    periods: ticks,
+                    main: false,
+                })
             }
             Step::Standby(_) => {
                 if memory.copy_block() {
-                    return Ok(0);
+                    return elapsed(0);
                 }
                 let clock = memory.registers.clock;
                 let limit = (budget / clock.ticks()).clamp(1, MAX_ADVANCE);
@@ -303,7 +321,7 @@ impl Board {
                     .registers
                     .until_request(clock.main_runs())
                     .map_or(limit, |request| request.div_ceil(clock.ticks()).min(limit));
-                Ok(memory.registers.advance(cycles))
+                elapsed(memory.registers.advance(cycles))
             }
         }
     }

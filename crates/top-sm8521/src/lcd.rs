@@ -143,6 +143,21 @@ impl LcdControl {
         blanks(end) - blanks(start)
     }
 
+    /// The lines that began in the last `ticks` main-oscillator periods, in
+    /// order, as the offset of the start, 1..=`ticks`, and the line.
+    ///
+    /// Called after [`LcdControl::advance`] with the same `ticks`. When a
+    /// register write makes the line shorter than the part already spent,
+    /// the lines jumped over have no start and are not given.
+    pub fn begun(self, ticks: u32) -> impl Iterator<Item = (u32, u32)> {
+        let (length, frame) = (self.line_ticks(), self.lines() + self.blank_lines());
+        let count = ticks.saturating_sub(self.phase).div_ceil(length);
+        (0..count).rev().map(move |back| {
+            let line = (self.line % frame + frame - back % frame) % frame;
+            (ticks - self.phase - back * length, line)
+        })
+    }
+
     /// Main-oscillator periods until the blank next begins, or `None`
     /// when there is no blank.
     #[must_use]

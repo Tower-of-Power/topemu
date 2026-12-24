@@ -222,12 +222,14 @@ fn console(program: &[u8], patches: &[(usize, &[u8])]) -> Board {
         system.into_boxed_slice(),
     )
     .unwrap();
-    assert_eq!(board.step(1_000_000), Ok(WARM_UP));
+    assert_eq!(board.step(1_000_000).unwrap().periods, WARM_UP);
     board
 }
 
 fn steps(board: &mut Board, count: usize) -> u32 {
-    (0..count).map(|_| board.step(1_000_000).unwrap()).sum()
+    (0..count)
+        .map(|_| board.step(1_000_000).unwrap().periods)
+        .sum()
 }
 
 /// MOV file, #value: `58 value file`.
@@ -421,7 +423,11 @@ fn stop_until_the_clock_timer() {
     assert!(second < 11_059_200);
     assert_eq!(
         (0..12)
-            .map(|_| board.step(second / 12 + 1).unwrap())
+            .map(|_| {
+                let elapsed = board.step(second / 12 + 1).unwrap();
+                assert!(!elapsed.main);
+                elapsed.periods
+            })
             .sum::<u32>(),
         second
     );
@@ -437,7 +443,7 @@ fn stop_until_the_clock_timer() {
 fn watchdog_expiry() {
     let program = |control| [set(0x5f, control).as_slice(), &[0xf1], &set(0x90, 0x11)].concat();
     let mut board = console(&program(0x80), &[]);
-    let halted = steps(&mut board, 2) + board.step(4_000_000).unwrap();
+    let halted = steps(&mut board, 2) + board.step(4_000_000).unwrap().periods;
     // The prescaler starts on the grid of the clock that feeds it.
     assert!(halted.abs_diff(256 * 8192) < 4096, "{halted}");
     assert_eq!(steps(&mut board, 1), WARM_UP);
