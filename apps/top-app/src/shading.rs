@@ -265,6 +265,7 @@ pub(crate) struct DesktopOptions {
     odyssey2: VideoOptions,
     intv: VideoOptions,
     vb: VideoOptions,
+    channelf: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -356,6 +357,12 @@ impl Default for DesktopOptions {
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
+        // The console has no options of its own.
+        let channelf = VideoOptions {
+            rows: vec![shader.clone()],
+            categories: vec![video_category.clone()],
+            shader_context: None,
+        };
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -428,6 +435,7 @@ impl Default for DesktopOptions {
             odyssey2,
             intv,
             vb,
+            channelf,
             ngp,
             neogeo,
             snes,
@@ -923,6 +931,7 @@ impl DesktopOptions {
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
+            System::Channelf => (&self.channelf, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
