@@ -11,9 +11,9 @@
 //! 2. The video chip takes A0 as its MODE input: even ports are data, odd
 //!    ports are control (write) or status (read).
 //! 3. A controller read looks at A1 only: clear is port 1, set is port 2.
-//! 4. The latch state after power-on is not documented. This module starts
-//!    in joystick mode (U-4008); the firmware sets the mode before each
-//!    read, so the choice is visible only to software that reads first.
+//! 4. The latch starts in keypad mode. Four emulators agree (`consensus`,
+//!    citations in U-4008); no hardware read confirms it. The firmware sets
+//!    the mode before each read, so only software that reads first sees it.
 
 use top_state::pod_enum;
 
@@ -43,9 +43,9 @@ impl ControllerPort {
 #[repr(u8)]
 pub enum ControllerMode {
     /// Pin 8 low: stick directions and the left fire button.
-    #[default]
     Joystick = 0,
     /// Pin 5 low: keypad code and the right fire button.
+    #[default]
     Keypad = 1,
 }
 
@@ -208,8 +208,8 @@ mod tests {
     }
 
     #[test]
-    fn the_latch_starts_in_joystick_mode() {
-        assert_eq!(ControllerMode::default(), ControllerMode::Joystick);
+    fn the_latch_starts_in_keypad_mode() {
+        assert_eq!(ControllerMode::default(), ControllerMode::Keypad);
         assert_eq!(ControllerPort::ALL.map(ControllerPort::index), [0, 1]);
     }
 }

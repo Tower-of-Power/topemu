@@ -17,7 +17,7 @@
 //! has no interrupt. It asks for data on two DMA channels, one in each
 //! direction \[1].
 //!
-//! This skeleton holds the registers, the table loads and the arithmetic
+//! This crate holds the registers, the table loads and the arithmetic
 //! of one block as pure functions. The input and output queues, the DMA
 //! requests that depend on them and the packing of pixels into words are
 //! not written yet (see the unknowns).

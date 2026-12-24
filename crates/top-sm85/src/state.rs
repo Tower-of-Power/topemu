@@ -171,14 +171,14 @@ impl Sm85 {
     /// The window starts at the register pointer times eight \[1] p. 78.
     /// With the pointer above 30 the window would pass `00FFh`. The data
     /// book says the window stays inside `0000h..00FFh` and does not say
-    /// how: the address is not wrapped here (U-4423).
+    /// how: the address is not wrapped here, as in \[5] (U-4423).
     #[must_use]
     pub const fn register_address(&self, number: u8) -> u16 {
         (self.state.registers.ps0 & PS0_RP) as u16 + (number & 15) as u16
     }
 
     /// The stack address. With SYS bit 6 clear only SPL counts \[1] p. 79,
-    /// and the high byte is taken as zero (`inferred`, U-4423).
+    /// and the high byte is zero, as in \[5].
     #[must_use]
     pub const fn stack_pointer(&self) -> u16 {
         let registers = self.state.registers;
@@ -197,8 +197,21 @@ impl Sm85 {
         }
     }
 
+    /// Turn an address below `0010h` into the RAM cell of that general
+    /// register in the current window (crate header, quirk 1).
+    fn cell(&self, address: u16) -> Option<u16> {
+        u8::try_from(address)
+            .ok()
+            .filter(|&number| number < 16)
+            .map(|number| self.register_address(number))
+    }
+
     /// Read a byte, answering the core's own registers from its state.
+    /// For [`Access::Register`] the address is a register number.
     pub(crate) fn load<B: Bus>(&self, bus: &mut B, address: u16, access: Access) -> u8 {
+        if let Some(cell) = self.cell(address) {
+            return bus.read(cell, Access::Register);
+        }
         let registers = self.state.registers;
         let layout = self.layout;
         if address == layout.ps1 {
@@ -218,6 +231,10 @@ impl Sm85 {
 
     /// Write a byte, keeping the core's own registers in its state.
     pub(crate) fn store<B: Bus>(&mut self, bus: &mut B, address: u16, value: u8, access: Access) {
+        if let Some(cell) = self.cell(address) {
+            bus.write(cell, value, Access::Register);
+            return;
+        }
         let layout = self.layout;
         let registers = &mut self.state.registers;
         if address == layout.ps1 {
@@ -266,7 +283,7 @@ impl Sm85 {
 
     /// Push a word so that its high byte is at the lower address, the
     /// layout of a word in the register file \[1] Fig. 1. The order on the
-    /// stack is `inferred` from that (U-4423).
+    /// stack is `single-source (MAME)` \[5].
     pub(crate) fn push_word<B: Bus>(&mut self, bus: &mut B, value: u16) {
         let [high, low] = value.to_be_bytes();
         self.push(bus, low);
@@ -282,8 +299,8 @@ impl Sm85 {
     /// Evaluate one of the 16 conditions of JMP and BR.
     ///
     /// The order is the notes' \[2]: F, LT, LE, ULE, OV, MI, Z, C, then
-    /// the eight opposites. The flag formula of each name is the usual
-    /// one for these names and is `inferred` (U-4423).
+    /// the eight opposites. The flag formulas are `single-source (MAME)`
+    /// \[5] and are the usual ones for these names.
     #[must_use]
     pub const fn condition(&self, code: u8) -> bool {
         let ps1 = self.state.registers.ps1;
@@ -310,7 +327,7 @@ impl Sm85 {
     /// The core pushes PC and then PS1 \[1] pp. 79, 135. Clearing I on
     /// entry, the byte order of the vector and the sources behind each
     /// index on the SM8521 are not documented (U-4425): I is cleared and
-    /// the vector is read high byte first, both `inferred`. The board
+    /// the vector is read high byte first, `single-source (MAME)`. The board
     /// decides when a request is accepted (enable bits, PS0 mask, I).
     pub fn interrupt<B: Bus>(&mut self, bus: &mut B, index: u8) {
         self.state.standby = Standby::Running;

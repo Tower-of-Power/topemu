@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+# Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
+[crates.top-app]
+deps = [
+    "top-achievements",
+    "top-cheats",
+    "top-content",
+    "top-gfx",
+    "top-gfx-gl",
+    "top-gfx-sdl",
+    "top-host-api",
+    "top-i18n",
+    "top-libretro-host",
+    "top-mcp",
+    "top-music",
+    "top-platform-sdl",
+    "top-runtime",
+    "top-session",
+    "top-ui",
+]
+test_only_deps = ["top-mmi-synth", "top-systems"]

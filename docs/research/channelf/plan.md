@@ -2,9 +2,9 @@
 # Fairchild Channel F: implementation plan
 
 - **Date:** 2026-12-23
-- **Status:** plan r1, written from [hardware.md](hardware.md). No issues exist yet; the architecture guardian creates the tree from the work breakdown below.
+- **Status:** plan r1, written from [hardware.md](hardware.md). Epic #2836. The thirteen issues of the first milestone exist; later milestones stay in the epic's checklist until they open.
 - **Slug:** `channelf`. **Unknown range:** U-4060..U-4119 (4060–4079 processor family, 4080–4099 console, 4100–4119 cartridges).
-- **Size:** small. Twenty tickets, one new processor.
+- **Size:** small. Twenty-one tickets, one new processor.
 
 ## Decisions
 
@@ -40,11 +40,13 @@
 
 ## Work breakdown
 
+Milestones: **1** chips, console parts and cartridge boards, no kernel change (tickets 1–5, 7–10, 15, 16, 19, 21); **2** the machine boots (6, 11, 12); **3** product and debugger (13, 14); **4** the other models and the close (17, 18, 20).
+
 Dependency order. Sizes: S up to half a day of an agent, M a day, L more.
 
 | # | Ticket | Size | Depends on | Notes |
 |---|---|---|---|---|
-| 1 | REF0: reference row in `CLEAN-ROOM.md`, unknown range row, family ADR (grid, bus contract, slot contract) | S | — | Numbers assigned by the guardian |
+| 1 | REF0: reference row in `CLEAN-ROOM.md` | S | — | The unknown range is reserved. The family ADR and its numbers belong to the integration ADR |
 | 2 | F8-CPU1: `top-f8` CPU, ROMC states, address registers (skeleton exists from this run): first compile, lint, fix | M | — | Never compiled when written |
 | 3 | F8-TEST1: vector tests generated from the header's instruction table (cycles, ROMC, status), decimal-add table, manual examples | M | 2 | Project-authored |
 | 4 | F8-PSU1: 3851 device: ROM and address select, ports with the wired logic, timer, interrupt control, priority chain | M | 2 | Timer taps and time-out from the User's Guide |
@@ -64,6 +66,7 @@ Dependency order. Sizes: S up to half a day of an agent, M a day, L more.
 | 18 | CHF-PAL1: PAL first and second generation profiles | M | 11 | Q1, Q2, Q8 |
 | 19 | CHF-ORACLE: research-side reference recipe and differential traces | S | 1 | |
 | 20 | CHF-FIN: library check by hash, throughput figure, achievements/cheats/movie hooks, epic close | S | 13–18 | |
+| 21 | CHF-REF1: reference read that settles the open questions (PAL and System II timing, palette, tone, RAM board wiring, processor gaps) | M | 1 | First milestone |
 | — | Optional: open firmware feasibility note | L | 20 | Not in the count |
 
 Tickets 2 to 5 and 7 to 10 can run in parallel pairs once ticket 2 compiles.

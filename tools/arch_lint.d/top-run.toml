@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# Shared audio options and firmware lookup. The Atari 2600 runner drives the
+# session through the host API and decodes cheat codes.
+[crates.top-run]
+deps = [
+    "top-cheats",
+    "top-content",
+    "top-host-api",
+    "top-runtime",
+    "top-session",
+    "top-systems",
+]

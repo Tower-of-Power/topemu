@@ -108,8 +108,11 @@
 //!    ratio, `single-source` conclusion, U-3832).
 //! 8. **Host independence.** FM and PSG are filtered separately and the
 //!    percentages are applied afterwards, so host volumes never reach the
-//!    history. The history is machine state, and it holds values only
-//!    while they are those of the complete, unmuted sources: a sample
+//!    history. Saved states carry the preset and the history so that a
+//!    load continues the sound, but the state hash leaves both out: runs
+//!    that keep, mute or discard audio, or that select another board,
+//!    compare equal. The saved history holds values only while they are
+//!    those of the complete, unmuted sources: a sample
 //!    whose audio is discarded, or one taken under a channel mute, leaves
 //!    the saved history unseeded (`MdAudioFrontEnd::advance_before`). A
 //!    run that discards audio therefore does no filter work and no PSG
@@ -423,7 +426,8 @@ const STAGES: [Stages; 16] = [
     ),
 ];
 
-/// The selected preset and its history: machine state. The history holds,
+/// The selected preset and its history: saved, but outside the state hash
+/// (note 8). The history holds,
 /// for each FM side, the previous prefilter input, the two previous
 /// prefilter outputs and the two previous shared outputs, then for the PSG
 /// the previous input and the two previous shared outputs.

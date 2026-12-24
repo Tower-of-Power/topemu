@@ -2,8 +2,11 @@
 # Magnavox Odyssey (1972): implementation plan
 
 - Date: 2026-12-23
-- Status: draft for the architecture guardian. No issue and no epic exists
-  yet; the guardian creates them from the ticket list below.
+- Status: executing. Epic
+  [#2854](https://github.com/Tower-of-Power/topemu/issues/2854) carries the
+  ticket checklist. The first milestone (R1 to R3, T2 to T4, T6 to T8, T11
+  and T12) has issues; the later tickets get theirs when their milestone
+  opens.
 - Inputs: the [hardware inventory](README.md), unknowns U-4240 to U-4250
   (range U-4240..U-4299), [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md),
   ADR-0002 (time), ADR-0003 (state), ADR-0005 (presentation), ADR-0031

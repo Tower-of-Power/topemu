@@ -686,7 +686,8 @@ fn the_last_writer_names_the_instruction_or_the_debugger() {
 
 #[test]
 fn a_search_survives_a_working_freeze_and_ends_at_a_reset() {
-    let mut nes = session();
+    // $C000: INC $08, JMP $C000.
+    let mut nes = boot(&[0xe6, 0x08, 0x4c, 0x00, 0xc0]);
     assert!(run(&mut nes).0.is_none());
     // The program increments $08, so the freeze rewrites it at every field.
     nes.add_freeze(WRAM, 8, 1).unwrap();

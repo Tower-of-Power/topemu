@@ -18,8 +18,8 @@
 
 use crate::timing::Window;
 
-/// Most level changes one line can hold: the start, two sync pulses and
-/// four spots give at most thirteen stretches.
+/// Most level changes one line can hold: the start, three sync pulses and
+/// four spots give at most fifteen stretches.
 pub const MAX_EDGES: usize = 16;
 
 /// Output level of the summer.
@@ -68,16 +68,22 @@ impl LineVideo {
     }
 
     /// Mix the sync pulses and the lit segments that fall inside `line`.
-    /// All windows are in absolute ticks.
+    /// All windows are in absolute ticks. The sync pulses are the
+    /// horizontal one, the vertical one of the current field and the
+    /// vertical one of the next field, which can open inside this line.
+    ///
+    /// Sync wins over a spot, and the pulses merge: the summer has two sync
+    /// inputs and nothing that cuts the vertical pulse at line rate, so a
+    /// horizontal pulse inside it leaves no mark (U-4241).
     #[must_use]
-    pub fn compose(line: Window, sync: &[Window; 2], spots: &[Window; 4]) -> Self {
+    pub fn compose(line: Window, sync: &[Window; 3], spots: &[Window; 4]) -> Self {
         let mut video = Self::NO_SIGNAL;
         if line.is_empty() {
             return video;
         }
 
         // Every instant inside the line where the level may change.
-        let mut points = [line.end; 12];
+        let mut points = [line.end; 14];
         let mut count = 0;
         for window in sync.iter().chain(spots.iter()) {
             for at in [window.start, window.end] {
@@ -117,13 +123,13 @@ impl LineVideo {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Level, LineVideo};
+    use super::{Edge, Level, LineVideo, MAX_EDGES};
     use crate::timing::Window;
 
     #[test]
     fn sync_then_background_then_merged_spots() {
         let line = Window::new(1_000, 2_000);
-        let sync = [Window::new(1_000, 1_050), Window::EMPTY];
+        let sync = [Window::new(1_000, 1_050), Window::EMPTY, Window::EMPTY];
         let mut spots = [Window::EMPTY; 4];
         spots[0] = Window::new(1_300, 1_400);
         spots[2] = Window::new(1_350, 1_500);
@@ -139,5 +145,38 @@ mod tests {
             ]
         );
         assert!(LineVideo::NO_SIGNAL.edges().is_empty());
+    }
+
+    #[test]
+    fn a_line_with_every_window_apart_fits_the_edge_list() {
+        let line = Window::new(0, 1_000);
+        let at = |n: u64| Window::new(n * 100 + 50, n * 100 + 90);
+        let video = LineVideo::compose(line, &[at(0), at(1), at(2)], &[at(3), at(4), at(5), at(6)]);
+        assert_eq!(video.edges().len(), 15);
+        assert!(video.edges().len() < MAX_EDGES);
+    }
+
+    #[test]
+    fn a_horizontal_pulse_inside_the_vertical_pulse_leaves_no_mark() {
+        let line = Window::new(1_000, 2_000);
+        let sync = [
+            Window::new(1_000, 1_050),
+            Window::new(0, 5_000),
+            Window::EMPTY,
+        ];
+        let spots = [
+            Window::new(1_300, 1_400),
+            Window::EMPTY,
+            Window::EMPTY,
+            Window::EMPTY,
+        ];
+        let video = LineVideo::compose(line, &sync, &spots);
+        assert_eq!(
+            video.edges(),
+            [Edge {
+                offset: 0,
+                level: Level::Sync
+            }]
+        );
     }
 }

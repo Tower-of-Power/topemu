@@ -1,16 +1,16 @@
 ---
 system: coleco
 component: "Z80 wait logic"
-question: "Does every opcode fetch get one wait state, and for how many clocks does a sound-chip write stall the processor?"
-impact: high
-impact_note: "processor clocks available per frame; sound timing"
-filed_from: "[top-coleco](../../crates/top-coleco/src/lib.rs) (ColecoVision skeleton)"
+question: "For how many clocks does a sound-chip write stall the processor?"
+impact: medium
+impact_note: "sample playback pitch and music tempo"
+filed_from: "[top-coleco](../../crates/top-coleco/src/lib.rs) (issue #2818)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-4001 — Opcode-fetch wait state and length of the READY stall
+# U-4001 — Length of the sound chip READY stall
 
-- **Question** — Does every opcode fetch get one wait state, and for how many clocks does a sound-chip write stall the processor?
-- **Why it matters** — Both change how much work software gets done per field, which shifts raster effects and music tempo.
-- **What the references say** — The technical manual ties the sound chip's READY to the processor's wait input. A community schematic redraw shows a flip-flop on the M1 signal that also pulls the wait input, read as one wait per opcode fetch. TI's data sheet gives about 32 input clocks for the chip to take a byte.
-- **How it could be settled** — The reference emulators (plan ticket R0), then a cycle-counting test cartridge on hardware.
-- **Current implementation choice** — Not modelled in the family crate. The machine assembly takes both values from the reference emulator.
+- **Question** — For how many clocks does a sound-chip write stall the processor?
+- **Why it matters** — Software that plays samples writes the sound chip in a tight loop, so the stall sets the pitch.
+- **What the references say** — The wait state in every opcode fetch is settled: Gearcoleco (`src/Processor_inline.h:233`) and MAME (`coleco.cpp:567`) add one clock per M1 cycle and a community schematic redraw shows the flip-flop (`consensus`); JollyCV adds none. For the stall, Gearcoleco charges 32 clocks (`src/ColecoVisionIOPorts.h:178`), MAME holds the wait line for 32 chip clocks (`src/devices/sound/sn76496.cpp:398`) and TI's data sheet gives about 32; JollyCV charges 48 and says no definitive figure exists (`src/jcv_coleco.c:251`). Pins: Gearcoleco `b67899a6`, JollyCV `2f2d8569`, openMSX `4a718ba5`, MAME `43299ee9` (see CLEAN-ROOM.md).
+- **How it could be settled** — A cycle-counting test cartridge on hardware.
+- **Current implementation choice** — Not charged yet: the processor core has no wait entry. The contract is one clock per opcode fetch and 32 per sound chip write.

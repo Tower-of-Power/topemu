@@ -113,11 +113,11 @@ pub fn colour_block(
     quadrant: u8,
     signed: bool,
 ) -> [[u8; 3]; 64] {
-    let left = usize::from(quadrant & 1) * 8;
-    let top = usize::from((quadrant >> 1) & 1) * 8;
+    let left = usize::from(quadrant & 1) * 4;
+    let top = usize::from((quadrant >> 1) & 1) * 4;
     let mut out = [[0u8; 3]; 64];
     for (index, (colours, &sample)) in out.iter_mut().zip(luma).enumerate() {
-        let chroma = (left + index % 8) / 2 + ((top + index / 8) / 2) * 8;
+        let chroma = left + index % 8 / 2 + (top + index / 16) * 8;
         let red_part = i64::from(cr[chroma]);
         let blue_part = i64::from(cb[chroma]);
         let base = i64::from(sample);

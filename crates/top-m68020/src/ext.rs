@@ -112,9 +112,9 @@ pub enum Extension {
 
 impl Extension {
     /// Decodes an extension word. `None` marks a reserved combination
-    /// (base displacement size 0, bit 3 set, or a reserved `I/IS` value),
-    /// which takes the illegal instruction exception by the manual; the
-    /// behaviour of the part itself on reserved values is not recorded.
+    /// (base displacement size 0, bit 3 set, or a reserved `I/IS` value).
+    /// The manuals only call these reserved; what the part does with them
+    /// is `U-4960`.
     #[must_use]
     pub const fn decode(word: u16) -> Option<Self> {
         let index = Index::from_word(word);
