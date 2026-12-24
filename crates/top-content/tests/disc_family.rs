@@ -1037,6 +1037,12 @@ fn legacy_families_keep_the_v1_toc_fingerprint_and_scan_results() {
             v1.update(sector.subcode);
         }
         let v1: [u8; 32] = v1.finalize().into();
+        if family == Sega {
+            assert_eq!(
+                format!("{:x}", sha2::digest::Output::<Sha256>::from(v1)),
+                "a1f6a06c4261fd317712b401a3eddabf2d8d6443ea84eaacf3baef177469cb23"
+            );
+        }
         for disc in [&resident, &streamed] {
             assert_eq!(disc.fingerprint(), v1);
             assert_eq!(disc.manifest().provenance.schema, top_content::CANON_SCHEMA);
