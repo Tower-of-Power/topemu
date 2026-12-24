@@ -8,7 +8,7 @@ const DASM_LISTING: &str = "------- FILE sample.asm LEVEL 1 PASS 1\n      1  a10
 
 #[test]
 fn the_five_formats_accept_good_files_and_report_malformed_records_by_line() {
-    let ld65 = "version\tmajor=2,minor=0\n                seg\tid=0,name=\"CODE\",start=0x8000,ooffs=0x4000\n                sym\tid=0,name=\"SegmentEntry\",val=0x8002,seg=0\n";
+    let ld65 = "version\tmajor=2,minor=0\nseg\tid=0,name=\"CODE\",start=0x8000,ooffs=0x4000\nsym\tid=0,name=\"SegmentEntry\",val=0x8002,seg=0\n";
     let cases = [
         (
             "mads.lab",
@@ -37,7 +37,7 @@ fn the_five_formats_accept_good_files_and_report_malformed_records_by_line() {
         (
             "ca65.dbg",
             ld65,
-            "version\tmajor=2,minor=0\n             sym\tid=0,name=\"SegmentEntry\",val=0x8002\n             seg\tid=2,start=invalid\n",
+            "version\tmajor=2,minor=0\nsym\tid=0,name=\"SegmentEntry\",val=0x8002\nseg\tid=2,start=invalid\n",
             "SegmentEntry",
             0,
             (0x8002, Some(0x4002)),

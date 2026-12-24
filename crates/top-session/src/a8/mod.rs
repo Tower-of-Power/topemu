@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
