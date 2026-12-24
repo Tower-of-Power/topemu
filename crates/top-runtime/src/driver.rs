@@ -3813,6 +3813,8 @@ mod history_bench;
 #[cfg(test)]
 mod movie_tests;
 #[cfg(test)]
+mod pacing_tests;
+#[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
 mod rewind_tests;
