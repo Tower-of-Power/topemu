@@ -8,11 +8,13 @@
 //! line 14 to line 230 (`top_odyssey::spot` note 2). A set of the time hid a
 //! part of that behind its frame.
 
-use alloc::{boxed::Box, vec};
+use alloc::{sync::Arc, vec};
 use core::num::NonZeroU64;
 
 use top_core::av::{Field, PixelCode};
 use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+
+use crate::HostedRewindPicture;
 
 pub(super) const WIDTH: u32 = 640;
 pub(super) const HEIGHT: u32 = 240;
@@ -35,16 +37,39 @@ const FIRST_LINE: usize = 14;
 /// The manual says white shapes on dark grey. How dark is a choice (U-4250).
 const LEVELS_V1: [u32; 3] = [0x00_0000, 0x40_4040, 0xff_ffff];
 
-pub(super) struct Picture(Box<[u8]>);
+/// The last picture drawn. The rewind history shares its pixels.
+pub(super) struct Picture(Arc<HostedRewindPicture>);
 
 impl Picture {
     pub(super) fn new() -> Self {
-        Self(vec![0; PITCH * HEIGHT as usize].into())
+        Self(Arc::new(HostedRewindPicture {
+            width: WIDTH,
+            height: HEIGHT,
+            pitch: PITCH_BYTES,
+            format: PixelFormat::Xrgb8888,
+            aspect: ASPECT,
+            pixels: vec![0; PITCH * HEIGHT as usize].into(),
+        }))
+    }
+
+    pub(super) fn share(&self) -> Arc<HostedRewindPicture> {
+        Arc::clone(&self.0)
+    }
+
+    pub(super) fn show(&mut self, pixels: Arc<HostedRewindPicture>) {
+        self.0 = pixels;
     }
 
     /// Draw a whole field. What it does not cover is dark.
     pub(super) fn draw(&mut self, field: &Field<'_>) {
-        self.0.fill(0);
+        if Arc::get_mut(&mut self.0).is_none() {
+            *self = Self::new();
+        }
+        let Some(picture) = Arc::get_mut(&mut self.0) else {
+            return;
+        };
+        let pixels = &mut picture.pixels;
+        pixels.fill(0);
         let colour = |code: &PixelCode| {
             let level = code.light_amount(field.source).unwrap_or(0) as usize;
             LEVELS_V1.get(level).copied().unwrap_or(0).to_ne_bytes()
@@ -52,7 +77,7 @@ impl Picture {
         for line in field.lines {
             let row = usize::from(line.raster)
                 .checked_sub(FIRST_LINE)
-                .and_then(|row| self.0.chunks_exact_mut(PITCH).nth(row));
+                .and_then(|row| pixels.chunks_exact_mut(PITCH).nth(row));
             let Some(row) = row else { continue };
             let first = line.first_span as usize;
             for span in &field.spans[first..first + line.span_count as usize] {
@@ -70,15 +95,10 @@ impl Picture {
         }
     }
 
-    pub(super) const fn frame<'a>(&'a self, info: &'a FieldInfo) -> FrameRef<'a> {
+    pub(super) fn frame<'a>(&'a self, info: &'a FieldInfo) -> FrameRef<'a> {
         FrameRef {
-            pixels: &self.0,
-            width: WIDTH,
-            height: HEIGHT,
-            pitch: PITCH_BYTES,
-            format: PixelFormat::Xrgb8888,
-            aspect: ASPECT,
             field: Some(info),
+            ..self.0.as_frame()
         }
     }
 }

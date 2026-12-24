@@ -2,6 +2,7 @@
 //! Native core-thread runtime with timer and vsync pacing and a software-frame mailbox.
 #![deny(unsafe_code)]
 pub mod achievements;
+pub mod attachment;
 mod audio;
 pub mod bench;
 pub use audio::editor as editor_audio;
@@ -48,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
+pub mod save_names;
 mod session;
 pub use session::Inspected;
 pub mod snes;

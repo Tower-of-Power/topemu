@@ -280,6 +280,7 @@ pub use pce::{
 mod picture_codec;
 mod rewind;
 mod save_notice;
+pub mod save_set;
 mod sms;
 mod snes;
 mod state;

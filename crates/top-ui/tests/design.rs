@@ -1492,7 +1492,7 @@ fn library_zero_count_systems_dim_without_disappearing() {
         let i = (y * state.size[0] as usize + x) * 4;
         <[u8; 4]>::try_from(&state.pixels[i..i + 4]).unwrap()
     };
-    let color = System::S32x.info().color;
+    let color = top_ui::game_list::system_color(System::S32x);
     assert_eq!(system_dot(&open, "Sega - 32X, 2 games"), color.to_array());
 
     let search = [true, false].map(|pressed| UiEvent::Key {
