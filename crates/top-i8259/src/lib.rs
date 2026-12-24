@@ -49,10 +49,12 @@
 //!    rotating forms also put that line last. Set Priority changes the
 //!    bottom line alone. The other OCW2 commands enable/disable rotation
 //!    on AEOI or do nothing (SL alone). \[1] Fig. 8 and pp. 15–16.
+//!    With an empty ISR, rotation on nonspecific EOI does nothing (inferred).
 //! 4. In special mask mode a masked ISR bit neither blocks service nor
 //!    participates in nonspecific EOI. ESMM gates changes to this mode.
 //!    RR selects whether RIS updates the persistent IRR/ISR read selector.
 //!    The IMR is normally read directly at A0=1. \[1] pp. 15–17.
+//!    Unmasked ISR bits still block lower priorities (inferred).
 //! 5. Poll freezes selection from the OCW3 write until the next read. The
 //!    read consumes the selected request and sets its ISR bit when valid.
 //!    An empty poll has bit 7 clear. INT still operates during polling.
@@ -87,16 +89,23 @@
 //!   applies to INTA pulses only. The precise visibility of pin changes
 //!   during freeze is unspecified. INT follows live resolution, poll
 //!   returns the frozen selection, and a fresh edge after the poll write
-//!   survives the poll read.
+//!   survives the poll read if INTA has not served it. An OCW3 with P=0
+//!   leaves a poll pending. INTA can proceed while a poll is armed.
+//!   If INTA takes the frozen selection, the poll resolves again at read.
+//! - Priority combinations (inferred, \[1] pp. 15–16): unmasked ISR bits
+//!   keep blocking lower priorities in special mask mode. A rotating
+//!   nonspecific EOI with no eligible ISR bit leaves priority in place.
 //! - INTA timing (\[1] p. 7): the interval for INT to reassert is
 //!   unspecified. The two pulses are atomic in this model, and the
-//!   caller observes the settled output (inferred). The buffered enable
-//!   pin and its bus timing are outside this register-level interface.
+//!   caller observes the settled output (inferred). A board propagates
+//!   the INT drop and then the settled level to downstream inputs. The
+//!   buffered enable pin and bus timing are outside this interface.
 //!
 //! ## References
 //!
 //! - \[1] Intel, *8259A Programmable Interrupt Controller*, 231468-003,
-//!   December 1988, pp. 2, 7–19, transcribed in `src/8259a.txt`.
+//!   December 1988, pp. 2, 7–19. [Datasheet archive, University of Texas
+//!   at Austin](https://www.cs.utexas.edu/~dahlin/Classes/439/ref/hardware/8259A.pdf).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -114,12 +123,14 @@ const ICW1_START: u8 = 0x10;
 const ICW1_LEVEL: u8 = 0x08;
 const ICW1_SINGLE: u8 = 0x02;
 const ICW1_NEEDS_ICW4: u8 = 0x01;
+const ICW1_MODE_BITS: u8 = ICW1_LEVEL | ICW1_SINGLE | ICW1_NEEDS_ICW4;
 
 const ICW4_SFNM: u8 = 0x10;
 const ICW4_BUFFERED: u8 = 0x08;
 const ICW4_MASTER: u8 = 0x04;
 const ICW4_AEOI: u8 = 0x02;
 const ICW4_8086: u8 = 0x01;
+const ICW4_MODE_BITS: u8 = ICW4_SFNM | ICW4_BUFFERED | ICW4_MASTER | ICW4_AEOI | ICW4_8086;
 
 const OCW2_ROTATE: u8 = 0x80;
 const OCW2_SPECIFIC: u8 = 0x40;
@@ -151,6 +162,15 @@ enum StatusRead {
 }
 
 pod_enum!(StatusRead: u8 { Irr = 0, Isr = 1 });
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Poll {
+    Idle = 0,
+    Frozen = 1,
+    Reselect = 2,
+}
+
+pod_enum!(Poll: u8 { Idle = 0, Frozen = 1, Reselect = 2 });
 
 /// Board wiring of SP when ICW4 selects non-buffered operation (quirk 7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -193,7 +213,7 @@ pub struct I8259 {
     rotate_aeoi: bool,
     special_mask: bool,
     status: StatusRead,
-    poll: bool,
+    poll: Poll,
     poll_line: u8,
     poll_new_edges: u8,
 }
@@ -209,16 +229,52 @@ pod_struct!(I8259 {
     8 => edges: u8,
     9 => isr: u8,
     10 => imr: u8,
-    11 => lowest: u8 => 0..8,
+    11 => lowest: u8,
     12 => rotate_aeoi: bool,
     13 => special_mask: bool,
     14 => status: StatusRead,
-    15 => poll: bool,
-    16 => poll_line: u8 => 0..9,
+    15 => poll: Poll,
+    16 => poll_line: u8,
     17 => poll_new_edges: u8,
 });
 
 impl I8259 {
+    /// Checks the scalar state before a machine installs it from a snapshot.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let reset_slave_id = self.icw3 == LINE_MASK;
+        if self.icw1 & !ICW1_MODE_BITS != 0
+            || self.icw4 & !ICW4_MODE_BITS != 0
+            || (self.icw1 & ICW1_NEEDS_ICW4 == 0 && self.icw4 != 0)
+            || (self.icw1 & ICW1_SINGLE != 0 && !reset_slave_id)
+            || self.vector_base & LINE_MASK != 0
+            || self.lowest > LINE_MASK
+            || self.poll_line > NO_LINE
+            || self.edges & !self.levels != 0
+            || self.poll_new_edges & !self.edges != 0
+            || (self.poll != Poll::Frozen
+                && (self.poll_line != NO_LINE || self.poll_new_edges != 0))
+        {
+            return false;
+        }
+        let commands_idle = self.imr == 0
+            && self.isr == 0
+            && self.lowest == LINE_MASK
+            && !self.rotate_aeoi
+            && !self.special_mask
+            && self.status == StatusRead::Irr
+            && self.poll == Poll::Idle;
+        match self.init {
+            Init::AwaitIcw1 => {
+                commands_idle && self.vector_base == 0 && self.icw1 == 0 && reset_slave_id
+            }
+            Init::Icw2 => commands_idle && reset_slave_id,
+            Init::Icw3 => commands_idle && self.icw1 & ICW1_SINGLE == 0 && reset_slave_id,
+            Init::Icw4 => commands_idle && self.icw1 & ICW1_NEEDS_ICW4 != 0,
+            Init::Ready => true,
+        }
+    }
+
     /// Creates a controller awaiting ICW1 with the given board strap.
     #[must_use]
     pub const fn new(sp: Role) -> Self {
@@ -237,7 +293,7 @@ impl I8259 {
             rotate_aeoi: false,
             special_mask: false,
             status: StatusRead::Irr,
-            poll: false,
+            poll: Poll::Idle,
             poll_line: NO_LINE,
             poll_new_edges: 0,
         }
@@ -249,7 +305,7 @@ impl I8259 {
         if high {
             let rising = bit & !self.levels;
             self.edges |= rising;
-            if self.poll {
+            if self.poll == Poll::Frozen {
                 self.poll_new_edges |= rising;
             }
             self.levels |= bit;
@@ -263,13 +319,12 @@ impl I8259 {
     /// Reads the selected register or consumes one pending poll (quirks 4–5).
     pub fn read(&mut self, a0: bool) -> u8 {
         let value = self.peek(a0);
-        if self.poll {
-            self.poll = false;
-            if self.poll_line != NO_LINE {
-                self.enter_service(self.poll_line);
+        if self.poll != Poll::Idle {
+            if value & POLL_VALID != 0 {
+                self.enter_service(value & LINE_MASK);
                 self.edges |= self.poll_new_edges;
             }
-            self.poll_new_edges = 0;
+            self.clear_poll();
         }
         value
     }
@@ -277,21 +332,18 @@ impl I8259 {
     /// Returns the next read value without changing the PIC (quirks 4–5).
     #[must_use]
     pub fn peek(&self, a0: bool) -> u8 {
-        if self.poll {
-            return if self.poll_line == NO_LINE {
-                0
-            } else {
-                POLL_VALID | self.poll_line
-            };
-        }
-        if a0 {
-            self.imr
-        } else {
-            match self.status {
-                StatusRead::Irr => self.irr(),
-                StatusRead::Isr => self.isr,
+        let line = match self.poll {
+            Poll::Idle if a0 => return self.imr,
+            Poll::Idle => {
+                return match self.status {
+                    StatusRead::Irr => self.irr(),
+                    StatusRead::Isr => self.isr,
+                };
             }
-        }
+            Poll::Frozen => (self.poll_line != NO_LINE).then_some(self.poll_line),
+            Poll::Reselect => self.request(),
+        };
+        line.map_or(0, |line| POLL_VALID | line)
     }
 
     /// Writes a command or initialization byte selected by A0 (quirks 1, 3–5).
@@ -316,7 +368,9 @@ impl I8259 {
     }
 
     /// Executes both INTA pulses, for a master or an already selected slave
-    /// (quirks 6–7).
+    /// (quirks 6–7). A board that wires INT to another chip must drive the
+    /// receiver low after a completed acknowledge, then drive the settled
+    /// level from [`Self::int_output`].
     pub fn acknowledge(&mut self) -> Acknowledge {
         if self.init != Init::Ready {
             return Acknowledge::Initializing;
@@ -326,6 +380,13 @@ impl I8259 {
         }
         let line = if let Some(line) = self.request() {
             self.enter_service(line);
+            if self.poll == Poll::Frozen && self.poll_line == line {
+                self.poll = Poll::Reselect;
+                self.poll_line = NO_LINE;
+                self.poll_new_edges = 0;
+            } else {
+                self.poll_new_edges &= !(1 << line);
+            }
             if self.icw4 & ICW4_AEOI != 0 {
                 self.end_service(line, self.rotate_aeoi);
             }
@@ -349,7 +410,7 @@ impl I8259 {
 
     fn start_initialization(&mut self, value: u8) {
         self.init = Init::Icw2;
-        self.icw1 = value & (ICW1_LEVEL | ICW1_SINGLE | ICW1_NEEDS_ICW4);
+        self.icw1 = value & ICW1_MODE_BITS;
         self.edges = 0;
         self.isr = 0;
         self.imr = 0;
@@ -358,12 +419,16 @@ impl I8259 {
         self.special_mask = false;
         self.rotate_aeoi = false;
         self.status = StatusRead::Irr;
-        self.poll = false;
-        self.poll_line = NO_LINE;
-        self.poll_new_edges = 0;
+        self.clear_poll();
         if value & ICW1_NEEDS_ICW4 == 0 {
             self.icw4 = 0;
         }
+    }
+
+    fn clear_poll(&mut self) {
+        self.poll = Poll::Idle;
+        self.poll_line = NO_LINE;
+        self.poll_new_edges = 0;
     }
 
     fn write_data(&mut self, value: u8) {
@@ -382,8 +447,7 @@ impl I8259 {
                 self.init = self.after_icw3();
             }
             Init::Icw4 => {
-                self.icw4 =
-                    value & (ICW4_SFNM | ICW4_BUFFERED | ICW4_MASTER | ICW4_AEOI | ICW4_8086);
+                self.icw4 = value & ICW4_MODE_BITS;
                 self.init = Init::Ready;
             }
             Init::Ready => self.imr = value,
@@ -429,7 +493,7 @@ impl I8259 {
         }
         if value & OCW3_POLL != 0 {
             self.poll_line = self.request().unwrap_or(NO_LINE);
-            self.poll = true;
+            self.poll = Poll::Frozen;
             self.poll_new_edges = 0;
         }
     }
@@ -509,13 +573,22 @@ impl I8259 {
 }
 
 /// Acknowledges a master and forwards any cascade selection to one slave.
-/// The board drives the master's request inputs, including the slave's INT.
+/// For a completed slave acknowledge, propagates its INT drop and settled
+/// level to the master. The board drives the request input when the slave's
+/// INT changes at other times.
 /// A selection that the supplied slave cannot answer is returned as-is.
 pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259) -> Acknowledge {
     match master.acknowledge() {
-        Acknowledge::Slave(id) => slave
-            .acknowledge_slave(id)
-            .unwrap_or(Acknowledge::Slave(id)),
+        Acknowledge::Slave(id) => {
+            let result = slave
+                .acknowledge_slave(id)
+                .unwrap_or(Acknowledge::Slave(id));
+            if matches!(result, Acknowledge::Vector(_)) {
+                master.set_line(id, false);
+                master.set_line(id, slave.int_output());
+            }
+            result
+        }
         result @ (Acknowledge::Vector(_) | Acknowledge::Initializing | Acknowledge::Mcs80Mode) => {
             result
         }

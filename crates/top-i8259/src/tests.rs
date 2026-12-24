@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Register values follow Intel 231468-003, figures 6–10 and pp. 7–19.
 
-use super::{Acknowledge, I8259, Role, acknowledge_cascade};
+use super::{Acknowledge, I8259, Poll, Role, acknowledge_cascade};
 
 fn single(level: bool, aeoi: bool) -> I8259 {
     let mut pic = I8259::new(Role::Master);
@@ -450,4 +450,229 @@ fn nonbuffered_role_uses_sp_even_if_icw4_master_is_set() {
     slave.write(true, 0x05);
     slave.set_line(1, true);
     assert_eq!(slave.acknowledge_slave(2), Some(Acknowledge::Vector(0x29)));
+}
+
+#[test]
+fn cascade_propagates_slave_int_drop_with_two_pending_edge_requests() {
+    for aeoi in [false, true] {
+        let (mut master, mut slave) = pair(false);
+        if aeoi {
+            slave.write(false, 0x11);
+            slave.write(true, 0x28);
+            slave.write(true, 0x02);
+            slave.write(true, 0x03);
+        }
+
+        slave.set_line(0, true);
+        slave.set_line(1, true);
+        master.set_line(2, slave.int_output());
+        assert_eq!(
+            acknowledge_cascade(&mut master, &mut slave),
+            Acknowledge::Vector(0x28)
+        );
+        assert_eq!(slave.int_output(), aeoi);
+        assert_eq!(master.peek(false), if aeoi { 0x04 } else { 0 });
+        if !aeoi {
+            slave.write(false, 0x20);
+            master.set_line(2, slave.int_output());
+        }
+        master.write(false, 0x20);
+        assert!(master.int_output());
+        assert_eq!(
+            acknowledge_cascade(&mut master, &mut slave),
+            Acknowledge::Vector(0x29)
+        );
+    }
+}
+
+#[test]
+fn inta_during_poll_does_not_restore_a_served_new_edge() {
+    let mut pic = single(false, true);
+    pic.set_line(5, true);
+    pic.write(false, 0x0c);
+    pic.set_line(1, true);
+    assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x21));
+    assert_eq!(pic.read(false), 0x85);
+    assert_eq!(pic.read(false), 0);
+    assert_eq!(isr(&mut pic), 0x20);
+    assert!(!pic.int_output());
+}
+
+#[test]
+fn inta_of_frozen_request_makes_poll_resolve_again_at_read() {
+    for later_request in [false, true] {
+        let mut pic = single(false, true);
+        pic.set_line(2, true);
+        pic.write(false, 0x0c);
+        assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x22));
+        assert_eq!(pic.peek(false), 0);
+        pic.set_line(3, later_request);
+        let expected = if later_request { 0x83 } else { 0 };
+        assert_eq!(pic.peek(false), expected);
+        assert_eq!(pic.read(false), expected);
+        assert_eq!(isr(&mut pic), if later_request { 0x08 } else { 0 });
+    }
+}
+
+#[test]
+fn ocw3_with_p_clear_preserves_the_pending_poll() {
+    let mut pic = single(false, false);
+    pic.set_line(3, true);
+    pic.write(false, 0x0c);
+    pic.write(false, 0x0b);
+    assert_eq!(pic.read(false), 0x83);
+    assert_eq!(pic.read(false), 0x08);
+}
+
+#[test]
+fn out_of_range_inputs_leave_state_intact() {
+    let mut pic = single(false, false);
+    pic.set_line(0, true);
+    let before = pic;
+    for line in [8, 9, 255] {
+        pic.set_line(line, false);
+        pic.set_line(line, true);
+        assert_eq!(pic, before);
+    }
+}
+
+#[test]
+fn rotate_on_nonspecific_eoi_uses_special_mask() {
+    let mut pic = nested();
+    pic.write(false, 0xc4);
+    pic.write(true, 0x20);
+    pic.write(false, 0x68);
+    pic.write(false, 0xa0);
+    assert_eq!(isr(&mut pic), 0x20);
+    pic.set_line(6, true);
+    pic.set_line(3, true);
+    assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x23));
+}
+
+#[test]
+fn special_fully_nested_mode_respects_rotated_master_priority() {
+    let (mut master, mut slave) = pair(true);
+    slave.set_line(5, true);
+    master.set_line(2, slave.int_output());
+    assert_eq!(
+        acknowledge_cascade(&mut master, &mut slave),
+        Acknowledge::Vector(0x2d)
+    );
+
+    master.write(false, 0xc3);
+    deliver(&mut master, 4);
+    slave.set_line(1, true);
+    master.set_line(2, slave.int_output());
+    assert!(!master.int_output());
+    master.write(false, 0x64);
+    assert!(master.int_output());
+    assert_eq!(
+        acknowledge_cascade(&mut master, &mut slave),
+        Acknowledge::Vector(0x29)
+    );
+}
+
+#[test]
+fn state_validation_refuses_impossible_scalars_and_latches() {
+    let pic = single(false, false);
+    let cold = I8259::new(Role::Master);
+    for invalid in [
+        I8259 {
+            vector_base: 0x27,
+            ..pic
+        },
+        I8259 { lowest: 8, ..pic },
+        I8259 {
+            poll_line: 9,
+            ..pic
+        },
+        I8259 {
+            poll_line: 0,
+            ..pic
+        },
+        I8259 { edges: 1, ..pic },
+        I8259 {
+            poll: Poll::Frozen,
+            poll_new_edges: 1,
+            ..pic
+        },
+        I8259 {
+            poll: Poll::Reselect,
+            poll_line: 0,
+            ..pic
+        },
+        I8259 { imr: 1, ..cold },
+        I8259 {
+            poll: Poll::Frozen,
+            ..cold
+        },
+        I8259 { icw4: 1, ..cold },
+        I8259 { icw3: 0x04, ..pic },
+    ] {
+        assert!(!invalid.valid(), "{invalid:?}");
+    }
+}
+
+#[test]
+fn state_round_trip_preserves_pending_poll_and_edge_latches() {
+    use top_state::{Pod, Put};
+
+    struct Writer<'a>(&'a mut [u8]);
+    impl Put for Writer<'_> {
+        fn put(&mut self, bytes: &[u8]) {
+            let (head, tail) = core::mem::take(&mut self.0).split_at_mut(bytes.len());
+            head.copy_from_slice(bytes);
+            self.0 = tail;
+        }
+    }
+
+    let mut pic = single(false, true);
+    pic.set_line(3, true);
+    pic.write(false, 0x0c);
+    pic.set_line(3, false);
+    pic.set_line(3, true);
+    for reselect in [false, true] {
+        if reselect {
+            assert_eq!(pic.acknowledge(), Acknowledge::Vector(0x23));
+            pic.set_line(1, true);
+        }
+        let mut bytes = [0; I8259::WIRE_LEN];
+        pic.put(&mut Writer(&mut bytes));
+        let mut restored = I8259::new(Role::Slave);
+        let mut source = bytes.as_slice();
+        restored.get(&mut source).unwrap();
+        assert!(source.is_empty());
+        assert!(restored.valid());
+        assert_eq!(restored, pic);
+        let mut live = pic;
+        assert_eq!(restored.read(false), live.read(false));
+        assert_eq!(restored, live);
+    }
+}
+
+#[test]
+fn mixed_register_and_pin_activity_preserves_state_invariants() {
+    let mut pic = I8259::new(Role::Master);
+    let mut sequence = 0x1988_8259_u32;
+    assert!(pic.valid());
+    for iteration in 0..20_000 {
+        sequence = sequence.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, value, pins, selector] = sequence.to_le_bytes();
+        match selector & 7 {
+            0 => pic.write(false, value),
+            1 => pic.write(true, value),
+            2 => pic.set_line(pins & 7, value & 1 != 0),
+            3 => {
+                pic.acknowledge();
+            }
+            4 => {
+                pic.read(value & 1 != 0);
+            }
+            5 => pic.write(false, 0x0c | (value & 3)),
+            6 => pic.write(false, value & 0xe7),
+            7 => pic.write(false, 0x08 | (value & 0x63)),
+            _ => unreachable!(),
+        }
+        assert!(pic.valid(), "step {iteration}: {pic:?}");
+    }
 }
