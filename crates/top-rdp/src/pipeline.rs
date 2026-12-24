@@ -3,12 +3,10 @@
 //! rasteriser together.
 //!
 //! [`Pipeline::execute`] runs a whole command at once. A machine that stops
-//! inside a primitive uses [`Rasterizer::start`] and [`Rasterizer::step`]
-//! with the same parts instead.
+//! inside a primitive uses [`Pipeline::begin`] and [`Pipeline::line`].
 //!
 //! The noise source moves on by the clocks that each of these returns. A
-//! machine adds the clocks between commands with [`crate::Noise::pass`], and
-//! with [`Rasterizer::start`] also those of the command's words.
+//! machine adds the clocks between commands with [`crate::Noise::pass`].
 
 use crate::command::Opcode;
 use crate::cost;
@@ -24,11 +22,28 @@ pub const PIPELINE_CHUNK: [u8; 4] = *b"N6DP";
 pub const PIPELINE_VERSION: u16 = 2;
 
 /// Everything between a command word and main memory.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pipeline {
     pub attributes: Attributes,
     pub tmem: Tmem,
     pub rasterizer: Rasterizer,
+}
+
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Pipeline {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            attributes: Attributes::blank(),
+            tmem: Tmem::default(),
+            rasterizer: Rasterizer::default(),
+        }
+    }
 }
 
 impl Pipeline {
@@ -36,6 +51,16 @@ impl Pipeline {
     /// clocks. A chip that has stopped ignores it. `SyncFull` has no effect
     /// here: the machine raises the interrupt.
     pub fn execute(&mut self, words: &[u64], memory: &mut impl Dram) -> u32 {
+        let clocks = self.begin(words, memory);
+        if !self.rasterizer.is_active() {
+            return clocks;
+        }
+        clocks + self.rasterizer.finish(&self.attributes, &self.tmem, memory)
+    }
+
+    /// Runs one command as [`Pipeline::execute`] does, but of a primitive only
+    /// the start. [`Pipeline::line`] draws it, before the next command.
+    pub fn begin(&mut self, words: &[u64], memory: &mut impl Dram) -> u32 {
         let Some(&word) = words.first() else {
             return 0;
         };
@@ -59,10 +84,19 @@ impl Pipeline {
             Opcode::LoadTlut => attributes.load_tlut(tmem, memory, word),
             Opcode::LoadBlock => attributes.load_block(tmem, memory, word),
             Opcode::LoadTile => attributes.load_tile(tmem, memory, word),
-            _ => return clocks + self.rasterizer.draw(attributes, tmem, memory, words),
+            _ => {
+                self.rasterizer.start(attributes, words);
+                return clocks;
+            }
         };
         self.rasterizer.noise.pass(u64::from(rows));
         clocks + rows
+    }
+
+    /// Draws the next line of the primitive in work and returns its cost, or
+    /// `None` when there is none.
+    pub fn line(&mut self, memory: &mut impl Dram) -> Option<u32> {
+        self.rasterizer.step(&self.attributes, &self.tmem, memory)
     }
 
     /// Runs a command list. An incomplete last command is ignored.

@@ -15,6 +15,7 @@
 use alloc::boxed::Box;
 
 use top_cdblock::CdBlock;
+use top_m68000::M68000;
 use top_saturn::backup;
 use top_saturn::bus::{self, Access, Width};
 use top_saturn::controller::ControlPad;
@@ -24,6 +25,7 @@ use top_saturn::wiring;
 use top_scsp::Scsp;
 use top_scu::dma::{DmaBus, on_a_bus, on_b_bus};
 use top_scu::{Scu, Source};
+use top_smpc::rtc::Start;
 use top_smpc::{Effect, Inputs, Smpc};
 use top_state::{MemBlock, MemClass, MemId, Stateful};
 use top_time::{SaturnClock, SaturnTimebase, Time};
@@ -31,6 +33,7 @@ use top_vdp1::{Vdp1, draw};
 use top_vdp2::{Edge, LineKind, Vdp2};
 
 use crate::processor::{LocalTime, SystemClock};
+use crate::sound;
 use crate::state::{BOARD_PATH, BoardScalars};
 
 /// Order of the units inside one tick, and of the owners of the bus on a tie
@@ -70,6 +73,7 @@ pub struct Hardware {
     pub vdp1: Vdp1,
     pub vdp2: Vdp2,
     pub scsp: Scsp,
+    pub sound_cpu: M68000,
     pub cd: CdBlock,
     pub ram_low: MemBlock,
     pub ram_high: MemBlock,
@@ -321,7 +325,7 @@ impl DmaBus for Transfer<'_> {
 }
 
 impl Devices {
-    pub fn new(time: SaturnTimebase, profile: Profile, boot_rom: Box<[u8]>) -> Self {
+    pub fn new(time: SaturnTimebase, profile: Profile, boot_rom: Box<[u8]>, start: Start) -> Self {
         let clock = SystemClock::power_on(time, SaturnClock::Dots320);
         let memory = |key, class, len: u32| MemBlock::new(block(key), class, len as usize);
         let mut devices = Self {
@@ -341,6 +345,7 @@ impl Devices {
                     version: VDP2_VERSION,
                 }),
                 scsp: Scsp::new(top_scsp::Config),
+                sound_cpu: sound::processor(time),
                 cd: CdBlock::new(top_cdblock::Config),
                 ram_low: memory(1, MemClass::Volatile, map::WORK_RAM_BYTES),
                 ram_high: memory(2, MemClass::Volatile, map::WORK_RAM_BYTES),
@@ -353,6 +358,7 @@ impl Devices {
             },
             due: LocalTime::from_clocks(0),
         };
+        devices.hw.smpc.start(start);
         devices.sync();
         devices
     }
@@ -416,7 +422,7 @@ impl Devices {
     /// serve what falls on it.
     ///
     /// This is the order of ADR-0056 §4.6 for the devices: VDP2 counters, VDP1,
-    /// SCSP, CD block, SMPC, SCU timers and DSP. [`Self::sync`] then has the
+    /// the sound processor and the SCSP, CD block, SMPC, SCU timers and DSP. [`Self::sync`] then has the
     /// interrupt lines and the start of a transfer.
     fn serve(&mut self, to: LocalTime) {
         let from = self.hw.board.now;
@@ -438,6 +444,9 @@ impl Devices {
                 self.scu.raise(Source::SpriteDrawEnd);
             }
         }
+        let hw = &mut self.hw;
+        let pins = &mut hw.board.sound;
+        sound::run(&mut hw.sound_cpu, pins, &mut hw.scsp, self.time, ticks[1]);
         for _ in 0..periods(self.time.sound_sample()) {
             self.hw.scsp.run_sample();
         }
@@ -445,6 +454,9 @@ impl Devices {
             let clocks = periods(self.time.sound_cpu_clock());
             self.hw.cd.advance_report(clocks);
         }
+        // The calendar goes first: a report that ends now has the new second.
+        let ticks = periods(self.time.smpc_rtc_clock());
+        self.hw.smpc.advance_clock(ticks);
         self.run_smpc(periods(self.time.smpc_clock()));
         if timer_runs {
             self.scu.advance_timer1(dots);
@@ -496,7 +508,7 @@ impl Devices {
         let fast = self.time.system_clock(SaturnClock::Dots352);
         let inputs = Inputs {
             dots_352: board.clock.origin().ticks_per_clock() == fast,
-            sound_reset: !board.sound_on,
+            sound_reset: board.sound.is_held(),
             cd_reset: !board.cd_on,
             cartridge: 0,
         };
@@ -508,7 +520,7 @@ impl Devices {
             Effect::None | Effect::Master(_) => return,
             Effect::SystemManagerInterrupt => return self.scu.raise(Source::SystemManager),
             Effect::Sound(on) => {
-                self.hw.board.sound_on = on;
+                self.reset_sound(on);
                 return;
             }
             Effect::CdBlock(on) => {
@@ -526,6 +538,12 @@ impl Devices {
         };
         debug_assert!(self.hw.action.is_none(), "two actions in one step");
         self.hw.action = Some(action);
+    }
+
+    /// Reset the sound processor, and let it go if `on`.
+    fn reset_sound(&mut self, on: bool) {
+        let tick = self.tick(self.hw.board.now);
+        self.hw.board.sound.reset(self.time, on, tick);
     }
 
     fn run_dsp(&mut self, instructions: u32) {
@@ -744,7 +762,7 @@ impl Devices {
         }
         hw.scsp.load_scalars(&top_scsp::ScspState::power_on());
         hw.board.draw_at = None;
-        hw.board.sound_on = false;
+        self.reset_sound(false);
         self.sync();
     }
 

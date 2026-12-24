@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Run the pinned MC68000 corpus against the real CPU in all three split plans.
-//! With `--scc68070` first, the SCC68070 profile runs it instead.
+//! With `--scc68070` first, the SCC68070 profile runs it instead, for the
+//! registers and the memory at the end, without the vectors that differ there.
 use std::{env, path::Path, process::ExitCode};
 
 mod bench;
 
 use top_m68000::{Cpu, FaultDivergence, M68000, Scc68070, address_error_divergence};
 use top_vectors::{
-    Corpus, Registers, RowKind, SplitPlan, Trace, Vector, Verdict, load_pinned_file, run_vector,
+    Corpus, Registers, RowKind, SplitPlan, Trace, Vector, Verdict, differs_on_scc68070,
+    load_pinned_file, run_vector,
 };
 
 const PLANS: [SplitPlan; 3] = [
@@ -113,13 +115,18 @@ impl ExceptionCounts {
 }
 
 type Run = fn(&Vector, SplitPlan) -> Verdict;
+type LeaveOut = fn(&Vector) -> bool;
 
-fn options() -> (Run, Option<String>, Option<bench::BenchBus>) {
+fn options() -> ((Run, LeaveOut), Option<String>, Option<bench::BenchBus>) {
     let mut args = env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "--scc68070").is_some() {
-        return (run_vector::<Cpu<Scc68070>>, args.next(), None);
+        let run = (
+            run_vector::<Cpu<Scc68070>> as Run,
+            differs_on_scc68070 as LeaveOut,
+        );
+        return (run, args.next(), None);
     }
-    let run = run_vector::<M68000>;
+    let run = (run_vector::<M68000> as Run, (|_| false) as LeaveOut);
     let filter = args.next();
     if filter.as_deref() == Some("--bench") {
         (run, args.next(), Some(bench::BenchBus::new()))
@@ -134,7 +141,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let root = Path::new(&root).join("singlestep").join("m68000");
-    let (run, filter, mut bench) = options();
+    let ((run, leave_out), filter, mut bench) = options();
     let corpus = Corpus::M68000;
     let mut total = 0;
     let mut quarantine = 0;
@@ -166,7 +173,7 @@ fn main() -> ExitCode {
         }
         let eligible: Vec<_> = cases
             .iter()
-            .filter(|case| exceptions.classify(case).is_none())
+            .filter(|case| exceptions.classify(case).is_none() && !leave_out(case))
             .collect();
         let exempt = cases.len() - eligible.len();
         exempted += exempt;

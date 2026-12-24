@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Yamaha AICA sound chip
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, ticket
-//! AICA-01). Never compiled when it was written: the crate is not a
-//! workspace member yet. Registers only: no sound is produced.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). [`chip`] joins the
+//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]) and
+//! oscillators ([`lfo`]), the mixer ([`mixer`]), the effects DSP ([`dsp`]), and
+//! the interrupts and timers ([`common`]). The clock ([`clock`]) stands alone.
+//! The low-pass filter and the noise source do not exist yet.
 //!
 //! ## Overview
 //!
@@ -35,7 +37,7 @@
 //! | `4000..=45C7` | DSP work registers: temporary, memory, mix, effect, external |
 //!
 //! The real-time clock is a separate block of three registers (seconds
-//! high, seconds low, write enable). Consensus \[2].
+//! high, seconds low, write enable): see [`clock`].
 //!
 //! ## Quirks
 //!
@@ -54,7 +56,7 @@
 //! 5. The clock counts seconds from the start of 1950 and is written
 //!    only after the write-enable register is set. The low half is written
 //!    first, because a write to the high half locks the clock again.
-//!    Consensus \[2].
+//!    Consensus \[2]; the write protection is official \[5] §4.2.3.
 //!
 //! ## Known unknowns
 //!
@@ -62,9 +64,12 @@
 //!   through the chip.
 //! - U-5251: what the ARM7DI does here on a data abort or an address
 //!   exception (nothing on the board can abort).
-//! - U-5252: the exact envelope, filter and ADPCM arithmetic.
+//! - U-5252: the exact envelope and filter arithmetic, and the rounding of
+//!   the ADPCM decoder.
 //! - U-5253: read-back of write-only registers, and details of the ARM's
 //!   interrupt request.
+//! - U-5258: the places of the fields in a DSP step, the packed sample
+//!   format, and the order of the work inside a step.
 //!
 //! ## References
 //!
@@ -85,11 +90,21 @@
 #![forbid(unsafe_code)]
 
 pub mod arm_bus;
+pub mod chip;
+pub mod clock;
 pub mod common;
+pub mod dsp;
+pub mod envelope;
+pub mod lfo;
+pub mod mixer;
+pub mod play;
 pub mod slot;
 
 pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use chip::Chip;
+pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
+pub use play::Playback;
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 
 /// Output sample rate in hertz.

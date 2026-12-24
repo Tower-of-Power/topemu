@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-channelf"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Fairchild Channel F machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-cart = { path = "../top-cart" }
+top-channelf = { path = "../top-channelf" }
+top-core = { path = "../top-core", default-features = false }
+top-f8 = { path = "../top-f8" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-audio", "top-cart", "top-channelf", "top-core", "top-f8"]

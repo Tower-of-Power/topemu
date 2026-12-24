@@ -4,19 +4,27 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
-use core::{marker::PhantomData, num::NonZeroU64};
+use alloc::{sync::Arc, vec};
+use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_bus::Observer;
+use top_cdi::firmware::SYSTEM_ROM_BYTES;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, ResourceTable, Rewind, RunOutcome, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, ResourceTable, Rewind, RunFault, RunOutcome,
+    System, TableKind,
 };
+use top_disc::{CdMedia, DiscSet};
 use top_m48t08::SIZE as BATTERY_BYTES;
-use top_m68000::{Config as CpuConfig, Cpu, Profile, Registers, Scalars as CpuScalars};
-use top_state::{MachineIdentity, Slot, StateError, Stateful, Synced};
-use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time};
+use top_m68000::{Config as CpuConfig, Cpu, Registers, Scc68070};
+use top_state::{
+    MachineIdentity, Scratch, Slot, StateError, Stateful, Synced,
+    file::{
+        self, Directory, FillProfile, Identity, IdentityField, LoadReport, MediaPolicy, Medium,
+        PowerOn,
+    },
+};
+use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time, civil::CivilTime};
 
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
@@ -26,7 +34,18 @@ use crate::{
 };
 
 pub(crate) const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"CD-i Mono-I: SCC68070, MCD212 with 1 MiB, CDIC without a disc, SLAVE messages, 8 KiB battery RAM";
+/// Bytes of a frame of a disc: the sector and the 96 subcode symbols.
+const FRAME_BYTES: u64 = 2352 + 96;
+const WIRING: &[u8] = b"CD-i Mono-I: SCC68070, MCD212 with 1 MiB, CDIC with a drive, SLAVE messages, 8 KiB battery RAM";
+
+/// The DRAM starts clear (note 13), whatever the host's fill choice.
+const POWER: PowerOn = PowerOn {
+    seed: 0,
+    profile: FillProfile::Zeros,
+};
+
+/// The processor of the board, without the devices on its chip.
+pub type Processor = Cpu<Scc68070>;
 
 /// What a player is powered on with.
 pub struct Launch<'a> {
@@ -35,42 +54,113 @@ pub struct Launch<'a> {
     pub system_rom: Option<Arc<[u8]>>,
     /// Contents of the battery RAM. A new one is clear.
     pub battery: Option<&'a [u8; BATTERY_BYTES]>,
-    /// Date and time at tick zero. Without one, the calendar goes on from
-    /// what the battery RAM holds.
-    pub date: Option<top_m48t08::Time>,
+    /// Date and time at tick zero, for a clock that does not go on from the
+    /// battery RAM (ADR-0069 §3).
+    pub now: CivilTime,
+    /// Seconds that the clock of `battery` ran since it was saved. With
+    /// `None` it takes `now` instead. Means nothing without `battery`.
+    pub away: Option<u64>,
+    /// The discs of the title. The first one is in the drive, whose tray is
+    /// closed; an empty set leaves it empty.
+    pub discs: DiscSet,
     /// The sockets that have a pointing device.
     pub pointers: [bool; 2],
 }
 
 /// Launch inputs that a state must agree with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct Parameters {
     pub(crate) config: Config,
+    pub(crate) discs: usize,
+    /// The system ROM, then every disc of the set in its order. An empty
+    /// drive is a row of zeros (ADR-0066 §2.9).
+    media: Arc<[Medium]>,
     fingerprint: [u8; 16],
 }
 
+const fn geometry(config: Config) -> [u8; 1] {
+    [match config.standard {
+        CdiStandard::Hz50 => 0,
+        CdiStandard::Hz60 => 1,
+    }]
+}
+
 impl Parameters {
-    fn new(config: Config, system_rom: &[u8], processor: [u8; 4]) -> Self {
+    fn new(
+        config: Config,
+        system_rom: &[u8],
+        discs: &[CdMedia],
+        processor: [u8; 4],
+    ) -> Result<Self, LaunchError> {
+        let mut media = vec![Medium {
+            hash: Sha256::digest(system_rom).into(),
+            len: SYSTEM_ROM_BYTES as u64,
+        }];
+        for (position, disc) in discs.iter().enumerate() {
+            media.push(medium(disc).ok_or(LaunchError::Disc(position))?);
+        }
+        if discs.is_empty() {
+            media.push(Medium {
+                hash: [0; 32],
+                len: 0,
+            });
+        }
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
         hash.update(processor);
-        hash.update([match config.standard {
-            CdiStandard::Hz50 => 0,
-            CdiStandard::Hz60 => 1,
-        }]);
+        hash.update(geometry(config));
         hash.update(CdiTimebase::TICKS_PER_SECOND.to_be_bytes());
         hash.update(resource_table().fingerprint().to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        hash.update(Sha256::digest(system_rom));
+        for medium in &media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
-        Self {
+        Ok(Self {
             config,
+            discs: discs.len(),
+            media: media.into(),
             fingerprint,
-        }
+        })
     }
+
+    /// Passes the launch identity to the state file codec.
+    fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: u32::from(BEHAVIOUR_EPOCH),
+            power: POWER,
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: WIRING,
+                },
+                IdentityField {
+                    name: "geometry",
+                    bytes: &geometry(self.config),
+                },
+                IdentityField {
+                    name: "Exact table",
+                    bytes: &resource_table().fingerprint().to_be_bytes(),
+                },
+            ],
+            manifest: &self.media,
+        })
+    }
+}
+
+/// A disc in the list of media: its canonical fingerprint, and the bytes of
+/// its timeline with the subcode.
+fn medium(disc: &CdMedia) -> Option<Medium> {
+    let hash = disc.fingerprint().filter(|_| !disc.tracks().is_empty())?;
+    Some(Medium {
+        hash,
+        len: u64::from(disc.lead_out()) * FRAME_BYTES,
+    })
 }
 
 /// The processor configuration of a board.
@@ -100,32 +190,37 @@ pub(crate) const REGISTERS: Registers = Registers {
     irc: 0,
 };
 
-/// A CD-i player with a processor of the 68000 family. The board has a
-/// `Cpu<Scc68070>`. Its profile (#3384) is not on main yet, and takes the
-/// place of `P` when it is: with another one, this is a test bench.
-pub struct Machine<P: Profile> {
+/// A CD-i player: the board and its processor.
+pub struct Machine {
     pub(crate) params: Parameters,
-    pub(crate) cpu: Cpu<P>,
+    pub(crate) cpu: Processor,
     pub(crate) board: Board,
 }
 
-impl<P: Profile> Machine<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Machine {
     /// Assembles a player that stands at tick zero.
     ///
     /// # Errors
     ///
-    /// Refuses a missing system ROM and one of the wrong size.
+    /// Refuses a missing system ROM, one of the wrong size, and a disc that
+    /// no state could be told by.
     pub fn new(launch: Launch<'_>) -> Result<Self, LaunchError> {
         let config = launch.config;
         let mut board = Board::new(config, launch.system_rom)?;
-        if let Some(contents) = launch.battery {
-            board.battery_mut().restore(contents);
-        }
-        if let Some(date) = launch.date {
-            board.battery_mut().set_counters(date);
+        let battery = board.battery_mut();
+        match (launch.battery, launch.away) {
+            (Some(contents), Some(away)) => {
+                battery.restore(contents);
+                battery.advance(away);
+            }
+            (Some(contents), None) => {
+                battery.restore(contents);
+                battery.set_date(launch.now);
+            }
+            (None, _) => {
+                battery.set_date(launch.now);
+                battery.start();
+            }
         }
         for (port, connected) in [PointerPort::One, PointerPort::Two]
             .into_iter()
@@ -133,15 +228,22 @@ where
         {
             board.connect_pointer(port, connected);
         }
+        let params = Parameters::new(
+            config,
+            board.system_rom(),
+            launch.discs.discs(),
+            Processor::CHUNK,
+        )?;
+        board.load_discs(launch.discs);
         Ok(Self {
-            params: Parameters::new(config, board.system_rom(), Cpu::<P>::CHUNK),
-            cpu: Cpu::power_on(processor(config), REGISTERS, 0),
+            params,
+            cpu: Processor::power_on(processor(config), REGISTERS, 0),
             board,
         })
     }
 
     #[must_use]
-    pub const fn processor(&self) -> &Cpu<P> {
+    pub const fn processor(&self) -> &Processor {
         &self.cpu
     }
 
@@ -163,19 +265,16 @@ where
     }
 }
 
-/// The static CD-i composition over its processor.
-pub struct Cdi<P>(PhantomData<P>);
+/// The static CD-i composition.
+pub struct Cdi;
 
-impl<P: Profile> Cdi<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl Cdi {
     /// Powers a player on at tick zero.
     ///
     /// # Errors
     ///
     /// Returns the kernel's error for a state layout it cannot represent.
-    pub fn power_on(machine: Machine<P>, instance: NonZeroU64) -> Result<System<Self>, StateError> {
+    pub fn power_on(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::cdi(0));
@@ -183,29 +282,43 @@ where
     }
 }
 
-impl<P: Profile> Composition for Cdi<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
-    type Machine = Machine<P>;
+impl Composition for Cdi {
+    type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Cdi;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         resource_table()
     }
 
-    fn scalar_seed(machine: &Machine<P>) -> Scalars {
+    fn scalar_seed(machine: &Machine) -> Scalars {
         machine.scalars()
     }
 
     /// Any tick of the grid is a cut (note 9 of the crate header).
-    fn normalize_target(machine: &Machine<P>, target: Time) -> Option<Time> {
+    fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
         let live = target.domain == DomainId::Cdi && machine.board.timebase().is_live(target);
         live.then_some(target)
     }
 
-    fn run<X: Exec>(machine: &mut Machine<P>, exec: &mut Execution<'_, X>, from: u64) {
-        advance(&mut machine.board, &mut machine.cpu, exec, from, &mut ());
+    /// Only the host's media can stop a run.
+    fn device_can_stop(machine: &Machine) -> bool {
+        machine.board.drive.has_media()
+    }
+
+    /// The kernel calls [`Self::run_interval`], which reports the stop.
+    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
+        let target = Time::cdi(exec.target());
+        let _ = Self::run_interval(machine, exec, from, target);
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        advance(&mut machine.board, &mut machine.cpu, exec, from, &mut ())
+            .map_err(|(at, fault)| (Time::cdi(at), RunFault::Media(fault)))
     }
 }
 
@@ -214,39 +327,63 @@ mod owner {
     pub(super) const KEY: Key = Key(());
 }
 
-impl<P: Profile> MachineOwner for Cdi<P>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl MachineOwner for Cdi {
     type Key = owner::Key;
 }
 
-/// Runs of a CD-i system that deliver what the board shows.
-pub trait CdiExt<P: Profile>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+/// Host access to a CD-i system at its published cut.
+pub trait CdiExt {
     /// Runs to the cut `target`. Stops of a debugger are not supported yet.
     fn run_cdi_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
-        recovery: &mut Slot<Machine<P>>,
+        recovery: &mut Slot<Machine>,
         output: &mut impl Sink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the file codec's capacity or layout error.
+    fn cdi_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Writes a state file and returns its length.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a short buffer or a provisional machine.
+    fn cdi_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replaces the state of the machine with a state file.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incompatible or invalid state and leaves the machine alone.
+    fn cdi_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
 }
 
-impl<P: Profile> CdiExt<P> for System<Cdi<P>>
-where
-    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
-{
+impl CdiExt for System<Cdi> {
     fn run_cdi_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
-        recovery: &mut Slot<Machine<P>>,
+        recovery: &mut Slot<Machine>,
         output: &mut impl Sink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
@@ -274,15 +411,56 @@ where
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, resource_table());
         let machine = pass.machine_mut();
-        advance(
+        let ran = advance(
             &mut machine.board,
             &mut machine.cpu,
             &mut run,
             from.edge,
             output,
         );
-        let cut = Time::cdi(run.stop_at());
+        // A run that the host's media stopped stands at a cut too, and what
+        // it gave to the output is what a run to that cut gives.
+        let (cut, fault) = match ran {
+            Ok(()) => (Time::cdi(run.stop_at()), None),
+            Err((at, fault)) => (Time::cdi(at), Some(fault)),
+        };
         pass.commit(cut);
-        RunOutcome::Reached(cut)
+        fault.map_or(RunOutcome::Reached(cut), |fault| RunOutcome::MediaFault {
+            cut,
+            fault,
+        })
+    }
+
+    fn cdi_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn cdi_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn cdi_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params.clone();
+        params.with_file_identity(|id| {
+            self.access(&owner::KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
     }
 }

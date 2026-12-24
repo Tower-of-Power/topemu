@@ -30,14 +30,18 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod devices;
 mod input;
+mod keys;
 #[cfg(test)]
 mod tests;
 
+pub use devices::{DRIVING, HAND, ROLLER, SUPER_ACTION};
 pub use input::{
     COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION,
     MAX_STEPS_PER_FIELD,
 };
+pub use keys::{HAND_KEYS, ROLLER_KEYS, SUPER_ACTION_KEYS};
 
 const MAGIC: &[u8; 8] = b"TOPCLCO\x01";
 const LINE_TICKS: u16 = 10_260;
@@ -59,7 +63,7 @@ const THREE: NonZeroU64 = NonZeroU64::new(3).unwrap();
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
     layers: false,
-    timestamped_input: true,
+    timestamped_input: false,
     managed_states: false,
     determinism_claim: true,
     preserves_state_on_load_failure: true,
@@ -85,7 +89,6 @@ pub struct ColecoSession {
     /// Whether the surface holds a field of the present timeline.
     shown: bool,
     digests: Option<FrameDigests>,
-    input: input::Held,
     devices: Vec<PortDevice>,
     info: CoreInfo,
 }
@@ -118,8 +121,7 @@ impl ColecoSession {
             surface,
             shown: false,
             digests: None,
-            input: input::Held::default(),
-            devices: input::devices(),
+            devices: input::device_list(),
             info: CoreInfo {
                 name: "TopEmu ColecoVision".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -404,7 +406,6 @@ impl CoreSession for ColecoSession {
         self.system = power_on(&boot, self.instance).map_err(|_| EventError::Refused)?;
         self.boot = boot;
         *self.recovery = self.system.slot();
-        self.input = input::Held::default();
         self.after_restore();
         Ok(())
     }

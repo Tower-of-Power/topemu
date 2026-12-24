@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     launch::gba::{
-        GbaClockStart, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
+        GBA_FIXED_CLOCK, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
         resolve_firmware,
     },
     tests::VirtualClock,
@@ -53,7 +53,7 @@ fn advance_console() -> GbaDesktop {
     let params = GbaLaunchParams {
         bios,
         overrides: Overrides::default(),
-        clock: GbaClockStart::Fixed,
+        clock: GBA_FIXED_CLOCK,
         presentation: GbaPresentation::default(),
         log_ports: false,
     };
@@ -71,7 +71,9 @@ fn save(driver: &mut Driver<'_>) -> Vec<u8> {
 /// The set a GBA state carries, read back in a console of its own.
 fn carries_cheats(bytes: &[u8]) -> bool {
     let mut console = advance_console();
-    console.load_user(bytes).unwrap();
+    console
+        .load_user(top_session::slot_file(bytes).unwrap())
+        .unwrap();
     console.session().live_cheats()
 }
 

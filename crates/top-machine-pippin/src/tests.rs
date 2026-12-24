@@ -3,14 +3,16 @@
 
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 
+use top_core::{Play, RunOutcome, System};
 use top_pippin::{
     map::{IO_BASE, ROM_BASE, ROM_BYTES, Unit},
     model::Model,
 };
 use top_ppc::{Bus, Size};
-use top_time::PippinTimebase;
+use top_state::StateHash;
+use top_time::{PippinTimebase, Time, civil::CivilTime};
 
-use crate::{BuildError, Machine, Master, Refusal, Stop};
+use crate::{BuildError, Launch, Machine, Master, Pippin, Refusal, Stop};
 
 /// First address of the exception vectors after a reset.
 const VECTORS: u32 = 0xFFF0_0000;
@@ -37,7 +39,7 @@ const fn mtspr(number: u32, register: u32) -> u32 {
     special(467, register, number)
 }
 
-const LOOP: u32 = 0x4800_0000;
+pub const LOOP: u32 = 0x4800_0000;
 const SC: u32 = 0x4400_0002;
 const RFI: u32 = 0x4C00_0064;
 const BLR: u32 = 0x4E80_0020;
@@ -136,13 +138,39 @@ impl Program {
         self.store_le(IO_BASE + 0x8800, 0x8000_8000)
     }
 
+    /// Takes `length` bytes at an address of the ROM from another image.
+    pub fn with(mut self, other: &Self, address: u32, length: usize) -> Self {
+        let at = (address - ROM_BASE) as usize;
+        self.rom[at..at + length].copy_from_slice(&other.rom[at..at + length]);
+        self
+    }
+
     pub fn image(&self) -> Box<[u8]> {
         self.rom.clone().into()
     }
 
-    pub fn machine(&self) -> Machine {
-        Machine::new(Model::Atmark, 0, self.image()).unwrap()
+    pub fn launch(&self) -> Launch<'static> {
+        Launch::new(Model::Atmark, self.image(), CivilTime::Y2000)
     }
+
+    pub fn machine(&self) -> Machine {
+        Machine::new(self.launch()).unwrap()
+    }
+}
+
+/// Runs a system to a core clock.
+pub fn run_to(system: &mut System<Pippin>, clock: u64) {
+    let mut recovery = system.slot();
+    let at = Time::pippin(clock * PippinTimebase::CORE_CLOCK);
+    assert_eq!(
+        system.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+}
+
+pub fn hash(system: &mut System<Pippin>) -> StateHash {
+    let (mut scratch, mut cache) = system.hash_tools();
+    system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 /// A store of a word that requests an interrupt, then a stop.
@@ -304,17 +332,16 @@ fn registers_of_the_io_controller_have_byte_lanes() {
 #[test]
 fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
     let cases = [
-        (0xF080_0000, Unit::Video),
-        (0xF100_0010, Unit::ColourTable),
         (0xF200_0000, Unit::PciIo),
         (0xF2E0_0000, Unit::PciSpecial),
         (IO_BASE + 0x1_0000, Unit::Scsi),
         (IO_BASE + 0x1_3000, Unit::Serial),
-        (IO_BASE + 0x1_4010, Unit::Audio),
+        (IO_BASE + 0x1_4050, Unit::Audio),
         (IO_BASE + 0x1_6000, Unit::Via),
-        (IO_BASE + 0x1_8000, Unit::ScsiFast),
+        (IO_BASE + 0x1_8030, Unit::ScsiFast),
         (IO_BASE + 0x1_D000, Unit::ChipSelect(4)),
         // Registers of a modelled unit that no source describes.
+        (0xF080_0028, Unit::Video),
         (IO_BASE + 0x38, Unit::IoController),
         (IO_BASE + 0x8B00, Unit::IoController),
     ];
@@ -347,12 +374,12 @@ fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
 #[test]
 fn the_error_says_what_and_where() {
     let mut program = Program::new();
-    program.set(1, 0xF080_0004).word(d(38, 2, 1, 0));
+    program.set(1, 0xF200_0004).word(d(38, 2, 1, 0));
     let text = stop(&mut program.machine()).to_string();
     assert_eq!(
         text,
-        "Pippin video controller is not modelled: 1-byte write at \
-         0xf0800004, program at 0xfff00108"
+        "Pippin expansion bus I/O space is not modelled: 1-byte write at \
+         0xf2000004, program at 0xfff00108"
     );
 
     // A channel that stores to a device.
@@ -368,7 +395,9 @@ fn the_error_says_what_and_where() {
         panic!("{refused}");
     };
     assert_eq!((unit, master), (Unit::ColourTable, Master::Channel(8)));
-    assert!(refused.to_string().contains(" by DMA channel 8, "));
+    let text = refused.to_string();
+    assert!(text.starts_with("Pippin video controller does not answer DMA"));
+    assert!(text.contains(" by DMA channel 8, "));
 
     // A narrow store to the I/O controller.
     let mut program = Program::new();
@@ -430,6 +459,9 @@ fn the_machine_stops_at_the_horizon() {
     let mut machine = Program::new().word(LOOP).machine();
     let last = PippinTimebase::HORIZON.div_ceil(PippinTimebase::CORE_CLOCK);
     machine.clock = last - 3;
+    let now = machine.now().edge;
+    machine.board.desktop.skip_to(now);
+    machine.board.sound.skip_to(now);
     assert_eq!(machine.run(100), Err(Stop::Horizon));
     assert_eq!(machine.clock(), last);
     assert_eq!(machine.cpu().reg.pc, RESET);
@@ -439,21 +471,27 @@ fn the_machine_stops_at_the_horizon() {
 
 #[test]
 fn a_console_that_is_not_known_is_not_built() {
+    let new = |model, module_mib, rom: Box<[u8]>| {
+        Machine::new(Launch {
+            module_mib,
+            ..Launch::new(model, rom, CivilTime::Y2000)
+        })
+    };
     let rom = || Program::new().image();
     for model in [Model::AtWorld, Model::Kmp2000] {
         let expected = BuildError::Memory {
             model,
             module_mib: 0,
         };
-        assert_eq!(Machine::new(model, 0, rom()).err(), Some(expected));
+        assert_eq!(new(model, 0, rom()).err(), Some(expected));
     }
     for (module, ram_mib) in [(0, 5), (2, 7), (4, 9), (8, 13), (16, 21)] {
-        let machine = Machine::new(Model::Atmark, module, rom()).unwrap();
+        let machine = new(Model::Atmark, module, rom()).unwrap();
         let bytes = machine.board().memory().ram().bytes().len();
         assert_eq!(bytes, ram_mib << 20);
     }
-    let odd = Machine::new(Model::Atmark, 3, rom()).err();
+    let odd = new(Model::Atmark, 3, rom()).err();
     assert!(matches!(odd, Some(BuildError::Memory { .. })));
-    let short = Machine::new(Model::Atmark, 0, vec![0; 4].into()).err();
+    let short = new(Model::Atmark, 0, vec![0; 4].into()).err();
     assert_eq!(short, Some(BuildError::RomSize));
 }

@@ -13,6 +13,7 @@ use crate::{
         AddedPack, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
         SidebarVariant, System, cover, disc_actions, format_size,
         media::{self, ImageVariant},
+        system_color,
     },
     pad::PadAction,
 };
@@ -981,7 +982,7 @@ fn cheats(ui: &mut Ui, model: &Model<'_>) {
 /// into the panel along the bottom, under the cover and the title. The
 /// gradient's lean comes from the title, so each game keeps its own.
 fn paint_backdrop(painter: &egui::Painter, band: Rect, model: &Model<'_>) {
-    let color = model.game.catalogue_system.info().color;
+    let color = system_color(model.game.catalogue_system);
     let strong = DARK.surface.lerp_to_gamma(color, 0.42);
     let soft = DARK.surface.lerp_to_gamma(color, 0.12);
     let lean = f32::from(model.game.title.bytes().fold(0_u8, u8::wrapping_add) % 5) / 10.;
@@ -1135,13 +1136,13 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari2600 => ("2600", ""),
         System::Atari7800 => ("7800", ""),
         System::Atari5200 => ("5200", ""),
-        System::Atari8Bit => ("A8", ""),
+        System::Atari8Bit => ("XEGS", ""),
         System::Gamecom => ("GCOM", ""),
         System::Odyssey2 => ("O2", ""),
         System::Intellivision => ("INTV", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
-        System::Gba => ("GBA", "sys:gba"),
+        System::GameBoyAdvance => ("GBA", "sys:gba"),
         System::Nes => ("NES", "sys:nes"),
         System::Fds => ("FDS", "sys:fds"),
         System::Snes => ("SNES", "sys:snes"),

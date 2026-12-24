@@ -7,6 +7,8 @@
 //! 2. The console has no reset switch. RESET on a player unit is a control of
 //!    that unit. The power switch leaves every knob where it is.
 //! 3. The rifle is not a declared device yet, so a session refuses it.
+//! 4. The board run and the vertical profile are options that need a new start.
+//!    The card is content and not an option (ADR-0066 §3.1).
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -22,9 +24,9 @@ use top_core::{
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, DeviceInput, DevicePath, EventError, ExecutionPhase, FieldInfo,
     FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PortDevice, PortSet, Probe,
+    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -36,16 +38,20 @@ use crate::{
 
 mod controls;
 mod debug;
+mod options;
 mod present;
 mod signals;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 pub use controls::{CONSOLE_CONTROLS, PLAYER_CONTROLS, PLAYER_UNIT};
+pub use options::{ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_option_schema, odyssey_select};
 pub use signals::signal_view;
 
 use debug::Step;
 use present::Picture;
+use timeline::History;
 
 const MAGIC: &[u8; 8] = b"TOPODY1\x01";
 const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
@@ -81,7 +87,9 @@ pub struct OdysseySession {
     digest: Option<u64>,
     step: Option<Step>,
     next_rule: top_host_api::RuleId,
+    history: History,
     devices: Vec<PortDevice>,
+    options: Vec<OptionDef>,
     info: CoreInfo,
 }
 
@@ -97,6 +105,7 @@ impl OdysseySession {
         let system = Odyssey::power_on(config, instance).map_err(OdysseyBootError::PowerOn)?;
         Ok(Self {
             recovery: Box::new(system.slot()),
+            history: History::new(system.state_scratch()),
             system,
             instance,
             capture: Capture::with_capacity(MAX_ROWS, MAX_SPANS, MAX_SPANS),
@@ -107,6 +116,7 @@ impl OdysseySession {
             step: None,
             next_rule: 1,
             devices: controls::devices(),
+            options: odyssey_option_schema(),
             info: CoreInfo {
                 name: "TopEmu Magnavox Odyssey".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -252,6 +262,7 @@ impl OdysseySession {
         self.system
             .odyssey_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
+        self.history.clear();
         self.after_restore();
         Ok(())
     }
@@ -279,6 +290,7 @@ impl OdysseySession {
         }
         *self.recovery = system.slot();
         self.system = system;
+        self.history.clear();
         self.after_restore();
         Ok(())
     }
@@ -418,20 +430,6 @@ impl CoreSession for OdysseySession {
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
-        None
-    }
-}
-
-impl OptionSet for OdysseySession {
-    fn categories(&self) -> &[OptionCategory] {
-        &[]
-    }
-
-    fn schema(&self) -> &[OptionDef] {
-        &[]
-    }
-
-    fn value(&self, _: &str) -> Option<&str> {
         None
     }
 }

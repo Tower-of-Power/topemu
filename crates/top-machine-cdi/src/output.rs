@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The picture as fields (note 12 of the crate header).
+//! The picture as fields and the sound in batches (notes 12 and 17 of the
+//! crate header).
 
+use top_audio::RATE;
 use top_bus::av::{
-    Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, SourceId,
-    Span, VideoStandard,
+    Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PcmBatch, PixelCode,
+    SourceId, Span, VideoStandard,
 };
 use top_mcd212::{beam::Line, render::LINE_PIXELS};
 use top_time::{CdiStandard, Time};
@@ -17,8 +19,8 @@ pub const FIELD_ROWS: usize = 280;
 /// Most pixel codes of one field.
 pub const FIELD_CODES: usize = FIELD_ROWS * LINE_PIXELS;
 
-/// Turns the lines of a run into spans for the host, and passes refused
-/// accesses on to `fault` as their tick and address.
+/// Turns the lines of a run into spans for the host, passes its sound on, and
+/// reports refused accesses to `fault` as their tick and address.
 pub struct Output<'a, S: FrameSink, F: FnMut(u64, u32)> {
     pub frame: &'a mut S,
     pub fault: F,
@@ -50,6 +52,14 @@ impl<S: FrameSink, F: FnMut(u64, u32)> Sink for Output<'_, S, F> {
 
     fn mmu_fault(&mut self, tick: u64, address: u32) {
         (self.fault)(tick, address);
+    }
+
+    fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {
+        self.frame.pcm(PcmBatch {
+            first,
+            rate: RATE,
+            frames,
+        });
     }
 }
 

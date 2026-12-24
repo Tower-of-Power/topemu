@@ -2,6 +2,8 @@
 use alloc::vec::Vec;
 
 use super::*;
+use crate::heap::Kind;
+use crate::objects::tests::objects;
 
 const WINDOW: Option<[u32; 2]> = Some([SURFACE_WIDTH, SURFACE_HEIGHT]);
 const FULL: [i32; 4] = [0, 0, 640, 480];
@@ -11,6 +13,7 @@ const FULL: [i32; 4] = [0, 0, 640, 480];
 struct Machine {
     egl: State,
     gl: Context,
+    objects: Objects,
 }
 
 impl Machine {
@@ -18,6 +21,7 @@ impl Machine {
         Self {
             egl: State::initial(),
             gl: Context::initial(),
+            objects: objects(),
         }
     }
 
@@ -30,7 +34,8 @@ impl Machine {
     /// The surface and the context.
     fn create(&mut self) -> [u32; 2] {
         let made = [
-            self.egl.create_window_surface(DISPLAY, CONFIG, WINDOW, &[]),
+            self.egl
+                .create_window_surface(DISPLAY, CONFIG, WINDOW, &[], &mut self.objects),
             self.egl.create_context(DISPLAY, CONFIG, NONE, &[]),
         ];
         assert_eq!(self.egl.error, error::SUCCESS);
@@ -39,8 +44,14 @@ impl Machine {
     }
 
     fn bind(&mut self, surface: u32, context: u32) -> bool {
-        self.egl
-            .make_current(DISPLAY, surface, surface, context, &mut self.gl)
+        self.egl.make_current(
+            DISPLAY,
+            surface,
+            surface,
+            context,
+            &mut self.gl,
+            &mut self.objects,
+        )
     }
 }
 
@@ -77,12 +88,12 @@ const CALLS: [Call; 11] = [
 impl Call {
     /// Make the call, with the newest handles, and return the error.
     fn make(self, machine: &mut Machine, [surface, context]: &mut [u32; 2]) -> u32 {
-        let egl = &mut machine.egl;
+        let Machine { egl, objects, .. } = machine;
         let worked = match self {
             Self::Initialize => egl.initialize(DISPLAY).is_some(),
-            Self::Terminate => egl.terminate(DISPLAY),
+            Self::Terminate => egl.terminate(DISPLAY, objects),
             Self::CreateSurface => {
-                let made = egl.create_window_surface(DISPLAY, CONFIG, WINDOW, &[]);
+                let made = egl.create_window_surface(DISPLAY, CONFIG, WINDOW, &[], objects);
                 *surface = if made == NONE { *surface } else { made };
                 made != NONE
             }
@@ -91,13 +102,13 @@ impl Call {
                 *context = if made == NONE { *context } else { made };
                 made != NONE
             }
-            Self::DestroySurface => egl.destroy_surface(DISPLAY, *surface),
-            Self::DestroyContext => egl.destroy_context(DISPLAY, *context),
+            Self::DestroySurface => egl.destroy_surface(DISPLAY, *surface, objects),
+            Self::DestroyContext => egl.destroy_context(DISPLAY, *context, objects),
             Self::Bind => machine.bind(*surface, *context),
             Self::Unbind => machine.bind(NONE, NONE),
             Self::Swap => egl.swap_buffers(DISPLAY, *surface),
             Self::Interval => egl.swap_interval(DISPLAY, 0),
-            Self::Scale => egl.scale_surface(DISPLAY, *surface, [0, 0, 320, 240], FULL),
+            Self::Scale => egl.scale_surface(DISPLAY, *surface, [0, 0, 320, 240], FULL, objects),
         };
         assert_eq!(worked, machine.egl.error == error::SUCCESS);
         machine.egl.error
@@ -228,6 +239,8 @@ fn every_order_of_calls() {
                 context: life(egl.context),
             };
             assert_eq!(state, after, "{call:?} in {model:?}");
+            let surface = machine_after.objects.heap.table().find(Kind::Surface);
+            assert_eq!(surface.is_some(), after.surface != Life::Absent);
             if got != error::SUCCESS {
                 // A call that fails changes nothing but the error.
                 let mut same = machine.clone();
@@ -259,7 +272,7 @@ fn every_order_of_calls() {
 fn a_wrong_display_is_the_first_error() {
     let mut machine = Machine::initialized();
     let [surface, context] = machine.create();
-    let Machine { egl, gl } = &mut machine;
+    let Machine { egl, gl, objects } = &mut machine;
     let wrong = 7;
     let mut value = 5;
     let mut results = Vec::new();
@@ -269,7 +282,7 @@ fn a_wrong_display_is_the_first_error() {
     };
     let failed = egl.initialize(wrong).is_none();
     check(egl, failed);
-    let failed = !egl.terminate(wrong);
+    let failed = !egl.terminate(wrong, objects);
     check(egl, failed);
     let failed = egl.get_configs(wrong).is_none();
     check(egl, failed);
@@ -277,25 +290,25 @@ fn a_wrong_display_is_the_first_error() {
     check(egl, failed);
     let failed = egl.config_attribute(wrong, 9, 0).is_none();
     check(egl, failed);
-    let failed = egl.create_window_surface(wrong, 9, None, &[1]) == NONE;
+    let failed = egl.create_window_surface(wrong, 9, None, &[1], objects) == NONE;
     check(egl, failed);
     let failed = egl.create_offscreen_surface(wrong, 9) == NONE;
     check(egl, failed);
-    let failed = !egl.destroy_surface(wrong, surface);
+    let failed = !egl.destroy_surface(wrong, surface, objects);
     check(egl, failed);
     let failed = !egl.query_surface(wrong, surface, attribute::WIDTH, &mut value);
     check(egl, failed);
     let failed = !egl.surface_attribute(wrong, surface, attribute::MIPMAP_LEVEL);
     check(egl, failed);
-    let failed = !egl.scale_surface(wrong, surface, FULL, FULL);
+    let failed = !egl.scale_surface(wrong, surface, FULL, FULL, objects);
     check(egl, failed);
     let failed = egl.create_context(wrong, 9, 9, &[1]) == NONE;
     check(egl, failed);
-    let failed = !egl.destroy_context(wrong, context);
+    let failed = !egl.destroy_context(wrong, context, objects);
     check(egl, failed);
     let failed = egl.query_context(wrong, context, 0).is_none();
     check(egl, failed);
-    let failed = !egl.make_current(wrong, surface, surface, context, gl);
+    let failed = !egl.make_current(wrong, surface, surface, context, gl, objects);
     check(egl, failed);
     let failed = !egl.swap_buffers(wrong, surface);
     check(egl, failed);
@@ -408,7 +421,8 @@ fn creation_with_wrong_arguments() {
         (CONFIG, WINDOW, &[attribute::WIDTH], error::BAD_ATTRIBUTE),
     ];
     for (config, window, attributes, want) in cases {
-        let made = egl.create_window_surface(DISPLAY, config, window, attributes);
+        let made =
+            egl.create_window_surface(DISPLAY, config, window, attributes, &mut machine.objects);
         assert_eq!((made, egl.get_error()), (NONE, want));
     }
     let cases: [(u32, u32, &[u32], u32); 3] = [
@@ -437,13 +451,21 @@ fn creation_with_wrong_arguments() {
 fn old_handles_stay_invalid() {
     let mut machine = Machine::initialized();
     let old = machine.create();
-    assert!(machine.egl.terminate(DISPLAY));
+    assert!(machine.egl.terminate(DISPLAY, &mut machine.objects));
     assert!(machine.egl.initialize(DISPLAY).is_some());
     let new = machine.create();
     assert!(old.iter().all(|name| !new.contains(name)));
-    assert!(!machine.egl.destroy_surface(DISPLAY, old[0]));
+    assert!(
+        !machine
+            .egl
+            .destroy_surface(DISPLAY, old[0], &mut machine.objects)
+    );
     assert_eq!(machine.egl.get_error(), error::BAD_SURFACE);
-    assert!(!machine.egl.destroy_context(DISPLAY, old[1]));
+    assert!(
+        !machine
+            .egl
+            .destroy_context(DISPLAY, old[1], &mut machine.objects)
+    );
     assert_eq!(machine.egl.get_error(), error::BAD_CONTEXT);
     // One kind of handle is not the other.
     assert!(!machine.bind(new[1], new[0]));
@@ -454,17 +476,17 @@ fn old_handles_stay_invalid() {
 fn binding_needs_all_or_nothing() {
     let mut machine = Machine::initialized();
     let [surface, context] = machine.create();
-    let Machine { egl, gl } = &mut machine;
+    let Machine { egl, gl, objects } = &mut machine;
     for [draw, read, ctx] in [
         [surface, surface, NONE],
         [NONE, NONE, context],
         [surface, NONE, context],
         [NONE, surface, context],
     ] {
-        assert!(!egl.make_current(DISPLAY, draw, read, ctx, gl));
+        assert!(!egl.make_current(DISPLAY, draw, read, ctx, gl, objects));
         assert_eq!(egl.get_error(), error::BAD_MATCH);
     }
-    assert!(!egl.make_current(DISPLAY, surface, 99, context, gl));
+    assert!(!egl.make_current(DISPLAY, surface, 99, context, gl, objects));
     assert_eq!(egl.get_error(), error::BAD_SURFACE);
 }
 
@@ -487,8 +509,16 @@ fn what_is_current() {
     let bound = [DISPLAY, surface, surface, context];
     assert_eq!(ask(&mut machine.egl), bound);
     // Destroyed objects stay until they are released.
-    assert!(machine.egl.destroy_context(DISPLAY, context));
-    assert!(machine.egl.destroy_surface(DISPLAY, surface));
+    assert!(
+        machine
+            .egl
+            .destroy_context(DISPLAY, context, &mut machine.objects)
+    );
+    assert!(
+        machine
+            .egl
+            .destroy_surface(DISPLAY, surface, &mut machine.objects)
+    );
     assert_eq!(ask(&mut machine.egl), bound);
     assert!(machine.egl.swap_buffers(DISPLAY, surface));
     assert!(machine.bind(NONE, NONE));
@@ -503,7 +533,11 @@ fn first_binding_sets_the_viewport() {
     let mut machine = Machine::initialized();
     let [surface, context] = machine.create();
     let source = [0, 0, 400, 240];
-    assert!(machine.egl.scale_surface(DISPLAY, surface, source, FULL));
+    assert!(
+        machine
+            .egl
+            .scale_surface(DISPLAY, surface, source, FULL, &mut machine.objects)
+    );
     assert!(machine.bind(surface, context));
     assert_eq!(machine.gl.raster.viewport, source);
     assert_eq!(machine.gl.fragment.scissor, source);
@@ -512,7 +546,11 @@ fn first_binding_sets_the_viewport() {
     assert!(machine.bind(surface, context));
     assert_eq!(machine.gl.raster.viewport, [1, 2, 3, 4]);
     // A new context starts again.
-    assert!(machine.egl.destroy_context(DISPLAY, context));
+    assert!(
+        machine
+            .egl
+            .destroy_context(DISPLAY, context, &mut machine.objects)
+    );
     assert!(machine.bind(NONE, NONE));
     let context = machine.egl.create_context(DISPLAY, CONFIG, NONE, &[]);
     assert!(machine.bind(surface, context));
@@ -557,9 +595,9 @@ fn surface_and_context_attributes() {
 fn scale_rectangles() {
     let mut machine = Machine::initialized();
     let [surface, _] = machine.create();
-    let egl = &mut machine.egl;
+    let Machine { egl, objects, .. } = &mut machine;
     let destination = [80, 60, 480, 360];
-    assert!(egl.scale_surface(DISPLAY, surface, [8, 16, 320, 240], destination));
+    assert!(egl.scale_surface(DISPLAY, surface, [8, 16, 320, 240], destination, objects));
     let scaled = egl.surface;
     assert_eq!((scaled.width, scaled.height), (328, 256));
     assert_eq!(scaled.source, [8, 16, 320, 240]);
@@ -573,15 +611,15 @@ fn scale_rectangles() {
         [0, 1, 640, 480],
         [i32::MAX, 0, i32::MAX, 480],
     ] {
-        assert!(!egl.scale_surface(DISPLAY, surface, wrong, FULL));
+        assert!(!egl.scale_surface(DISPLAY, surface, wrong, FULL, objects));
         assert_eq!(egl.get_error(), error::BAD_PARAMETER);
-        assert!(!egl.scale_surface(DISPLAY, surface, FULL, wrong));
+        assert!(!egl.scale_surface(DISPLAY, surface, FULL, wrong, objects));
         assert_eq!(egl.get_error(), error::BAD_PARAMETER);
     }
     assert_eq!(egl.surface, scaled);
     // A new surface has no scale.
-    assert!(egl.destroy_surface(DISPLAY, surface));
-    egl.create_window_surface(DISPLAY, CONFIG, WINDOW, &[]);
+    assert!(egl.destroy_surface(DISPLAY, surface, objects));
+    egl.create_window_surface(DISPLAY, CONFIG, WINDOW, &[], objects);
     assert!(!egl.surface.scaled);
     assert_eq!(egl.surface.source, FULL);
 }
@@ -608,4 +646,42 @@ fn posting_and_waiting() {
     assert!(egl.wait_native(CORE_NATIVE_ENGINE));
     assert!(!egl.wait_native(0));
     assert_eq!(egl.get_error(), error::BAD_PARAMETER);
+}
+
+#[test]
+fn a_surface_takes_memory() {
+    use crate::buffer::Buffers;
+    use crate::client::Client;
+    use crate::consts::{buffer, error as gl_error};
+    let mut machine = Machine::initialized();
+    let [surface, context] = machine.create();
+    let mut client = Client::initial();
+    // Everything that the smallest surface leaves.
+    let small = [0, 0, 16, 16];
+    let whole = i32::try_from(crate::objects::tests::CAPACITY).unwrap();
+    let Machine { egl, gl, objects } = &mut machine;
+    assert!(egl.scale_surface(DISPLAY, surface, small, FULL, objects));
+    let target = buffer::ARRAY_BUFFER;
+    objects.edit_buffers().bind(gl, &mut client, target, 1);
+    let mut fill = |objects: &mut Objects, size: i32| {
+        let mut commands = objects.edit_buffers();
+        commands.data(gl, &mut client, target, size, None, buffer::STATIC_DRAW);
+        gl.get_error()
+    };
+    assert_eq!(fill(objects, whole - 5 * 256 + 1), gl_error::OUT_OF_MEMORY);
+    assert_eq!(fill(objects, whole - 5 * 256), 0);
+    // There is no room for more, and the surface stays as it is.
+    let before = egl.surface;
+    assert!(!egl.scale_surface(DISPLAY, surface, [0, 0, 17, 16], FULL, objects));
+    assert_eq!(egl.get_error(), error::BAD_ALLOC);
+    assert_eq!(egl.surface, before);
+    assert!(egl.destroy_surface(DISPLAY, surface, objects));
+    let window = WINDOW;
+    let made = egl.create_window_surface(DISPLAY, CONFIG, window, &[], objects);
+    assert_eq!((made, egl.get_error()), (NONE, error::BAD_ALLOC));
+    // The objects end with their context.
+    assert!(egl.destroy_context(DISPLAY, context, objects));
+    assert_eq!(*objects.buffers(), Buffers::default());
+    let made = egl.create_window_surface(DISPLAY, CONFIG, window, &[], objects);
+    assert_ne!(made, NONE);
 }

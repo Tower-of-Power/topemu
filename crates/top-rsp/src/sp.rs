@@ -79,7 +79,7 @@ pub trait Ram {
 }
 
 /// One programmed transfer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Transfer {
     /// `SP_DMA_SPADDR`.
     pub core: u32,
@@ -89,6 +89,24 @@ pub struct Transfer {
     pub length: u32,
     /// From the core to main memory.
     pub to_ram: bool,
+}
+
+impl Default for Transfer {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Transfer {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            core: 0,
+            ram: 0,
+            length: 0,
+            to_ram: false,
+        }
+    }
 }
 
 impl Transfer {
