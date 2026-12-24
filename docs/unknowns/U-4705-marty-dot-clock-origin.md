@@ -13,7 +13,7 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **Why it matters** — Sub-line drift of mid-line effects in 24 and 31 kHz modes.
 
-**What the references say** — the *FM TOWNS Technical Databook* (3rd ed.) lists the four clocks for the computers. 24.5454 MHz is 270/11 MHz, a 6/7 ratio of the crystal, and matches the measured line. No source explains the other two.
+**What the references say** — the *FM TOWNS Technical Databook* (3rd ed.) lists the four clocks for the computers. 24.5454 MHz is 270/11 MHz, a 6/7 ratio of the crystal, and matches the line length that the public test discs expect. No source explains the other two.
 
 **How it could be settled** — A clock measurement on the board, or a long count of controller lines against the 1 µs counter.
 

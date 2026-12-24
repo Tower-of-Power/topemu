@@ -41,7 +41,7 @@ one plan take numbers from the sub-range of their own component.
 | U-3300..U-3379 | M-A8, Atari 400/800, XL, XE and XEGS | #1805 | a8 | board, banking, reset, keyboard and ROMs U-3300..U-3314; PIA U-3315..U-3319; SIO and drives U-3320..U-3339; media formats U-3340..U-3349; cartridges U-3350..U-3364; computer and PAL deltas for ANTIC, GTIA and POKEY U-3365..U-3374; spare U-3375..U-3379 |
 | U-3400..U-3419 | Multi-machine bench (ADR-0040) | — | any | |
 | U-3440..U-3449 | Mega Drive family region and Mega CD BIOS choice | #2123 | mcd | |
-| U-3455..U-3479 | NES / Famicom boards added after M-NES | #2131 | nes | |
+| U-3455..U-3499 | NES / Famicom boards added after M-NES | #2131 | nes | |
 | U-3500..U-3699 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |
 | U-3700..U-3704 | Written power-on state, Atari Jaguar | #1919 | jag | |
 | U-3705..U-3899 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |

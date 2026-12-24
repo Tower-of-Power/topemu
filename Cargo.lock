@@ -3467,6 +3467,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cp1610"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-disc"
 version = "0.1.0"
 dependencies = [
@@ -3771,6 +3778,13 @@ dependencies = [
  "top-pokey",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-machine-odyssey"
+version = "0.1.0"
+dependencies = [
+ "top-odyssey",
 ]
 
 [[package]]
