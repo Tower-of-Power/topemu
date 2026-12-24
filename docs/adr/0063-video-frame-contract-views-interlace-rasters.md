@@ -44,11 +44,11 @@ every consumer replace one picture with the other.
 | u64 `Span`, `SourceSpan`, `FieldCut`, re-exported to the host | yes: `crates/top-bus/src/av.rs`, `crates/top-host-api/src/av.rs:131` |
 | VID2, or VID3 when a start or period passes u32 | yes: `Field::digest`, with tests at the boundary |
 | Strict VID2 writer for ADR-0017; NESV refuses wide spans | yes: `Field::write_vid2`, `write_nesv` |
-| VID3 for a field of several sources with a select track | **no**: `muxed_video_digest` writes VID2 only and returns `None` for a wide span |
+| VID3 for a field of several sources with a select track | yes, since step 8 of §11: `muxed_video_digest` |
 | Rebase policy for a 14.9-hour horizon | **no**; ADR-0031 leaves it to a board that needs it |
 
-The one user of the muxed digest, the Atari 7800, never has a wide span. The gap
-closes in step 8 of §11. ADR-0030 has the same formal status and is accepted
+The one user of the muxed digest, the Atari 7800, never has a wide span, so its
+digests are unchanged. ADR-0030 has the same formal status and is accepted
 with the amendment of §6.
 
 *Rejected:* a new span type for the new systems. No request needs one.
