@@ -28,7 +28,7 @@
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
-//! | [`cd`] | command interface of the CD controller |
+//! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -366,6 +366,41 @@
 //!     1.1 ms to a loop of reads and 2.3 to 3.0 ms to one of writes in 26 ms,
 //!     `single-source (FMT)`. The time of a cycle is fitted to that,
 //!     `single-source (Geartowns)`. Other users of the memory are U-4749.
+//! 67. **CD play.** Command `04h` plays from its first position to the frame
+//!     before its second one. A seventh parameter of 1 repeats that. The
+//!     command empties the queue and answers with the state that it found. A
+//!     start in a data track plays nothing, and data after audio is silent.
+//!     The next command waits until the sound starts. The end gives `07 01`,
+//!     but not when the range repeats. A read stops the play and takes that
+//!     packet out of the queue. `single-source (Geartowns)`; the end with and
+//!     without repeat is `single-source (FMT)`.
+//! 68. **CD stop and pause.** A stop, `84h`, answers even if bit 5 does not
+//!     ask for it, and gives `11 05` when the disc stands. A pause, `85h`, ends
+//!     a read or holds the sound, and gives `12 01`; a pause of nothing gives
+//!     no second packet. `87h` goes on at the same sample. A command in between
+//!     waits for the end and answers ahead of its packet; a read, a play or the
+//!     table of contents drops the `11 05`. `single-source (Geartowns)`; the
+//!     packets of a pause and of `87h` are `single-source (FMT)`, and the times
+//!     are U-4708.
+//! 69. **CD position.** Command `06h` with a first parameter of 1 answers while
+//!     audio plays: `18`, control and address, track, index; `19`, the time in
+//!     the track; `19 00`, minute and second on the disc; `20`, the frame on
+//!     the disc. The time in the track counts down in the gap before index 1,
+//!     where the index is 0. Anything else gets `01` and the state, even if bit
+//!     5 does not ask for it. `single-source (Geartowns)`; the refusal in a
+//!     pause and after the end is `single-source (FMT)`. Higher index numbers
+//!     are given as 1.
+//! 70. **CD table of contents.** Command `05h` empties the queue and gives two
+//!     packets for each entry: `16`, control and address, the point; `17`,
+//!     minute, second and frame. The points are `A0h` with the first track,
+//!     `A1h` with the last one, `A2h` with the end of the disc, and then each
+//!     track with its index 1, all in decimal digits. If bit 5 asks for an
+//!     answer, a missing or changed disc gets its one packet instead, without
+//!     the interrupt. `consensus` \[3]\[4]. The
+//!     control and address byte is `41h` for data and `01h` for audio,
+//!     `single-source (Geartowns)`; the FPGA core has a zero address. A disc
+//!     that stands turns first, and its entries come one by one,
+//!     `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
@@ -407,14 +442,17 @@
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
+//!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,
+//!    `disc3-sound-cd/t312_play.c`, `disc3-sound-cd/t35_stop.c`,
+//!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
 //!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
 //!    `disc5-pass-fail/c210_regs.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`, `video/sprite.cpp`,
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`,
+//!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
