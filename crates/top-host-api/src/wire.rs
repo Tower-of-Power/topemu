@@ -521,6 +521,7 @@ tagged!(DomainId {
     22 Saturn;
     23 Dc;
     24 Cd32;
+    25 N64;
     26 Pippin;
     27 Marty;
 });

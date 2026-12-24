@@ -20,10 +20,13 @@ memory continues at the start.
 
 ## Current code path
 
-`crates/top-rdp/src/load.rs` follows those rules. Without a source it assumes:
+`crates/top-rdp/src/load.rs` follows those rules. For the rest it does what the
+software reference renderer does, which no console result confirms:
 
-- the image command gives the texel size in main memory and the tile gives the
-  layout in texture memory, also when the two differ;
+- the image command gives the texel size in main memory and the tile the place
+  in texture memory. When the two differ, reads overlap or leave gaps;
+- a palette load from an image that is not 16-bit is not modelled after it;
+- `LoadBlock` adds the line of the tile for each row that it counts;
 - the last word of a row is written whole, with the bytes that follow in main
   memory;
 - a rectangle with its right side before its left side loads nothing;

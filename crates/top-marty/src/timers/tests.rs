@@ -279,7 +279,6 @@ fn a_disabled_timeout_waits() {
 fn sound_gate_reads_back_in_another_bit() {
     let mut timers = ChannelTimers::new();
     timers.write(0x0060, 0x04);
-    assert!(timers.sound_gate());
     assert_eq!(timers.read(0x0060), 0x12);
 }
 

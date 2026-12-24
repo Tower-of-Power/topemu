@@ -10,3 +10,13 @@ tdo-disc-label-unread = Die 3DO-Datenträgerkennung dieser Disc ist nicht lesbar
 tdo-disc-directory-unread = Die 3DO-Dateiliste dieser Disc ist nicht lesbar.
 # Context: Disc dialog detail when two copies of the 3DO volume label differ; a technical line follows. Room: a paragraph.
 tdo-disc-labels-disagree = Die Kopien der 3DO-Datenträgerkennung dieser Disc sind verschieden.
+
+# Context: 3DO Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-tdo-interlace = Interlace-Darstellung
+    .help = Weave setzt zwei Halbbilder zu einem schärferen Bild zusammen und zeigt bei Bewegung Kammeffekte. Bob und Einzelnes Halbbild zeigen jedes Halbbild für sich.
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-tdo-interlace-single = Einzelnes Halbbild

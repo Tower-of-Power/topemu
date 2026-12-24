@@ -2,7 +2,8 @@
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
 - Status: Accepted. Amended 2026-12-23 in §2.3: no section count, and in §2.4:
-  the class of an option's value
+  the class of an option's value. Note of 2026-12-24 in §2.4: what `DiscIndex`
+  counts
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -423,6 +424,10 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   list means all of them, which is the case of every seat with one console.
   §2.12 says why a fused session is written this way.
 - `media` and `firmware` are ordered. `DiscIndex` events index `media`.
+  *Note, 2026-12-24 ([ADR-0066](0066-content-identity-and-media-list.md) §2.6):
+  `DiscIndex n` is the n-th medium of role `disc`, counting from zero, and not
+  the n-th of the whole list. The two are the same for a list of discs only, and
+  no movie written before this note holds another kind of list with a disc.*
   `scheme` says what the digest is: 1 for SHA-256 of the image bytes as
   loaded, 2 for the fingerprint the family already binds into its state
   identity (a disc's table-of-contents fingerprint, for example).

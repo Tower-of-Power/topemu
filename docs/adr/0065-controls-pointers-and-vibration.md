@@ -1,0 +1,723 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# ADR-0065 — Controls beyond the pad, one pointer contract, and vibration
+
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Date: 2026-12-24
+- Deciders: the architecture guardian, under the owner's delegation
+- Inputs: #3334, #3321, epic #3062; the gaps channelf 4, coleco 7, dc G12,
+  gamecom 1, cdi 7, odyssey K3 and K6, psx KG6 and vb K6 in
+  `docs/research/<system>/plan.md`; [ADR-0003](0003-state-model.md) §10 (host
+  events), [ADR-0024](0024-living-room.md) (neutral input),
+  [ADR-0041](0041-pluggable-connections-mega-drive.md) (nested units),
+  [ADR-0042](0042-movie-container.md) §2.6 (movie log),
+  [ADR-0047](0047-magnavox-odyssey-family.md) (Odyssey),
+  [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md) §9
+- Amends: [ADR-0040](0040-multi-machine-bench.md) §2.6 (routes carry more than
+  pads); [ADR-0006](0006-frontend-core-contract-and-video-backends.md) §1.7 (a vibration level
+  names a device, not only a port)
+
+Code references are repository-relative and were read at `d916a73a5`. Nothing
+here was compiled or run: every signature, size and cost is **UNVERIFIED** until
+its step lands. `api/` abbreviates `crates/top-host-api/src/`, `rt/`
+abbreviates `crates/top-runtime/src/` and `session/` abbreviates
+`crates/top-session/src/`.
+
+## Context
+
+A pad is 16 bits in `HostEventKind::Pad`. Every other control got its own
+event, its own mapping code in the runtime, and often its own settings keys.
+
+### What exists: events
+
+`HostEventKind` is at `api/lib.rs:328` and its wire tags are in `api/wire.rs`.
+Tags 1 to 41 are taken, so 42 is the next free one.
+
+**Position and motion:**
+
+| Tag | Event and fields | Used by | What the runtime maps to it |
+| --- | --- | --- | --- |
+| 5 | `Gun { port, secondary, input: GunInput { x: u16, y: u16, offscreen, buttons: u8 } }` | Light guns of the Mega Drive family, Master System, NES, SNES, Atari 7800, 3DO; the paddles of the Master System and NES on the desktop; the contact pointer of the Game.com | The host pointer, through `gun_aim` (`crates/top-gfx/src/viewport.rs:81`) |
+| 6 | `Mouse { port, dx: i32, dy: i32, buttons: u8 }`, +x right, +y **up** | Mega Drive, NES, SNES, PC Engine, PC-FX, Jaguar (mouse and rotary), 3DO, Atari 7800, Neo Geo | Captured mouse; two keys for the Jaguar rotary |
+| 11 | `Trackball { port, input: { delta: [i16; 2], buttons } }`, +y **down** | Master System, Atari 2600, 7800 and 5200, Neo Geo, ColecoVision | Mouse, or two keys per axis |
+| 10 | `Paddle { port, position: u8, fire }` | Master System, NES, Neo Geo dial | The libretro export only; the desktop sends `Gun` |
+| 14 | `AtariPaddles { port, resistance: [u16; 2], fire: [bool; 2] }` | Atari 2600, 7800 | Mouse and keys, added to a position the runtime stores |
+| 15 | `AtariDriving { port, steps: i16, fire }` | Atari 2600, 7800, ColecoVision | Mouse and keys, as steps |
+| 22 | `AtariMindLink { port, word: u16 }` | Atari 2600 | Mouse and keys, stored position |
+| 33 | `Atari5200({ port, axes: [u8; 2], keys, lower_fire, upper_fire })` | Atari 5200 | Stick, mouse, right stick or pad, with a dead zone and a calibration |
+| 34 | `Atari8Bit(...)`: the inner `Paddles` and `LightGun` | Atari XEGS | Keys, mouse, pointer |
+| 26 | `GbTilt { seat, x: i16, y: i16 }` | Game Boy | No desktop sender; `rt/gb_tilt.rs` is used only by tests |
+| 27 | `GbaSensors { seat, solar: u8, gyro_z, tilt_x, tilt_y: u16 }` | Game Boy Advance | Pointer, stick or motion sensor (`rt/gba_sensors.rs`) |
+
+**Named controls that are not on a pad:**
+
+| Tag | Event | Used by |
+| --- | --- | --- |
+| 13 | `AtariSwitches { reset, select, color, difficulty_a: [bool; 2] }` | Atari 2600, 7800 console |
+| 35 | `AtariPause { pressed }` | Atari 7800 console |
+| 17 | `AtariJoypadExtra { port, directions, fire, extra: [bool; 2] }` | Atari 2600 |
+| 39 | `Activator { port, sensors }` | Mega Drive |
+| 4 | `TapPad { ea, port, socket: u8, buttons }` | Pads behind a multitap: the only control event with a nested address |
+
+**Not in the scope of this ADR:** key matrices and keyboards (2, 3, 7, 8, 12,
+16, 18, 19, 21, 38, and the keys inside 33 and 34) belong to #3341; see §9. The
+rest is not a control: media, clocks, camera, reset, options, cheats and device
+changes (9, 20, 23 to 25, 28 to 32, 36, 37, 40, 41).
+
+### What exists: the path of a sample
+
+- **Latch.** `Input::latch` (`rt/input.rs:1365`) samples the host once per
+  field and stamps each event with the current cut. It has one branch per
+  family (`rt/input/atari.rs`, `a7800.rs`, `a5200.rs`, `jaguar.rs`,
+  `odyssey2.rs`) and a shared path with cases for others. It knows two ports.
+  The Atari branches also spread mouse steps over the field as timed events.
+- **Host sources.** `Control` is a key or one of 12 buttons (`rt/input.rs:37`,
+  `:68`). Sticks arrive as `Sticks`. **The host's triggers are dropped**:
+  `pad_axis` returns on `TriggerLeft` and `TriggerRight`
+  (`crates/top-platform-sdl/src/controls.rs:582`).
+- **Pointer.** One host pointer. `gun_aim` maps it through scaling, aspect and
+  letterbox to integer guest coordinates. 3DO has a second path that skips the
+  latch (`apps/top-app/src/desktop/gun.rs`).
+- **Bench.** `rt/bench/input.rs` polls the host once and feeds the seats.
+  Motion adds up until a seat's turn. Pointer, keyboard and sensors belong to
+  player 0. `PadMap` rebinds buttons only, and the router
+  (`crates/top-workbench/src/router.rs`) makes only `Pad` events.
+- **Movies.** ADR-0042 records every accepted `HostEvent` with its wire bytes.
+  Several families still write a private movie format with their own event bytes
+  (for example `session/a7800/movie.rs` and `session/gamecom/movie.rs`).
+- **Settings.** `input.<device>.<port>.<action number>` holds a host control as
+  JSON, in the options for every game and in the options of one game
+  (`rt/input/profiles.rs:396`). The device must be one of the 35 values of
+  `Profile`. The Atari 5200 has three more keys per port of its own
+  (`apps/top-app/src/launch/a5200.rs`).
+- **Output.** `Level::Rumble { port, motor, strength: u16 }`
+  (`crates/top-bus/src/av.rs:1165`). The desktop reads port 0 only
+  (`apps/top-app/src/desktop/game_runtime.rs:783`) and drives one controller.
+
+*Failing scenario.* The Odyssey has three knobs and a button for each of two
+players, two knobs on the console, and a rifle that measures light. With today's
+rule it needs a new event, a new latch branch, a new `Profile`, new settings
+keys and a new page section. So does each of the next six systems. The
+PlayStation cannot be done even then: the host has no L2 and R2, and a pad
+behind a multitap cannot vibrate because its level has no address.
+
+## Decision
+
+**A device declares its controls as data. The runtime maps host controls to
+that declaration once, for every family. One new event carries the result as
+integers in the guest's own range.** Positions on a picture keep the event they
+have.
+
+### 1. Addresses
+
+```rust
+// top-bus, re-exported by top-host-api
+/// A device: a port of the machine, then the sockets of the units between.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DevicePath {
+    pub port: u32,
+    /// Socket numbers from 1; 0 ends the path.
+    pub sockets: [u8; 3],
+}
+impl DevicePath {
+    /// The controls on the machine's own case.
+    pub const CONSOLE: Self = Self { port: u32::MAX, sockets: [0; 3] };
+    pub const fn port(port: u32) -> Self;
+}
+```
+
+- A1. The family numbers its sockets as the hardware prints them. A nonzero
+  socket after a zero is not a path: the event is refused.
+- A2. `DevicePath` names where a controller sits. `SlotPath`
+  (`crates/top-cart/src/slot.rs:16`) is a depth in a chain of cartridges; a
+  controller tree branches, so a depth is not enough. Neither replaces the
+  other.
+
+### 2. What a family declares
+
+```rust
+// top-host-api, module `controls`
+pub struct DeviceControls {
+    /// Stable name in settings: "odyssey-control".
+    pub key: &'static str,
+    pub controls: &'static [ControlSpec],
+    /// The motors in the device itself, not in a unit plugged into it.
+    pub motors: &'static [RumbleMotor],
+}
+
+pub struct ControlSpec {
+    /// Stable name in settings, unique in the device. Never all digits.
+    pub key: &'static str,
+    /// English name; the page looks for a translation first.
+    pub label: &'static str,
+    pub kind: ControlKind,
+    /// What the default mapping should resemble. Never shown.
+    pub hint: Hint,
+}
+
+pub enum ControlKind {
+    /// On or off. `bit` indexes `DeviceInput::actions`. A latching switch
+    /// keeps its position; the others are on while they are held.
+    Action { bit: u8, latching: bool },
+    /// A position. `low` is the value at the left, up or released end and
+    /// `high` at the other end; `low` may be the larger number.
+    Absolute { slot: u8, low: i32, high: i32, rest: Rest },
+    /// Motion since the last sample, positive right, down or clockwise.
+    /// `per_turn` is the counts of one turn or, for a mouse, of one inch.
+    Relative { slot: u8, per_turn: u16 },
+    /// The position of a pointer; it travels in `Gun` (§4). `index` is 0 or 1
+    /// until the tag of P6 exists: `Gun::secondary` is one bit.
+    Pointer { index: u8, role: PointerRole, surface: Surface },
+}
+
+pub enum Rest {
+    /// A spring returns it to this value.
+    Springs(i32),
+    /// It stays where the player leaves it: a knob, a throttle.
+    Stays,
+}
+
+pub enum Hint {
+    Pad(u8),                          // a libretro joypad id, 0 to 15
+    SecondPad(Direction),
+    Stick { index: u8, axis: Axis },  // the two axes of one index are a pair
+    Trigger(Side),
+    Knob, Spin, Light, None,
+}
+
+pub trait PortSet {
+    // existing methods unchanged, and:
+    /// The controls of the device now at `path`. `None` means that this
+    /// device takes the older events only.
+    fn controls(&self, _path: DevicePath) -> Option<&'static DeviceControls> { None }
+    /// The levels the machine holds now for that device.
+    fn device_state(&self, _path: DevicePath) -> Option<DeviceInput> { None }
+    /// The devices a nested socket accepts.
+    fn socket_devices(&self, _path: DevicePath) -> &[PortDevice] { &[] }
+}
+```
+
+- D1. A declaration is constant data. For one device id, a `key`, a `bit` and a
+  `slot` never change meaning. A new control takes a new one. A movie and a
+  settings file rely on this.
+- D2. **Action bits 0 to 15 are the joypad ids that `Pad` uses** (B, Y, Select,
+  Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3). A control that has
+  no such place takes a bit from 16. A device with a second direction pad puts it
+  at bits 16 to 19: up, down, left, right. `PadMap` and the button display then
+  work unchanged on the low half. `hint` is independent of `bit`: a control at
+  bit 16 may still ask for a pad button as its default.
+- D3. A device with two or more sticks declares the two axes of each with the
+  same `Stick` index. The dead zone needs the pair.
+- D4. The family says nothing about host devices. `Hint` is the only help it
+  gives, and it changes defaults only.
+
+### 3. The event
+
+```rust
+/// Wire tag 42: path, then sample.
+HostEventKind::Device { path: DevicePath, input: DeviceInput }
+
+pub struct DeviceInput {
+    pub actions: u32,
+    /// By `slot`. An absolute slot is a value between `low` and `high`; a
+    /// relative slot is the motion since the last sample; others are 0.
+    pub axes: [i32; 8],
+}
+```
+
+Wire fields in order: `port: u32`, `sockets: [u8; 3]`, `actions: u32`,
+`axes: [i32; 8]`: 43 bytes after the tag. A host event tag is assigned by the
+architecture guardian, like a `DomainId`, because several families add events in
+parallel. 42 and 43 (§7) are assigned to this ADR.
+
+- E1. **One sample is the whole device.** Levels are set, so the same sample
+  twice changes nothing. Relative slots are added once for each accepted event.
+- E2. The session checks the sample before it touches anything. A path without
+  a declaration is `Unsupported`. An undeclared bit, a nonzero undeclared slot
+  or a value outside its range is `Refused`. The machine never holds a position
+  that the hardware cannot have. A declaration is checked too: a pointer `index`
+  above 1 is an error in it, since a port has at most two pointers in `Gun`.
+- E3. **A device born after this ADR takes only `Device`** (and `Gun` for a
+  pointer, and the events of #3341 for its keys). It refuses `Pad`, so there is
+  one door for each control.
+- E4. `Pad` stays the event of a device with nothing but pad buttons in the
+  families that use it today.
+- E5. A family turns relative counts into its encoder's pulses inside the
+  machine. The sample does not say when in the field each count happened.
+  ColecoVision does this today (`session/coleco/input.rs`).
+
+*Why one sample and not one event per axis:* a stick moved diagonally would be
+two events, and an event queue that fills between them (`Full`) leaves half a
+move. The NES queue holds 32 events (`crates/top-core/src/nes/state.rs:707`).
+
+### 4. Pointers
+
+**4.1 The event is `Gun`, tag 5, and it stays.** It already is the shared
+shape: absolute guest coordinates, off-surface, buttons, and two pointers per
+port through `secondary`. The Game.com uses it for a contact pointer. A new tag
+would carry the same fields. The type gets a neutral name:
+
+```rust
+pub struct PointerInput { pub x: u16, pub y: u16, pub offscreen: bool, pub buttons: u8 }
+pub type GunInput = PointerInput;   // the old name keeps compiling
+
+pub enum PointerRole {
+    /// A gun. Bit 0 is the trigger; the aim moves without it.
+    Aim,
+    /// A stylus or finger. Bit 0 is contact; lifted is `offscreen`.
+    Contact,
+    /// A tablet or screen device that reports a position with or without a
+    /// press. Bit 0 is the first button.
+    Position,
+}
+pub enum Surface {
+    /// The active picture, in the units of the session's `GunGeometry`.
+    Picture,
+    /// The device's own surface, laid over the picture, in its counts.
+    Own { width: u16, height: u16 },
+}
+```
+
+- P1. `gun_aim` and `picture_fraction` stay the only places that know scaling,
+  aspect, letterbox and active area. A rotated picture is handled there when
+  the first system needs it (today neither does it). `Own` is `picture_fraction`
+  scaled to the counts.
+- P2. The runtime sends the pointer only to a control declared as `Pointer`.
+  This replaces the yes or no of `RuntimeSession::contact_pointer`
+  (`rt/session.rs:516`) and the list of device names in `gun.rs`.
+- P3. **Which port owns the host pointer:** the first declared pointer, in port
+  and index order, or the one the player chose. A second pointer can be moved
+  by a stick: the runtime then keeps a cursor in surface units. Where one host
+  pointer feeds two guns today, it still does.
+- P4. Other buttons of a gun or tablet are `Action`s in `Device`. The buttons in
+  the pointer sample are those that must be exact with the position.
+- P5. Existing guest offsets stay where they are. The SNES adds one line in the
+  runtime; moving that into the session would shift every recorded movie.
+- P6. `Gun` has no nested path. No system on the list needs a pointer behind a
+  multitap. The first that does takes a new tag with a `DevicePath`.
+
+**4.2 A light probe is an axis, not a pointer.** The Odyssey rifle has no
+connection to the raster: it measures light. Its device declares an `Absolute`
+axis with `Hint::Light`, from 0 (dark) to 65535 (the brightest source). The
+runtime fills it with one shared function: the mean luminance of the last
+complete guest field in a small square around the pointer, computed in integers
+from the guest's own pixels and not from the window. Off the picture the value
+is 0. A binding "Aim at a lamp" gives 65535, because any bright source fires the
+real rifle (U-4248).
+
+**4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
+desktop captures the host mouse while a relative control is bound to it, as
+today.
+
+### 5. What the runtime owns
+
+One function maps any declared device. It has no family branch.
+
+```rust
+pub enum AxisSource {
+    None,
+    Stick { slot: u8, stick: Side, axis: Axis },
+    Trigger { slot: u8, side: Side },
+    Mouse(Axis),
+    Pointer(Axis),
+    /// Two controls: towards `low` and towards `high`.
+    Controls { low: Control, high: Control },
+}
+pub struct AxisBinding {
+    pub source: AxisSource,
+    pub invert: bool,
+    pub dead_zone: u8,      // percent of travel
+    pub sensitivity: u16,   // percent; 100 is the declared scale
+    pub turn: bool,         // a stick turns the control instead of placing it
+}
+```
+
+| Declared control | Stick, trigger, touch position | Mouse motion | Two keys or buttons |
+| --- | --- | --- | --- |
+| Absolute, springs | Position | Adds to a position that returns to rest | The end while held, then rest |
+| Absolute, stays | Position, or speed with `turn` | Adds to the stored position | Moves the stored position while held |
+| Relative | Speed | Counts, by `per_turn` | A fixed speed while held |
+| Action | On past half travel, off below 40 percent | - | On while held |
+
+- M1. **Dead zone and calibration** work on the pair of a stick, radially, as
+  `StickCalibration` does (`rt/input/a5200.rs`). That type moves out of the 5200
+  file and serves all.
+- M2. **Quantisation is the last host step.** The value is a host fraction from
+  -1 to 1. Zero gives `rest` exactly, the ends give `low` and `high` exactly,
+  and each side is linear, rounded to the nearest integer. An axis that stays
+  has no `rest`; its range is one straight line.
+- M3. The stored position of a `Stays` control lives in the runtime, with
+  fractions. After power-on, a load, a rewind, a movie taken over by the player
+  or a device change, it is read again from `device_state`. Without this a
+  loaded game would jump to where the host's knob was.
+- M4. Speeds are per guest field, not per second of host time. Fast forward and
+  slow motion do not change how a knob feels to the game.
+- M5. When the game loses the input (pause, focus, the interface in front),
+  actions are released and springs rest, as ADR-0024 says. A `Stays` control
+  keeps its position, and a latching switch too.
+- M6. `Button` gains L2, R2, L3 and R3, and the host reports its triggers as
+  axes. A trigger also works as a button past half travel.
+
+### 6. Determinism, movies and rewind
+
+- R1. **Only integers in guest units cross the door.** Dead zone, sensitivity,
+  calibration, window size and host floats are used before the event exists, and
+  are neither recorded nor part of an identity. This is what the Game.com
+  contact pointer already proves:
+  `a_movie_of_the_stylus_plays_in_a_window_of_another_size`
+  (`apps/top-app/src/desktop/gun/stylus_tests.rs:253`) records a tap and a drag at
+  one window scale, gets the same event bytes at another, and plays to the same
+  state.
+- R2. **Input acts at a cut.** The latch makes at most one `Device` event per
+  device and field, stamped with the cut. There is no queue of timed input in
+  this contract. If the runtime gains one, it is one queue for all families, in
+  its own state chunk, with an epoch step. The families that accept a time after
+  the cut today (Atari 2600, 7800, ColecoVision) keep doing so for the events
+  they have. `Device` with a later time is `Refused` until that queue exists.
+- R3. The latch sends a sample when its levels differ from the last accepted
+  ones, or when a relative slot is not zero. After a load it always sends one.
+  An accepted sample is always recorded (ADR-0042 L2). After `Full` or `Refused`
+  the latch has not moved its copy of the last accepted sample, so the next
+  field sends the sample again.
+- R4. The machine holds the levels as state, in the family's own chunk. So
+  `device_state` answers after any load, and a state file needs nothing from
+  the host.
+- R5. Playback refuses live samples, as today. Rewind and run-ahead repeat
+  accepted events; the mapping does not run again.
+- R6. A `Device` record in a movie is 56 bytes. A stick in constant motion is
+  about 12 MB per hour at 60 fields per second; a device at rest costs nothing.
+
+### 7. Changing a nested unit, and the bench
+
+```rust
+/// Wire tag 43, allocated by the step that first needs it.
+HostEventKind::Attach { path: DevicePath, device: u32 }
+```
+
+`PortDevice` (tag 40) has only a port. A pak pulled out of a controller during
+play needs the path. How the machine holds nested parts is the connection model
+(psx KG1, dc G4, n64 G6), not this ADR.
+
+ADR-0040 §2.6 changes as follows. A route carries the **host player**, not a
+finished event. Each seat maps that player's host controls through its own
+declaration, so one knob can drive two different machines. `PadMap` still acts
+on pad ids, now action bits 0 to 15. Motion adds up per seat until its turn, and
+a held seat accepts nothing, as today.
+
+### 8. Output to the host
+
+```rust
+Level::Rumble { at: DevicePath, motor: RumbleMotor, strength: u16 }   // was `port: u32`
+```
+
+- V1. The address is the unit that has the motor: the pad itself, or a pack in
+  its socket.
+- V2. The runtime knows which host controller plays each path. It takes the
+  strongest level of each motor over a path and everything plugged into it, and
+  drives **every** port, not only port 0. A nested unit uses the controller of
+  the pad that holds it.
+- V3. The family converts its hardware to `strength`. A motor that is only on
+  or off gives 0 or 65535; one pulsed by software gives its duty over the field,
+  as the Game Boy Advance does. A device with one motor uses `Strong`, and with
+  two, the large one is `Strong`.
+- V4. ADR-0006 §1.7 holds: the newest value of a field that is not discarded
+  wins, and it is asserted again after a load. Pause, lost focus and the
+  interface silence it. Output is never recorded and never read by a machine.
+- V5. `Level::Led` stays. It serves the light of the PlayStation's analogue
+  mode.
+
+### 9. Where this ends and #3341 begins
+
+| This ADR | #3341 |
+| --- | --- |
+| Controls with a fixed function: stick, trigger, knob, spinner, disc, handle, fire and side buttons, console switches | Keys whose meaning comes from a legend, an overlay or a character: keypads, keyboards, mahjong panels |
+| Each control has its own row on the page | One panel on the screen, one layout for all keys |
+| `Device`, `Gun` | Its own event and its own part of the declaration, at the same `DevicePath` |
+
+A controller with both, such as the ColecoVision's, takes two events per cut.
+Start, Pause and Reset of the Atari 5200 are read through its keypad and go with
+it. The disc and side buttons of the Intellivision are here; its twelve keys are
+there. The choice of host focus (guest keyboard or shortcuts) is #3341. Until it
+lands, `AtariKeypad` and the others stay as they are.
+
+### 10. What happens to each old event
+
+All tags keep decoding, and **every session keeps accepting the events that it
+accepts today, with the same result**. So today's movies play: the bytes are the
+same, the session's answer is the same, and no machine state changes. A movie
+with `Device` in it is refused by an older build, which names the unknown tag
+(`WireError::UnknownTag`).
+
+| Event | Decision |
+| --- | --- |
+| `Gun` (5) | **Is** the pointer contract. New devices use it. |
+| `Pad` (1), `TapPad` (4) | Stay for the families that have them. New families use `Device`, with a path. |
+| `Mouse` (6), `Trackball` (11) | Frozen: no new device uses them. Existing senders stay. |
+| `Paddle` (10) | Frozen. The libretro export keeps it. |
+| `AtariPaddles` (14), `AtariDriving` (15), `Atari5200` (33) | Frozen. The sender may move to `Device` in a later step of its family (§13). |
+| `AtariMindLink` (22), `AtariJoypadExtra` (17), `Activator` (39) | Frozen, and stay. Nothing is gained. |
+| `AtariSwitches` (13), `AtariPause` (35) | Frozen, and stay. New consoles declare their switches at `CONSOLE`. |
+| `Atari8Bit` (34) | Frozen. Its keys are #3341; its paddles and gun stay. |
+| `GbTilt` (26) | Stays. When the desktop gets a sender, it uses the shared mapping (§5) and this event. |
+| `GbaSensors` (27) | Stays. One sample also carries the light sensor and the gyroscope. |
+
+A frozen event is not removed. A family whose movies are in a private format
+must be on the ADR-0042 container before its sender moves, because that format
+cannot hold the new event.
+
+### 11. Settings and the mapping page
+
+No new kind of key. The existing pattern takes the declared names:
+
+```text
+input.<device key>.<port>[-<socket>...].<control key>     a Control or an AxisBinding, as JSON
+input.<device key>.<port>[-<socket>...].vibration         0 to 100, percent
+input.<device key>.console.<control key>
+```
+
+The first is global when it is in the options for every game and specific when
+it is in the options of one game, exactly as today. A control key is never a
+number, so it cannot meet an old action number. The reader skips a device or an
+action that it does not know (`apps/top-app/src/desktop/input_profiles.rs:71-95`),
+so an older build ignores these keys. That reader accepts ports 0 and 1 only and
+must be widened. A device with a declaration needs no `Profile` value. The Atari
+5200 keys stay as they are.
+
+What the player sees, for every game and for one game:
+
+| Control | Row |
+| --- | --- |
+| Action | The row that exists today: name, key, controller button |
+| Stick axis pair | One row, "Left stick". Press to capture: move a stick, or press four directions in turn |
+| Trigger | Name, source, and a bar that shows the value now |
+| Knob | Name, source, a dial with the position now, **Follow the stick** or **Turn while held**, sensitivity, Center |
+| Spinner, mouse | Name, source, sensitivity, direction |
+| Pointer | "Mouse or touch", and which port has it when two could |
+| Latching switch, console knob | On the page, and in a **Console** panel in the quick menu, so that they change during play |
+| Vibration | One strength for each device that has a motor, with a test |
+
+Dead zone, invert and calibration are behind an **Adjust** button of the row,
+which opens the calibration dialog of the Atari 5200, made general
+(`crates/top-ui/src/calibration.rs`). Every change acts at once; none restarts
+the game. The labels are `control-<device key>-<control key>` in the family's
+`.ftl` file, with the declared English as the fallback.
+
+### 12. The systems, written out
+
+Notation: `act` an action, `abs` an absolute axis, `rel` a relative one. `pad
+B` means bit 0 and `Hint::Pad(0)`. All ranges come from the crates or plans
+named; a range marked * is not measured.
+
+**Odyssey** (`crates/top-machine-odyssey/src/machine.rs`)
+
+| Device | Controls |
+| --- | --- |
+| `odyssey-control`, ports 0 and 1 | `reset` act pad B; `horizontal` abs 0..65535 stays, `Stick{0, X}`; `vertical` the same, `Stick{0, Y}`; `english` the same, `Stick{1, Y}` |
+| `odyssey-console`, `CONSOLE` | `speed`, `center` abs 0..65535 stays, `Knob` |
+| `odyssey-rifle`, port 2 | `trigger` act pad B; `pump` act pad A; `light` abs 0..65535 springs to 0, `Light` |
+
+The session calls `odyssey_set_knob`, `odyssey_set_reset`, `odyssey_set_speed`
+and `odyssey_set_center` with the values as they come. It calls
+`odyssey_rifle_trigger(light)` when `trigger` goes from off to on. *Still
+lacks:* the session itself, `device_state` over the positions the board holds,
+and the meaning of the light level (U-4248).
+
+**ColecoVision** (`session/coleco/input.rs`)
+
+| Device | Controls |
+| --- | --- |
+| Hand Controller | stick act pad directions; `left`, `right` act pad B, A |
+| Super Action Controller | the same with four buttons (B, A, Y, X); `roller` rel slot 0, `Spin` |
+| Expansion Module #2 | `wheel` rel slot 0, `Spin`; `pedal` act pad B |
+| Roller Controller | `ball-x`, `ball-y` rel slots 0 and 1, `Spin` |
+
+*The question of #3334:* **yes, the relative path is already enough for the
+machine.** The session takes wheel steps and ball counts, limits them to 24 per
+field and spreads them over it. What is missing is only on the host side: no
+desktop code binds a mouse axis, a stick or two keys to the spinner. The
+declaration gives that. *Still lacks:* the keypad panel (#3341), without which
+no game starts, and the direction of the encoder (U-4009).
+
+**Channel F** (`crates/top-channelf/src/ports.rs`)
+
+| Device | Controls |
+| --- | --- |
+| `channelf-hand`, ports 0 and 1 | four directions act pad; `twist-left`, `twist-right` act bits 16 and 17, defaults L and R; `pull`, `push` act bits 18 and 19, defaults A and B |
+| `channelf-console`, `CONSOLE` | `time`, `mode`, `hold`, `start` act; `reset` act |
+
+All are switches, as the plan decides (D13). The second layout of the plan
+(twist and pull on the right stick) is a set of bindings, not another device.
+*Still lacks:* the machine crate.
+
+**PlayStation** (`crates/top-psx/src/pad.rs`)
+
+| Device | Controls |
+| --- | --- |
+| `psx-digital` | 14 act: pad ids, with L2 and R2 at 12 and 13 |
+| `psx-analog` | the same, L3 and R3 at 14 and 15, `analog` act bit 16; `left-x`, `left-y`, `right-x`, `right-y` abs 0..255 springs to 128, two `Stick` pairs; motors `Strong` and `Weak` |
+| `psx-mouse` | two act; `x`, `y` rel |
+| `psx-twist` | buttons act; `twist` abs 0..255 springs to 128; analogue buttons abs 0..255 springs to 0, `Trigger` |
+| Guns | `Pointer { Aim, Picture }`; other buttons act |
+
+A pad behind a multitap is `{ port: 0, sockets: [n, 0, 0] }`. The small motor
+gives 0 or 65535; the large one its byte times 257. The light of the analogue
+mode is `Level::Led`. *Still lacks:* the analogue pad's protocol (P3), the
+nested parts (KG1), and the guns' beam position (KG5).
+
+**Dreamcast** (`crates/top-maple/src/device.rs`)
+
+| Device | Controls |
+| --- | --- |
+| `dc-controller`, ports 0 to 3 | A, B, X, Y, Start and directions act pad; `stick-x`, `stick-y` abs 0..255 springs to 128, `Stick{0}`; `trigger-left`, `trigger-right` abs 0..255 springs to 0, `Trigger` |
+| Special controllers | also C, Z, D, the second direction pad, and axes 3 and 4 |
+| `dc-vibration`, sockets 1 and 2 | no controls; motor `Strong` |
+| `dc-mouse` | three act; `x`, `y`, `wheel` rel |
+
+*Still lacks:* nested units while running (G4, `Attach`), and the vibration
+function (MPL-08). The pack also sets a frequency; a host motor has only a
+strength, so that is lost.
+
+**Virtual Boy** (`crates/top-vb/src/pad.rs`)
+
+`vb-pad`, port 0: left directions, A, B, L, R, Start and Select act pad; right
+directions act bits 16 to 19, `SecondPad`, default the right stick. An option of
+bindings puts them on the face buttons (D12). The low battery bit is not a
+control. *Still lacks:* the session, which waits for the two views of ADR-0063.
+
+**Nintendo 64** (`crates/top-joybus/src/controller.rs`)
+
+| Device | Controls |
+| --- | --- |
+| `n64-controller`, ports 0 to 3 | A, B, Start, L, R and directions act pad, Z act bit 12 (L2); the C buttons act bits 16 to 19, `SecondPad`; `stick-x` abs -85..85 * springs to 0; `stick-y` abs 85..-85 *, because up is positive |
+| `n64-rumble`, socket 1 | no controls; motor `Strong`, duty over the field |
+| `n64-mouse` | two act; `x`, `y` rel |
+
+`Absolute` holds the range that a real stick reaches, about two thirds of the
+byte, so a host stick at its end does not give a value that no game expects. No
+unknown is filed for that range here: the N64 family files one when it writes
+its declaration, and this ADR is not a source for the number.
+*Still lacks:* a measured range, `Attach` for a pak changed during play (G6),
+and the Rumble Pak (JOY-05).
+
+**Others that need no more than this:** the Intellivision disc (two axes; the
+session makes 16 directions of them), CD-i (`Relative` mouse, `Position` tablet,
+`Position` screen device), the Master System tablet (`Position` with
+`Surface::Own`, #257), Saturn wheel, twin stick and gun, and the Pippin trackball
+(`Relative`).
+
+### 13. Order of work
+
+Each step is one pull request. Steps 1 to 9 change nothing in what an existing
+family records, plays or shows, except where the row says so.
+
+| # | Content | Proof |
+| --- | --- | --- |
+| 1 | `DevicePath`, `controls` module, `Device` with tag 42, the three `PortSet` methods with defaults | A golden row for 42; all older golden rows unchanged; a check function for E2 with its own tests. Every existing session answers `Unsupported` |
+| 2 | Host sources: L2, R2, L3, R3 and trigger axes | A stored configuration reads back the same; the latched events of every layout are equal before and after |
+| 3 | The shared mapping (§5): quantiser, dead zone, stored positions, the generic latch for devices with a declaration, more than two ports | Unit tests of M2 at the ends and at rest; a test device with every kind; the existing latch tests unchanged |
+| 4 | Mapping page and settings (§11) for declared devices; the Console panel | Interface tests with the test device; pages of the existing systems pixel-equal |
+| 5 | `Level::Rumble` with a path; the desktop drives every port | Game Boy and Game Boy Advance levels equal for port 0. **Visible change:** the controller of a linked second player now vibrates |
+| 6 | Pointer: `PointerInput`, `ControlKind::Pointer` replaces `contact_pointer` and the device names for the families that move | The stylus tests and the gun tests unchanged |
+| 7 | The light probe (§4.2) | The same field and point give the same level in two window sizes |
+| 8 | Bench: routes by host player (§7) | A bench movie of today plays; with two pad families linked to one host player, the event bytes of each seat are the same before and after; one knob drives two seats |
+| 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
+| 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
+
+- **Step 1 unblocks the Odyssey session** (its plan's T10, gap K3), and at the
+  same time the sessions of the Virtual Boy, Channel F, Dreamcast, Nintendo 64
+  and the PlayStation's digital and analogue pads. A session needs only the
+  declaration and the event; tests can feed it.
+- **Step 3 makes the Odyssey playable** from the desktop with default bindings,
+  and step 7 its rifle.
+- **For the PlayStation:** step 1 for the session, steps 2 and 3 for the
+  desktop, and step 5 for vibration.
+- Steps 2, 5 and 6 need only step 1. Step 4 needs 3. Step 7 needs 3 and 6.
+- **Steps that ask the guardian for a turn:** 2, 3 and 4, which touch
+  `rt/input.rs`, `rt/config.rs` and the mapping page, as every desktop entry
+  does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
+  families; and 8, the bench. Step 1 needs none.
+
+## Consequences
+
+- A new system writes a table of its controls and one function from
+  `DeviceInput` to its machine. It gets the page, the settings, the dead zone,
+  the bench and movies with that.
+- A device with a declaration needs no `Profile` value, no `Layout` row and no
+  latch branch of its own. That removes those places from a family's desktop
+  registration (ADR-0064 counts eight places for controls in `rt/config.rs`
+  today).
+- **Cost: two generations of events live side by side.** The old latch branches
+  stay until their family gains from moving, and some never move.
+- **Cost: a wide event.** `DeviceInput` is 36 bytes for a device that may use
+  one byte. It is sent only on change (R3).
+- **Cost: fixed limits.** 32 actions, 8 axes and 3 sockets. A device beyond them
+  needs a new tag.
+- Speed: a comparison and at most one event per device and field. Nothing is
+  added per instruction or per line.
+
+| Item | Effect |
+| --- | --- |
+| Wire tags | 42 in step 1, 43 in step 9; 1 to 41 unchanged |
+| Savestates of existing families | None. No chunk, layout or epoch changes in steps 1 to 9 |
+| Savestates of new families | The family stores its control levels in its own chunk (R4) |
+| Movie identity | None. Older builds refuse a movie with `Device` by its tag |
+| Settings | New keys in the existing pattern; no old key moves |
+
+## Alternatives considered
+
+| Rejected | Reason |
+| --- | --- |
+| One event per family, as now | The scenario above: five places to change for each new control |
+| Widen `Pad` to 32 bits and add axes to it | A tag's fields never change (`api/wire.rs`), and `Pad` has no nested path |
+| One event per control | Half a move when the queue is full; four to six events per field for a common pad |
+| A list of (control, value) pairs of any length | Allocation for each sample, and two encodings of one state |
+| Analogue values as host fractions (16 bits, -1 to 1), scaled by the family | The rounding moves into each family. A guest value may then have no host value that makes it, and a tool that edits a movie shows numbers the game never sees |
+| Record the raw host sample and map on playback | A movie would depend on dead zone, calibration, window and the mapping code of that version |
+| A new pointer event | The same fields as `Gun`; two events for one thing, and the families in use would still need the old one |
+| The rifle as a pointer, with the light computed inside the machine | The machine has beams and levels, not a picture with an aim, and the plan rejects it (D10). The recorded light is exact in either case |
+| Convert old events to `Device` when a movie is read | The converter would have to know each family's old rules for ever. The session that has those rules already accepts the event |
+| Send a time for each step inside the field | Needs the shared queue of timed input. It is decided that no family gets its own |
+| Defaults written by each family as host bindings | Families would know host devices. `Hint` gives the same result with no host names |
+
+No other emulator was read for this text. The design comes from this repository's
+own code and plans.
+
+## Acceptance tests
+
+1. Golden bytes for tag 42, and later 43. The rows for 1 to 41 do not change.
+2. A sample with an undeclared bit, an undeclared slot, a value one past a range
+   or a gap in its path is refused, and the state hash does not move.
+3. The quantiser gives `rest` at 0, `low` and `high` at the ends, and never goes
+   back as the input grows, for the ranges 0..255 with rest 128, 0..65535
+   without rest, and 85..-85.
+4. A recording made with one dead zone, sensitivity and window size plays to the
+   same state with others. This is the test of the Game.com pointer, for a stick
+   and for a knob.
+5. A knob is moved, a state is saved, the knob is moved again and the state is
+   loaded: the machine keeps the loaded position until the player moves the
+   control, and then continues from there.
+6. A movie of each existing family that was recorded before step 1 plays to the
+   same hash after each step.
+7. With two players, each controller vibrates for its own port. A pack in a
+   socket drives the controller that holds it.
+8. An Odyssey knob event at a cut acts on the first line that starts at or after
+   it (ADR-0047).
+9. A settings file with an axis binding opens in a build from before step 4 with
+   its other bindings intact.
+
+## Unverified points and decided questions
+
+Not checked: that every session's event match has a last arm that answers
+`Unsupported` (step 1 will show it); the sizes in §6; touch screens and pens,
+which the Game.com change did not try either.
+
+The guardian decided Q1 to Q7 on acceptance, each as written here.
+
+| # | Question | Decision |
+| --- | --- | --- |
+| Q1 | Is `Gun` the pointer event for ever, or does a new tag with a path replace it? | Keep `Gun`. Add a tag when a pointer behind a multitap is real (P6) |
+| Q2 | `Device` only on change (R3), or every field as `Pad` is sent? | On change. The state is the same, since levels are state |
+| Q3 | Does a new device refuse `Pad` (E3), or accept it as its low 16 bits? | Refuse. One door per control. The libretro export builds `Device` from the hints |
+| Q4 | Is the light of the rifle taken from the last complete field, which is one field old? | Yes. The rifle's own window is about 16 ms. Look again if a card moves the target faster |
+| Q5 | Does a host stick place a knob, or turn it? | Place by default for the Odyssey, as its plan says (D9), with **Turn while held** one click away |
+| Q6 | Real sticks do not reach a full circle or square. Is that shape part of the declaration? | Not now. Add it when a measurement of a real stick exists; the N64 range above has none |
+| Q7 | Do the old families move to `Device` at all? | Only with a gain for the player. The Atari 5200 first; the rest on request |

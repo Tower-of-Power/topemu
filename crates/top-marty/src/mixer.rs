@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mixer of the board \[1, section 8]: the gates at `04D5h` and `04ECh`, the two
 //! electronic volumes at `04E0h` to `04E3h`, the level of each source, the
-//! low-pass filter behind the PCM chip, and the 48 kHz output of the machine.
+//! low-pass filter behind the PCM chip, the converter that records the mix at
+//! `04E7h` and `04E8h`, and the 48 kHz output of the machine.
 //!
 //! Output pair n covers the time from n to n + 1 times [`PAIR`]. Each source
 //! holds its level until the next one. The mixer adds level times duration over
@@ -13,7 +14,7 @@
 use top_mb87078::{Channel, Mb87078, Register, State as VolumeState, UNITY};
 use top_state::{Pod, StateError, Stateful};
 
-use crate::clock::GRID_HZ;
+use crate::clock::{CONVERTER_SAMPLE, GRID_HZ};
 
 /// Output rate.
 pub const OUTPUT_HZ: u64 = 48_000;
@@ -75,6 +76,60 @@ const _: () = assert!(
         && UNIT % (CD_LEVEL.divisor * UNITY as i64) == 0
         && UNIT % BUZZER_LEVEL.divisor == 0
 );
+
+// The converter gets CD audio and the buzzer whole, without the 12 dB, and PCM
+// at half its scale: `single-source (Geartowns)` \[3], U-4707.
+const CONVERTER_CD_WEIGHT: i64 = CD_WEIGHT * CD_LEVEL.divisor;
+const CONVERTER_BUZZER_WEIGHT: i64 = 4 * BUZZER_WEIGHT;
+/// For a filtered PCM level with its bits of fraction.
+const CONVERTER_PCM_WEIGHT: i64 = (UNIT >> FRACTION) / 2;
+
+/// Data of the converter, the oldest sample of the queue.
+const CONVERTER_DATA: u16 = 0x04e7;
+/// Bit 0 is one while the queue has a sample. A write empties it.
+const CONVERTER_STATUS: u16 = 0x04e8;
+/// Samples that the queue holds, `official` \[1].
+const STAGES: usize = 8;
+/// The converter's value for silence.
+const SILENCE: u8 = 0x80;
+
+/// Queue of the converter. A full one loses its oldest sample, and an empty one
+/// gives the last sample again; both are a `choice`, U-4741.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+struct Queue {
+    /// The oldest sample first.
+    #[id(1)]
+    samples: [u8; STAGES],
+    #[id(2)]
+    count: u8,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            samples: [SILENCE; STAGES],
+            count: 0,
+        }
+    }
+}
+
+impl Queue {
+    fn push(&mut self, sample: u8) {
+        if usize::from(self.count) == STAGES {
+            self.take();
+        }
+        self.samples[usize::from(self.count)] = sample;
+        self.count += 1;
+    }
+
+    fn take(&mut self) {
+        // The last sample stays in its place for later reads.
+        if self.count > 1 {
+            self.samples.copy_within(1.., 0);
+        }
+        self.count = self.count.saturating_sub(1);
+    }
+}
 
 /// Bits of fraction in the filters.
 const FRACTION: u32 = 16;
@@ -181,6 +236,8 @@ pub struct MixerState {
     /// Ticks of the pair in progress in which the gates let PCM pass.
     #[id(12)]
     pcm_open: i64,
+    #[id(13)]
+    queue: Queue,
 }
 
 /// Where the sources of the board put their levels while
@@ -290,6 +347,7 @@ impl Mixer {
 
     /// Reset input. The levels and the filters go on.
     pub fn reset(&mut self) {
+        self.state.queue = Queue::default();
         self.state.gates = 0;
         self.state.output = 0;
         for volume in &mut self.volumes {
@@ -300,9 +358,9 @@ impl Mixer {
     /// Let time pass until `now`.
     ///
     /// `play` runs the sources up to the time that it gets, and gives each new
-    /// level to [`Sources`]. It is called once for each pair that ends and once
-    /// for the rest. `output` gets each pair, left and right, with the time of
-    /// its end.
+    /// level to [`Sources`]. The time to `now` is cut where a pair ends and where
+    /// the converter takes a sample. `output` gets each pair, left and right,
+    /// with the time of its end.
     pub fn advance(
         &mut self,
         now: u64,
@@ -311,12 +369,17 @@ impl Mixer {
     ) {
         while self.state.now < now {
             let end = (self.state.now / PAIR + 1) * PAIR;
-            let until = end.min(now);
+            let sample = (self.state.now / CONVERTER_SAMPLE + 1) * CONVERTER_SAMPLE;
+            let until = end.min(sample).min(now);
             let mut sources = self.sources();
             play(until, &mut sources);
             sources.hold(until);
             if until == end {
                 output(end, self.end_pair());
+            }
+            if until == sample {
+                let level = self.converter_level();
+                self.state.queue.push(level);
             }
         }
     }
@@ -332,6 +395,27 @@ impl Mixer {
             buzzer: BUZZER_WEIGHT * open,
             state: &mut self.state,
         }
+    }
+
+    /// The mix that the converter sees: both sides together, ahead of the gate of
+    /// the output, in the top eight bits. It never reaches the two ends of its
+    /// range. `single-source (Geartowns)`.
+    fn converter_level(&self) -> u8 {
+        let state = &self.state;
+        let both = |sides: [i16; 2]| i64::from(sides[0]) + i64::from(sides[1]);
+        let mut sum = 2 * i64::from(state.buzzer) * CONVERTER_BUZZER_WEIGHT;
+        if state.gates & GATE_FM != 0 {
+            sum += both(state.fm) * FM_WEIGHT;
+        }
+        for (side, channel) in [Channel::Ch0, Channel::Ch1].into_iter().enumerate() {
+            let gain = i64::from(self.volumes[1].gain(channel));
+            sum += i64::from(state.cd[side]) * gain * CONVERTER_CD_WEIGHT;
+            if state.gates & GATE_PCM != 0 {
+                sum += state.low_pass[side].output[0] * CONVERTER_PCM_WEIGHT;
+            }
+        }
+        let level = sum.div_euclid(UNIT << 8).clamp(-127, 126);
+        SILENCE.wrapping_add_signed(level as i8)
     }
 
     /// Close the pair in progress. The PCM gate acts behind the filter
@@ -354,15 +438,26 @@ impl Mixer {
         pair
     }
 
-    /// Read a port. No read changes anything. The gates give their two bits and
-    /// zeros, `consensus` \[3]\[4]; `04ECh` gives what was written,
+    /// Read a port. A read of the converter's data takes a sample from its queue.
+    pub fn read(&mut self, port: u16) -> u8 {
+        let value = self.peek(port);
+        if port == CONVERTER_DATA {
+            self.state.queue.take();
+        }
+        value
+    }
+
+    /// Value of a port without the effect of the read. The gates give their two
+    /// bits and zeros, `consensus` \[3]\[4]; `04ECh` gives what was written,
     /// `single-source (Geartowns)`; the bits that a volume does not have are
     /// one, `single-source (FMT)`.
     #[must_use]
-    pub fn read(&self, port: u16) -> u8 {
+    pub fn peek(&self, port: u16) -> u8 {
         match port {
             GATES => self.state.gates,
             OUTPUT => self.state.output,
+            CONVERTER_DATA => self.state.queue.samples[0],
+            CONVERTER_STATUS => u8::from(self.state.queue.count != 0),
             _ => volume_port(port).map_or(0xff, |(chip, register)| {
                 let unused = match register {
                     Register::Data => 0xc0,
@@ -378,6 +473,7 @@ impl Mixer {
         match port {
             GATES => self.state.gates = value & (GATE_FM | GATE_PCM),
             OUTPUT => self.state.output = value,
+            CONVERTER_STATUS => self.state.queue = Queue::default(),
             _ => {
                 if let Some((chip, register)) = volume_port(port) {
                     self.volumes[chip].write(register, value);
@@ -418,6 +514,7 @@ impl Mixer {
             areas.iter().all(|area| (-bound..=bound).contains(area))
         };
         if state.now != now
+            || usize::from(state.queue.count) > STAGES
             || state.gates & !(GATE_FM | GATE_PCM) != 0
             || !(-1..=1).contains(&state.buzzer)
             || !(0..=elapsed).contains(&state.pcm_open)

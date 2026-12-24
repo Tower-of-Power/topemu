@@ -43,6 +43,10 @@ two of them optional.
 | D12 | **Wait states follow the reference emulator until hardware settles them** (one wait per opcode fetch, the sound-chip READY stall), recorded as U-4001. | Ignoring them: they change the number of CPU clocks per frame that software gets. |
 | D13 | **Own firmware is a later, separate project.** No free replacement exists that can run the library. A clean-room firmware would be written from Coleco's published programmers' documentation without copying or transliterating any listing; it is not part of this plan. | Blocking the family on it. |
 
+*Note of 2026-12-24 on D10:* [ADR-0067](../../adr/0067-keypads-and-keyboards.md)
+§6 replaces the route through ADR-0043. The picture of a keypad card is a setting
+of the player for that game. It is still user content, and none is bundled.
+
 ## 3. Crate map
 
 | Crate | Layer | Contents | Depends on |

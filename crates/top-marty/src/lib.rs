@@ -28,7 +28,7 @@
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
-//! | [`cd`] | command interface of the CD controller |
+//! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -296,9 +296,116 @@
 //! 53. **Output filters.** PCM passes a low-pass filter of about 4 kHz with
 //!     12 dB per octave, `official`. The output is AC coupled near 6.9 Hz,
 //!     `single-source (Geartowns)`.
+//! 54. **Converter.** It records the mix at 19.2 kHz into a queue of eight
+//!     samples, `official`: port `04E7h` gives the oldest, bit 0 of `04E8h`
+//!     tells that there is one, `consensus` \[2]\[3], and a write to `04E8h`
+//!     empties the queue, `inferred` from the name of the port in \[3]. The mix
+//!     is taken behind the gates of `04D5h` and ahead of the one of `04ECh`,
+//!     `single-source (Geartowns)`. What a full queue does is U-4741.
+//! 55. **Buzzer.** Timer channel 2 sounds while the sound bit of port `0060h` is
+//!     set or the switch at `CFF98h` is on: a read there turns it on, a write
+//!     turns it off. `consensus` \[3]\[4].
+//! 56. **Sprite halves.** The engine draws into one half of page 1 and layer 1
+//!     shows the other, or the one of register 6 while the engine is off,
+//!     `consensus` \[3]\[4]. With the engine on, the halves change places at the
+//!     start of vertical sync, where bit 1 of port `044Ch` rises; bit 0 is the
+//!     half that the engine draws. An engine that is still busy there starts
+//!     nothing, and the shown half stays. `single-source (FMT)`.
+//! 57. **Sprite time.** A transfer clears the half in 59 µs and then takes
+//!     68.53 µs for each entry from the first to number 1023, whatever they
+//!     hold. The console was measured at 55 to 65 and 68.4 to 68.9 µs,
+//!     `single-source (FMT)`. So 242 entries fit in a field.
+//! 58. **Sprite registers.** Register 6 takes its bit in bit 7 and gives it in
+//!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and
+//!     the enable count from the next transfer on, `consensus` \[3]\[4]. The
+//!     first two lines of the half are the pattern that clears the rest,
+//!     U-4702.
+//! 59. **Plane window.** Byte n at `C0000h` has one bit of the eight pixels at
+//!     byte 4n of page 0, the first pixel in bit 7; bit 4 of `CFF83h` moves the
+//!     window 128 KiB on. `CFF81h` selects the plane of a read in bits 7-6 and
+//!     the planes of a write in bits 3-0. The write mask of port `0458h` has no
+//!     effect here. `consensus` \[3]\[4].
+//! 60. **FM-R display register.** Bits 2-0 and 5 of `CFF82h` show the planes of
+//!     layer 0 in 16 colours: a pixel without a bit that shows has colour 0,
+//!     which is transparent in the layer in front. Bit 4 shows the second half
+//!     of page 0; in a one-layer mode the bytes of page 1 stay. `consensus`
+//!     \[3]\[4]. What then shows in place of the second half is U-4744.
+//! 61. **FM-R registers.** Those at `CFF80h` are the ones at port `FF80h`.
+//!     `CFF86h` has vertical sync in bit 2 and one in bit 4, `consensus`
+//!     \[3]\[4]. What the others read is U-4743. A processor reset keeps
+//!     `CFF82h`, `single-source (Geartowns)`.
+//! 62. **Font port.** A JIS code at `CFF94h` (high byte) and `CFF95h` selects a
+//!     character of the font ROM, and the low byte goes back to its first row.
+//!     `CFF96h` and `CFF97h` read the left and the right half of the row; a
+//!     read of the right one steps to the next of the 16 rows. `CFF94h` reads
+//!     `80h`, the second level of kanji is present, `single-source
+//!     (Geartowns)`, U-4743. Each character has 32
+//!     bytes. Codes below `28h` come first, in blocks of 32 by 8 with the
+//!     second and the third exchanged; the kanji start at character `400h` in
+//!     blocks of 32 by 16. `consensus` \[3]\[4]. The codes from `7060h` on
+//!     would then lie behind the ROM: these, codes outside the font and a write
+//!     to `CFF97h` are U-4746.
+//! 63. **Text flag.** A read of port `05C8h` tells whether the text window was
+//!     written since the last one, and clears that, `consensus` \[3]\[4]. The
+//!     bits other than bit 7, and a write to `CB000h`, are U-4745.
+//! 64. **Sprite entry.** X, Y, attributes and colour, a word each, `official`
+//!     \[1]. Coordinates wrap at 512, and only the pixels on lines 2 to 255 and
+//!     columns 0 to 255 are drawn (lines 0 and 1: U-4702). Bit 14 of the
+//!     attributes exchanges the axes of the pattern, then bits 13 and 12 mirror
+//!     the picture in X and Y, then bits 10 and 11 halve it in X and Y; of the
+//!     pixels that fall on one place the last opaque one in the order of the
+//!     pattern stays. With a colour table, colour 0 is transparent; in direct colour
+//!     bit 15 of the pixel makes it so. Bit 15 of what is drawn is bit 14 of the
+//!     colour word. `consensus` \[3]\[4]. Later entries cover earlier ones,
+//!     U-4701; the number of a direct pattern is U-4748.
+//! 65. **Sprite drawing time.** The engine reads an entry when its time starts
+//!     and spreads the pixels over that time, so new offsets move the pixels
+//!     still to come. `single-source (Geartowns)`, U-4747.
+//! 66. **Sprite slow-down.** A processor cycle on video memory or sprite memory
+//!     holds a transfer back, a write longer than a read. A console lost 0.6 to
+//!     1.1 ms to a loop of reads and 2.3 to 3.0 ms to one of writes in 26 ms,
+//!     `single-source (FMT)`. The time of a cycle is fitted to that,
+//!     `single-source (Geartowns)`. Other users of the memory are U-4749.
+//! 67. **CD play.** Command `04h` plays from its first position to the frame
+//!     before its second one. A seventh parameter of 1 repeats that. The
+//!     command empties the queue and answers with the state that it found. A
+//!     start in a data track plays nothing, and data after audio is silent.
+//!     The next command waits until the sound starts. The end gives `07 01`,
+//!     but not when the range repeats. A read stops the play and takes that
+//!     packet out of the queue. `single-source (Geartowns)`; the end with and
+//!     without repeat is `single-source (FMT)`.
+//! 68. **CD stop and pause.** A stop, `84h`, answers even if bit 5 does not
+//!     ask for it, and gives `11 05` when the disc stands. A pause, `85h`, ends
+//!     a read or holds the sound, and gives `12 01`; a pause of nothing gives
+//!     no second packet. `87h` goes on at the same sample. A command in between
+//!     waits for the end and answers ahead of its packet; a read, a play or the
+//!     table of contents drops the `11 05`. `single-source (Geartowns)`; the
+//!     packets of a pause and of `87h` are `single-source (FMT)`, and the times
+//!     are U-4708.
+//! 69. **CD position.** Command `06h` with a first parameter of 1 answers while
+//!     audio plays: `18`, control and address, track, index; `19`, the time in
+//!     the track; `19 00`, minute and second on the disc; `20`, the frame on
+//!     the disc. The time in the track counts down in the gap before index 1,
+//!     where the index is 0. Anything else gets `01` and the state, even if bit
+//!     5 does not ask for it. `single-source (Geartowns)`; the refusal in a
+//!     pause and after the end is `single-source (FMT)`. Higher index numbers
+//!     are given as 1.
+//! 70. **CD table of contents.** Command `05h` empties the queue and gives two
+//!     packets for each entry: `16`, control and address, the point; `17`,
+//!     minute, second and frame. The points are `A0h` with the first track,
+//!     `A1h` with the last one, `A2h` with the end of the disc, and then each
+//!     track with its index 1, all in decimal digits. If bit 5 asks for an
+//!     answer, a missing or changed disc gets its one packet instead, without
+//!     the interrupt. `consensus` \[3]\[4]. The
+//!     control and address byte is `41h` for data and `01h` for audio,
+//!     `single-source (Geartowns)`; the FPGA core has a zero address. A disc
+//!     that stands turns first, and its entries come one by one,
+//!     `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
+//! - U-4701: which of two sprites covers the other.
+//! - U-4702: the first two lines of the sprite half.
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
 //! - U-4706: the PCM chip marked RU6101MF.
@@ -315,6 +422,15 @@
 //! - U-4738: half brightness in output control.
 //! - U-4739: a status read of the FM chip right after a data write.
 //! - U-4740: control register of the electronic volume.
+//! - U-4741: the converter's queue when it is full or empty.
+//! - U-4742: bit 3 of sprite register 6.
+//! - U-4743: what the FM-R display registers read.
+//! - U-4744: the FM-R display page past the end of page 0.
+//! - U-4745: port `05C8h` below bit 7, and which writes set it.
+//! - U-4746: the font port at the end of the font and outside it, and its writes.
+//! - U-4747: when a sprite entry is read and its pixels are drawn.
+//! - U-4748: the low two bits of the number of a direct colour pattern.
+//! - U-4749: which other accesses hold the sprite engine back.
 //!
 //! # References
 //!
@@ -326,18 +442,25 @@
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
-//!    `disc3-sound-cd/t313_irq.c`.
+//!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,
+//!    `disc3-sound-cd/t312_play.c`, `disc3-sound-cd/t35_stop.c`,
+//!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
+//!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
+//!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
+//!    `disc5-pass-fail/c210_regs.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`,
+//!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
-//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`.
+//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
+//!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
+//!    `rtl/gatearray/towns_vram_ctrl.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -361,6 +484,7 @@ pub mod clock;
 pub mod dma;
 pub mod firmware;
 pub mod fm;
+pub mod glyph;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
@@ -368,6 +492,7 @@ pub mod mixer;
 pub mod pcm;
 pub mod port;
 pub mod sound;
+pub mod sprite;
 pub mod system;
 pub mod timers;
 pub mod video;

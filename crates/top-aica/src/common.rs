@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Common registers: volume, timers, interrupts, DMA, processor reset.
 //!
-//! Offsets from the start of the register block. Official \[1] of the
-//! crate header, recalled.
+//! Offsets from the start of the register block. Official \[5] of the
+//! crate header.
 //!
 //! | Offset | Bits | Field |
 //! |---|---|---|
@@ -22,14 +22,33 @@
 //! | `289C`, `28A0`, `28A4` | 10..0 | ARM interrupt enable, pending, reset |
 //! | `28A8`, `28AC`, `28B0` | 7..0 | ARM interrupt level bits 0, 1, 2 per source |
 //! | `28B4`, `28B8`, `28BC` | 10..0 | Main processor interrupt enable, pending, reset |
-//! | `2C00` | 0 | ARM reset (1 holds the processor in reset) |
+//! | `2C00` | 9..8, 0 | Video encoder mode, ARM reset (1 holds the processor in reset) |
 //! | `2D00` | 2..0 | ARM interrupt request level |
-//! | `2D04` | - | ARM interrupt clear (any write) |
+//! | `2D04` | 8, 0 | Main processor may only write sound memory, end of ARM interrupt |
 //!
 //! A timer counts up once per `2^prescale` samples and raises its
-//! interrupt when the 8-bit count overflows. Official \[1], recalled.
+//! interrupt when the 8-bit count overflows. Official \[5].
+//!
+//! ## Access
+//!
+//! Both processors see these registers at the same offsets, but not with the
+//! same rights. `2C00` belongs to the main processor, `2D00` and `2D04` belong
+//! to the ARM. The ARM cannot change the bit that takes the sound memory from
+//! it. Only the ARM enable and pending registers, their counterparts of the
+//! main processor, the gate, direction and execute bits of the DMA, and `2C00`
+//! can be read back. Official \[5]. Other write-only fields read zero, which is
+//! provisional (U-5253).
+//!
+//! ## ARM interrupt
+//!
+//! A source that is pending and enabled asserts the ARM's interrupt input, and
+//! `2D00` gives its level. Writing 1 to bit 0 of `2D04` ends the interrupt.
+//! Official \[5]. Between the two the level stays latched here, and a source
+//! of level 0 interrupts nothing: both inferred, U-5253.
 
 use top_state::pod_struct;
+
+use crate::arm_bus::Side;
 
 /// Master volume and output format.
 pub const MASTER: u32 = 0x2800;
@@ -65,6 +84,10 @@ pub const ARM_PENDING: u32 = 0x28A0;
 pub const ARM_RESET_PENDING: u32 = 0x28A4;
 /// ARM interrupt level registers (three, four bytes apart).
 pub const ARM_LEVEL: u32 = 0x28A8;
+/// Bit 1 of the levels.
+const ARM_LEVEL_1: u32 = ARM_LEVEL + 4;
+/// Bit 2 of the levels.
+const ARM_LEVEL_2: u32 = ARM_LEVEL + 8;
 /// Main processor interrupt enable.
 pub const MAIN_ENABLE: u32 = 0x28B4;
 /// Main processor interrupt pending.
@@ -78,8 +101,13 @@ pub const ARM_REQUEST: u32 = 0x2D00;
 /// ARM interrupt clear.
 pub const ARM_CLEAR: u32 = 0x2D04;
 
+/// Bit of `2880` that takes the sound memory from the ARM.
+const INHIBIT_ARM: u16 = 1 << 2;
+/// Bit of `2880` that takes the sound memory from the main processor.
+const INHIBIT_MAIN: u16 = 1 << 3;
+
 /// Interrupt sources, by bit number in the enable, pending and reset
-/// registers. Official \[1], recalled.
+/// registers. Official \[5].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Interrupt {
@@ -132,6 +160,32 @@ pub struct CommonRegs {
     pub main_pending: u16,
     /// ARM held in reset.
     pub arm_reset: bool,
+    /// DMA registers `2880` to `288C`, without the execute bit.
+    pub dma: [u16; 4],
+    /// A DMA was started and has not ended.
+    pub dma_busy: bool,
+    /// Monitor select (`280C`).
+    pub monitor: u16,
+    /// Video encoder mode, 0 to 3.
+    pub video_mode: u8,
+    /// The main processor cannot read the sound memory.
+    pub main_write_only: bool,
+    /// Level of the interrupt the ARM is asked to handle, 0 for none.
+    pub arm_request: u8,
+}
+
+/// What a register write asks of the owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Effect {
+    /// Nothing.
+    None,
+    /// Start the DMA that the registers describe; report its end with
+    /// [`CommonRegs::dma_done`].
+    StartDma,
+    /// Stop the ARM and hold it in reset.
+    HoldArm,
+    /// Release the ARM: it starts at address 0.
+    ReleaseArm,
 }
 
 pod_struct!(CommonRegs {
@@ -144,7 +198,16 @@ pod_struct!(CommonRegs {
     7 => main_enable: u16,
     8 => main_pending: u16,
     9 => arm_reset: bool,
+    10 => dma: [u16; 4],
+    11 => dma_busy: bool,
+    12 => monitor: u16,
+    13 => video_mode: u8,
+    14 => main_write_only: bool,
+    15 => arm_request: u8,
 });
+
+/// Defined bits of the interrupt enable, pending and reset registers.
+const SOURCES: u16 = 0x07F9;
 
 impl CommonRegs {
     /// Power-on state: everything clear and the ARM held in reset.
@@ -160,6 +223,134 @@ impl CommonRegs {
             main_enable: 0,
             main_pending: 0,
             arm_reset: true,
+            dma: [0; 4],
+            dma_busy: false,
+            monitor: 0,
+            video_mode: 0,
+            main_write_only: false,
+            arm_request: 0,
+        }
+    }
+
+    /// Reads the register at `offset` for `side`. `None` for the monitor
+    /// registers, whose values belong to the slots, and for offsets that are
+    /// not common registers.
+    #[must_use]
+    pub const fn read(&self, side: Side, offset: u32) -> Option<u16> {
+        Some(match offset {
+            // Nothing is connected to MIDI: both buffers are empty.
+            MIDI_IN => 0x0900,
+            DMA_REGISTER => self.dma[2] & 0x8000,
+            DMA_LENGTH => (self.dma[3] & 0x8000) | self.dma_busy as u16,
+            ARM_ENABLE => self.arm_enable,
+            ARM_PENDING => self.arm_pending,
+            MAIN_ENABLE => self.main_enable,
+            MAIN_PENDING => self.main_pending,
+            ARM_RESET => match side {
+                Side::Main => ((self.video_mode as u16) << 8) | self.arm_reset as u16,
+                Side::Arm => 0,
+            },
+            ARM_REQUEST => match side {
+                Side::Main => 0,
+                Side::Arm => self.arm_request as u16,
+            },
+            MASTER | RING_BUFFER | MONITOR_SELECT | DMA_MEMORY_HIGH | DMA_MEMORY_LOW | TIMER_A
+            | TIMER_B | TIMER_C | ARM_RESET_PENDING | ARM_LEVEL | ARM_LEVEL_1 | ARM_LEVEL_2
+            | MAIN_RESET_PENDING | ARM_CLEAR => 0,
+            _ => return None,
+        })
+    }
+
+    /// Writes the register at `offset` for `side`. Read-only registers and
+    /// other offsets ignore the write.
+    pub const fn write(&mut self, side: Side, offset: u32, value: u16) -> Effect {
+        let software = value & Interrupt::Software.mask();
+        match (offset, side) {
+            (MASTER, _) => self.master = value & 0x830F,
+            (RING_BUFFER, _) => self.ring_buffer = value & 0x6FFF,
+            (MONITOR_SELECT, _) => self.monitor = value & 0x7F00,
+            (DMA_MEMORY_HIGH, Side::Main) => self.dma[0] = value & 0xFE0F,
+            (DMA_MEMORY_HIGH, Side::Arm) => {
+                self.dma[0] = (value & 0xFE0B) | (self.dma[0] & INHIBIT_ARM);
+            }
+            (DMA_MEMORY_LOW, _) => self.dma[1] = value & 0xFFFC,
+            (DMA_REGISTER, _) => self.dma[2] = value & 0xFFFC,
+            (DMA_LENGTH, _) => {
+                self.dma[3] = value & 0xFFFC;
+                if value & 1 != 0 && !self.dma_busy {
+                    self.dma_busy = true;
+                    return Effect::StartDma;
+                }
+            }
+            (TIMER_A, _) => self.timers[0] = value & 0x07FF,
+            (TIMER_B, _) => self.timers[1] = value & 0x07FF,
+            (TIMER_C, _) => self.timers[2] = value & 0x07FF,
+            (ARM_ENABLE, _) => self.arm_enable = value & SOURCES,
+            (ARM_PENDING, _) => self.arm_pending |= software,
+            (ARM_RESET_PENDING, _) => self.arm_pending &= !value,
+            (ARM_LEVEL, _) => self.arm_level[0] = value & 0xFF,
+            (ARM_LEVEL_1, _) => self.arm_level[1] = value & 0xFF,
+            (ARM_LEVEL_2, _) => self.arm_level[2] = value & 0xFF,
+            (MAIN_ENABLE, _) => self.main_enable = value & SOURCES,
+            (MAIN_PENDING, _) => self.main_pending |= software,
+            (MAIN_RESET_PENDING, _) => self.main_pending &= !value,
+            (ARM_RESET, Side::Main) => {
+                self.video_mode = ((value >> 8) & 3).to_le_bytes()[0];
+                let hold = value & 1 != 0;
+                let changed = hold != self.arm_reset;
+                self.arm_reset = hold;
+                if changed {
+                    return if hold {
+                        Effect::HoldArm
+                    } else {
+                        Effect::ReleaseArm
+                    };
+                }
+            }
+            (ARM_CLEAR, Side::Arm) => {
+                self.main_write_only = value & 0x100 != 0;
+                if value & 1 != 0 {
+                    self.arm_request = 0;
+                }
+            }
+            _ => {}
+        }
+        self.request();
+        Effect::None
+    }
+
+    /// The DMA has ended.
+    pub const fn dma_done(&mut self) {
+        self.dma_busy = false;
+        self.raise(Interrupt::DmaEnd);
+    }
+
+    /// Whether `side` can read the sound memory now.
+    #[must_use]
+    pub const fn memory_readable(&self, side: Side) -> bool {
+        self.memory_writable(side) && !(matches!(side, Side::Main) && self.main_write_only)
+    }
+
+    /// Whether `side` can write the sound memory now.
+    #[must_use]
+    pub const fn memory_writable(&self, side: Side) -> bool {
+        let inhibit = match side {
+            Side::Arm => INHIBIT_ARM,
+            Side::Main => INHIBIT_MAIN,
+        };
+        self.dma[0] & inhibit == 0
+    }
+
+    /// Whether the interrupt input of the ARM is asserted.
+    #[must_use]
+    pub const fn arm_interrupt(&self) -> bool {
+        self.arm_request != 0
+    }
+
+    /// Latches a new request when none is being handled.
+    const fn request(&mut self) {
+        if self.arm_request == 0 {
+            self.arm_request = self.arm_request_level();
         }
     }
 
@@ -167,6 +358,7 @@ impl CommonRegs {
     pub const fn raise(&mut self, source: Interrupt) {
         self.arm_pending |= source.mask();
         self.main_pending |= source.mask();
+        self.request();
     }
 
     /// Whether the main processor's interrupt output is asserted.

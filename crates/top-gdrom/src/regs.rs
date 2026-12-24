@@ -29,7 +29,8 @@
 //!
 //! Bit 2 software reset, bit 1 interrupt disable.
 //!
-//! All tables: official \[2] of the crate header, recalled.
+//! All tables: official \[1] §8.4.4 of the crate header. The software reset
+//! bit is documented as not used; programs send the ATA command instead.
 
 use top_state::pod_struct;
 

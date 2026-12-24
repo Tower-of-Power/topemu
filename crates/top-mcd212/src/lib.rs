@@ -4,7 +4,7 @@
 //! ## Used in
 //!
 //! Philips CD-i players built on the Mono-I to Mono-IV and Roboco boards.
-//! Not wired into a machine yet.
+//! Wired by `top-machine-cdi`.
 //!
 //! ## Overview
 //!
@@ -349,10 +349,15 @@ impl Mcd212 {
     /// A word write by the processor to `address` inside the register file.
     /// Returns false when no register is there.
     pub fn write_word(&mut self, address: u32, value: u16) -> bool {
+        self.write(address, value, 0xffff)
+    }
+
+    /// The same for the byte lanes set in `lanes`.
+    pub fn write(&mut self, address: u32, value: u16, lanes: u16) -> bool {
         let Some(channel) = Channel::of_address(address) else {
             return false;
         };
-        self.state.channels[channel.index()].write_word(channel, address & 0xe, value)
+        self.state.channels[channel.index()].write(channel, address & 0xe, value, lanes)
     }
 
     /// The status byte of `channel` without side effects.
@@ -489,8 +494,7 @@ impl Mcd212 {
 impl Stateful for Mcd212 {
     type Scalars = Mcd212State;
     type Config = ();
-    /// Provisional: the chunk identity and its lock row are assigned when
-    /// the family is integrated.
+    /// The layout is registered in `schemas/cdi.lock`.
     const CHUNK: [u8; 4] = *b"M212";
     const VERSION: u16 = 2;
 

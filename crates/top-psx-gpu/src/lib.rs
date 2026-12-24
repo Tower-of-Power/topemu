@@ -189,6 +189,16 @@
 //!     before the mask setting acts.
 //! 22. Lines of the shown field are drawn too: leaving them out in
 //!     interlaced modes (draw mode bit 10) belongs to the display timing.
+//! 23. **Shown lines.** Rows are counted from the end of the vertical blank
+//!     and added to the start line, modulo 512. With 480 lines and interlace
+//!     on, a field shows every second line, and the field bit selects which
+//!     (`single-source (Mednafen)` \[3]).
+//! 24. **Shown dots.** The range divided by the dot length, rounded to a
+//!     multiple of four (`doc (psx-spx)`).
+//! 25. **Colours.** A 15-bit part is shifted up by three and its low bits
+//!     are zero (`single-source (Mednafen)`, U-4526). A 24-bit dot is three
+//!     bytes, red first, and a line of memory wraps after 2,048. The lowest
+//!     bit of the start column is ignored (`single-source (Mednafen)`).
 //!
 //! # Known unknowns
 //!
@@ -198,6 +208,7 @@
 //! - U-4523: pixel order of a copy inside video memory.
 //! - U-4524: contents of the texture cache after video memory changed.
 //! - U-4525: textured rectangles with an odd first u.
+//! - U-4526: how a 15-bit colour reaches the 24-bit output.
 //!
 //! # References
 //!
@@ -209,6 +220,7 @@
 //!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/`
 //!    `gpu_polygon.c`, `gpu_line.c`, `gpu_sprite.c`, `gpu_common.h` and
 //!    `gpu_uv_phase.h`. Read for behaviour. Confidence: medium, one source.
+//! 3. The same, `gpu.c:2251-2284,2539-2660` and `gpu_update.h:300-420`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -221,6 +233,7 @@
 )]
 #![allow(clippy::doc_markdown, reason = "product and signal names in prose")]
 
+mod display;
 mod framing;
 mod gpu;
 mod pixel;

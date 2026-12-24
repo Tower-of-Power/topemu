@@ -18,8 +18,7 @@
 //! ## Address decode
 //!
 //! The SH-4 divides its 29-bit physical space into eight areas of 64 MiB.
-//! All endpoints are inclusive. Official \[1], recalled, for the blocks;
-//! consensus \[2]\[4] for the mirrors.
+//! All endpoints are inclusive. Official \[1], table 2-1.
 //!
 //! | Range | Decode |
 //! |---|---|
@@ -49,22 +48,24 @@
 //! ## Quirks
 //!
 //! 1. Area 0 repeats at `0200_0000`, area 1 at `0600_0000` and area 4 at
-//!    `1200_0000`. Consensus \[2]\[4]; the exact extent of each image is
-//!    not confirmed from a manufacturer document (U-5283).
+//!    `1200_0000`. The boot and flash ROM have no image: the range
+//!    `0200_0000..=023F_FFFF` is unused. Official \[1], notes of table 2-1.
+//!    Table 2-3 of the same document lists images of both ROMs as cacheable;
+//!    the explicit note is followed (U-5283).
 //! 2. The texture memory is one 8 MiB memory seen through two address
 //!    orders: the 64-bit path interleaves two 4 MiB halves word by word,
-//!    the 32-bit path shows them one after the other. Official \[1],
-//!    recalled. The conversion lives with the texture formats in the
+//!    the 32-bit path shows them one after the other. Official \[1].
+//!    The conversion lives with the texture formats in the
 //!    system chip crate; this crate only routes the two ranges.
 //! 3. The video cable is not a register of the board: the program reads two
-//!    pins of the processor's general port. Consensus \[4].
+//!    pins of the processor's general port, 0 for the VGA cable. Official
+//!    \[1] §6.1, consensus \[4].
 //! 4. The console clock is the AICA's battery-backed seconds counter, not
 //!    the processor's own clock module. Consensus \[4].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
 //!    image for every region of a revision. Consensus \[3].
-//! 6. Sources disagree on the flash ROM size: \[4] and the partition
-//!    layout programs use give 128 KiB, the memory page of \[2] says 256K.
-//!    The decode above maps 128 KiB; the rest is U-5282.
+//! 6. The flash ROM part has 256 KiB, of which the console sees the upper
+//!    128 KiB. That is why the memory page of \[2] says 256K. See [`flash`].
 //!
 //! ## Known unknowns
 //!
@@ -74,6 +75,7 @@
 //!   hashes.
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
+//! - U-5284: the device code of the flash ROM and its undefined status bits.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
 //!
@@ -90,14 +92,11 @@
 //!    <https://github.com/KallistiOS/KallistiOS>
 //! 5. Hitachi / Renesas, *SH7750 Series Hardware Manual*, section 13 (bus
 //!    state controller: areas) and section 10 (clock oscillation circuits).
-//!
-//! Claims marked "recalled" were written from memory of the cited document
-//! in the run that created this crate and must be re-read against it
-//! (plan ticket R-01) before behaviour depends on them.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod flash;
 pub mod map;
 pub mod profile;
 pub mod timing;

@@ -660,3 +660,48 @@ fn mmu_checks_permissions() {
     // Access error with S, E, R and W of the segment.
     assert_eq!(mmu.status(), mmu::MSR_ACCESS | 0x0f);
 }
+
+#[test]
+fn the_acknowledge_finds_who_asked_at_its_level() {
+    let mut chip = Peripherals::reset();
+    chip.write(0x8000_1001, 0x40);
+    chip.interrupts.latched_input(Source::Int1, true);
+    chip.interrupts.set_pin(Pin::In2, true);
+    assert_eq!(
+        chip.interrupt_request(),
+        Some((4, Origin::OnChip(Source::Int1)))
+    );
+    // A lower request is still there for a processor that saw it first.
+    assert_eq!(chip.acknowledge_origin(2), Some(Origin::Pin(Pin::In2)));
+    assert_eq!(
+        chip.acknowledge_origin(4),
+        Some(Origin::OnChip(Source::Int1))
+    );
+    chip.interrupts.set_pin(Pin::In4, true);
+    assert_eq!(chip.acknowledge_origin(4), Some(Origin::Pin(Pin::In4)));
+    assert_eq!(chip.acknowledge_origin(3), None);
+    assert_eq!(chip.acknowledge_origin(0), None);
+}
+
+#[test]
+fn the_serial_ports_tell_when_they_finish() {
+    let mut chip = Peripherals::reset();
+    assert_eq!(chip.uart.clocks_to_event(), None);
+    assert_eq!(chip.i2c.clocks_to_event(), None);
+    chip.uart.set_clear_to_send(true);
+    // Enable the transmitter and send a character.
+    chip.write(0x8000_2017, 0x04);
+    chip.write(0x8000_2019, 0x55);
+    let mut sent = 0;
+    chip.advance_serial(0, 0, &mut EmptyBus, |_| sent += 1);
+    let clocks = chip
+        .uart
+        .clocks_to_event()
+        .expect("a character on the line");
+    chip.advance_serial(clocks - 1, 0, &mut EmptyBus, |_| sent += 1);
+    assert_eq!(sent, 0);
+    assert_eq!(chip.uart.clocks_to_event(), Some(1));
+    chip.advance_serial(1, 0, &mut EmptyBus, |_| sent += 1);
+    assert_eq!(sent, 1);
+    assert_eq!(chip.uart.clocks_to_event(), None);
+}

@@ -11,6 +11,8 @@ use crate::dma::{Devices, Dma, Source};
 use crate::map::Location;
 use crate::memory::{Memory, Windows, tests::memory};
 
+mod audio;
+
 const US: u64 = MICROSECOND;
 const BOTH: u8 = WITH_INTERRUPT | WITH_ANSWER;
 

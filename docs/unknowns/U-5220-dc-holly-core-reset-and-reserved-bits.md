@@ -1,7 +1,7 @@
 ---
 system: dc
 component: "Holly CORE registers"
-question: "Which reset values, reserved-bit read-backs and burst or SDRAM field layouts do the CORE registers have beyond the rows the skeleton asserts?"
+question: "What do the reserved bits and the trigger registers of the CORE return, and which reset values does the manual not print?"
 impact: medium
 impact_note: "boot ROM video set-up and register read-back tests"
 filed_from: "[Holly specification](../../crates/top-holly/src/lib.rs)"
@@ -11,7 +11,7 @@ filed_from: "[Holly specification](../../crates/top-holly/src/lib.rs)"
 
 ## Question
 
-For every CORE register: the value after power-on reset, which bits store a write, and what the reserved bits return. The skeleton asserts a reset value only for the rows marked `Some` in `core_regs::REGISTERS`, and stores every written word unchanged. The field layouts of `FB_BURSTCTRL`, `SDRAM_REFRESH`, `SDRAM_ARB_CFG` and `SDRAM_CFG`, the read-back of the three trigger registers, and the identity values of other silicon revisions are also open.
+Which bits of a CORE register store a write, and what do the reserved bits return? What do `STARTRENDER`, `TA_LIST_INIT`'s other bits and `TA_LIST_CONT`'s other bits read as? What are the reset values of the rows marked `None` in `core_regs::REGISTERS` (`TEST_SELECT`, `SPG_TRIGGER_POS`, `TA_NEXT_OPB`)? Which identity values and reset values do other silicon revisions have?
 
 ## Why it matters
 
@@ -19,13 +19,13 @@ The boot ROM programs the video timing from reset; a register test program reads
 
 ## What the references say
 
-- Sega, *Dreamcast / Dev.Box System Architecture*, CORE register list: gives a reset value and a bit layout per register (official). The values in the skeleton were written from memory of that list (confidence medium) and must be re-read.
+- Sega, *Dreamcast / Dev.Box System Architecture*, §8.4.2 and §8.4.3: a reset value and a bit layout per register (official). They are in `core_regs.rs`. §8.4 says that unused bits must be written as 0 and read as an undefined value. §9 lists the revision numbers `01`, `10` and `11` of `REVISION` with `02`, `08`, `09`, `0A` and `0B` of `SB_SBREV`.
 - Public hardware notes (Marcus Comstedt, *Dreamcast Programming*): list the registers a program normally sets, without reset values (single-source).
 
 ## How it could be settled
 
-Re-read the register list and fill the table. Then a register read-back test program on hardware: write all ones and all zeros to each offset and log the result.
+A register read-back test program on hardware: write all ones and all zeros to each offset and log the result.
 
 ## Current implementation choice
 
-`CoreRegs::power_on` uses the documented values it has and zero elsewhere; `CoreRegs::write` stores the word unchanged; unmapped offsets read zero.
+`CoreRegs::power_on` uses the documented values and zero for the three rows without one; `CoreRegs::write` stores the word unchanged; unmapped offsets read zero.

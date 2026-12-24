@@ -13,6 +13,7 @@ use crate::second::{
 use crate::state::{CCR_C, CCR_N, CCR_V, CCR_Z, Cache, ControlRegister, Registers};
 
 mod opmap;
+mod words;
 
 fn check(cases: &[(u16, Mnemonic)]) {
     for &(op, expected) in cases {

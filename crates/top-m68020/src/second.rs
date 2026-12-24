@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Second instruction words that select an operation or a register.
 //!
-//! (Official \[2], the instruction format of each instruction.) Each type
-//! reads one word and has no invalid value. The manual draws the unnamed
+//! Every layout below was compared field by field with the instruction
+//! format in \[2], and with the fields that Musashi reads \[4],
+//! except for `CALLM`, which it does not carry out. Each type reads one word and has no invalid value. The manual draws the unnamed
 //! bits as fixed zeros and does not say what the processor does with a one
 //! there: they are ignored here (`U-4965`).
 //!
 //! ```text
-//! MULx.L     0 low:3  signed wide 0000000 high:3
-//! DIVx.L     0 quot:3 signed wide 0000000 rem:3
-//! CHK2/CMP2  A/D reg:3 check 00000000000
-//! MOVES      A/D reg:3 to-memory 00000000000
-//! MOVEC      A/D reg:3 control:12
-//! CAS        0000000 update:3 000 compare:3
-//! CAS2       A/D reg:3 000 update:3 000 compare:3      twice
-//! BFxxx      0 reg:3 Do offset:5 Dw width:5
+//!            bits 15 to 0                               page of [2]
+//! MULx.L     0 low:3  signed wide 0000000 high:3        4-137, 4-140
+//! DIVx.L     0 quot:3 signed wide 0000000 rem:3         4-94, 4-98
+//! CHK2/CMP2  A/D reg:3 check 00000000000                4-72, 4-83
+//! MOVES      A/D reg:3 to-memory 00000000000            6-24, 6-25
+//! MOVEC      A/D reg:3 control:12                       6-22, 6-23
+//! CAS        0000000 update:3 000 compare:3             4-67
+//! CAS2       A/D reg:3 000 update:3 000 compare:3       4-68, twice
+//! BFxxx      0 reg:3 Do offset:5 Dw width:5             4-33 to 4-46
+//! CALLM      00000000 arguments:8                       4-64
 //! ```
+//!
+//! The words after `PACK`, `UNPK` (4-157, 4-196) and `TRAPcc` (4-190) are
+//! plain operands with no fields. `RTM` (4-167) has no second word. The
+//! words of the coprocessor instructions (4-84 to 4-89) are not read: with
+//! no coprocessor the first word takes the line 1111 exception.
 
 use crate::state::ControlRegister;
 
@@ -159,6 +167,14 @@ impl CompareAndSwap {
             compare: field(word, 0),
         }
     }
+}
+
+/// Bytes of arguments that `RTM` removes from the stack, from the second
+/// word of `CALLM`.
+#[must_use]
+pub const fn module_arguments(word: u16) -> u8 {
+    let [_, count] = word.to_be_bytes();
+    count
 }
 
 /// An offset or a width of a bit field.

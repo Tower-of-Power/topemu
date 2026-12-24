@@ -13,7 +13,7 @@
 //! through the data register (PIO) or by G1 DMA into main memory. The
 //! packets are Sega's own set, not the MMC set of a PC drive. The drive
 //! signals completion on the external interrupt of the system chip.
-//! Official \[1]\[2], recalled.
+//! Official \[1] §4.1.1, §8.4.4.
 //!
 //! A GD-ROM disc has a single-density area that any CD drive reads and a
 //! high-density area that starts at frame address 45 150 (logical block
@@ -25,7 +25,7 @@
 //! ## Register map
 //!
 //! Offsets from the drive block of the board (`005F_7000`). Registers are
-//! 8 bits wide except the data register. Official \[2], recalled.
+//! 8 bits wide except the data register. Official \[1] §8.4.4.
 //!
 //! | Offset | Read | Write |
 //! |---|---|---|
@@ -42,13 +42,12 @@
 //! ## Quirks
 //!
 //! 1. Reading the status register acknowledges the drive's interrupt;
-//!    reading the alternate status does not. Official \[2], recalled.
+//!    reading the alternate status does not. Official \[1] §8.4.4.
 //! 2. The sector number register does not hold a sector number: its low
 //!    four bits are the drive status and its high four bits the disc
-//!    format. Official \[2], recalled.
+//!    format. Official \[1] §8.4.4.
 //! 3. Bit 0 of the features register, written before the packet command,
-//!    selects DMA for the data phase of that packet. Official \[2],
-//!    recalled.
+//!    selects DMA for the data phase of that packet. Official \[1] §8.4.4.
 //! 4. After a reset the task file holds the packet-device signature (byte
 //!    count `EB14`). Recalled from \[2] and \[5]; not confirmed against
 //!    either in this run.
@@ -67,8 +66,8 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 2 (G1 bus,
-//!    GD-ROM interface, G1 DMA).
+//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, §4.1 (G1 bus,
+//!    GD-ROM), §8.4.1.3 (G1 DMA), §8.4.4 (task file and ATA commands).
 //! 2. Sega, *GD-ROM Drive Protocol (SPI) Specification*, developer
 //!    documentation: task file, ATA commands, packet commands and replies.
 //! 3. Sega, *GD-ROM Format Basic Specifications*, developer documentation.
