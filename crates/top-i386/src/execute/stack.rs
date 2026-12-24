@@ -140,7 +140,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             (None, None) => return Err(UNKNOWN),
         };
         match destination {
-            Target::Memory(_) => {
+            Target::Memory { .. } => {
                 self.store(destination, value, width);
                 self.set_stack_pointer(after);
             }

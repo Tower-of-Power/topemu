@@ -8,10 +8,10 @@
 //! protected mode it loads segments and the system registers, runs far jumps,
 //! calls and returns between privilege levels, enters interrupt and trap gates,
 //! switches tasks, and translates addresses through page tables. It runs virtual
-//! 8086 mode and asks the port permission bitmap. Debug and test registers and
-//! instruction clocks arrive with the CPU tickets of
-//! `docs/research/marty/plan.md`; until then such an instruction reports
-//! [`Event::Missing`]. The optional `census` feature records processor use
+//! 8086 mode and asks the port permission bitmap. The breakpoint registers and
+//! the test registers of the translation cache work. Instruction clocks and the
+//! prefetch queue arrive with the CPU tickets of
+//! `docs/research/marty/plan.md`. The optional `census` feature records processor use
 //! through [`Port::counted`].
 //!
 //! # Overview
@@ -261,9 +261,10 @@
 //!     clears it. A saved fault image
 //!     sets RF to suppress the retried execution breakpoint, and RF
 //!     ordinarily clears on successful completion, with exceptions for flag restores and task
-//!     switches. The PRM describes
-//!     general detect for ICE use; software-visible GD behavior on the
-//!     SX is unknown from these sources.
+//!     switches. General detect is bit 13 of DR7 (GD, official, \[8],
+//!     2.12.3.2, for the DX): when set, MOV with a debug register faults,
+//!     even in real mode, and entry into the handler of #DB clears it. The
+//!     same on the SX is inferred (U-4736).
 //! 25. **Port permission and virtual 8086** (official, \[1], pp. 8-4–8-6,
 //!     15-1–15-9, 17-73; \[2], pp. 36–38). Real mode bypasses the
 //!     bitmap; protected mode consults it for port instructions when
@@ -297,7 +298,8 @@
 //!     in bits 0, 1 and 2. Reloading CR3, even with its current value,
 //!     flushes the 32-entry, four-way TLB. TR6 takes a linear tag and
 //!     attribute pairs and launches a write (C=0) or lookup (C=1).
-//!     For a write preload TR7 with frame, HT=1 and way; on lookup TR7.HT
+//!     For a write preload TR7 with frame, HT=1 and way (with HT=0 the
+//!     processor picks the way, official, \[8], 2.11.2); on lookup TR7.HT
 //!     reports a hit, with frame and way meaningful on hits.
 //! 27. **HLT and absent coprocessor** (official, \[1], pp. 11-1–11-4,
 //!     17-60, 17-171; \[2], pp. 19, 23, 43, 56). HLT is privileged
@@ -443,8 +445,8 @@
 //! | MOV to/from CR, DR or TR | OF, SF, ZF, AF, PF, CF | \[1], p. 17-111, B-2 | unknown |
 //! | LAR | bits 16 to 19 of the result | \[1], `LAR` | unknown; zero here (U-4729) |
 //! | SIB with index=100b and scale≠00b | effective address | \[2], p. 100 | unknown (386EX scales base, single-source (`SingleStepTests`), \[3]) |
-//! | DR7 | R/W=10, LEN=10, execution with LEN≠00 or misaligned data breakpoint address | \[1], pp. 12-3–12-6 | unknown |
-//! | TR6/TR7 | conflicting attribute pairs, duplicate tags, and lookup frame/way on miss | \[1], pp. 10-15–10-16 | unknown |
+//! | DR7 | R/W=10, LEN=10, execution with LEN≠00 | \[1], pp. 12-3–12-6 | unknown; see `debug` (U-4736) |
+//! | TR6/TR7 | equal attribute pairs in a write, duplicate tags, and lookup frame/way on miss | \[1], pp. 10-15–10-16; \[8], 2.11.2 | unknown; see `translate` (U-4736) |
 //! | PDE dirty bit; reset reserved CR0/EFLAGS fields | value | \[1], p. 5-10; \[2], p. 20 | unknown |
 //!
 //! # Known unknowns
@@ -468,6 +470,8 @@
 //! - U-4734 covers 16-bit gates out of virtual 8086 mode and the end of the port
 //!   permission bitmap.
 //! - U-4735 covers the edges of a task switch.
+//! - U-4736 covers data breakpoints outside the plain case, general detect and
+//!   the undefined settings of the debug and test registers.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -491,6 +495,8 @@
 //!    [PCjs scan](https://docs.pcjs.org/manuals/intel/80386/80386_Returning_To_Real_Mode-1986-01-08.pdf).
 //! 7. Intel, *Software Developer's Manual*, volume 2, `MOV` with debug
 //!    registers. [HTML copy](https://www.felixcloutier.com/x86/mov-2).
+//! 8. Intel, *Intel386 DX Microprocessor*, 231630-011, with the debug and test
+//!    registers in more detail than \[1] and \[2].
 //!
 //! See `docs/research/marty/README.md` for system context.
 
@@ -512,6 +518,7 @@ pub mod access;
 mod bus;
 pub mod census;
 mod cpu;
+mod debug;
 pub mod decode;
 pub mod descriptor;
 pub mod disasm;
