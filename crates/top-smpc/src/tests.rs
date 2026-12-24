@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Values pinned against the SMPC User's Manual (ST-169-R1-072694).
 
+use super::port::Unplugged;
 use super::*;
 
-fn smpc() -> Smpc {
+/// A register write with nothing on the ports.
+pub(super) fn write(chip: &mut Smpc, offset: u32, value: u8) {
+    chip.write(offset, value, &mut (&mut Unplugged, &mut Unplugged));
+}
+
+pub(super) fn advance(chip: &mut Smpc, periods: u32, inputs: Inputs) -> Effect {
+    chip.advance(periods, inputs, &mut (&mut Unplugged, &mut Unplugged))
+}
+
+pub(super) fn smpc() -> Smpc {
     Smpc::new(Config {
         area: Area::Japan,
         durations: [100; 16],
@@ -12,12 +22,12 @@ fn smpc() -> Smpc {
 
 /// Run one command to its end and return its effect.
 fn run(chip: &mut Smpc, code: u8) -> Effect {
-    chip.write(reg::SF, 1);
-    chip.write(reg::COMREG, code);
-    assert_eq!(chip.read(reg::SF, [0; 2]), Some(1));
-    let effect = chip.advance(100, &Inputs::default());
-    assert_eq!(chip.read(reg::SF, [0; 2]), Some(0));
-    assert_eq!(chip.read(reg::OREG0 + 62, [0; 2]), Some(code));
+    write(chip, reg::SF, 1);
+    write(chip, reg::COMREG, code);
+    assert_eq!(chip.read(reg::SF), Some(1));
+    let effect = advance(chip, 100, Inputs::default());
+    assert_eq!(chip.read(reg::SF), Some(0));
+    assert_eq!(chip.read(reg::OREG0 + 62), Some(code));
     effect
 }
 
@@ -66,20 +76,20 @@ fn the_longest_times_follow_table_2_1() {
 #[test]
 fn a_command_ends_only_when_its_duration_has_passed() {
     let mut chip = smpc();
-    chip.write(reg::SF, 1);
-    chip.write(reg::COMREG, Command::Nmireq as u8);
-    assert_eq!(chip.advance(99, &Inputs::default()), Effect::None);
+    write(&mut chip, reg::SF, 1);
+    write(&mut chip, reg::COMREG, Command::Nmireq as u8);
+    assert_eq!(advance(&mut chip, 99, Inputs::default()), Effect::None);
     assert!(chip.state().busy);
-    assert_eq!(chip.advance(1, &Inputs::default()), Effect::Nmi);
+    assert_eq!(advance(&mut chip, 1, Inputs::default()), Effect::Nmi);
     assert!(!chip.state().busy);
-    assert_eq!(chip.advance(1000, &Inputs::default()), Effect::None);
+    assert_eq!(advance(&mut chip, 1000, Inputs::default()), Effect::None);
 }
 
 #[test]
 fn setsmem_stores_the_first_four_parameters() {
     let mut chip = smpc();
     for (offset, value) in [(0x01, 0x11), (0x03, 0x22), (0x05, 0x33), (0x07, 0x44)] {
-        chip.write(offset, value);
+        write(&mut chip, offset, value);
     }
     run(&mut chip, 0x17);
     assert_eq!(chip.state().memory, [0x11, 0x22, 0x33, 0x44]);
@@ -96,20 +106,10 @@ fn the_reset_button_is_disabled_at_power_on() {
 }
 
 #[test]
-fn a_port_reads_the_latch_on_outputs_and_the_pins_on_inputs() {
-    let mut chip = smpc();
-    chip.write(reg::DDR1, 0x60);
-    chip.write(reg::PDR1, 0x40);
-    // Pin 5 is an output latched low, so its high level outside is not read.
-    assert_eq!(chip.read(reg::PDR1, [0x3C, 0]), Some(0x5C));
-    assert_eq!(chip.read(reg::PDR2, [0, 0xFF]), Some(0x7F));
-}
-
-#[test]
 fn even_addresses_and_write_only_registers_have_no_value() {
     let chip = smpc();
     for offset in [0x20, 0x22, 0x60, 0x01, 0x1F, 0x79, 0x7D, 0x7F] {
-        assert_eq!(chip.read(offset, [0; 2]), None);
+        assert_eq!(chip.read(offset), None);
     }
 }
 
@@ -134,7 +134,7 @@ fn area_codes_and_video_standards_follow_the_manual() {
 #[test]
 fn state_survives_a_save_and_rejects_values_outside_the_registers() {
     let mut chip = smpc();
-    chip.write(reg::DDR2, 0x55);
+    write(&mut chip, reg::DDR2, 0x55);
     run(&mut chip, 0x19);
     let mut saved = SmpcState::power_on();
     chip.save_scalars(&mut saved);
@@ -146,97 +146,40 @@ fn state_survives_a_save_and_rejects_values_outside_the_registers() {
     assert!(Smpc::validate(&saved, chip.config()).is_err());
 }
 
-/// Issue INTBACK with the two parameters and run its first step.
-fn intback(chip: &mut Smpc, ireg0: u8, ireg1: u8, inputs: &Inputs<'_>) -> Effect {
-    chip.write(reg::IREG0, ireg0);
-    chip.write(reg::IREG0 + 2, ireg1);
-    chip.write(reg::IREG0 + 4, 0xF0);
-    chip.write(reg::SF, 1);
-    chip.write(reg::COMREG, Command::Intback as u8);
-    chip.advance(100, inputs)
+/// Issue INTBACK with the two parameters and run it to its status block.
+fn intback(chip: &mut Smpc, ireg0: u8, ireg1: u8, inputs: Inputs) -> Effect {
+    write(chip, reg::IREG0, ireg0);
+    write(chip, reg::IREG0 + 2, ireg1);
+    write(chip, reg::IREG0 + 4, 0xF0);
+    write(chip, reg::SF, 1);
+    write(chip, reg::COMREG, Command::Intback as u8);
+    advance(chip, 100, inputs)
 }
 
 #[test]
 fn intback_reports_the_status_block_of_pages_39_to_41() {
     let mut chip = smpc();
     for (offset, value) in [(0x01, 0x11), (0x03, 0x22), (0x05, 0x33), (0x07, 0x44)] {
-        chip.write(offset, value);
+        write(&mut chip, offset, value);
     }
     run(&mut chip, 0x17);
     let inputs = Inputs {
-        reset_button: true,
         dots_352: true,
         sound_reset: true,
         cd_reset: true,
         cartridge: 2,
-        ports: [&[], &[]],
     };
-    let effect = intback(&mut chip, 1, 0, &inputs);
+    let effect = intback(&mut chip, 1, 0, inputs);
     assert_eq!(effect, Effect::SystemManagerInterrupt);
     let state = chip.state();
     // The clock was never set and the reset button is disabled.
     assert_eq!(state.oreg[0], 0x40);
     assert_eq!(state.oreg[1..8], state.clock);
-    assert_eq!(state.oreg[8..12], [2, 1, 0x75, 0x40]);
+    assert_eq!(state.oreg[8..12], [2, 1, 0x7E, 0]);
     assert_eq!(state.oreg[12..16], [0x11, 0x22, 0x33, 0x44]);
     assert_eq!(state.oreg[31], 0x10);
-    assert_eq!(state.sr, 0x50);
+    assert_eq!(state.sr, 0x4F);
     assert!(!state.busy);
-}
-
-#[test]
-fn peripheral_data_comes_in_passes_of_32_bytes() {
-    let mut chip = smpc();
-    let first: [u8; 40] = core::array::from_fn(|index| u8::try_from(index).unwrap_or(0));
-    let inputs = Inputs {
-        ports: [&first, &[0xF1, 0x02, 0xFF, 0xFE]],
-        ..Inputs::default()
-    };
-    // Status first, with port 2 in 255-byte mode.
-    intback(&mut chip, 1, 0x48, &inputs);
-    assert_eq!(chip.state().sr, 0x60);
-    assert!(chip.state().busy);
-    // Nothing more happens until software changes the continue bit.
-    assert_eq!(chip.advance(1000, &inputs), Effect::None);
-    chip.write(reg::IREG0, 0x81);
-    assert_eq!(chip.advance(100, &inputs), Effect::SystemManagerInterrupt);
-    assert_eq!(chip.state().sr, 0xE4);
-    assert_eq!(chip.state().oreg[..], first[..32]);
-    chip.write(reg::IREG0, 0x01);
-    assert_eq!(chip.advance(100, &inputs), Effect::SystemManagerInterrupt);
-    assert_eq!(chip.state().sr, 0x84);
-    assert_eq!(chip.state().oreg[..8], first[32..]);
-    assert_eq!(chip.state().oreg[8..12], [0xF1, 0x02, 0xFF, 0xFE]);
-    assert!(!chip.state().busy);
-}
-
-#[test]
-fn a_pass_that_fits_exactly_leaves_nothing() {
-    let mut chip = smpc();
-    let inputs = Inputs {
-        ports: [&[7; 32], &[9; 4]],
-        ..Inputs::default()
-    };
-    // Port 2 in 0-byte mode is left out.
-    intback(&mut chip, 0, 0xC8, &inputs);
-    assert_eq!(chip.state().sr, 0xCC);
-    assert_eq!(chip.state().oreg, [7; 32]);
-    assert!(!chip.state().busy);
-}
-
-#[test]
-fn a_break_request_ends_intback() {
-    let mut chip = smpc();
-    let inputs = Inputs {
-        ports: [&[1; 40], &[]],
-        ..Inputs::default()
-    };
-    intback(&mut chip, 0, 0x08, &inputs);
-    assert!(chip.state().busy);
-    chip.write(reg::IREG0, 0x40);
-    assert!(!chip.state().busy);
-    chip.write(reg::IREG0, 0xC0);
-    assert_eq!(chip.advance(1000, &inputs), Effect::None);
 }
 
 #[test]
@@ -247,37 +190,26 @@ fn each_command_takes_its_configured_time_and_then_gives_its_effect() {
             area: Area::Japan,
             durations,
         });
-        chip.write(reg::IREG0, 1);
-        chip.write(reg::SF, 1);
-        chip.write(reg::COMREG, command as u8);
+        write(&mut chip, reg::IREG0, 1);
+        write(&mut chip, reg::SF, 1);
+        write(&mut chip, reg::COMREG, command as u8);
         let before = *chip.state();
         assert_eq!(
-            chip.advance(duration - 1, &Inputs::default()),
+            advance(&mut chip, duration - 1, Inputs::default()),
             Effect::None,
             "{command:?}"
         );
-        // Nothing but the time left changes before the end.
+        // Nothing but the time changes before the end.
         let waiting = SmpcState {
             remaining: before.remaining,
+            frame_time: before.frame_time,
             ..*chip.state()
         };
         assert_eq!(waiting, before, "{command:?}");
-        chip.advance(1, &Inputs::default());
+        advance(&mut chip, 1, Inputs::default());
         assert!(!chip.state().busy, "{command:?}");
         assert_eq!(chip.state().oreg[31], command as u8);
     }
-}
-
-#[test]
-fn a_command_written_during_another_replaces_it() {
-    let mut chip = smpc();
-    chip.write(reg::SF, 1);
-    chip.write(reg::COMREG, Command::Sysres as u8);
-    chip.advance(60, &Inputs::default());
-    chip.write(reg::COMREG, Command::Nmireq as u8);
-    assert_eq!(chip.advance(99, &Inputs::default()), Effect::None);
-    assert_eq!(chip.advance(1, &Inputs::default()), Effect::Nmi);
-    assert_eq!(chip.advance(1000, &Inputs::default()), Effect::None);
 }
 
 #[test]
@@ -296,21 +228,86 @@ fn intback_gives_the_area_and_the_system_flags_of_the_board() {
             area,
             durations: [100; 16],
         });
-        intback(&mut chip, 1, 0, &Inputs::default());
+        intback(&mut chip, 1, 0, Inputs::default());
         assert_eq!(chip.state().oreg[9], area as u8);
-        // DOTSEL, SNDRES and CDRES are 0; the fixed bits read 1.
-        assert_eq!(chip.state().oreg[10..12], [0x34, 0]);
+        // DOTSEL is 0; no part is in reset; the fixed bits read 1.
+        assert_eq!(chip.state().oreg[10..12], [0x3F, 0x40]);
         let sound_reset = Inputs {
             sound_reset: true,
             ..Inputs::default()
         };
-        intback(&mut chip, 1, 0, &sound_reset);
-        assert_eq!(chip.state().oreg[10..12], [0x35, 0]);
+        intback(&mut chip, 1, 0, sound_reset);
+        assert_eq!(chip.state().oreg[10..12], [0x3E, 0x40]);
         let cd_reset = Inputs {
             cd_reset: true,
             ..Inputs::default()
         };
-        intback(&mut chip, 1, 0, &cd_reset);
-        assert_eq!(chip.state().oreg[10..12], [0x34, 0x40]);
+        intback(&mut chip, 1, 0, cd_reset);
+        assert_eq!(chip.state().oreg[10..12], [0x3F, 0]);
     }
+}
+
+#[test]
+fn a_command_written_during_another_waits_for_its_end() {
+    let mut chip = smpc();
+    write(&mut chip, reg::SF, 1);
+    write(&mut chip, reg::COMREG, Command::Sysres as u8);
+    advance(&mut chip, 60, Inputs::default());
+    write(&mut chip, reg::COMREG, Command::Nmireq as u8);
+    let effect = advance(&mut chip, 40, Inputs::default());
+    assert_eq!(effect, Effect::SystemReset);
+    assert_eq!(advance(&mut chip, 99, Inputs::default()), Effect::None);
+    assert_eq!(advance(&mut chip, 1, Inputs::default()), Effect::Nmi);
+    assert_eq!(chip.next_event(), None);
+}
+
+#[test]
+fn an_undefined_code_only_ends() {
+    for (code, echo) in [(0x01, 0x01), (0x1F, 0x1F), (0x20, 0x19)] {
+        let mut chip = smpc();
+        run(&mut chip, 0x19);
+        write(&mut chip, reg::SF, 1);
+        write(&mut chip, reg::COMREG, code);
+        assert_eq!(advance(&mut chip, 100, Inputs::default()), Effect::None);
+        assert!(!chip.state().busy);
+        assert_eq!(chip.state().oreg[31], echo);
+    }
+}
+
+#[test]
+fn the_reset_button_gives_one_nmi_per_press() {
+    let mut chip = smpc();
+    let hold = |chip: &mut Smpc, frames: usize| -> usize {
+        (0..frames)
+            .filter(|_| {
+                chip.set_blank(false, true);
+                chip.set_blank(true, true) == Effect::Nmi
+            })
+            .count()
+    };
+    assert_eq!(hold(&mut chip, 10), 0);
+    assert_eq!(chip.read(reg::SR), Some(0x10));
+    chip.set_blank(false, false);
+    // Between two blanks the status does not change.
+    assert_eq!(chip.read(reg::SR), Some(0x10));
+    chip.set_blank(true, false);
+    assert_eq!(chip.read(reg::SR), Some(0));
+    run(&mut chip, 0x19);
+    assert_eq!(hold(&mut chip, 2), 0);
+    assert_eq!(hold(&mut chip, 20), 1);
+}
+
+#[test]
+fn a_power_cycle_keeps_only_what_the_battery_keeps() {
+    let mut chip = smpc();
+    write(&mut chip, 0x01, 0x5A);
+    run(&mut chip, 0x17);
+    run(&mut chip, 0x19);
+    write(&mut chip, reg::EXLE, 3);
+    chip.power_cycle();
+    let expected = SmpcState {
+        memory: [0x5A, 0, 0, 0],
+        ..SmpcState::power_on()
+    };
+    assert_eq!(*chip.state(), expected);
 }

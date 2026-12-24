@@ -28,6 +28,8 @@
 //! sign 1 with `FFh` and -256 is sign 1 with `00h` (bulletin 44, table 1.2). When
 //! an overflow bit is set the byte is undefined.
 
+use top_smpc::port::{Peripheral, TH, TL, TR};
+
 /// Peripheral type, the high nibble of the identifier byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -103,6 +105,60 @@ pub const fn pad_bytes(pressed: u16) -> [u8; 2] {
 pub const fn control_pad_report(pressed: u16) -> [u8; 3] {
     let data = pad_bytes(pressed);
     [CONTROL_PAD, data[0], data[1]]
+}
+
+/// The control pad as a device on a control port. The four levels of TH and
+/// TR (pins 6 and 5) select which switches the data pins show:
+///
+/// ```text
+/// TH TR   bit 3  bit 2  bit 1  bit 0
+/// 1  1    L      1      0      0
+/// 0  1    Right  Left   Down   Up
+/// 1  0    Start  A      C      B
+/// 0  0    R      X      Y      Z
+/// ```
+///
+/// TL (pin 4) stays 1. Reading: the order in which the SMPC puts these reads
+/// in its results (crate `top-smpc`, reference 3 there).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ControlPad {
+    pressed: u16,
+}
+
+impl ControlPad {
+    /// Set the pressed switches, see [`switch`]. The cross is one part that
+    /// tilts, so two opposite directions cannot close together; both are
+    /// left open here. The SMPC would not recognise a pad that shows them.
+    pub const fn set_pressed(&mut self, pressed: u16) {
+        const HORIZONTAL: u16 = switch::LEFT | switch::RIGHT;
+        const VERTICAL: u16 = switch::UP | switch::DOWN;
+        let mut pressed = pressed & switch::ALL;
+        if pressed & HORIZONTAL == HORIZONTAL {
+            pressed &= !HORIZONTAL;
+        }
+        if pressed & VERTICAL == VERTICAL {
+            pressed &= !VERTICAL;
+        }
+        self.pressed = pressed;
+    }
+
+    /// The switches that are closed.
+    #[must_use]
+    pub const fn pressed(&self) -> u16 {
+        self.pressed
+    }
+}
+
+impl Peripheral for ControlPad {
+    fn pins(&mut self, driven: u8, _: u8) -> u8 {
+        let [first, second] = pad_bytes(self.pressed);
+        TL | match (driven & TH != 0, driven & TR != 0) {
+            (true, true) => second & 0x8 | 0x4,
+            (false, true) => first >> 4,
+            (true, false) => first & 0xF,
+            (false, false) => second >> 4,
+        }
+    }
 }
 
 /// State of a 3D control pad in analogue mode. In digital mode the pad

@@ -2,15 +2,16 @@
 //! Address decode of the Saturn CPU bus, as either SH-2 sees it.
 //!
 //! All ranges are 27-bit physical addresses, endpoints included. Official
-//! \[1] of the crate header unless marked; "reading" marks a mirror extent
-//! taken from the memory map figure without the page open (U-4801).
+//! \[6] of the crate header, pp. 4 and 6, for the start and the size of each
+//! device; "reading" marks a mirror extent or a gap (U-4801).
 //!
 //! ```text
 //! 000_0000–00F_FFFF  boot ROM, 512 KiB, mirrored (reading)
 //! 010_0000–017_FFFF  SMPC registers, 80h bytes, mirrored (reading)
 //! 018_0000–01F_FFFF  internal backup RAM, 64 KiB window, odd bytes (reading)
 //! 020_0000–02F_FFFF  work RAM low, 1 MiB
-//! 030_0000–0FF_FFFF  unmapped (mirror of work RAM low or not: U-4801)
+//! 030_0000–03F_FFFF  no RAM on the first boards, reads as ones (reading)
+//! 040_0000–0FF_FFFF  unmapped
 //! 100_0000–17F_FFFF  MINIT
 //! 180_0000–1FF_FFFF  SINIT
 //! 200_0000–3FF_FFFF  A-bus CS0 (cartridge)
@@ -64,10 +65,12 @@ pub enum Region {
     BootRom(u32),
     /// Register byte offset, 0 to `7Fh`. Only odd offsets hold a register.
     Smpc(u32),
-    /// Byte index into the backup RAM. Even addresses hold no memory and
-    /// decode as [`Region::Unmapped`].
+    /// Byte offset into the 64 KiB window. Only odd offsets hold memory, see
+    /// [`crate::backup`].
     BackupRam(u32),
     WorkRamLow(u32),
+    /// The second half of the work RAM low window.
+    WorkRamLowGap,
     /// A write pulses the slave's input capture.
     Minit,
     /// A write pulses the master's input capture.
@@ -89,7 +92,10 @@ pub enum Region {
     Vdp2Registers(u32),
     ScuRegisters(u32),
     WorkRamHigh(u32),
-    /// No device is documented here (U-4801).
+    /// No device behind the SCU. The value of a read is that of
+    /// [`crate::bus::undriven`].
+    Gap,
+    /// No device on the CPU bus. The same function gives the value.
     Unmapped,
 }
 
@@ -102,6 +108,7 @@ impl Region {
             | Self::Smpc(_)
             | Self::BackupRam(_)
             | Self::WorkRamLow(_)
+            | Self::WorkRamLowGap
             | Self::Minit
             | Self::Sinit
             | Self::WorkRamHigh(_) => Some(Bus::Cpu),
@@ -117,7 +124,7 @@ impl Region {
             | Self::Vdp2ColourRam(_)
             | Self::Vdp2Registers(_) => Some(Bus::BBus),
             Self::ScuRegisters(_) => Some(Bus::Scu),
-            Self::Unmapped => None,
+            Self::Gap | Self::Unmapped => None,
         }
     }
 }
@@ -129,14 +136,9 @@ pub const fn decode(address: u32) -> Region {
     match a {
         0x000_0000..=0x00F_FFFF => Region::BootRom(a & (BOOT_ROM_BYTES - 1)),
         0x010_0000..=0x017_FFFF => Region::Smpc(a & 0x7F),
-        0x018_0000..=0x01F_FFFF => {
-            if a & 1 == 0 {
-                Region::Unmapped
-            } else {
-                Region::BackupRam((a >> 1) & (BACKUP_RAM_BYTES - 1))
-            }
-        }
+        0x018_0000..=0x01F_FFFF => Region::BackupRam(a & (2 * BACKUP_RAM_BYTES - 1)),
         0x020_0000..=0x02F_FFFF => Region::WorkRamLow(a & (WORK_RAM_BYTES - 1)),
+        0x030_0000..=0x03F_FFFF => Region::WorkRamLowGap,
         0x100_0000..=0x17F_FFFF => Region::Minit,
         0x180_0000..=0x1FF_FFFF => Region::Sinit,
         0x200_0000..=0x3FF_FFFF => Region::AbusCs0(a - 0x200_0000),
@@ -153,6 +155,7 @@ pub const fn decode(address: u32) -> Region {
         0x5F8_0000..=0x5FB_FFFF => Region::Vdp2Registers(a & 0x1FF),
         0x5FE_0000..=0x5FE_FFFF => Region::ScuRegisters(a & 0xFF),
         0x600_0000..=0x7FF_FFFF => Region::WorkRamHigh(a & (WORK_RAM_BYTES - 1)),
+        0x590_0000.. => Region::Gap,
         _ => Region::Unmapped,
     }
 }

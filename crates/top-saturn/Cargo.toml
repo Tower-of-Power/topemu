@@ -11,6 +11,7 @@ description = "Sega Saturn board units for TopEmu"
 workspace = true
 
 [dependencies]
+top-scu = { path = "../top-scu" }
 top-smpc = { path = "../top-smpc" }
 
 [package.metadata.top-arch]

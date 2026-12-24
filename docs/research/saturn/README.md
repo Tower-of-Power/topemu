@@ -6,20 +6,18 @@ range U-4800..U-4899. The plan that follows from this page is
 
 ## How to read this page
 
-Provenance: this page was written from documentation-class sources only
-(manufacturer manuals, developer documentation, hardware write-ups). No
-emulator source, vendor source or firmware disassembly was opened.
+Provenance: this page was first written from memory of documentation-class
+sources (manufacturer manuals, developer documentation, hardware write-ups).
+Page numbers were added later with the documents open; a citation with a page
+number has been checked against that page. One without a page number names the
+document only, and ticket R-01 of the plan goes on replacing those. The module
+headers of the chip crates carry the page-level citations for registers and
+rules and win over this page where the two differ.
 
-It was also written in one sitting, without the documents open page by page.
-Document titles and section names are given; **page numbers and document
-codes are not verified** and the first research ticket of the plan (R-01)
-replaces every citation below with a page-level one. Until then the
-confidence levels are:
+The confidence levels are:
 
 - **doc**: stated by the manufacturer document named in the row, and a fact
   the author is confident of (register names, bit layouts, address ranges).
-- **doc?**: from the same class of document, but a number or a detail the
-  author would not sign without the page open.
 - **community**: from a public hardware write-up, single or multiple.
 - **unknown**: no documentary answer known; an unknown file is planned.
 
@@ -27,15 +25,15 @@ confidence levels are:
 
 | Key | Document |
 |---|---|
-| \[OV] | Sega, *Saturn Overview Manual* (system block diagram, memory map, clocks) |
-| \[SCU] | Sega, *SCU User's Manual*, third version, with the *SCU Final Specifications* technical bulletin |
-| \[V1] | Sega, *VDP1 User's Manual* |
-| \[V2] | Sega, *VDP2 User's Manual* |
-| \[SMPC] | Sega, *SMPC User's Manual* |
-| \[SCSP] | Sega, *SCSP User's Manual* |
-| \[CD] | Sega, *CD Communication Interface User's Manual* (the CD block command set) |
-| \[DISC] | Sega, *Disc Format Standards Specification Sheet* (system area, IP) |
-| \[DUAL] | Sega, *Dual CPU User's Guide* (master / slave start, MINIT / SINIT, cache advice) |
+| \[OV] | Sega, *Saturn Overview Manual*, ST-103-R1-040194 (system block diagram, clocks) |
+| \[SCU] | Sega, *SCU User's Manual*, ST-097-R5-072694 (buses, memory map, DMA, DSP), with *SCU Final Specifications: Precautions*, ST-210-110194 |
+| \[V1] | Sega, *VDP1 User's Manual*, ST-013-R3-061694 |
+| \[V2] | Sega, *VDP2 User's Manual*, ST-058-R2-060194 |
+| \[SMPC] | Sega, *SMPC User's Manual*, ST-169-R1-072694 |
+| \[SCSP] | Sega, *SCSP User's Manual*, ST-077-R2-052594 |
+| \[CD] | Sega, *System Library User's Guide*, ST-162-062094, part 3, *CD Communication Interface User's Manual* (registers, status and functions; it prints no register address and no command code) |
+| \[DISC] | Sega, *Disc Format Standards Specification Sheet*, ST-040-R4-051795 (system area, IP) |
+| \[DUAL] | Sega, *Dual CPU User's Guide*, ST-202-R1-120994 (master / slave start, MINIT / SINIT, cache advice) |
 | \[BOOT] | Sega, *Boot ROM System User's Manual* and *System Library User's Guide* (BIOS services, backup library) |
 | \[TB] | Sega, Saturn *Technical Bulletins* (numbered notes on SCU DMA, VDP1 drawing limits, clock change) |
 | \[H] | Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0 (already reference 2 of `crates/top-sh7604`) |
@@ -52,30 +50,31 @@ confidence levels are:
 |---|---|---|---|---|
 | Hitachi SH7604 (Sega marking HD6417095), two units | Master and slave main processors | The system clock, section 3 (26.8 or 28.6 MHz, selected at run time) | Both sit on the same CPU bus; one owns it at a time through the SH7604 bus request / grant pins. 32-bit data to work RAM high (SDRAM), 16-bit to the SCU side | doc \[OV]\[H] |
 | Motorola MC68EC000 | Sound processor, inside the audio subsystem | 11.2896 MHz (256 x 44,100 Hz) | 16-bit, private bus: 512 KiB sound RAM and the SCSP registers | doc \[SCSP] |
-| Hitachi SH7034 (SH-1) with internal mask ROM | CD block controller | 20 MHz class crystal (doc?) | Private; talks to the main side through the YGR019 interface chip | doc? \[CD]\[SAT] |
-| Hitachi 4-bit microcontroller (the SMPC, Sega 315-5744) | System manager: reset, power, peripherals, RTC | 4 MHz ceramic, 32.768 kHz for the RTC | Seen by the SH-2 as byte registers | doc? \[SMPC] |
-| SCU DSP (inside the SCU) | Programmable fixed-point coprocessor | System clock / 2 (doc?) | Private program and data RAM; a DMA path to the A-bus, B-bus and work RAM | doc \[SCU] |
+| Hitachi SH7034 (SH-1) with internal mask ROM | CD block controller | 20 MHz | Private; talks to the main side through the YGR019 interface chip | doc \[OV] pp. 6, 12 for the clock; community \[SAT] for the rest |
+| Hitachi 4-bit microcontroller (the SMPC, Sega 315-5744) | System manager: reset, power, peripherals, RTC | 4 MHz ceramic, 32.768 kHz for the RTC | Seen by the SH-2 as byte registers | doc \[SMPC] for the registers; the two clocks are a reading (header of `top-smpc`) |
+| SCU DSP (inside the SCU) | Programmable fixed-point coprocessor | System clock / 2 (\[SCU] p. 2) | Private program and data RAM; a DMA path to the A-bus, B-bus and work RAM | doc \[SCU] |
 | SCSP DSP (inside the YMF292-F) | Effect processor, 128 steps per sample | One pass per 44.1 kHz sample | Reads and writes sound RAM as delay memory | doc \[SCSP] |
 
 The master SH-2 takes its interrupts from the SCU with **external vectors**
 (the SCU puts the vector on the bus at acknowledge): the vectors 40h..4Dh do
 not follow the SH7604 automatic rule `64 + level / 2` (doc \[SCU] interrupt
 table). The slave receives only V-blank-in and H-blank-in on its level pins
-(doc? \[DUAL]). The two processors signal each other through the free-running
+(reading of the reference emulator, `crates/top-saturn/src/wiring.rs`). The two processors signal each other through the free-running
 timer input capture pin: a write to the 0100_0000h window captures on the
-slave, a write to 0180_0000h on the master (doc \[DUAL]).
+slave, a write to 0180_0000h on the master (doc \[DUAL] p. 1).
 
 ## 2. Memory map (SH-2 view, 27 address bits, big-endian)
 
 The upper three address bits select the SH7604 cache mode, as on the 32X
-(`crates/top-sh7604/src/cache.rs`). All rows doc \[OV] unless marked.
+(`crates/top-sh7604/src/cache.rs`). Start and size of each device: doc
+\[SCU] pp. 4 and 6. How far each one is mirrored is not in the figure (U-4801).
 
 | Range | Device | Notes |
 |---|---|---|
 | 0000_0000–000F_FFFF | Boot ROM, 512 KiB, mirrored | |
 | 0010_0000–0017_FFFF | SMPC registers, odd bytes, 80h window mirrored | |
 | 0018_0000–001F_FFFF | Internal backup RAM, 32 KiB, odd bytes, battery kept | |
-| 0020_0000–002F_FFFF | Work RAM low, 1 MiB | Mirror extent to 00FF_FFFF: doc? |
+| 0020_0000–002F_FFFF | Work RAM low, 1 MiB | What follows up to 00FF_FFFF: U-4801 |
 | 0100_0000–017F_FFFF | MINIT: write raises the slave's FRT input capture | \[DUAL] |
 | 0180_0000–01FF_FFFF | SINIT: write raises the master's FRT input capture | \[DUAL] |
 | 0200_0000–03FF_FFFF | A-bus CS0: cartridge | |
@@ -100,19 +99,20 @@ B-bus window, are not in the manuals: unknown U-4801.
 
 | Clock | Exact value | Derivation | Confidence |
 |---|---|---|---|
-| NTSC system clock, 352-dot mode | 315/11 MHz = 28.636363… MHz | 8 x colour subcarrier (2 x the 14.31818 MHz crystal) | doc \[OV] for the value; the rational follows from NTSC |
-| NTSC system clock, 320-dot mode | 3843/143 MHz = 26.874125… MHz | The 352 clock x 61/65 (1708 clocks per line instead of 1820, same line rate) | doc \[OV] gives 26.8741 MHz; the rational is derived: **doc?** |
-| PAL system clock, 352-dot mode | 28.4375 MHz | 1820 x 15,625 Hz | doc \[OV] |
-| PAL system clock, 320-dot mode | 26.6875 MHz | 1708 x 15,625 Hz | doc \[OV] |
-| Dot clock, normal modes | system clock / 4 | 427 dots per line (320 mode), 455 (352 mode) | doc? \[V2] |
-| Dot clock, high resolution | system clock / 2 | 854 or 910 dots per line | doc? \[V2] |
-| SCU DSP | system clock / 2 | | doc? \[SCU] |
-| SCSP master | 22.5792 MHz = 512 x 44,100 Hz | Own crystal | doc \[SCSP] |
-| 68EC000 | 11.2896 MHz | SCSP master / 2 | doc \[SCSP] |
-| SMPC | 4 MHz; RTC 32,768 Hz | | doc? \[SMPC] |
-| CD block SH-1 | 20 MHz (doc?) | Own crystal; the drive data rate is 2 x 75 sectors/s | doc? |
+| NTSC system clock, 352-dot mode | 315/11 MHz = 28.636363… MHz | 8 x colour subcarrier (2 x the 14.31818 MHz crystal) | doc \[SMPC] p. 3 for 28.6364 MHz; the rational follows from NTSC |
+| NTSC system clock, 320-dot mode | 3843/143 MHz = 26.874125… MHz | The 352 clock x 61/65 (1708 clocks per line instead of 1820, same line rate) | doc \[SMPC] p. 3 for 26.8741 MHz; the rational is derived, U-4800 |
+| PAL system clock, 352-dot mode | 28.4375 MHz | 1820 x 15,625 Hz | doc \[SMPC] p. 3; derivation U-4800 |
+| PAL system clock, 320-dot mode | 26.6875 MHz | 1708 x 15,625 Hz | doc \[SMPC] p. 3; derivation U-4800 |
+| Dot clock, normal modes | system clock / 4 | 427 dots per line (320 mode), 455 (352 mode) | doc \[V1] p. 49 for 1708 and 1820 clocks per line |
+| Dot clock, high resolution | system clock / 2 | 854 or 910 dots per line | follows from the row above |
+| SCU DSP | system clock / 2 | | doc \[SCU] p. 2 |
+| SCSP master | 22.5792 MHz = 512 x 44,100 Hz | Own crystal | doc \[SCSP] p. 11 for the value |
+| 68EC000 | 11.2896 MHz | SCSP master / 2 | doc \[SCSP] p. 11 |
+| SMPC | 4 MHz; RTC 32,768 Hz | | reading (header of `top-smpc`) |
+| CD block SH-1 | 20 MHz | The drive data rate is up to 2 x 75 sectors/s | doc \[OV] pp. 10, 12 |
 
-The system clock is produced by a PLL clock generator chip and is **switched
+After power-on the 320-dot clock is selected (doc \[SMPC] p. 3). The system
+clock is produced by a PLL clock generator chip and is **switched
 at run time** by the SMPC commands CKCHG352 and CKCHG320 (section 7). How the
 PAL clocks relate to the PAL colour crystal (17.734475 MHz), and whether the
 NTSC 320 ratio is exactly 61/65, is unknown U-4800.
@@ -131,10 +131,10 @@ more layer, and does priority, colour calculation and output.
 
 | Standard | Lines per field | Line length | Field rate | Confidence |
 |---|---|---|---|---|
-| NTSC, non-interlaced | 263 | 427 or 455 dots at system clock / 4 (1708 or 1820 clocks) | 15,734.26 / 263 = 59.83 Hz | doc? \[V2] |
-| NTSC, interlaced | 262.5 | same | 59.94 Hz | doc? |
-| PAL, non-interlaced | 313 | same dot counts | 15,625 / 313 = 49.92 Hz | doc? \[V2] |
-| PAL, interlaced | 312.5 | same | 50 Hz | doc? |
+| NTSC, non-interlaced | 263 | 427 or 455 dots at system clock / 4 (1708 or 1820 clocks) | 15,734.26 / 263 = 59.83 Hz | doc \[V1] p. 49 for the lines and clocks |
+| NTSC, interlaced | 262.5 | same | 59.94 Hz | derived |
+| PAL, non-interlaced | 313 | same dot counts | 15,625 / 313 = 49.92 Hz | doc \[V1] p. 49 for the lines and clocks |
+| PAL, interlaced | 312.5 | same | 50 Hz | derived |
 
 Active area: 320 or 352 dots wide (640 or 704 in high resolution); 224 or 240
 lines, and 256 on PAL only (doc \[V2] TVMD). Double-density interlace doubles
@@ -166,7 +166,7 @@ of each SCU interrupt is unknown U-4802.
 - Frame buffer change: automatic one-frame mode (erase and swap each field),
   or manual erase and manual change through FBCR and TVMR.VBE; the erase
   rectangle is set by EWLR / EWRR and runs in the display period or in
-  V-blank (doc \[V1]; the exact lines are doc?: unknown U-4811).
+  V-blank (doc \[V1]; the exact lines are unknown U-4811).
 - Drawing takes real time and can overrun the frame; the draw-end interrupt
   goes to the SCU. The cost per command and per pixel is not documented:
   unknown U-4812.
@@ -265,7 +265,7 @@ Commands (doc \[SMPC]): MSHON 00h, SSHON 02h, SSHOFF 03h, SNDON 06h, SNDOFF
 - The clock change commands stop the slave SH-2, reset VDP1, VDP2, SCU and
   SCSP state as listed in \[SMPC], switch the clock generator and raise NMI on
   the master when the clock is stable (doc \[SMPC]; the settling time is
-  doc?: unknown U-4851).
+  unknown U-4851).
 - Area codes (doc \[SMPC]): 1 Japan, 2 Asia NTSC, 4 North America, 5 Central /
   South America NTSC, 6 Korea, A Asia PAL, C Europe PAL, D Central / South
   America PAL.
@@ -304,7 +304,8 @@ Commands (doc \[SMPC]): MSHON 00h, SSHON 02h, SSHOFF 03h, SNDON 06h, SNDOFF
 ## 9. Cartridge slot
 
 One slot on the A-bus (CS0, CS1, and interrupts). The boot ROM identifies the
-cartridge by one byte (doc? \[BOOT]; values community \[CMD]):
+cartridge by one byte (community \[CMD]; the boot ROM manual does not mention
+it):
 
 | Part | Identification | Mapping | Confidence |
 |---|---|---|---|
@@ -319,9 +320,12 @@ MPEG commands: out of scope at first; `top-mpeg1` exists for later.
 
 ## 10. Controllers and peripherals
 
-SMPC peripheral identification (doc? \[SMPC]; identifiers to be verified in
-R-01): the port status byte gives the multitap type and the count of
-connectors, then each peripheral reports a type / size byte and its data.
+SMPC peripheral identification (doc \[SMPC] pp. 61 and 62): the port status
+byte gives the multitap identifier and the count of connectors, then each
+peripheral reports a byte with its type in the high and its data size in the
+low half, and its data. The types are 0h for digital devices with 2 data
+bytes, 1h for analog devices with 5, 2h for pointing devices with 3 and 3h for
+keyboards with 4 (pp. 76 to 78).
 
 | Peripheral | Data | Support order |
 |---|---|---|
