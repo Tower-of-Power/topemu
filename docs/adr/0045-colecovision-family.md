@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0045 — ColecoVision family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan and research note](../research/coleco/plan.md), the board specification in `crates/top-coleco/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0039](0039-atari-8-bit-family.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), epic #2814
@@ -157,7 +157,8 @@ test.
 - A synthetic program receives the video NMI once per field, and a status read
   releases it.
 - Save, restore and run gives the same state as an uninterrupted run, with the
-  cut inside a held sound write and inside an opcode fetch.
+  cut inside a held sound write, inside an opcode fetch, and between the two
+  prefix fetches of a `DD CB` instruction.
 - The rows of `schemas/coleco.lock` match the layouts in the code.
 
 ## Unverified and open questions
