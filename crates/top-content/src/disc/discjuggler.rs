@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! DiscJuggler CDI host import for Dreamcast MIL-CD.
+//! `DiscJuggler` CDI host import for Dreamcast MIL-CD.
 //!
 //! The file starts with the stored track sectors in order. A session and
 //! track directory follows, with two little-endian 32-bit footer words.
@@ -29,8 +29,8 @@
 //!    the complete main channel. \[1]\[3]
 //!
 //! Confidence is single-source for the legacy directory extensions
-//! (CDIRip as preserved in Flycast) and corroborated for raw sector and
-//! subcode sizes by libMirage and the DiscJuggler manual. Synthetic tests
+//! (`CDIRip` as preserved in Flycast) and corroborated for raw sector and
+//! subcode sizes by libMirage and the `DiscJuggler` manual. Synthetic tests
 //! exercise the three footer versions without redistributing disc data.
 //!
 //! ## References
