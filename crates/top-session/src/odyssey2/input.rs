@@ -20,7 +20,7 @@
 //! one they give to a single player, so [`ODYSSEY2_SWAP_JOYSTICKS_KEY`]
 //! exchanges the two host ports. It is not part of the machine or its states.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use top_core::odyssey2::{Key, Odyssey2Ext, stick};
 use top_host_api::{
@@ -130,11 +130,11 @@ impl Odyssey2Session {
             .map_err(|_| EventError::Refused)
     }
 
-    fn set_option(&mut self, key: &str, value: &String) -> Result<(), EventError> {
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         if key != ODYSSEY2_SWAP_JOYSTICKS_KEY {
             return Err(EventError::Unsupported);
         }
-        self.swapped = match value.as_str() {
+        self.swapped = match value {
             "off" => false,
             "on" => true,
             _ => return Err(EventError::Unsupported),

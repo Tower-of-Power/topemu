@@ -134,7 +134,7 @@ impl Odyssey2Session {
     #[must_use]
     pub fn ticks_per_second(&self) -> NonZeroU64 {
         let (ticks, seconds) = self.system.machine().timebase().rate();
-        NonZeroU64::new((ticks + seconds / 2) / seconds).expect("tick rate")
+        NonZeroU64::new((ticks + seconds / 2) / seconds).unwrap_or(NonZeroU64::MIN)
     }
 
     #[must_use]
