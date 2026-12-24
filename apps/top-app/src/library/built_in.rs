@@ -5,10 +5,21 @@
 //! function to [`FAMILIES`]. The library lists them beside the scanned rows.
 //! They are never in the scan cache, and they need no library folder.
 use top_content::{BuiltInId, ContentId};
+use top_runtime::config::Config;
 use top_ui::game_list::System;
 
+use crate::{
+    folders::Folders,
+    launch::{Refusal, Staged},
+};
+
+/// How a family prepares one of its entries. It runs on the loading thread,
+/// reads what it needs from the settings and folders, and returns a game whose
+/// locator is the entry's id.
+pub(crate) type Start = fn(&Config, &Folders, &Entry) -> Result<Staged, Refusal>;
+
 /// One title of the build.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Entry {
     /// Permanent once released. The player's marks are stored under it.
     pub id: BuiltInId,
@@ -16,6 +27,7 @@ pub(crate) struct Entry {
     /// may differ here (rule L5).
     pub name: &'static str,
     pub content: ContentId,
+    pub start: Start,
 }
 
 impl Entry {

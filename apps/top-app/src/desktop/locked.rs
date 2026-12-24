@@ -23,7 +23,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_content::Source;
+use top_content::Locator;
 use top_i18n::t;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
@@ -64,7 +64,7 @@ pub(super) struct Rejoin {
     /// The bench the games were on. Screen 1's old game stays held on it
     /// until its successor is installed.
     old_bench: Option<Box<Bench>>,
-    source: Source,
+    locator: Locator,
     /// The states the games stopped in.
     first: Vec<u8>,
     second: Option<Vec<u8>>,
@@ -350,7 +350,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Err(other());
         }
         let staged = self
-            .stage(&running.source)
+            .stage(&running.locator)
             .map_err(|refusal| refusal.problem.summary)?;
         let same = staged.key == running.key
             && !staged.is_libretro()
@@ -451,7 +451,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         };
         self.load_trace = crate::load_trace::Trace::start();
-        let source = game.source.clone();
+        let locator = game.locator.clone();
         let titles = [game.title.clone(), compare.running.title.clone()];
         let keeps = matches!(second, Second::Keep);
         let staged = self.restage(game).and_then(|one| {
@@ -523,7 +523,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let rejoin = Rejoin {
             old_bench,
-            source,
+            locator,
             first,
             second,
             running,
@@ -546,7 +546,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn rejoin(&mut self, rejoin: Rejoin, started: bool) {
         let Rejoin {
             old_bench,
-            source,
+            locator,
             first,
             second,
             running,
@@ -566,7 +566,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // `switch` said why. Without its bench the old game cannot go on.
             self.forming = None;
             if was_locked {
-                self.restart_alone(&source, first, running);
+                self.restart_alone(&locator, first, running);
             } else if running {
                 self.go_on(Screen::One);
             }
@@ -593,7 +593,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let rest = Rejoin {
             old_bench: None,
-            source,
+            locator,
             first,
             second,
             running,
@@ -620,7 +620,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         result: Result<Running, crate::load_error::Problem>,
     ) {
         let Rejoin {
-            source,
+            locator,
             first,
             second,
             running,
@@ -658,7 +658,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Ok(compare) => self.compare = Some(compare),
             Err(error) => {
                 if on_bench {
-                    self.restart_alone(&source, first, running);
+                    self.restart_alone(&locator, first, running);
                 }
                 self.dialog = Some(Dialog::plain(
                     &format!("\u{201c}{title}\u{201d} did not start on screen 2"),
@@ -714,13 +714,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Bring screen 1's game back without a bench after one failed.
-    fn restart_alone(&mut self, source: &Source, image: Vec<u8>, running: bool) {
+    fn restart_alone(&mut self, locator: &Locator, image: Vec<u8>, running: bool) {
         self.abandon_bench();
         self.opened_whole = None;
         if let Err(error) = self.close() {
             self.report(error);
         }
-        match self.stage(source) {
+        match self.stage(locator) {
             Ok(staged) => {
                 let before = self.launch_id;
                 if let Err(error) = self.switch(staged, None, None) {
