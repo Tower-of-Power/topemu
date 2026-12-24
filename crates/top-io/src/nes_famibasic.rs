@@ -428,7 +428,7 @@
 //!   - `ShutterEye::{Right, Left}` (`crates/top-io/src/shutter.rs`) —
 //!     generalize or share without altering SMS's `Pod` representation
 //!     (`Right = 0, Left = 1`).
-//!   - `EyeHistory` (`crates/top-session/src/video/anaglyph.rs:7-155`) —
+//!   - `EyeHistory` (`crates/top-session/src/video/stereo.rs:7-155`) —
 //!     stores the latest left and right rendered `Surface` buffers on the
 //!     confirmed timeline with `MAX_EYE_AGE_FIELDS = 4`, pairing opposite eyes
 //!     for `Anaglyph::{RedBlue, RedCyan, GreenMagenta}` in `Colour::{Original,
@@ -444,7 +444,7 @@
 //!     (run-ahead / rewind), and clears history on reset, savestate load, or
 //!     layout/mode changes.
 //!   - **Gap for `#864` (`side-by-side` mode):** As audited on `origin/main`,
-//!     `SMS_3D_VIEWS` and `crates/top-session/src/video/anaglyph.rs` implement
+//!     `SMS_3D_VIEWS` and `crates/top-session/src/video/stereo.rs` implement
 //!     anaglyph, monocular, single-eye, and alternating views, **but do not
 //!     yet include a stereo `side-by-side` compositor** (side-by-side exists
 //!     only for 32X debug views). Issue `#864` should add a shared stereo
@@ -510,7 +510,7 @@
 //!    `crates/top-sms/src/io.rs:66,374,383,605-608`,
 //!    `crates/top-io/src/shutter.rs:10-16`,
 //!    `crates/top-core/src/sms/bus.rs:95,365-369`,
-//!    `crates/top-session/src/video/anaglyph.rs:7-155`,
+//!    `crates/top-session/src/video/stereo.rs:7-155`,
 //!    `crates/top-session/src/settings.rs:1917-2013,2252-2314`, and
 //!    `crates/top-session/src/sms.rs:238-252,832-890`.
 //!

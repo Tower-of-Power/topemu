@@ -4,13 +4,13 @@
 //! The bindings are client state ([`Client`]); the objects are here. Saving them is part of the
 //! machine's savestate, which does not exist yet.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::array::{Fault, Memory};
 use crate::client::Client;
 use crate::consts::{buffer, error};
 use crate::limits::BUFFER_BYTES;
+use crate::names::{self, Names};
 use crate::state::Context;
 
 /// One buffer object.
@@ -24,8 +24,7 @@ pub struct Buffer {
 /// All buffer objects of a context.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Buffers {
-    /// Names in use. A name that was generated but never bound has no object yet.
-    names: BTreeMap<u32, Option<Buffer>>,
+    names: Names<Buffer>,
 }
 
 impl Buffers {
@@ -37,14 +36,7 @@ impl Buffers {
 
     /// `glGenBuffers`: fill `names` with unused names and mark them as used.
     pub fn generate(&mut self, names: &mut [u32]) {
-        let mut next = 1;
-        for name in names {
-            while self.names.contains_key(&next) {
-                next += 1;
-            }
-            self.names.insert(next, None);
-            *name = next;
-        }
+        names::generate(&mut self.names, names);
     }
 
     /// `glIsBuffer`.

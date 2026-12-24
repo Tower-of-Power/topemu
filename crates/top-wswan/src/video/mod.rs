@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video generator: register file, cell and sprite formats, tile decode,
-//! palette rules and windows. `line` composes a whole line at once; the dot
-//! renderer comes with ticket VID1 and later. Citation numbers refer to the
-//! crate header.
+//! palette rules and windows. `line` composes a line and `beam` has the clock
+//! at which each register and each byte of RAM counts. Citation numbers refer
+//! to the crate header.
 
+pub mod beam;
 pub mod line;
 pub mod regs;
 pub mod sprite;
 pub mod tile;
 
-pub use line::{LINE_DOTS, compose_line};
+pub use beam::Beam;
+pub use line::{LINE_DOTS, compose_layers, dot_colour};
 pub use regs::{DisplayControl, IconLatch, LcdControl, LcdIcons, Registers};
 pub use sprite::{LineSprites, SPRITES_PER_LINE, SpriteEntry, select_line};
 pub use tile::{TileFormat, packed4_row, planar2_row, planar4_row};

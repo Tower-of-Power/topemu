@@ -22,7 +22,7 @@ use crate::{
     md::event_error,
     persistence::SaveRam,
     system::{SAMPLE_RATE, stopped},
-    video::anaglyph::EyeHistory,
+    video::stereo::EyeHistory,
 };
 
 mod rewind;

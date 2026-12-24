@@ -26,7 +26,7 @@ use crate::{
     timer::Timer,
     video::{
         LINE_DOTS, Registers, ScreenCell, SpriteEntry, VideoMode, cell_address,
-        colour_palette_address, compose_line, is_transparent,
+        colour_palette_address, compose_layers, dot_colour, is_transparent,
         line::RAM_BYTES,
         mono_palette_entry, mono_palette_write_mask, packed4_row, planar2_row, planar4_row,
         select_line, shade,
@@ -771,12 +771,12 @@ fn sprite_selection() {
     for entry in table.chunks_exact_mut(4) {
         entry[2] = 10;
     }
-    let chosen = select_line(&table, 0, 128, 17);
+    let chosen = select_line(&table, 128, 17);
     assert_eq!(chosen.len, 32);
     assert_eq!(chosen.indexes[31], 31);
-    assert_eq!(select_line(&table, 0, 128, 18).len, 0);
-    assert_eq!(select_line(&table, 100, 5, 10).len, 5);
-    assert_eq!(select_line(&table, 0, 0, 10).len, 0);
+    assert_eq!(select_line(&table, 128, 18).len, 0);
+    assert_eq!(select_line(&table, 5, 10).len, 5);
+    assert_eq!(select_line(&table, 0, 10).len, 0);
     // Y wraps: a sprite at 252 shows its last four rows on lines 0..3.
     let entry = SpriteEntry::from_bytes([0, 0, 252, 0]);
     assert_eq!(entry.row_on(0), Some(4));
@@ -819,9 +819,10 @@ impl Scene {
         self.ram[at..at + 2].copy_from_slice(&value.to_le_bytes());
     }
 
+    /// Panel shades in mono mode, colour words otherwise.
     fn line(&self, line: u8) -> [u16; LINE_DOTS] {
-        let mut out = [0; LINE_DOTS];
-        compose_line(
+        let mut out = [None; LINE_DOTS];
+        compose_layers(
             &self.regs,
             self.mode,
             &self.ram,
@@ -829,7 +830,15 @@ impl Scene {
             line,
             &mut out,
         );
-        out
+        out.map(|dot| {
+            let colour = dot_colour(&self.regs, self.mode, &self.ram, dot);
+            if self.mode.is_colour() {
+                colour
+            } else {
+                assert_eq!(colour % 0x111, 0);
+                15 - colour / 0x111
+            }
+        })
     }
 }
 

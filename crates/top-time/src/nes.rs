@@ -460,6 +460,7 @@ mod tests {
         DomainId::Psx,
         DomainId::Saturn,
         DomainId::Dc,
+        DomainId::Cd32,
         DomainId::Pippin,
     ];
 

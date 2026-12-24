@@ -20,7 +20,7 @@ use top_host_api::{
 use crate::{
     DacProfile, MEASURED, NativeSession, PLACEHOLDER,
     md::md_port,
-    video::anaglyph::{Anaglyph, Colour, EyeOrder},
+    video::stereo::{Anaglyph, Colour, EyeOrder},
 };
 
 // The settings labels are short; the status bar uses the registry titles.

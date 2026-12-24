@@ -150,6 +150,26 @@ pub mod tex_param {
     pub const CLAMP_TO_EDGE: u32 = 0x812F;
 }
 
+/// Parameter names of `glTexParameter`.
+pub mod tex_param_name {
+    pub const MAG_FILTER: u32 = 0x2800;
+    pub const MIN_FILTER: u32 = 0x2801;
+    pub const WRAP_S: u32 = 0x2802;
+    pub const WRAP_T: u32 = 0x2803;
+}
+
+/// Paletted texture formats (`OES_compressed_paletted_texture`). Those with 8-bit indices
+/// follow in the same order.
+pub mod palette {
+    pub const PALETTE4_RGB8: u32 = 0x8B90;
+    pub const PALETTE4_RGBA8: u32 = 0x8B91;
+    pub const PALETTE4_R5_G6_B5: u32 = 0x8B92;
+    pub const PALETTE4_RGBA4: u32 = 0x8B93;
+    pub const PALETTE4_RGB5_A1: u32 = 0x8B94;
+    pub const PALETTE8_RGB8: u32 = 0x8B95;
+    pub const PALETTE8_RGB5_A1: u32 = 0x8B99;
+}
+
 /// Primitive modes (`glDrawArrays`, `glDrawElements`).
 pub mod primitive {
     pub const POINTS: u32 = 0;

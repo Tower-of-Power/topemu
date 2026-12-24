@@ -1,0 +1,11 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Virtual Boy (ADR-0046 §3): board clock and wait control,
+# registers 29 and 31 of the processor, video chip, sound chip, timer, game
+# pad port and link port. The V810 is a shared chip (schemas/shared.lock).
+56424244 1 11b25db2c3ff46ab
+56425352 1 beafeda8c342b6e4
+56425649 1 af22ec832f10e466
+56425355 1 9a6ba3ba241c42c9
+5642544d 1 8f2862efd683b96b
+56425044 1 ec68575bb3733e65
+56424c4b 1 ffb5672fbc9b604b

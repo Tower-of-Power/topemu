@@ -464,6 +464,7 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [20] => DomainId::Psx,
         [22] => DomainId::Saturn,
         [23] => DomainId::Dc,
+        [24] => DomainId::Cd32,
         [26] => DomainId::Pippin,
         _ => return Err(StateError::InvalidScalar),
     };
@@ -857,6 +858,7 @@ mod tests {
             (20, DomainId::Psx),
             (22, DomainId::Saturn),
             (23, DomainId::Dc),
+            (24, DomainId::Cd32),
             (26, DomainId::Pippin),
         ]) {
             let cut = Time { domain, edge: 142 };
@@ -871,7 +873,7 @@ mod tests {
         put_cut(cut, &mut SliceWriter(&mut wire));
         assert_eq!(wire, [19, 0, 0, 0, 0, 0, 0, 0, 142]);
         assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
-        for tag in [21, 24, 25].into_iter().chain(27..=255) {
+        for tag in [21, 25].into_iter().chain(27..=255) {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(

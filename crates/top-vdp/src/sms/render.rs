@@ -50,6 +50,7 @@
 extern crate alloc;
 
 use alloc::{boxed::Box, vec};
+use top_bus::av::PixelCode;
 use top_state::pod_struct;
 
 use super::legacy::Mode;
@@ -99,6 +100,40 @@ pub enum VideoSignal {
     BorderTi(crate::ti::TiOutput, u8),
     Blank,
     Sync,
+}
+
+/// Native source code of one sample, for every board that carries one of
+/// these chips: use this one, do not write another table for a new machine.
+///
+/// It models the picture output of the chip, before any television encoder:
+///
+/// - TI parts: the resolved 4-bit palette index, with the pins it leaves by.
+///   [`TiOutput::Composite`](crate::ti::TiOutput::Composite) is the `COMVID`
+///   pin of the TMS9918A; [`TiOutput::Component`](crate::ti::TiOutput::Component)
+///   is the `Y`, `R-Y` and `B-Y` pins of the TMS9928A and TMS9929A.
+/// - Sega parts: the digital colour of the pixel, RGB222 or RGB444.
+/// - Bit 19 marks a dot outside the active window. Blank and sync positions
+///   carry no colour, only bits 18 and 20.
+#[must_use]
+pub fn pixel_code(signal: VideoSignal) -> PixelCode {
+    use crate::ti::TiOutput;
+    let ti = |output, index| {
+        let part = match output {
+            TiOutput::Composite => PixelCode::TI_COMPOSITE,
+            TiOutput::Component => PixelCode::TI_COMPONENT,
+        };
+        part | u32::from(index)
+    };
+    PixelCode(match signal {
+        VideoSignal::Active(colour) => u32::from(colour),
+        VideoSignal::Border(colour) => (1 << 19) | u32::from(colour),
+        VideoSignal::ActiveRgb444(colour) => u32::from(colour),
+        VideoSignal::BorderRgb444(colour) => (1 << 19) | u32::from(colour),
+        VideoSignal::ActiveTi(output, index) => ti(output, index),
+        VideoSignal::BorderTi(output, index) => (1 << 19) | ti(output, index),
+        VideoSignal::Blank => 1 << 18,
+        VideoSignal::Sync => (1 << 18) | (1 << 20),
+    })
 }
 
 /// One sample in the chip's native raster order. Sega supplies its 256-dot

@@ -57,8 +57,9 @@
 //!
 //! ## Not here yet
 //!
-//! The table from colour index to RGB, timestamped input, debugger events and
-//! stops, and the launch from the front end.
+//! Input between two cuts, debugger events and stops, and the launch from the
+//! front end. The table from colour index to RGB is a profile of the host
+//! session.
 //!
 //! ## Known unknowns
 //!
@@ -90,12 +91,12 @@ pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
 pub use output::FieldTarget;
 pub use run::{Odyssey2, Odyssey2Ext};
 pub use state::{Parameters, Scalars};
-pub use top_i8244::CharacterRom;
+pub use top_i8244::{CHARACTER_ROM_LEN, CharacterRom, HBLANK_START, LAST_PICTURE_LINE};
 pub use top_odyssey2::{
-    MACHINE_TAG,
+    FIRMWARE_LEN, MACHINE_TAG,
     cartridge::Board,
     controls::{Key, stick},
-    profile::Model,
+    profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
 };
 
 /// First behaviour profile of the board (ADR-0048 section 3).

@@ -23,9 +23,8 @@
 //! - the kernel contract (`top-core` composition, machine owner and board
 //!   traits, the time domain for 12 288 000 Hz, the state file), which needs
 //!   the numbers the architecture guardian assigns at integration;
-//! - catch-up of video and sound to the clock offset of each access (plan
-//!   decision D3): the `clock` argument of the bus is received and not yet
-//!   used;
+//! - catch-up of the sound to the clock offset of each access (plan decision
+//!   D3);
 //! - the sound output and the sound DMA unit, whose ports fall through to the
 //!   raw register file below, the other end of the serial cable, and the
 //!   cartridge EEPROM, clock and flash, whose ports read as open bus;
@@ -54,15 +53,14 @@
 //!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
 //!    when port `0x60` bit 1 is set. `inferred` from the access-time column
 //!    of the memory map.
-//! 5. **Picture.** Each visible line is composed whole, once, when its 256
-//!    clocks have run, from the registers as they stand then: a write made
-//!    during a line changes all of that line. This is a staged choice, not a
-//!    measurement; where inside a line each register is sampled is U-4363,
-//!    and the dot-by-dot catch-up of plan decision D8 replaces it. Sprites
-//!    are drawn from the copy of the table taken at line 144, as documented;
-//!    the first-sprite and count registers are read live, and whether the
-//!    chip latches them with the table is part of U-4363. The one-line delay
-//!    of the panel is not applied.
+//! 5. **Picture.** A line is composed at clock 224 from registers latched
+//!    when it started, and shown dot by dot during the next line;
+//!    `top_wswan::video::beam` has the schedule. The picture and the sprite
+//!    table copy catch up to the clock of each access that changes what they
+//!    read: a display port, the palette RAM, and any internal RAM during line
+//!    144. Layers see the RAM as it is at the end of the processor step that
+//!    reaches clock 224. Without a boot ROM the panel starts switched on.
+//!    `single-source (Mesen2)` (U-4363, U-4364).
 //! 6. **General DMA** (colour chips, in colour mode only). Setting bit 7 of
 //!    port `0x48` copies words from cartridge ROM or internal RAM into
 //!    internal RAM, and the processor pays `5 + 2 x words` clocks. A source on the save RAM window,

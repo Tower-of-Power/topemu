@@ -89,7 +89,7 @@ code is copied or transliterated.
 | 16 | FW: firmware identities (four dumps) pinned from dumps, firmware slots per model | S | 14 |
 | 17 | MACH0: `top-machine-odyssey2`: assembly, exact run loop, state, video and audio out | L | 6, 8, 14 |
 | 18 | INT: integration with numbers from the guardian: time domain, workspace members, core and facade registration, schema lock, standalone identities | M | 17 |
-| 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map | M | 18 |
+| 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map. The session exists, with the colour profile; **cheats and the achievement memory map are open** | M | 18 |
 | 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings | M | 19 |
 | 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title | M | 15 |
 | 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler | M | 19 |

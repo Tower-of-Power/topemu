@@ -96,6 +96,8 @@ mod cd_rewind;
 pub mod coleco;
 pub use coleco::ColecoSession;
 mod hd;
+pub mod odyssey2;
+pub use odyssey2::Odyssey2Session;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
