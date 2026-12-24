@@ -13,8 +13,9 @@
 //!    3.6 V to 1.8 V, vertical 4 V to 2 V, ENGLISH 1.0 V to 4.8 V. Voltage
 //!    is taken as linear in the knob position; the taper of the controls
 //!    and the loading of the wipers are part of U-4242.
-//! 3. RESET is a three-pole switch. It releases the crowbar and reaches the
-//!    ball flip-flop (block diagram, 6500-1); the details are U-4246.
+//! 3. RESET is a three-pole switch. It releases the crowbar, grounds one
+//!    input of the English flip-flop and grounds two card pins; what each
+//!    contact does is in [`crate::board`] and [`crate::card`].
 
 /// Linear interpolation of a voltage over the travel of a knob.
 #[must_use]

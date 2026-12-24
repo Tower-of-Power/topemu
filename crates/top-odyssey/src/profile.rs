@@ -10,8 +10,10 @@
 //!    saved state or a setting can refer to them, and they refuse to start
 //!    until their tables exist (plan decision D8, U-4249).
 //! 2. The spot sizes are factory trimmers without a printed nominal value.
-//!    The defaults are mid-range RC estimates: 4 µs wide, 1.2 ms tall; the
-//!    wall's vertical pulse lasts the whole field (U-4242).
+//!    The defaults are mid-range RC estimates: 4 µs wide, 1.2 ms tall.
+//! 3. The wall's height pulse has no end within a field, unless the card
+//!    puts the 120 kΩ of pin 10 in its network. Then it is 0.69 RC with the
+//!    module's 0.1 µF, about 8.3 ms, half a field (U-4242).
 
 use crate::{
     ball::BallNetwork,
@@ -44,6 +46,8 @@ pub struct Trimmers {
     pub ball_height: u64,
     pub wall_width: u64,
     pub wall_height: u64,
+    /// Height of the wall with card pin 10 on the supply.
+    pub wall_short_height: u64,
 }
 
 impl Trimmers {
@@ -55,6 +59,7 @@ impl Trimmers {
         ball_height: nanoseconds(1_200_000),
         wall_width: nanoseconds(4_000),
         wall_height: FREE_FIELD_TICKS,
+        wall_short_height: nanoseconds(8_300_000),
     };
 }
 

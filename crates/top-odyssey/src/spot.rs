@@ -14,9 +14,16 @@
 //!    3,728,480 (9 to 57 µs, 1.5 to 15.5 ms). This is provisional: U-4242.
 //! 3. Width and height are factory trimmers with no printed nominal value;
 //!    the defaults in [`crate::profile`] are RC estimates (U-4242).
-//! 4. The wall is the same module with a fixed 120 kΩ in its height
-//!    network, which makes its vertical pulse last the whole field.
-//! 5. Module pin 8 is a disable input: the crowbar pulls it low and the
+//! 4. The wall is the same module with no resistor of its own in the
+//!    height network. Its height pulse then never ends before the next
+//!    field starts it again, and the wall is lit from top to bottom. A card
+//!    that links pin 10 puts 120 kΩ there and gets a short wall.
+//! 5. A pulse still running at the next sync edge is cut there: a spot
+//!    does not continue on the left of the next line, nor at the top of the
+//!    next field. This is a choice of the model. What a running
+//!    one-shot does when its delay stage is triggered again is part of
+//!    U-4242.
+//! 6. Module pin 8 is a disable input: the crowbar pulls it low and the
 //!    spot vanishes.
 
 use crate::timing::{SyncTiming, Window, nanoseconds};
@@ -120,9 +127,14 @@ impl SpotGenerator {
             .intersect(Window::new(line_start, line_start + timing.line_ticks))
     }
 
-    /// The vertical pulse of the field that starts at `field_start`.
+    /// The vertical pulse of the field that starts at `field_start`. A
+    /// height pulse at least a field long is started again before it ends,
+    /// so it covers the whole field.
     #[must_use]
     pub fn v_window(&self, field_start: u64, timing: &SyncTiming) -> Window {
+        if self.height_ticks >= timing.field_ticks {
+            return Window::new(field_start, field_start + timing.field_ticks);
+        }
         let delay = DelayCurve::VERTICAL.delay(self.v_control_mv);
         let start = field_start + delay;
         Window::new(start, start + self.height_ticks)
@@ -141,7 +153,103 @@ impl SpotGenerator {
 
 #[cfg(test)]
 mod tests {
-    use super::{DelayCurve, SpotId};
+    use super::{DelayCurve, SpotGenerator, SpotId};
+    use crate::timing::{Beam, FREE_FIELD_TICKS, LINE_TICKS, SyncTiming, VerticalLock, Window};
+
+    const BOTH: [VerticalLock; 2] = [VerticalLock::Locked, VerticalLock::Free];
+
+    /// Every line of the first field with the segment `spot` lights on it.
+    fn lit(spot: SpotGenerator, timing: SyncTiming) -> impl Iterator<Item = (Window, Window)> {
+        let mut beam = Beam::COLD;
+        core::iter::from_fn(move || {
+            (beam.field_start == 0).then(|| {
+                let line = beam.line(&timing);
+                let segment = spot.segment(beam.line_start, beam.field_start, &timing);
+                beam.advance(&timing);
+                (line, segment)
+            })
+        })
+    }
+
+    #[test]
+    fn a_spot_running_past_the_line_is_cut_at_its_end() {
+        let timing = SyncTiming::nominal(VerticalLock::Locked);
+        let spot = SpotGenerator {
+            h_control_mv: DelayCurve::HORIZONTAL.low_mv,
+            width_ticks: LINE_TICKS,
+            ..SpotGenerator::default()
+        };
+        let window = spot.h_window(5 * LINE_TICKS, &timing);
+        assert_eq!(
+            window,
+            Window::new(
+                5 * LINE_TICKS + DelayCurve::HORIZONTAL.long_ticks,
+                6 * LINE_TICKS
+            )
+        );
+    }
+
+    #[test]
+    fn a_spot_opens_and_closes_in_the_middle_of_a_line() {
+        for lock in BOTH {
+            let timing = SyncTiming::nominal(lock);
+            let spot = SpotGenerator {
+                h_control_mv: DelayCurve::HORIZONTAL.high_mv,
+                v_control_mv: 3_000,
+                width_ticks: LINE_TICKS,
+                height_ticks: 10 * LINE_TICKS + 7,
+            };
+            let vertical = spot.v_window(0, &timing);
+            assert_ne!(vertical.start % LINE_TICKS, 0);
+            let mut total = 0;
+            for (line, segment) in lit(spot, timing) {
+                // Each line lights exactly what both pulses cover.
+                let expected = spot.h_window(line.start, &timing).intersect(vertical);
+                assert_eq!(segment, expected);
+                if line.contains(vertical.start) {
+                    assert_eq!(segment.start, vertical.start);
+                }
+                if line.contains(vertical.end) {
+                    assert_eq!(segment.end, vertical.end);
+                }
+                total += u32::from(!segment.is_empty());
+            }
+            assert_eq!(total, 11);
+        }
+    }
+
+    #[test]
+    fn a_spot_at_the_bottom_is_cut_by_the_next_field() {
+        for lock in BOTH {
+            let timing = SyncTiming::nominal(lock);
+            let spot = SpotGenerator {
+                v_control_mv: DelayCurve::VERTICAL.low_mv,
+                height_ticks: FREE_FIELD_TICKS / 8,
+                ..SpotGenerator::default()
+            };
+            let window = spot.v_window(0, &timing);
+            assert_eq!(window.start, DelayCurve::VERTICAL.long_ticks);
+            assert_eq!(window.end, timing.field_ticks);
+        }
+    }
+
+    #[test]
+    fn a_wall_without_a_height_resistor_lights_every_line() {
+        for lock in BOTH {
+            let timing = SyncTiming::nominal(lock);
+            let wall = SpotGenerator {
+                h_control_mv: 2_700,
+                v_control_mv: 2_700,
+                width_ticks: 600,
+                height_ticks: FREE_FIELD_TICKS,
+            };
+            for (line, segment) in lit(wall, timing) {
+                // The free field ends inside its last line, before the wall.
+                let whole = line.end <= timing.field_ticks;
+                assert_eq!(segment.end - segment.start, if whole { 600 } else { 0 });
+            }
+        }
+    }
 
     #[test]
     fn higher_voltage_is_a_shorter_delay() {
