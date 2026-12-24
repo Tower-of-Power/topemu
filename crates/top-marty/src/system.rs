@@ -83,6 +83,8 @@ impl ResetCause {
 }
 
 /// Latches of [`System`]. All zero at power-on, `single-source (Geartowns)`.
+/// The machine that owns the board saves them and calls [`Self::validate`]
+/// before it takes a loaded copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct SystemState {
     /// Causes not read yet, one bit each.
@@ -175,10 +177,13 @@ impl System {
         self.state.reset_pending = true;
     }
 
-    /// Whether the processor must be reset now. Clears the request.
-    pub const fn take_reset(&mut self) -> bool {
-        let pending = self.state.reset_pending;
-        self.state.reset_pending = false;
+    /// Whether the owner must reset the processor now. Clears the request and
+    /// puts the low view back, so the reset vector is in the ROM.
+    pub fn take_reset(&mut self, memory: &mut Memory) -> bool {
+        let pending = core::mem::take(&mut self.state.reset_pending);
+        if pending {
+            memory.latches.processor_reset();
+        }
         pending
     }
 

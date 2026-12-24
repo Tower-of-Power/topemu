@@ -31,14 +31,39 @@ fn reset_cause_is_cleared_by_reading() {
     let (mut s, mut m) = (system(), memory());
     assert_eq!(s.read(0x0020, LATER, &m), Some(0));
     assert!(s.write(0x0020, 0x01, &mut m));
-    assert!(s.take_reset() && !s.take_reset());
+    assert!(s.take_reset(&mut m) && !s.take_reset(&mut m));
     assert_eq!(s.read(0x0020, LATER, &m), Some(1));
     assert_eq!(s.read(0x0020, LATER, &m), Some(0));
     s.request_reset(ResetCause::Shutdown);
     assert!(s.write(0x0020, 0x01, &mut m));
     assert_eq!(s.read(0x0020, LATER, &m), Some(3));
     // Reading the cause does not cancel the reset.
-    assert!(s.take_reset());
+    assert!(s.take_reset(&mut m));
+}
+
+#[test]
+fn both_resets_show_the_rom_again() {
+    for software in [true, false] {
+        let (mut s, mut m) = (system(), memory());
+        for (port, value) in [(0x0404, 0x80), (0x0480, 0x02), (0x0486, 0x02)] {
+            assert!(s.write(port, value, &mut m));
+        }
+        assert!(!s.take_reset(&mut m));
+        assert_eq!(s.read(0x0404, LATER, &m), Some(0x80));
+        if software {
+            assert!(s.write(0x0020, 1, &mut m));
+        } else {
+            s.request_reset(ResetCause::Shutdown);
+        }
+        // The map changes with the reset, not with the request.
+        assert!(m.latches.switches.boot_ram);
+        assert!(s.take_reset(&mut m));
+        let expected = Switches {
+            backup_protect: 2,
+            ..Switches::POWER_ON
+        };
+        assert_eq!(m.latches.switches, expected);
+    }
 }
 
 #[test]
@@ -47,7 +72,7 @@ fn both_power_ports_switch_off() {
         let (mut s, mut m) = (system(), memory());
         assert!(s.write(port, 0xbe, &mut m) && !s.power_off());
         assert!(s.write(port, 0x40, &mut m) && s.power_off());
-        assert!(!s.take_reset());
+        assert!(!s.take_reset(&mut m));
         // Nothing switches it on again.
         assert!(s.write(port, 0x00, &mut m) && s.power_off());
     }
@@ -135,6 +160,12 @@ fn serial_rom_ignores_clocks_when_it_should() {
         assert!(s.write(0x0032, value, &mut m));
     }
     assert_eq!(s.state.serial_bit, 1);
+    // The data line keeps the current bit: here the lowest two of the dump's
+    // last byte differ.
+    let mut dump = blank_serial_rom();
+    dump[SERIAL_ROM_SIZE - 1] = 0x02;
+    s.serial_rom = dump;
+    assert_eq!(s.read(0x0032, LATER, &m), Some(0x01));
     // The two control bits read back.
     assert!(s.write(0x0032, 0xff, &mut m));
     assert_eq!(s.read(0x0032, LATER, &m).map(|v| v & 0xfe), Some(0xc0));
