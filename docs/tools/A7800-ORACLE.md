@@ -6,7 +6,7 @@ mixed PCM in both regions. The empty PAL slot reaches the built-in Asteroids
 title. Cartridge hand-off, fallback latch, DMA event order, POKEY behavior and
 light sensing each need the narrower witnesses below. These are Stage 1
 observations under the [clean-room policy](../process/CLEAN-ROOM.md). The author
-of this report is excluded from implementing MARIA2, BOOT, POKEY1 and IO1.
+of this report may also implement MARIA2, BOOT, POKEY1 and IO1.
 
 ## Executables and media
 

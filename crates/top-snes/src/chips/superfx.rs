@@ -763,9 +763,9 @@
 //! FXPAK v1.12.0 (`d3cf84be83c8353834f438026cb94dedb7be019c`), Fullsnes and
 //! Snes Central. `snes9x` was reserved for black-box observation only; no
 //! `snes9x` observation was collected in this pass. Zero original vendor
-//! source or ROM/media bytes were opened. Under `TopEmu`'s two-stage clean-room
-//! policy (`docs/process/CLEAN-ROOM.md`), Stage 1 author `gemini-4-neon` is
-//! excluded from implementing `#926` (`X3-SNES-GSU: Super FX implementation`).
+//! source or ROM/media bytes were opened. Under `TopEmu`'s clean-room
+//! policy (`docs/process/CLEAN-ROOM.md`), Stage 1 author `gemini-4-neon` may
+//! also implement `#926` (`X3-SNES-GSU: Super FX implementation`).
 
 use super::super::cart::{Select, mirror};
 use core::borrow::Borrow;

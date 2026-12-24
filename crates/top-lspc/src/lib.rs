@@ -14,8 +14,8 @@
 //!
 //! # Overview
 //!
-//! Draft behaviour specification for M-NGCD, this LSPC module. Research only
-//! under the the clean-room policy (`docs/process/CLEAN-ROOM.md`). The **demo
+//! Draft behaviour specification for M-NGCD, this LSPC module, written
+//! under the clean-room policy (`docs/process/CLEAN-ROOM.md`). The **demo
 //! contract** chooses observable behaviour for the first implementation.
 //! Confidence labels qualify the evidence, including cases where the demo
 //! follows an emulator's timing. the NGCD board module

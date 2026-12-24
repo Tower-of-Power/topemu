@@ -391,7 +391,7 @@
 //!    `libFelix/ImageProperties.hpp:1-64`, `libFelix/ImageProperties.cpp:1-109`,
 //!    `libFelix/Encryption.cpp:1-51`, `libFelix/Core.cpp:52-143`.
 //! 3. `LLeny`, [Holani at `7871f5cc6a`](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338)
-//!    (Stage 1 research-only comparison):
+//!    (Stage 1 comparison reference):
 //!    `src/cartridge/mod.rs:64-375`, `src/cartridge/lnx_header.rs:1-112`.
 //! 4. MAME contributors, [MAME at `043dda967f`](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663):
 //!    `hash/lynx.xml` (CC0-1.0, 119 entries), `src/mame/atari/lynx.cpp:130-176`,

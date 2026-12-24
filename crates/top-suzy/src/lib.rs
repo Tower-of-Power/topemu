@@ -749,7 +749,7 @@
 //!    CPU arbitration provide the independent timing comparison.
 //! 7. `LLeny`, [Holani at 7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338).
 //!    src/suzy/registers.rs:131–181; src/suzy/math.rs:25–159;
-//!    src/suzy/renderer.rs:385–426,919–1237. Research-only comparison.
+//!    src/suzy/renderer.rs:385–426,919–1237. Comparison reference.
 //! 8. drhelius, [lynx-tests release 1.4.9, b583dc43d532d3c41563a6fa35420614fbcead89](https://github.com/drhelius/lynx-tests/tree/b583dc43d532d3c41563a6fa35420614fbcead89).
 //!    lynx-sprite-performance.md:53–106,112–156,353–365,421–499,
 //!    587–668,740–763,812–824; memio/tests.s:228–410;

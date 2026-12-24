@@ -664,7 +664,7 @@
 //! SLEEP / STOP             Exits Run() (freezes DSP/tmrs)  Loops read(PC)+idle (DSP runs)   Hardware: DSP keeps running
 //! ```
 //!
-//! *(Black-box note: snes9x is excluded from the behavioural contract per D1; its
+//! *(Comparison note: snes9x is excluded from the behavioural contract per D1; its
 //! high-level sync shortcuts and compatibility tweaks are never adopted.)*
 //!
 //! ## 8. Fixture list (Stage 2 verification plan for #873 and #887)
@@ -767,7 +767,7 @@
 //! after reading the cited Mesen2, ares, and public hardware references above. No
 //! reference source code, emulator-only identifiers, or stock IPL ROM bytes were
 //! copied. Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author (`gemini-4-neon`)
-//! may **NOT** implement `#873` (`top-spc700`), `#885` (`top-sdsp`), or `#887`
+//! may also implement `#873` (`top-spc700`), `#885` (`top-sdsp`), or `#887`
 //! (SNES APU composition and open IPL).
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md

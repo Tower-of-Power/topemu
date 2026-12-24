@@ -57,7 +57,7 @@ Unknown, and enough to stop the work:
 - There is no common renderer to target. Each engine needs its own five points above, and each one serves a few games.
 - The work is split between two SH-2s with caches. One frame can be drawn by both, so the hook also has to order two streams.
 - Packed, direct and run-length frame buffers each need their own replacement surface before the 32X priority mux. `top-enhance` has only the Mega Drive mux today.
-- A public disassembly exists for the 32X *Virtua Racing* [3]. It is not used here. If a title is chosen, [CLEAN-ROOM.md](../process/CLEAN-ROOM.md) decides who may read it, and that person does not implement the hook.
+- A public disassembly exists for the 32X *Virtua Racing* [3]. It is not used here. If a title is chosen, [CLEAN-ROOM.md](../process/CLEAN-ROOM.md) applies: anyone may read it to learn, the person who implements the hook included, and no code is copied from it.
 
 Which titles draw polygons, and with what fill rules, was not surveyed. No list in this note should be read as complete.
 

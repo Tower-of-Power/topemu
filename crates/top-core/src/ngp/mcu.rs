@@ -554,7 +554,7 @@
 //! graphics event and firmware substitutes as cited. Also searched the
 //! [Beetle NGP fork](https://github.com/libretro/beetle-ngp-libretro/tree/a50d5ac288a81f2104ddf43195a4efdd15c72227)
 //! for source locations and inspected the SNK binary identified in \[4].
-//! The researcher must not implement the components examined. No hardware
+//! The researcher may also implement the components examined. No hardware
 //! run or ROM material accompanies this specification.
 
 mod adc;

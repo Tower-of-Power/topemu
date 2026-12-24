@@ -145,7 +145,7 @@ each window is `official` from \[TDB 10–12].
 - `0486h` bits 1, 2, 3 = 1 write-protect the first, second and third 8 KiB of the backup RAM (`single-source (Geartowns)`).
 - Where the console shows the 20-dot font is U-4722.
 - \[M-MAP] mirrors the two-layer view over the single-layer view. \[GT] gives each its own 1 MiB block, as \[TDB] does for the computers; we follow that. The mirrors inside each block are U-4712.
-- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write stores even bytes only (`single-source (FMT)`).
+- The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write at an even address stores even bytes only (`single-source (FMT)`). Byte cycles work at any address, so an operand at an odd address also reaches the odd bytes that it moves with byte cycles (`single-source (Geartowns)`).
 - `0020h` bit 7 protects the bytes `000008h`–`00000Bh`, the non-maskable interrupt vector, from processor and DMA writes (`single-source (FMT)`).
 
 ## 5. I/O map

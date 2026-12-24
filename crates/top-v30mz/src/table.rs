@@ -4,6 +4,8 @@
 //! this table serves the disassembler and tools that need instruction
 //! lengths without executing.
 
+use top_x86::ea16;
+
 /// What follows a first opcode byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Form {
@@ -103,10 +105,9 @@ pub const fn trailing_bytes(opcode: u8, modrm_reg: u8) -> u8 {
 /// Bytes of a `ModRM` field: the byte itself plus its displacement.
 #[must_use]
 pub const fn modrm_bytes(modrm: u8) -> u8 {
-    match (modrm >> 6, modrm & 7) {
-        (0, 6) | (2, _) => 3,
-        (1, _) => 2,
-        _ => 1,
+    match ea16(modrm) {
+        Some(ea) => 1 + ea.disp.bytes(),
+        None => 1,
     }
 }
 

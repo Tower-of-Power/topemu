@@ -9,9 +9,11 @@ description = "NEC V30MZ CPU core (WonderSwan family) for TopEmu"
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-x86 = { path = "../top-x86" }
 
 [lints]
 workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-x86"]

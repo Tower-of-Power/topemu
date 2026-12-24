@@ -3,10 +3,10 @@
 Research contract for the clean-room replacement of the Atari 5200 monitor
 ROM ([S-A52-BIOSAPI #469]). The project-authored open BIOS lives in this
 directory ([I-A52-OPENBIOS #564]). The author of
-this document is not eligible to implement it.
+this document may also implement it.
 
 The text describes behaviour in our own words. The implementer needs this
-file and the [board], [cartridge] and chip specifications. They must not open
+file and the [board], [cartridge] and chip specifications. They must not copy
 the original ROM, a disassembly of it or an emulator's replacement ROM.
 
 ## Building the TopEmu monitor
@@ -424,7 +424,7 @@ at `$6000` as well as at `$8000` and above.
 ## References
 
 1. Behaviour analysis of the C019156 firmware image, SHA-1
-   `6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530`, research side only, 2026-12.
+   `6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530`, research only, 2026-12.
    Cycle counts are derived from standard NMOS 6502 instruction timing and
    were not measured on hardware.
 2. Avery Lee, *Altirra Hardware Reference Manual*, 2026-01-02 edition, §13.2

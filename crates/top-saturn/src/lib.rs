@@ -69,3 +69,6 @@ pub mod timing;
 /// The family machine tag for chunked state files. Provisional: the tag is
 /// assigned at integration (plan decision D16).
 pub const MACHINE_TAG: [u8; 4] = *b"SATN";
+
+#[cfg(test)]
+mod tests;
