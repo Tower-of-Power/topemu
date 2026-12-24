@@ -280,7 +280,7 @@ impl Board {
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
             port::SYSTEM_CONTROL_2 if self.model.is_colour() => {
-                self.system2 = SystemControl2(value)
+                self.system2 = SystemControl2(value);
             }
             port::SYSTEM_CONTROL => self.system = self.system.written(value),
             port::TIMER_CONTROL => self.timer_control = Control(value),

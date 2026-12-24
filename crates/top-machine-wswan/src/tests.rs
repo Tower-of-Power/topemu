@@ -106,7 +106,7 @@ fn runs_are_repeatable() {
         machine.run_frame();
         (machine.cpu, machine.line_clock, machine.board.ram)
     };
-    assert!(run() == run());
+    assert_eq!(run(), run());
 }
 
 // --- Memory --------------------------------------------------------------
