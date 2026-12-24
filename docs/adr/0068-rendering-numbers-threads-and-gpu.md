@@ -1,7 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0068 — Rendering inside a machine: numbers, threads and a GPU engine
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's
+  delegation. Read whole by the guardian at `a55864694` and accepted with six
+  edits (F3, W2, A5 with §6.4, G3, the origin of the two GPU stages, this line),
+  which were made after that read.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3134 (worker threads), #3167 (exact GPU renderer), #3175 (draw-list
@@ -38,6 +41,8 @@ signature, size or cost is **UNVERIFIED** until its step lands.
 4. **GPU.** A GPU engine takes the same frozen jobs and computes in integers. It
    first runs as a shadow of the software engine, which stays the authority.
    Later, as an option that is off by default, its bytes may become guest memory.
+   These two stages are the guardian's decision of 2026-12-24, taken under the
+   owner's delegation on a question of this ADR's author.
 5. The core sees bytes. It never learns that a GPU exists.
 6. 3DO and Jaguar get no render jobs. They stay with ADR-0044.
 
@@ -179,8 +184,16 @@ be found, not tolerated.
   operations for a field and for a batch.
 - **F3. When it fails.** At session start or at the entry of a run, the session
   refuses to run, with a message that names the cause. At the exit of a run or in
-  a batch, the results of that run are not published. The session stops and
-  offers the last state from before that run. It never goes on with a warning.
+  a batch, the results of that run are not published, and the session stops with
+  the message. It never goes on with a warning.
+  - *What the player can go back to.* The newest rewind capture of this session
+    that was taken before that run, or the newest anchor of §6.4 if the session
+    keeps anchors and that one is newer. The session takes no extra copy for this.
+  - *When there is neither*, the session ends with the message and offers nothing.
+    States that the player saved before that run stay as they are.
+  - *A movie that is being recorded* keeps everything up to the last cut before
+    that run, and is closed there as a valid, shorter movie. Input of the failed
+    run is not in it.
 - **F4. Who may restore the mode.** A crate that calls foreign code on a thread
   of the core puts the mode back before it returns to Rust: `top-libretro-host`,
   the video backends and `top-platform-sdl`. `top-libretro`, whose thread belongs
@@ -249,6 +262,12 @@ pub struct Serial;
   whose default is `Serial`. A family with render jobs runs under
   `WithWorkers<'_, Play>` in place of `Play`, so the count of two shipped copies
   (ADR-0004 §8) does not grow. The machine never stores the executor.
+  *Exit.* That the count stays at two is **UNVERIFIED**. If step 3 shows a third
+  shipped copy, or any change of code size in an existing family, `Exec` and
+  `Play` stay as they are. The executor then becomes an explicit argument,
+  `&dyn Workers`, of the run call of the families that have jobs, with one
+  dynamic call for a batch. This ADR gets a dated line that says so. No other
+  rule changes in either case.
 - **W3. What a job may capture.** Shared references to frozen input, and one
   exclusive reference to its own output and scratch. No observer, no sink, no
   machine, no executor, nothing from the host. A job starts no other job.
@@ -439,8 +458,17 @@ the load is drawn in order, with the cached texels.
   bytes that software wrote after the merge as well. `Play` has no such code. The
   observer copies what it wants to keep.
 - **G3. Who translates.** A crate for each family, `top-render-<slug>`, in a new
-  host layer `render`. It may name its chip crate, for the codec, and `top-gpu`.
-  It may not name `top-core`, a machine or a session.
+  host layer `render`, above the core and outside `CORE_LAYER`.
+  - *It may name* the chip crates of its own family (for the codec), `top-bus`
+    (for `RenderJob`) and `top-gpu`.
+  - *It never names* `top-core`, `top-systems`, a family, machine or `os` crate,
+    `top-session`, `top-runtime`, a front-end, a device backend such as
+    `top-gpu-metal`, or another `render` crate.
+  - *Who may name it:* `top-runtime`, which picks the crate for the family that
+    runs and joins it to a device, and the comparison tool of M4, which is a host
+    tool. Nobody else. The session's family module sees job bytes and the traits
+    of `top-bus` only, so the session, libretro, the command line and MCP stay
+    free of any GPU code. A video backend gets finished pictures and never a job.
 - **G4. The device.** `top-gpu` has the traits for buffers, compute kernels,
   submission and waiting, and no unsafe code. `top-gpu-metal` implements them
   first, on Apple systems, over `objc2-metal`, and joins the unsafe allowlist.
@@ -482,7 +510,9 @@ the load is drawn in order, with the cached texels.
 
 ### 6.4 Stage 2: authority
 
-An option of `Play`, off by default. The engine is handed in beside the executor.
+The switch is a **host option**, off by default, for sessions that run `Play`. It
+is not a machine option: it is in no identity, no state and no movie, and it is
+off whenever A7 applies. The engine is handed in beside the executor.
 At a settle point the core waits for the bytes of the jobs it needs and merges
 them as in §3.2.
 
@@ -490,15 +520,17 @@ them as in §3.2.
   devices, with no differing byte. A change of a kernel repeats it.
 - **A2. The player's gate:** at session start, a self-test of fixed synthetic
   jobs, one for each kernel variant, against bytes stored with the test. It takes
-  seconds at most. The result is remembered for this device, driver version and
-  kernel set.
+  seconds at most. The result is remembered in a **host cache file**, keyed by
+  device, driver version and kernel set. It is not a setting: it is not exported
+  or synchronised, and deleting it only repeats the self-test.
 - **A3. Sampling while playing.** Software also draws the first job of each kernel
   variant in the session and every 64th job after that, by job number, never by
   time. The core compares before it merges. The number 64 is provisional.
 - **A4. A lost device or a time-out** is not a mismatch. The core still has the
   job, draws it in software and goes on. The bytes are the same.
 - **A5. A mismatch** ends the use of the engine for the session, says so, and marks
-  the device, driver and kernel set as failed until one of them changes. The
+  the device, driver and kernel set as failed, in the cache file of A2, until one
+  of them changes. The
   sampled job itself is drawn right. Earlier jobs, which nobody checked, may be
   wrong, so the machine is repaired:
   1. An **anchor** is a slot (ADR-0003 §5) taken by the session at a cut, with its
@@ -508,7 +540,12 @@ them as in §3.2.
      that differs.
   3. Play goes on from the end of the replay. The oldest anchor itself cannot be
      proven. The message says that a state saved earlier in this session with the
-     GPU engine may be wrong, and the file says which engine drew.
+     GPU engine may be wrong.
+
+  To find such a state later, the host writes which engine drew into the **slot
+  metadata**: a host note in the slot file, beside the label and the thumbnail. It
+  is outside the machine's state bytes and outside every hash and identity. A
+  loader that does not know it ignores it, and none reads it to decide anything. So V3 holds: a state made with one engine loads with any other.
 - **A6. What anchors cost.** Provisional: one every 600 fields, three kept. For a
   Dreamcast of about 26 MiB that is about 78 MiB and one copy each ten seconds.
   The replay is up to 30 seconds of play, at the speed of the software engine,
@@ -546,7 +583,7 @@ Each step is one or more small pull requests and leaves main green.
 | --- | --- | --- |
 | 1 | `top-hostfloat` with the soft fallback, the lint table, the vectors and the pinned digest | §2.4 on both hosts. If it fails, N2 falls and step 4 does not start |
 | 2 | The canary and the refusal in the session, tested with an injected failure | F2 and F3 |
-| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family; code size of an existing one is equal |
+| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family; the code size of an existing one is equal and no third copy ships. This decides between the two forms of W2 |
 | 4 | `Real` points at `H32` | the tests of `top-pvr2` pass; the ones that look at NaN payloads, if any, say so |
 | 5 | Dreamcast tiles as jobs over a snapshot, at crate level | §3.5 without a machine. It is the easiest split, so it tests the trait |
 | 5z | The integer fragment rule of the Zeebo, before #3876 | equal coverage before and after; the new values are numbered rules. Independent of steps 1 to 5 |
@@ -556,7 +593,7 @@ Each step is one or more small pull requests and leaves main green.
 | 9 | Saturn: VDP1 bands, VDP2 lines | the same |
 | 10 | `RenderJob`, the observer hook and the comparison tool of M4, with two software engines | the tool finds a planted difference of one bit |
 | 11 | Dreamcast: overlap (§3.3) | equal bytes with delays in the job and in the processor; the cost of the snapshot |
-| 12 | `top-gpu`, `top-gpu-metal`, `top-render-n64` in shadow mode | A1 for one family, on an Apple device |
+| 12 | First pull request: the lint learns the layer `render` with the rules of G3, before any crate of that layer exists. Then `top-gpu`, `top-gpu-metal`, `top-render-n64` in shadow mode | the lint refuses each forbidden edge of G3 in a fixture tree; A1 for one family, on an Apple device |
 | 13 | Above-native resolution for the Nintendo 64 | ADR-0044 acceptance 1, 2 and 4 for this producer |
 | 14 | Authority for one family, off by default | A2 to A8, and a measurement with the read-back |
 
