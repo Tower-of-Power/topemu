@@ -35,10 +35,6 @@ pub const ODYSSEY2_JOYSTICK: u32 = 1;
 /// Exchanges the two joysticks: `off` or `on`.
 pub const ODYSSEY2_SWAP_JOYSTICKS_KEY: &str = "odyssey2.swap_joysticks";
 
-/// Rows of the matrix and keys per row.
-const ROWS: usize = 6;
-const ROW_MASK: u16 = 0x00ff;
-
 /// Contacts in the bits of `HostEventKind::Pad`.
 const PAD: [(u16, u8); 6] = [
     (1 << 0, stick::BUTTON),
@@ -107,12 +103,15 @@ impl Odyssey2Session {
     }
 
     fn keyboard(&mut self, rows: &[u16; 7], reset: bool) -> Result<(), EventError> {
-        let (matrix, rest) = rows.split_at(ROWS);
-        if matrix.iter().any(|row| row & !ROW_MASK != 0) || rest.iter().any(|&row| row != 0) {
+        let mut wired = [0; 7];
+        for key in Key::ALL {
+            wired[usize::from(key.row())] |= 1 << key.column();
+        }
+        if rows.iter().zip(wired).any(|(row, keys)| row & !keys != 0) {
             return Err(EventError::Unsupported);
         }
         for key in Key::ALL {
-            let down = matrix[usize::from(key.row())] & (1 << key.column()) != 0;
+            let down = rows[usize::from(key.row())] & (1 << key.column()) != 0;
             self.system
                 .odyssey2_set_key(key, down)
                 .map_err(|_| EventError::Refused)?;

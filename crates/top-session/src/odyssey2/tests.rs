@@ -227,20 +227,17 @@ fn events_the_console_cannot_take_are_refused() {
     let mut session = session(Model::Odyssey2);
     run(&mut session);
     let before = session.state_hash().unwrap();
-    let mut outside = [0; 7];
-    outside[6] = 1;
-    let mut wide = [0; 7];
-    wide[0] = 0x100;
+    // Row 6, column 8, and position 10, which has no key.
+    let matrix = |row: usize, levels| {
+        let mut rows = [0; 7];
+        rows[row] = levels;
+        HostEventKind::ScKeyboard { rows, reset: true }
+    };
     for kind in [
         pad(2, 0),
-        HostEventKind::ScKeyboard {
-            rows: outside,
-            reset: true,
-        },
-        HostEventKind::ScKeyboard {
-            rows: wide,
-            reset: true,
-        },
+        matrix(6, 1),
+        matrix(0, 0x100),
+        matrix(1, 1 << 2),
         HostEventKind::DiscEjected(true),
     ] {
         assert_eq!(event(&mut session, kind), Err(EventError::Unsupported));
