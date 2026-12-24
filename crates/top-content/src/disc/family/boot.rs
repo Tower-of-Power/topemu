@@ -4,6 +4,11 @@
 //! 1. CD-i places its volume descriptor at data block 16. The CD-i Ready
 //!    application note uses absolute 00:02:16 in a stored first audio-track
 //!    pregap when INDEX 01 is at or after 00:30:00. Official \[1]\[2].
+//!    Check for the label at file frame 16 or 166. Its header must identify
+//!    absolute 00:02:16. This admits an image based at 00:02:00 or 00:00:00,
+//!    respectively (import policy, using the LBA/MSF relationship in \[7]).
+//!    The probe recognizes scrambled or word-swapped labels on a temporary
+//!    copy, preserving the original stored bytes (single-source, \[7]).
 //! 2. A CD Bridge PVD can explicitly name `CD-RTOS CD-BRIDGE`. That
 //!    identifies a bridge candidate. Other layouts and the player's full
 //!    application discovery are open under U-4695. Official \[3].
@@ -27,11 +32,13 @@
 //!   <https://docs.exodusemulator.com/Archives/SSDDV25/segahtml/prgg/sofg/disc/hon/p04_10.htm>
 //! - \[6] Dreamcast Wiki, IP.BIN (single-source),
 //!   <https://dreamcast.wiki/IP.BIN>
+//! - \[7] MAME CD-i CD interface, `src/mame/philips/cdicdic.cpp:752–810`,
+//!   <https://github.com/mamedev/mame/blob/043dda967f580d5d926117ce2c0d01320e5379f/src/mame/philips/cdicdic.cpp#L752-L810>
 
 use top_core::iso9660::{Block, DataTrack, Extent, primary_volume};
 use top_disc::mode2::{self, Form, SectorFormat};
 
-use super::{DiscError, Probe};
+use super::{DiscError, ErrorKind, Probe};
 
 const LABEL_BLOCK: u32 = 16;
 pub(in crate::disc) const READY_LABEL_FRAME: u32 = 150 + LABEL_BLOCK;
@@ -50,9 +57,53 @@ pub(in crate::disc) fn ready_index_one(index_one: u32) -> bool {
 }
 
 pub(in crate::disc) fn ready_label(raw: &[u8; 2352]) -> bool {
-    mode2::format(raw) == SectorFormat::Mode2Form1
-        && raw[12..15] == [0, 2, 0x16]
-        && plain_label(mode2::data(raw, Form::One))
+    const HEADER: [u8; 4] = [0, 2, 0x16, 2];
+    let matches = |raw: &[u8; 2352]| {
+        raw[12..16] == HEADER
+            && mode2::format(raw) == SectorFormat::Mode2Form1
+            && plain_label(mode2::data(raw, Form::One))
+    };
+    if matches(raw) {
+        return true;
+    }
+    let mut candidate = *raw;
+    if !candidate.starts_with(&mode2::SYNC) {
+        for word in candidate.as_chunks_mut::<2>().0 {
+            word.swap(0, 1);
+        }
+        if !candidate.starts_with(&mode2::SYNC) {
+            return false;
+        }
+    }
+    if candidate[12..16] != HEADER {
+        mode2::scramble(&mut candidate);
+    }
+    matches(&candidate)
+}
+
+pub(in crate::disc) fn ready_prefix(
+    stored_gap: u32,
+    declared_prefix: Option<u32>,
+    mut read: impl FnMut(u32) -> Result<[u8; 2352], DiscError>,
+) -> Result<Option<u32>, DiscError> {
+    let mut resolved = None;
+    for prefix in [0, 150] {
+        let label_frame = READY_LABEL_FRAME - prefix;
+        if declared_prefix.is_none_or(|declared| declared == prefix)
+            && ready_index_one(stored_gap.saturating_add(prefix))
+            && label_frame < stored_gap
+            && ready_label(&read(label_frame)?)
+        {
+            if resolved.is_some() {
+                return Err(DiscError::new(
+                    ErrorKind::InvalidTimeline,
+                    "CD-i Ready label appears at both supported pregap offsets",
+                ));
+            }
+            resolved = Some(prefix);
+        }
+    }
+    Ok(resolved)
 }
 
 fn plain_label(block: &[u8]) -> bool {

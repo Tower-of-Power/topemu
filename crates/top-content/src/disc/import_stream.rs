@@ -6,7 +6,7 @@ use super::{
     ANOMALY_CAP, Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, CueSheet, DECODER,
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
-    budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready, decode,
+    budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready_prefix, decode,
     ensure_running, fill_one, io_at, lone_binary_member, manifest, normalize, plan_member, prepare,
     store_decoded, timeline,
 };
@@ -159,8 +159,8 @@ fn probe_cue_members(
         .iter()
         .map(|file| plan_member(file))
         .collect::<Vec<_>>();
-    let ready = cue_ready(known[0])?;
-    let built = timeline::assemble_with_ready(path, &plans, None, ready)?;
+    let ready_prefix = cue_ready_prefix(known[0])?;
+    let built = timeline::assemble_with_ready(path, &plans, None, ready_prefix)?;
     let data = built
         .tracks
         .iter()
@@ -196,7 +196,7 @@ fn probe_cue_members(
             Ok(family::user_bytes(&raw))
         }
     })?;
-    if ready {
+    if ready_prefix.is_some() {
         evidence.note_cdi_ready();
     }
     Ok(DiscFileProbe {

@@ -1277,25 +1277,73 @@ fn cdi_program_and_ready_pregap_are_distinct() {
     );
     assert!(plain.cdi.plain && !plain.cdi.ready && !plain.cdi.bridge);
 
-    sectors.resize(2251, [0; BIN]);
-    sectors[166] = sectors[16];
-    sectors[16].fill(0);
-    std::fs::write(&bin, sectors.as_flattened()).unwrap();
-    std::fs::write(
-        &cue,
-        "FILE \"format.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 00 00:00:00\nINDEX 01 00:30:00\n",
-    )
-    .unwrap();
-    let options = ImportOptions::new();
-    let (streamed, ready) = open_and_scan_legacy(&cue);
-    let resident = import_cue(&cue, &options).unwrap();
-    assert_eq!(identify_disc(Some(&resident)).unwrap(), ready);
-    assert_eq!(streamed.fingerprint(), resident.fingerprint());
+    for (prefix, index) in [(0, "00:30:00"), (150, "00:28:00")] {
+        let mut sectors = vec![[0; BIN]; 2251 - prefix];
+        let mut label = cdi_label_sector();
+        if prefix == 150 {
+            top_disc::mode2::scramble(&mut label);
+            for word in label.as_chunks_mut::<2>().0 {
+                word.swap(0, 1);
+            }
+        }
+        sectors[166 - prefix] = label;
+        std::fs::write(&bin, sectors.as_flattened()).unwrap();
+        std::fs::write(
+            &cue,
+            format!(
+                "FILE \"format.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 00 00:00:00\nINDEX 01 {index}\n"
+            ),
+        )
+        .unwrap();
+        let (streamed, ready) = open_and_scan_legacy(&cue);
+        let resident = import_cue(&cue, &ImportOptions::new()).unwrap();
+        assert_eq!(identify_disc(Some(&resident)).unwrap(), ready);
+        assert_eq!(streamed.fingerprint(), resident.fingerprint());
+        assert_eq!(
+            ready.identification,
+            DiscIdentification::Identified(DiscFamily::Cdi)
+        );
+        assert!(!ready.cdi.plain && ready.cdi.ready && !ready.cdi.bridge);
+        let toc = resident.toc();
+        let track = toc.layout().unwrap().track(1).unwrap();
+        assert_eq!(track.stored_start, u32::try_from(prefix).unwrap());
+        assert_eq!(track.index_one, 2250);
+        let mut frame = Frame::default();
+        assert_eq!(toc.read_raw(166, &mut frame).unwrap(), CdRawStatus::Stored);
+        assert_eq!(frame.raw, label);
+    }
+}
+
+#[test]
+fn chd_cdi_ready_can_omit_the_initial_150_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ready.chd");
+    let mut units = vec![[0; BIN + 96]; 2104];
+    let label = cdi_label_sector();
+    units[16][..BIN].copy_from_slice(&label);
+    chd_fixture::synthetic_with_data(
+        &path,
+        &[
+            "TRACK:1 TYPE:AUDIO SUBTYPE:NONE FRAMES:2101 PREGAP:2100 PGTYPE:VMODE2_RAW PGSUB:NONE POSTGAP:0",
+        ],
+        units.as_flattened(),
+    );
+    let (disc, evidence) = open_and_scan_legacy(&path);
     assert_eq!(
-        ready.identification,
+        evidence.identification,
         DiscIdentification::Identified(DiscFamily::Cdi)
     );
-    assert!(!ready.cdi.plain && ready.cdi.ready && !ready.cdi.bridge);
+    assert!(evidence.cdi.ready);
+    let toc = disc.toc();
+    let track = toc.layout().unwrap().track(1).unwrap();
+    assert_eq!((track.stored_start, track.index_one), (150, 2250));
+    let mut frame = Frame::default();
+    assert_eq!(
+        toc.read_raw(0, &mut frame).unwrap(),
+        CdRawStatus::Unavailable
+    );
+    assert_eq!(toc.read_raw(166, &mut frame).unwrap(), CdRawStatus::Stored);
+    assert_eq!(frame.raw, label);
 }
 
 #[test]

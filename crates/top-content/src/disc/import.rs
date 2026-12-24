@@ -1128,31 +1128,34 @@ fn lone_binary_member(prepared: &[Prepared]) -> Option<&Path> {
     }
 }
 
-fn cue_ready(file: &mut Prepared) -> Result<bool, DiscError> {
+fn cue_ready_prefix(file: &mut Prepared) -> Result<Option<u32>, DiscError> {
     use super::family::boot;
 
     let Some(track) = file.tracks.first() else {
-        return Ok(false);
+        return Ok(None);
     };
     if file.declared != FileKind::Binary
         || track.number != 1
         || track.kind != TrackKind::Audio
-        || track.pregap.unwrap_or_default() != 0
         || track.indices.first() != Some(&(0, 0))
-        || !track.indices.get(1).is_some_and(|&(index, frame)| {
-            index == 1 && boot::ready_index_one(frame) && frame < file.frames
-        })
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut raw = [0; SECTOR];
-    file.file
-        .seek(SeekFrom::Start(
-            u64::from(boot::READY_LABEL_FRAME) * SECTOR as u64,
-        ))
-        .and_then(|_| file.file.read_exact(&mut raw))
-        .map_err(|error| io_at(&file.resolved, &error))?;
-    Ok(boot::ready_label(&raw))
+    let Some(&(1, stored_gap)) = track
+        .indices
+        .get(1)
+        .filter(|(_, frame)| *frame < file.frames)
+    else {
+        return Ok(None);
+    };
+    boot::ready_prefix(stored_gap, track.pregap, |frame| {
+        let mut raw = [0; SECTOR];
+        file.file
+            .seek(SeekFrom::Start(u64::from(frame) * SECTOR as u64))
+            .and_then(|_| file.file.read_exact(&mut raw))
+            .map_err(|error| io_at(&file.resolved, &error))?;
+        Ok(raw)
+    })
 }
 
 fn assemble(
@@ -1162,12 +1165,14 @@ fn assemble(
     options: &ImportOptions<'_>,
 ) -> Result<BuiltDisc, DiscError> {
     let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
-    let ready = if let Some(first) = prepared.first_mut() {
-        cue_ready(first)?
+    let ready_prefix = if markers.is_none()
+        && let Some(first) = prepared.first_mut()
+    {
+        cue_ready_prefix(first)?
     } else {
-        false
+        None
     };
-    let mut built = timeline::assemble_with_ready(cue, &files, markers, ready)?;
+    let mut built = timeline::assemble_with_ready(cue, &files, markers, ready_prefix)?;
     if built.markers.is_some() {
         options
             .session_catalogue()
@@ -1245,6 +1250,14 @@ fn publish(
     place_decoded(options, cue, built, prepared, &mut sectors)?;
     let mut anomalies = Anomalies::default();
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
+    if built.markers.is_none()
+        && built.tracks[0].stored_gap != 0
+        && !super::family::boot::ready_label(
+            &sectors[super::family::boot::READY_LABEL_FRAME as usize].raw,
+        )
+    {
+        return Err(changed(cue, "CD-i Ready label changed during admission"));
+    }
     coding::write_subcode(&mut sectors, built)?;
     let sidecar = super::sidecar::load(cue, lone_binary_member(prepared), built)?;
     if let Some(sidecar) = &sidecar {

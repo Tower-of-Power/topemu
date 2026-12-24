@@ -607,7 +607,8 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
     if !tracks[0].data
         && boot::ready_index_one(tracks[0].index_one)
         && disc.manifest().layout.track(1).is_some_and(|track| {
-            track.stored_start == 0 && track.stored_pregap == top_core::CdRawStatus::Stored
+            track.stored_start <= boot::READY_LABEL_FRAME
+                && track.stored_pregap == top_core::CdRawStatus::Stored
         })
     {
         let mut frame = Frame::default();

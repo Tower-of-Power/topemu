@@ -690,17 +690,36 @@ struct Source {
     sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
-    fn cdi_ready(&self) -> Result<bool, DiscError> {
+    fn admit_cdi_ready(&mut self) -> Result<bool, DiscError> {
         use crate::disc::family::boot;
 
         let track = &self.built.tracks[0];
-        if track.data || track.pregap != 0 || !boot::ready_index_one(track.index_one) {
+        if track.data || track.pregap != 0 || !self.built.sessions.is_empty() {
             return Ok(false);
         }
-        let frame = self
-            .frame(boot::READY_LABEL_FRAME)
-            .map_err(|error| crate::disc::family::read_error(&error))?;
-        Ok(boot::ready_label(&frame.raw))
+        let Some(prefix) = boot::ready_prefix(track.stored_gap, None, |frame| {
+            self.frame(frame)
+                .map(|frame| frame.raw)
+                .map_err(|error| crate::disc::family::read_error(&error))
+        })?
+        else {
+            return Ok(false);
+        };
+        if prefix != 0 {
+            self.built.tracks[0].pregap = prefix;
+            self.built.tracks[0].virtual_status = top_core::CdRawStatus::Unavailable;
+            for track in &mut self.built.tracks {
+                if track.number != 1 {
+                    track.start += prefix;
+                }
+                track.index_one += prefix;
+                for point in &mut track.indices {
+                    point.absolute += prefix;
+                }
+            }
+            self.built.lead_out += prefix;
+        }
+        Ok(true)
     }
 
     fn fault(&self, frame: u32, reason: impl std::fmt::Display) -> MediaFault {
@@ -1294,7 +1313,7 @@ pub(super) fn probe(
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
     // read failure aborts the probe before there can be another hunk request.
-    let source = Source {
+    let mut source = Source {
         path: path.to_owned(),
         size,
         header_sha1: h.sha1().expect("v5 SHA-1"),
@@ -1316,7 +1335,7 @@ pub(super) fn probe(
         data_track: DataTrackHashes::default(),
         sidecar: None,
     };
-    let ready = source.cdi_ready()?;
+    let ready = source.admit_cdi_ready()?;
     validate_legacy_layout(&source, ready)?;
     let data = source
         .built
@@ -1378,7 +1397,8 @@ pub(super) fn import(
             hash_tracks(&source, built, options)
         })?;
     source.built = resolved;
-    validate_legacy_layout(&source, source.cdi_ready()?)?;
+    let ready = source.admit_cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     read_controls(&mut source)?;
     source.sidecar = crate::disc::sidecar::load(path, None, &source.built)?;
     let toc = source.built.toc(|track| {
