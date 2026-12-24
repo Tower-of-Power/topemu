@@ -137,7 +137,7 @@ impl Drive {
 }
 
 fn swap(raw: &mut [u8; SECTOR_BYTES]) {
-    for sample in raw.as_chunks_mut::<2>().0 {
+    for sample in raw.chunks_exact_mut(2) {
         sample.reverse();
     }
 }

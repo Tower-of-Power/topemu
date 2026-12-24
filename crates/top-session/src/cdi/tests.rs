@@ -109,12 +109,14 @@ fn run(session: &mut CdiSession) -> Shown {
     assert_eq!(frame.pitch, frame.width * 4);
     assert_eq!(frame.pixels.len(), (frame.pitch * frame.height) as usize);
     let field = frame.field.unwrap();
-    let (words, _) = frame.pixels.as_chunks();
+    let words = frame.pixels.chunks_exact(4);
     Shown {
         size: [frame.width, frame.height],
         parity: field.parity,
         complete: field.complete,
-        pixels: words.iter().map(|word| u32::from_ne_bytes(*word)).collect(),
+        pixels: words
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+            .collect(),
         sound,
     }
 }

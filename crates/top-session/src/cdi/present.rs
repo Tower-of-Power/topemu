@@ -147,8 +147,8 @@ impl Painter {
             };
             let first = span.first as usize;
             let codes = &field.codes[first..first + usize::from(span.count)];
-            for (to, code) in to.as_chunks_mut().0.iter_mut().zip(codes) {
-                *to = colour(*code);
+            for (to, code) in to.chunks_exact_mut(4).zip(codes) {
+                to.copy_from_slice(&colour(*code));
             }
         }
         let info = field.info;

@@ -619,10 +619,7 @@ fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
                 mode2::scramble(&mut raw);
             }
             if frame % 4 == 2 {
-                raw.as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .for_each(|word| word.reverse());
+                raw.chunks_exact_mut(2).for_each(<[u8]>::reverse);
             }
             if frame % 4 == 3 {
                 raw = core::array::from_fn(|n| if n % 2 == 0 { 0x34 } else { 0x12 });
@@ -647,10 +644,7 @@ fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
     };
     let samples = |frame: u32| {
         let mut raw = sectors[frame as usize].raw;
-        raw.as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .for_each(|word| word.reverse());
+        raw.chunks_exact_mut(2).for_each(<[u8]>::reverse);
         raw
     };
     for frame in 0..8 {
