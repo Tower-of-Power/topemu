@@ -184,8 +184,7 @@ fn image(width: usize, height: usize, pixels: Vec<Color32>) -> Option<ColorImage
 
 /// The cards side by side, set pixels in white.
 fn card_image(cards: &[[u8; CARD]]) -> Option<ColorImage> {
-    let rows = cards.chunks_exact(CARDS_PER_ROW);
-    let height = rows.len() * CARD;
+    let (rows, _) = cards.as_chunks::<CARDS_PER_ROW>();
     let mut pixels = Vec::with_capacity(cards.len() * CARD * CARD);
     for row in rows {
         for line in 0..CARD {
@@ -200,7 +199,7 @@ fn card_image(cards: &[[u8; CARD]]) -> Option<ColorImage> {
             }
         }
     }
-    image(CARDS_PER_ROW * CARD, height, pixels)
+    image(CARDS_PER_ROW * CARD, rows.len() * CARD, pixels)
 }
 
 /// The card under the pointer in a picture of cards.
