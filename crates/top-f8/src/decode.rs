@@ -194,9 +194,8 @@ const fn reg(code: u8) -> Option<Reg> {
 }
 
 const fn with_reg(code: u8, row: u8) -> Op {
-    let reg = match reg(code) {
-        Some(reg) => reg,
-        None => return Op::Undefined,
+    let Some(reg) = reg(code) else {
+        return Op::Undefined;
     };
     match row {
         0x30 => Op::Ds(reg),
@@ -280,6 +279,8 @@ pub const fn decode(opcode: u8) -> Op {
         0x80..=0x87 => Op::Bt(opcode & 7),
         0x88..=0x8f => memory(opcode),
         0x90..=0x9f => Op::Bf(low),
+        // Ports 2 and 3 have no documented short instruction (U-4060).
+        0xa2 | 0xa3 | 0xb2 | 0xb3 => Op::Undefined,
         0xa0..=0xaf => Op::Ins(low),
         0xb0..=0xbf => Op::Outs(low),
     }

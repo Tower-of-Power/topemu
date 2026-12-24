@@ -97,6 +97,7 @@ members = [
     "crates/top-gsu",
     "crates/top-hg51b",
     "crates/top-z80",
+    "crates/top-f8",
     "crates/top-tlcs900",
     "crates/top-opn2",
     "crates/top-opnb",
