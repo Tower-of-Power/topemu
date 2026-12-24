@@ -3,6 +3,7 @@
 
 mod a2600;
 mod a8;
+mod coleco;
 mod common;
 mod odyssey;
 mod odyssey2;
