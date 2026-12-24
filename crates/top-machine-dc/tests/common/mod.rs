@@ -95,14 +95,17 @@ impl Program {
     }
 
     pub fn with(&self, profile: ConsoleProfile) -> Machine {
-        Machine::new(Setup {
+        Machine::new(self.setup(profile)).unwrap()
+    }
+
+    pub fn setup(&self, profile: ConsoleProfile) -> Setup {
+        Setup {
             profile,
             boot: self.rom.clone().into(),
             flash: None,
             date: CivilTime::new(1_000_000_000).unwrap(),
             power: EMPTY,
-        })
-        .unwrap()
+        }
     }
 }
 
