@@ -81,6 +81,43 @@ pub const PURPOSE_PREFETCH: u8 = 0;
 /// Operand or other data access. The data stays in [`Transfer::data`].
 pub const PURPOSE_DATA: u8 = 1;
 
+/// Width of the port that answered the cycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Port {
+    /// 8-bit port on `D31..D24`.
+    Byte,
+    /// 16-bit port on `D31..D16`.
+    Word,
+    /// 32-bit port on `D31..D0`.
+    Long,
+}
+
+impl Port {
+    /// Bytes the port can move in one cycle.
+    #[must_use]
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::Byte => 1,
+            Self::Word => 2,
+            Self::Long => 4,
+        }
+    }
+}
+
+/// Bytes this cycle moves: the lesser of the bytes still requested and the
+/// bytes from the current address to the end of the port. (Official \[1]
+/// sections 5.2.1 and 5.2.2, table 5-6.)
+#[must_use]
+pub const fn cycle_bytes(address: u32, bytes_left: u8, port: Port) -> u8 {
+    let offset = match port {
+        Port::Byte => 0,
+        Port::Word => address & 1,
+        Port::Long => address & 3,
+    };
+    let room = port.bytes() - offset as u8;
+    if bytes_left < room { bytes_left } else { room }
+}
+
 pod_struct!(Transfer {
     1 => address: u32,
     2 => size: u8 => 1..5,

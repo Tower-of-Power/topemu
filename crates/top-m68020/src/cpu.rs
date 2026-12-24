@@ -24,6 +24,11 @@
 //! Interrupt level and the acknowledge cycle are C-18. Reset and the
 //! reset vector reads are C-16. Bus error is a separate machine call and
 //! belongs to C-17; this form has no such input.
+//!
+//! # Known gaps
+//!
+//! 1. A resolve step costs one clock more when it overlaps a transfer;
+//!    C-21 replaces these counts.
 
 use top_state::pod_struct;
 
@@ -151,20 +156,34 @@ impl Cpu {
         self.bus.waiting()
     }
 
-    /// Completes the waiting transfer and closes it. `read_data` is
-    /// stored on a read and ignored on a write; both are right-aligned.
-    /// The device sees the access once, here. (ADR-0057 section 5.2.)
-    pub fn complete_waiting_transfer(&mut self, read_data: u32) {
+    /// Completes the waiting cycle and, if bytes remain, opens the next
+    /// cycle of the same operand. `port` is the width the device answered.
+    /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
+    /// port uses `D31..D16`, an 8-bit port uses `D31..D24`. Ignored on a
+    /// write. The device sees the access once, here. (ADR-0057 sections
+    /// 5.2 and 5.3; official \[1] section 5.2.1.)
+    pub fn complete_waiting_transfer(&mut self, read_data: u32, port: crate::bus::Port) {
         let Some(transfer) = self.bus.transfer.as_mut() else {
             return;
         };
         if !transfer.waiting {
             return;
         }
+        let moved = crate::bus::cycle_bytes(transfer.address, transfer.bytes_left, port);
         if !transfer.write {
-            transfer.data = read_data;
+            let piece = read_piece(read_data, transfer.address, moved, port);
+            let already = u32::from(transfer.size - transfer.bytes_left);
+            let shift = 8 * (u32::from(transfer.size) - already - u32::from(moved));
+            transfer.data |= piece << shift;
         }
-        self.finish_transfer();
+        transfer.address = transfer.address.wrapping_add(u32::from(moved));
+        transfer.bytes_left -= moved;
+        if transfer.bytes_left == 0 {
+            self.finish_transfer();
+        } else {
+            transfer.waiting = false;
+            transfer.clocks_left = crate::bus::TRANSFER_CLOCKS;
+        }
     }
 
     /// Starts resolving `mode` of `size`. Extension words are taken from
@@ -274,7 +293,8 @@ impl Cpu {
         };
         if !transfer.write && transfer.purpose == crate::bus::PURPOSE_PREFETCH {
             self.bus.pipe.holding = transfer.data;
-            self.bus.pipe.holding_address = transfer.address & !3;
+            self.bus.pipe.holding_address =
+                transfer.address.wrapping_sub(u32::from(transfer.size)) & !3;
             self.bus.pipe.holding_valid = true;
             self.take_holding_words();
         }
@@ -455,6 +475,23 @@ fn mode_field(mode: Mode) -> u8 {
         Mode::PcIndexed => 0x3B,
         Mode::Immediate => 0x3C,
     }
+}
+
+/// The `moved` operand bytes of this cycle, right-aligned, taken from the
+/// lanes the port uses. (Official \[1] section 5.2.1 and table 5-4.)
+fn read_piece(bus: u32, address: u32, moved: u8, port: crate::bus::Port) -> u32 {
+    let first_lane = match port {
+        crate::bus::Port::Byte => 0,
+        crate::bus::Port::Word => address & 1,
+        crate::bus::Port::Long => address & 3,
+    };
+    let lanes = bus.to_be_bytes();
+    let mut piece = 0;
+    for index in 0..u32::from(moved) {
+        let lane = usize::try_from(first_lane + index).unwrap_or(0);
+        piece = (piece << 8) | u32::from(lanes[lane]);
+    }
+    piece
 }
 
 fn size_from_bytes(bytes: u8) -> Size {

@@ -92,7 +92,7 @@ fn grant(cpu: &mut Cpu, memory: &mut Memory) {
     assert_eq!(transfer.size, 4);
     assert_eq!(transfer.function_code, FC_SUPERVISOR_PROGRAM);
     let data = memory.read_long(transfer.driven_address());
-    cpu.complete_waiting_transfer(data);
+    cpu.complete_waiting_transfer(data, crate::bus::Port::Long);
 }
 
 #[test]
@@ -207,8 +207,34 @@ fn a_waiting_write_reaches_the_device_at_completion() {
     assert_eq!(transfer.data, 0xA1B2_C3D4);
     assert_eq!(memory.writes, 0);
     memory.store_long(transfer.driven_address(), transfer.data);
-    cpu.complete_waiting_transfer(0);
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
     assert_eq!(memory.writes, 1);
     assert!(cpu.bus.transfer.is_none());
     assert_eq!(memory.read_long(0x0400), 0xA1B2_C3D4);
+}
+
+#[test]
+fn cycle_bytes_match_the_port_table() {
+    use crate::bus::{Port, cycle_bytes};
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Long), 4);
+    assert_eq!(cycle_bytes(0x1001, 4, Port::Long), 3);
+    assert_eq!(cycle_bytes(0x1003, 2, Port::Long), 1);
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Word), 2);
+    assert_eq!(cycle_bytes(0x1001, 4, Port::Word), 1);
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Byte), 1);
+}
+
+#[test]
+fn a_sixteen_bit_port_splits_an_aligned_prefetch() {
+    let mut cpu = Cpu::new(0x1000);
+    let _ = cpu.run(1);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x1111_0000, crate::bus::Port::Word);
+    assert!(cpu.bus.transfer.is_some());
+    assert_eq!(cpu.bus.transfer.unwrap().bytes_left, 2);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x2222_0000, crate::bus::Port::Word);
+    assert!(cpu.bus.transfer.is_none());
+    assert_eq!(cpu.bus.pipe.holding, 0x1111_2222);
+    assert_eq!(cpu.bus.pipe.holding_address, 0x1000);
 }
