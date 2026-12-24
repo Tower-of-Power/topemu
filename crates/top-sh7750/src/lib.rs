@@ -19,8 +19,8 @@
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
 //! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
 //! modules in it, the interrupt controller ([`intc`]), the timers ([`tmu`]),
-//! the DMA controller ([`dmac`]) and the serial port with FIFOs ([`scif`])
-//! work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
+//! the DMA controller ([`dmac`]), the serial port with FIFOs ([`scif`]) and
+//! the user break controller ([`ubc`]) work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -190,9 +190,9 @@
 //!    MMUCR), the cache chapter (CCR, QACR, store queues), exception and
 //!    interrupt controller chapters (INTEVT codes, ICR, IPRA–IPRC), BSC,
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
-//!    address appendix. The DMAC, the SCIF and the interrupt order were read in
-//!    the Renesas edition R01UH0456EJ0702 (2013), chapters 14 and 16 and
-//!    table 19.5.
+//!    address appendix. The DMAC, the SCIF, the UBC and the interrupt order were
+//!    read in the Renesas edition R01UH0456EJ0702 (2013), chapters 14, 16
+//!    and 20 and table 19.5.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
 //! 4. "Renesas SH Instruction Set Summary",
 //!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
@@ -222,6 +222,7 @@ pub mod peripherals;
 pub mod regs;
 pub mod scif;
 pub mod tmu;
+pub mod ubc;
 
 pub use bus::{Bus, CacheOp, Fault};
 pub use cpu::{Cpu, Event};
@@ -233,3 +234,4 @@ pub use intc::Intc;
 pub use regs::Registers;
 pub use scif::Scif;
 pub use tmu::Tmu;
+pub use ubc::Ubc;
