@@ -103,8 +103,17 @@ pub enum VideoSignal {
 }
 
 /// Native source code of one sample, for every board that carries one of
-/// these chips. Border and sync positions keep their own flags; a TI code
-/// also names the output part of the chip.
+/// these chips: use this one, do not write another table for a new machine.
+///
+/// It models the picture output of the chip, before any television encoder:
+///
+/// - TI parts: the resolved 4-bit palette index, with the pins it leaves by.
+///   [`TiOutput::Composite`](crate::ti::TiOutput::Composite) is the `COMVID`
+///   pin of the TMS9918A; [`TiOutput::Component`](crate::ti::TiOutput::Component)
+///   is the `Y`, `R-Y` and `B-Y` pins of the TMS9928A and TMS9929A.
+/// - Sega parts: the digital colour of the pixel, RGB222 or RGB444.
+/// - Bit 19 marks a dot outside the active window. Blank and sync positions
+///   carry no colour, only bits 18 and 20.
 #[must_use]
 pub fn pixel_code(signal: VideoSignal) -> PixelCode {
     use crate::ti::TiOutput;

@@ -1027,4 +1027,54 @@ mod tests {
         let stops = ordered_stops(vec![hit(4), hit(8), hit(4)], false, |_| None);
         assert_eq!(stops.iter().map(|s| s.reason).collect::<Vec<_>>(), [4, 8]);
     }
+
+    /// The same shape as the Mega CD test
+    /// `a_play_run_consumes_the_sub_boundary_a_stoppable_run_left`. A machine
+    /// that can stop has the Exact profile, which refuses the Play policy, so
+    /// each of its plain runs carries the observation bank.
+    #[test]
+    fn a_plain_run_consumes_the_sub_boundary_a_stoppable_run_left() {
+        let mut system = power(false, 0);
+        let mut edge = 0;
+        let owed = loop {
+            edge += 4;
+            assert!(edge < 6_000, "no announcement found");
+            let (mut recovery, mut equality) = (system.slot(), system.slot());
+            let outcome = system.run_stoppable(
+                &mut armed(Vec::new()),
+                cd(edge + 1),
+                &mut recovery,
+                &mut equality,
+                &mut (),
+                &mut (),
+            );
+            assert_eq!(outcome, RunOutcome::Reached(cd(edge + 1)));
+            if let Some(boundary) = system.receipts.cd.boundaries[0][0] {
+                break boundary.at;
+            }
+        };
+        let mut recovery = system.slot();
+        let from = system.cut();
+        assert_eq!(
+            system.run_until(&mut crate::Play, owed, &mut recovery),
+            RunOutcome::InvalidPolicy
+        );
+        assert_eq!(system.cut(), from);
+
+        let mut plain = power(false, 0);
+        trace(&mut plain, from);
+        for at in (from.edge + 1..from.edge + 200).map(cd) {
+            for system in [&mut system, &mut plain] {
+                let mut exec = Inspect::trace(crate::Silent, crate::TableKind::Exact);
+                let mut recovery = system.slot();
+                assert_eq!(
+                    system.run_until(&mut exec, at, &mut recovery),
+                    RunOutcome::Reached(at)
+                );
+            }
+            let kept = system.receipts.cd.boundaries[0][0].map(|b| b.at);
+            assert_eq!(kept == Some(owed), at.edge < owed.edge, "{at:?}");
+            assert_eq!(system.debug_68k(true).1, plain.debug_68k(true).1, "{at:?}");
+        }
+    }
 }

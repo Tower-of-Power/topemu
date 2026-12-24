@@ -187,6 +187,14 @@ pub mod point_name {
     pub const DISTANCE_ATTENUATION: u32 = 0x8129;
 }
 
+/// Targets and usages of buffer objects.
+pub mod buffer {
+    pub const ARRAY_BUFFER: u32 = 0x8892;
+    pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+    pub const STATIC_DRAW: u32 = 0x88E4;
+    pub const DYNAMIC_DRAW: u32 = 0x88E8;
+}
+
 /// Component data types.
 pub mod data_type {
     pub const BYTE: u32 = 0x1400;
