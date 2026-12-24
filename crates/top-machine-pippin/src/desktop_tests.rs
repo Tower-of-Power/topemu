@@ -384,7 +384,7 @@ fn stopping_at_every_part_changes_nothing_in_an_answer() {
     assert_eq!(left.desktop.wires, right.desktop.wires);
     assert_eq!(left.desktop.at, right.desktop.at);
     assert_eq!(left.generator, right.generator);
-    assert!(left.beam == right.beam);
+    assert_eq!(left.beam, right.beam);
     assert_eq!(whole.cpu(), parts.cpu());
 }
 
