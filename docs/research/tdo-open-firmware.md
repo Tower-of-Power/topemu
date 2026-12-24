@@ -10,7 +10,7 @@
 
 **Update.** The [boot specification](../specs/3do-open-firmware-boot.md) (cut T1) now answers most items marked unknown below. Where the two differ, the specification is right. Its last section lists the go or no-go inputs for T3.
 
-**Provenance.** This note uses only specifications, ADRs, unknowns and code on main. Its author did not open a console ROM, vendor source or another emulator's replacement firmware. Several specifications cited here were written by agents who read the archived Portfolio source, and those agents may not implement this ROM ([CLEAN-ROOM.md](../process/CLEAN-ROOM.md)). An implementer uses this note and the specifications only.
+**Provenance.** This note uses only specifications, ADRs, unknowns and code on main. Its author did not open a console ROM, vendor source or another emulator's replacement firmware. Several specifications cited here were written by agents who read the archived Portfolio source. Those agents may also implement this ROM, and no code is copied from that source ([CLEAN-ROOM.md](../process/CLEAN-ROOM.md)). An implementer works from this note and the specifications.
 
 Each item below is marked:
 
@@ -188,7 +188,7 @@ Sizes are estimates of changed lines, excluding generated image bytes.
 
 | PR | Content | Size | Blocked by |
 | --- | --- | --- | --- |
-| T1 | Boot specification: record table, component format, kernel entry, warm DIPIR, hardware handoff. Settles U-3812 to U-3818 where evidence allows | 500–1,000 lines of text | Nothing technical. Needs a research agent who will not implement |
+| T1 | Boot specification: record table, component format, kernel entry, warm DIPIR, hardware handoff. Settles U-3812 to U-3818 where evidence allows | 500–1,000 lines of text | Nothing technical |
 | T2 | Survey of the maintainer's discs: kernel version, module names and origin, by hash only. Sizes cases A, B and C | 200–500, mostly a private-media tool and a table | T1 |
 | T3 | ADR-0026 amendment: authentication policy, fixture label, scope of case A. **Go or no-go** | 60–150 lines of text | T1, T2 |
 | T4 | Toolchain proof: big-endian ARMv3 image, instruction check, cold boot to a TopEmu screen | 600–1,000 | T3, #902 |

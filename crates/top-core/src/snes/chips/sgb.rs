@@ -467,7 +467,7 @@
 //!     `crates/top-core/src/snes/xband.rs:439–443`,
 //!     `crates/top-host-api/src/debug.rs:2852–2916`.
 //! 14. Snes9x [1.63 user documentation](https://github.com/snes9xgit/snes9x/blob/921f9f7b83660eb44ad263022a57a4a029057c37/unix/docs/readme_unix.html).
-//!     Black-box comparison only. No binary observations or source
+//!     Comparison reference. No binary observations or source
 //!     behaviour from Snes9x establish any part of this contract.
 //!
 //! ## Fixture list

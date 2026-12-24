@@ -198,7 +198,7 @@
 //!    headers, the vendor SDK manuals, and a modern filesystem survey
 //!    used for comparison. The survey's limit of eight copies matches the
 //!    root label. The table uses the vendor's broader bound for ordinary
-//!    files. This spec author will NOT implement these
+//!    files. This spec author may also implement these
 //!    components. Implement from this spec and project tests. No program
 //!    was run against a BIOS, disc image or hardware. \[1]\[2]\[3]\[4]\[7]
 //!

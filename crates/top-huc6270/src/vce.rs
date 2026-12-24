@@ -168,7 +168,7 @@
 //!    `mednafen/pce/vce.cpp:20–24,55,521–539,604–619,700–710`.
 //!
 //! **Provenance.** Stage 1 inspected Mesen2, Geargrafx and Mednafen and the
-//! cited hardware documents. The spec author does no VCE implementation.
+//! cited hardware documents. The spec author may also implement the VCE.
 //!
 //! [HuC6260 CMOS Video Color Encoder Manual]: https://archive.org/download/PCEDev/HuC6260%20-%20CMOS%20Video%20Color%20Encoder%20Manual.pdf
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb/Core/PCE

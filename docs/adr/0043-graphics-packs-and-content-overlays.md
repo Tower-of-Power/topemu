@@ -73,8 +73,8 @@ author (§9), not any published game.
    load with a frozen, versioned placement rule, so the same description on
    the same disc gives the same identity on every machine and release (§4.3).
 8. **A ROM has no second mechanism.** A ROM overlay is a link in the patch
-   chain of #161: byte ranges written by hand, or an existing IPS, BPS or UPS
-   file wrapped in the envelope (§4.4).
+   chain of #161: byte ranges written by hand, or an existing IPS, BPS, UPS or
+   xdelta file wrapped in the envelope (§4.4).
 9. **FMV replacement that the game reads is an overlay**, and it works in
    this first format. **FMV replacement drawn over the game's own playback
    is presentation** and is not designed here: §5 states what it needs and
@@ -938,6 +938,15 @@ Consequences worth stating:
 The patch formats #161 leaves open (xdelta, patches made against a disc
 image file) are importers that would produce a sector layer or a byte
 overlay. They are not designed here.
+
+**Amendment (2026-12-24, guardian decision).** `form = "patch"` also takes an
+xdelta file (VCDIFF, RFC 3284) made for a cartridge image. #161 has since
+added that format to the patch code, so a pack resolves through it like the
+other three. This is part of format 1, decided before any release froze it. No
+key changes: the first bytes of the file give its format. Many xdelta files
+carry no checksum of their base, which is no loss here, because `rom-sha1`
+already refuses another base. An xdelta file made against a disc image is still
+not designed here.
 
 ### 4.5 Worked examples: `pack.toml` of each overlay form
 

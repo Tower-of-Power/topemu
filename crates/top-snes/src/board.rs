@@ -89,7 +89,7 @@
 //! \[12]: `hw-measured`, `official`, `consensus` (Mesen2 \[1], ares \[2],
 //! bsnes v115 \[3], MAME \[4] agree), `single-source (<name>)` (divergences
 //! adopt Mesen2 \[1] per D1), and `unknown` ([U-1504]..[U-1512]). `snes9x`
-//! \[5] is black-box reference only; its compatibility tweaks are excluded.
+//! \[5] is a comparison reference; its compatibility tweaks are excluded.
 //!
 //! # Register / port map
 //!
@@ -850,7 +850,7 @@
 //!    with ares \[2], comparison voice for cycle-stepped DMA/timing/ALU).
 //! 4. MAME contributors, `src/mame/nintendo/snes.cpp` and
 //!    `src/devices/cpu/g65816/` (`_5a22_device`; comparison voice).
-//! 5. `snes9x` (black-box observation only; compatibility tweaks excluded from
+//! 5. `snes9x` (may be read, no code copied; compatibility tweaks excluded from
 //!    contract per `CLEAN-ROOM.md`).
 //! 6. Anomie (Brad Martin), *SNES Hardware Registers* (`regs.txt`) and
 //!    *SNES Timing* (`timing.txt`), plus Martin Korth (`nocash`), *Fullsnes*
@@ -884,9 +884,9 @@
 //! our own words with zero copied code or emulator-only identifiers. No vendor
 //! source was opened and no ROM, BIOS, firmware, or memory dump was inspected.
 //! Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author (`gemini-4-neon`)
-//! **may NOT implement `#871`, `#876`, or `#878`**; those Stage 2
-//! implementation issues must be executed by a separate clean-room agent
-//! working strictly from this specification and the test fixtures.
+//! may also implement `#871`, `#876`, or `#878`. Those Stage 2
+//! implementations are written from this specification and the test
+//! fixtures, and copy no reference code.
 //!
 //! [clean-room]: ../../../docs/process/CLEAN-ROOM.md
 //! [U-1504]: ../../../docs/unknowns/U-1504-snes-5a22-wram-refresh-pattern-and-alu-tick.md

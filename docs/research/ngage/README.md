@@ -204,8 +204,8 @@ interface, MMC interface, keypad matrix, the power ASIC protocol and enough
 of the radio and signal-processor interface for the phone software not to
 stop. None of that is documented, and no emulator has done it. It would have
 to be recovered from the firmware itself, which is a reverse-engineering
-project of its own and, under our clean-room rule, a research track whose
-readers never implement. **Verdict: a research item with no promise.** The
+project of its own. Our clean-room rule allows it: whoever reads the firmware
+may implement, and copies nothing. **Verdict: a research item with no promise.** The
 processor core it needs (ARM920T with MMU and CP15) is the same one model 2
 uses, so nothing built for model 2 is wasted.
 
@@ -333,7 +333,7 @@ the Bluetooth link between two machines on the bench.
 
 | Name | Licence | Approach | Trusted for |
 |---|---|---|---|
-| EKA2L1 | GPL-3.0 (`single-source`) | kernel and servers re-implemented, system libraries from the phone ROM | the reference: the only one that runs the library; behaviour of the kernel and server protocols; research agents only |
+| EKA2L1 | GPL-3.0 (`single-source`) | kernel and servers re-implemented, system libraries from the phone ROM | the reference: the only one that runs the library; behaviour of the kernel and server protocols; read to learn, never copied |
 | NGEmu | Apache-2.0 | library-level, a few functions; archived 2024 | nothing beyond confirming the approach is expensive |
 
 No hardware-level emulator and no MAME driver for this phone were found.
@@ -342,9 +342,9 @@ No hardware-level emulator and no MAME driver for this phone were found.
 1.0 (`single-source` \[OSN]). It covers the second-generation kernel and the
 9.x-line platform; nothing found says OS 6.1 or the EKA1 kernel was ever
 released. Its source was **not read** in this session. Under the project
-rule for vendor source, a later research agent may read it as evidence (the
-licence allows reading and redistribution; the rule that readers do not
-implement still applies), with the caveat that protocols may have changed
+rule for vendor source, anyone may read it later as evidence (the
+licence allows reading and redistribution; whoever reads it may implement,
+and no code is copied), with the caveat that protocols may have changed
 between 6.1 and 9.x.
 
 ## 9. Test software

@@ -5,10 +5,10 @@ use top_state::Pod;
 
 use crate::profile::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
-/// A key the program can read. The port and bit of each key are U-4446.
+/// A key the program can read. The matrix positions are in [`sense`].
 ///
-/// Power, the reset button, the volume wheel and the contrast wheel are
-/// not here: no document says they reach the microcomputer.
+/// The volume wheel and the contrast wheel are not here: no source says
+/// they reach the microcomputer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(u8)]
 pub enum Key {
@@ -23,6 +23,8 @@ pub enum Key {
     Menu = 8,
     Sound = 9,
     Pause = 10,
+    /// The power key, which the firmware reads like any other.
+    Power = 11,
 }
 
 impl Key {
@@ -33,10 +35,13 @@ impl Key {
     }
 }
 
-/// Zones across the touch panel \[8].
-pub const TOUCH_COLUMNS: u16 = 12;
-/// Zones down the touch panel \[8].
-pub const TOUCH_ROWS: u16 = 10;
+/// Pixels along each side of a touch zone \[11].
+pub const ZONE_LEN: u16 = 16;
+/// Zones across the touch panel. The last one is half covered by the
+/// picture, which may be why other sources count twelve \[8]\[11].
+pub const TOUCH_COLUMNS: u16 = SCREEN_WIDTH.div_ceil(ZONE_LEN);
+/// Zones down the touch panel \[8]\[11].
+pub const TOUCH_ROWS: u16 = SCREEN_HEIGHT / ZONE_LEN;
 /// The bit of [`Pointer::buttons`] that means the stylus touches the panel.
 pub const STYLUS_DOWN: u8 = 1;
 
@@ -66,8 +71,9 @@ pub struct Zone {
 
 /// The zone under the stylus, or `None` when it does not touch the panel.
 ///
-/// The panel is divided evenly over the picture. That division, the scan
-/// method and the reading with two zones pressed are U-4445.
+/// Zones are squares from the top left corner of the picture
+/// (`single-source (MAME)` \[11]). The reading with two zones pressed is
+/// U-4445.
 #[must_use]
 pub const fn zone(pointer: Pointer) -> Option<Zone> {
     if pointer.offscreen
@@ -78,8 +84,8 @@ pub const fn zone(pointer: Pointer) -> Option<Zone> {
         return None;
     }
     Some(Zone {
-        column: pointer.x * TOUCH_COLUMNS / SCREEN_WIDTH,
-        row: pointer.y * TOUCH_ROWS / SCREEN_HEIGHT,
+        column: pointer.x / ZONE_LEN,
+        row: pointer.y / ZONE_LEN,
     })
 }
 
@@ -99,4 +105,57 @@ impl Inputs {
     pub const fn held(self, key: Key) -> bool {
         self.keys & key.mask() != 0
     }
+}
+
+/// The ten sense lines: P0 in bits 7..0 and P1 bits 1..0 in bits 9..8.
+pub const SENSE_LINES: u16 = 0x03ff;
+/// The select line of the first touch column, in the word P2:P1.
+const FIRST_COLUMN_LINE: u16 = 2;
+/// The select line of the first key group, in the word P2:P1.
+const KEY_LINE: u16 = 15;
+
+/// The keys on the sense lines while select line 15 is low, from line 0.
+const KEY_GROUP: [Key; 10] = [
+    Key::Up,
+    Key::Down,
+    Key::Left,
+    Key::Right,
+    Key::Menu,
+    Key::Pause,
+    Key::Sound,
+    Key::A,
+    Key::B,
+    Key::C,
+];
+/// The keys on the sense lines while no select line is low, from line 0.
+const IDLE_GROUP: [Key; 2] = [Key::Power, Key::D];
+
+/// What the ten sense lines read, active low (`single-source (MAME)`
+/// \[11]).
+///
+/// `select` is the output of P2 (high byte) and P1 (low byte); bits 1..0
+/// are sense lines and do not select. A low bit 2..14 selects touch
+/// column 0..12, where line `n` is row `n`. With several lines low the
+/// groups are joined here, as wires would (`inferred`, U-4446).
+#[must_use]
+pub fn sense(select: u16, inputs: Inputs) -> u16 {
+    let selected = |line: u16| select & (1 << line) == 0;
+    let held = |keys: &[Key]| {
+        keys.iter().enumerate().fold(0, |lines, (line, &key)| {
+            lines | (u16::from(inputs.held(key)) << line)
+        })
+    };
+    let mut pressed = 0;
+    if select | 3 == u16::MAX {
+        pressed |= held(&IDLE_GROUP);
+    }
+    if selected(KEY_LINE) {
+        pressed |= held(&KEY_GROUP);
+    }
+    if let Some(zone) = zone(inputs.pointer) {
+        if selected(FIRST_COLUMN_LINE + zone.column) {
+            pressed |= 1 << zone.row;
+        }
+    }
+    SENSE_LINES & !pressed
 }

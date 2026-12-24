@@ -21,7 +21,7 @@ The pinned digests make later sound changes visible, but they only prove that th
 
 ## What the references say
 
-None were consulted: the implementer reads only the project specs. The sound specs (`T6W28`, board mixer, U-1348, U-1350, U-1351) say nothing about the content of the BIOS sound driver.
+None were consulted; only the project specs were read. The sound specs (`T6W28`, board mixer, U-1348, U-1350, U-1351) say nothing about the content of the BIOS sound driver.
 
 ## What the stock images do today
 

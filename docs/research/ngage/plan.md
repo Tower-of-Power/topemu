@@ -28,7 +28,7 @@ The plan therefore has an operating system where other plans have chips.
 | D13 | No 3D work: the deck has no 3D hardware and the titles' rasterisers are guest code. | A renderer for this family. |
 | D14 | A fast engine (cached blocks, then the shared recompiler) is the Play profile; the exact interpreter stays the reference and the two are proved equal instruction by instruction. | Interpreter only: a 104 MHz processor is the heaviest ARM load in the project. |
 | D15 | Multiplayer between two decks goes over the bench link at the socket-service level, not as a radio. The online service and all phone functions are out. | Emulating the radio. |
-| D16 | Three research tracks feed specifications: the executive call table, the server protocols and the card protection. Their agents may read the reference emulator, the open-sourced platform and firmware listings; they never implement. This thread read none of them. | Implementers reading those sources. |
+| D16 | Three research tracks feed specifications: the executive call table, the server protocols and the card protection. Their agents may read the reference emulator, the open-sourced platform and firmware listings, and may also implement; no code is copied. This thread read none of them. | Implementers reading those sources: rejected under the older clean-room wording, allowed since 2026-12-23. |
 
 ## 2. What is lost, and whether both models can exist
 
@@ -90,7 +90,7 @@ Sizes: S up to a day, M two to four days, L one to two weeks. A ticket
 depends on the ones named in its last column and on every ticket above it in
 the same group unless it says "–". Total: 197 tickets.
 
-### R: research (specifications, by agents that do not implement)
+### R: research (specifications)
 
 | Id | Ticket | Size | After |
 |---|---|---|---|
