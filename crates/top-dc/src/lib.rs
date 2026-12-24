@@ -64,9 +64,8 @@
 //!    the processor's own clock module. Consensus \[4].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
 //!    image for every region of a revision. Consensus \[3].
-//! 6. Sources disagree on the flash ROM size: \[4] and the partition
-//!    layout programs use give 128 KiB, the memory page of \[2] says 256K.
-//!    The decode above maps 128 KiB; the rest is U-5282.
+//! 6. The flash ROM part has 256 KiB, of which the console sees the upper
+//!    128 KiB. That is why the memory page of \[2] says 256K. See [`flash`].
 //!
 //! ## Known unknowns
 //!
@@ -76,6 +75,7 @@
 //!   hashes.
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
+//! - U-5284: the device code of the flash ROM and its undefined status bits.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
 //!
@@ -96,6 +96,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod flash;
 pub mod map;
 pub mod profile;
 pub mod timing;
