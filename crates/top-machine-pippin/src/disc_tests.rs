@@ -69,12 +69,13 @@ fn wait(machine: &mut Machine, cuts: bool) -> u8 {
     let end = machine.clock() + 1_000_000;
     loop {
         machine.advance().unwrap();
-        let now = machine.now().edge;
-        if cuts {
-            machine.board.settle(now);
-        }
+        // Before the cut, which would show the report a part too early.
         if machine.board.disc.mesh.interrupt() {
             break;
+        }
+        if cuts {
+            let now = machine.now().edge;
+            machine.board.settle(now);
         }
         assert!(machine.clock() < end, "the controller does not report");
     }
@@ -292,8 +293,15 @@ fn a_cut_changes_nothing_inside_a_command() {
     let mut whole = power_on();
     run_to(&mut whole, end);
     let expected: StateHash = hash(&mut whole);
-    let view = whole.machine().board().disc().drive().view();
-    assert_eq!(view.status, CHECK);
+    let disc = whole.machine().board().disc();
+    let view = disc.drive().view();
+    let pc = whole.machine().cpu().reg.pc;
+    assert_eq!(
+        view.status,
+        CHECK,
+        "{view:?}, {:?}, {pc:#x}",
+        disc.controller()
+    );
 
     let mut parts = power_on();
     let mut first: Slot<Machine> = parts.slot();
