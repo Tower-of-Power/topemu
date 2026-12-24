@@ -4041,6 +4041,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-psx"
+version = "0.1.0"
+dependencies = [
+ "top-gte",
+ "top-mdec",
+ "top-psx",
+ "top-psx-cdc",
+ "top-psx-gpu",
+ "top-psx-spu",
+ "top-r3000",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-tdo"
 version = "0.1.0"
 dependencies = [
