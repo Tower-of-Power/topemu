@@ -109,6 +109,8 @@ mod schedule;
 pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup};
+pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use top_maple::ControllerCondition;
 pub use run::{Dc, DcExt, HostError, PowerOnError};
 
 /// Behaviour of the machine as saved states see it. A change that a state

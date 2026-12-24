@@ -203,6 +203,30 @@ impl Machine {
         Time::dc(self.next)
     }
 
+    /// What the controller in a port, 0 to 3, reports to the program.
+    #[must_use]
+    pub fn controller(&self, port: usize) -> Option<ControllerCondition> {
+        let controller = self.console.ports.get(port)?.as_ref()?;
+        Some(controller.condition())
+    }
+
+    /// The same console after its switch was off for a moment. What is plugged
+    /// in, the flash ROM and the date stay.
+    pub(crate) fn switched_on(&self) -> Result<Self, BuildError> {
+        let mut machine = Self::new(Setup {
+            profile: self.console.profile,
+            boot: self.console.memory.boot.clone(),
+            flash: Some(self.flash().into()),
+            date: CivilTime::Y2000,
+            power: self.params.power(),
+        })?;
+        machine.console.board.clock = self.console.board.clock;
+        for port in 0..self.console.ports.len() {
+            machine.set_controller(port, self.controller(port));
+        }
+        Ok(machine)
+    }
+
     /// Plugs a controller with this input into a port, 0 to 3, or changes the
     /// input of the one that is there. `None` unplugs it.
     ///
