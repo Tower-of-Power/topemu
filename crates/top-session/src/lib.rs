@@ -10,9 +10,9 @@ mod a2600;
 mod a2600_input;
 mod a5200;
 pub use a5200::{
-    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_PALETTE_KEY,
-    A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
-    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_KEYPAD,
+    A5200_PALETTE_KEY, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
+    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
 pub use a8::{

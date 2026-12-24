@@ -27,6 +27,7 @@
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
+//! | [`rtc`] | clock chip: its two ports and its crystal |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
@@ -37,7 +38,7 @@
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
-//! | [`firmware`] | parts, packagings, digests |
+//! | [`firmware`] | parts, packagings, a manifest per model |
 //!
 //! # Behaviour and quirks
 //!
@@ -569,6 +570,23 @@
 //!     interrupt 2. The console has none, `consensus` \[3]\[4], so interrupt 2
 //!     stays low. The ports read `FFh` and writes do nothing,
 //!     `single-source (Geartowns)` (U-4759).
+//! 89. **Firmware by digest.** The parts of the firmware are recognised by
+//!     their SHA-1 alone, never by name or size, in either byte order. In a
+//!     2 MiB mask ROM one known part fixes which ROM it is and its byte order.
+//!     The 20-dot font has no digest of its own in the console's lists and
+//!     counts only in a mask ROM whose whole digest is listed. A part with
+//!     another digest is named and not used. The digests are
+//!     `single-source (MAME)` \[5]; a second list confirms some of the console's
+//!     \[1, section 11]. The rules are a `choice` (U-4716).
+//! 90. **Clock chip.** A write to port `0070h` puts bits 3-0 on the data
+//!     lines, and port `0080h` drives the pins: bit 7 both chip selects, bit 2
+//!     READ, bit 1 WRITE, bit 0 ADDRESS WRITE. Port `0070h` reads the data in
+//!     bits 3-0 and, in bit 7, the `BUSY` pin: 1 while the clock is ready.
+//!     `consensus` \[2]\[3]\[4]\[5]. Bits 6-4 read zero, `consensus`
+//!     \[3]\[4]\[5], and bit 7 needs no chip select, `consensus` \[3]\[4]. The data bits read zero while the chip
+//!     drives nothing, `single-source (Geartowns)` (U-4760). Port `0080h`
+//!     reads `FFh`, `consensus` \[3]\[4]. That STOP is tied low, and that a
+//!     board reset clears the two latches and not the time, is `inferred`.
 //!
 //! # Known unknowns
 //!
@@ -610,6 +628,7 @@
 //! - U-4757: answers to a keyboard reset, also without a keyboard.
 //! - U-4758: a full queue, repeat of modifiers, keys held at a reset.
 //! - U-4759: what the ports of the missing serial port read.
+//! - U-4760: data bits of the clock chip while it drives nothing.
 //!
 //! # References
 //!
@@ -620,6 +639,7 @@
 //!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t11_census.c`,
+//!    `disc1-cpu-board/t15_rtc.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,
@@ -634,7 +654,7 @@
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
-//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`,
+//!    `system/upd71071.cpp`, `system/msm58321.cpp`, `cdrom/cdrom.cpp`,
 //!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
@@ -651,8 +671,8 @@
 //!    `rtl/mainboard/towns_iccard.sv`,
 //!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`,
 //!    `rtl/mainboard/towns_rs232.sv`.
-//! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
-//!    firmware digests.
+//! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map,
+//!    clock chip ports and firmware digests.
 //!
 //! The sources were read for behaviour; no code is taken from them.
 
@@ -668,6 +688,9 @@
 )]
 
 extern crate alloc;
+
+/// Tag of the machine in a state file (ADR-0055, section 3).
+pub const MACHINE_TAG: [u8; 4] = *b"MRTY";
 
 pub mod card;
 pub mod cd;
@@ -685,6 +708,7 @@ pub mod mixer;
 pub mod pad;
 pub mod pcm;
 pub mod port;
+pub mod rtc;
 pub mod sound;
 pub mod sprite;
 pub mod system;

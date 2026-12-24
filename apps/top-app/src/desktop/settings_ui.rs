@@ -646,7 +646,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = launch_page(config, &key, launch_options);
         let mut family = None;
         self.cartridge_sms_board = None;
-        if path.member.is_none() && key.starts_with("neogeo-") {
+        if path.member.is_none() && top_runtime::content_key::is_neogeo_set(&key) {
             page.neogeo_board = true;
             page.choices = launch::neogeo::board_choices();
             page.selected = config
@@ -719,7 +719,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
                     if resolution.family != Family::MegaDrive || system.is_some() {
                         page.system = Some(CartridgeSystemPage {
-                            choices: &CARTRIDGE_SYSTEMS,
+                            choices: CARTRIDGE_SYSTEMS,
                             selected: system.unwrap_or("auto").into(),
                             status: match &pbc {
                                 Some(Ok(pbc)) => pbc.status(),
@@ -775,7 +775,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 Err(error) => {
                     page.system = Some(CartridgeSystemPage {
-                        choices: &CARTRIDGE_SYSTEMS,
+                        choices: CARTRIDGE_SYSTEMS,
                         selected: system.unwrap_or("auto").into(),
                         status: load_error::family_problem(error).summary,
                         problem: true,

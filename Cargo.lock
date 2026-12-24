@@ -3451,6 +3451,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
+ "top-floppy",
  "top-mmi-synth",
  "top-music",
  "top-systems",
@@ -3573,6 +3574,8 @@ dependencies = [
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-holly",
+ "top-pvr2",
  "top-state",
  "top-time",
 ]
@@ -4012,6 +4015,7 @@ dependencies = [
 name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-bus",
  "top-cdi",
  "top-cdic",
@@ -4067,6 +4071,16 @@ dependencies = [
  "top-intv",
  "top-state",
  "top-stic",
+ "top-time",
+]
+
+[[package]]
+name = "top-machine-marty"
+version = "0.1.0"
+dependencies = [
+ "top-i386",
+ "top-marty",
+ "top-state",
  "top-time",
 ]
 
@@ -4148,6 +4162,8 @@ name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-cart",
  "top-core",
  "top-state",
@@ -4194,6 +4210,7 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-audio",
  "top-disc",
  "top-floppy",
@@ -4201,6 +4218,7 @@ dependencies = [
  "top-i8259",
  "top-mb87078",
  "top-mb8877",
+ "top-msm58321",
  "top-opn2",
  "top-state",
  "top-upd71071",
@@ -4376,7 +4394,9 @@ name = "top-n64"
 version = "0.1.0"
 dependencies = [
  "top-rdp",
+ "top-rsp",
  "top-state",
+ "top-vr4300",
 ]
 
 [[package]]

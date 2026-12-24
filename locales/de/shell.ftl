@@ -2125,16 +2125,14 @@ debug-a7800-pitch-hint = POKEY-Noten beziehen sich auf den nominalen schnellen Î
 shell-menu-keypad = Ziffernblock
 # Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
 shell-menu-calibrate-stick = Joystick kalibrierenâ€¦
-# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+# Context: Title of the on-screen keypad window (Atari 5200, Jaguar and others). Room: ~20 characters.
 keypad-title = Ziffernblock
-# Context: Atari 5200 keypad key. Room: ~8 characters.
-keypad-start = Start
-# Context: Atari 5200 keypad key. Room: ~8 characters.
-keypad-pause = Pause
-# Context: Atari 5200 keypad key. Room: ~8 characters.
-keypad-reset = Reset
+# Context: Title of the on-screen keyboard window, for a console that takes a keyboard. Room: ~20 characters.
+keyboard-title = Tastatur
 # Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
 keypad-port = Port { $port }
+# Context: Keypad window: tab for the keys on the console's own case, beside the tabs for its ports. Room: ~10 characters.
+keypad-console = Konsole
 # Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
 keypad-key-named = { $key }: { $name }
 # Context: Screen reader name of the picture the player chose to show above the keypad.

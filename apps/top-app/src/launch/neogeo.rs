@@ -41,7 +41,7 @@ use top_runtime::{
     NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant,
     NeoGeoCalendar, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoRtcChoice,
     NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings, Runtime, RuntimeOptions,
-    config::Config,
+    config::Config, content_key,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -896,7 +896,7 @@ pub(super) fn state_stem(key: &str) -> String {
 
 /// The key a set's settings and saves are stored under.
 pub(crate) fn settings_key(scan: &ScanInfo) -> String {
-    format!("neogeo-{}", scan.set)
+    content_key::neogeo_set(&scan.set)
 }
 
 /// Identify a Neo Geo cartridge file for the library scanner without reading member ROM bytes.
@@ -1330,7 +1330,7 @@ pub(crate) fn stage_cabinet(
     folders: &Folders,
     cabinet: &SavedCabinet,
 ) -> Result<Staged, Refusal> {
-    let key = format!("cabinet-{}", cabinet_hex(&cabinet.id));
+    let key = content_key::neogeo_cabinet(&cabinet.id);
     let source = cabinet
         .slots
         .iter()

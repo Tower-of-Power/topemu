@@ -5,15 +5,20 @@ use crate::consts::fog;
 use crate::real::{Wide, clamp01};
 use crate::state::{F, F_ONE, Fog};
 
+/// How far a vertex is from the eye.
+pub(crate) fn distance(eye: &[F; 4]) -> Wide {
+    let [x, y, z, w] = eye.map(Wide::from);
+    let [x, y, z] = [x, y, z].map(|a| a.divided_by(w));
+    x.times(x).plus(y.times(y)).plus(z.times(z)).root()
+}
+
 impl Fog {
     /// The factor for a vertex at `eye`: 1 leaves its colour alone, 0 is all fog.
     pub(crate) fn factor(&self, eye: &[F; 4]) -> F {
         if !self.enabled {
             return F_ONE;
         }
-        let [x, y, z, w] = eye.map(Wide::from);
-        let [x, y, z] = [x, y, z].map(|a| a.divided_by(w));
-        let distance = x.times(x).plus(y.times(y)).plus(z.times(z)).root();
+        let distance = distance(eye);
         let depth = Wide::from(self.density).times(distance);
         let factor = match self.mode {
             fog::LINEAR => {

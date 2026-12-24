@@ -693,7 +693,7 @@ impl ConfigFile {
             file.unknown_values = set_aside_values(&mut fields, &mut file.warnings);
             file.unknown_paths = set_aside_paths(&mut fields, &mut file.warnings);
             let mut layers = Vec::new();
-            for layout in Layout::ALL {
+            for &layout in Layout::ALL {
                 let (global, per_game) = layout.config_keys();
                 let bindings = match fields.get_mut(global) {
                     Some(toml::Value::Array(rows)) => Some(std::mem::take(rows)),
@@ -897,7 +897,7 @@ impl ConfigFile {
         let mut fields = encode(&self.settings)?;
         // A file without a system's binding rows inherits its defaults, and
         // an unrelated edit does not write them.
-        for layout in Layout::ALL {
+        for &layout in Layout::ALL {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)
                 && self.settings.bindings(layout) == layout.defaults()

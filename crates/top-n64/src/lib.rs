@@ -15,7 +15,8 @@
 //! (PIF). The PIF microcontroller holds the boot ROM, checks the cartridge's
 //! lockout chip (CIC) and runs the joybus \[1]\[2].
 //!
-//! This crate holds the physical memory map and its decode, the clock tree
+//! This crate holds the [`board`] that joins the devices, the physical
+//! memory map and its decode, the clock tree
 //! as exact rationals, the interrupt controller, the audio, peripheral and
 //! serial interfaces with their transfers, the line counter of the video
 //! interface, the PIF command bits and the CIC seeds. The transfers run when
@@ -58,7 +59,7 @@
 //! of \[5] and against \[10]. The gaps, `0x040C_0000` to `0x040F_FFFF`,
 //! `0x0490_0000` to `0x04FF_FFFF` and everything from `0x8000_0000` on, have
 //! no device: an access there stops the processor for good, see
-//! [`map::Region::answers`].
+//! [`map::ANSWERS`].
 //!
 //! # Behaviour and quirks
 //!
@@ -91,9 +92,11 @@
 //! - U-5158: serial interface 4-byte transfers and address after a transfer.
 //! - U-5159: limit of the module current, and words read without a module.
 //! - U-5160: ninth bits after writes by the processor and the transfers.
+//! - U-5161: writes above `0x8000_0000`.
 //! - U-5165: peripheral interface transfers towards the cartridge bus.
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
+//! - U-5169: words after the program counter, and writes of 5 to 7 bytes.
 //!
 //! # References
 //!
@@ -125,6 +128,8 @@
 //! 11. N64brew wiki, *RDRAM Interface*,
 //!     <https://n64brew.dev/wiki/RDRAM_Interface>.
 //! 12. N64brew wiki, *RDRAM*, <https://n64brew.dev/wiki/RDRAM>.
+//! 13. N64brew wiki, *Serial Interface*,
+//!     <https://n64brew.dev/wiki/Serial_Interface>.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -133,6 +138,7 @@
 extern crate alloc;
 
 pub mod ai;
+pub mod board;
 pub mod clock;
 pub mod map;
 pub mod mi;

@@ -517,6 +517,7 @@ fn parameters() {
         wrap_s: CLAMP_TO_EDGE,
         wrap_t: CLAMP_TO_EDGE,
         generate_mipmap: false,
+        crop: [0; 4],
     };
     assert_eq!(gl.texture().params, want);
     // GL_GENERATE_MIPMAP, which this console does not have.

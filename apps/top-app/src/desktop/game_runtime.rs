@@ -1062,12 +1062,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let Some((kind, ..)) = game.keypad() else {
                     return Ok(());
                 };
-                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                let Some(top_ui::keypad::KeypadAction::Keys { path, keys }) =
                     self.a5200.command(&command)
                 else {
                     return Ok(());
                 };
-                (super::a5200::keys_command(kind, port, keys), None)
+                (super::a5200::keys_command(kind, path, keys), None)
             }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();

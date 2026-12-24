@@ -908,7 +908,7 @@ impl PacSlot {
 }
 
 fn slot(key: &str) -> Option<Slot> {
-    Slot::ALL.into_iter().find(|slot| slot.key() == key)
+    Slot::ALL.iter().copied().find(|slot| slot.key() == key)
 }
 
 pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) -> bool {
@@ -1147,7 +1147,7 @@ fn file_label(dump: &Dump) -> String {
 }
 
 #[cfg(test)]
-fn page(config: &Config, default_folder: &Path) -> BiosPage {
+pub(crate) fn page(config: &Config, default_folder: &Path) -> BiosPage {
     snapshot(config, default_folder)
 }
 

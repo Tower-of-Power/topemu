@@ -57,9 +57,8 @@
 //!
 //! ## Not here yet
 //!
-//! Input between two cuts, debugger events and stops, and the launch from the
-//! front end. The table from colour index to RGB is a profile of the host
-//! session.
+//! Input between two cuts and the launch from the front end. The table from
+//! colour index to RGB is a profile of the host session.
 //!
 //! ## Known unknowns
 //!
@@ -77,11 +76,14 @@
 
 extern crate alloc;
 
+pub mod debug;
 mod machine;
 mod output;
 mod run;
 mod state;
 
+#[cfg(test)]
+mod debug_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

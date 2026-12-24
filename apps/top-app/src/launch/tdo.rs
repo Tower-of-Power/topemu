@@ -20,6 +20,7 @@ use top_i18n::t;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    content_key,
     tdo::{
         TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware, TdoLaunch, TdoProfile,
         TdoRuntimeSession,
@@ -91,14 +92,11 @@ const DEVICES: [(&str, &str, u32); 7] = [
 ];
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("tdo-disc-") || key == "tdo-empty"
+    content_key::is_tdo(key)
 }
 
 pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
-    format!(
-        "tdo-disc-{:x}",
-        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
-    )
+    content_key::tdo_disc(disc.fingerprint())
 }
 
 fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u8; 32]>) -> String {
@@ -561,9 +559,10 @@ pub(crate) fn stage(
     mounted: Option<ngcd::Choice>,
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
-    let key = mounted
-        .as_ref()
-        .map_or_else(|| "tdo-empty".into(), |choice| disc_key(&choice.probe.disc));
+    let key = mounted.as_ref().map_or_else(
+        || content_key::TDO_EMPTY.into(),
+        |choice| disc_key(&choice.probe.disc),
+    );
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);

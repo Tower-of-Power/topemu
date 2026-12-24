@@ -19,6 +19,7 @@ use top_runtime::{
         CARTRIDGE_SYSTEM, CartridgeLaunch, LinkedBootError, PBC_LABEL, cartridge_system,
         family_key, family_label, seat_label,
     },
+    content_key,
 };
 use top_session::{
     DebugSession, Format, MdSettings, PbcLaunch, Provenance, SmsBatterySave, SmsBoard,
@@ -146,14 +147,11 @@ impl DiscGame {
         discs: impl IntoIterator<Item = &'a top_content::ResidentDisc>,
         region: Option<top_session::CdRegion>,
     ) -> Self {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/mega-cd-disc-set/v1\0");
-        for disc in discs {
-            digest.update(disc.fingerprint());
-        }
+        let discs = discs
+            .into_iter()
+            .map(top_content::ResidentDisc::fingerprint);
         Self {
-            key: format!("mega-cd-disc-{:x}", digest.finalize()),
+            key: content_key::mega_cd_set(discs),
             region,
         }
     }
@@ -219,10 +217,7 @@ fn stage_tray(
             format!("{error} Choose a Mega CD BIOS in Settings → BIOS.")
         })
     })?;
-    let key = format!(
-        "mega-cd-{}",
-        top_runtime::mdcd::cd_region_key(media.region())
-    );
+    let key = content_key::mega_cd_empty(media.region());
     let files = crate::folders::GameFiles {
         save: folders
             .path(top_ui::settings::DataFolder::Saves, config)
@@ -341,10 +336,7 @@ fn stage_disc_boot(
     staged.trace = trace.clone();
     let session = media.session(None)?;
     let id = session.mounted_media();
-    staged.key = format!(
-        "mega-cd-{:032x}",
-        u128::from_be_bytes(id.machine_fingerprint)
-    );
+    staged.key = content_key::mega_cd_machine(id.machine_fingerprint);
     staged.files.slots = std::array::from_fn(|i| {
         folders
             .path(top_ui::settings::DataFolder::States, config)
@@ -1343,13 +1335,7 @@ struct SegaDiscSet {
 
 impl SegaDiscSet {
     fn x32cd_key(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
-        for (_, disc) in &self.imported {
-            digest.update(disc.fingerprint());
-        }
-        format!("32x-cd-{:x}", digest.finalize())
+        content_key::x32cd_set(self.imported.iter().map(|(_, disc)| disc.fingerprint()))
     }
 }
 
@@ -1661,7 +1647,7 @@ fn stage_x32cd(
 }
 
 pub(crate) fn x32cd_game_key(key: &str) -> bool {
-    key.starts_with("32x-cd-")
+    content_key::is_x32cd(key)
 }
 
 fn report_conflicting_hints(resolution: FamilyResolution) {

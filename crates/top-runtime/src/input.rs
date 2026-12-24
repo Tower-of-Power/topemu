@@ -191,7 +191,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: &'static [Self] = &[
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,

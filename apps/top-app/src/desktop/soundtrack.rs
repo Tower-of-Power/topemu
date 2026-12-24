@@ -2350,168 +2350,170 @@ mod tests {
 
     #[test]
     fn yielding_pauses_and_stop_or_close_ends_the_album() {
-        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-        let _dummy = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let master = MasterVolume::default();
-        let (_dir, album) = disc();
-        let mut player = Player {
-            id: Some(GameId(1)),
-            view: Soundtrack {
-                tracks: album.tracks.clone(),
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Disc(album)),
-            ..Player::default()
-        };
-        let open = Gate::Open;
-        player
-            .command(
-                command(1, Transport::Play(0)),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        player
-            .command(
-                command(1, Transport::Seek(40)),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.playing());
-        // A game starts, or the music editor opens: the album pauses where
-        // it was and stays in the mini bar.
-        assert!(player.yield_audio());
-        assert!(!player.playing());
-        assert!(player.view.paused);
-        assert_eq!(player.view.position, 40);
-        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
-        // Play resumes there once the gate opens.
-        player
-            .command(
-                command(1, Transport::Toggle),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.playing());
-        assert!(!player.view.paused);
-        player
-            .command(command(1, Transport::Stop), open, &mut audio, master, None)
-            .unwrap();
-        assert!(!player.playing());
-        assert_eq!(player.view.position, 0);
-        assert!(player.now_playing().is_none());
-        player
-            .command(
-                command(1, Transport::Play(1)),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        player
-            .command(command(1, Transport::Close), open, &mut audio, master, None)
-            .unwrap();
-        assert!(!player.playing());
-        assert!(player.now_playing().is_none());
+        crate::sdl_tests::on_sdl_thread(|| {
+            let _dummy = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let master = MasterVolume::default();
+            let (_dir, album) = disc();
+            let mut player = Player {
+                id: Some(GameId(1)),
+                view: Soundtrack {
+                    tracks: album.tracks.clone(),
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Disc(album)),
+                ..Player::default()
+            };
+            let open = Gate::Open;
+            player
+                .command(
+                    command(1, Transport::Play(0)),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            player
+                .command(
+                    command(1, Transport::Seek(40)),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.playing());
+            // A game starts, or the music editor opens: the album pauses where
+            // it was and stays in the mini bar.
+            assert!(player.yield_audio());
+            assert!(!player.playing());
+            assert!(player.view.paused);
+            assert_eq!(player.view.position, 40);
+            assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
+            // Play resumes there once the gate opens.
+            player
+                .command(
+                    command(1, Transport::Toggle),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.playing());
+            assert!(!player.view.paused);
+            player
+                .command(command(1, Transport::Stop), open, &mut audio, master, None)
+                .unwrap();
+            assert!(!player.playing());
+            assert_eq!(player.view.position, 0);
+            assert!(player.now_playing().is_none());
+            player
+                .command(
+                    command(1, Transport::Play(1)),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            player
+                .command(command(1, Transport::Close), open, &mut audio, master, None)
+                .unwrap();
+            assert!(!player.playing());
+            assert!(player.now_playing().is_none());
+        });
     }
 
     #[test]
     fn the_active_album_survives_browsing_and_a_new_play_switches_it() {
-        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-        let _dummy = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let master = MasterVolume::default();
-        let (_first_dir, first) = disc();
-        let (_second_dir, second) = disc();
-        let mut player = Player {
-            id: Some(GameId(1)),
-            view: Soundtrack {
-                tracks: first.tracks.clone(),
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Disc(first)),
-            ..Player::default()
-        };
-        let open = Gate::Open;
-        player
-            .command(
-                command(1, Transport::Play(0)),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.playing());
-        // Selecting another game, or another system with nothing selected,
-        // leaves the active album playing.
-        assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
-        player.browse = Some(Browse {
-            id: GameId(2),
-            loading: None,
-            view: Soundtrack {
-                tracks: second.tracks.clone(),
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Disc(second)),
+        crate::sdl_tests::on_sdl_thread(|| {
+            let _dummy = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let master = MasterVolume::default();
+            let (_first_dir, first) = disc();
+            let (_second_dir, second) = disc();
+            let mut player = Player {
+                id: Some(GameId(1)),
+                view: Soundtrack {
+                    tracks: first.tracks.clone(),
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Disc(first)),
+                ..Player::default()
+            };
+            let open = Gate::Open;
+            player
+                .command(
+                    command(1, Transport::Play(0)),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.playing());
+            // Selecting another game, or another system with nothing selected,
+            // leaves the active album playing.
+            assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
+            player.browse = Some(Browse {
+                id: GameId(2),
+                loading: None,
+                view: Soundtrack {
+                    tracks: second.tracks.clone(),
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Disc(second)),
+            });
+            assert_eq!(player.select(Some(GameId(2))), Select::Keep);
+            assert!(player.playing());
+            assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
+            // The browsed list is inspected on its own.
+            let browsed = player.selected_view(GameId(2)).unwrap();
+            assert!(!browsed.playing);
+            assert_eq!(browsed.tracks.len(), 2);
+            assert!(player.selected_view(GameId(1)).unwrap().playing);
+            // Browse commands that start nothing stay with the browsed album.
+            player
+                .command(command(2, Transport::Next), open, &mut audio, master, None)
+                .unwrap();
+            assert_eq!(player.selected_view(GameId(2)).unwrap().selected, 1);
+            assert_eq!(player.id, Some(GameId(1)));
+            assert!(player.playing());
+            assert_eq!(player.select(None), Select::Keep);
+            assert!(player.browse.is_none());
+            assert!(player.playing());
+            // Playing a track of another game makes it the active album.
+            assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
+            let (_third_dir, third) = disc();
+            player.browse = Some(Browse {
+                id: GameId(2),
+                loading: None,
+                view: Soundtrack {
+                    tracks: third.tracks.clone(),
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Disc(third)),
+            });
+            player
+                .command(
+                    command(2, Transport::Play(1)),
+                    open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(player.id, Some(GameId(2)));
+            assert!(player.browse.is_none());
+            assert!(player.playing());
+            assert_eq!(player.view.selected, 1);
+            assert_eq!(player.select(Some(GameId(2))), Select::Keep);
+            assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(2)));
         });
-        assert_eq!(player.select(Some(GameId(2))), Select::Keep);
-        assert!(player.playing());
-        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
-        // The browsed list is inspected on its own.
-        let browsed = player.selected_view(GameId(2)).unwrap();
-        assert!(!browsed.playing);
-        assert_eq!(browsed.tracks.len(), 2);
-        assert!(player.selected_view(GameId(1)).unwrap().playing);
-        // Browse commands that start nothing stay with the browsed album.
-        player
-            .command(command(2, Transport::Next), open, &mut audio, master, None)
-            .unwrap();
-        assert_eq!(player.selected_view(GameId(2)).unwrap().selected, 1);
-        assert_eq!(player.id, Some(GameId(1)));
-        assert!(player.playing());
-        assert_eq!(player.select(None), Select::Keep);
-        assert!(player.browse.is_none());
-        assert!(player.playing());
-        // Playing a track of another game makes it the active album.
-        assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
-        let (_third_dir, third) = disc();
-        player.browse = Some(Browse {
-            id: GameId(2),
-            loading: None,
-            view: Soundtrack {
-                tracks: third.tracks.clone(),
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Disc(third)),
-        });
-        player
-            .command(
-                command(2, Transport::Play(1)),
-                open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert_eq!(player.id, Some(GameId(2)));
-        assert!(player.browse.is_none());
-        assert!(player.playing());
-        assert_eq!(player.view.selected, 1);
-        assert_eq!(player.select(Some(GameId(2))), Select::Keep);
-        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(2)));
     }
 
     #[test]
@@ -2726,53 +2728,54 @@ FILE "b.bin" BINARY
 
     #[test]
     fn soundtrack_transport_and_auto_advance_on_dummy_device() {
-        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-        let _dummy = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let (_dir, album) = disc();
-        let mut player = Player {
-            view: Soundtrack {
-                tracks: album.tracks.clone(),
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Disc(album)),
-            ..Player::default()
-        };
-        let master = MasterVolume::default();
-        for cmd in [Transport::Play(0), Transport::Seek(73), Transport::Toggle] {
-            player.act(cmd, &mut audio, master, None).unwrap();
-        }
-        assert!(!player.view.playing);
-        assert_eq!(player.view.position, 73);
-        player
-            .act(Transport::Toggle, &mut audio, master, None)
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while player.view.selected == 0 {
-            player.pump(&mut audio, master, None).unwrap();
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(4));
-        }
-        assert!(player.view.playing);
-        player
-            .act(Transport::Repeat, &mut audio, master, None)
-            .unwrap();
-        player
-            .act(Transport::Seek(74), &mut audio, master, None)
-            .unwrap();
-        while player.view.position >= 74 {
-            player.pump(&mut audio, master, None).unwrap();
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(4));
-        }
-        assert_eq!(player.view.selected, 1);
-        assert!(player.view.playing);
-        player
-            .act(Transport::Stop, &mut audio, master, None)
-            .unwrap();
-        assert!(player.playback.is_none());
-        assert_eq!(player.view.position, 0);
+        crate::sdl_tests::on_sdl_thread(|| {
+            let _dummy = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let (_dir, album) = disc();
+            let mut player = Player {
+                view: Soundtrack {
+                    tracks: album.tracks.clone(),
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Disc(album)),
+                ..Player::default()
+            };
+            let master = MasterVolume::default();
+            for cmd in [Transport::Play(0), Transport::Seek(73), Transport::Toggle] {
+                player.act(cmd, &mut audio, master, None).unwrap();
+            }
+            assert!(!player.view.playing);
+            assert_eq!(player.view.position, 73);
+            player
+                .act(Transport::Toggle, &mut audio, master, None)
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while player.view.selected == 0 {
+                player.pump(&mut audio, master, None).unwrap();
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(4));
+            }
+            assert!(player.view.playing);
+            player
+                .act(Transport::Repeat, &mut audio, master, None)
+                .unwrap();
+            player
+                .act(Transport::Seek(74), &mut audio, master, None)
+                .unwrap();
+            while player.view.position >= 74 {
+                player.pump(&mut audio, master, None).unwrap();
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(4));
+            }
+            assert_eq!(player.view.selected, 1);
+            assert!(player.view.playing);
+            player
+                .act(Transport::Stop, &mut audio, master, None)
+                .unwrap();
+            assert!(player.playback.is_none());
+            assert_eq!(player.view.position, 0);
+        });
     }
 
     fn synthetic_spc_file(title: &str, game: &str, artist: &str, play_secs: u32) -> Vec<u8> {
@@ -2815,104 +2818,105 @@ FILE "b.bin" BINARY
 
     #[test]
     fn spc_album_discovery_and_playback_stop_on_leaving_music_tab() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("01_title.spc");
-        let second = dir.path().join("02_stage.spc");
-        fs::write(
-            &first,
-            synthetic_spc_file("Title Theme", "Star Quest", "Composer A", 45),
-        )
-        .unwrap();
-        fs::write(
-            &second,
-            synthetic_spc_file("Stage 1", "Star Quest", "Composer B", 90),
-        )
-        .unwrap();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let first = dir.path().join("01_title.spc");
+            let second = dir.path().join("02_stage.spc");
+            fs::write(
+                &first,
+                synthetic_spc_file("Title Theme", "Star Quest", "Composer A", 45),
+            )
+            .unwrap();
+            fs::write(
+                &second,
+                synthetic_spc_file("Stage 1", "Star Quest", "Composer B", 90),
+            )
+            .unwrap();
 
-        let paths = discover_spc_paths(&second);
-        assert_eq!(paths, vec![first, second.clone()]);
-        let album = build_spc_album(paths, Some(&second)).unwrap();
-        assert_eq!(album.initial_selected, 1);
-        assert_eq!(album.tracks.len(), 2);
-        assert_eq!(album.track_names[0].as_deref(), Some("Title Theme"));
-        assert_eq!(album.track_names[1].as_deref(), Some("Stage 1"));
-        assert_eq!(
-            album.track_subtitles[0].as_deref(),
-            Some("Star Quest · Composer A")
-        );
-        assert_eq!(album.tracks[0].sectors, (45 + 1) * 75);
+            let paths = discover_spc_paths(&second);
+            assert_eq!(paths, vec![first, second.clone()]);
+            let album = build_spc_album(paths, Some(&second)).unwrap();
+            assert_eq!(album.initial_selected, 1);
+            assert_eq!(album.tracks.len(), 2);
+            assert_eq!(album.track_names[0].as_deref(), Some("Title Theme"));
+            assert_eq!(album.track_names[1].as_deref(), Some("Stage 1"));
+            assert_eq!(
+                album.track_subtitles[0].as_deref(),
+                Some("Star Quest · Composer A")
+            );
+            assert_eq!(album.tracks[0].sectors, (45 + 1) * 75);
 
-        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-        let _dummy = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let master = MasterVolume::default();
-        let mut player = Player {
-            id: Some(GameId(7)),
-            view: Soundtrack {
-                tracks: album.tracks.clone(),
-                track_names: album.track_names.clone(),
-                track_subtitles: album.track_subtitles.clone(),
-                source_label: Some("SPC700".into()),
-                selected: album.initial_selected,
-                seekable: false,
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Spc(album)),
-            ..Player::default()
-        };
+            let _dummy = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let master = MasterVolume::default();
+            let mut player = Player {
+                id: Some(GameId(7)),
+                view: Soundtrack {
+                    tracks: album.tracks.clone(),
+                    track_names: album.track_names.clone(),
+                    track_subtitles: album.track_subtitles.clone(),
+                    source_label: Some("SPC700".into()),
+                    selected: album.initial_selected,
+                    seekable: false,
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Spc(album)),
+                ..Player::default()
+            };
 
-        player
-            .command(
-                command(7, Transport::Play(0)),
-                Gate::Open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.playing());
-        // Toggle pauses while retaining the SPC player state for resume.
-        player
-            .command(
-                command(7, Transport::Toggle),
-                Gate::Open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(!player.playing());
-        assert!(player.view.paused);
-        assert!(player.paused_spc.is_some());
-        // Toggle resumes and Repeat toggles live on the SPC stream.
-        player
-            .command(
-                command(7, Transport::Toggle),
-                Gate::Open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.playing());
-        player
-            .command(
-                command(7, Transport::Repeat),
-                Gate::Open,
-                &mut audio,
-                master,
-                None,
-            )
-            .unwrap();
-        assert!(player.view.repeat);
-        // Staying on the same album's Music tab keeps playing; leaving stops cleanly.
-        assert!(!player.stop_spc_on_leave(Some(GameId(7))));
-        assert!(player.playing());
-        assert!(player.stop_spc_on_leave(None));
-        assert!(!player.playing());
-        assert!(!player.view.paused);
-        assert!(player.paused_spc.is_none());
+            player
+                .command(
+                    command(7, Transport::Play(0)),
+                    Gate::Open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.playing());
+            // Toggle pauses while retaining the SPC player state for resume.
+            player
+                .command(
+                    command(7, Transport::Toggle),
+                    Gate::Open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(!player.playing());
+            assert!(player.view.paused);
+            assert!(player.paused_spc.is_some());
+            // Toggle resumes and Repeat toggles live on the SPC stream.
+            player
+                .command(
+                    command(7, Transport::Toggle),
+                    Gate::Open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.playing());
+            player
+                .command(
+                    command(7, Transport::Repeat),
+                    Gate::Open,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(player.view.repeat);
+            // Staying on the same album's Music tab keeps playing; leaving stops cleanly.
+            assert!(!player.stop_spc_on_leave(Some(GameId(7))));
+            assert!(player.playing());
+            assert!(player.stop_spc_on_leave(None));
+            assert!(!player.playing());
+            assert!(!player.view.paused);
+            assert!(player.paused_spc.is_none());
+        });
     }
 
     fn synthetic_nsfe_file() -> Vec<u8> {
@@ -2983,51 +2987,52 @@ FILE "b.bin" BINARY
 
     #[test]
     fn nsfe_playback_transport_and_stop_on_leaving_music_tab() {
-        let dir = tempfile::tempdir().unwrap();
-        let nsfe_path = dir.path().join("dracula.nsfe");
-        fs::write(&nsfe_path, synthetic_nsfe_file()).unwrap();
-        let album = build_nsf_album(nsfe_path).unwrap();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let nsfe_path = dir.path().join("dracula.nsfe");
+            fs::write(&nsfe_path, synthetic_nsfe_file()).unwrap();
+            let album = build_nsf_album(nsfe_path).unwrap();
 
-        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-        let _dummy = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let master = MasterVolume::default();
-        let mut player = Player {
-            id: Some(GameId(11)),
-            view: Soundtrack {
-                tracks: album.tracks.clone(),
-                track_names: album.track_names.clone(),
-                track_subtitles: album.track_subtitles.clone(),
-                source_label: Some(album.source_label.clone()),
-                selected: album.initial_selected,
-                seekable: false,
-                ..Soundtrack::default()
-            },
-            album: Some(Album::Nsf(album)),
-            ..Player::default()
-        };
+            let _dummy = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let master = MasterVolume::default();
+            let mut player = Player {
+                id: Some(GameId(11)),
+                view: Soundtrack {
+                    tracks: album.tracks.clone(),
+                    track_names: album.track_names.clone(),
+                    track_subtitles: album.track_subtitles.clone(),
+                    source_label: Some(album.source_label.clone()),
+                    selected: album.initial_selected,
+                    seekable: false,
+                    ..Soundtrack::default()
+                },
+                album: Some(Album::Nsf(album)),
+                ..Player::default()
+            };
 
-        for transport in [Transport::Play(0), Transport::Toggle] {
-            player
-                .command(command(11, transport), Gate::Open, &mut audio, master, None)
-                .unwrap();
-        }
-        assert!(!player.playing());
-        assert!(player.view.paused);
-        assert!(player.paused_nsf.is_some());
+            for transport in [Transport::Play(0), Transport::Toggle] {
+                player
+                    .command(command(11, transport), Gate::Open, &mut audio, master, None)
+                    .unwrap();
+            }
+            assert!(!player.playing());
+            assert!(player.view.paused);
+            assert!(player.paused_nsf.is_some());
 
-        for transport in [Transport::Toggle, Transport::Repeat, Transport::Next] {
-            player
-                .command(command(11, transport), Gate::Open, &mut audio, master, None)
-                .unwrap();
-        }
-        assert!(player.view.repeat);
-        assert_eq!(player.view.selected, 1);
-        assert!(player.playing());
-        assert!(!player.stop_spc_on_leave(Some(GameId(11))));
-        assert!(player.stop_spc_on_leave(None));
-        assert!(!player.playing());
-        assert!(player.paused_nsf.is_none());
+            for transport in [Transport::Toggle, Transport::Repeat, Transport::Next] {
+                player
+                    .command(command(11, transport), Gate::Open, &mut audio, master, None)
+                    .unwrap();
+            }
+            assert!(player.view.repeat);
+            assert_eq!(player.view.selected, 1);
+            assert!(player.playing());
+            assert!(!player.stop_spc_on_leave(Some(GameId(11))));
+            assert!(player.stop_spc_on_leave(None));
+            assert!(!player.playing());
+            assert!(player.paused_nsf.is_none());
+        });
     }
 }

@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use top_v30mz::{Chip, Cpu};
 use top_wswan::{model::Model, timing};
 
-use crate::{Cartridge, board::Board};
+use crate::{Cartridge, board::Board, boot};
 
 /// A powered machine.
 pub struct Machine {
@@ -18,18 +18,23 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Power on with a cartridge. Without a boot ROM image the processor
-    /// starts at the reset vector inside the cartridge; the documented state
-    /// the boot ROM leaves is not applied yet (plan decision D6).
+    /// Power on with a cartridge. Without a boot ROM image the machine starts
+    /// at the reset vector inside the cartridge, in the state the boot ROM
+    /// leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let chip = match model {
             Model::Aswan => Chip::Aswan,
             Model::Sphinx | Model::Sphinx2 => Chip::Sphinx,
         };
+        let mut cpu = Cpu::new(chip);
+        let board = Board::new(model, cartridge, boot_rom);
+        if board.boot_rom.is_none() {
+            cpu.regs = boot::leave_registers(&board);
+        }
         Self {
-            cpu: Cpu::new(chip),
-            board: Board::new(model, cartridge, boot_rom),
+            cpu,
+            board,
             line_clock: 0,
         }
     }

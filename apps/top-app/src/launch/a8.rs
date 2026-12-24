@@ -441,9 +441,15 @@ fn ready(
             &source.path,
         ))
     })?;
-    folders
-        .game(config, key, Some(&source.title()))
-        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+    // A cartridge has the folder every game has. A console start has no file
+    // to hash, so its two keys name their states directly.
+    let files = if console_key(key) {
+        console_files(folders, config, key)
+    } else {
+        folders
+            .game(config, key, Some(&source.title()))
+            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?
+    };
     let board = BoardStatus {
         short: label.clone(),
         full: label,
@@ -459,7 +465,7 @@ fn ready(
         content: Vec::new(),
         source: source.clone(),
         key: key.to_owned(),
-        files: save_files(folders, config, key),
+        files,
         board,
         svp_cartridge_boot: false,
         family: resolution.family,
@@ -472,9 +478,9 @@ fn ready(
     })
 }
 
-/// Savestate paths of one game. The console has no cartridge saves, so the
-/// save path is never written.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+/// Savestate paths of a console start. The console has no cartridge saves, so
+/// the save path is never written.
+fn console_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     GameFiles {

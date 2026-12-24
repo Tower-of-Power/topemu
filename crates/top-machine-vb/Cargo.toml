@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart", default-features = false }
 top-core = { path = "../top-core", default-features = false }
 top-state = { path = "../top-state" }
@@ -23,4 +25,4 @@ top-vsu = { path = "../top-vsu" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-cart", "top-core", "top-v810", "top-vb", "top-vip", "top-vsu"]
+deps = ["top-audio", "top-cart", "top-core", "top-v810", "top-vb", "top-vip", "top-vsu"]

@@ -13,12 +13,12 @@
 //! ## State of this crate
 //!
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
-//! with one. The processor of the board, `Cpu<Scc68070>`, is not in
-//! `top-m68000` yet: until it is, any bus master with the inputs of the
-//! 68000 takes its place, and the tests use a plain 68000 and a scripted
-//! master. **Not written yet:** the machine with its processor, power on
-//! through the kernel, state files, sound, and everything that needs a disc
-//! or a cartridge. No system ROM has been run on it.
+//! with one. [`Machine`] is both together, and [`Cdi`] runs it on the
+//! kernel. They are generic over the profile of the processor: the one of
+//! the board, `Cpu<Scc68070>`, is not in `top-m68000` yet, and the tests use
+//! a plain 68000 and a scripted master. **Not written yet:** the machine
+//! with its own processor, state files, sound, and everything that needs a
+//! disc or a cartridge. No system ROM has been run on it.
 //!
 //! ## Behaviour and quirks
 //!
@@ -80,6 +80,11 @@
 //!     field that a change of format makes longer or shorter is delivered
 //!     as incomplete. The number of the field is machine state, since
 //!     fields differ in length.
+//! 13. **Power on.** DRAM starts clear (`choice`; real cells come up with
+//!     something else). The battery RAM keeps what the host gives, and the
+//!     date comes from the host too, since the player's clock runs while it
+//!     is off (ADR-0054 §2). Neither is part of the launch identity: the
+//!     standard, the system ROM and the kind of processor are.
 //!
 //! ## Known unknowns
 //!
@@ -108,6 +113,9 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod machine;
+#[cfg(test)]
+mod machine_tests;
 mod output;
 #[cfg(test)]
 mod output_tests;
@@ -117,9 +125,10 @@ mod state;
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
-pub use state::BoardScalars;
+pub use state::{BoardScalars, Scalars};
 
 /// First CD-i board behaviour profile (ADR-0054 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

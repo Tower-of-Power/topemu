@@ -991,7 +991,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return None;
         }
-        if key.starts_with("neogeo-") {
+        if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
         }
         if crate::launch::tdo::game_key(key) {
