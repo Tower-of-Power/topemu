@@ -190,7 +190,7 @@ fn run_ahead_rollback_flush_retry_and_reopen_use_only_confirmed_delta() {
 
 /// The bytes of `fds-<key>.fdsd` that players have (ADR-0070, step 1): a tag,
 /// the kind of image, its SHA-256, and a checked patch. The patch is one bit for
-/// each cell of 64 bytes, then the changed cells XORed with the disk, without
+/// each cell of 64 bytes, then the XOR of the changed cells and the disk, without
 /// the zeros at its end.
 #[test]
 fn a_disk_save_file_put_together_by_hand_reads_back() {

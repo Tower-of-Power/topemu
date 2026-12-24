@@ -167,7 +167,7 @@ fn a_pc_engine_card_keeps_the_files_of_its_units() {
     for key in [pce::PCE_TENNOKOE2_KEY, pce::PCE_MEMORY_BASE_KEY] {
         player.config.options.insert(key.into(), "on".into());
     }
-    let source = player.file("one.pce", &[0xea; 0x8000]);
+    let source = player.file("one.pce", &vec![0xea; 0x8000]);
     let Ok(staged) = player.stage(&source) else {
         panic!("a card starts without firmware");
     };

@@ -410,7 +410,7 @@ fn a_neo_geo_store_reads_back() {
     body.extend_from_slice(&[4; 32]);
     body.extend_from_slice(&1_700_000_000_u64.to_be_bytes());
     body.extend_from_slice(&rtc);
-    body.extend_from_slice(&part(&[0x33; 0x1_0000]));
+    body.extend_from_slice(&part(&vec![0x33; 0x1_0000]));
     let cabinet = sealed(*b"NPCB", &body, 9);
 
     let mut body = card_id.to_vec();
