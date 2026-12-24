@@ -108,9 +108,9 @@ the video clock. No rate in `top-time` is a multiple of 187.5 MHz.
 4. The behaviour epoch starts at 1. The identity also carries the timebase
    revision (§2), the tie revision and the RDP cost revision (§4), the video
    standard, and whether the machine started from a PIF image or by direct boot (§6).
-5. Append one video source, `SourceId::N64Vi`, with the next free value at
-   merge. Its samples are RGB888: the output has more than five bits for each
-   colour in both frame buffer formats.
+5. Append one video source, `SourceId::N64Vi = 32`. Its samples use
+   `PixelLayout::Rgb888` (ADR-0063): the filters and the gamma of the interface
+   give eight bits for each colour in both frame buffer formats.
 6. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
