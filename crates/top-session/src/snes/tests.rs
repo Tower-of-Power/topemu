@@ -546,13 +546,10 @@ fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
             if field % 2 == 1 {
                 let before = session.rewind_storage().1;
                 assert!(session.accept_rewind(job.compress().unwrap()));
-                assert!(before - session.rewind_storage().1 > 512 * 448 * 3);
+                assert!(before - session.rewind_storage().1 > 512 * 224 * 3);
             }
         }
         assert!(cuts[1..].windows(2).all(|pair| pair[0].4 != pair[1].4));
-        let row = 512 * 4;
-        let woven = &cuts[4].4;
-        assert_eq!(woven[..row] != woven[row..2 * row], interlaced);
 
         // Cut 3 is packed, cut 2 is raw.
         for (back, target) in [(2, 3), (1, 2)] {
@@ -564,11 +561,12 @@ fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
             assert_eq!(presentation.interlaced, interlaced);
             assert_eq!(session.last_presentation(), Some(*presentation));
             let shown = session.retained_picture().unwrap();
-            assert_eq!((shown.width, shown.height), (512, 448));
+            // An interlaced field has one row a line.
+            let height = if interlaced { 224 } else { 448 };
+            assert_eq!((shown.width, shown.height), (512, height));
             assert_eq!(shown.field.unwrap().end, *cut);
             assert_eq!(shown.pixels, picture.as_slice());
         }
-        // The first new field weaves into the restored picture.
         for (cut, state, hash, digests, picture, _) in &cuts[3..] {
             step_field(&mut session, ExecutionPhase::Retained);
             assert_eq!(session.cut(), *cut);

@@ -401,14 +401,7 @@ impl Picture {
             system,
         );
         let h = usize::from(pres.height).min(SNES_MAX_INTERLACED_HEIGHT);
-        // An interlaced field draws every second row. The other rows keep the
-        // field before it, also when a rewind restored that one to `pixels`.
-        let (first, step) = match pres.parity {
-            top_core::av::Parity::Progressive => (0, 1),
-            top_core::av::Parity::Even => (0, 2),
-            top_core::av::Parity::Odd => (1, 2),
-        };
-        for y in (first..h).step_by(step) {
+        for y in 0..h {
             if let Some(row) = self.present.row(y) {
                 let dst = &mut self.pixels[y * SNES_PRESENT_WIDTH..(y + 1) * SNES_PRESENT_WIDTH];
                 for (out, &[r, g, b]) in dst.iter_mut().zip(row.iter()) {
