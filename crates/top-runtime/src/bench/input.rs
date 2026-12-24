@@ -22,7 +22,8 @@ use top_workbench::{InputRouter, SeatIndex};
 use crate::{
     gba_sensors::GbaSensorSample,
     input::{
-        A7800Observed, BUTTONS, Control, ControlChange, Input, InputProvider, Sticks, apply_change,
+        A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input, InputProvider,
+        Sticks, Triggers, apply_change,
     },
 };
 
@@ -39,6 +40,7 @@ pub(super) struct View {
     pub(super) console: Option<top_session::ConsoleSwitches>,
     pub(super) a7800: Option<A7800Observed>,
     pub(super) contact_pointer: bool,
+    pub(super) declared: Vec<Declared>,
 }
 
 /// What waits for one seat.
@@ -51,6 +53,7 @@ struct Feed {
     mouse: TrackballInput,
     trackball: TrackballInput,
     sticks: Sticks,
+    triggers: Triggers,
     sensors: Option<GbaSensorSample>,
 }
 
@@ -96,6 +99,10 @@ impl InputProvider for SharedFeed {
 
     fn sticks(&mut self) -> Sticks {
         self.lock().sticks
+    }
+
+    fn triggers(&mut self) -> Triggers {
+        self.lock().triggers
     }
 
     /// A control pressed and released since the last field stays pressed for
@@ -234,6 +241,7 @@ impl Controls {
             input.observe_console(view.console);
             input.observe_a7800(view.a7800);
             input.observe_contact_pointer(view.contact_pointer);
+            input.observe_declared(&view.declared);
             // The bench asks the machine itself. Nothing is refused here.
             let _ = input.latch(view.field, view.cut, view.devices, |event| {
                 events.push((index, event));
@@ -305,6 +313,7 @@ impl Controls {
 
         let (gun, mouse, trackball) = (host.gun(), host.mouse(), host.trackball());
         let (sticks, sensors) = (host.sticks(), host.gba_sensors());
+        let triggers = host.triggers();
         for ((index, seat), &first) in (0..=u8::MAX).map(SeatIndex).zip(&self.seats).zip(&first) {
             if seat.held {
                 continue;
@@ -312,11 +321,18 @@ impl Controls {
             let mut feed = seat.feed.lock();
             feed.capture = capture && matrix(seat, first);
             feed.sticks = Sticks::default();
+            feed.triggers = Triggers::default();
             for (player, port, _) in self.router.sources(index) {
                 if let (Some(slot), Some(stick)) =
                     (feed.sticks.get_mut(usize::from(port)), sticks.get(player))
                 {
                     *slot = *stick;
+                }
+                if let (Some(slot), Some(trigger)) = (
+                    feed.triggers.get_mut(usize::from(port)),
+                    triggers.get(player),
+                ) {
+                    *slot = *trigger;
                 }
             }
             if first {
@@ -375,7 +391,7 @@ fn translate(
                 }
                 Control::Gamepad(slot, button) if usize::from(slot) == player => {
                     let targets = map.apply(1 << button as u8);
-                    let targets = BUTTONS
+                    let targets = HOST_BUTTONS
                         .into_iter()
                         .filter(|&target| targets >> target as u8 & 1 != 0);
                     wanted.extend(targets.map(|target| Control::Gamepad(port, target)));

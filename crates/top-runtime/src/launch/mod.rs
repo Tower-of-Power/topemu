@@ -11,6 +11,7 @@ pub mod coleco;
 pub mod gamecom;
 pub mod gb;
 pub mod gba;
+pub mod intv;
 pub mod jag;
 pub mod lynx;
 pub mod md;

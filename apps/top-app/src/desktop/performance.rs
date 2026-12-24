@@ -27,6 +27,7 @@ enum System {
     ColecoVision,
     Atari8Bit,
     Gamecom,
+    Intellivision,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -39,6 +40,41 @@ enum System {
     PcEngine,
     Jaguar,
     Odyssey2,
+}
+
+/// The `system` of a performance recording. Tools read it from saved files.
+pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
+    match (family, disc) {
+        (Family::MegaDrive, true) => "mcd",
+        (Family::S32x, _) => "32x",
+        (Family::MegaDrive, false) => "md",
+        (Family::MasterSystem, _) => "sms",
+        (Family::GameGear, _) => "gg",
+        (Family::Sg1000, _) => "sg1000",
+        (Family::Sc3000, _) => "sc3000",
+        (Family::Atari2600, _) => "a26",
+        (Family::NeoGeoCd, _) => "ngcd",
+        (Family::NeoGeoPocket, _) => "ngp",
+        (Family::NeoGeoPocketColor, _) => "ngpc",
+        (Family::NeoGeo, _) => "neogeo",
+        (Family::GameBoy, _) => "gb",
+        (Family::GameBoyColor, _) => "gbc",
+        (Family::GameBoyAdvance, _) => "gba",
+        (Family::Atari7800, _) => "a78",
+        (Family::Snes, _) => "snes",
+        (Family::Nes, _) => "nes",
+        (Family::Fds, _) => "fds",
+        (Family::Lynx, _) => "lynx",
+        (Family::Odyssey2, _) => "odyssey2",
+        (Family::PcEngine, _) => "pce",
+        (Family::SuperGrafx, _) => "sgx",
+        (Family::Atari5200, _) => "a52",
+        (Family::ColecoVision, _) => "coleco",
+        (Family::Atari8Bit, _) => "a8",
+        (Family::Gamecom, _) => "gamecom",
+        (Family::Intellivision, _) => "intv",
+        (Family::Jaguar, _) => "jag",
+    }
 }
 
 impl System {
@@ -67,6 +103,7 @@ impl System {
                 Family::ColecoVision => Self::ColecoVision,
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Gamecom => Self::Gamecom,
+                Family::Intellivision => Self::Intellivision,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -123,6 +160,7 @@ impl System {
                 | Self::Gamecom
                 | Self::Odyssey2
                 | Self::ColecoVision
+                | Self::Intellivision
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
@@ -647,36 +685,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         } else if matches!(system, System::Tdo) {
             "tdo"
         } else {
-            match (game.family, game.cd.is_some()) {
-                (Family::MegaDrive, true) => "mcd",
-                (Family::S32x, _) => "32x",
-                (Family::MegaDrive, false) => "md",
-                (Family::MasterSystem, _) => "sms",
-                (Family::GameGear, _) => "gg",
-                (Family::Sg1000, _) => "sg1000",
-                (Family::Sc3000, _) => "sc3000",
-                (Family::Atari2600, _) => "a26",
-                (Family::NeoGeoCd, _) => "ngcd",
-                (Family::NeoGeoPocket, _) => "ngp",
-                (Family::NeoGeoPocketColor, _) => "ngpc",
-                (Family::NeoGeo, _) => "neogeo",
-                (Family::GameBoy, _) => "gb",
-                (Family::GameBoyColor, _) => "gbc",
-                (Family::GameBoyAdvance, _) => "gba",
-                (Family::Atari7800, _) => "a78",
-                (Family::Snes, _) => "snes",
-                (Family::Nes, _) => "nes",
-                (Family::Fds, _) => "fds",
-                (Family::Lynx, _) => "lynx",
-                (Family::Odyssey2, _) => "odyssey2",
-                (Family::PcEngine, _) => "pce",
-                (Family::SuperGrafx, _) => "sgx",
-                (Family::Atari5200, _) => "a52",
-                (Family::ColecoVision, _) => "coleco",
-                (Family::Atari8Bit, _) => "a8",
-                (Family::Gamecom, _) => "gamecom",
-                (Family::Jaguar, _) => "jag",
-            }
+            recording_id(game.family, game.cd.is_some())
         };
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

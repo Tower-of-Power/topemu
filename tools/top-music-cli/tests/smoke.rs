@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        // Tests share one process and may start within one clock tick.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("top-music-cli-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("top-music-cli-{}-{serial}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

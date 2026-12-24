@@ -8,8 +8,8 @@ use top_pvr2_format::param::{
 };
 use top_pvr2_format::region::{ObjectEntry, RegionEntry, vertex_words};
 use top_pvr2_format::texture::{
-    BANK_SIZE, PixelFormat, SIZE, palette4_index, palette8_index, stride_width, twiddled_index,
-    view32_to_view64, view64_to_view32,
+    BANK_SIZE, PixelFormat, SIZE, level_start, palette4_index, palette8_index, stride_width,
+    twiddled_index, view32_to_view64, view64_to_view32,
 };
 
 #[test]
@@ -53,8 +53,29 @@ fn palette_and_stride() {
     assert_eq!(palette4_index(63, 15), 1023);
     assert_eq!(palette8_index(3, 255), 1023);
     assert_eq!(stride_width(20), 640);
-    assert_eq!(PixelFormat::from_bits(5).bits_per_texel(), Some(4));
-    assert_eq!(PixelFormat::from_bits(7).bits_per_texel(), None);
+    assert_eq!(PixelFormat::from_bits(5).bits_per_texel(), 4);
+    assert_eq!(PixelFormat::from_bits(7).bits_per_texel(), 16);
+}
+
+/// The table of §3.6.2.4: byte offsets for 8-bit texels, which are also the
+/// offsets in texels of the other formats.
+#[test]
+fn mip_map_levels() {
+    let table = [
+        0x3, 0x4, 0x8, 0x18, 0x58, 0x158, 0x558, 0x1558, 0x5558, 0x1_5558, 0x5_5558,
+    ];
+    for (level, expected) in (0..).zip(table) {
+        assert_eq!(level_start(level), expected);
+    }
+    // 16-bit texels, then indices of a code book for four texels each.
+    assert_eq!(
+        [0, 1, 2, 10].map(|n| 2 * level_start(n)),
+        [6, 8, 0x10, 0xA_AAB0]
+    );
+    assert_eq!(
+        [0, 1, 2, 3, 10].map(|n| level_start(n) / 4),
+        [0, 1, 2, 6, 0x1_5556]
+    );
 }
 
 #[test]

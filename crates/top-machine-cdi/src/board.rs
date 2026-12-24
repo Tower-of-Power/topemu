@@ -19,6 +19,7 @@ use top_mcd212::{
     beam::Line,
     regs::{CSR1R_PA, Channel},
     render::LINE_PIXELS,
+    timing::CLK_PER_DOUBLE_PIXEL,
 };
 use top_scc68070::{
     Peripherals,
@@ -92,7 +93,7 @@ pub enum PointerPort {
 }
 
 /// A pointing device: what it did since the SLAVE last looked.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Pointer {
     #[id(1)]
     pub connected: bool,
@@ -108,15 +109,34 @@ pub struct Pointer {
     pub dy: i16,
 }
 
+impl Pointer {
+    /// An empty socket.
+    pub const UNPLUGGED: Self = Self {
+        connected: false,
+        button_1: false,
+        button_2: false,
+        dx: 0,
+        dy: 0,
+    };
+}
+
 /// The attenuator between the CDIC and the audio output, as the SLAVE set
 /// it. Nothing is heard yet.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Attenuator {
     #[id(1)]
     pub muted: bool,
     /// Steps left to left, left to right, right to right, right to left.
     #[id(2)]
     pub steps: [u8; 4],
+}
+
+impl Attenuator {
+    /// Open, with no attenuation.
+    pub const RESET: Self = Self {
+        muted: false,
+        steps: [0; 4],
+    };
 }
 
 /// The SLAVE and the segments it shows on the front panel.
@@ -140,7 +160,7 @@ pub(crate) struct DmaCycle {
 }
 
 /// How far each device has run, in its own periods since power on.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct Positions {
     /// Periods of the video crystal.
     #[id(1)]
@@ -158,6 +178,22 @@ pub(crate) struct Positions {
     pub(crate) poll: u64,
     #[id(7)]
     pub(crate) second: u64,
+    /// Fields started since power on, and resets, which start one too.
+    #[id(8)]
+    pub(crate) field: u64,
+}
+
+impl Positions {
+    const POWER_ON: Self = Self {
+        video: 0,
+        timer: 0,
+        serial: 0,
+        sector: 0,
+        slave: 0,
+        poll: 0,
+        second: 0,
+        field: 0,
+    };
 }
 
 /// Bus, reset and interrupt wiring.
@@ -202,7 +238,7 @@ impl Wires {
             dma_request: None,
             dma_cycle: None,
             dma_yields: false,
-            at: Positions::default(),
+            at: Positions::POWER_ON,
         }
     }
 }
@@ -263,6 +299,10 @@ pub struct ScanLine<'a> {
     /// Tick at which the line starts.
     pub tick: u64,
     pub line: Line,
+    /// Tick of the first pixel. The picture part ends with the line.
+    pub start: u64,
+    /// Ticks from one pixel to the next.
+    pub period: u64,
     /// The odd field of an interlaced picture.
     pub odd_field: bool,
     /// RGB888 from the left edge of the picture; empty in the retrace.
@@ -386,8 +426,8 @@ impl Board {
                 messages: Slave::RESET,
                 display: [0; 16],
             },
-            pointers: [Pointer::default(); 2],
-            attenuator: Attenuator::default(),
+            pointers: [Pointer::UNPLUGGED; 2],
+            attenuator: Attenuator::RESET,
             wires: Wires::power_on(),
         })
     }
@@ -460,7 +500,7 @@ impl Board {
     pub fn connect_pointer(&mut self, port: PointerPort, connected: bool) {
         self.pointers[port as usize] = Pointer {
             connected,
-            ..Pointer::default()
+            ..Pointer::UNPLUGGED
         };
     }
 
@@ -501,6 +541,27 @@ impl Board {
         ]
         .into_iter()
         .fold(u64::MAX, u64::min)
+    }
+
+    /// The chip shows the odd field of a frame.
+    pub(crate) const fn odd_field(&self) -> bool {
+        self.video.peek_status(Channel::One) & CSR1R_PA != 0
+    }
+
+    /// Tick of the next start of a field in the format of now.
+    pub(crate) fn next_field(&self) -> u64 {
+        (self.wires.at.video + u64::from(self.video.clk_to_field()))
+            * self.timebase().video_crystal()
+    }
+
+    /// Length of a line in the format of now.
+    pub(crate) const fn line_ticks(&self) -> u64 {
+        self.video.raster().clk_per_line() as u64 * self.timebase().video_crystal()
+    }
+
+    /// Tick at which the current line started.
+    pub(crate) fn line_start(&self) -> u64 {
+        self.next_line().saturating_sub(self.line_ticks())
     }
 
     fn next_line(&self) -> u64 {
@@ -576,11 +637,20 @@ impl Board {
                 |channel, address| display_byte(dram, channel, address),
                 &mut pixels,
             );
+            if line == (Line::Retrace { field_start: true }) {
+                self.wires.at.field += 1;
+            }
+            let pixels = &pixels[..shown.unwrap_or(0)];
+            let period = u64::from(CLK_PER_DOUBLE_PIXEL) * crystal;
+            let tick = self.wires.at.video * crystal;
+            let end = tick + u64::from(self.video.raster().clk_per_line()) * crystal;
             sink.line(&ScanLine {
-                tick: self.wires.at.video * crystal,
+                tick,
                 line,
-                odd_field: self.video.peek_status(Channel::One) & CSR1R_PA != 0,
-                pixels: &pixels[..shown.unwrap_or(0)],
+                start: end - pixels.len() as u64 * period,
+                period,
+                odd_field: self.odd_field(),
+                pixels,
             });
         }
     }
@@ -631,10 +701,11 @@ impl Board {
     /// at its next clock edge (note 8).
     pub fn reset(&mut self, at: u64) {
         self.video.reset();
+        self.wires.at.field += 1;
         self.cdic.reset();
         self.chip = on_chip_at_reset();
         self.slave.messages = Slave::RESET;
-        self.attenuator = Attenuator::default();
+        self.attenuator = Attenuator::RESET;
         self.wires.dma_request = None;
         self.wires.dma_cycle = None;
         self.wires.dma_yields = false;

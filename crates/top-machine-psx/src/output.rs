@@ -202,6 +202,10 @@ pub(crate) fn finish_field<'a>(system: &System<Psx>, writer: FieldWriter<'a>) ->
         interlaced,
         pal,
     } = beam.last_field();
+    if start == beam.field_start() {
+        // A reset came after it.
+        return None;
+    }
     let standard = if pal { Standard::Pal } else { Standard::Ntsc };
     let mut field = writer.finish(FieldInfo {
         index,

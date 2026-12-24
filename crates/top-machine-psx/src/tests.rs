@@ -5,6 +5,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_psx::{
     Board as Model, ConsoleProfile, ConsoleRegion, DigitalPad,
+    card::{CARD_LEN, FRAME_LEN},
     dma::{CHCR_BUSY, LIST_END, ordering_table_word, transfer_clocks},
     map::FIRMWARE_LEN,
     pad::button,
@@ -108,6 +109,11 @@ impl Program {
         }
         machine
     }
+}
+
+/// Card contents of one value.
+pub(crate) fn card_of(value: u8) -> Box<[u8; CARD_LEN]> {
+    vec![value; CARD_LEN].try_into().unwrap()
 }
 
 fn ram_word(machine: &Machine, address: usize) -> u32 {
@@ -509,4 +515,71 @@ fn time_ends_with_an_error_and_an_unchanged_machine() {
     assert!(before.0.edge >= time.horizon());
     assert_eq!(machine.step().unwrap_err(), Horizon);
     assert_eq!((machine.now(), *machine.cpu().snapshot()), before);
+}
+
+/// A frame written by a program ends up in the card, and comes out as it was.
+#[test]
+fn a_program_writes_a_card() {
+    let mut machine = Program::start().run();
+    let mut contents = card_of(0x11);
+    assert_eq!(machine.card(0), None);
+    machine.set_card(0, Some(&contents));
+    let frame: [u8; FRAME_LEN] = core::array::from_fn(|index| index as u8 ^ 0x5a);
+    let checksum = frame.iter().fold(2, |sum, byte| sum ^ byte);
+    let mut sent = vec![0x81, 0x57, 0, 0, 0, 2];
+    sent.extend(frame);
+    sent.extend([checksum, 0, 0, 0]);
+    let answers = pad_exchange(&mut machine, &sent);
+    assert_eq!(answers[..4], [0xff, 0x08, 0x5a, 0x5d]);
+    assert_eq!(answers.last(), Some(&0x47));
+    contents[2 * FRAME_LEN..3 * FRAME_LEN].copy_from_slice(&frame);
+    assert_eq!(machine.card(0), Some(&contents[..]));
+    assert_eq!(machine.card(1), None);
+
+    machine.set_card(0, None);
+    assert_eq!(machine.card(0), None);
+    assert!(
+        machine.board().card_memory[0]
+            .bytes()
+            .iter()
+            .all(|&byte| byte == 0)
+    );
+    assert_eq!(pad_exchange(&mut machine, &[0x81]), [0xff]);
+}
+
+/// Crate note 16.
+#[test]
+fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
+    let mut program = Program::start();
+    program.store(0x8000_1000, 0x1234_5678);
+    program.store(0x1f80_1074, 0x7f);
+    program.store(0x1f80_1814, 0x0300_0000);
+    let mut machine = program.run();
+    machine.set_pad(0, Some(DigitalPad::new()));
+    machine.set_card(1, Some(&card_of(7)));
+    machine.set_tray(Tray::Open);
+    machine.board_mut().video_memory.set(5, 0x7fff);
+    let before = machine.now().edge;
+    let frames = machine.take_audio().len();
+    assert!(!machine.board().gpu().display().off);
+
+    machine.reset();
+    assert_eq!(machine.now().edge, before);
+    assert_eq!(machine.cpu().pc(), 0xbfc0_0000);
+    assert!(machine.board().gpu().display().off);
+    let mask = machine.board_mut().load(0x1f80_1074, Width::Word).unwrap();
+    machine.board_mut().finish(0);
+    assert_eq!(mask, 0);
+    assert_eq!(ram_word(&machine, 0x1000), 0x1234_5678);
+    assert_eq!(machine.board().video_memory().get(5), 0x7fff);
+    assert_eq!(machine.board().front.pads()[0], Some(DigitalPad::new()));
+    assert_eq!(machine.card(1), Some(&card_of(7)[..]));
+    assert_eq!(machine.board().drive.tray(), Tray::Open);
+
+    // The program runs again, and the sound goes on where it was.
+    machine.run(20_000).unwrap();
+    assert!(!machine.board().gpu().display().off);
+    let time = machine.board().timebase();
+    let total = machine.now().edge.div_ceil(time.host_sample());
+    assert_eq!(frames as u64 + machine.take_audio().len() as u64, total);
 }

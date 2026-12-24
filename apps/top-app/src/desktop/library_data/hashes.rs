@@ -479,6 +479,9 @@ impl<'a> Saves<'a> {
             Some(Family::Odyssey2) => self
                 .states
                 .contains(&("odyssey2".to_owned(), key.to_owned())),
+            Some(Family::Intellivision) => {
+                self.states.contains(&("intv".to_owned(), key.to_owned()))
+            }
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))
             }

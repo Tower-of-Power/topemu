@@ -67,6 +67,7 @@ impl BoxAspect {
             | System::Atari8Bit
             | System::Gamecom
             | System::Odyssey2
+            | System::Intellivision
             | System::GameBoy
             | System::GameBoyColor
             | System::Gba
@@ -114,6 +115,7 @@ fn system_of(system: &str) -> Option<System> {
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
         "Game.com" | "Tiger - Game.com" => System::Gamecom,
         "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
+        "Intellivision" | "Mattel - Intellivision" => System::Intellivision,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "Game Boy Advance" | "GBA" => System::Gba,
@@ -146,7 +148,7 @@ fn system_of(system: &str) -> Option<System> {
         "SG-1000" => System::Sg1000,
         "SC-3000" => System::Sc3000,
         name => {
-            return System::ROWS.into_iter().skip(1).find(|system| {
+            return System::ROWS.iter().copied().skip(1).find(|system| {
                 let info = system.info();
                 name == info.short || name == info.label
             });
@@ -513,6 +515,7 @@ mod tests {
             System::Jaguar,
             System::JaguarCd,
             System::Gamecom,
+            System::Intellivision,
             System::All,
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
@@ -611,7 +614,7 @@ mod tests {
     /// every system's field is at least 4.5:1.
     #[test]
     fn generated_title_meets_aa_on_every_system_field() {
-        for system in System::ROWS {
+        for &system in System::ROWS {
             let design = Design::new(system.info().color, "Any title");
             let ratio = crate::theme::contrast(DARK.strong, design.top);
             assert!(ratio >= 4.5, "{system:?}: {ratio:.2}");

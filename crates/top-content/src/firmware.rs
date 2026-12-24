@@ -33,8 +33,9 @@
 //! ```text
 //! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
 //!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
-//!             GamecomInternal, GamecomSystem
-//!             Odyssey2Firmware, C52Firmware, Odyssey2Characters
+//!             GamecomInternal, GamecomSystem,
+//!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
+//!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -320,6 +321,7 @@ pub mod gamecom;
 pub mod gb;
 pub mod gba;
 pub mod images;
+pub mod intv;
 pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
@@ -376,6 +378,14 @@ pub enum Slot {
     C52Firmware,
     /// Character ROM inside the video chip of all four consoles.
     Odyssey2Characters,
+    /// The Executive of the first Intellivision.
+    IntvExec,
+    /// The Executive of the Sears model.
+    IntvSearsExec,
+    /// The Executive of the Intellivision II, with its extension.
+    IntvTwoExec,
+    /// The graphics ROM, the same in every model.
+    IntvGrom,
 }
 
 impl Slot {
@@ -389,7 +399,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: &'static [Self] = &[
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -418,6 +428,10 @@ impl Slot {
         Self::Odyssey2Firmware,
         Self::C52Firmware,
         Self::Odyssey2Characters,
+        Self::IntvExec,
+        Self::IntvSearsExec,
+        Self::IntvTwoExec,
+        Self::IntvGrom,
     ];
 
     #[must_use]
@@ -452,6 +466,10 @@ impl Slot {
             Self::Odyssey2Firmware => "odyssey2-firmware",
             Self::C52Firmware => "odyssey2-c52-firmware",
             Self::Odyssey2Characters => "odyssey2-characters",
+            Self::IntvExec => "intv-exec",
+            Self::IntvSearsExec => "intv-exec-sears",
+            Self::IntvTwoExec => "intv-exec-2",
+            Self::IntvGrom => "intv-grom",
         }
     }
 
@@ -465,7 +483,12 @@ impl Slot {
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::GbaBios => gba::BIOS_LEN,
-            Self::Tmss | Self::MarsMaster | Self::Svp | Self::A5200Stock | Self::A5200Open => 2048,
+            Self::Tmss
+            | Self::MarsMaster
+            | Self::Svp
+            | Self::A5200Stock
+            | Self::A5200Open
+            | Self::IntvGrom => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
@@ -479,6 +502,8 @@ impl Slot {
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
+            Self::IntvExec | Self::IntvSearsExec => 0x2000,
+            Self::IntvTwoExec => 0x2200,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -974,6 +999,7 @@ impl Dump {
             .or_else(|| a8::identify(size, &hash))
             .or_else(|| gamecom::identify(size, &hash))
             .or_else(|| odyssey2::identify(size, &hash))
+            .or_else(|| intv::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1005,6 +1031,10 @@ impl Dump {
                     | Slot::ColecoBios
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
+                    | Slot::IntvExec
+                    | Slot::IntvSearsExec
+                    | Slot::IntvTwoExec
+                    | Slot::IntvGrom
             ))
             && self.known.is_none()
         {
@@ -1168,6 +1198,10 @@ impl Folder {
                                 | Slot::A5200Open
                                 | Slot::GamecomInternal
                                 | Slot::GamecomSystem
+                                | Slot::IntvExec
+                                | Slot::IntvSearsExec
+                                | Slot::IntvTwoExec
+                                | Slot::IntvGrom
                         ),
                     |known| {
                         known.slot == slot

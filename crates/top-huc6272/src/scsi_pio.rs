@@ -3,13 +3,10 @@
 //! PIO uses software-driven ACK. Pseudo-DMA adds a byte latch and DRQ, with
 //! a ten-V810-clock pump. Reset hold and physical edge timing are U-1732.
 
+use top_scsi::bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget};
 use top_state::pod_struct;
 
-use crate::{
-    King, KramClient,
-    bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget},
-    king::CLOCKS_PER_DOT,
-};
+use crate::{King, KramClient, king::CLOCKS_PER_DOT};
 
 /// V810 clocks between pseudo-DMA pump edges, measured from KING reset.
 pub const SCSI_PUMP_CLOCKS: u16 = 10;

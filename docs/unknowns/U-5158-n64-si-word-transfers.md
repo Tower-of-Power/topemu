@@ -11,7 +11,7 @@ filed_from: "[Nintendo 64 board specification](../../crates/top-n64/src/lib.rs)"
 
 ## What is known
 
-The *Serial Interface* page of the N64brew wiki (revision 5663) lists two registers for 4-byte transfers next to the two for 64 bytes. It states neither which PIF RAM word they move nor what any of the four registers reads, nor whether the memory address advances.
+The *Serial Interface* page of the N64brew wiki (revision 5663) lists two registers for 4-byte transfers next to the two for 64 bytes. It states neither which PIF RAM word they move nor what any of the four registers reads. Of the memory address it says that it is updated during a transfer from the PIF and points to the last word written at the end. It does not say so for the other direction, and no test confirms it.
 
 ## Current code path
 

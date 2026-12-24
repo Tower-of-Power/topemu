@@ -78,6 +78,10 @@ const fn pad_control(button: input::Button) -> PadControl {
         }
         input::Button::L => PadControl::LeftShoulder,
         input::Button::R => PadControl::RightShoulder,
+        input::Button::L2 => PadControl::LeftTrigger,
+        input::Button::R2 => PadControl::RightTrigger,
+        input::Button::L3 => PadControl::LeftStick,
+        input::Button::R3 => PadControl::RightStick,
     }
 }
 
@@ -283,6 +287,16 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
     family.map_or(Layout::MegaDrive, input_layout)
 }
 
+/// Whether a family has button rows here. One born after ADR-0064 has none:
+/// its session declares its devices, and the runtime binds them (ADR-0065).
+/// Until the pages of declared controls come, nothing here shows or edits them.
+pub(super) const fn has_layout(family: top_content::Family) -> bool {
+    !matches!(
+        family,
+        top_content::Family::Intellivision | top_content::Family::ColecoVision
+    )
+}
+
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x
@@ -292,7 +306,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        top_content::Family::Gamecom => Layout::Gamecom,
+        // Borrowed: the Intellivision has no layout of its own ([`has_layout`]).
+        top_content::Family::Gamecom | top_content::Family::Intellivision => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -311,12 +326,6 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
     }
-}
-
-/// Whether the console waits for the declared controls of ADR-0065. Its layout
-/// is only a stand-in, and no binding of that layout belongs to it.
-fn takes_no_input(game: &super::Running) -> bool {
-    game.family == top_content::Family::ColecoVision && game.hosted.is_none()
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -719,7 +728,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Give controller `slot` to the player on `port`; the player who had
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
-        if self.selection_takes_no_input() {
+        if self.selection_has_stand_in_layout() {
             return t!("controls-assign-no-rows", player = player_title(port));
         }
         let layout = self.selected_layout();
@@ -785,12 +794,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running game's input layout, and the binding layer the living
     /// room's quick menu edits: the game's own when it keeps bindings of
     /// its own in that layout, else every game's.
-    /// `None` for a console without input.
     fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
-        let game = self.game.as_ref()?;
-        if takes_no_input(game) {
-            return None;
-        }
+        let game = self.game.as_ref().filter(|game| game.has_layout())?;
         let key = &game.key;
         let layout = if game.hosted.is_some() {
             Layout::Libretro
@@ -980,7 +985,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return None;
         }
-        if key.starts_with("neogeo-") {
+        if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
         }
         if crate::launch::tdo::game_key(key) {
@@ -1032,10 +1037,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .or_else(|| self.settings_window.selected_system())
     }
 
-    /// Whether the settings in front are for a console that waits for the
-    /// declared controls of ADR-0065. Its page is empty, and nothing asked of
-    /// it may reach the bindings of the stand-in layout.
-    fn selection_takes_no_input(&self) -> bool {
+    /// Whether the settings in front are for a console with a stand-in layout.
+    /// Until the pages of declared controls come (ADR-0065), its page is empty,
+    /// and nothing asked of it may reach the bindings of that layout.
+    fn selection_has_stand_in_layout(&self) -> bool {
         self.selected_settings_system() == Some(System::ColecoVision)
             && self.selected_layout() != Layout::Libretro
     }
@@ -1133,7 +1138,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn controls_page(&self) -> ControlsPage {
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();
-        if self.selection_takes_no_input() {
+        if self.selection_has_stand_in_layout() {
             return ControlsPage::default();
         }
         let layout = self.selected_layout();
@@ -1242,6 +1247,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
+        if selected_system == Some(System::Intellivision) && layout != Layout::Libretro {
+            page.ports.clear();
+            return page;
+        }
         if tdo {
             let devices =
                 crate::launch::tdo::ports(&self.config.settings, game.unwrap_or_default());
@@ -1519,9 +1528,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn live_bindings(&self) -> Vec<input::Binding> {
         let base = self.base_bindings();
         let Some(game) = &self.game else { return base };
-        if takes_no_input(game) {
-            return Vec::new();
-        }
         let status = game.core.runtime.status();
         let discrete = matches!(
             game.family,
@@ -1546,6 +1552,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn base_bindings(&self) -> Vec<input::Binding> {
+        if self.game.as_ref().is_some_and(|game| !game.has_layout()) {
+            return Vec::new();
+        }
         let game = self.game.as_ref().map(|game| game.key.as_str());
         let mut bindings = self.binding_layer(self.live_layout(), game);
         // A Game Boy game on a GBA keeps its own controls and takes `L` and
@@ -1585,7 +1594,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (Q74). In a game's settings the change becomes that game's override.
     pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
         self.controls_conflict = None;
-        if self.selection_takes_no_input() {
+        if self.selection_has_stand_in_layout() {
             self.finish_controls_capture("Nothing changed.");
             return;
         }
@@ -1745,7 +1754,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn binding_edit(&mut self, edit: BindingEdit) {
-        if self.selection_takes_no_input() {
+        if self.selection_has_stand_in_layout() {
             return;
         }
         let game = self.controls_game().map(str::to_owned);

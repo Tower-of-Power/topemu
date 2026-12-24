@@ -7,7 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::PcfxBoard;
+use top_content::{PcfxBoard, firmware::intv};
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
@@ -908,7 +908,7 @@ impl PacSlot {
 }
 
 fn slot(key: &str) -> Option<Slot> {
-    Slot::ALL.into_iter().find(|slot| slot.key() == key)
+    Slot::ALL.iter().copied().find(|slot| slot.key() == key)
 }
 
 pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) -> bool {
@@ -999,6 +999,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Odyssey2 => key.starts_with("odyssey2-"),
+        System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1094,6 +1095,22 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Odyssey² / Videopac character ROM",
             "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
         ),
+        Slot::IntvExec => (
+            "Intellivision Executive ROM",
+            "Needed to run games on the Intellivision.",
+        ),
+        Slot::IntvSearsExec => (
+            "Sears Executive ROM",
+            "Needed to run games on the Sears Super Video Arcade.",
+        ),
+        Slot::IntvTwoExec => (
+            "Intellivision II Executive ROM",
+            "Needed to run games on the Intellivision II.",
+        ),
+        Slot::IntvGrom => (
+            "Intellivision graphics ROM",
+            "Needed to run games on every Intellivision model.",
+        ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",
@@ -1132,7 +1149,7 @@ fn file_label(dump: &Dump) -> String {
 }
 
 #[cfg(test)]
-fn page(config: &Config, default_folder: &Path) -> BiosPage {
+pub(crate) fn page(config: &Config, default_folder: &Path) -> BiosPage {
     snapshot(config, default_folder)
 }
 
@@ -1161,7 +1178,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
 
 /// Slots listed on the BIOS page, in row order.
 fn page_slots() -> impl Iterator<Item = Slot> {
-    Slot::ALL.into_iter().filter(|slot| !slot.is_a8())
+    Slot::ALL.iter().copied().filter(|slot| !slot.is_a8())
 }
 
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.

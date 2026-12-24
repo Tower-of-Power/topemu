@@ -478,10 +478,10 @@ fn edit_every_binding(app: &mut Desktop) {
     app.binding_edit(BindingEdit::Reset(1));
 }
 
-/// The `ColecoVision` borrows a layout until its own controls exist. None of
-/// that layout's bindings is shown or written for it.
+/// The `ColecoVision` borrows a layout until the pages of declared controls
+/// exist. None of that layout's bindings is shown, read or written for it.
 #[test]
-fn a_console_without_input_never_touches_the_bindings_of_its_stand_in_layout() {
+fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("controls-no-input");
     let mut app = flow_running(&scratch, b'N');
@@ -505,7 +505,9 @@ fn a_console_without_input_never_touches_the_bindings_of_its_stand_in_layout() {
     };
     let before = app.config.settings.clone();
 
-    app.game.as_mut().unwrap().family = top_content::Family::ColecoVision;
+    let game = app.game.as_mut().unwrap();
+    game.family = top_content::Family::ColecoVision;
+    game.hardware_family = game.family;
     open(&mut app, System::ColecoVision);
     assert_eq!(app.selected_settings_system(), Some(System::ColecoVision));
     let page = app.controls_page();
@@ -517,7 +519,9 @@ fn a_console_without_input_never_touches_the_bindings_of_its_stand_in_layout() {
     assert!(app.config.settings == before);
 
     // The same edits do write for a console that has the layout.
-    app.game.as_mut().unwrap().family = top_content::Family::MegaDrive;
+    let game = app.game.as_mut().unwrap();
+    game.family = top_content::Family::MegaDrive;
+    game.hardware_family = game.family;
     open(&mut app, System::MegaDrive);
     assert_eq!(app.living_room_players().len(), 2);
     edit_every_binding(&mut app);

@@ -93,6 +93,13 @@ behaviour epoch goes up. The grid stays.
    chunk `V810`. The board has no bus receipt: at a cut no beat is open,
    because the machine answers a request in the step that makes it.
 
+   *Note, 2026-12-24:* path `[8, 0, 0, 0]` holds the sound path in the chunk
+   `VBAV`, and a memory with the columns lit so far in the open eye window. The
+   behaviour epoch stays 1: no released build could write a Virtual Boy state,
+   because no session or desktop entry existed. A state file of the first merge
+   has no field for the sound projection, and the loader refuses it with a typed
+   identity error.
+
 ### 4. Picture
 
 1. **Pixel code.** Bits 0–13 are the time the LED is lit in this display frame,
@@ -137,6 +144,9 @@ behaviour epoch goes up. The grid stays.
    lock file and the facade. No layout on paths 0 to 7 depends on the frame
    contract. The outputs and the chunk on `[8, 0, 0, 0]` come after step 3 of
    ADR-0063. No packed picture exists in between.
+
+   *Note, 2026-12-24:* step 3 of ADR-0063 is merged, and the machine delivers
+   both views through `FrameSink::view_span`.
 4. **Column order.** The chip reports a column when the display lights it. The
    adapter collects one view and delivers it as 224 rows, stamped at the end of
    that eye's window: 8 ms and 18 ms into the frame. Column times stay available
@@ -188,8 +198,9 @@ between. The result must be the same as with single clocks. `top-vip` and
 - one Exact profile
 - power on, reset, run, stop, save and restore
 
-*Note, 2026-12-24:* the views and the sound samples come with the second step
-(§4.3). The first merge has the rest.
+*Note, 2026-12-24:* the views and the sound samples came with the second step
+(§4.3). The first merge had the rest. Sound leaves the kernel at 48 kHz, after
+the high-pass filter of the output stage (U-4132).
 
 M1 is checked with programs written for this project. There is no firmware to
 supply.
@@ -246,8 +257,6 @@ supply.
 
 ## Unverified and open questions
 
-- The kernel side has no picture and no sound yet (§4.3), so nothing in §4 has
-  run inside the kernel.
 - No console software has run on this machine, and nothing has been compared
   with a console.
 - Hardware questions that can change behaviour:

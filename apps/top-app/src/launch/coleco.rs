@@ -23,10 +23,10 @@ use crate::{
 };
 
 /// What this console answers where a controller layout is asked for. It has
-/// none: its controls are declared by the session (ADR-0065), and the desktop
-/// reads no input for it until that ADR's step 3. This function ends with
-/// `Layout::Declared` (ADR-0064 step 5). Until then the callers keep the
-/// bindings of this layout from being shown or written for the console.
+/// none: its session declares its controls and keys, and the runtime binds
+/// them (ADR-0065, ADR-0067). This function ends with `Layout::Declared`
+/// (ADR-0064 step 5). Until then the callers keep the bindings of this layout
+/// from being shown, read or written for the console.
 pub(crate) const fn stand_in_layout() -> top_runtime::input::Layout {
     top_runtime::input::Layout::MegaDrive
 }

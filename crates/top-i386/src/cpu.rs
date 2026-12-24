@@ -234,6 +234,12 @@ impl Cpu {
         self.nmi = true;
     }
 
+    /// Let clocks pass between two steps, while the processor waits for an
+    /// interrupt. The end of its last bus cycle and of its decoding move away.
+    pub fn rest(&mut self, clocks: u32) {
+        self.queue.rest(clocks);
+    }
+
     /// Deliver the first pending event or run one instruction. `interrupt` is
     /// the level of the maskable interrupt input.
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {

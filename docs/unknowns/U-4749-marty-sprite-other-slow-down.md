@@ -3,7 +3,7 @@ system: marty
 component: "Sprite"
 question: "Do the low memory windows, DMA and the fetch of the layers hold the sprite engine back, and by how much?"
 impact: low
-impact_note: "the end of a long sprite transfer is up to a few percent early"
+impact_note: "the end of a long sprite transfer is up to a few percent early or late"
 filed_from: "[#3779](https://github.com/Tower-of-Power/topemu/issues/3779)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -17,4 +17,4 @@ filed_from: "[#3779](https://github.com/Tower-of-Power/topemu/issues/3779)"
 
 **How it could be settled** — The test of the processor loads, with loops on the low windows and with a DMA transfer into video memory, and limits for the display modes.
 
-**Current implementation choice** — Only processor cycles on the linear windows of video memory and on sprite memory count. The low windows and DMA cost nothing, as in Geartowns; the delay of the layers is not there yet. See `crates/top-marty/src/sprite.rs`.
+**Current implementation choice** — As in Geartowns: processor cycles on the linear windows of video memory and on sprite memory count, and so does each byte that the layers fetch, at the end of its line. The low windows and DMA cost nothing. Still open are those two, and the cost of the fetch in each display mode, which rests on that one fit. See `crates/top-marty/src/sprite.rs` and `Crtc::next_fetch` in `crates/top-marty/src/video/crtc.rs`.

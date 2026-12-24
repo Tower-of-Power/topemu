@@ -11,6 +11,13 @@ const MODE_240_OR_480: u8 = 1 << 2;
 const MODE_24_BIT: u8 = 1 << 4;
 const MODE_INTERLACE: u8 = 1 << 5;
 
+/// A part of a 15-bit colour at the 24-bit output (note 25). U-4526 can
+/// change this rule, and nothing else knows it.
+#[must_use]
+pub const fn widen(part: u8) -> u8 {
+    part << 3
+}
+
 impl Display {
     /// Whether a field shows every second line of a picture of 480.
     #[must_use]
@@ -64,7 +71,7 @@ impl Display {
                 }
             } else {
                 let value = half(dot);
-                [value, value >> 5, value >> 10].map(|part| (part as u8 & 0x1f) << 3)
+                [value, value >> 5, value >> 10].map(|part| widen(part as u8 & 0x1f))
             }
         })
     }

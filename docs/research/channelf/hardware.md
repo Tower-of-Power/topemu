@@ -236,7 +236,7 @@ Proposed: MAME as the reference, `ChannelFHawk` as the comparison, with the sche
 
 ## Open questions
 
-The references were read on 2026-12-24 [EMU]. What they add is noted in each row; the unknown files hold the details.
+The references were read on 2026-12-24 [EMU]. What they add is noted in each row; the unknown files hold the details. A program of ours ran on both sides with the same result: [oracle.md](oracle.md).
 
 | # | Question | Would be settled by |
 |---|---|---|

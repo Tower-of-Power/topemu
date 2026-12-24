@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use top_content::{MemberId, Source};
+use top_content::{Locator, MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -785,10 +785,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         let mut options = RuntimeOptions {
-            // The pad events of the other layouts are not this console's: its
-            // input waits for the declared controls of ADR-0065.
-            input: (staged.is_libretro() || staged.family != top_content::Family::ColecoVision)
-                .then_some(input),
+            input: Some(input),
             audio: audio_config,
             playback: playback::config(&self.config.settings),
             meganet_server: self
@@ -824,7 +821,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
+        let played =
+            (!launch::jag::game_key(&running.key)).then(|| Locator::from(running.source.clone()));
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();

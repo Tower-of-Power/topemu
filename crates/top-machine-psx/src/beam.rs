@@ -148,6 +148,22 @@ impl Beam {
         }
     }
 
+    /// The beam after a reset at tick `now`. The field that was cut short does
+    /// not count, and the one that ended last is forgotten.
+    pub(crate) fn restarted(&self, now: u64, time: PsxTimebase, display: &Display) -> Self {
+        let fresh = Self::new(time, display);
+        let present = FieldFacts {
+            start: now,
+            ..fresh.present
+        };
+        Self {
+            fields: self.fields,
+            present,
+            last: present,
+            ..fresh
+        }
+    }
+
     /// Ticks since the start of the line.
     pub(crate) const fn into(&self) -> u64 {
         self.into

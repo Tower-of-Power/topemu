@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saved state of the board: one scalar instance per unit on the paths of
-//! ADR-0054 §3. The processor's instance goes between the board's and the
-//! on-chip devices' when it is on main.
+//! Saved state: one scalar instance per unit on the paths of ADR-0054 §3.
+//! The processor's goes between the board's and the on-chip devices'.
 
 use top_bus::RecordPhase;
 use top_cdi::slave::{POINTER_MAX_X, POINTER_MAX_Y};
 use top_cdic::Cdic;
 use top_m48t08::M48t08;
+use top_m68000::{Config as CpuConfig, Cpu, Profile, Scalars as CpuScalars};
 use top_mcd212::{Mcd212, Mcd212State};
 use top_scc68070::Peripherals;
 use top_state::{
-    MemBlock, Pod, StateError, Stateful,
+    MemBlock, Pod, Put, StateError, Stateful,
     file::{self, Schema, Visitor},
+    scalar_hash,
 };
 use top_time::{CdiTimebase, DomainId, Time};
 
-use crate::board::{
-    self, Attenuator, BOARD_PATH, Board, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit, Target,
-    Wires,
+use crate::{
+    MACHINE_TAG,
+    board::{
+        self, Attenuator, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit,
+        Target, Wires,
+    },
+    machine::{Machine, POSITIONAL_REVISION, Parameters, REGISTERS, processor},
 };
 
+const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const ON_CHIP_PATH: [u8; 4] = [1, 1, 0, 0];
 const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 const DISC_PATH: [u8; 4] = [3, 0, 0, 0];
@@ -32,7 +38,7 @@ const AUDIO_PATH: [u8; 4] = [7, 0, 0, 0];
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardScalars {
     #[id(1)]
-    wires: Wires,
+    pub(crate) wires: Wires,
     #[id(2)]
     on_chip: Peripherals,
     #[id(3)]
@@ -52,8 +58,9 @@ pub struct BoardScalars {
 }
 
 macro_rules! instances {
-    ($visit:ident) => {
-        $visit!(wires, BOARD_PATH, *b"CIBD", 1);
+    ($visit:ident $(, $processor:expr)?) => {
+        $visit!(wires, BOARD_PATH, *b"CIBD", 2);
+        $($processor;)?
         $visit!(on_chip, ON_CHIP_PATH, *b"CICH", 1);
         $visit!(video, VIDEO_PATH, Mcd212::CHUNK, Mcd212::VERSION);
         $visit!(disc, DISC_PATH, Cdic::CHUNK, Cdic::VERSION);
@@ -68,6 +75,52 @@ macro_rules! instances {
 /// Periods that are over before an exclusive cut.
 const fn passed(cut: u64, period: u64) -> u64 {
     cut.saturating_sub(1) / period
+}
+
+fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
+    let clock = grid.processor_clock();
+    let at = &wires.at;
+    // The grids run by themselves; the other devices may lag behind.
+    let positions = at.timer == passed(cut, grid.timer_tick())
+        && at.sector == passed(cut, CdiTimebase::DISC_SECTOR)
+        && at.poll == passed(cut, POLL_PERIOD)
+        && at.second == passed(cut, CdiTimebase::TICKS_PER_SECOND)
+        && at.video <= passed(cut, grid.video_crystal())
+        // The number has room to grow.
+        && at.field <= u64::MAX / 2
+        && at.serial <= passed(cut, clock)
+        && at.slave <= passed(cut, SLAVE_PERIOD);
+    let record = &wires.transaction;
+    let due = |end: Option<u64>| end.is_none_or(|end| end >= cut && end % clock == 0);
+    let cycle = record.is_valid()
+        && match record.phase() {
+            RecordPhase::Idle => true,
+            RecordPhase::Posted => wires.dma_cycle.is_some(),
+            RecordPhase::Granted => {
+                Target::from_id(record.target()).is_some()
+                    && due(record.pending_effect())
+                    && wires.dma_cycle.is_none()
+                    && !wires.locked
+            }
+            // The processor takes a result on the tick it appears.
+            RecordPhase::Effected => false,
+        };
+    let reset = &wires.reset;
+    let release = match wires.release {
+        Some(release) => {
+            reset.level == 1 && reset.released.is_none() && release >= cut && due(Some(release))
+        }
+        None => reset.level == 0,
+    };
+    positions
+        && cycle
+        && release
+        && reset.since % clock == 0
+        && wires.ipl.level <= 7
+        && wires.ipl.since <= cut
+        && wires
+            .dma_cycle
+            .is_none_or(|cycle| due(cycle.end) && wires.dma_request.is_some())
 }
 
 impl Board {
@@ -103,34 +156,18 @@ impl Board {
         self.attenuator = s.audio;
     }
 
-    /// Whether this board can hold these scalars at an exclusive cut.
+    /// Whether a board can hold these scalars at some cut.
     ///
     /// # Errors
     ///
-    /// Refuses values that no run of this board reaches.
-    pub fn validate_cut(&self, s: &BoardScalars, cut: Time) -> Result<(), StateError> {
+    /// Refuses values that no unit of the board reaches.
+    pub fn validate(s: &BoardScalars) -> Result<(), StateError> {
         Mcd212::validate(&s.video, &())?;
         Cdic::validate(&s.disc, &())?;
         M48t08::validate(&s.battery, &())?;
-        if cut.domain != DomainId::Cdi || !self.timebase().is_live(cut) {
-            return Err(StateError::InvalidScalar);
-        }
-        // An event before the cut would never come.
-        let grid = self.timebase();
-        let at = &s.wires.at;
-        let mut video = Mcd212::new();
-        video.load_scalars(&s.video);
-        let wires = self.wires_valid(&s.wires, cut.edge)
-            && board::next_line(grid, &video, at.video) >= cut.edge
-            && board::next_serial(grid, &s.on_chip, at.serial).is_none_or(|at| at >= cut.edge)
-            && board::next_answer(&s.slave.messages, at.slave).is_none_or(|at| at >= cut.edge);
         let (x, y) = s.slave.messages.pointer();
-        let idle = |pointer: &Pointer| pointer.connected || *pointer == Pointer::default();
-        if wires
-            && x <= POINTER_MAX_X
-            && y <= POINTER_MAX_Y
-            && idle(&s.pointer_one)
-            && idle(&s.pointer_two)
+        let idle = |pointer: &Pointer| pointer.connected || *pointer == Pointer::UNPLUGGED;
+        if x <= POINTER_MAX_X && y <= POINTER_MAX_Y && idle(&s.pointer_one) && idle(&s.pointer_two)
         {
             Ok(())
         } else {
@@ -138,49 +175,31 @@ impl Board {
         }
     }
 
-    fn wires_valid(&self, wires: &Wires, cut: u64) -> bool {
-        let grid = self.timebase();
-        let clock = grid.processor_clock();
-        let at = &wires.at;
-        // The grids run by themselves; the other devices may lag behind.
-        let positions = at.timer == passed(cut, grid.timer_tick())
-            && at.sector == passed(cut, CdiTimebase::DISC_SECTOR)
-            && at.poll == passed(cut, POLL_PERIOD)
-            && at.second == passed(cut, CdiTimebase::TICKS_PER_SECOND)
-            && at.video <= passed(cut, grid.video_crystal())
-            && at.serial <= passed(cut, clock)
-            && at.slave <= passed(cut, SLAVE_PERIOD);
-        let record = &wires.transaction;
-        let due = |end: Option<u64>| end.is_none_or(|end| end >= cut && end % clock == 0);
-        let cycle = record.is_valid()
-            && match record.phase() {
-                RecordPhase::Idle => true,
-                RecordPhase::Posted => wires.dma_cycle.is_some(),
-                RecordPhase::Granted => {
-                    Target::from_id(record.target()).is_some()
-                        && due(record.pending_effect())
-                        && wires.dma_cycle.is_none()
-                        && !wires.locked
-                }
-                // The processor takes a result on the tick it appears.
-                RecordPhase::Effected => false,
-            };
-        let reset = &wires.reset;
-        let release = match wires.release {
-            Some(release) => {
-                reset.level == 1 && reset.released.is_none() && release >= cut && due(Some(release))
-            }
-            None => reset.level == 0,
-        };
-        positions
-            && cycle
-            && release
-            && reset.since % clock == 0
-            && wires.ipl.level <= 7
-            && wires.ipl.since <= cut
-            && wires
-                .dma_cycle
-                .is_none_or(|cycle| due(cycle.end) && wires.dma_request.is_some())
+    /// Whether a board of this configuration can hold these scalars at an
+    /// exclusive cut.
+    ///
+    /// # Errors
+    ///
+    /// Refuses values that no run of the board reaches.
+    pub fn validate_cut(config: Config, s: &BoardScalars, cut: Time) -> Result<(), StateError> {
+        Self::validate(s)?;
+        let grid = CdiTimebase::new(config.standard);
+        if cut.domain != DomainId::Cdi || !grid.is_live(cut) {
+            return Err(StateError::InvalidScalar);
+        }
+        // An event before the cut would never come.
+        let at = &s.wires.at;
+        let mut video = Mcd212::new();
+        video.load_scalars(&s.video);
+        let valid = wires_valid(grid, &s.wires, cut.edge)
+            && board::next_line(grid, &video, at.video) >= cut.edge
+            && board::next_serial(grid, &s.on_chip, at.serial).is_none_or(|at| at >= cut.edge)
+            && board::next_answer(&s.slave.messages, at.slave).is_none_or(|at| at >= cut.edge);
+        if valid {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
     }
 
     /// Gives each instance to a state file visitor, in path order.
@@ -217,5 +236,139 @@ impl Board {
         self.dram.iter_mut().for_each(&mut f);
         self.cdic.blocks_mut(&mut f);
         self.battery.blocks_mut(&mut f);
+    }
+}
+
+/// Every scalar of a machine.
+#[derive(Clone, Copy, Eq, PartialEq, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    pub board: BoardScalars,
+    #[id(2)]
+    pub processor: CpuScalars,
+}
+
+impl<P: Profile> Machine<P>
+where
+    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
+{
+    #[must_use]
+    pub fn scalars(&self) -> Scalars {
+        let mut processor = Cpu::<P>::scalar_seed(REGISTERS, 0);
+        self.cpu.save_scalars(&mut processor);
+        Scalars {
+            board: self.board.scalars(),
+            processor,
+        }
+    }
+}
+
+/// Whether the processor and the board agree about the bus and the reset. A
+/// processor that runs and is late for its next step is not refused: its
+/// scalars do not say from outside whether it sleeps.
+fn processor_valid<P: Profile>(s: &Scalars, config: Config, cut: u64) -> Result<bool, StateError> {
+    let Wires {
+        transaction,
+        reset,
+        locked,
+        ..
+    } = &s.board.wires;
+    // It takes an edge of the reset line on the tick of the edge.
+    let to_come = u64::from(reset.level != 0 && reset.since >= cut);
+    let Some(taken) = reset.edge_id.checked_sub(to_come) else {
+        return Ok(false);
+    };
+    Cpu::<P>::validate_transaction(&s.processor, processor(config), transaction, taken)?;
+    // The board locks the bus from the end of the read to the start of the
+    // write, the processor from the start of the read.
+    let holds = Cpu::<P>::holds_bus_lock(&s.processor, transaction)
+        && transaction.phase() != RecordPhase::Granted;
+    Ok(holds == *locked)
+}
+
+impl<P: Profile> Stateful for Machine<P>
+where
+    Cpu<P>: Stateful<Scalars = CpuScalars, Config = CpuConfig>,
+{
+    type Scalars = Scalars;
+    type Config = Parameters;
+
+    const CHUNK: [u8; 4] = *b"CIBD";
+    const VERSION: u16 = 2;
+
+    fn config(&self) -> &Parameters {
+        &self.params
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &Self::Scalars) {
+        self.board.load_scalars(&s.board);
+        self.cpu.load_scalars(&s.processor);
+    }
+
+    fn validate(s: &Self::Scalars, params: &Parameters) -> Result<(), StateError> {
+        Board::validate(&s.board)?;
+        Cpu::<P>::validate(&s.processor, &processor(params.config))
+    }
+
+    fn validate_cut(s: &Self::Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, params)?;
+        Board::validate_cut(params.config, &s.board, cut)?;
+        if processor_valid::<P>(s, params.config, cut.edge)? {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+        self.board.blocks(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        self.board.blocks_mut(f);
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        fn describe<T: Pod, W: Put>(_: fn(&BoardScalars) -> &T, w: &mut W) {
+            T::describe(w);
+        }
+        macro_rules! describe {
+            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
+                w.put(&$path);
+                w.put(&$tag);
+                u16::put(&$version, w);
+                describe(|s| &s.$field, w);
+            };
+        }
+        instances!(
+            describe,
+            top_state::describe_instance::<Cpu<P>, W>(CPU_PATH, w)
+        );
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        w.put(&MACHINE_TAG);
+        POSITIONAL_REVISION.put(w);
+        Self::describe_instances(w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
+        macro_rules! hash {
+            ($field:ident, $path:expr, $tag:expr, $version:expr) => {
+                f($path, $tag, scalar_hash($path, $tag, &s.board.$field));
+            };
+        }
+        instances!(
+            hash,
+            f(
+                CPU_PATH,
+                Cpu::<P>::CHUNK,
+                scalar_hash(CPU_PATH, Cpu::<P>::CHUNK, &s.processor)
+            )
+        );
     }
 }

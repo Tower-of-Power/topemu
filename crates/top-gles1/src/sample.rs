@@ -25,6 +25,16 @@ impl Lod {
     const fn nearest(self) -> i64 {
         (self.0 - Self::HALF + Self::ONE - 1) >> 48
     }
+
+    /// From the square of the scale factor.
+    pub(crate) fn from_square(square: Wide) -> Self {
+        if Wide::ZERO.is_below(square) {
+            // log2 of the root is half the logarithm.
+            Self(square.log2_q48() >> 1)
+        } else {
+            Self(i64::MIN)
+        }
+    }
 }
 
 /// A texture made ready for one draw.
@@ -98,6 +108,12 @@ impl<'a> Sampler<'a> {
         self.levels[0].base
     }
 
+    /// Width and height of level 0.
+    pub(crate) fn size(&self) -> [Wide; 2] {
+        let base = self.levels[0];
+        [base.width, base.height].map(|size| Wide::from_int(i64::try_from(size).unwrap_or(1)))
+    }
+
     /// The level of detail of `unit` at a fragment of a polygon (equation 3.14).
     #[must_use]
     pub fn lod(
@@ -107,19 +123,37 @@ impl<'a> Sampler<'a> {
         steps: &[[i128; 3]; 2],
         unit: usize,
     ) -> Lod {
-        let size = [self.levels[0].width, self.levels[0].height]
-            .map(|size| Wide::from_int(i64::try_from(size).unwrap_or(1)));
-        let [x, y] = interpolator.slopes(weights, steps, unit).map(|[s, t]| {
+        let [x, y] = self.scales(interpolator, weights, steps, unit);
+        Lod::from_square(if x.is_below(y) { y } else { x })
+    }
+
+    /// The level of detail of `unit` at a fragment of a line (equation 3.15). The coordinates
+    /// change only along the line, so the two squares add up to that of the change along it.
+    #[must_use]
+    pub fn line_lod(
+        &self,
+        interpolator: &Interpolator,
+        weights: [i128; 3],
+        steps: &[[i128; 3]; 2],
+        unit: usize,
+    ) -> Lod {
+        let [x, y] = self.scales(interpolator, weights, steps, unit);
+        Lod::from_square(x.plus(y))
+    }
+
+    /// The squares of how many texels go by from one pixel to the next, along x and along y.
+    fn scales(
+        &self,
+        interpolator: &Interpolator,
+        weights: [i128; 3],
+        steps: &[[i128; 3]; 2],
+        unit: usize,
+    ) -> [Wide; 2] {
+        let size = self.size();
+        interpolator.slopes(weights, steps, unit).map(|[s, t]| {
             let (u, v) = (s.times(size[0]), t.times(size[1]));
             u.times(u).plus(v.times(v))
-        });
-        let square = if x.is_below(y) { y } else { x };
-        if Wide::ZERO.is_below(square) {
-            // log2 of the root is half the logarithm.
-            Lod(square.log2_q48() >> 1)
-        } else {
-            Lod(i64::MIN)
-        }
+        })
     }
 
     /// The filtered texel at (s, t): red, green, blue and alpha as [`Image::texels`] has them.

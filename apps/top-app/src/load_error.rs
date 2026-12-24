@@ -44,6 +44,8 @@ pub(crate) enum ProblemKind {
     GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
     GamecomCartridge(top_session::gamecom::CartridgeError),
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
+    IntvFirmware(top_runtime::launch::intv::FirmwareError),
+    IntvCartridge(top_content::intv::ContentError),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     ColecoFirmware(top_runtime::launch::coleco::FirmwareError),
     /// A `ColecoVision` image that fits no known cartridge board.
@@ -249,6 +251,8 @@ impl ProblemKind {
             Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
             Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
+            Self::IntvFirmware(error) => intv_firmware_text(locale, error),
+            Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::ColecoFirmware(error) => coleco_firmware_text(locale, error),
             Self::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty) => {
@@ -493,6 +497,40 @@ fn odyssey2_firmware_text(
             locale => "error-odyssey2-firmware-unreadable",
             slot = slot.as_str(),
             detail = kind.to_string()
+        ),
+    }
+}
+
+fn intv_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::intv::FirmwareError,
+) -> String {
+    use top_runtime::launch::intv::FirmwareError;
+    let name = |slot, image: &top_content::intv::FirmwareIdentity| {
+        let slot = slot_name(locale, slot);
+        t!(
+            locale => "error-intv-firmware-image",
+            slot = slot.as_str(),
+            size = image.bytes.to_string(),
+            sha1 = image.sha1
+        )
+    };
+    match error {
+        FirmwareError::Missing(images) => {
+            let names: Vec<_> = images
+                .iter()
+                .map(|(slot, image)| name(*slot, image))
+                .collect();
+            t!(locale => "error-intv-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable {
+            slot,
+            image,
+            detail,
+        } => t!(
+            locale => "error-intv-firmware-unusable",
+            image = name(*slot, image),
+            detail = detail.as_str()
         ),
     }
 }
@@ -883,6 +921,23 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Odyssey2),
             ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Intellivision),
+            ..Self::typed(ProblemKind::IntvFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {
+        Self::typed(
+            ProblemKind::IntvCartridge(error),
+            "",
+            format!("Intellivision cartridge: {error}"),
+        )
     }
 
     pub(crate) fn a7800(problem: A7800Problem, detail: impl Into<String>) -> Self {
@@ -1990,6 +2045,7 @@ pub(crate) mod tests {
                 top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },
             ),
             ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
+            ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

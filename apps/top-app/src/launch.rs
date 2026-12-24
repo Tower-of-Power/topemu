@@ -19,6 +19,7 @@ use top_runtime::{
         CARTRIDGE_SYSTEM, CartridgeLaunch, LinkedBootError, PBC_LABEL, cartridge_system,
         family_key, family_label, seat_label,
     },
+    content_key,
 };
 use top_session::{
     DebugSession, Format, MdSettings, PbcLaunch, Provenance, SmsBatterySave, SmsBoard,
@@ -43,6 +44,7 @@ pub(crate) mod coleco;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
+pub(crate) mod intv;
 pub(crate) mod jag;
 pub(crate) mod libretro;
 pub(crate) mod lynx;
@@ -143,14 +145,11 @@ impl DiscGame {
         discs: impl IntoIterator<Item = &'a top_content::ResidentDisc>,
         region: Option<top_session::CdRegion>,
     ) -> Self {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/mega-cd-disc-set/v1\0");
-        for disc in discs {
-            digest.update(disc.fingerprint());
-        }
+        let discs = discs
+            .into_iter()
+            .map(top_content::ResidentDisc::fingerprint);
         Self {
-            key: format!("mega-cd-disc-{:x}", digest.finalize()),
+            key: content_key::mega_cd_set(discs),
             region,
         }
     }
@@ -216,10 +215,7 @@ fn stage_tray(
             format!("{error} Choose a Mega CD BIOS in Settings → BIOS.")
         })
     })?;
-    let key = format!(
-        "mega-cd-{}",
-        top_runtime::mdcd::cd_region_key(media.region())
-    );
+    let key = content_key::mega_cd_empty(media.region());
     let files = crate::folders::GameFiles {
         save: folders
             .path(top_ui::settings::DataFolder::Saves, config)
@@ -338,10 +334,7 @@ fn stage_disc_boot(
     staged.trace = trace.clone();
     let session = media.session(None)?;
     let id = session.mounted_media();
-    staged.key = format!(
-        "mega-cd-{:032x}",
-        u128::from_be_bytes(id.machine_fingerprint)
-    );
+    staged.key = content_key::mega_cd_machine(id.machine_fingerprint);
     staged.files.slots = std::array::from_fn(|i| {
         folders
             .path(top_ui::settings::DataFolder::States, config)
@@ -432,6 +425,7 @@ enum Launch {
     Lynx(Box<lynx::LynxStart>),
     Gamecom(Box<gamecom::GamecomStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
+    Intv(Box<intv::IntvStart>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -801,6 +795,7 @@ pub(crate) fn sms_settings(
         | Family::Lynx
         | Family::Gamecom
         | Family::Odyssey2
+        | Family::Intellivision
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1329,13 +1324,7 @@ struct SegaDiscSet {
 
 impl SegaDiscSet {
     fn x32cd_key(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
-        for (_, disc) in &self.imported {
-            digest.update(disc.fingerprint());
-        }
-        format!("32x-cd-{:x}", digest.finalize())
+        content_key::x32cd_set(self.imported.iter().map(|(_, disc)| disc.fingerprint()))
     }
 }
 
@@ -1647,7 +1636,7 @@ fn stage_x32cd(
 }
 
 pub(crate) fn x32cd_game_key(key: &str) -> bool {
-    key.starts_with("32x-cd-")
+    content_key::is_x32cd(key)
 }
 
 fn report_conflicting_hints(resolution: FamilyResolution) {
@@ -1870,6 +1859,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Gamecom {
         return gamecom::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Intellivision {
+        return intv::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
@@ -2532,6 +2524,10 @@ impl Staged {
                 info.region = Some(start.model_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
+            Launch::Intv(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2900,6 +2896,7 @@ impl Staged {
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
+            | Launch::Intv(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3170,6 +3167,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
+            | Launch::Intv(_)
             | Launch::A5200(_)
             | Launch::Coleco(_)
             | Launch::Ngp(_)
@@ -3206,6 +3204,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
+            | Launch::Intv(_)
             | Launch::A5200(_)
             | Launch::Coleco(_)
             | Launch::Ngp(_)
@@ -3360,6 +3359,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "A Game.com cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Intv(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Intellivision cartridge cannot start with a companion disc.",
                 )));
             }
             return start
@@ -3713,6 +3723,9 @@ mod elf_fixture;
 #[cfg(test)]
 #[path = "../tests/support/s32x.rs"]
 pub(crate) mod mars_fixture;
+
+#[cfg(test)]
+mod identity_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

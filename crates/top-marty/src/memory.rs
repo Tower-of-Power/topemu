@@ -22,8 +22,8 @@ use crate::map::{
 
 const MAIN: MemId = id(1);
 const SPRITE: MemId = id(2);
-const SETTINGS: MemId = id(3);
-const BACKUP: MemId = id(4);
+const SETTINGS: MemId = battery(1);
+const BACKUP: MemId = battery(2);
 
 /// Main memory bytes that hold the non-maskable interrupt vector.
 const NMI_VECTOR: core::ops::RangeInclusive<u32> = 0x08..=0x0b;
@@ -36,6 +36,15 @@ const FONT_8X16: u32 = 0x3_d800;
 
 const fn id(key: u8) -> MemId {
     MemId { path: [0; 4], key }
+}
+
+/// The battery-backed memories are a unit of their own in a state (ADR-0055,
+/// section 3).
+const fn battery(key: u8) -> MemId {
+    MemId {
+        path: [13, 0, 0, 0],
+        key,
+    }
 }
 
 /// Memory-mapped devices outside [`Memory`].
@@ -184,9 +193,12 @@ impl Memory {
     }
 
     /// Read an FM-R register of the fonts at an offset from `CFF80h`: `14h` to
-    /// `17h` and `19h`. The others belong to the video board and the timers.
-    pub fn read_font_register(&mut self, offset: u16) -> u8 {
-        let value = self.peek_font_register(offset);
+    /// `17h`, `19h` and `1Ch` to `1Eh`. The others belong to the video board and
+    /// the timers. `readback` is [`Output::readback`], U-4751.
+    ///
+    /// [`Output::readback`]: crate::video::output::Output::readback
+    pub fn read_font_register(&mut self, offset: u16, readback: bool) -> u8 {
+        let value = self.peek_font_register(offset, readback);
         if offset == 0x17 {
             self.latches.glyph.step();
         }
@@ -195,24 +207,29 @@ impl Memory {
 
     /// The value that a read gives, without the step to the next row.
     #[must_use]
-    pub fn peek_font_register(&self, offset: u16) -> u8 {
-        let place = self.latches.glyph.place();
+    pub fn peek_font_register(&self, offset: u16, readback: bool) -> u8 {
+        let glyph = self.latches.glyph;
+        let place = glyph.place();
         match offset {
             // The second level of kanji is present.
             0x14 => 0x80,
             0x16 => self.roms.font[place],
             0x17 => self.roms.font[place + 1],
+            0x19 if readback => u8::from(self.latches.font_window),
+            0x1c | 0x1d if readback => glyph.code()[usize::from(offset & 1)],
+            0x1e if readback => glyph.row(),
             _ => 0xff,
         }
     }
 
     /// Write an FM-R register of the fonts, as for the read.
-    pub fn write_font_register(&mut self, offset: u16, value: u8) {
+    pub fn write_font_register(&mut self, offset: u16, value: u8, readback: bool) {
         match offset {
             0x14 => self.latches.glyph.set_high(value),
             0x15 => self.latches.glyph.set_low(value),
             0x17 => self.latches.glyph.step(),
             0x19 => self.latches.font_window = value & 1 != 0,
+            0x1e if readback => self.latches.glyph.set_row(value),
             _ => {}
         }
     }

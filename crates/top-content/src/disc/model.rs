@@ -662,7 +662,11 @@ impl BuiltDisc {
                 data: track.data,
             })
             .collect();
+        let invalid = |reason| DiscError::new(ErrorKind::InvalidTimeline, reason);
+        let controls = self.tracks.iter().map(|track| track.control).collect();
         CdToc::with_layout(tracks, Arc::new(layout))
-            .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))
+            .map_err(invalid)?
+            .with_controls(controls)
+            .ok_or_else(|| invalid("control bits disagree with the tracks"))
     }
 }
