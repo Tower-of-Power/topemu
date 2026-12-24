@@ -83,7 +83,7 @@ use top_bus::CycleReq;
 
 use crate::engine::{RequestTemplate, ResetPulseAction, reset_pulse_action};
 use crate::profile::{Condition, Sealed, Tables};
-use crate::{Edge, Entry, ExceptionEntries, Kind, NodeEdges, Scalars, Uop};
+use crate::{Edge, Entry, ExceptionEntries, NodeEdges, Scalars, Uop};
 pub use state::Scc68070Scalars;
 use tables::{
     Act, Body, CLOCKS, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES,
@@ -162,7 +162,7 @@ impl Tables for Scc68070 {
     fn clocks(pc: u16, uop: Uop<Act>) -> u16 {
         let clocks = u16::from(CLOCKS[usize::from(pc)]);
         // The table has the length of an idle. The rest have it on top.
-        if matches!(uop.kind, Kind::Idle) {
+        if uop.kind.is_idle() {
             clocks
         } else {
             clocks + uop.kind.clocks()
