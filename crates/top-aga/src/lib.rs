@@ -98,7 +98,7 @@
 //!   CD32".
 //! - \[8] English Amiga Board forum threads documenting DMA slot,
 //!   Copper and Blitter cycle diagrams measured on hardware.
-//! - \[9] WinUAE at `07491870b61a20a4b6febf977dacbc2bec25437e`,
+//! - \[9] `WinUAE` at `07491870b61a20a4b6febf977dacbc2bec25437e`,
 //!   `custom.cpp:2489-2715`, `11384-11454`. Behaviour read; no code taken.
 //! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
 //!   `Core/Components/Agnus/Beam.cpp:228-268`, `AgnusRegs.cpp:141-275`.
