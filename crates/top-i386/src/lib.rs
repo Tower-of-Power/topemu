@@ -435,6 +435,10 @@
 //! - U-4719 covers the undefined bits of CR0 after reset.
 //! - U-4720 covers SX agreement with the 386EX on undocumented encodings.
 //! - U-4721 covers the sequence of transfers at odd addresses.
+//! - U-4723 covers the disputed faults of protected transfers.
+//! - U-4724 covers trap gates from virtual 8086 mode and address bit 20.
+//! - U-4725, U-4726 and U-4727 cover multiply clocks, exception entry
+//!   clocks and the counts missing from the data sheet.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
