@@ -85,6 +85,8 @@
 //! 7. Reads of addresses between the fitted RDRAM and `0x03EF_FFFF` return
 //!    zero and writes are lost (`doc-verified` \[11]). The memory is not
 //!    repeated there.
+//! 8. The save memory of a cartridge is on its bus or on the joybus, see
+//!    [`cartridge`] and [`flash`].
 //!
 //! # Known unknowns
 //!
@@ -103,6 +105,7 @@
 //! - U-5169: words after the program counter, and writes of 5 to 7 bytes.
 //! - U-5170: noise of the video interface.
 //! - U-5171: challenges of fewer than 15 bytes.
+//! - U-5180: remaining details of the `FlashRAM`.
 //!
 //! # References
 //!
@@ -159,6 +162,13 @@
 //!     challenge, `pif.sm5.asm`, linked by \[6]. Read for behaviour; no code was taken.
 //! 20. mupen64plus-core, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`:
 //!     `src/device/pif/bootrom_hle.c`. Read for behaviour; no code was taken.
+//! 21. N64brew wiki, *Flash*, <https://n64brew.dev/wiki/Flash>. Read
+//!     2026-12-24.
+//! 22. ares, the commit of \[10]: `ares/n64/cartridge/flash.cpp` and
+//!     `ares/n64/cartridge/cartridge.hpp`. Read for behaviour; no code was
+//!     taken.
+//! 23. N64brew wiki, *Joybus Protocol*,
+//!     <https://n64brew.dev/wiki/Joybus_Protocol>.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -169,8 +179,10 @@ extern crate alloc;
 pub mod ai;
 pub mod board;
 pub mod boot;
+pub mod cartridge;
 pub mod cic;
 pub mod clock;
+pub mod flash;
 pub mod map;
 pub mod mi;
 pub mod pi;
@@ -181,3 +193,9 @@ pub mod ri;
 pub mod scan;
 pub mod si;
 pub mod vi;
+
+/// Bytes of one cartridge SRAM.
+pub const SAVE_SRAM_BYTES: usize = 32 * 1024;
+
+/// Bytes of a `FlashRAM`.
+pub const SAVE_FLASH_BYTES: usize = 128 * 1024;
