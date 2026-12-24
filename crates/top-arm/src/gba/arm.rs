@@ -76,7 +76,8 @@ impl GbaCpu {
                     self.branch(target);
                 }
                 Class::Swi => self.exception(bus, Exception::Swi, edge),
-                Class::Undefined => self.exception(bus, Exception::Undefined, edge),
+                // Classes of later levels are not in this decoder's table.
+                _ => self.exception(bus, Exception::Undefined, edge),
             }
         }
         if self.s.phase == Phase::Lead {

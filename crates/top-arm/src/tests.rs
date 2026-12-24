@@ -7,7 +7,9 @@
 use alloc::vec::Vec;
 
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
-use crate::cpu::{BIT_F, BIT_I, BIT_T, Cpu, Lines, Mode, State};
+use crate::coprocessor::CoprocessorCall;
+use crate::cpu::{ArmCore, BIT_F, BIT_I, BIT_T, Cpu, Lines, Mode, State};
+use crate::level::WithCoprocessor;
 
 extern crate alloc;
 
@@ -478,7 +480,7 @@ fn state_is_plain_and_resumable_between_instructions() {
     let saved: State = a.state;
     a.step(&mut ram, NO_LINES);
     a.step(&mut ram, NO_LINES);
-    let mut b = Cpu { state: saved };
+    let mut b = Cpu::from_state(saved);
     b.step(&mut ram, NO_LINES);
     b.step(&mut ram, NO_LINES);
     assert_eq!(a, b);
@@ -511,4 +513,131 @@ fn msr_cannot_change_flags_only_in_user_mode_beyond_f() {
     assert_eq!(cpu.mode(), Some(Mode::User));
     assert_eq!(cpu.state.cpsr >> 28, 0xF);
     assert_eq!(cpu.state.cpsr & (BIT_I | BIT_F), 0);
+}
+
+/// A coprocessor 5 that logs what it is asked and answers `value`, or nothing.
+struct Port {
+    ram: Ram,
+    answer: Option<u32>,
+    calls: Vec<CoprocessorCall>,
+}
+
+impl Bus for Port {
+    fn cycle(&mut self, c: Cycle, value: u32) -> u32 {
+        self.ram.cycle(c, value)
+    }
+
+    fn coprocessor(&mut self, call: CoprocessorCall) -> Option<[u32; 2]> {
+        self.calls.push(call);
+        self.answer.map(|value| [value, 0])
+    }
+}
+
+/// Runs one instruction at 0x100 in system mode, or in user mode, with `r[n] = n`.
+fn ask(op: u32, answer: Option<u32>, user: bool) -> (ArmCore<WithCoprocessor>, Port) {
+    let mut port = Port {
+        ram: Ram::new(),
+        answer,
+        calls: Vec::new(),
+    };
+    port.ram.arm(0x100, &[op]);
+    let mut cpu = ArmCore::<WithCoprocessor>::new();
+    cpu.set_cpsr(if user { Mode::User } else { Mode::System } as u32);
+    for (n, r) in (0..).zip(&mut cpu.state.r[..13]) {
+        *r = n;
+    }
+    cpu.jump_to(&mut port, 0x100);
+    port.ram.log.clear();
+    cpu.step(&mut port, NO_LINES);
+    (cpu, port)
+}
+
+#[test]
+fn coprocessor_calls_carry_their_fields() {
+    // MCR p5, 3, r7, c9, c2, 6
+    let (cpu, port) = ask(0xEE69_75D2, Some(0xFFFF_FFFF), false);
+    let [call] = port.calls[..] else {
+        panic!("one call")
+    };
+    assert!(call.is_write() && !call.is_read() && call.privileged);
+    assert_eq!(
+        (call.number(), call.operation1(), call.operation2()),
+        (5, 3, 6)
+    );
+    assert_eq!((call.crn(), call.crm(), call.sent), (9, 2, [7, 0]));
+    assert_eq!((cpu.state.r[7], cpu.state.r[15]), (7, 0x10C));
+    assert_eq!(port.ram.counts(), (1, 0, 1));
+
+    // MCR p5, 0, pc, c0, c0, 0 sends the address of the instruction plus 12.
+    let (_, port) = ask(0xEE00_F510, Some(0), true);
+    assert_eq!(port.calls[0].sent, [0x10C, 0]);
+    assert!(!port.calls[0].privileged);
+
+    // MRC p5, 1, r3, c4, c8, 7
+    let (cpu, port) = ask(0xEE34_35F8, Some(0x8765_4321), false);
+    assert!(port.calls[0].is_read() && port.calls[0].sent == [0; 2]);
+    assert_eq!(port.calls[0].operation1(), 1);
+    assert_eq!(cpu.state.r[3], 0x8765_4321);
+    assert_eq!(port.ram.counts(), (1, 0, 2));
+
+    // CDP p5, 13, c1, c2, c3, 4
+    let (cpu, port) = ask(0xEED2_1583, Some(0xFFFF_FFFF), false);
+    assert!(!port.calls[0].is_read() && !port.calls[0].is_write());
+    assert_eq!(
+        (port.calls[0].operation1(), port.calls[0].operation2()),
+        (13, 4)
+    );
+    assert_eq!(cpu.state.r[1], 1);
+    assert_eq!(port.ram.counts(), (1, 0, 0));
+}
+
+#[test]
+fn mrc_to_r15_writes_the_flags_only() {
+    let (cpu, _) = ask(0xEE10_F510, Some(0xAFFF_FFFF), false);
+    assert_eq!(cpu.state.cpsr, 0xA000_0000 | Mode::System as u32);
+    assert_eq!(cpu.state.r[15], 0x10C);
+}
+
+#[test]
+fn a_refused_coprocessor_call_is_the_undefined_trap() {
+    // MRC with nobody there; LDC, which is never asked for.
+    for (op, calls) in [(0xEE10_3510, 1), (0xED90_3500, 0)] {
+        let (cpu, port) = ask(op, None, false);
+        assert_eq!(port.calls.len(), calls);
+        assert_eq!(cpu.mode(), Some(Mode::Undefined));
+        assert_eq!((cpu.state.r[14], cpu.state.r[15]), (0x104, 0x04 + 8));
+        assert_eq!(cpu.state.r[3], 3);
+    }
+    // A failed condition asks nobody: MRCEQ with Z clear.
+    let (cpu, port) = ask(0x0E10_3510, Some(9), false);
+    assert!(port.calls.is_empty());
+    assert_eq!((cpu.state.r[3], cpu.state.r[15]), (3, 0x10C));
+}
+
+#[test]
+fn an_arm7tdmi_never_asks_for_a_coprocessor() {
+    let mut port = Port {
+        ram: Ram::new(),
+        answer: Some(1),
+        calls: Vec::new(),
+    };
+    port.ram.arm(0x100, &[0xEE10_3510]);
+    let mut cpu = Cpu::new();
+    cpu.jump_to(&mut port, 0x100);
+    cpu.step(&mut port, NO_LINES);
+    assert!(port.calls.is_empty());
+    assert_eq!(cpu.mode(), Some(Mode::Undefined));
+}
+
+#[test]
+fn the_port_changes_only_the_places_of_cdp_mcr_and_mrc() {
+    use crate::arm::{COPROCESSOR_TABLE, Class, TABLE};
+    for (at, (plain, port)) in TABLE.iter().zip(&COPROCESSOR_TABLE).enumerate() {
+        assert_ne!(*plain, Class::Coprocessor);
+        if at >> 8 == 0xE {
+            assert_eq!((*plain, *port), (Class::Undefined, Class::Coprocessor));
+        } else {
+            assert_eq!(plain, port);
+        }
+    }
 }

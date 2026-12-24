@@ -9,7 +9,10 @@
 
 use top_state::Pod;
 
+use core::marker::PhantomData;
+
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
+use crate::level::{Level, V4T};
 
 pub(crate) const FLAG_N: u32 = 1 << 31;
 pub(crate) const FLAG_Z: u32 = 1 << 30;
@@ -135,23 +138,35 @@ impl State {
     }
 }
 
-/// The ARM7TDMI core. `step` runs one instruction on a [`Bus`] and is monomorphized per bus.
+/// The core of `ARMv4T` and later. `step` runs one instruction on a [`Bus`]. It is compiled
+/// once for each bus and each architecture level (ADR-0072 §2).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cpu {
+pub struct ArmCore<L: Level> {
     pub state: State,
+    level: PhantomData<L>,
 }
 
-impl Default for Cpu {
+/// The ARM7TDMI core.
+pub type Cpu = ArmCore<V4T>;
+
+impl<L: Level> Default for ArmCore<L> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Cpu {
+impl<L: Level> ArmCore<L> {
     #[must_use]
     pub const fn new() -> Self {
+        Self::from_state(State::reset())
+    }
+
+    /// A core that goes on from `state`. `slot` must belong to the mode in `cpsr`.
+    #[must_use]
+    pub const fn from_state(state: State) -> Self {
         Self {
-            state: State::reset(),
+            state,
+            level: PhantomData,
         }
     }
 

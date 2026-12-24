@@ -4,7 +4,9 @@
 
 use crate::alu::{add_with_carry, asr, lsl, lsr, multiply_cycles, ror, rrx};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{BIT_T, Cpu, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
+use crate::coprocessor::CoprocessorCall;
+use crate::cpu::{ArmCore, BIT_T, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
+use crate::level::Level;
 
 /// Addressing mode and flags of a block transfer.
 #[derive(Clone, Copy, Debug)]
@@ -23,7 +25,7 @@ pub(crate) struct Block {
 
 /// Instruction class selected by opcode bits 27:20 and 7:4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Class {
+pub enum Class {
     /// Data processing, shifted register operand.
     DpReg,
     /// Data processing, rotated immediate operand.
@@ -42,11 +44,13 @@ pub(crate) enum Class {
     Block,
     Branch,
     Swi,
-    /// Undefined, and every coprocessor instruction (no coprocessor is attached).
+    /// CDP, MCR and MRC at a level that asks the bus for them. Never on `ARMv4T`.
+    Coprocessor,
+    /// Undefined. Without a coprocessor port, every coprocessor instruction too.
     Undefined,
 }
 
-const fn classify(hi: u32, lo: u32, gba: bool) -> Class {
+const fn classify(hi: u32, lo: u32, gba: bool, coprocessors: bool) -> Class {
     // `hi` is opcode bits 27:20, `lo` is bits 7:4.
     match hi >> 5 {
         0b000 => {
@@ -110,6 +114,8 @@ const fn classify(hi: u32, lo: u32, gba: bool) -> Class {
         _ => {
             if hi >= 0xF0 {
                 Class::Swi
+            } else if coprocessors {
+                Class::Coprocessor
             } else {
                 Class::Undefined
             }
@@ -117,23 +123,27 @@ const fn classify(hi: u32, lo: u32, gba: bool) -> Class {
     }
 }
 
-const fn build_table(gba: bool) -> [Class; 4096] {
+const fn build_table(gba: bool, coprocessors: bool) -> [Class; 4096] {
     let mut t = [Class::Undefined; 4096];
     let mut i = 0;
     while i < 4096 {
-        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32, gba);
+        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32, gba, coprocessors);
         i += 1;
     }
     t
 }
 
-static TABLE: [Class; 4096] = build_table(false);
-static GBA_TABLE: [Class; 4096] = build_table(true);
+/// `ARMv4T`.
+pub(crate) static TABLE: [Class; 4096] = build_table(false, false);
+/// `ARMv4T` with a coprocessor port.
+#[cfg(test)]
+pub(crate) static COPROCESSOR_TABLE: [Class; 4096] = build_table(false, true);
+static GBA_TABLE: [Class; 4096] = build_table(true, false);
 
-/// The class of an ARM opcode.
+/// The class of an ARM opcode at level `L`.
 #[must_use]
-pub(crate) fn class_of(op: u32) -> Class {
-    TABLE[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
+pub(crate) fn class_of<L: Level>(op: u32) -> Class {
+    L::CLASSES[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
 }
 
 /// GBA's coarse ARM decoder uses the same index with the GBA-6 encodings.
@@ -195,14 +205,14 @@ pub(crate) fn dp_result(
     }
 }
 
-impl Cpu {
+impl<L: Level> ArmCore<L> {
     pub(crate) fn exec_arm<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let cond = op >> 28;
         if cond == 0xF || !self.condition(cond) {
             self.advance(bus, Kind::S);
             return;
         }
-        match class_of(op) {
+        match class_of::<L>(op) {
             Class::DpReg => self.arm_dp(bus, op, false),
             Class::DpImm => self.arm_dp(bus, op, true),
             Class::Mrs => self.arm_mrs(bus, op),
@@ -223,7 +233,41 @@ impl Cpu {
             Class::Block => self.arm_block(bus, op),
             Class::Branch => self.arm_branch(bus, op),
             Class::Swi => self.swi(bus),
-            Class::Undefined => self.undefined(bus),
+            Class::Coprocessor if L::COPROCESSORS => self.arm_coprocessor(bus, op),
+            Class::Coprocessor | Class::Undefined => self.undefined(bus),
+        }
+    }
+
+    /// CDP, MCR and MRC (`coprocessor` header). The coprocessor cycle is shown to the bus as
+    /// an internal one.
+    fn arm_coprocessor<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let rd = ((op >> 12) & 0xF) as usize;
+        let mut call = CoprocessorCall {
+            opcode: op,
+            sent: [0; 2],
+            privileged: self.mode() != Some(Mode::User),
+        };
+        if call.is_write() {
+            // R15 reads one word further on, as in a store.
+            let extra = if rd == 15 { 4 } else { 0 };
+            call.sent[0] = self.state.r[rd].wrapping_add(extra);
+        }
+        let Some([value, _]) = bus.coprocessor(call) else {
+            self.undefined(bus);
+            return;
+        };
+        self.advance(bus, Kind::S);
+        if call.is_write() {
+            self.internal(bus, self.state.r[15]);
+        } else if call.is_read() {
+            self.internal(bus, self.state.r[15]);
+            self.internal(bus, self.state.r[15]);
+            if rd == 15 {
+                let flags = FLAG_N | FLAG_Z | FLAG_C | FLAG_V;
+                self.state.cpsr = (self.state.cpsr & !flags) | (value & flags);
+            } else {
+                self.state.r[rd] = value;
+            }
         }
     }
 
