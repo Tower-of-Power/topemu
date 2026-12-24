@@ -13,6 +13,8 @@ use crate::Source;
 pub enum Locator {
     /// A file, or a member of an archive.
     File(Source),
+    /// A title that is in the build and has no file.
+    BuiltIn(BuiltInId),
 }
 
 impl Locator {
@@ -21,6 +23,7 @@ impl Locator {
     pub const fn file(&self) -> Option<&Source> {
         match self {
             Self::File(source) => Some(source),
+            Self::BuiltIn(_) => None,
         }
     }
 }
@@ -28,5 +31,60 @@ impl Locator {
 impl From<Source> for Locator {
     fn from(source: Source) -> Self {
         Self::File(source)
+    }
+}
+
+/// The name of a title that is in the build: a family slug and an entry, such
+/// as `odyssey/card-1`. The player's marks are stored under this text, so it is
+/// permanent once released: an entry can be retired, and its id is never used again (rule L3).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct BuiltInId(&'static str);
+
+impl BuiltInId {
+    /// # Panics
+    ///
+    /// When `text` is not `<family>/<entry>`, each part made of `a` to `z`,
+    /// `0` to `9` and `-`. In a constant this stops the build.
+    #[must_use]
+    pub const fn new(text: &'static str) -> Self {
+        let bytes = text.as_bytes();
+        let mut slash = None;
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'a'..=b'z' | b'0'..=b'9' | b'-' => {}
+                b'/' if slash.is_none() => slash = Some(at),
+                _ => panic!("a built-in id is <family>/<entry> in lower case"),
+            }
+            at += 1;
+        }
+        match slash {
+            Some(slash) if slash > 0 && slash + 1 < bytes.len() => Self(text),
+            _ => panic!("a built-in id is <family>/<entry>"),
+        }
+    }
+
+    /// The stored text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_built_in_id_is_a_family_and_an_entry() {
+        const CARD: BuiltInId = BuiltInId::new("odyssey/card-1");
+        assert_eq!(CARD.as_str(), "odyssey/card-1");
+        assert_eq!(Locator::BuiltIn(CARD).file(), None);
+        for wrong in ["", "odyssey", "/card", "odyssey/", "a/b/c", "Odyssey/card"] {
+            assert!(
+                std::panic::catch_unwind(|| BuiltInId::new(wrong)).is_err(),
+                "{wrong:?}"
+            );
+        }
     }
 }

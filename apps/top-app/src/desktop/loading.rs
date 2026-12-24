@@ -274,7 +274,27 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Queue a library entry. The same file already loading keeps its load.
     pub(super) fn request_library(&mut self, id: GameId, locator: &Locator) {
-        let Locator::File(source) = locator;
+        let source = match locator {
+            Locator::File(source) => source,
+            // No family starts one yet: ADR-0066 step 5 adds the start with
+            // the first family that declares an entry.
+            Locator::BuiltIn(entry) => {
+                self.begin_launch();
+                let problem = Problem::new("This title cannot start yet.", entry.as_str());
+                self.log_launch(format_args!(
+                    "Launch failed: {} kind={} stage=library: {}",
+                    entry.as_str(),
+                    problem.log_kind(),
+                    problem.summary
+                ));
+                self.dialog = Some(super::Dialog::launch_failure(super::LaunchFailure {
+                    game: None,
+                    problem,
+                    mega_cd_note: false,
+                }));
+                return;
+            }
+        };
         if let Some(load) = &mut self.loading
             && load.source == *source
         {
