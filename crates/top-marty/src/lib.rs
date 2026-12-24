@@ -401,6 +401,29 @@
 //!     `single-source (Geartowns)`; the FPGA core has a zero address. A disc
 //!     that stands turns first, and its entries come one by one,
 //!     `single-source (Geartowns)`.
+//! 71. **CD drive.** The disc turns at 1.218 m/s under the pickup, with its
+//!     first sector at 25 mm and its tracks 1.6 µm apart, so a turn takes 129 ms
+//!     there and longer further out. A seek takes 25 ms over less than two
+//!     tracks, and otherwise 38 ms and 7.05 ms times the square root of the
+//!     tracks. The first sector comes 53 ms after it, but not sooner than 96 ms
+//!     after the answer, and then when the frame comes round. A disc that
+//!     stands needs 1.9 s first, or 2.2 s for a play. Audio sounds one sector
+//!     time before that sector would come, and a repeat makes the same way back
+//!     to its start. `single-source (Geartowns)`, fitted to one console, U-4708.
+//!     That a controller reset keeps the pickup where it is, and that another
+//!     disc puts it at the first sector, is a `choice`.
+//! 72. **CD seek.** Command `00h` moves the pickup to its first position. It
+//!     empties the queue and answers with the state that it found; when the
+//!     pickup is there, `04 01` follows, both only if bit 5 asks for them. The
+//!     time of the move counts from the command, or from 2 ms before the end of
+//!     a stop or a pause that the command waits for. The question for the state,
+//!     `80h`, waits for the pickup and answers after `04 01`,
+//!     `single-source (Geartowns)`, from a console. A seek replaces a read, and
+//!     one that waits for a stop drops the `11 05`, `single-source (FMT)`; a missing
+//!     or changed disc gets its packet without the interrupt, and `04 01` after
+//!     it, `single-source (Geartowns)`. That it ends a play is
+//!     `single-source (Marty_MiSTer)`; Geartowns plays on. That a position off
+//!     the disc leaves the pickup where it is is a `choice`.
 //!
 //! # Known unknowns
 //!
@@ -444,6 +467,7 @@
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,
 //!    `disc3-sound-cd/t312_play.c`, `disc3-sound-cd/t35_stop.c`,
+//!    `disc5-pass-fail/c35_stop.c`, `disc3-sound-cd/t38_timing.c`,
 //!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
 //!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,

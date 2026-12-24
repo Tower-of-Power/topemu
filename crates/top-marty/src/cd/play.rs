@@ -5,7 +5,7 @@
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind};
 use top_state::{Pod, StateError, pod_enum};
 
-use super::{FIRST_FRAME, FRAMES, PLAY_SEEK_TIME, PLAY_SPIN_UP_TIME};
+use super::{FIRST_FRAME, FRAMES, LONGEST_ACCESS};
 use crate::clock::{CD_AUDIO_HZ, CD_SECTOR, GRID_HZ};
 
 /// This many samples take a whole number of ticks, `SAMPLES_TIME`.
@@ -59,6 +59,9 @@ pub(super) struct Play {
     /// Time up to which the samples went out.
     #[id(11)]
     pub(super) heard: u64,
+    /// Time without sound between the end and the start of a repeated range.
+    #[id(12)]
+    pub(super) back: u64,
 }
 
 impl Play {
@@ -75,12 +78,13 @@ impl Play {
             paused_at: 0,
             samples: [0; FRAME_BYTES],
             heard: 0,
+            back: 0,
         }
     }
 
     /// Play the frames from `first` to the one before `end`. The first one
-    /// sounds at the time `at`.
-    pub(super) const fn start(&mut self, first: u32, end: u32, repeat: bool, at: u64) {
+    /// sounds at the time `at`. A way back to it takes the time `back`.
+    pub(super) const fn start(&mut self, first: u32, end: u32, repeat: bool, at: u64, back: u64) {
         *self = Self {
             mode: Mode::Plays,
             first,
@@ -88,6 +92,7 @@ impl Play {
             repeat,
             frame: first,
             frame_at: at,
+            back,
             heard: self.heard,
             ..Self::new()
         };
@@ -170,7 +175,7 @@ impl Play {
         }
         if self.repeat {
             self.frame = self.first;
-            self.frame_at = self.frame_at.saturating_add(PLAY_SEEK_TIME);
+            self.frame_at = self.frame_at.saturating_add(self.back);
             return Ok(false);
         }
         Ok(self.stop())
@@ -223,11 +228,12 @@ impl Play {
         let frame = if self.loaded {
             self.begun && self.frame_at <= held && held - self.frame_at < CD_SECTOR
         } else {
-            self.frame_at > held && self.frame_at - held <= PLAY_SPIN_UP_TIME.max(PLAY_SEEK_TIME)
+            self.frame_at > held && self.frame_at - held <= LONGEST_ACCESS
         };
         let range = (FIRST_FRAME..=self.frame).contains(&self.first)
             && self.frame < self.end
-            && self.end <= FRAMES;
+            && self.end <= FRAMES
+            && self.back <= LONGEST_ACCESS;
         let active = range && frame && held <= now && (self.plays() || self.begun);
         if self.heard <= now && (self.mode == Mode::Off || active) {
             Ok(())
