@@ -7,45 +7,61 @@ use top_floppy::FloppyImage;
 
 use super::*;
 
-const SEEK_ERROR: u8 = 0x10;
-const FORMAT_2HD: u8 = INTERRUPT_ENABLE | DOUBLE_DENSITY;
-const FORMAT_2DD: u8 = FORMAT_2HD | SLOW_CLOCK;
+pub(super) const SEEK_ERROR: u8 = 0x10;
+pub(super) const FORMAT_2HD: u8 = INTERRUPT_ENABLE | DOUBLE_DENSITY;
+pub(super) const FORMAT_2DD: u8 = FORMAT_2HD | SLOW_CLOCK;
 
 /// A dump whose sectors all differ.
-fn dump(size: usize) -> Vec<u8> {
+pub(super) fn dump(size: usize) -> Vec<u8> {
     let byte = |at: usize| (at ^ at >> 9 ^ at >> 14) as u8;
     (0..size).map(byte).collect()
 }
 
-fn open(bytes: &[u8]) -> FloppyImage {
-    FloppyImage::open(bytes).expect("a disk").remove(0)
+pub(super) fn open(bytes: &[u8]) -> FloppyDisk {
+    FloppyDisk::new(FloppyImage::open(bytes).expect("a disk").remove(0))
 }
 
 /// The disk turns and the drive is ready.
-fn insert(disk: &FloppyImage, control: u8) -> Floppy {
-    let mut floppy = drive(disk.kind().into(), control);
+pub(super) fn insert(disk: &mut FloppyDisk, control: u8) -> Floppy {
+    let mut floppy = drive(disk.image().kind().into(), control);
     floppy.advance(1000 * MS, Some(disk));
     floppy
 }
 
 /// Run a read command, taking each byte at once. Returns the bytes.
-fn read(floppy: &mut Floppy, disk: &FloppyImage, value: u8) -> Vec<u8> {
+pub(super) fn read(floppy: &mut Floppy, disk: &mut FloppyDisk, value: u8) -> Vec<u8> {
     let mut bytes = Vec::new();
+    run(floppy, disk, value, |floppy| {
+        bytes.push(floppy.dma_read() as u8);
+    });
+    bytes
+}
+
+/// Run a command to its end and answer each request at once.
+pub(super) fn run(
+    floppy: &mut Floppy,
+    disk: &mut FloppyDisk,
+    value: u8,
+    mut answer: impl FnMut(&mut Floppy),
+) {
     let start = floppy.now;
     floppy.write(0x0200, value);
-    while !floppy.interrupt() {
+    loop {
+        // A format has its first request with the command.
+        if floppy.dma_request() {
+            answer(floppy);
+        }
+        if floppy.interrupt() {
+            break;
+        }
         let time = floppy.next_event().expect("the command never ends");
         floppy.advance(time, Some(disk));
         assert!(floppy.validate(time).is_ok());
         assert!(floppy.now - start < 3000 * MS);
-        if floppy.dma_request() {
-            bytes.push(floppy.dma_read() as u8);
-        }
     }
-    bytes
 }
 
-fn seek_with(floppy: &mut Floppy, disk: &FloppyImage, track: u8) -> u8 {
+pub(super) fn seek_with(floppy: &mut Floppy, disk: &mut FloppyDisk, track: u8) -> u8 {
     floppy.write(0x0206, track);
     // With a check of the track number on the disk.
     read(floppy, disk, 0x1c);
@@ -61,18 +77,18 @@ fn each_format_reads_back() {
         (1_310_720, 80, 8, 1024, FORMAT_2HD),
     ] {
         let bytes = dump(size);
-        let disk = open(&bytes);
-        let mut floppy = insert(&disk, control);
+        let mut disk = open(&bytes);
+        let mut floppy = insert(&mut disk, control);
         for (cylinder, side) in [(0, 0), (0, 1), (37, 1), (cylinders - 1, 0)] {
             floppy.write(0x0208, control | MOTOR | (side as u8 * SIDE));
             assert_eq!(
-                seek_with(&mut floppy, &disk, cylinder as u8) & !INDEX & !TRACK_ZERO,
+                seek_with(&mut floppy, &mut disk, cylinder as u8) & !INDEX & !TRACK_ZERO,
                 HEAD
             );
             for number in 1..=sectors {
                 floppy.write(0x0204, number as u8);
                 // Compares the side in the ID as well.
-                let data = read(&mut floppy, &disk, 0x82 | (side as u8) << 3);
+                let data = read(&mut floppy, &mut disk, 0x82 | (side as u8) << 3);
                 assert_eq!(floppy.read(0x0200), 0);
                 let start = ((cylinder * 2 + side) * sectors + number - 1) * length;
                 assert_eq!(
@@ -83,7 +99,7 @@ fn each_format_reads_back() {
             }
             // All sectors in one command. It ends when the next is missing.
             floppy.write(0x0204, 1);
-            let data = read(&mut floppy, &disk, 0x90);
+            let data = read(&mut floppy, &mut disk, 0x90);
             assert_eq!(floppy.read(0x0200), SEEK_ERROR);
             let start = (cylinder * 2 + side) * sectors * length;
             assert_eq!(data, bytes[start..start + sectors * length]);
@@ -94,13 +110,13 @@ fn each_format_reads_back() {
 #[test]
 fn a_disk_needs_its_clock_and_speed() {
     let finds = |size, control, high_speed: bool| {
-        let disk = open(&dump(size));
-        let mut floppy = drive(disk.kind().into(), control);
+        let mut disk = open(&dump(size));
+        let mut floppy = drive(disk.image().kind().into(), control);
         floppy.write(0x020c, 0);
         floppy.write(0x020c, if high_speed { 0x41 } else { 0x01 });
-        floppy.advance(1000 * MS, Some(&disk));
+        floppy.advance(1000 * MS, Some(&mut disk));
         floppy.write(0x0204, 1);
-        let data = read(&mut floppy, &disk, 0x80);
+        let data = read(&mut floppy, &mut disk, 0x80);
         let status = floppy.read(0x0200);
         assert_eq!(data.is_empty(), status == SEEK_ERROR);
         status == 0
@@ -122,11 +138,11 @@ fn a_turn_passes_the_whole_track() {
         (1_261_568, FORMAT_2HD, 10_416),
         (655_360, FORMAT_2DD, 6_250),
     ] {
-        let disk = open(&dump(size));
-        let mut floppy = insert(&disk, control);
+        let mut disk = open(&dump(size));
+        let mut floppy = insert(&mut disk, control);
         // The index comes at another part of a clock in each of three turns.
         for _ in 0..3 {
-            let track = read(&mut floppy, &disk, 0xe0);
+            let track = read(&mut floppy, &mut disk, 0xe0);
             assert_eq!(floppy.read(0x0200), 0);
             // From the index on, each byte once.
             assert!(
@@ -134,7 +150,9 @@ fn a_turn_passes_the_whole_track() {
                 "{}",
                 track.len()
             );
-            let cell = |at| disk.cell(Some((0, 0)), true, cells, at).value;
+            let head = floppy.head(disk.image().kind()).expect("a disk").0;
+            assert_eq!(head.cells(), cells);
+            let cell = |at| disk.cell(head, at).value;
             let expected: Vec<u8> = (0..cells).map(cell).collect();
             assert_eq!(track[..cells], expected);
         }
@@ -144,12 +162,15 @@ fn a_turn_passes_the_whole_track() {
 #[test]
 fn a_read_can_start_at_any_clock() {
     let mut bytes = container(0, &[([0, 0, 1, 1], 0, 0), ([0, 0, 2, 1], 0, 0)]);
-    let double = open(&bytes);
+    let mut double = open(&bytes);
     for sector in [0x2b0, 0x2b0 + 272] {
         bytes[sector + 6] = 0x40;
     }
-    let single = open(&bytes);
-    for (disk, control, clocks) in [(&double, FORMAT_2HD, 32), (&single, INTERRUPT_ENABLE, 64)] {
+    let mut single = open(&bytes);
+    for (disk, control, clocks) in [
+        (&mut double, FORMAT_2HD, 32),
+        (&mut single, INTERRUPT_ENABLE, 64),
+    ] {
         let mut floppy = insert(disk, control);
         // The head is on the disk from the first command on.
         read(&mut floppy, disk, 0xc0);
@@ -168,14 +189,14 @@ fn a_read_can_start_at_any_clock() {
 
 #[test]
 fn ids_come_in_the_order_of_the_track() {
-    let disk = open(&dump(1_261_568));
-    let mut floppy = insert(&disk, FORMAT_2HD);
-    let first = read(&mut floppy, &disk, 0xc0);
+    let mut disk = open(&dump(1_261_568));
+    let mut floppy = insert(&mut disk, FORMAT_2HD);
+    let first = read(&mut floppy, &mut disk, 0xc0);
     let start = floppy.now;
     let mut number = first[2];
     for _ in 0..8 {
         number = number % 8 + 1;
-        let id = read(&mut floppy, &disk, 0xc0);
+        let id = read(&mut floppy, &mut disk, 0xc0);
         assert_eq!(id[..4], [0, 0, number, 3]);
     }
     // The same ID is back after one turn, to the byte.
@@ -184,7 +205,7 @@ fn ids_come_in_the_order_of_the_track() {
 }
 
 /// A container with one track of 2HD.
-fn container(track: usize, sectors: &[([u8; 4], u8, u8)]) -> Vec<u8> {
+pub(super) fn container(track: usize, sectors: &[([u8; 4], u8, u8)]) -> Vec<u8> {
     let mut disk = vec![0; 0x2b0];
     disk[0x1b] = 0x20;
     disk[0x20 + track * 4..][..2].copy_from_slice(&[0xb0, 0x02]);
@@ -213,7 +234,7 @@ fn container(track: usize, sectors: &[([u8; 4], u8, u8)]) -> Vec<u8> {
 
 #[test]
 fn faults_of_a_container_reach_the_status() {
-    let disk = open(&container(
+    let mut disk = open(&container(
         0,
         &[
             ([0, 0, 1, 1], 0, 0),
@@ -224,7 +245,7 @@ fn faults_of_a_container_reach_the_status() {
             ([0, 0, 0xf7, 1], 0, 0),
         ],
     ));
-    let mut floppy = insert(&disk, FORMAT_2HD);
+    let mut floppy = insert(&mut disk, FORMAT_2HD);
     for (number, status, length) in [
         (1, 0, 256),
         (2, 0x20, 256),
@@ -235,22 +256,25 @@ fn faults_of_a_container_reach_the_status() {
         (0xf7, 0, 256),
     ] {
         floppy.write(0x0204, number);
-        let data = read(&mut floppy, &disk, 0x80);
+        let data = read(&mut floppy, &mut disk, 0x80);
         assert_eq!((floppy.read(0x0200), data), (status, vec![number; length]));
     }
     // A cylinder without a format.
-    assert_eq!(seek_with(&mut floppy, &disk, 3) & SEEK_ERROR, SEEK_ERROR);
+    assert_eq!(
+        seek_with(&mut floppy, &mut disk, 3) & SEEK_ERROR,
+        SEEK_ERROR
+    );
 }
 
 #[test]
 fn the_length_of_a_step_changes_no_read() {
-    let disk = open(&dump(655_360));
-    let run = |slice: u64| {
-        let mut floppy = insert(&disk, FORMAT_2DD);
+    let mut disk = open(&dump(655_360));
+    let mut run = |slice: u64| {
+        let mut floppy = insert(&mut disk, FORMAT_2DD);
         floppy.write(0x0204, 3);
         floppy.write(0x0200, 0x80);
         while floppy.now < 2000 * MS {
-            floppy.advance((floppy.now + slice).min(2000 * MS), Some(&disk));
+            floppy.advance((floppy.now + slice).min(2000 * MS), Some(&mut disk));
         }
         floppy
     };
@@ -263,9 +287,9 @@ fn the_length_of_a_step_changes_no_read() {
 
 #[test]
 fn a_disk_that_is_not_the_inserted_one_gives_nothing() {
-    let disk = open(&dump(655_360));
+    let mut disk = open(&dump(655_360));
     let mut floppy = drive(Medium::HighDensity, FORMAT_2HD);
-    floppy.advance(1000 * MS, Some(&disk));
+    floppy.advance(1000 * MS, Some(&mut disk));
     floppy.write(0x0204, 1);
-    assert!(read(&mut floppy, &disk, 0x80).is_empty());
+    assert!(read(&mut floppy, &mut disk, 0x80).is_empty());
 }

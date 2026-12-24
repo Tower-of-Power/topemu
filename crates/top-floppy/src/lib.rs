@@ -3,11 +3,12 @@
 //!
 //! # Overview
 //!
-//! [`FloppyImage::open`] reads the disks of a file. The image holds sectors;
-//! [`FloppyImage::cell`] gives the formatted track around them byte by byte:
-//! sync bytes, marks, checksums and gaps. The crate has no time and no state
-//! of a drive. The board says how many bytes a turn takes and which one is
-//! under the head. An image never changes.
+//! [`FloppyImage::open`] reads the disks of a file. An image never changes. A
+//! [`FloppyDisk`] is an image and what was written since. The image holds
+//! sectors; [`FloppyDisk::cell`] gives the formatted track around them byte by
+//! byte: sync bytes, marks, checksums and gaps. The crate has no time and no
+//! state of a drive. The board says how the drive is set and which byte is
+//! under the head.
 //!
 //! # Formats
 //!
@@ -56,6 +57,27 @@
 //!    gaps are not on the track. `choice`: Geartowns lets them overlap.
 //! 7. **Mixed density.** A sector of the other density passes as a gap.
 //!    `single-source (Geartowns)` \[1].
+//! 8. **Writes.** The first write to a track copies all its bytes, and from
+//!    then on the copy is the track. A write of a sector and a format both
+//!    replace bytes, marks included, and what they leave stays. The disk keeps
+//!    the copies beside the image. A turn ends inside a byte, and that part is
+//!    not kept, so a sector that a program writes across the index can be
+//!    lost. `choice`: Geartowns changes the sectors of its own copy of the
+//!    image.
+//! 9. **Settings of a write.** A written track reads back only at the density,
+//!    bit rate and speed of its last write, and a track with sectors of both
+//!    densities keeps those of the written density. `choice`: Geartowns has
+//!    one speed for the whole disk and takes that of the last format. A write
+//!    at a bit rate that is not that of the coating leaves the track without
+//!    a format, and so does one to a 2DD disk at 360 rpm.
+//!    `single-source (Geartowns)` \[1].
+//! 10. **Export.** The writes as bytes, for a savestate or the player's save:
+//!     a version byte, 1, then each written track in the order of cylinder and
+//!     side. A track has the cylinder, the side, the settings (`01h` double
+//!     density, `02h` bit rate of 2HD), the turns per minute (16 bits, little
+//!     endian), the bytes of the turn, and a bit for each that is set if its
+//!     clock is special, low bit first. A track that rule 9 leaves without a
+//!     format has no bytes. The image is not in it. `choice`.
 //!
 //! # References
 //!
@@ -63,7 +85,9 @@
 //!    `src/drive/floppy_image.cpp:51-58` and `878-915` (dumps), `188-218` and
 //!    `917-975` (container), `src/drive/floppy_image.h:82-99` (fields),
 //!    `src/drive/floppy_disk.cpp:178-204` and `300-345` (sectors, kind),
-//!    `src/drive/mb8877.cpp:29-47` and `1019-1142` (track).
+//!    `src/drive/mb8877.cpp:29-47` and `1019-1142` (track), `802-840`,
+//!    `899-914` and `1144-1249` (writes), `src/drive/floppy_disk.cpp:223-273`,
+//!    `src/drive/fdc_inline.h:95-124` and `173-185` (settings).
 //!
 //! The source was read for behaviour; no code is taken from it.
 
@@ -72,11 +96,13 @@
 
 extern crate alloc;
 
+mod disk;
 mod track;
 
 use alloc::vec::Vec;
 use core::ops::Range;
 
+pub use disk::{FloppyDisk, Head};
 pub use track::Cell;
 use track::{Cells, FM, Format, MFM, SYNC, plain};
 
@@ -124,7 +150,7 @@ const ID_BYTES: usize = 4;
 pub enum ImageError {
     /// Neither a container nor the size of a sector dump.
     Unknown,
-    /// An offset or a length in the container does not fit in it.
+    /// A part of the file does not agree with the rest.
     Inconsistent,
 }
 
@@ -285,6 +311,13 @@ impl FloppyImage {
         })
     }
 
+    /// The bytes of this floppy in the file, without the other disks of a
+    /// container and without a filler.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// Coating of the disk.
     #[must_use]
     pub const fn kind(&self) -> Kind {
@@ -319,8 +352,7 @@ impl FloppyImage {
     /// Byte number `cell` after the index, on a track with `cells` bytes in a
     /// turn. `place` is the cylinder of an 80-cylinder drive and the side, or
     /// `None` if the drive cannot read the disk: then only gaps pass.
-    #[must_use]
-    pub fn cell(
+    fn cell(
         &self,
         place: Option<(u8, u8)>,
         double_density: bool,
@@ -409,6 +441,11 @@ impl FloppyImage {
             }
         })
     }
+}
+
+/// Value of the bytes in a gap.
+const fn gap(double_density: bool) -> u8 {
+    if double_density { MFM.gap } else { FM.gap }
 }
 
 /// Part the first `size` bytes from the rest.

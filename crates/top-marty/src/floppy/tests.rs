@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use super::*;
 
 mod reads;
+mod writes;
 
 const US: u64 = MICROSECOND;
 const MS: u64 = 1000 * US;

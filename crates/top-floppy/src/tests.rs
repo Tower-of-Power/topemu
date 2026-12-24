@@ -375,6 +375,11 @@ fn a_file_with_more_disks() {
     );
     assert_eq!(marks(&turn(&disks[1], (79, 1), true, LOW), true).len(), 3);
 
+    assert_eq!(
+        (disks[0].bytes(), disks[1].bytes()),
+        (&first[..], &second[..])
+    );
+
     let filled = [&both[..], &[0; 100]].concat();
     assert_eq!(FloppyImage::open(&filled).as_ref(), Ok(&disks));
     let odd = [&both[..], &[0, 1, 0]].concat();
@@ -448,4 +453,209 @@ fn a_wrong_offset_or_count_is_refused() {
     assert_eq!(open(MEDIA, &[0x55]), Err(ImageError::Unknown));
     assert_eq!(open(PROTECTION, &[1]), Err(ImageError::Unknown));
     assert_eq!(open(DISK_SIZE, &[0x1f, 0]), Err(ImageError::Unknown));
+}
+
+const HEAD_2HD: Head = Head {
+    cylinder: 3,
+    side: 1,
+    double_density: true,
+    high_rate: true,
+    rpm: 360,
+};
+
+fn read(disk: &FloppyDisk, head: Head) -> Vec<Cell> {
+    (0..head.cells() + 2)
+        .map(|at| disk.cell(head, at))
+        .collect()
+}
+
+#[test]
+fn bytes_in_a_turn() {
+    for (double_density, high_rate, rpm, cells) in [
+        (true, true, 360, HIGH),
+        (true, true, 300, 12_500),
+        (true, false, 300, LOW),
+        (true, false, 360, 5_208),
+        (false, true, 360, 5_208),
+        (false, false, 300, SINGLE),
+    ] {
+        let head = Head {
+            double_density,
+            high_rate,
+            rpm,
+            ..HEAD_2HD
+        };
+        assert_eq!(head.cells(), cells);
+    }
+}
+
+#[test]
+fn a_write_replaces_its_bytes_only() {
+    let image = open_one(&vec![7; 1_261_568]);
+    let mut disk = FloppyDisk::new(image.clone());
+    let others = [
+        Head {
+            side: 0,
+            ..HEAD_2HD
+        },
+        Head {
+            cylinder: 4,
+            ..HEAD_2HD
+        },
+    ];
+    let neighbours = others.map(|head| read(&disk, head));
+    let mut expected = read(&disk, HEAD_2HD);
+    let mark = Cell {
+        value: 0xa1,
+        missing_clock: true,
+    };
+    for at in [0, 500, HIGH - 1] {
+        disk.write(HEAD_2HD, at, mark);
+        expected[at] = mark;
+    }
+    disk.write(HEAD_2HD, HIGH, mark);
+    assert_eq!(read(&disk, HEAD_2HD), expected);
+    assert_eq!(others.map(|head| read(&disk, head)), neighbours);
+    assert!(disk.changed());
+    assert_eq!(disk.image(), &image);
+}
+
+#[test]
+fn a_written_track_has_the_settings_of_its_write() {
+    let image = open_one(&vec![7; 1_261_568]);
+    let blank = |head: Head| vec![plain(gap(head.double_density)); head.cells() + 2];
+    let mut disk = FloppyDisk::new(image);
+    disk.write(HEAD_2HD, 0, plain(1));
+    let single = Head {
+        double_density: false,
+        ..HEAD_2HD
+    };
+    let slow = Head {
+        high_rate: false,
+        ..HEAD_2HD
+    };
+    let calm = Head {
+        rpm: 300,
+        ..HEAD_2HD
+    };
+    for head in [single, slow, calm] {
+        assert_eq!(read(&disk, head), blank(head));
+    }
+    // The next write at another density starts from nothing.
+    disk.write(single, 5, plain(1));
+    let mut expected = blank(single);
+    expected[5] = plain(1);
+    assert_eq!(read(&disk, single), expected);
+    assert_eq!(read(&disk, HEAD_2HD), blank(HEAD_2HD));
+    // The coating does not take this bit rate.
+    disk.write(slow, 5, plain(1));
+    for head in [single, slow, HEAD_2HD] {
+        assert_eq!(read(&disk, head), blank(head));
+    }
+}
+
+#[test]
+fn a_2dd_disk_takes_its_own_speed_only() {
+    let mut disk = FloppyDisk::new(open_one(&vec![7; 655_360]));
+    let head = Head {
+        high_rate: false,
+        rpm: 300,
+        ..HEAD_2HD
+    };
+    let fast = Head { rpm: 360, ..head };
+    disk.write(head, 9, plain(1));
+    assert_eq!(disk.cell(head, 9), plain(1));
+    assert_eq!(marks(&read(&disk, head), true).len(), 17);
+    disk.write(fast, 9, plain(1));
+    assert_eq!(disk.cell(fast, 9), plain(0x4e));
+    assert_eq!(disk.cell(head, 9), plain(0x4e));
+}
+
+/// A disk with a track of each density and one without a format.
+fn written() -> FloppyDisk {
+    let mut disk = FloppyDisk::new(open_one(&vec![7; 1_261_568]));
+    let single = Head {
+        side: 0,
+        double_density: false,
+        ..HEAD_2HD
+    };
+    let blank = Head {
+        cylinder: 80,
+        high_rate: false,
+        ..HEAD_2HD
+    };
+    for head in [blank, HEAD_2HD, single] {
+        disk.write(head, 5, plain(1));
+    }
+    disk
+}
+
+#[test]
+fn exported_writes_come_back() {
+    let disk = written();
+    let bytes = disk.export();
+    let track = |cells: usize| 5 + cells + cells.div_ceil(8);
+    assert_eq!(bytes.len(), 1 + track(5_208) + track(HIGH) + track(0));
+    assert_eq!(bytes[..6], [1, 3, 0, 2, 0x68, 1]);
+    let second = &bytes[1 + track(5_208)..];
+    assert_eq!(second[..5], [3, 1, 3, 0x68, 1]);
+    // The index mark: its sync bytes are 92, 93 and 94.
+    assert_eq!(second[5 + 92..][..4], [0xc2, 0xc2, 0xc2, 0xfc]);
+    assert_eq!(second[5 + HIGH + 11], 0x70);
+
+    let mut copy = FloppyDisk::new(disk.image().clone());
+    assert_eq!(copy.export(), [1]);
+    assert_eq!(copy.import(&bytes), Ok(()));
+    assert_eq!(copy, disk);
+    assert_eq!(copy.import(&[1]), Ok(()));
+    assert!(!copy.changed());
+}
+
+#[test]
+fn wrong_writes_are_refused() {
+    let mut disk = written();
+    let before = disk.clone();
+    let whole = disk.export();
+    let second = 1 + 5 + 5_208 + 651;
+    let third = second + 5 + HIGH + 1_302;
+    let bad = Err(ImageError::Inconsistent);
+    for length in 0..whole.len() {
+        let expected = match length {
+            0 => Err(ImageError::Unknown),
+            _ if [1, second, third].contains(&length) => continue,
+            _ => bad,
+        };
+        assert_eq!(disk.import(&whole[..length]), expected, "{length}");
+    }
+    let mut change = |at: usize, value| {
+        let mut bytes = whole.clone();
+        bytes[at] = value;
+        disk.import(&bytes)
+    };
+    assert_eq!(change(0, 2), Err(ImageError::Unknown));
+    // Twice the same place, a wrong order, a third side, an unknown setting.
+    assert_eq!(change(second + 1, 0), bad);
+    assert_eq!(change(third, 2), bad);
+    assert_eq!(change(third + 1, 2), bad);
+    assert_eq!(change(third + 2, 5), bad);
+    assert_eq!(disk, before);
+    let mut stopped = whole.clone();
+    stopped[third + 3..].fill(0);
+    assert_eq!(disk.import(&stopped), bad);
+    assert_eq!(disk, before);
+
+    // A 2DD disk has no bytes at this rate, and a turn that ends in the
+    // middle of a byte of clocks has no bits after it.
+    let mut other = FloppyDisk::new(open_one(&vec![7; 655_360]));
+    assert_eq!(other.import(&whole), bad);
+    let head = Head {
+        high_rate: false,
+        rpm: 300,
+        ..HEAD_2HD
+    };
+    other.write(head, 0, plain(1));
+    let mut bytes = other.export();
+    assert_eq!(other.import(&bytes), Ok(()));
+    *bytes.last_mut().expect("the clocks") |= 0x04;
+    assert_eq!(other.import(&bytes), bad);
 }
