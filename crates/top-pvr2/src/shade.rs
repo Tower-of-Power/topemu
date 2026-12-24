@@ -59,6 +59,8 @@
 //!     clamps the sum. (official \[1] §3.7.9.2, confidence high)
 //! 14. When the secondary buffer is the source, the colour of the polygon does
 //!     not count at all. (official \[1] §3.7.9.2, confidence high)
+//! 15. A visible punch-through pixel has alpha 255. (official \[1] §3.4.3,
+//!     confidence high)
 //!
 //! ## Known unknowns
 //!
@@ -340,27 +342,57 @@ impl Snapshot<'_> {
     }
 }
 
+/// Makes the shaders of a tile and keeps the last one.
+pub(crate) struct Shaders<'a> {
+    snapshot: &'a Snapshot<'a>,
+    corner: [u32; 2],
+    last: Option<(Tag, Shader<'a>)>,
+}
+
+impl<'a> Shaders<'a> {
+    pub(crate) const fn new(snapshot: &'a Snapshot<'a>, corner: [u32; 2]) -> Self {
+        Self {
+            snapshot,
+            corner,
+            last: None,
+        }
+    }
+
+    /// Colour and instruction word at a place of the tile, for the primitive
+    /// that `tag` names.
+    pub(crate) fn pixel(&mut self, tag: Tag, place: usize, inside: bool) -> (Colour, TspWord) {
+        if self.last.as_ref().is_some_and(|(known, _)| *known != tag) {
+            self.last = None;
+        }
+        let (snapshot, corner) = (self.snapshot, self.corner);
+        let (_, shader) = self
+            .last
+            .get_or_insert_with(|| (tag, Shader::new(snapshot, &snapshot.tagged(tag), corner)));
+        let width = TILE_PIXELS as usize;
+        let [column, row] =
+            [place % width, place / width].map(|part| u32::try_from(part).unwrap_or(0));
+        shader.pixel(column, row, inside)
+    }
+}
+
 impl Tile {
     /// Shades the pixels that have a tag and marks them as done. The buffers
-    /// are those of the tile, row by row. All pixels count as area 0.
+    /// are those of the tile, row by row.
     ///
     /// # Panics
     ///
     /// When there are fewer than 1024 buffers.
     pub fn shade(&mut self, snapshot: &Snapshot<'_>, buffers: &mut [Accumulators]) {
         let buffers = &mut buffers[..PIXELS];
-        let mut last: Option<(Tag, Shader<'_>)> = None;
-        for ((place, pixel), buffer) in (0u32..).zip(&mut self.pixels).zip(buffers) {
+        let mut shaders = Shaders::new(snapshot, self.corner);
+        for (place, (pixel, buffer)) in self.pixels.iter_mut().zip(buffers).enumerate() {
             let Some(tag) = pixel.tag.take() else {
                 continue;
             };
-            let shader = match last {
-                Some((known, shader)) if known == tag => shader,
-                _ => Shader::new(snapshot, &snapshot.tagged(tag), self.corner),
-            };
-            last = Some((tag, shader));
-            let (column, row) = (place % TILE_PIXELS, place / TILE_PIXELS);
-            let (colour, tsp) = shader.pixel(column, row, false);
+            let (mut colour, tsp) = shaders.pixel(tag, place, pixel.inside);
+            if pixel.punched {
+                colour[0] = 0xFF;
+            }
             blend(tsp, colour, buffer);
         }
     }

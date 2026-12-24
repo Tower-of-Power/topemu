@@ -9,7 +9,8 @@
 //! afterwards. (official \[1] §3.3, confidence high)
 //!
 //! [`Tile`] holds both buffers. [`Tile::begin`] starts an entry of the region
-//! array, [`Tile::opaque`] draws the opaque list.
+//! array, [`Tile::opaque`] draws the opaque list. The other lists are in
+//! `passes.rs`.
 //!
 //! ## Behaviour and quirks
 //!
@@ -56,6 +57,10 @@ pub struct Pixel {
     pub depth: Real,
     /// The primitive to shade, or `None` when the pixel is done.
     pub tag: Option<Tag>,
+    /// In area 1 of the modifier volumes.
+    pub inside: bool,
+    /// A punch-through polygon is visible here.
+    pub punched: bool,
 }
 
 /// The buffers of the tile that is drawn.
@@ -84,12 +89,14 @@ impl Tile {
         if control.keep_z() {
             for pixel in &mut self.pixels {
                 pixel.tag = None;
+                pixel.inside = false;
             }
         } else {
             let registers = snapshot.registers;
             self.pixels.fill(Pixel {
                 depth: Real(registers.background_depth & !0xF),
                 tag: Some(Tag(registers.background_tag)),
+                ..Pixel::default()
             });
         }
     }
@@ -104,25 +111,17 @@ impl Tile {
     }
 
     fn opaque_primitive(&mut self, snapshot: &Snapshot<'_>, primitive: &Primitive) {
-        let Some(setup) = Setup::new(primitive, self.corner, &snapshot.registers) else {
-            return;
-        };
         let isp = primitive.material.isp;
         let compare = isp.depth_compare();
-        for row in setup.rows() {
-            for column in setup.columns() {
-                let Some(depth) = setup.pixel(column, row) else {
-                    continue;
-                };
-                let pixel = &mut self.pixels[place(column, row)];
-                if passes(compare, depth, pixel.depth) {
-                    pixel.tag = Some(primitive.tag);
-                    if !isp.z_write_disable() {
-                        pixel.depth = depth;
-                    }
+        covered(snapshot, self.corner, primitive, |place, depth| {
+            let pixel = &mut self.pixels[place];
+            if passes(compare, depth, pixel.depth) {
+                pixel.tag = Some(primitive.tag);
+                if !isp.z_write_disable() {
+                    pixel.depth = depth;
                 }
             }
-        }
+        });
     }
 
     /// The pixel at a column and row of the tile.
@@ -134,6 +133,26 @@ impl Tile {
     pub fn pixel(&self, column: u32, row: u32) -> Pixel {
         assert!(column < TILE_PIXELS);
         self.pixels[place(column, row)]
+    }
+}
+
+/// Calls `visit` with the place and the depth of every pixel of the tile at
+/// `corner` that `primitive` covers.
+pub(crate) fn covered(
+    snapshot: &Snapshot<'_>,
+    corner: [u32; 2],
+    primitive: &Primitive,
+    mut visit: impl FnMut(usize, Real),
+) {
+    let Some(setup) = Setup::new(primitive, corner, &snapshot.registers) else {
+        return;
+    };
+    for row in setup.rows() {
+        for column in setup.columns() {
+            if let Some(depth) = setup.pixel(column, row) {
+                visit(place(column, row), depth);
+            }
+        }
     }
 }
 

@@ -52,7 +52,10 @@ use crate::shade::Accumulators;
 use crate::texture::Colour;
 
 /// Draws all tiles of `snapshot` into `memory`, which has the layout of
-/// [`Snapshot::memory`]. Only the opaque polygons are drawn so far.
+/// [`Snapshot::memory`].
+///
+/// The volumes of the opaque list also apply to punch-through polygons.
+/// (official \[1] §3.4.5.3, confidence high)
 ///
 /// # Panics
 ///
@@ -62,8 +65,22 @@ pub fn render(snapshot: &Snapshot<'_>, memory: &mut [u8]) {
     let mut buffers = [Accumulators::default(); PIXELS];
     for region in snapshot.regions() {
         tile.begin(snapshot, &region);
-        tile.opaque(snapshot, region.lists[0]);
+        let [
+            opaque,
+            opaque_volumes,
+            translucent,
+            translucent_volumes,
+            punch_through,
+        ] = region.lists;
+        tile.opaque(snapshot, opaque);
+        tile.punch_through(snapshot, punch_through);
+        tile.volumes(snapshot, opaque_volumes);
         tile.shade(snapshot, &mut buffers);
+        if snapshot.pre_sorted(&region) {
+            tile.translucent_in_order(snapshot, translucent, &mut buffers);
+        } else {
+            tile.translucent_sorted(snapshot, [translucent, translucent_volumes], &mut buffers);
+        }
         if !region.control.no_flush() {
             write_tile(&snapshot.registers, region.control, &buffers, memory);
         }
