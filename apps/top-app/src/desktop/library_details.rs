@@ -221,6 +221,7 @@ pub(super) fn save_files(
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
         Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
+        Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
         Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),

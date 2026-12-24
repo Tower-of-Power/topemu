@@ -1985,6 +1985,7 @@ impl Driver<'_> {
             input.observe_a8(self.session.a8_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
             input.observe_declared(&declared_devices(self.session.core().ports()));
+            input.observe_light(|| self.session.restored_picture());
             let mut recorder = self.movie.recorder();
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(recorder) = &mut recorder {

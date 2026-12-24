@@ -259,7 +259,7 @@ fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
         (
             "six.chf",
             vec![0; 0x800],
-            |folders, config, key| own_save_files(folders, config, Family::Channelf, key),
+            channelf::save_files,
             "channelf-@.slot1.state",
         ),
         (
@@ -320,6 +320,14 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
         let files = jag::library_save_files(&player.folders, &player.config, &key).unwrap();
         assert_eq!(player.slot(&files), slot, "{profile}");
     }
+}
+
+#[test]
+fn a_channel_f_start_with_an_empty_slot_keeps_its_state_files() {
+    let player = Player::new();
+    let key = top_runtime::content_key::CHANNELF_EMPTY;
+    let files = channelf::save_files(&player.folders, &player.config, key);
+    assert_eq!(player.slot(&files), "channelf-empty.slot1.state");
 }
 
 /// A start with no cartridge has no file to hash, so its word is its name.
