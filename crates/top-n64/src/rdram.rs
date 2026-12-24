@@ -481,7 +481,7 @@ impl TextureSource for Rdram {
 
 impl Dram for Rdram {
     fn read_half(&mut self, address: u32) -> (u16, u8) {
-        let Some((index, true)) = self.request(address) else {
+        let Some((index, true)) = self.request(address & !1) else {
             return (0, 0);
         };
         let value = u16::from_be_bytes([self.bytes[index], self.bytes[index + 1]]);
@@ -489,7 +489,7 @@ impl Dram for Rdram {
     }
 
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
-        if let Some((index, _)) = self.request(address) {
+        if let Some((index, _)) = self.request(address & !1) {
             self.bytes[index..index + 2].copy_from_slice(&value.to_be_bytes());
             self.set_ninth(index, hidden & 2 != 0);
             self.set_ninth(index + 1, hidden & 1 != 0);

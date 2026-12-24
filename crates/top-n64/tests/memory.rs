@@ -185,6 +185,8 @@ fn ninth_bits_follow_the_lowest_bit_of_a_halfword() {
     assert_eq!(ram.ninth()[0], 0b0101_1100);
     assert_eq!(ram.read_half(0), (0x0101, 0b01));
     assert_eq!(ram.read_half(4), (0x0203, 0b11));
+    // The last halfword, by an odd address.
+    assert_eq!(ram.read_half(0x003f_ffff), (0, 0));
     ram.write_half(6, 0xabcd, 0b10);
     ram.write_byte(4, 0x55, false);
     assert_eq!(ram.ninth()[0], 0b0101_0110);
