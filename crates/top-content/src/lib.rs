@@ -45,6 +45,7 @@ mod identify;
 pub mod mmi;
 pub mod neogeo;
 pub mod nes;
+pub mod odyssey2;
 pub mod pack;
 pub mod patch;
 pub mod patch_file;
