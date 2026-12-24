@@ -69,7 +69,7 @@ mod machine;
 #[cfg(test)]
 mod tests;
 
-pub use board::{Board, Firmware, LEFT, RIGHT};
+pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
 pub use top_intv::{

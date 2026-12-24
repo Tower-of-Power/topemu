@@ -8,8 +8,8 @@ use top_cp1610::Event;
 use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width};
 
 use crate::{
-    BoardProfile, Cartridge, Firmware, FirmwareRole, Key, LEFT, LaunchError, Machine, Model,
-    VideoStandard,
+    BoardProfile, Cartridge, Firmware, FirmwareImage, FirmwareRole, Key, LEFT, LaunchError,
+    Machine, Model, VideoStandard,
 };
 
 const PROFILE: BoardProfile = BoardProfile {
@@ -190,4 +190,49 @@ fn page_selects_are_per_segment() {
     // A page the segment does not have.
     cartridge.write(0x5fff, 0x5a52);
     assert_eq!(both(&cartridge), (None, Some(4)));
+}
+
+#[test]
+fn firmware_is_picked_by_identity() {
+    // The table's hashes over images of ours: hashing is the caller's work.
+    let plain = [0x01, 0x02].repeat(0x1000);
+    let combined = [[0x03, 0x00].repeat(0x100), [0x04, 0x01].repeat(0x1000)].concat();
+    let grom = vec![0x55; 0x800];
+    let image = |sha1, bytes| FirmwareImage { sha1, bytes };
+    let executive = image("5a65b922b562cb1f57dab51b73151283f0e20c7a", &plain);
+    let second = image("fb821a643b7714ed4c812553cd3f668766fd44ab", &combined);
+    let grom = image("f9608bb4ad1cfe3640d02844c7ad8e0bcd974917", &grom);
+    let on = |model| BoardProfile { model, ..PROFILE };
+
+    let master = Firmware::from_images(PROFILE, &[grom, second, executive]).unwrap();
+    assert_eq!(master.executive[0], 0x0102);
+    assert_eq!(master.extension, None);
+    let profile = on(Model::IntellivisionII);
+    let later = Firmware::from_images(profile, &[grom, second, executive]).unwrap();
+    assert_eq!(later.executive[0], 0x0104);
+    assert_eq!(later.executive.len(), 0x1000);
+    assert_eq!(later.extension.as_deref(), Some(&[0x0003; 0x100][..]));
+    assert!(Machine::power_on(profile, later, None).is_ok());
+
+    let missing = |role| Some(LaunchError::MissingFirmware(role));
+    let refused =
+        |model, images: &[FirmwareImage<'_>]| Firmware::from_images(on(model), images).err();
+    assert_eq!(
+        refused(Model::Sears, &[grom, second, executive]),
+        missing(FirmwareRole::Executive)
+    );
+    assert_eq!(
+        refused(Model::MasterComponent, &[executive]),
+        missing(FirmwareRole::Grom)
+    );
+    let wrong = image("0000000000000000000000000000000000000000", &plain);
+    assert_eq!(
+        refused(Model::MasterComponent, &[grom, wrong]),
+        missing(FirmwareRole::Executive)
+    );
+    let cut = image(executive.sha1, &plain[..0x100]);
+    assert_eq!(
+        refused(Model::MasterComponent, &[grom, cut]),
+        missing(FirmwareRole::Executive)
+    );
 }
