@@ -76,6 +76,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cap_carries_the_name_of_its_key() {
+        for cap in KEYPAD.rows.iter().copied().flatten() {
+            let Cap::Key { mark, code, .. } = *cap else {
+                continue;
+            };
+            let key = KEYPAD.keys.iter().find(|key| key.code == code);
+            let label = key.unwrap().label;
+            assert!(label.split(" / ").any(|name| name == mark), "{mark}");
+        }
+    }
+
+    #[test]
     fn the_declaration_is_sound() {
         assert_eq!(KEYPAD.validate(), Ok(()));
         assert_eq!(KEYPAD.keys.len(), 12);

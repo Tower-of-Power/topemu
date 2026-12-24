@@ -284,12 +284,11 @@ impl Keypad {
         self.open && self.takes_pad
     }
 
-    /// Open the window. `takes_pad` hands it the controllers.
+    /// Open the window. `takes_pad` hands it the controllers. If the window is
+    /// open already, a key that is down stays owed to the host.
     pub fn open(&mut self, takes_pad: bool) {
         self.open = true;
         self.takes_pad = takes_pad;
-        self.held = KeySet::EMPTY;
-        self.latched = KeySet::EMPTY;
         // Start: what a player most often needs.
         self.selected = (0, 0);
     }
@@ -574,8 +573,15 @@ impl Keypad {
                 PadAction::Up | PadAction::Down | PadAction::Left | PadAction::Right => {
                     at = beside(keys, at, event.action).unwrap_or(at);
                 }
-                PadAction::Confirm if !event.repeat => pressed = Some(at.code),
-                PadAction::Back | PadAction::QuickMenu if !event.repeat => close = true,
+                // What follows in the same pass was meant for another window.
+                PadAction::Confirm if !event.repeat => {
+                    pressed = Some(at.code);
+                    break;
+                }
+                PadAction::Back | PadAction::QuickMenu if !event.repeat => {
+                    close = true;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -796,6 +802,14 @@ mod tests {
             })
         );
         assert_eq!(keypad.close(), None);
+    }
+
+    #[test]
+    fn opening_an_open_panel_does_not_forget_a_held_key() {
+        let mut keypad = opened();
+        assert_eq!(reported(&mut keypad, &[(&[A], &[])]), [set(&[A])]);
+        keypad.open(true);
+        assert_eq!(reported(&mut keypad, &[(&[], &[])]), [KeySet::EMPTY]);
     }
 
     #[test]

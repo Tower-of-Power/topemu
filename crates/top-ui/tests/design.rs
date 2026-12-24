@@ -6733,20 +6733,66 @@ fn a_wide_keyboard_fits_a_narrow_window() {
     assert!(last.left() >= 0. && last.right() <= 320., "{last:?}");
 }
 
+/// A controller's first press that closes is the last one the window takes.
+#[test]
+fn nothing_is_pressed_after_the_press_that_closes() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([pad_press(PadAction::Back), pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [KeypadAction::Close]);
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([PadAction::Confirm, PadAction::Right, PadAction::Confirm].map(pad_press));
+    assert_eq!(
+        panel.taken(),
+        [keys_held(&[0]), keys_held(&[]), KeypadAction::Close]
+    );
+}
+
+/// A device that goes away with a key held is told that the key is up.
+#[test]
+fn a_device_that_leaves_lets_its_keys_go() {
+    use top_ui::keypad::{KeypadAction, KeypadModel};
+
+    let mut panel = Panel::new(&WIDE_KEYBOARD, true, None);
+    panel.pass([pad_press(top_ui::PadAction::Down)]);
+    panel.pass([pad_press(top_ui::PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[200])]);
+    let Panel {
+        gallery, keypad, ..
+    } = &mut panel;
+    let mut actions = Vec::new();
+    gallery.page([], |ui| {
+        actions.extend(keypad.show(
+            ui.ctx(),
+            &KeypadModel {
+                devices: &[],
+                labels: None,
+                picture: None,
+                picture_problem: None,
+                calibrate: false,
+            },
+        ));
+    });
+    assert_eq!(actions, [keys_held(&[]), KeypadAction::Close]);
+    assert!(!keypad.is_open());
+}
+
 /// Two devices of different kinds share the window, and choosing one lets the
 /// keys of the other go.
 #[test]
 fn the_window_offers_the_keys_of_the_chosen_device() {
-    use top_host_api::DevicePath;
-    use top_ui::keypad::{Keypad, KeypadModel};
+    use top_host_api::{DevicePath, KeySet};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(false);
     let model = KeypadModel {
         devices: &[
-            (DevicePath::port(0), &top_session::jag::KEYPAD),
-            (DevicePath::CONSOLE, &WIDE_KEYBOARD),
+            (DevicePath::port(0), &WIDE_KEYBOARD),
+            (DevicePath::CONSOLE, &top_session::jag::KEYPAD),
         ],
         labels: None,
         picture: None,
@@ -6757,20 +6803,28 @@ fn the_window_offers_the_keys_of_the_chosen_device() {
     let mut draw = |ui: &mut egui::Ui| actions.extend(keypad.show(ui.ctx(), &model));
     gallery.page([], &mut draw);
     let shown = gallery.page([], &mut draw);
-    shown.node(Role::Button, "#");
-    let choose = shown.click(Role::Button, "Console");
-    gallery.page([choose], &mut draw);
+    assert!(shown.find(Role::Button, "#").is_none());
+    // A click leaves Shift held.
+    gallery.page([shown.click(Role::Button, "SHIFT")], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    gallery.page([shown.click(Role::Button, "Console")], &mut draw);
     gallery.page([], &mut draw);
     let shown = gallery.page([], &mut draw);
-    assert!(shown.find(Role::Button, "#").is_none());
-    let press = shown.click(Role::Button, "B");
-    gallery.page([press], &mut draw);
-    let sent = |keys| top_ui::keypad::KeypadAction::Keys {
+    assert!(shown.find(Role::Button, "SHIFT").is_none());
+    gallery.page([shown.click(Role::Button, "#")], &mut draw);
+    let console = |keys| KeypadAction::Keys {
         path: DevicePath::CONSOLE,
         keys,
     };
-    let empty = top_host_api::KeySet::EMPTY;
-    assert_eq!(actions, [sent(empty.with(100)), sent(empty)]);
+    assert_eq!(
+        actions,
+        [
+            keys_held(&[200]),
+            keys_held(&[]),
+            console(KeySet::EMPTY.with(11)),
+            console(KeySet::EMPTY),
+        ]
+    );
 }
 
 /// The Jaguar keypad: neutral, with a player's overlay picture, and with a

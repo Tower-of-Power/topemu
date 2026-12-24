@@ -177,6 +177,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cap_carries_the_name_of_its_key() {
+        for cap in KEYBOARD.rows.iter().copied().flatten() {
+            let Cap::Key { mark, code, .. } = *cap else {
+                continue;
+            };
+            let key = KEYBOARD.keys.iter().find(|key| key.code == code);
+            let label = key.unwrap().label;
+            assert!(label.split(" / ").any(|name| name == mark), "{mark}");
+        }
+    }
+
+    #[test]
     fn the_declaration_is_sound() {
         assert_eq!(KEYBOARD.validate(), Ok(()));
         // 49 marks on the 46 contacts of the matrix and RESET.
