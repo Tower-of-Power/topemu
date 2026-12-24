@@ -208,17 +208,21 @@ fn model_shift(op: u8, value: u32, count: u8, carry: bool, width: Width) -> (u32
             let turned = rotate_left(ring, size, by);
             (turned, turned >> bits & 1 != 0)
         }
-        4 | 6 if count > bits => (0, false),
+        4..=6 if count > bits => (0, false),
         4 | 6 => (v << count, v << count >> bits & 1 != 0),
-        5 if count > bits => (0, false),
         5 => (v >> count, v >> (count - 1) & 1 != 0),
         _ => {
-            let signed = i64::from(width.sign_extend(value) as i32);
-            let shifted = signed >> count.min(63);
-            (shifted as u64, signed >> (count - 1).min(63) & 1 != 0)
+            // The sign fills all 64 bits, and again those the shift empties.
+            let top = v >> (bits - 1) & 1 != 0;
+            let fill = if top { u64::MAX } else { 0 };
+            let extended = v | fill << bits;
+            let by = count.min(63);
+            let shifted = extended >> by | fill << (64 - by);
+            (shifted, extended >> (by - 1) & 1 != 0)
         }
     };
-    (wide as u32 & width.mask(), out)
+    let value = u32::try_from(wide & u64::from(width.mask())).expect("masked to 32 bits");
+    (value, out)
 }
 
 #[test]

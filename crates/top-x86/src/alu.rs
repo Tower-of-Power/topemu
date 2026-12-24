@@ -30,10 +30,11 @@ pub const fn szp(flags: u32, value: u32, width: Width) -> u32 {
 #[must_use]
 pub const fn add(flags: u32, a: u32, b: u32, carry: bool, width: Width) -> Flagged {
     let (a, b) = (a & width.mask(), b & width.mask());
-    // 64 bits, so that the carry out of bit 31 is not lost.
-    let sum = a as u64 + b as u64 + carry as u64;
-    let value = sum as u32 & width.mask();
-    let flags = with(flags, CF, sum > width.mask() as u64);
+    let value = a.wrapping_add(b).wrapping_add(carry as u32) & width.mask();
+    // Carry out of the top bit, from the bits alone: a compare would lose
+    // the 33rd bit of a 32-bit sum.
+    let out = (a & b) | ((a | b) & !value);
+    let flags = with(flags, CF, out & width.sign() != 0);
     let flags = with(flags, AF, (a ^ b ^ value) & 0x10 != 0);
     let flags = with(flags, OF, (a ^ value) & (b ^ value) & width.sign() != 0);
     Flagged {
@@ -47,10 +48,11 @@ pub const fn add(flags: u32, a: u32, b: u32, carry: bool, width: Width) -> Flagg
 #[must_use]
 pub const fn sub(flags: u32, a: u32, b: u32, borrow: bool, width: Width) -> Flagged {
     let (a, b) = (a & width.mask(), b & width.mask());
-    // 64 bits, so that `b = 0xFFFF_FFFF` with a borrow does not wrap to zero.
-    let take = b as u64 + borrow as u64;
-    let value = (a as u64).wrapping_sub(take) as u32 & width.mask();
-    let flags = with(flags, CF, take > a as u64);
+    let value = a.wrapping_sub(b).wrapping_sub(borrow as u32) & width.mask();
+    // Borrow of the top bit, from the bits alone: `b + borrow` can wrap to
+    // zero at 32 bits, so a compare would miss it.
+    let out = (!a & b) | ((!a | b) & value);
+    let flags = with(flags, CF, out & width.sign() != 0);
     let flags = with(flags, AF, (a ^ b ^ value) & 0x10 != 0);
     let flags = with(flags, OF, (a ^ b) & (a ^ value) & width.sign() != 0);
     Flagged {
