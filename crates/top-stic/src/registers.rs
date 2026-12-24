@@ -51,6 +51,16 @@ pub const fn implemented(index: u8) -> u16 {
     }
 }
 
+/// The bits a write to a register address can set: the stored bits, except
+/// that the collision bit of an object with itself is always zero.
+#[must_use]
+pub const fn writable(index: u8) -> u16 {
+    match index & 0x3f {
+        0x18..=0x1f => 0x03ff & !(1 << (index & 7)),
+        _ => implemented(index),
+    }
+}
+
 /// The background mode chosen by the access at the mode-select address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 #[repr(u8)]
@@ -89,7 +99,7 @@ impl Registers {
         match index {
             DISPLAY_ENABLE => self.display_enable = true,
             MODE_SELECT => self.mode = Mode::ForegroundBackground,
-            _ => self.raw[usize::from(index)] = value & implemented(index),
+            _ => self.raw[usize::from(index)] = value & writable(index),
         }
     }
 
@@ -103,11 +113,18 @@ impl Registers {
     }
 
     /// The value a read returns, without side effects: stored bits, and
-    /// ones in the unimplemented bits of the 14-bit path (U-4302).
+    /// ones in the unimplemented bits of the 14-bit path (lib.rs note 10).
     #[must_use]
     pub fn peek(&self, index: u8) -> u16 {
         let index = index & 0x3f;
         self.raw[usize::from(index)] | (!implemented(index) & DATA_MASK)
+    }
+
+    /// The value the chip drives for a read at `address` in `$00..=$7F`
+    /// outside the register window (lib.rs note 10).
+    #[must_use]
+    pub const fn closed_read(address: u16) -> u16 {
+        address & 0x000e
     }
 
     /// Sets collision bits of object `object` (0..=7). An object never
@@ -122,10 +139,10 @@ impl Registers {
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] when a register holds a bit it
-    /// does not implement.
+    /// cannot store.
     pub fn validate(&self) -> Result<(), StateError> {
         for index in 0u8..0x40 {
-            if self.raw[usize::from(index)] & !implemented(index) != 0 {
+            if self.raw[usize::from(index)] & !writable(index) != 0 {
                 return Err(StateError::InvalidScalar);
             }
         }

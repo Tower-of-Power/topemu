@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The processor and the board, stepped one instruction at a time.
 
-use top_cp1610::{Cpu, Step};
+use top_cp1610::{Cpu, Event, Step};
 use top_intv::profile::{BoardProfile, LaunchError};
 
 use crate::{Board, Cartridge, Firmware};
@@ -38,10 +38,18 @@ impl Machine {
         self.cpu.reset(&mut self.board);
     }
 
-    /// Runs one instruction or one interrupt entry.
+    /// Runs one instruction, one interrupt entry, or one bus request to its
+    /// end.
     pub fn step(&mut self) -> Step {
         let lines = self.board.lines();
-        self.cpu.step(&mut self.board, lines)
+        let step = self.cpu.step(&mut self.board, lines);
+        if step.event == Event::BusGranted {
+            return Step {
+                cycles: self.board.grant_bus(),
+                ..step
+            };
+        }
+        step
     }
 
     /// The processor.
