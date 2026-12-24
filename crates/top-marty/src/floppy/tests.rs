@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 
+use top_state::MemId;
+
 use super::*;
 
 mod reads;
@@ -16,6 +18,15 @@ const TRACK_ZERO: u8 = 0x04;
 const INDEX: u8 = 0x02;
 const BUSY: u8 = 0x01;
 
+const DISK: MemId = MemId {
+    path: [8, 1, 0, 0],
+    key: 1,
+};
+
+fn no_disk() -> FloppyDisk {
+    FloppyDisk::new(DISK, None)
+}
+
 /// The drive is selected and its motor runs.
 fn drive(medium: Medium, control: u8) -> Floppy {
     let mut floppy = Floppy::POWER_ON;
@@ -27,9 +38,10 @@ fn drive(medium: Medium, control: u8) -> Floppy {
 
 /// Run to `until` event by event. Every state on the way is valid.
 fn advance(floppy: &mut Floppy, until: u64) {
+    let mut disk = no_disk();
     while floppy.now < until {
         let time = floppy.next_event().unwrap_or(until).min(until);
-        floppy.advance(time, None);
+        floppy.advance(time, &mut disk);
         assert!(floppy.validate(time).is_ok(), "{time}");
     }
 }
@@ -112,7 +124,7 @@ fn a_seek_goes_on_at_another_clock() {
 fn a_transfer_without_its_disk_stays_busy_until_a_forced_end() {
     for deselects in [false, true] {
         let mut floppy = drive(Medium::HighDensity, INTERRUPT_ENABLE | DOUBLE_DENSITY);
-        floppy.advance(1000 * MS, None);
+        floppy.advance(1000 * MS, &mut no_disk());
         floppy.write(0x0200, 0xe0);
         advance(&mut floppy, 1060 * MS);
         if deselects {
@@ -156,27 +168,27 @@ fn the_interrupt_needs_its_enable() {
 #[test]
 fn the_drive_is_ready_after_its_spin_up() {
     let mut floppy = drive(Medium::DoubleDensity, 0);
-    floppy.advance(1000 * MS, None);
+    floppy.advance(1000 * MS, &mut no_disk());
     assert_eq!(floppy.read(0x0208), READY | CHANGED);
     assert_eq!(floppy.read(0x0200) & NOT_READY, 0);
     floppy.write(0x0208, 0);
     assert_eq!(floppy.read(0x0208), CHANGED);
     assert_eq!(floppy.read(0x0200) & NOT_READY, NOT_READY);
-    floppy.advance(1500 * MS, None);
+    floppy.advance(1500 * MS, &mut no_disk());
     floppy.write(0x0208, MOTOR);
-    floppy.advance(1500 * MS + SPIN_UP_TIME - 1, None);
+    floppy.advance(1500 * MS + SPIN_UP_TIME - 1, &mut no_disk());
     assert_eq!(floppy.read(0x0208), CHANGED);
-    floppy.advance(1500 * MS + SPIN_UP_TIME, None);
+    floppy.advance(1500 * MS + SPIN_UP_TIME, &mut no_disk());
     assert_eq!(floppy.read(0x0208), READY | CHANGED);
 
     // Another disk, with the motor on.
     floppy.change_disk(Medium::None, false);
-    floppy.advance(4000 * MS, None);
+    floppy.advance(4000 * MS, &mut no_disk());
     assert_eq!(floppy.read(0x0208), CHANGED);
     floppy.change_disk(Medium::HighDensity, false);
-    floppy.advance(4000 * MS + INSERT_TIME - 1, None);
+    floppy.advance(4000 * MS + INSERT_TIME - 1, &mut no_disk());
     assert_eq!(floppy.read(0x0208), CHANGED);
-    floppy.advance(4000 * MS + INSERT_TIME, None);
+    floppy.advance(4000 * MS + INSERT_TIME, &mut no_disk());
     assert_eq!(floppy.read(0x0208), READY | CHANGED);
 }
 
@@ -281,7 +293,7 @@ fn the_head_stops_at_both_ends() {
 #[test]
 fn the_head_reads_55_ms_after_its_load() {
     let mut floppy = drive(Medium::DoubleDensity, INTERRUPT_ENABLE);
-    floppy.advance(1000 * MS, None);
+    floppy.advance(1000 * MS, &mut no_disk());
     // A seek that goes nowhere loads the head.
     floppy.write(0x0200, 0x18);
     advance(&mut floppy, 1055 * MS - 1);
@@ -302,7 +314,7 @@ fn a_transfer_needs_a_ready_drive() {
 
     // No byte comes from the disk: the search ends after some turns.
     let mut floppy = drive(Medium::HighDensity, INTERRUPT_ENABLE | DOUBLE_DENSITY);
-    floppy.advance(1000 * MS, None);
+    floppy.advance(1000 * MS, &mut no_disk());
     let time = command(&mut floppy, 0x80);
     assert!((500 * MS..1000 * MS).contains(&time));
     assert_eq!(floppy.read(0x0200), 0x10);
@@ -311,7 +323,7 @@ fn a_transfer_needs_a_ready_drive() {
 #[test]
 fn a_track_write_asks_for_dma() {
     let mut floppy = drive(Medium::HighDensity, INTERRUPT_ENABLE | DOUBLE_DENSITY);
-    floppy.advance(1000 * MS, None);
+    floppy.advance(1000 * MS, &mut no_disk());
     floppy.write(0x0200, 0xf0);
     let mut asked = 0;
     while !floppy.interrupt() {
@@ -373,7 +385,7 @@ fn one_long_step_equals_many_short_ones() {
         floppy.write(0x0206, 40);
         floppy.write(0x0200, 0x1d);
         while floppy.now < 2000 * MS {
-            floppy.advance((floppy.now + slice).min(2000 * MS), None);
+            floppy.advance((floppy.now + slice).min(2000 * MS), &mut no_disk());
         }
         floppy
     };
@@ -387,7 +399,7 @@ fn one_long_step_equals_many_short_ones() {
 fn the_end_of_the_clock() {
     let mut floppy = Floppy::POWER_ON;
     // The motor starts late: a disk that turns has an event in each turn.
-    floppy.advance(u64::MAX - 10 * MS, None);
+    floppy.advance(u64::MAX - 10 * MS, &mut no_disk());
     floppy.write(0x020c, 0x01);
     floppy.write(0x0208, INTERRUPT_ENABLE | MOTOR);
     floppy.write(0x0206, 40);
@@ -401,10 +413,10 @@ fn the_end_of_the_clock() {
 #[test]
 fn state_validation() {
     let mut floppy = drive(Medium::DoubleDensity, INTERRUPT_ENABLE);
-    floppy.advance(1000 * MS, None);
+    floppy.advance(1000 * MS, &mut no_disk());
     floppy.write(0x0206, 5);
     floppy.write(0x0200, 0x18);
-    floppy.advance(1001 * MS, None);
+    floppy.advance(1001 * MS, &mut no_disk());
     let ok = |change: fn(&mut Floppy)| {
         let mut floppy = floppy;
         change(&mut floppy);

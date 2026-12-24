@@ -55,6 +55,8 @@ pub(crate) enum ProblemKind {
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
+    PsxFirmware(top_runtime::launch::psx::FirmwareError),
+    PsxNoDisc,
     ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
     ChannelfCartridge(top_content::channelf::ImageError),
     /// The bytes of a file no Virtual Boy cartridge can have.
@@ -269,6 +271,8 @@ impl ProblemKind {
             Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
+            Self::PsxFirmware(error) => psx_firmware_text(locale, error),
+            Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
             Self::ChannelfFirmware(error) => channelf_firmware_text(locale, error),
             Self::ChannelfCartridge(error) => {
@@ -523,6 +527,31 @@ fn odyssey2_firmware_text(
             locale => "error-odyssey2-firmware-unreadable",
             slot = slot.as_str(),
             detail = kind.to_string()
+        ),
+    }
+}
+
+fn psx_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::psx::FirmwareError,
+) -> String {
+    use top_runtime::{firmware::psx::digests, launch::psx::FirmwareError};
+    let slot = error.slot();
+    let name = slot_name(locale, slot);
+    let (size, sha1) = (slot.size().to_string(), digests(slot).join(", "));
+    match error {
+        FirmwareError::Missing(_) => t!(
+            locale => "error-psx-firmware-missing",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str()
+        ),
+        FirmwareError::Unusable { detail, .. } => t!(
+            locale => "error-psx-firmware-unusable",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str(),
+            detail = detail.as_str()
         ),
     }
 }
@@ -1033,6 +1062,19 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Intellivision),
             ..Self::typed(ProblemKind::IntvFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn psx_firmware(error: top_runtime::launch::psx::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Psx),
+            ..Self::typed(ProblemKind::PsxFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn psx_no_disc() -> Self {
+        Self::typed(ProblemKind::PsxNoDisc, "", "PlayStation without a disc")
     }
 
     pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {
@@ -2198,6 +2240,7 @@ pub(crate) mod tests {
             ),
             ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::PsxNoDisc,
             ProblemKind::VbCartridge(1025),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),

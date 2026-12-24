@@ -5,9 +5,20 @@
 Automated sweep: **does not apply**. The console runs no program, so there is
 no game file to test.
 
-Support is in development. **The desktop cannot start an Odyssey yet.** The
-hardware model exists and is tested against the service manual's schematics,
-not against a real console. This page describes the console as the model has it.
+**The desktop starts all twelve cards.** The hardware model is tested against
+the service manual's schematics, not against a real console. This page
+describes the console as the model has it.
+
+## What starts
+
+- **Library.** The **Odyssey** (`ODY`) sidebar row lists the twelve cards. They
+  are part of TopEmu: no file, no BIOS and no library folder is needed.
+  Without a library folder, All Games asks for one; choose the Odyssey row.
+- **Saved states** work, one set for each card.
+- **Settings.** The circuit board and the vertical hold, for all cards or for
+  one card. Both are read when the card starts.
+- **Cards 9 and 10** start, but the rifle is not available yet, so nothing can
+  be hit.
 
 ## How the console works
 
@@ -79,7 +90,9 @@ serve it again.
 
 ## Not yet covered
 
-- Starting the console from the desktop, its controls, and saved states.
+- SPEED and CENTER on the screen. They have no key or button until you give
+  them one on the Controls page.
+- The rifle.
 - A place for your own screen sheet over the picture.
 
 Owner-verified results: none recorded yet.

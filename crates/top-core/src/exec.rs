@@ -5,7 +5,9 @@ use core::{cmp::Ordering, num::NonZeroU32};
 use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
 };
-use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
+use top_state::{
+    Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced, UndoRecord,
+};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
@@ -3492,6 +3494,28 @@ impl<C: Composition> System<C> {
     pub fn save(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
         self.check_state_support()?;
         top_state::save(&mut self.machine, slot)
+    }
+
+    /// [`Self::save`] into a slot that holds an older cut, with the way back to
+    /// that cut (ADR-0071 §3).
+    ///
+    /// # Errors
+    /// Refuses a provisional cut and an empty or incompatible slot.
+    pub fn save_with_undo(
+        &mut self,
+        slot: &mut Slot<C::Machine>,
+    ) -> Result<UndoRecord, StateError> {
+        self.check_state_support()?;
+        top_state::save_with_undo(&mut self.machine, slot)
+    }
+
+    /// Take a slot back by one record. The machine changes at the next
+    /// [`Self::load`].
+    ///
+    /// # Errors
+    /// Refuses a record that does not fit the slot, which is then unchanged.
+    pub fn undo(&self, slot: &mut Slot<C::Machine>, record: &UndoRecord) -> Result<(), StateError> {
+        top_state::undo(&self.machine, slot, record)
     }
 
     /// # Errors

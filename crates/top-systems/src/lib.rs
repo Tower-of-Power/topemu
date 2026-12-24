@@ -8,8 +8,10 @@
 pub use top_core::*;
 pub use top_machine_a8 as a8;
 pub use top_machine_cd32 as cd32;
+pub use top_machine_cdi as cdi;
 pub use top_machine_channelf as channelf;
 pub use top_machine_coleco as coleco;
+pub use top_machine_dc as dc;
 pub use top_machine_gamecom as gamecom;
 pub use top_machine_intv as intv;
 pub use top_machine_marty as marty;

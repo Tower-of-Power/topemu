@@ -646,6 +646,29 @@ class FrontendRulesTests(FixtureCase):
                 expected = [] if permitted else [f"'top-probe' resolves '{name}' with the std feature"]
                 self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
 
+    def test_history_codec_is_for_the_session_and_its_reviewed_build(self) -> None:
+        self.workspace(["crates/top-session", "crates/top-probe"], ["external"])
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        for user, name, version, permitted in [
+            ("top-session", "lz4_flex", "0.14.2", True),
+            ("top-session", "twox-hash", "2.1.5", True),
+            ("top-session", "lz4_flex", "0.14.3", False),
+            ("top-probe", "lz4_flex", "0.14.2", False),
+            ("top-probe", "twox-hash", "2.1.5", False),
+        ]:
+            with self.subTest(user=user, name=name, version=version):
+                for crate in ("top-session", "top-probe"):
+                    self.add_crate(crate, f'[dependencies]\n{name} = {{ path = "../../external" }}'
+                                   if crate == user else "")
+                cargo = manifest(name, '[features]\ndefault = ["std"]\nstd = []')
+                write(self.root, "external/Cargo.toml",
+                      cargo.replace('version = "0.1.0"', f'version = "{version}"'))
+                self.lock()
+                expected = [] if permitted else [
+                    f"'{user}' resolves '{name}' with the std feature",
+                    f"'{user}' may not resolve external dependency '{name}'"]
+                self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
+
     def test_pure_closure_stops_at_host_only_edges(self) -> None:
         self.workspace(["crates/top-host-api"], ["external", "derive"])
         write(self.root, "external/Cargo.toml",
