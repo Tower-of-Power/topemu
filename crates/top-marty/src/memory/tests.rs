@@ -33,7 +33,7 @@ fn pattern(part: Part, offset: usize) -> u8 {
     (mixed as u8).wrapping_mul(3).wrapping_add(part as u8 * 17)
 }
 
-fn memory() -> Memory {
+pub(crate) fn memory() -> Memory {
     let images: Vec<Vec<u8>> = Part::ALL
         .iter()
         .map(|part| (0..part.size()).map(|i| pattern(*part, i)).collect())
@@ -305,6 +305,29 @@ fn device_windows_get_whole_cycles() {
         assert_eq!(log.reads, [(location, true)]);
         assert_eq!(log.writes, [(location, 0xbeef, true)]);
     }
+}
+
+// `single-source (Geartowns)`.
+#[test]
+fn processor_reset_shows_the_rom_again() {
+    let mut latches = Latches {
+        switches: Switches {
+            main_ram: true,
+            boot_ram: true,
+            dictionary: true,
+            dictionary_bank: 3,
+            backup_protect: 6,
+        },
+        protect_vector: true,
+        font_window: true,
+        text_written: true,
+    };
+    latches.processor_reset();
+    let mut expected = Latches::default();
+    expected.switches.backup_protect = 6;
+    expected.protect_vector = true;
+    expected.text_written = true;
+    assert_eq!(latches, expected);
 }
 
 #[test]

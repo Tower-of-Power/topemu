@@ -105,6 +105,19 @@ pub struct Latches {
     pub text_written: bool,
 }
 
+impl Latches {
+    /// A processor reset, by software or after a shutdown: the low view goes
+    /// back to its start, so the reset vector is in the ROM. The protections
+    /// stay.
+    pub fn processor_reset(&mut self) {
+        self.switches = Switches {
+            backup_protect: self.switches.backup_protect,
+            ..Switches::default()
+        };
+        self.font_window = false;
+    }
+}
+
 /// The memories, their latches and the firmware.
 pub struct Memory {
     main: MemBlock,
@@ -135,6 +148,26 @@ impl Memory {
     #[must_use]
     pub fn sprite_ram(&self) -> &[u8] {
         self.sprite.bytes()
+    }
+
+    /// A byte of the settings memory, for its ports.
+    #[must_use]
+    pub fn setting(&self, offset: u16) -> u8 {
+        self.byte(Location {
+            region: Region::SettingsRam,
+            offset: u32::from(offset),
+        })
+    }
+
+    /// Write a byte of the settings memory from its ports.
+    pub fn set_setting(&mut self, offset: u16, value: u8) {
+        self.set_byte(
+            Location {
+                region: Region::SettingsRam,
+                offset: u32::from(offset),
+            },
+            value,
+        );
     }
 
     /// One read cycle. `address` is even when `word` is set.
@@ -289,4 +322,4 @@ impl Stateful for Memory {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

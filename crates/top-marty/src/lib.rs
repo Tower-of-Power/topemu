@@ -24,6 +24,7 @@
 //! | [`map`] | physical memory map and its switches |
 //! | [`memory`] | memories, firmware windows, protections, bus cycles |
 //! | [`port`] | owner of each I/O port |
+//! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -75,6 +76,26 @@
 //!     byte of a word read is `00h`, `single-source (Geartowns)`; the test
 //!     also accepts `88h`.
 //!
+//! 13. **Reset and power.** Port `0020h` bit 0 resets the processor and bit 6,
+//!     also at `0022h`, switches the console off. The read gives the causes
+//!     since the last read, bit 0 for software and bit 1 for a processor
+//!     shutdown. `official` \[1]. A processor reset also puts the map
+//!     switches, the dictionary bank and the font window back to zero; the
+//!     memories, the protections and the devices keep their state.
+//!     `single-source (Geartowns)`.
+//! 14. **Identification.** `0030h` reads `03h` and `0031h` reads `4Ah`,
+//!     `consensus`. Bit 7 of `0031h` is one in the first 300 µs,
+//!     `single-source (Geartowns)`.
+//! 15. **Serial identification.** 256 bits at `0032h`, the last byte of the
+//!     dump first and each byte from its lowest bit. A falling reset goes to
+//!     the first bit, a rising clock to the next. Without a dump the board
+//!     shows the maker, the machine and a serial number of zero.
+//!     `single-source (Geartowns)`; the pins are `official` \[1].
+//! 16. **Capability bits.** `0024h` reads `2Fh`, `0025h` `7Fh`, `05EDh` the 16
+//!     clocks of the wait port, `single-source (Geartowns)`. `0028h` bit 0
+//!     masks the non-maskable interrupt and the other bits read as ones,
+//!     `single-source (FMT)`.
+//!
 //! # Known unknowns
 //!
 //! - U-4711: memory expansion.
@@ -119,3 +140,4 @@ pub mod firmware;
 pub mod map;
 pub mod memory;
 pub mod port;
+pub mod system;
