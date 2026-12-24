@@ -50,7 +50,7 @@ const NOWHERE: u32 = 0x0060_0000;
 /// Lines and faults that the board reported.
 #[derive(Default)]
 pub(crate) struct Seen {
-    lines: Vec<(u64, Line, Vec<u32>)>,
+    pub(crate) lines: Vec<(u64, Line, Vec<u32>)>,
     faults: Vec<(u64, u32)>,
 }
 

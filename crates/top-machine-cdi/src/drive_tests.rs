@@ -11,7 +11,10 @@ use core::{
 };
 
 use top_cdi::slave::Disc;
-use top_cdic::{DATA_BUFFER_0, DATA_BUFFER_1, DBUF_BUFFER, DBUF_READING, command};
+use top_cdic::{
+    Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_BUFFER, DBUF_READING, Playback, ReadKind, Sector,
+    SectorRequest, command,
+};
 use top_core::{Play, RunOutcome};
 use top_disc::{
     CdMedia, CdSector, CdTrack, DiscSet, DiscType, Frame, FrameSource, LeadIn, MediaFault, mode2,
@@ -79,10 +82,23 @@ fn disc(fill: u8, data: u32, audio: u32) -> CdMedia {
             CdSector { raw, subcode }
         })
         .collect();
-    let disc = CdMedia::new(tracks.into(), end + audio).unwrap();
+    pressed(&tracks, sectors)
+}
+
+/// A disc of the host with these sectors.
+fn pressed(tracks: &[CdTrack], sectors: Box<[CdSector]>) -> CdMedia {
+    let lead_out = u32::try_from(sectors.len()).unwrap();
+    let disc = CdMedia::new(tracks.into(), lead_out).unwrap();
     let disc = disc.with_sectors(sectors).unwrap();
     let digest = disc.media_digest();
     disc.with_fingerprint(digest)
+}
+
+/// The same disc after a change of every sector.
+fn changed(disc: &CdMedia, change: impl Fn(&mut CdSector)) -> CdMedia {
+    let mut sectors: Vec<_> = disc.sectors().into();
+    sectors.iter_mut().for_each(change);
+    pressed(disc.tracks(), sectors.into())
 }
 
 fn set(discs: &[&CdMedia]) -> Option<DiscSet> {
@@ -164,11 +180,79 @@ fn no_sector_comes_from_outside_the_disc() {
     assert_eq!(data_buffer(&inside), DBUF_READING | DBUF_BUFFER);
     assert_eq!(words(&inside, DATA_BUFFER_0, 4), [0; 4]);
 
-    for discs in [None, set(&[&disc])] {
-        let mut outside = player(2, reads(command::READ_MODE_1, last + 1), discs);
+    for (discs, code, from) in [
+        (None, command::READ_MODE_1, PROGRAM),
+        (None, command::READ_CONTENTS, 0),
+        (set(&[&disc]), command::READ_MODE_1, last + 1),
+    ] {
+        let mut outside = player(2, reads(code, from), discs);
         run_to(&mut outside, (FIRST + 1) * SECTOR);
         assert_eq!(data_buffer(&outside), DBUF_READING);
     }
+
+    let mut drive = Drive::new(set(&[&disc]));
+    for open in [false, true] {
+        drive.tray.open = open;
+        for (kind, frame) in [(ReadKind::Contents, 0), (ReadKind::Mode1, last)] {
+            let read = drive.read(SectorRequest { kind, frame }).unwrap();
+            assert_eq!(read.is_none(), open);
+        }
+    }
+}
+
+#[test]
+fn the_other_subcode_channels_reach_the_chip_when_the_disc_has_them() {
+    let disc = changed(&disc(0, 2, 4), |sector| {
+        sector.subcode.iter_mut().for_each(|symbol| *symbol |= 9);
+    });
+    let mut player = player(1, reads(command::PLAY_CDDA, PROGRAM + 2), set(&[&disc]));
+    run_to(&mut player, FIRST * SECTOR + 1);
+    assert_eq!(words(&player, DATA_BUFFER_1, 96), [9; 96]);
+    assert_eq!(words(&player, DATA_BUFFER_1 + 192, 100), [0x1234; 100]);
+}
+
+/// Sound that goes straight to the decoder leaves its predictors where a
+/// chip that is driven by hand has them.
+#[test]
+fn direct_sound_moves_the_decoder() {
+    let disc = changed(&disc(0x5a, 2, 0), |sector| {
+        sector.raw[16..24].copy_from_slice(&[1, 0, 0x24, 0, 1, 0, 0x24, 0]);
+    });
+    let rom = reads(command::READ_MODE_2, PROGRAM);
+    let mut player = player(1, rom, set(&[&disc]));
+    run_to(&mut player, FIRST * SECTOR + 1);
+
+    let state = |chip: &Cdic| {
+        let mut state = top_cdic::State::RESET;
+        chip.save_scalars(&mut state);
+        state
+    };
+    let mut chip = Cdic::new();
+    for (offset, value) in [
+        (0x3c06, 0x0100),
+        (0x3c02, 0x0002),
+        (0x3c04, 0),
+        (0x3c00, command::READ_MODE_2.into()),
+        (0x3ffe, 0xc000),
+    ] {
+        assert_eq!(chip.write(offset, value, 0xffff), None);
+    }
+    for _ in 0..top_cdic::SEEK_PERIODS {
+        assert!(chip.tick().request.is_none());
+    }
+    assert!(chip.tick().request.is_some());
+    let sector = disc.sector(PROGRAM).unwrap();
+    let Playback::Adpcm(audio) = chip.deliver(Sector {
+        raw: &sector.raw,
+        q: &position(1, PROGRAM).0,
+        packs: None,
+    }) else {
+        panic!("the sector is not sound");
+    };
+    let machine = player.machine().board().disc_interface();
+    assert!(state(machine) != state(&chip), "the decoder did not move");
+    chip.decode(audio, &mut [[0; 2]; top_cdic::MAX_FRAMES]);
+    assert!(state(machine) == state(&chip), "the decoders differ");
 }
 
 // Table of contents
@@ -352,17 +436,23 @@ fn a_failed_read_stops_the_kernel_before_its_tick_and_can_be_tried_again() {
     run_to(&mut whole, end);
     let after = hash(&mut whole);
     assert_ne!(before, after);
+    let mut expected = Seen::default();
+    let mut watched = player(4, rom(), set(&[&good]));
+    let mut slot = watched.slot();
+    let outcome = watched.run_cdi_with_output(&mut Play, Time::cdi(end), &mut slot, &mut expected);
+    assert!(matches!(outcome, RunOutcome::Reached(_)));
+    let mut seen = Seen::default();
 
     let mut plain = player(2, rom(), set(&[&bad]));
     let mut shown = player(3, rom(), set(&[&bad]));
     source.broken.store(true, Ordering::Relaxed);
-    // The second time, the run starts at the tick that fails.
     for _ in 0..2 {
         for (output, player) in [(false, &mut plain), (true, &mut shown)] {
+            // The second time, the run starts at the tick that fails.
             let mut recovery = player.slot();
             let target = Time::cdi(end);
             let outcome = if output {
-                player.run_cdi_with_output(&mut Play, target, &mut recovery, &mut ())
+                player.run_cdi_with_output(&mut Play, target, &mut recovery, &mut seen)
             } else {
                 player.run_until(&mut Play, target, &mut recovery)
             };
@@ -375,10 +465,16 @@ fn a_failed_read_stops_the_kernel_before_its_tick_and_can_be_tried_again() {
         }
     }
     source.broken.store(false, Ordering::Relaxed);
+    run_to(&mut plain, end);
+    let mut recovery = shown.slot();
+    let outcome = shown.run_cdi_with_output(&mut Play, Time::cdi(end), &mut recovery, &mut seen);
+    assert!(matches!(outcome, RunOutcome::Reached(_)));
     for player in [&mut plain, &mut shown] {
-        run_to(player, end);
         assert_eq!(hash(player), after);
     }
+    // Every line once, in order, although the run stopped twice.
+    let same = !seen.lines.is_empty() && seen.lines == expected.lines;
+    assert!(same, "the stops show in the picture");
 }
 
 #[test]
