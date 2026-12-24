@@ -246,3 +246,4 @@ Filed as unknown files when the code that depends on them is written (the number
 | U-4991 | When the serial interrupts show; serial words without a proper stop bit |
 | U-4992 | What the disk controller reads with no drive |
 | U-4993 | `BPLAM` in hold-and-modify mode, `BYPASS`, and other corner cases of the colour modes |
+| U-4994 | Two overlapping playfields and a sprite, collisions in the border, and other corner cases of sprites and the border |
