@@ -50,6 +50,7 @@
 extern crate alloc;
 
 use alloc::{boxed::Box, vec};
+use top_bus::av::PixelCode;
 use top_state::pod_struct;
 
 use super::legacy::Mode;
@@ -99,6 +100,31 @@ pub enum VideoSignal {
     BorderTi(crate::ti::TiOutput, u8),
     Blank,
     Sync,
+}
+
+/// Native source code of one sample, for every board that carries one of
+/// these chips. Border and sync positions keep their own flags; a TI code
+/// also names the output part of the chip.
+#[must_use]
+pub fn pixel_code(signal: VideoSignal) -> PixelCode {
+    use crate::ti::TiOutput;
+    let ti = |output, index| {
+        let part = match output {
+            TiOutput::Composite => PixelCode::TI_COMPOSITE,
+            TiOutput::Component => PixelCode::TI_COMPONENT,
+        };
+        part | u32::from(index)
+    };
+    PixelCode(match signal {
+        VideoSignal::Active(colour) => u32::from(colour),
+        VideoSignal::Border(colour) => (1 << 19) | u32::from(colour),
+        VideoSignal::ActiveRgb444(colour) => u32::from(colour),
+        VideoSignal::BorderRgb444(colour) => (1 << 19) | u32::from(colour),
+        VideoSignal::ActiveTi(output, index) => ti(output, index),
+        VideoSignal::BorderTi(output, index) => (1 << 19) | ti(output, index),
+        VideoSignal::Blank => 1 << 18,
+        VideoSignal::Sync => (1 << 18) | (1 << 20),
+    })
 }
 
 /// One sample in the chip's native raster order. Sega supplies its 256-dot
