@@ -1,74 +1,97 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Processor and board together, run by lines.
+//! Processor and board together. [`crate::run`] puts them on the kernel.
 
 use alloc::boxed::Box;
 
+use top_time::Time;
 use top_v30mz::{Chip, Cpu};
-use top_wswan::{model::Model, timing};
+use top_wswan::{keys::Held, model::Model, timing, video::beam};
 
-use crate::{Cartridge, board::Board, boot};
+use crate::{
+    Cartridge,
+    board::Board,
+    boot,
+    state::{Parameters, Scalars},
+};
+
+/// Ticks of the machine in a processor clock (ADR-0051 §2).
+pub const TICKS_PER_CLOCK: u64 = timing::CPU_DIVIDER as u64;
 
 /// A powered machine.
 pub struct Machine {
     pub cpu: Cpu,
     pub board: Board,
-    /// Processor clocks already consumed of the current line: an instruction
-    /// that crosses a line boundary carries its remainder into the next line.
-    pub line_clock: u32,
+    pub(crate) params: Parameters,
+    /// The state at power-on, for [`Self::reset`].
+    cold: Box<Scalars>,
+}
+
+pub(crate) const fn chip(model: Model) -> Chip {
+    match model {
+        Model::Aswan => Chip::Aswan,
+        Model::Sphinx | Model::Sphinx2 => Chip::Sphinx,
+    }
 }
 
 impl Machine {
-    /// Power on with a cartridge. Without a boot ROM image the machine starts
-    /// at the reset vector inside the cartridge, in the state the boot ROM
-    /// leaves ([`crate::boot`]).
+    /// Power on with a cartridge and the headphones in (plan decision D11).
+    /// Without a boot ROM image the machine starts at the reset vector inside
+    /// the cartridge, in the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
-        let chip = match model {
-            Model::Aswan => Chip::Aswan,
-            Model::Sphinx | Model::Sphinx2 => Chip::Sphinx,
-        };
-        let mut cpu = Cpu::new(chip);
-        let board = Board::new(model, cartridge, boot_rom);
+        let params = Parameters::new(model, &cartridge, boot_rom.as_deref());
+        let mut cpu = Cpu::new(chip(model));
+        let mut board = Board::new(model, cartridge, boot_rom);
+        board.sound.headphones = true;
         if board.boot_rom.is_none() {
             cpu.regs = boot::leave_registers(&board);
         }
+        let cold = Box::new(Scalars::of(&cpu, &board));
         Self {
             cpu,
             board,
-            line_clock: 0,
+            params,
+            cold,
         }
     }
 
-    /// Run one processor step and let its clocks pass for the board.
-    pub fn step(&mut self) {
-        self.board.step_clock = self.line_clock;
-        let irq = self.board.interrupt_line();
-        let step = self.cpu.step(&mut self.board, irq);
-        let before = self.line_clock;
-        self.line_clock += step.clocks;
-        self.board.advance(step.clocks);
-        if before < timing::HBLANK_CLOCK && self.line_clock >= timing::HBLANK_CLOCK {
-            self.board.horizontal_blank();
-        }
+    /// Processor clocks since power-on, at a step boundary.
+    #[must_use]
+    pub const fn clock(&self) -> u64 {
+        self.board.clock()
     }
 
-    /// Leave a line whose clocks have run. A step longer than a line, such as
-    /// a DMA transfer, is already past the events of the next one.
-    pub fn next_line(&mut self) {
-        self.line_clock -= timing::CLOCKS_PER_LINE;
-        self.board.begin_line();
-        if self.line_clock >= timing::HBLANK_CLOCK {
-            self.board.horizontal_blank();
-        }
+    /// The time of the step boundary the machine is at.
+    #[must_use]
+    pub const fn now(&self) -> Time {
+        Time::ngp(self.clock() * TICKS_PER_CLOCK)
     }
 
-    /// Run the processor to the end of the current line, then apply the
-    /// events of the next line's start.
+    /// When the field before the current one ended (ADR-0051 §6).
+    #[must_use]
+    pub const fn field_start(&self) -> Time {
+        Time::ngp(self.board.field_start * TICKS_PER_CLOCK)
+    }
+
+    /// Runs one step in the order of ADR-0051 §4 and returns its clocks.
+    pub fn step(&mut self) -> u32 {
+        let clocks = if self.board.transferring() {
+            self.board.transfer_step()
+        } else {
+            let irq = self.board.interrupt_line();
+            self.cpu.step(&mut self.board, irq).clocks
+        };
+        self.board.pass(clocks);
+        clocks
+    }
+
+    /// Runs to the first step boundary at or after the end of the line.
     pub fn run_line(&mut self) {
-        while self.line_clock < timing::CLOCKS_PER_LINE {
+        let left = timing::CLOCKS_PER_LINE - self.board.line_clock;
+        let end = self.clock() + u64::from(left);
+        while self.clock() < end {
             self.step();
         }
-        self.next_line();
     }
 
     /// Run to the next start of line 0: 159 lines, unless the program changed
@@ -82,5 +105,32 @@ impl Machine {
                 break;
             }
         }
+    }
+
+    /// What the player holds from now on.
+    pub fn set_keys(&mut self, held: Held) {
+        self.board.held = held;
+    }
+
+    /// Power off and on (ADR-0051 §4). The console's EEPROM, the save memory
+    /// and the clock chip keep their contents, the player keeps the keys and
+    /// the headphones, and time goes on.
+    pub fn reset(&mut self) {
+        let board = &mut self.board;
+        let clock = board.clock();
+        let (held, headphones) = (board.held, board.sound.headphones);
+        let chip = board.cartridge.rtc.clock;
+        self.cold.restore(&mut self.cpu, board);
+        board.cartridge.now = clock;
+        board.field_start = clock;
+        board.held = held;
+        board.sound.headphones = headphones;
+        board.cartridge.rtc.clock = chip;
+        let cleared = board.ram.fill(0, board.ram.len(), 0);
+        debug_assert!(cleared);
+        if board.boot_rom.is_none() {
+            boot::leave_ram(board);
+        }
+        beam::whiten(&mut board.picture, 0);
     }
 }

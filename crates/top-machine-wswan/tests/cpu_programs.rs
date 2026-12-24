@@ -17,11 +17,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use sha1::{Digest, Sha1};
 use top_machine_wswan::{Cartridge, Machine};
 use top_v30mz::Seg;
-use top_wswan::{
-    keys::Button,
-    model::Model,
-    timing::{CLOCKS_PER_LINE, LINES_PER_FRAME},
-};
+use top_wswan::{keys::Button, model::Model, timing::CLOCKS_PER_FRAME};
 
 const CPU_TEST: &str = "wscputest-0.7.1/WSCpuTest.wsc";
 const TIMING_TEST: &str = "wstimingtest-0.2.0/timingtest.ws";
@@ -53,12 +49,11 @@ fn program(name: &str) -> Option<Box<[u8]>> {
 
 /// Runs a frame without drawing. `watch` sees the machine before each step.
 fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
-    for _ in 0..LINES_PER_FRAME {
-        while machine.line_clock < CLOCKS_PER_LINE {
-            watch(machine);
-            machine.step();
-        }
-        machine.next_line();
+    let left = CLOCKS_PER_FRAME - machine.board.line_clock;
+    let end = machine.clock() + u64::from(left);
+    while machine.clock() < end {
+        watch(machine);
+        machine.step();
     }
 }
 
@@ -66,7 +61,7 @@ fn frame(machine: &mut Machine, mut watch: impl FnMut(&Machine)) {
 
 /// Characters sent to software interrupt `0x10`, the output routine.
 fn output(machine: &mut Machine, text: &mut String) {
-    let ram = &machine.board.ram;
+    let ram = machine.board.ram.bytes();
     let handler = (
         u16::from_le_bytes([ram[0x42], ram[0x43]]),
         u16::from_le_bytes([ram[0x40], ram[0x41]]),
@@ -77,7 +72,7 @@ fn output(machine: &mut Machine, text: &mut String) {
             // Bit 9 of the saved flags: the vertical blank handler, which
             // refreshes the counters on the screen, runs with it clear.
             let flags = usize::from(regs.gpr[4].wrapping_add(4));
-            if machine.board.ram[flags + 1] & 0x02 != 0 && regs.reg8(0) != 0 {
+            if machine.board.ram.bytes()[flags + 1] & 0x02 != 0 && regs.reg8(0) != 0 {
                 text.push(char::from(regs.reg8(0)));
             }
         }
@@ -186,7 +181,7 @@ fn cpu_divide_whole() {
 const TIMING_MAP: usize = 0x1800;
 
 fn timing_rows(machine: &Machine) -> Vec<String> {
-    machine.board.ram[TIMING_MAP..TIMING_MAP + 0x800]
+    machine.board.ram.bytes()[TIMING_MAP..TIMING_MAP + 0x800]
         .chunks_exact(64)
         .map(|row| {
             row.chunks_exact(2)

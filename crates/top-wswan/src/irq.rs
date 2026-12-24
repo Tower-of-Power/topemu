@@ -54,7 +54,7 @@ pub const LEVEL_MASK: u8 =
     Source::SerialSend.mask() | Source::Cartridge.mask() | Source::SerialReceive.mask();
 
 /// Controller state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Controller {
     /// Vector base, bits 7..3 of the value written to port `0xB0`.
     #[id(1)]
@@ -70,7 +70,21 @@ pub struct Controller {
     levels: u8,
 }
 
+impl Default for Controller {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Controller {
+    /// Nothing enabled, pending or asserted.
+    pub const POWER_ON: Self = Self {
+        base: 0,
+        enable: 0,
+        pending: 0,
+        levels: 0,
+    };
+
     /// Reports an edge. A disabled source does not latch (quirk 2).
     pub fn raise(&mut self, source: Source) {
         self.pending |= source.mask() & self.enable;

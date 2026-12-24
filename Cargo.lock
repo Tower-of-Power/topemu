@@ -4154,6 +4154,7 @@ name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-disc",
  "top-floppy",
@@ -4309,6 +4310,10 @@ name = "top-machine-wswan"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
+ "top-core",
+ "top-state",
+ "top-time",
  "top-v30mz",
  "top-wswan",
 ]
@@ -5147,6 +5152,7 @@ dependencies = [
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-marty",
  "top-machine-n64",
  "top-machine-odyssey",
  "top-machine-odyssey2",
@@ -5154,6 +5160,7 @@ dependencies = [
  "top-machine-psx",
  "top-machine-tdo",
  "top-machine-vb",
+ "top-machine-wswan",
  "top-state",
 ]
 
