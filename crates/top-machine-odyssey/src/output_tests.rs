@@ -266,7 +266,7 @@ fn no_card_is_blank_and_dark_spots_are_grey() {
 
         let mut hit = power_on_with_rifle(Card::Card9.links(), lock);
         skip_to(&mut hit, 60 * ticks);
-        assert!(hit.odyssey_rifle_trigger(u16::MAX).unwrap());
+        assert!(hit.odyssey_set_rifle(true, false, u16::MAX).unwrap());
         let dark = lights(&capture(&mut hit, &[], &mut arena));
         assert!(dark.contains(&Some(1)) && !dark.contains(&Some(2)));
     }

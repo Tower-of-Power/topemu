@@ -11,6 +11,7 @@ use crate::{
     Cartridge,
     board::Board,
     boot,
+    output::Output,
     state::{Parameters, Scalars},
 };
 
@@ -73,15 +74,29 @@ impl Machine {
         Time::ngp(self.board.field_start * TICKS_PER_CLOCK)
     }
 
+    /// When the last two fields ended. The second is the start of the current
+    /// one, unless the machine is ahead of a cut before it.
+    pub(crate) const fn field_ends(&self) -> [Time; 2] {
+        [
+            Time::ngp(self.board.field_before * TICKS_PER_CLOCK),
+            self.field_start(),
+        ]
+    }
+
     /// Runs one step in the order of ADR-0051 §4 and returns its clocks.
     pub fn step(&mut self) -> u32 {
+        self.step_with(&mut ())
+    }
+
+    /// [`Self::step`] that hands out the fields it ends.
+    pub(crate) fn step_with(&mut self, output: &mut impl Output) -> u32 {
         let clocks = if self.board.transferring() {
             self.board.transfer_step()
         } else {
             let irq = self.board.interrupt_line();
             self.cpu.step(&mut self.board, irq).clocks
         };
-        self.board.pass(clocks);
+        self.board.pass(clocks, output);
         clocks
     }
 
@@ -117,12 +132,14 @@ impl Machine {
     /// the headphones, and time goes on.
     pub fn reset(&mut self) {
         let board = &mut self.board;
+        board.settle_sound();
         let clock = board.clock();
         let (held, headphones) = (board.held, board.sound.headphones);
         let chip = board.cartridge.rtc.clock;
         self.cold.restore(&mut self.cpu, board);
         board.cartridge.now = clock;
         board.field_start = clock;
+        board.field_before = clock;
         board.held = held;
         board.sound.headphones = headphones;
         board.cartridge.rtc.clock = chip;

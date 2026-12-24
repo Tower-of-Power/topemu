@@ -124,7 +124,7 @@ a mode register set and the filter.
 | Format | 16-bit stereo at 44.1 kHz, line outputs and a headphone jack | `secondary` \[R1] |
 | Codec | An AWACS-class serial codec fed by a DMA channel of the I/O controller; a second channel carries input | `recalled` \[R5] |
 | Rates and register layout | 22.5792 MHz divided by 512 to 3072; in the header of `crates/top-awacs`, open details in U-5050 | `reference` |
-| CD audio | Analogue from the drive, mixed by the codec's input path | `recalled` |
+| CD audio | Analogue from the drive to the speaker. The machine adds it at full level, as MAME does (`pippin.cpp` 198-204); the way through the input of the codec is open (U-5050) | `reference` |
 
 ### 2.6 Disc drive and media
 

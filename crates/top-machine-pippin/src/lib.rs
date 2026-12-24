@@ -139,9 +139,12 @@
 //!     MAME has no other; U-5050). The mean level over each 1/44,100 s goes
 //!     through the filter of `top_audio` to the 48 kHz grid of the host. Frame
 //!     n belongs to tick n of that grid, and one on a cut belongs to the next
-//!     run.
-//! 29. **Not there yet.** The codec asks for no interrupt, and no sound of a
-//!     disc reaches it.
+//!     run. The sound of a disc is added in front of the filter, at the level
+//!     that the drive gives out: one sample for each 1/44,100 s, taken at its
+//!     end (`reference`: MAME joins the drive to the speaker at full level).
+//!     No register of the codec changes it (`choice`, U-5050).
+//! 29. **Not there yet.** The codec asks for no interrupt, and its input gives
+//!     silence.
 //! 30. **Flash storage.** `flash.rs` has its wires (U-5080). It keeps its
 //!     power through the reset button and the power off command, so an erase
 //!     goes on and a mode stays (`choice`; the chip has no reset line).
