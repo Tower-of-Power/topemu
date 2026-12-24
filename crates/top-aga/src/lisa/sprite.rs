@@ -95,7 +95,7 @@ impl Control {
 }
 
 /// The registers and shifters of the eight sprites.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sprites {
     /// `SPRxDATA`. Data narrower than 64 bits is in the high bits.
     pub data_a: [u64; 8],
@@ -129,6 +129,27 @@ pod_struct!(Sprites {
     8 => attached: u8,
     9 => delay: u64,
 });
+
+impl Sprites {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        data_a: [0; 8],
+        data_b: [0; 8],
+        shifter_a: [0; 8],
+        shifter_b: [0; 8],
+        position: [0; 8],
+        phase: [0; 8],
+        armed: 0,
+        attached: 0,
+        delay: 0,
+    };
+}
+
+impl Default for Sprites {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Sprites {
     /// A write to `SPRxPOS` of `sprite` (0 to 7).

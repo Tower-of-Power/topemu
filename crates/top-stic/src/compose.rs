@@ -21,7 +21,9 @@ pub struct Graphics<'a> {
 }
 
 impl Graphics<'_> {
-    pub(crate) fn picture(&self, source: Source, index: u8) -> [u8; CARD_SIZE] {
+    /// The eight lines of a card. Lines past the end of the memory are blank.
+    #[must_use]
+    pub fn picture(&self, source: Source, index: u8) -> [u8; CARD_SIZE] {
         let memory = match source {
             Source::Grom => self.grom,
             Source::Gram => self.gram,
