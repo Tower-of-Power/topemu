@@ -92,7 +92,7 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 | R-25 | Model 1 feasibility record: what documentation would reopen it | S | — |
 | R-26 | Family ADR (boundary, determinism, substitutions, integrity) | M | R-01..R-25 |
 
-**Checkpoint C0 (go / no-go).** Go only if R-09, R-10, R-03 and R-22 are answered from sources and Q-A is decided. If titles turn out to be unusable without a rights analysis the project will not do, the system stops here as a research record.
+**Checkpoint C0 (go / no-go).** Go only if R-09, R-10, R-03 and R-22 are answered from sources and Q-A is decided. If titles turn out to be unusable without a rights analysis the project will not do, the system stops here as a research record. The first machine of ADR-0062 §8 does not wait for this checkpoint: it runs an applet of this project. Q-A gates importing and starting a title of a user.
 
 ### Phase A: processor (34 tickets)
 

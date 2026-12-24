@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0062 — Zeebo family
 
-- Status: Proposed
+- Status: Accepted, except the parts marked **Open: Q-A**
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation. The parts marked **Open: Q-A** wait for the owner
-- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm-v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
+- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm-v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), ADR-0066 (content as an identity and a list of media, PR #3860), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
 
 ## Context
 
@@ -29,8 +29,9 @@ are ordered, the same state silently continues differently.
 
 **Q-A** is an open question to the owner: what the licence interface answers and
 what the project does with signature files (D16, [U-5412](../unknowns/U-5412-zeebo-signature-and-licence.md)).
-It decides whether the family goes on at all. This record is written so that the
-answer changes only the parts marked **Open: Q-A**.
+It decides whether a title of a user can be imported and started. The first
+machine (§8) does not wait for it: it runs an applet written for this project and
+touches neither. The answer changes only the parts marked **Open: Q-A**.
 
 ## Decision
 
@@ -128,10 +129,17 @@ ends after about 1,107 years. The rule for the last edge is that of ADR-0053 §2
    - the version of the cost table
    - the hash of each substituted asset
    - the hash of the title's package manifest
+
+   In the terms of ADR-0066 (PR #3860) a title is an ordered list of media, each
+   with a role, a digest scheme, a digest and a size. The package is one medium of
+   that list. Its digest is the manifest hash, a family fingerprint (scheme 2) with
+   a domain string of its own. The substituted assets are not media: they belong to
+   the identity of the machine, not to that of the content.
 6. A state or a movie whose values differ is refused, with the name of the value.
    Nothing is converted.
 7. Append one video source, `SourceId::ZeeboDisplay = 31`, with layout `Rgb888`.
-   Sound needs no source id.
+   Sound needs no source id. This row and the one of §3 are assignments. Both land
+   by turn, in a pull request that asks the guardian for it.
 8. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
@@ -211,11 +219,9 @@ one of three places:
    names them. Files that the game wrote are in the state.
 4. The time of day at the start is an input of the session, saved with it. It is
    never read from the host while the machine runs (#3393).
-5. Threads of the host can share the rendering of one draw call. They have ended
-   when the step ends.
-6. Results that a game or a picture can see use integers or `top-softfloat`, never
+5. Results that a game or a picture can see use integers or `top-softfloat`, never
    the host's floating point.
-7. A restore checks every index and range before it changes the machine.
+6. A restore checks every index and range before it changes the machine.
 
 ### 7. Picture
 
@@ -260,8 +266,9 @@ tick continues exactly.
 The applet is placed in guest memory by the test. The module file format
 ([U-5410](../unknowns/U-5410-zeebo-module-binary-layout.md)) is not needed for it.
 
-**Open: Q-A.** The composition starts only after the owner's answer. The answer
-also decides:
+This composition goes ahead without the owner's answer.
+
+**Open: Q-A.** The answer decides three things, none of which this machine needs:
 
 - whether a title of a user can be imported and started
 - what the licence interface answers. Until then a call to it stops the machine,
@@ -281,6 +288,10 @@ range (#3408), the `os` layer (#3112), and the versions of §4 in states and mov
 - the motion controller and the keyboard
 - a network of any kind
 - the desktop entry
+- rendering on more than one host thread. The first machine renders on one. Worker
+  threads inside a core crate are a question for every 3D system and belong to the
+  extension of [ADR-0044](0044-gpu-rendering-and-visual-enhancements.md). The
+  constraint stays for later: a result may not depend on the number of threads
 
 ## Consequences
 
@@ -328,8 +339,7 @@ range (#3408), the `os` layer (#3112), and the versions of §4 in states and mov
   cost, inside a file read, between the parts of a call that runs guest code,
   during a nested one, and with an idle event loop. Save, restore and run gives
   the same state as an uninterrupted run each time.
-- Two runs with the same input give the same states, with one rendering thread and
-  with eight.
+- Two runs with the same input give the same states.
 - Each tie of §5.3 has a test with both events on one tick.
 - A state with another personality version, cost table version, asset hash or
   manifest hash is refused, and the machine is unchanged.
@@ -344,7 +354,7 @@ range (#3408), the `os` layer (#3112), and the versions of §4 in states and mov
 
 - The machine is not written, so nothing in §§3 to 8 has been built or run. No
   part of it has been compared with a console.
-- **Q-A** (owner): §2 last row, §8.
+- **Q-A** (owner): §2 last row, end of §8.
 - **Q-C** (owner): access to a console. Every measurement below depends on it.
 - Hardware and system questions: [U-5400](../unknowns/U-5400-zeebo-applet-execution-environment.md),
   [U-5410](../unknowns/U-5410-zeebo-module-binary-layout.md),
