@@ -13,6 +13,7 @@ use crate::memory::{Memory, Windows, tests::memory};
 
 mod audio;
 mod drive_times;
+mod subcode;
 
 const US: u64 = MICROSECOND;
 const BOTH: u8 = WITH_INTERRUPT | WITH_ANSWER;
@@ -758,6 +759,15 @@ fn reads_that_fail() {
     let start = read(&mut cd, READ_MODE_1 | BOTH, AUDIO, AUDIO);
     let audio = sector_at(&cd) - start + 2 * drive::turn(AUDIO);
     assert_eq!(answers(AUDIO, AUDIO), (audio, vec![accepted, failed]));
+    // The drive reads on after an error.
+    settle(&mut cd);
+    packets(&mut cd);
+    acknowledge(&mut cd);
+    read(&mut cd, READ_MODE_1 | WITH_ANSWER, 150, 150);
+    finish(&mut cd);
+    let ready = [[0x00, HOLDS, 0, 0], [0x22, READS, 0, 0]];
+    assert_eq!(packets(&mut cd), ready);
+    assert_eq!(by_processor(&mut cd), raw(150)[16..2064]);
     // Not a decimal position.
     let mut cd = Drive::new(true);
     for byte in [0, 2, 0x0a, 0, 2, 0x10, 0, 0] {
