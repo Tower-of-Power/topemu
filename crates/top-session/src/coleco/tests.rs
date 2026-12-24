@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 use top_core::coleco::{BoardProfile, Model};
-use top_host_api::ControlError;
+use top_host_api::{ControlError, DeviceInput, DevicePath, controls::DeviceControls};
 
 use super::*;
 
@@ -90,6 +90,23 @@ fn event(session: &mut ColecoSession, kind: HostEventKind) -> Result<(), EventEr
     session.push_event(HostEvent { at: None, kind })
 }
 
+/// Sample a port's unit with these actions held and these encoder steps.
+fn sample(actions: u32, steps: [i32; 2]) -> DeviceInput {
+    let mut input = DeviceInput {
+        actions,
+        ..DeviceInput::default()
+    };
+    input.axes[..2].copy_from_slice(&steps);
+    input
+}
+
+fn device(port: u32, input: DeviceInput) -> HostEventKind {
+    HostEventKind::Device {
+        path: DevicePath::port(port),
+        input,
+    }
+}
+
 fn ports(session: &ColecoSession) -> [u8; 3] {
     [0, 1, 2].map(|at| session.system().machine().board().memory().read_ram(at))
 }
@@ -116,30 +133,127 @@ fn a_field_has_a_picture_and_its_sound() {
 }
 
 #[test]
-fn the_pad_and_the_keypad_share_one_unit() {
+fn every_declaration_is_sound() {
+    for unit in [&HAND, &SUPER_ACTION, &DRIVING, &ROLLER] {
+        assert_eq!(unit.validate(), Ok(()), "{}", unit.key);
+    }
+}
+
+#[test]
+fn the_stick_and_the_keypad_share_one_unit() {
     let mut session = session(VideoStandard::Ntsc);
     run(&mut session);
     assert_eq!(ports(&session), [0x7f; 3]);
-    // Up and B, then A, with key 5 held throughout.
-    let pad = |buttons| HostEventKind::Pad { port: 0, buttons };
-    event(&mut session, pad((1 << 4) | 1)).unwrap();
+    // Up and the left button, then the right one, with key 5 held throughout.
+    event(&mut session, device(0, sample((1 << 4) | 1, [0; 2]))).unwrap();
     let rows = [0, 0b010, 0, 0];
     event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
     run(&mut session);
     assert_eq!(ports(&session), [0x3e, 0x7f, 0x73]);
-    event(&mut session, pad(1 << 8)).unwrap();
+    event(&mut session, device(0, sample(1 << 8, [0; 2]))).unwrap();
     run(&mut session);
     assert_eq!(ports(&session), [0x7f, 0x7f, 0x33]);
-    assert_eq!(
-        event(
-            &mut session,
+}
+
+#[test]
+fn a_sample_the_unit_cannot_have_changes_nothing() {
+    let mut session = session(VideoStandard::Ntsc);
+    run(&mut session);
+    let before = session.state_hash().unwrap();
+    let nested = HostEventKind::Device {
+        path: DevicePath {
+            port: 0,
+            sockets: [1, 0, 0],
+        },
+        input: DeviceInput::default(),
+    };
+    for (kind, error) in [
+        // The Hand Controller has no purple button and no encoder.
+        (device(0, sample(1 << 1, [0; 2])), EventError::Refused),
+        (device(0, sample(0, [1, 0])), EventError::Refused),
+        (device(2, DeviceInput::default()), EventError::Unsupported),
+        (nested, EventError::Unsupported),
+        // A declared unit has one door for each control.
+        (
             HostEventKind::Pad {
-                port: 2,
-                buttons: 0
-            }
+                port: 0,
+                buttons: 1,
+            },
+            EventError::Unsupported,
         ),
+    ] {
+        assert_eq!(event(&mut session, kind), Err(error));
+    }
+    session.set_device(1, COLECO_NONE).unwrap();
+    assert_eq!(
+        event(&mut session, device(1, DeviceInput::default())),
         Err(EventError::Unsupported)
     );
+    session.set_device(1, COLECO_HAND).unwrap();
+    session.set_device(1, COLECO_DRIVING).unwrap();
+    let rows = [1, 0, 0, 0];
+    assert_eq!(
+        event(&mut session, HostEventKind::AtariKeypad { port: 1, rows }),
+        Err(EventError::Unsupported)
+    );
+    session.set_device(1, COLECO_HAND).unwrap();
+    // The refused events queued nothing: only the port changes remain.
+    let mut other = self::session(VideoStandard::Ntsc);
+    run(&mut other);
+    assert_eq!(other.state_hash().unwrap(), before);
+    for id in [COLECO_NONE, COLECO_HAND, COLECO_DRIVING, COLECO_HAND] {
+        other.set_device(1, id).unwrap();
+    }
+    assert_eq!(session.state_hash().unwrap(), other.state_hash().unwrap());
+}
+
+#[test]
+fn the_controls_follow_the_unit_and_the_machine_answers_its_levels() {
+    let mut session = session(VideoStandard::Ntsc);
+    let key = |session: &ColecoSession, port| {
+        session
+            .controls(DevicePath::port(port))
+            .map(|unit: &DeviceControls| unit.key)
+    };
+    for (id, one, two) in [
+        (COLECO_NONE, None, Some("coleco-hand")),
+        (COLECO_HAND, Some("coleco-hand"), Some("coleco-hand")),
+        (
+            COLECO_SUPER_ACTION,
+            Some("coleco-super-action"),
+            Some("coleco-hand"),
+        ),
+        (COLECO_DRIVING, Some("coleco-driving"), Some("coleco-hand")),
+        // The second hand controller sits in the Roller Controller.
+        (COLECO_ROLLER, Some("coleco-roller"), Some("coleco-hand")),
+    ] {
+        session.set_device(0, id).unwrap();
+        assert_eq!([key(&session, 0), key(&session, 1)], [one, two]);
+        for port in [0, 1] {
+            let path = DevicePath::port(port);
+            let Some(unit) = session.controls(path) else {
+                assert_eq!(session.device_state(path), None);
+                continue;
+            };
+            // Every contact at once, then none.
+            let all = unit.controls.iter().fold(0, |bits, control| {
+                use top_host_api::controls::ControlKind;
+                match control.kind {
+                    ControlKind::Action { bit, .. } => bits | 1 << bit,
+                    _ => bits,
+                }
+            });
+            for actions in [all, 0] {
+                event(&mut session, device(port, sample(actions, [0; 2]))).unwrap();
+                // Before the field and after it.
+                assert_eq!(session.device_state(path), Some(sample(actions, [0; 2])));
+                run(&mut session);
+                assert_eq!(session.device_state(path), Some(sample(actions, [0; 2])));
+            }
+        }
+    }
+    assert_eq!(key(&session, 2), None);
+    assert_eq!(session.controls(DevicePath::CONSOLE), None);
 }
 
 #[test]
@@ -182,13 +296,9 @@ fn a_wheel_turns_by_the_steps_of_the_event() {
         (3, false, 0x7f),
         (-1, false, 0x6f),
         (-3, false, 0x7f),
-        (i16::MAX, false, 0x7f),
+        (i32::MAX, false, 0x7f),
     ] {
-        let kind = HostEventKind::AtariDriving {
-            port: 0,
-            steps,
-            fire,
-        };
+        let kind = device(0, sample(u32::from(fire), [steps, 0]));
         event(&mut session, kind).unwrap();
         run(&mut session);
         // One more field in case the last step fell after the last read.
@@ -205,26 +315,12 @@ fn a_state_continues_the_run_it_was_saved_in() {
         run(&mut session);
     }
     let bytes = session.save_bytes(StateContext::File).unwrap();
-    event(
-        &mut session,
-        HostEventKind::Pad {
-            port: 1,
-            buttons: 1,
-        },
-    )
-    .unwrap();
+    event(&mut session, device(1, sample(1, [0; 2]))).unwrap();
     run(&mut session);
     let changed = session.state_hash().unwrap();
     session.load_bytes(StateContext::File, &bytes).unwrap();
     assert!(session.retained_picture().is_none());
-    event(
-        &mut session,
-        HostEventKind::Pad {
-            port: 1,
-            buttons: 1,
-        },
-    )
-    .unwrap();
+    event(&mut session, device(1, sample(1, [0; 2]))).unwrap();
     run(&mut session);
     assert_eq!(session.state_hash().unwrap(), changed);
 
@@ -239,17 +335,51 @@ fn a_state_continues_the_run_it_was_saved_in() {
 }
 
 #[test]
+fn a_loaded_state_brings_its_held_contacts() {
+    let mut session = session(VideoStandard::Ntsc);
+    let held = sample((1 << 4) | 1, [0; 2]);
+    let rows = [0, 0b010, 0, 0];
+    event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    event(&mut session, device(0, held)).unwrap();
+    run(&mut session);
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    let mut other = self::session(VideoStandard::Ntsc);
+    run(&mut other);
+    other.load_bytes(StateContext::File, &bytes).unwrap();
+    let path = DevicePath::port(0);
+    assert_eq!(other.device_state(path), Some(held));
+    // A new sample keeps the key that the state holds.
+    event(&mut other, device(0, DeviceInput::default())).unwrap();
+    run(&mut other);
+    assert_eq!(ports(&other), [0x7f, 0x7f, 0x73]);
+}
+
+#[test]
+fn the_ball_puts_one_axis_on_each_connector() {
+    let mut session = session(VideoStandard::Ntsc);
+    session.set_device(0, COLECO_ROLLER).unwrap();
+    event(&mut session, device(0, sample(0, [1, 0]))).unwrap();
+    run(&mut session);
+    run(&mut session);
+    let [one, two, _] = ports(&session);
+    assert_eq!([one & 0x7f, two & 0x7f], [0x5f, 0x7f]);
+    event(&mut session, device(0, sample(0, [0, 1]))).unwrap();
+    run(&mut session);
+    run(&mut session);
+    let [one, two, _] = ports(&session);
+    assert_eq!([one & 0x7f, two & 0x7f], [0x5f, 0x5f]);
+    // The hand controller on connector 2 has no ball.
+    assert_eq!(
+        event(&mut session, device(1, sample(0, [1, 0]))),
+        Err(EventError::Refused)
+    );
+}
+
+#[test]
 fn the_power_switch_keeps_the_units_plugged_in() {
     let mut session = session(VideoStandard::Ntsc);
     session.set_device(1, COLECO_SUPER_ACTION).unwrap();
-    event(
-        &mut session,
-        HostEventKind::Pad {
-            port: 1,
-            buttons: 1,
-        },
-    )
-    .unwrap();
+    event(&mut session, device(1, sample(1, [0; 2]))).unwrap();
     run(&mut session);
     assert_eq!(ports(&session)[1], 0x3f);
     session.reset(ResetKind::PowerOn).unwrap();
