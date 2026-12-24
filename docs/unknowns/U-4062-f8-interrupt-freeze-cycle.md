@@ -13,7 +13,7 @@ filed_from: "[F8 processor specification](../../crates/top-f8/src/lib.rs)"
 
 **Why it matters** — It fixes the latency and the exact length of an interrupt entry. The console wires no interrupt source, but the line reaches the cartridge connector and a cartridge 3853 has a timer.
 
-**What the references say** — The *F8 User's Guide* disagrees with itself: Table 2-5 lists state 10 as long; Figs. 3-11 and 3-12 draw it as a short cycle in the slot of the fetch, followed by `1C`, `0F`, `13`, `00`; Table 2-7 starts the interrupt row at `1C` (official, inconsistent). The figures show the request passing through two flip-flops clocked by WRITE before INT REQ falls.
+**What the references say** — The *F8 User's Guide* disagrees with itself: Table 2-5 lists state 10 as long, and so does Table 5 of the 1982 *F3850* data sheet; Figs. 3-11 and 3-12 draw it as a short cycle in the slot of the fetch, followed by `1C`, `0F`, `13`, `00`; Table 2-7 starts the interrupt row at `1C` (official, inconsistent). The figures show the request passing through a synchronising flip-flop, the interrupt flip-flop and the service request, all clocked by WRITE, before INT REQ falls; the devices model that part.
 
 **How it could be settled** — A logic-analyser capture of ROMC, WRITE and INT REQ around an acknowledge, with a one-cycle and a multi-cycle instruction interrupted.
 
