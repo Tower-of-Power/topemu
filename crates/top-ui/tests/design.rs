@@ -5904,8 +5904,23 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
     });
     assert_eq!(actions, []);
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
-    let click = shown.click(Role::CheckBox, "Expert");
-    gallery.page([click], |ui| {
+    // A real press: an accessibility click presses no pointer.
+    let at = shown.node(Role::CheckBox, "Expert").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(at.x0, at.x1) as f32 * SCALE,
+        f64::midpoint(at.y0, at.y1) as f32 * SCALE,
+    ];
+    let button = |pressed| UiEvent::PointerButton {
+        pos,
+        button: top_ui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gallery.page([UiEvent::PointerMoved(pos), button(true)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([button(false)], |ui| {
         actions.extend(panel.show(ui.ctx(), &rows, false));
     });
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
