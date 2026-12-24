@@ -80,8 +80,9 @@ const fn passed(cut: u64, period: u64) -> u64 {
     cut.saturating_sub(1) / period
 }
 
-/// Whether the board grants such a cycle: who answers belongs to the address,
-/// and the length to the charge.
+/// Whether a granted cycle agrees with itself: who answers belongs to the
+/// address, and the length to the charge. It does not ask whether the MMU, the
+/// overlay and the video timing of the grant would have given this cycle.
 fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> bool {
     let req = record.req();
     let timing = record.timing();
