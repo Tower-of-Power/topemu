@@ -38,8 +38,8 @@
 //!    and the last one of a line is repeated. Official \[1] §7.1, \[2]
 //!    V.4.4.2.
 //! 5. **YUV to RGB.** `R = Y + 351(V-128)/256`,
-//!    `G = Y - (86(U-128) + 179(V-128))/256`, `B = Y + 444(U-128)/256`, each
-//!    floored, then clamped to 0–255. Official \[1] §7.1; the sign of the
+//!    `G = Y - (86(U-128) + 179(V-128))/256`, `B = Y + 444(U-128)/256`. The
+//!    whole sum is floored, then clamped to 0–255. Official \[1] §7.1; the sign of the
 //!    green term is unreadable in the scanned datasheet and is taken from the
 //!    Green Book matrix \[2].
 //! 6. **RGB555.** One 16-bit pixel `TRRRRRGGGGGBBBBB`: the upper byte comes
@@ -51,8 +51,13 @@
 //! 8. **Transparency.** One 4-bit code per plane. Bit 3 inverts the test.
 //!    `0` always transparent, `1` colour key, `2` the transparency bit of
 //!    RGB555, `3`/`4` matte flag 0/1, `5`/`6` matte flag 0/1 or colour key,
-//!    `8` never, `9`–`E` the inverses of `1`–`6`. `7` and `F` are unused
-//!    ([U-4624]). Official \[1] §8.
+//!    `8` never, `9`–`E` test for false instead of true. `7` and `F` are
+//!    unused ([U-4624]). Official \[1] §8. `D` and `E` are true when the
+//!    matte flag is false or the colour key is false, so they are not the
+//!    complement of `5` and `6`: \[2] V.5.7.3 writes both conditions out, the
+//!    datasheet shortens them. A plane without a colour key (DYUV, RGB555,
+//!    off) or without a transparency bit never meets a test on it. Inferred
+//!    from \[2] V.5.7.2.2; \[3] does the same.
 //! 9. **Colour key.** True when every stored colour bit equals the
 //!    transparent colour or its mask bit is 1.
 //! 10. **Weight and mix.** With mixing on, each plane is scaled around black
@@ -65,8 +70,8 @@
 //!     blue. Component levels are 16 (off), 122 (half) and 230 (full).
 //!     Official \[1] §8. That the intensity bit selects full over half is
 //!     inferred from the bit's name.
-//! 12. **Output width.** The chip outputs 7 bits per component. Official
-//!     \[1] §7.1. The functions here return 8-bit values before that cut.
+//! 12. **DYUV width.** The DYUV decoder computes with 8 bits and gives the
+//!     upper 7 of each component to the mixer. Official \[1] §7.1.
 //!
 //! # Known unknowns
 //!
@@ -78,7 +83,9 @@
 //! - \[1] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §6.2, §7, Tables 7-1 and 7-4, §8.
 //! - \[2] *CD-i Full Functional Specification* (Green Book), chapter V,
-//!   §4.4 and §5.9.
+//!   §4.4, §5.7 and §5.9.
+//! - \[3] MAME at commit `6d6de13e5f38`, `src/mame/philips/mcd212.cpp:513`
+//!   (transparency), `:1262` (DYUV output width).
 //!
 //! [U-4622]: ../../../docs/unknowns/U-4622-cdi-mcd212-weight-scale.md
 //! [U-4624]: ../../../docs/unknowns/U-4624-cdi-mcd212-undefined-inputs.md
@@ -151,7 +158,7 @@ pub enum TransparencyTest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Transparency {
     pub test: TransparencyTest,
-    /// Bit 3 of the code: the pixel is transparent when the test is false.
+    /// Bit 3 of the code: the inputs are tested for false (quirk 8).
     pub inverted: bool,
 }
 
@@ -175,17 +182,32 @@ impl Transparency {
         })
     }
 
-    /// Whether a pixel is transparent, given the inputs of the tests.
+    /// Whether a pixel is transparent, given the inputs of the tests. `None`
+    /// is an input the plane's coding does not have.
     #[must_use]
-    pub const fn is_transparent(self, key: bool, t_bit: bool, flags: [bool; 2]) -> bool {
-        let hit = match self.test {
-            TransparencyTest::Always => true,
-            TransparencyTest::ColorKey => key,
-            TransparencyTest::TransparencyBit => t_bit,
-            TransparencyTest::MatteFlag(n) => flags[(n & 1) as usize],
-            TransparencyTest::MatteFlagOrColorKey(n) => flags[(n & 1) as usize] || key,
-        };
-        hit != self.inverted
+    pub const fn is_transparent(
+        self,
+        key: Option<bool>,
+        t_bit: Option<bool>,
+        flags: [bool; 2],
+    ) -> bool {
+        let wanted = !self.inverted;
+        match self.test {
+            TransparencyTest::Always => wanted,
+            TransparencyTest::ColorKey => meets(key, wanted),
+            TransparencyTest::TransparencyBit => meets(t_bit, wanted),
+            TransparencyTest::MatteFlag(n) => flags[(n & 1) as usize] == wanted,
+            TransparencyTest::MatteFlagOrColorKey(n) => {
+                flags[(n & 1) as usize] == wanted || meets(key, wanted)
+            }
+        }
+    }
+}
+
+const fn meets(input: Option<bool>, wanted: bool) -> bool {
+    match input {
+        Some(input) => input == wanted,
+        None => false,
     }
 }
 
@@ -205,7 +227,7 @@ fn clamp_component(value: i32) -> u8 {
     u8::try_from(value.clamp(0, 255)).unwrap_or(u8::MAX)
 }
 
-/// Converts one YUV sample to RGB (quirk 5). Division floors.
+/// Converts one YUV sample to RGB (quirk 5), 8 bits per component.
 #[must_use]
 pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     let y = i32::from(y);
@@ -213,9 +235,15 @@ pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     let v = i32::from(v) - 128;
     [
         clamp_component(y + (351 * v).div_euclid(256)),
-        clamp_component(y - (86 * u + 179 * v).div_euclid(256)),
+        clamp_component(y + (-86 * u - 179 * v).div_euclid(256)),
         clamp_component(y + (444 * u).div_euclid(256)),
     ]
+}
+
+/// What the DYUV decoder gives to the mixer (quirk 12).
+#[must_use]
+pub fn dyuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    yuv_to_rgb(y, u, v).map(|component| component & 0xfe)
 }
 
 /// Scales one component by a plane weight around the black level (quirk 10).
