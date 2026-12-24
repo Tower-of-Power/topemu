@@ -106,6 +106,7 @@ members = [
     "crates/top-arm",
     "crates/top-arm-v6",
     "crates/top-v810",
+    "crates/top-r3000",
     "crates/top-psx",
     "crates/top-mdec",
     "crates/top-gte",

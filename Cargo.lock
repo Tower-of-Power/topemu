@@ -4222,6 +4222,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-r3000"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-rcheevos"
 version = "0.1.0"
 dependencies = [
