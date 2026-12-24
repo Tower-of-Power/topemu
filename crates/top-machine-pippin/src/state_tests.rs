@@ -4,6 +4,7 @@ use alloc::{format, vec::Vec};
 
 use top_pippin::video::Timing;
 use top_ppc::Size;
+use top_state::MemId;
 
 use top_time::civil::CivilTime;
 
@@ -57,10 +58,16 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"PNVD"),
             ([2, 1, 0, 0], *b"PNCK"),
             ([3, 0, 0, 0], *b"PNIO"),
+            ([4, 2, 0, 0], *b"PNMS"),
+            ([4, 2, 1, 3], *b"PNCD"),
             ([5, 0, 0, 0], *b"PNVI"),
             ([5, 1, 0, 0], *b"PNCU"),
             ([6, 1, 0, 0], *b"PNPT"),
             ([6, 2, 0, 0], *b"PNPT"),
+            ([7, 0, 0, 0], *b"PNAC"),
+            ([8, 0, 0, 0], *b"PNSC"),
+            ([9, 0, 0, 0], *b"PNFL"),
+            ([11, 0, 0, 0], *b"PNAP"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -97,7 +104,19 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::pippin(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 11] = [
+    let refused: [fn(&mut Scalars); 12] = [
+        // A flash operation that ended before the cut.
+        |s| {
+            let array = MemId {
+                path: [0; 4],
+                key: 1,
+            };
+            let mut chip = top_am29f010::Flash::new(array, 0);
+            for (address, value) in [(0x555, 0xAA), (0x2AA, 0x55), (0x555, 0xA0), (0, 0)] {
+                chip.write(0, address, value);
+            }
+            s.flash = chip.state();
+        },
         |s| s.board.model = 1,
         |s| s.board.banks[2] = 0x40_0000,
         |s| s.board.clock = LONGEST_PART,
@@ -155,10 +174,28 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at) = (1, CORE);
+    let ahead = |s: &mut Scalars| {
+        (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
+        s.serial.at = CORE;
+        s.sound.frame = 1;
+    };
     assert_eq!(check(CORE, ahead), Ok(()));
-    // The VIA and the Cuda have run to the cut.
-    assert!(check(CORE, |s| s.board.clock = 1).is_err());
+    // The VIA with the Cuda, the disc, the serial controller and the sound have
+    // run to the cut.
+    let behind: [fn(&mut Scalars); 4] = [
+        |s| s.cuda.at = 0,
+        |s| s.scsi.at = 0,
+        |s| s.serial.at = 0,
+        |s| s.sound.frame = 0,
+    ];
+    for change in behind {
+        let mut scalars = machine.scalars();
+        ahead(&mut scalars);
+        change(&mut scalars);
+        let checked = Machine::validate_cut(&scalars, &machine.params, Time::pippin(CORE));
+        assert!(checked.is_err());
+    }
+    assert!(check(0, |s| s.scsi.at = 1).is_err());
     assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
 }

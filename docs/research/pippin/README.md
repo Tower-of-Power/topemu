@@ -127,10 +127,10 @@ a mode register set and the filter.
 
 | Item | Value | Confidence |
 |---|---|---|
-| Drive | 4× CD-ROM | `secondary` \[R1] |
+| Drive | 4× CD-ROM, Matsushita CR-504-L | `secondary` \[R1], photograph \[R12] |
 | Interface | SCSI, internal. The KMP 2000 can have an external 50-pin SCSI port | `secondary` \[R1] for the external port; internal SCSI `recalled` |
 | Controller | "MESH", a relative of the 53C9x family, in the I/O controller's second SCSI block; the drive has SCSI number 3 (U-5055) | `reference` \[R8] |
-| Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056 | `unknown` |
+| Drive identity | The ROM and the disc driver may test the INQUIRY strings and use vendor audio commands: U-5056. The machine answers with a CR-504-L | `unknown` |
 | Disc format | Mode 1 data track with an Apple partition map and an HFS volume that holds a System Folder; optional audio tracks | `recalled` \[R4] |
 | Protection | No physical protection. Retail ROMs verify a signature carried on the disc before booting it; see 2.9 | `secondary` |
 
@@ -319,3 +319,4 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 - \[R10] Drivers of the interrupt controller on Power Macintosh machines: Linux, commit `19ccdec18fd37b0d8444f1eccf231f2e344450a2`, `arch/powerpc/platforms/powermac/pic.c` (GPL-2.0); NetBSD, commit `4133890626cf48aa23d1b706909ea90e348f8e67`, `sys/arch/macppc/macppc/pic_ohare.c` (BSD). Read 2026-12-24.
 - \[R10] "Apple Pippin", Higher Intellect Vintage Wiki, <https://wiki.preterhuman.net/Apple_Pippin>, read 2026-12-24. It reproduces Apple's specifications and "Pippin Technical Notes": startup, storage, disc authentication, controller driver, `PippinVideo.h`. A copy, not the original.
 - \[R11] Pippin questions and answers, MacGeek museum, <https://www.macgeek.org/museum/pippin/faq.html>, read 2026-12-24.
+- \[R12] "Apple/Bandai Pippin Atmark PA-82001-S Monitoring Unit", Retrostuff, <https://retrostuff.org/2019/09/15/pippin-atmark-pa-82001-s-monitoring-unit/>, read 2026-12-24: photographs of an opened console with captions.

@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Processor: saved continuation, the two machine calls, and the
+//! effective-address sequencer of C-3.
+//!
+//! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
+//! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
+//! continues from those bytes and never restarts an instruction or a
+//! transfer. (ADR-0057 section 5.)
+//!
+//! A transfer runs its minimum clocks first, then waits for a grant.
+//! [`Cpu::complete_waiting_transfer`] is the clock at which the device
+//! sees the access. It closes the cycle and, if bytes remain, opens the
+//! next cycle of the same operand. (ADR-0057 sections 5.2 and 5.3.)
+//!
+//! [`Cpu::run`] returns early only when a transfer opens. A later call
+//! while that transfer still waits lets the clocks pass and does the
+//! internal work that can overlap the wait; the bus stays blocked.
+//! `run` does not stop when the open transfer starts to wait, so the
+//! machine must bound `n` with the `clocks_left` of the opened transfer.
+//!
+//! Internal sequencer steps use [`INTERNAL_STEP_CLOCKS`]. That count is
+//! not in the timing specification; C-21 will replace it. Transfer length
+//! is [`crate::bus::TRANSFER_CLOCKS`].
+//!
+//! Interrupt level and the acknowledge cycle are C-18. Reset and the
+//! reset vector reads are C-16. Bus error is a separate machine call and
+//! belongs to C-17; this form has no such input.
+//!
+//! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
+//! the bus, including the clocks between the read and the write when no
+//! transfer is open. The machine reads that flag; whether Alice respects
+//! the lock is `U-4908`. (ADR-0057 section 5.)
+//!
+//! # Known gaps
+//!
+//! 1. A resolve step costs one clock more when it overlaps a transfer;
+//!    C-21 replaces these counts.
+
+use top_state::pod_struct;
+
+use crate::bus::BusUnit;
+use crate::ea::{self, Effective, Mode, Size};
+use crate::ext::Extension;
+use crate::state::{Cache, Registers};
+
+/// Clocks of one internal sequencer step. Citation missing: C-21.
+pub const INTERNAL_STEP_CLOCKS: u8 = 1;
+
+/// Words a C-3 address can take: two for `(xxx).L` or a long immediate.
+const TAKEN_WORDS: usize = 2;
+
+/// Place of the sequencer.
+const PLACE_IDLE: u8 = 0;
+const PLACE_RESOLVE: u8 = 1;
+const PLACE_DONE: u8 = 2;
+const PLACE_UNSUPPORTED: u8 = 3;
+
+/// Saved sequencer state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sequencer {
+    /// Instruction words taken so far.
+    pub words: [u16; TAKEN_WORDS],
+    /// Address of each taken word.
+    pub word_addresses: [u32; TAKEN_WORDS],
+    /// Number of taken words.
+    pub word_count: u8,
+    /// [`PLACE_IDLE`], [`PLACE_RESOLVE`], [`PLACE_DONE`] or
+    /// [`PLACE_UNSUPPORTED`].
+    pub place: u8,
+    /// Mode being resolved, as the six-bit field.
+    pub mode_field: u8,
+    /// Operand size: 1, 2 or 4.
+    pub size: u8,
+    /// Address computed so far.
+    pub address: u32,
+    /// Operand or immediate computed so far.
+    pub operand: u32,
+    /// Clocks left in the current internal step.
+    pub clocks_left: u8,
+    /// How many extension words are still needed.
+    pub words_needed: u8,
+}
+
+pod_struct!(Sequencer {
+    1 => words: [u16; TAKEN_WORDS],
+    2 => word_addresses: [u32; TAKEN_WORDS],
+    3 => word_count: u8 => 0..3,
+    4 => place: u8 => 0..4,
+    5 => mode_field: u8 => 0..64,
+    6 => size: u8 => 1..5,
+    7 => address: u32,
+    8 => operand: u32,
+    9 => clocks_left: u8,
+    10 => words_needed: u8 => 0..3,
+});
+
+impl Sequencer {
+    /// Idle sequencer.
+    #[must_use]
+    pub const fn idle() -> Self {
+        Self {
+            words: [0; TAKEN_WORDS],
+            word_addresses: [0; TAKEN_WORDS],
+            word_count: 0,
+            place: PLACE_IDLE,
+            mode_field: 0,
+            size: 1,
+            address: 0,
+            operand: 0,
+            clocks_left: 0,
+            words_needed: 0,
+        }
+    }
+}
+
+/// Outcome of [`Cpu::run`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Run {
+    /// Clocks consumed, at most the requested count.
+    pub clocks: u32,
+    /// True when a transfer waits for a grant.
+    pub waiting: bool,
+}
+
+/// The 68EC020 with its saved continuation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cpu {
+    /// Programmer-visible registers.
+    pub registers: Registers,
+    /// Instruction cache. Lookup is not connected until C-19.
+    pub cache: Cache,
+    /// Sequencer continuation.
+    pub sequencer: Sequencer,
+    /// Bus-unit continuation.
+    pub bus: BusUnit,
+}
+
+pod_struct!(Cpu {
+    1 => registers: Registers,
+    2 => cache: Cache,
+    3 => sequencer: Sequencer,
+    4 => bus: BusUnit,
+});
+
+impl Cpu {
+    /// Reset state with the pipe empty at `pc`.
+    #[must_use]
+    pub const fn new(pc: u32) -> Self {
+        let mut registers = Registers::reset();
+        registers.pc = pc;
+        Self {
+            registers,
+            cache: Cache::empty(),
+            sequencer: Sequencer::idle(),
+            bus: BusUnit::reset(pc),
+        }
+    }
+
+    /// The transfer that waits for a grant, if any.
+    #[must_use]
+    pub fn waiting_transfer(&self) -> Option<crate::bus::Transfer> {
+        self.bus.waiting()
+    }
+
+    /// True while a read-modify-write sequence holds the bus.
+    #[must_use]
+    pub const fn rmw_locked(&self) -> bool {
+        self.bus.rmw_lock
+    }
+
+    /// Takes the read-modify-write lock. Used by `TAS`, `CAS` and `CAS2`.
+    pub fn lock_rmw(&mut self) {
+        self.bus.lock_rmw();
+    }
+
+    /// Releases the read-modify-write lock.
+    pub fn unlock_rmw(&mut self) {
+        self.bus.unlock_rmw();
+    }
+
+    /// Completes the waiting cycle and, if bytes remain, opens the next
+    /// cycle of the same operand. `port` is the width the device answered.
+    /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
+    /// port uses `D31..D16`, an 8-bit port uses `D31..D24`. Ignored on a
+    /// write. On a write the machine takes the bytes of this cycle from
+    /// [`crate::bus::Transfer::cycle_write_bytes`]. The device sees the
+    /// access once, here. (ADR-0057 sections 5.2 and 5.3; official \[1]
+    /// section 5.2.1.)
+    pub fn complete_waiting_transfer(&mut self, read_data: u32, port: crate::bus::Port) {
+        let Some(transfer) = self.bus.transfer.as_mut() else {
+            return;
+        };
+        if !transfer.waiting {
+            return;
+        }
+        let moved = crate::bus::cycle_bytes(transfer.address, transfer.bytes_left, port);
+        if !transfer.write {
+            let piece = read_piece(read_data, transfer.address, moved, port);
+            let already = u32::from(transfer.size - transfer.bytes_left);
+            let shift = 8 * (u32::from(transfer.size) - already - u32::from(moved));
+            transfer.data |= piece << shift;
+        }
+        transfer.address = transfer.address.wrapping_add(u32::from(moved));
+        transfer.bytes_left -= moved;
+        if transfer.bytes_left == 0 {
+            self.finish_transfer();
+        } else {
+            transfer.waiting = false;
+            transfer.clocks_left = crate::bus::TRANSFER_CLOCKS;
+        }
+    }
+
+    /// Starts resolving `mode` of `size`. Extension words are taken from
+    /// the pipe; `PC` must already point at the first of them.
+    pub fn start_effective_address(&mut self, mode: Mode, size: Size) {
+        self.sequencer = Sequencer::idle();
+        self.sequencer.place = PLACE_RESOLVE;
+        self.sequencer.mode_field = mode_field(mode);
+        self.sequencer.size = match size {
+            Size::Byte => 1,
+            Size::Word => 2,
+            Size::Long => 4,
+        };
+        self.sequencer.words_needed = words_needed(mode, size);
+        self.sequencer.clocks_left = INTERNAL_STEP_CLOCKS;
+    }
+
+    /// The resolved address, once [`Self::effective_ready`].
+    #[must_use]
+    pub fn effective(&self) -> Option<Effective> {
+        if self.sequencer.place != PLACE_DONE {
+            return None;
+        }
+        let mode = Mode::decode(u16::from(self.sequencer.mode_field))?;
+        Some(match mode {
+            Mode::DataRegister(register) => Effective::DataRegister(register),
+            Mode::AddressRegister(register) => Effective::AddressRegister(register),
+            Mode::Immediate => Effective::Immediate(self.sequencer.operand),
+            _ => Effective::Memory(self.sequencer.address),
+        })
+    }
+
+    /// True when the last [`Self::start_effective_address`] has finished.
+    #[must_use]
+    pub const fn effective_ready(&self) -> bool {
+        self.sequencer.place == PLACE_DONE
+    }
+
+    /// Runs for at most `clocks` processor clocks. Returns early only
+    /// when a transfer opens. A call made while a transfer already waits
+    /// spends clocks and overlaps internal work.
+    pub fn run(&mut self, clocks: u32) -> Run {
+        let mut used = 0;
+        while used < clocks {
+            if let Some(transfer) = self.bus.transfer.as_mut() {
+                if !transfer.waiting && transfer.clocks_left > 0 {
+                    transfer.clocks_left -= 1;
+                    used += 1;
+                    if transfer.clocks_left == 0 {
+                        transfer.waiting = true;
+                    }
+                    self.overlap_internal();
+                    continue;
+                }
+            }
+            if self.bus.waiting().is_some() {
+                self.overlap_internal();
+                used += 1;
+                continue;
+            }
+            if self.try_prefetch() {
+                if self.bus.transfer.is_some() {
+                    return Run {
+                        clocks: used,
+                        waiting: self.bus.waiting().is_some(),
+                    };
+                }
+                continue;
+            }
+            if self.sequencer.place == PLACE_RESOLVE {
+                if self.sequencer.clocks_left > 0 {
+                    self.sequencer.clocks_left -= 1;
+                    used += 1;
+                    continue;
+                }
+                if !self.step_resolve() {
+                    return Run {
+                        clocks: used,
+                        waiting: self.bus.waiting().is_some(),
+                    };
+                }
+                continue;
+            }
+            used += 1;
+        }
+        Run {
+            clocks: used,
+            waiting: self.bus.waiting().is_some(),
+        }
+    }
+
+    /// Internal work that does not need the bus.
+    fn overlap_internal(&mut self) {
+        if self.sequencer.place != PLACE_RESOLVE {
+            return;
+        }
+        if self.sequencer.clocks_left > 0 {
+            self.sequencer.clocks_left -= 1;
+            return;
+        }
+        let _ = self.step_resolve();
+    }
+
+    fn finish_transfer(&mut self) {
+        let Some(transfer) = self.bus.transfer.take() else {
+            return;
+        };
+        if !transfer.write && transfer.purpose == crate::bus::PURPOSE_PREFETCH {
+            self.bus.pipe.holding = transfer.data;
+            self.bus.pipe.holding_address =
+                transfer.address.wrapping_sub(u32::from(transfer.size)) & !3;
+            self.bus.pipe.holding_valid = true;
+            self.take_holding_words();
+        }
+    }
+
+    fn take_holding_words(&mut self) {
+        while self.bus.pipe.has_room() {
+            let address = self.bus.pipe.next_address;
+            let Some(word) = self.bus.pipe.holding_word(address) else {
+                break;
+            };
+            self.bus.pipe.push(word, address);
+            self.bus.pipe.next_address = address.wrapping_add(2);
+        }
+    }
+
+    /// True when a prefetch made progress or opened a transfer.
+    fn try_prefetch(&mut self) -> bool {
+        if self.bus.rmw_lock || self.bus.transfer.is_some() || !self.bus.pipe.has_room() {
+            return false;
+        }
+        let address = self.bus.pipe.next_address;
+        if self.bus.pipe.holding_word(address).is_some() {
+            self.take_holding_words();
+            return true;
+        }
+        let aligned_address = address & !3;
+        self.bus.open(BusUnit::prefetch_request(
+            aligned_address,
+            BusUnit::program_space(&self.registers),
+        ));
+        true
+    }
+
+    fn take_word(&mut self) -> Option<(u16, u32)> {
+        let (word, address) = self.bus.pipe.pop()?;
+        self.registers.pc = address.wrapping_add(2);
+        Some((word, address))
+    }
+
+    /// False when the sequencer must wait for a word or a transfer.
+    fn step_resolve(&mut self) -> bool {
+        if usize::from(self.sequencer.word_count) < usize::from(self.sequencer.words_needed) {
+            let Some((word, address)) = self.take_word() else {
+                return false;
+            };
+            let index = usize::from(self.sequencer.word_count);
+            self.sequencer.words[index] = word;
+            self.sequencer.word_addresses[index] = address;
+            self.sequencer.word_count += 1;
+            self.sequencer.clocks_left = INTERNAL_STEP_CLOCKS;
+            return true;
+        }
+        self.compute_effective();
+        true
+    }
+
+    fn compute_effective(&mut self) {
+        let Some(mode) = Mode::decode(u16::from(self.sequencer.mode_field)) else {
+            self.sequencer.place = PLACE_DONE;
+            return;
+        };
+        let size = size_from_bytes(self.sequencer.size);
+        match mode {
+            Mode::DataRegister(_) | Mode::AddressRegister(_) => {}
+            Mode::Indirect(register) => {
+                self.sequencer.address = self.registers.a[usize::from(register)];
+            }
+            Mode::PostIncrement(register) => {
+                let address = self.registers.a[usize::from(register)];
+                self.sequencer.address = address;
+                self.registers.a[usize::from(register)] =
+                    address.wrapping_add(ea::step_bytes(register, size));
+            }
+            Mode::PreDecrement(register) => {
+                let address = self.registers.a[usize::from(register)]
+                    .wrapping_sub(ea::step_bytes(register, size));
+                self.registers.a[usize::from(register)] = address;
+                self.sequencer.address = address;
+            }
+            Mode::Displacement(register) => {
+                let displacement = ea::sign_extend_word(self.sequencer.words[0]);
+                self.sequencer.address =
+                    self.registers.a[usize::from(register)].wrapping_add(displacement);
+            }
+            Mode::Indexed(register) => {
+                let Some(address) = self.brief_address(self.registers.a[usize::from(register)])
+                else {
+                    self.sequencer.place = PLACE_UNSUPPORTED;
+                    return;
+                };
+                self.sequencer.address = address;
+            }
+            Mode::AbsoluteShort => {
+                self.sequencer.address = ea::sign_extend_word(self.sequencer.words[0]);
+            }
+            Mode::AbsoluteLong => {
+                self.sequencer.address =
+                    (u32::from(self.sequencer.words[0]) << 16) | u32::from(self.sequencer.words[1]);
+            }
+            Mode::PcDisplacement => {
+                let displacement = ea::sign_extend_word(self.sequencer.words[0]);
+                self.sequencer.address =
+                    self.sequencer.word_addresses[0].wrapping_add(displacement);
+            }
+            Mode::PcIndexed => {
+                let Some(address) = self.brief_address(self.sequencer.word_addresses[0]) else {
+                    self.sequencer.place = PLACE_UNSUPPORTED;
+                    return;
+                };
+                self.sequencer.address = address;
+            }
+            Mode::Immediate => {
+                self.sequencer.operand = match size {
+                    Size::Byte => u32::from(self.sequencer.words[0] & 0x00FF),
+                    Size::Word => u32::from(self.sequencer.words[0]),
+                    Size::Long => {
+                        (u32::from(self.sequencer.words[0]) << 16)
+                            | u32::from(self.sequencer.words[1])
+                    }
+                };
+            }
+        }
+        self.sequencer.place = PLACE_DONE;
+    }
+
+    fn brief_address(&self, base: u32) -> Option<u32> {
+        match Extension::decode(self.sequencer.words[0]) {
+            Some(Extension::Brief {
+                index,
+                displacement,
+            }) => {
+                let [byte] = displacement.to_be_bytes();
+                let fill = if displacement < 0 { 0xFF } else { 0 };
+                let disp = u32::from_be_bytes([fill, fill, fill, byte]);
+                Some(
+                    base.wrapping_add(disp)
+                        .wrapping_add(ea::scaled_index(index, &self.registers)),
+                )
+            }
+            // Full format is C-4. Reserved encodings are `U-4960`.
+            Some(Extension::Full { .. }) | None => None,
+        }
+    }
+}
+
+fn words_needed(mode: Mode, size: Size) -> u8 {
+    match mode {
+        Mode::Displacement(_)
+        | Mode::Indexed(_)
+        | Mode::AbsoluteShort
+        | Mode::PcDisplacement
+        | Mode::PcIndexed => 1,
+        Mode::AbsoluteLong => 2,
+        Mode::Immediate => {
+            if size == Size::Long {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn mode_field(mode: Mode) -> u8 {
+    match mode {
+        Mode::DataRegister(register) => register,
+        Mode::AddressRegister(register) => 0x08 | register,
+        Mode::Indirect(register) => 0x10 | register,
+        Mode::PostIncrement(register) => 0x18 | register,
+        Mode::PreDecrement(register) => 0x20 | register,
+        Mode::Displacement(register) => 0x28 | register,
+        Mode::Indexed(register) => 0x30 | register,
+        Mode::AbsoluteShort => 0x38,
+        Mode::AbsoluteLong => 0x39,
+        Mode::PcDisplacement => 0x3A,
+        Mode::PcIndexed => 0x3B,
+        Mode::Immediate => 0x3C,
+    }
+}
+
+/// The `moved` operand bytes of this cycle, right-aligned, taken from the
+/// lanes the port uses. (Official \[1] section 5.2.1 and table 5-4.)
+fn read_piece(bus: u32, address: u32, moved: u8, port: crate::bus::Port) -> u32 {
+    let first_lane = match port {
+        crate::bus::Port::Byte => 0,
+        crate::bus::Port::Word => address & 1,
+        crate::bus::Port::Long => address & 3,
+    };
+    let lanes = bus.to_be_bytes();
+    let mut piece = 0;
+    for index in 0..u32::from(moved) {
+        let lane = usize::try_from(first_lane + index).unwrap_or(0);
+        piece = (piece << 8) | u32::from(lanes[lane]);
+    }
+    piece
+}
+
+fn size_from_bytes(bytes: u8) -> Size {
+    match bytes {
+        2 => Size::Word,
+        4 => Size::Long,
+        _ => Size::Byte,
+    }
+}
