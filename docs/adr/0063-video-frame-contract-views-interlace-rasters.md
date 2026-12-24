@@ -368,9 +368,10 @@ of the display, the host's speed or an option.
      equal in the family's timing module.
    - Ticks count from the zero of the time that the machine's cuts carry. A reset that is
      a power cycle moves the cells only if it restarts that time; otherwise they go on.
-   - A field of `G` or more always ends a frame step. So nothing changes for the
-     Virtual Boy, the Atari 2600, the Lynx or any family whose fields cannot be
-     that short. Those families do not write the test at all.
+   - A field of `G` or more always ends a frame step. So a family whose fields cannot
+     be shorter, such as the Virtual Boy, does not write the test at all. A family
+     on main keeps its frame steps as they are, also where a program can make short
+     fields (Atari 2600), because the test would change how its movies and rewind count.
    - Shorter fields are joined until the first one that crosses a cell. There are
      never more than two frame steps in one nominal field, whatever the program does.
    - The test needs only the ends of two consecutive fields. A run that stops and
