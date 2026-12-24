@@ -121,8 +121,11 @@ impl Si {
 
     /// A processor write of a whole bus word to PIF RAM, see
     /// [`crate::ram::bus_word`]. It raises the interrupt when it ends, as a
-    /// transfer does. While other work goes on it is lost (`doc-verified`
-    /// \[1], *Memory map*).
+    /// transfer does. While other work goes on it is lost: the *Memory map*
+    /// page says so of another write (`doc-verified` \[1]), and the *Serial
+    /// Interface* page that writes and transfers are mostly the same to the
+    /// hardware and that overlapping ones set the error bit (`doc-verified`
+    /// \[13]).
     pub fn write_pif(&mut self, pif_ram: &mut [u8; 64], address: u32, word: u32) {
         if self.activity() != Activity::Idle {
             self.error = true;
@@ -133,8 +136,8 @@ impl Si {
         self.begin(Activity::Write);
     }
 
-    /// A processor write to an address of the PIF without memory. It takes
-    /// the time of [`Si::write_pif`].
+    /// A processor write to an address of the PIF without memory. That it
+    /// takes the time of [`Si::write_pif`] is not verified (U-5166).
     pub const fn write_nothing(&mut self) {
         self.begin(Activity::Write);
     }

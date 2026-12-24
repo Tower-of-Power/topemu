@@ -97,6 +97,7 @@
 //! - U-5165: peripheral interface transfers towards the cartridge bus.
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
+//! - U-5169: words after the program counter, and writes of 5 to 7 bytes.
 //!
 //! # References
 //!
@@ -128,7 +129,9 @@
 //! 11. N64brew wiki, *RDRAM Interface*,
 //!     <https://n64brew.dev/wiki/RDRAM_Interface>.
 //! 12. N64brew wiki, *RDRAM*, <https://n64brew.dev/wiki/RDRAM>.
-//! 13. angrylion-rdp-plus, a software renderer of the display processor and
+//! 13. N64brew wiki, *Serial Interface*,
+//!     <https://n64brew.dev/wiki/Serial_Interface>.
+//! 14. angrylion-rdp-plus, a software renderer of the display processor and
 //!     the video interface, commit
 //!     `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`: `src/core/n64video/vi.c` and
 //!     `src/core/n64video/vi/`. Read for behaviour and run for expected
