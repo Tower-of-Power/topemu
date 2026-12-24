@@ -1149,10 +1149,16 @@ pub(crate) fn stage_disc(
             DiscIdentification::Identified(
                 DiscFamily::PceCd | DiscFamily::JaguarCd | DiscFamily::PcFx,
             ) => false,
+            DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
                 if candidates.contains(DiscFamily::PceCd)
                     || candidates.contains(DiscFamily::JaguarCd)
                     || candidates.contains(DiscFamily::PcFx) =>
+            {
+                candidates.contains(DiscFamily::Sega)
+            }
+            DiscIdentification::Ambiguous { candidates }
+                if candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
             }
@@ -1239,6 +1245,16 @@ pub(crate) fn stage_selected_disc(
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    if family.is_import_only() {
+        return Err(Refusal::new(
+            source,
+            None,
+            Problem::new(
+                format!("{} disc launch is not available.", family.label()),
+                "Disc import",
+            ),
+        ));
+    }
     if matches!(
         family,
         top_content::DiscFamily::Sega
@@ -1271,6 +1287,10 @@ pub(crate) fn stage_selected_disc(
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Cdi
+        | top_content::DiscFamily::PlayStation
+        | top_content::DiscFamily::Saturn
+        | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
     }
 }
 

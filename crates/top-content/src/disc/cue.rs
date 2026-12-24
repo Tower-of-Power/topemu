@@ -33,7 +33,7 @@
 //! ```text
 //! | Directive | Accepted form and ordering |
 //! | `FILE path type` | Before its tracks. Path is unquoted without whitespace, or double-quoted including spaces; no escape syntax inside quotes. Type is BINARY, WAVE, MP3 or the project extensions FLAC and OGG. |
-//! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048 or MODE1/2352. |
+//! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048, MODE1/2352 or MODE2/2352. |
 //! | `FLAGS ...` | Once per track, before indices. PRE and DCP accepted; data bit derives from track type. PRE on data, 4CH, SCMS or unknown flags fail. |
 //! | `PREGAP mm:ss:ff` | At most once, before indices. Adds virtual sectors; never consumes file bytes. |
 //! | `INDEX nn mm:ss:ff` | Exactly one INDEX 01; optional 00 first and 02–99 afterwards. Numbers strictly increase; times strictly increase except equal 00/01 may describe an empty stored gap. No missing or duplicate 01. |
@@ -123,6 +123,7 @@ pub(crate) enum TrackKind {
     Audio,
     Mode1Cooked,
     Mode1Raw,
+    Mode2Raw,
 }
 
 impl TrackKind {
@@ -133,6 +134,8 @@ impl TrackKind {
             Some(Self::Mode1Cooked)
         } else if token.eq_ignore_ascii_case("MODE1/2352") {
             Some(Self::Mode1Raw)
+        } else if token.eq_ignore_ascii_case("MODE2/2352") {
+            Some(Self::Mode2Raw)
         } else {
             None
         }
@@ -145,7 +148,7 @@ impl TrackKind {
     pub(crate) fn width(self) -> u32 {
         match self {
             Self::Mode1Cooked => 2048,
-            Self::Audio | Self::Mode1Raw => 2352,
+            Self::Audio | Self::Mode1Raw | Self::Mode2Raw => 2352,
         }
     }
 }

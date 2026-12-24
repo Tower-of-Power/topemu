@@ -6,8 +6,9 @@ use super::{
     ANOMALY_CAP, Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, CueSheet, DECODER,
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
-    budget, changed, check_budget, checked, coding, cue, cue_raw, decode, ensure_running, fill_one,
-    io_at, manifest, normalize, plan_member, prepare, store_decoded, timeline,
+    budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready, decode,
+    ensure_running, fill_one, io_at, lone_binary_member, manifest, normalize, plan_member, prepare,
+    store_decoded, timeline,
 };
 
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
@@ -60,14 +61,14 @@ pub fn stream_disc(
 pub struct DiscFileProbe {
     pub evidence: super::super::DiscEvidence,
     pub members: Vec<PathBuf>,
-    /// Canonical identity for an admitted session-aware timeline.
+    /// Canonical identity when session geometry or a sidecar needed full admission.
     pub fingerprint: Option<[u8; 32]>,
     /// The opened disc, when the evidence needed full admission.
     pub disc: Option<ResidentDisc>,
 }
 
 /// Inspect family evidence. Legacy media uses bounded reads of the probe
-/// sectors. Session-aware inputs use full admission to prove track identity
+/// sectors. Sessions and sidecars use full admission to prove track identity
 /// and compute the same canonical fingerprint as open.
 ///
 /// # Errors
@@ -97,29 +98,42 @@ pub fn probe_disc(
     streaming: &StreamOptions,
 ) -> Result<DiscFileProbe, DiscError> {
     use super::super::family;
+    use super::super::sidecar;
 
     ensure_running(options)?;
+    let sidecar = sidecar::find(path)?.map(|(path, _)| path);
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
     {
-        let (evidence, fingerprint, disc) = chd::probe(path, options, streaming)?;
+        let (evidence, fingerprint, disc) =
+            chd::probe(path, options, streaming, sidecar.is_some())?;
         return Ok(DiscFileProbe {
             evidence,
             fingerprint,
             disc,
-            members: Vec::new(),
+            members: sidecar.into_iter().collect(),
         });
     }
 
     let (sheet, _) = stream_sheet(path)?;
-    if sheet.sessions.is_some() {
+    let sidecar = match (sidecar, sheet.files.as_slice()) {
+        (None, [member]) if member.kind == FileKind::Binary => {
+            let member = cue::resolve_member(path, &member.path)?;
+            sidecar::find(&member)?.map(|(path, _)| path)
+        }
+        (sidecar, _) => sidecar,
+    };
+    if sheet.sessions.is_some() || sidecar.is_some() {
         let disc = stream_disc(path, options, streaming)?;
         let members = sheet
             .files
             .iter()
             .map(|file| cue::resolve_member(path, &file.path))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .chain(sidecar)
+            .collect();
         return Ok(DiscFileProbe {
             evidence: family::identify_disc(Some(&disc))?,
             members,
@@ -127,7 +141,17 @@ pub fn probe_disc(
             disc: Some(disc),
         });
     }
-    let mut prepared = prepare(path, &sheet, options)?;
+    probe_cue_members(path, options, &sheet)
+}
+
+fn probe_cue_members(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    sheet: &CueSheet,
+) -> Result<DiscFileProbe, DiscError> {
+    use super::super::family;
+
+    let mut prepared = prepare(path, sheet, options)?;
     let members = prepared.iter().map(|file| file.resolved.clone()).collect();
     // Pending compressed members are audio-only. Their lengths are unnecessary
     // for a file-relative data read, and full admission validates their decode
@@ -148,7 +172,8 @@ pub fn probe_disc(
         .iter()
         .map(|file| plan_member(file))
         .collect::<Vec<_>>();
-    let built = timeline::assemble(path, &plans, None)?;
+    let ready = cue_ready(known[0])?;
+    let built = timeline::assemble_with_ready(path, &plans, None, ready)?;
     let data = built
         .tracks
         .iter()
@@ -157,7 +182,7 @@ pub fn probe_disc(
             number: track.number,
             blocks: track.program,
         });
-    let evidence = family::identify_tracks(data, |number, lba| {
+    let mut evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
         let track = built
             .tracks
@@ -170,16 +195,23 @@ pub fn probe_disc(
                 )
             })?;
         let file = &mut *known[track.file_index];
-        let offset = if file.width == 2048 { 0 } else { 16 };
         let frame = track.stored_frame + track.stored_gap + lba;
-        let byte = u64::from(frame) * u64::from(file.width) + offset;
-        let mut data = [0; 2048];
+        let byte = u64::from(frame) * u64::from(file.width);
+        let mut raw = [0; 2352];
+        let bytes = &mut raw[..file.width as usize];
         file.file
             .seek(SeekFrom::Start(byte))
-            .and_then(|_| file.file.read_exact(&mut data))
+            .and_then(|_| file.file.read_exact(bytes))
             .map_err(|error| io_at(&file.resolved, &error))?;
-        Ok(data)
+        if file.width == 2048 {
+            Ok(raw[..2048].try_into().unwrap())
+        } else {
+            Ok(family::raw_payload(&raw).unwrap_or([0; 2048]))
+        }
     })?;
+    if ready {
+        evidence.note_cdi_ready();
+    }
     Ok(DiscFileProbe {
         evidence,
         members,
@@ -212,8 +244,11 @@ fn stream_import(
     let members = stream_members(path, options, &mut prepared, &bounds, &mut anomalies)?;
     let built = assemble(path, &mut prepared, sheet.sessions, options)?;
     let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
-    let storage = Storage::new(built.clone(), members);
-    let cache_key = built.sessions.is_empty().then(|| key.for_cache()).flatten();
+    let sidecar = crate::disc::sidecar::load(path, lone_binary_member(&prepared), &built)?;
+    let storage = Storage::new(built.clone(), members).with_sidecar(sidecar.clone());
+    let cache_key = (built.sessions.is_empty() && sidecar.is_none())
+        .then(|| key.for_cache())
+        .flatten();
     let cached = cache_key.and_then(|key| read_identity_cache(streaming, key, prepared.len()));
     let (fingerprint, digest, evidence_digest, data_track) = if let Some(cached) = cached {
         for (file, hash) in prepared.iter_mut().zip(cached.hashes) {
@@ -256,6 +291,7 @@ fn stream_import(
             },
         );
     }
+    let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, sidecar.as_deref());
     let source = Arc::new(StreamSource::new(
         storage,
         fingerprint,
@@ -269,6 +305,7 @@ fn stream_import(
         .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "invalid frame source identity"))?
         .with_evidence(source);
     let mut manifest = manifest(&built, &toc, &prepared, sheet.texts, &anomalies);
+    manifest.sidecar = sidecar;
     manifest.provenance.source_status = "Streaming BIN/ISO: host metadata checked at open; changes in place during play are not checked per sector.";
     Ok(ResidentDisc {
         toc,

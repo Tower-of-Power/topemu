@@ -1180,3 +1180,264 @@ fn pcfx_and_pc_engine_evidence_stay_ambiguous() {
         }
     );
 }
+
+#[test]
+fn saturn_playstation_and_bridge_evidence_keep_every_matching_family() {
+    use DiscFamily::{Cdi, PlayStation, Saturn};
+    use DiscIdentification::{Ambiguous, Identified, Unidentified};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boot.iso");
+    let mut sectors = boot_volume();
+    let name = b"SYSTEM.CNF;1";
+    let config = b"BOOT = cdrom:\\TEST.EXE;1\r\n";
+    let record = &mut sectors[boot_volume::ROOT][..46];
+    record.fill(0);
+    record[0] = 46;
+    record[2..6].copy_from_slice(&21u32.to_le_bytes());
+    record[6..10].copy_from_slice(&21u32.to_be_bytes());
+    let size = u32::try_from(config.len()).unwrap();
+    record[10..14].copy_from_slice(&size.to_le_bytes());
+    record[14..18].copy_from_slice(&size.to_be_bytes());
+    record[28..32].copy_from_slice(&[1, 0, 0, 1]);
+    record[32] = u8::try_from(name.len()).unwrap();
+    record[33..33 + name.len()].copy_from_slice(name);
+    sectors[boot_volume::ROOT][46..].fill(0);
+    sectors[IPL][..config.len()].copy_from_slice(config);
+
+    let check = |sectors: &[[u8; BLOCK]], expected, bridge| {
+        std::fs::write(&path, sectors.as_flattened()).unwrap();
+        let (_, evidence) = open_and_scan_legacy(&path);
+        assert_eq!(evidence.identification, expected);
+        assert_eq!(evidence.cdi.bridge, bridge);
+        assert!(!evidence.cdi.plain && !evidence.cdi.ready);
+    };
+    check(&sectors, Identified(PlayStation), false);
+    sectors[0][..16].copy_from_slice(b"SEGA SEGASATURN ");
+    check(
+        &sectors,
+        Ambiguous {
+            candidates: DiscCandidates::pair(PlayStation, Saturn),
+        },
+        false,
+    );
+    sectors[PVD][8..25].copy_from_slice(b"CD-RTOS CD-BRIDGE");
+    check(
+        &sectors,
+        Ambiguous {
+            candidates: DiscCandidates::from_slice(&[Cdi, PlayStation, Saturn]),
+        },
+        true,
+    );
+    sectors[PVD][8..25].fill(b' ');
+    sectors[IPL][..5].copy_from_slice(b"BOOT2");
+    check(&sectors, Identified(Saturn), false);
+    sectors[0][..16].fill(0);
+    check(&sectors, Unidentified, false);
+}
+
+fn cdi_label_sector() -> [u8; BIN] {
+    use top_disc::mode2;
+
+    let mut raw = [0; BIN];
+    raw[..12].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0]);
+    raw[12..16].copy_from_slice(&[0, 2, 0x16, 2]);
+    raw[18] = 8;
+    raw[22] = 8;
+    raw[24..31].copy_from_slice(b"\x01CD-I \x01");
+    mode2::seal_form1(&mut raw);
+    raw
+}
+
+fn open_and_scan_legacy(path: &std::path::Path) -> (ResidentDisc, top_content::DiscEvidence) {
+    let options = ImportOptions::new();
+    let disc = stream_disc(path, &options, &StreamOptions::default()).unwrap();
+    let scanned = probe_disc_file(path, &options).unwrap();
+    assert_eq!(scanned.evidence, identify_disc(Some(&disc)).unwrap());
+    (disc, scanned.evidence)
+}
+
+#[test]
+fn cdi_program_and_ready_pregap_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("format.cue");
+    let bin = dir.path().join("format.bin");
+    let mut sectors = vec![[0; BIN]; 17];
+    sectors[16] = cdi_label_sector();
+    std::fs::write(&bin, sectors.as_flattened()).unwrap();
+    std::fs::write(
+        &cue,
+        "FILE \"format.bin\" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let (_, plain) = open_and_scan_legacy(&cue);
+    assert_eq!(
+        plain.identification,
+        DiscIdentification::Identified(DiscFamily::Cdi)
+    );
+    assert!(plain.cdi.plain && !plain.cdi.ready && !plain.cdi.bridge);
+
+    sectors.resize(2251, [0; BIN]);
+    sectors[166] = sectors[16];
+    sectors[16].fill(0);
+    std::fs::write(&bin, sectors.as_flattened()).unwrap();
+    std::fs::write(
+        &cue,
+        "FILE \"format.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 00 00:00:00\nINDEX 01 00:30:00\n",
+    )
+    .unwrap();
+    let options = ImportOptions::new();
+    let (streamed, ready) = open_and_scan_legacy(&cue);
+    let resident = import_cue(&cue, &options).unwrap();
+    assert_eq!(identify_disc(Some(&resident)).unwrap(), ready);
+    assert_eq!(streamed.fingerprint(), resident.fingerprint());
+    assert_eq!(
+        ready.identification,
+        DiscIdentification::Identified(DiscFamily::Cdi)
+    );
+    assert!(!ready.cdi.plain && ready.cdi.ready && !ready.cdi.bridge);
+}
+
+#[test]
+fn chd_import_resolves_mode2_and_applies_sbi_after_subcode_normalization() {
+    use top_disc::subchannel::SubQ;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mode2.chd");
+    let mut units = [[0; BIN + 96]; 20];
+    units[16][..BIN].copy_from_slice(&cdi_label_sector());
+    chd_fixture::synthetic_with_data(
+        &path,
+        &[
+            "TRACK:1 TYPE:MODE2_RAW SUBTYPE:NONE FRAMES:20 PREGAP:0 PGTYPE:MODE2_RAW PGSUB:NONE POSTGAP:0",
+        ],
+        units.as_flattened(),
+    );
+    let (base, evidence) = open_and_scan_legacy(&path);
+    assert_eq!(
+        evidence.identification,
+        DiscIdentification::Identified(DiscFamily::Cdi)
+    );
+
+    std::fs::write(
+        path.with_extension("sbi"),
+        b"SBI\0\x00\x02\x01\x02\x00\x00\x07",
+    )
+    .unwrap();
+    let (patched, evidence_with_sidecar) = open_and_scan(&path, &ImportOptions::new());
+    assert_eq!(evidence, evidence_with_sidecar);
+    assert_ne!(base.fingerprint(), patched.fingerprint());
+    let mut frame = Frame::default();
+    patched.toc().read_normalized(151, &mut frame).unwrap();
+    assert_eq!(&SubQ::unpack(&frame.subcode).0[3..6], &[0, 0, 7]);
+    assert_eq!(
+        patched
+            .manifest()
+            .sidecar
+            .as_ref()
+            .unwrap()
+            .frames()
+            .collect::<Vec<_>>(),
+        [151]
+    );
+}
+
+#[test]
+fn sidecar_changes_only_listed_q_and_binds_import_identity() {
+    use top_disc::subchannel::{SidecarKind, SubQ};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("sidecar.cue");
+    let sbi = cue.with_extension("SBI");
+    let lsd = cue.with_extension("lsd");
+    let options = ImportOptions::new();
+    let streaming = StreamOptions {
+        cache_dir: Some(dir.path().join("cache")),
+        ..StreamOptions::default()
+    };
+    std::fs::write(dir.path().join("data.bin"), [[0; BLOCK]; 3].as_flattened()).unwrap();
+    std::fs::write(
+        &cue,
+        "FILE \"data.bin\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let reopen = || stream_disc(&cue, &options, &streaming);
+    let base = reopen().unwrap();
+    assert!(base.manifest().sidecar.is_none());
+    let mut original = Frame::default();
+    base.toc().read_normalized(151, &mut original).unwrap();
+
+    let q = SubQ([0x41, 1, 1, 0, 0, 7, 0, 0, 2, 1, 0x80, 0x15]);
+    let mut record = vec![0, 2, 1];
+    record.extend(q.0);
+    std::fs::write(&lsd, record).unwrap();
+    let repaired = reopen().unwrap();
+    let resident = import_cue(&cue, &options).unwrap();
+    let probe = probe_disc_file(&cue, &options).unwrap();
+    assert!(probe.members.contains(&lsd));
+    assert_eq!(probe.fingerprint, Some(repaired.fingerprint()));
+    assert_eq!(resident.fingerprint(), repaired.fingerprint());
+    assert_eq!(resident.toc().media_digest(), repaired.toc().media_digest());
+    assert_ne!(base.fingerprint(), repaired.fingerprint());
+    let mark = repaired.manifest().sidecar.as_ref().unwrap();
+    assert_eq!(mark.kind(), SidecarKind::Lsd);
+    assert_eq!(mark.frames().collect::<Vec<_>>(), [151]);
+    for absolute in 0..153 {
+        let mut a = Frame::default();
+        let mut b = Frame::default();
+        base.toc().read_normalized(absolute, &mut a).unwrap();
+        repaired.toc().read_normalized(absolute, &mut b).unwrap();
+        assert_eq!(a.raw, b.raw);
+        assert_eq!(
+            resident.toc().sectors()[absolute as usize].subcode,
+            b.subcode
+        );
+        if absolute == 151 {
+            q.pack(&mut a.subcode);
+        }
+        assert_eq!(a.subcode, b.subcode);
+    }
+
+    std::fs::write(&sbi, b"SBI\0\x00\x02\x01\x02\x00\x00\x07").unwrap();
+    assert_eq!(
+        reopen().err().unwrap().kind(),
+        top_content::ErrorKind::AmbiguousMember,
+    );
+    std::fs::remove_file(&lsd).unwrap();
+    let sbi_disc = reopen().unwrap();
+    let mark = sbi_disc.manifest().sidecar.as_ref().unwrap();
+    assert_eq!(mark.kind(), SidecarKind::Sbi);
+    assert_eq!(mark.frames().collect::<Vec<_>>(), [151]);
+    let mut frame = Frame::default();
+    sbi_disc.toc().read_normalized(151, &mut frame).unwrap();
+    assert_eq!(&SubQ::unpack(&frame.subcode).0[3..6], &[0, 0, 7]);
+    assert_ne!(sbi_disc.fingerprint(), repaired.fingerprint());
+    std::fs::remove_file(&sbi).unwrap();
+
+    let mut identical = vec![0, 2, 1];
+    identical.extend(SubQ::unpack(&original.subcode).0);
+    std::fs::write(&lsd, identical).unwrap();
+    let marked = reopen().unwrap();
+    assert_eq!(marked.toc().media_digest(), base.toc().media_digest());
+    assert_ne!(marked.fingerprint(), base.fingerprint());
+    std::fs::remove_file(&lsd).unwrap();
+    assert_eq!(reopen().unwrap().fingerprint(), base.fingerprint());
+    std::fs::write(
+        cue.with_file_name("data.lsd"),
+        [0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    let fallback = probe_disc_file(&cue, &options).unwrap();
+    assert!(fallback.members.contains(&cue.with_file_name("data.lsd")));
+    assert_ne!(fallback.fingerprint, Some(base.fingerprint()));
+
+    std::fs::write(
+        cue.with_file_name("data.lsd"),
+        [0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    assert_eq!(
+        reopen().err().unwrap().kind(),
+        top_content::ErrorKind::InvalidTimeline,
+    );
+}

@@ -48,7 +48,7 @@
 //! | Pregap stored | `PGTYPE` starting with `V` means `PREGAP` frames are stored at the start of the track's `FRAMES` (they are part of the file). They become the track's INDEX 00 interval. G `cdd.c:549–557`. |
 //! | Pregap not stored | Any other `PGTYPE` means `PREGAP` frames are a virtual gap that occupies disc time but no CHD units. Synthesize it as DC does for a CUE `PREGAP` (silence or a generated data sector, per track type). |
 //! | `POSTGAP` | Virtual frames after the track, like CUE `POSTGAP`. G `cdd.c:563`. |
-//! | Track types | `MODE1_RAW` (2,352), `MODE1` (2,048 cooked; synthesize sync/header/EDC/ECC), `AUDIO`. `MODE2_RAW`, `MODE2_FORM1/2` and others are refused in M2 (DC refuses Mode 2 today). |
+//! | Track types | `MODE1_RAW` and `MODE2_RAW` (2,352), `MODE1` (2,048 cooked; synthesize sync/header/EDC/ECC), `AUDIO`. Cooked Mode 2 types remain unsupported. |
 //! | Audio byte order | **Big-endian** 16-bit samples in CHD, little-endian in BIN. Normalize to the canonical little-endian layout. G `cdd.c:1517–1540` (CHD, "big-endian") versus `:1655–1690` (BIN). |
 //! | Subcode | `SUBTYPE:NONE` (the Redump case) means the 96 bytes are absent or zero. Synthesize P/Q with DC `pq-position-v1` exactly as for CUE+BIN. `RW` or `RW_RAW` means the CHD carries subcode. The two layouts are uncited (U-0571). R–W come from the file, converted to the packed form DC uses. P/Q (and CONTROL) come from the file only when the stored Q passes its CRC-16; otherwise keep the synthesized P/Q. Record the provenance. |
 //! | Control flags | CHT2 has no PRE/DCP/4CH field. CONTROL is data (4) for data tracks and 0 for audio unless the CHD's own subcode Q says otherwise. A CUE with `FLAGS PRE` and its CHD conversion therefore differ in identity. That is correct: the information is lost in the container. |
@@ -134,6 +134,7 @@ enum Main {
     Raw,
     Cooked,
     Audio,
+    Mode2Raw,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
@@ -581,12 +582,17 @@ fn parse_track(
     Ok((track, format))
 }
 
-fn validate_legacy_layout(path: &Path, built: &BuiltDisc) -> Result<(), DiscError> {
+fn validate_legacy_layout(source: &Source, ready: bool) -> Result<(), DiscError> {
+    let path = &source.path;
+    let built = &source.built;
     if !built.sessions.is_empty() {
         return Ok(());
     }
     if built.lead_out >= MAX_FRAMES {
         return Err(invalid(path, "lead-out exceeds CD timeline bound"));
+    }
+    if ready {
+        return Ok(());
     }
     if built.tracks[0].index_one != 150 {
         return Err(invalid(
@@ -630,12 +636,10 @@ fn count(path: &Path, fields: &BTreeMap<&str, &str>, name: &str) -> Result<u32, 
 fn main_type(path: &Path, value: &str) -> Result<Main, DiscError> {
     match value {
         "MODE1_RAW" => Ok(Main::Raw),
+        "MODE2_RAW" => Ok(Main::Mode2Raw),
         "MODE1" => Ok(Main::Cooked),
         "AUDIO" => Ok(Main::Audio),
-        _ => Err(invalid(
-            path,
-            format!("unsupported CHD track type {value}; Mode 2 is not supported"),
-        )),
+        _ => Err(invalid(path, format!("unsupported CHD track type {value}"))),
     }
 }
 fn sub_type(path: &Path, value: &str) -> Result<Sub, DiscError> {
@@ -678,8 +682,22 @@ struct Source {
     digest: [u8; 32],
     evidence_digest: [u8; 32],
     data_track: DataTrackHashes,
+    sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    fn cdi_ready(&self) -> Result<bool, DiscError> {
+        use crate::disc::family::boot;
+
+        let track = &self.built.tracks[0];
+        if track.data || track.pregap != 0 || !boot::ready_index_one(track.index_one) {
+            return Ok(false);
+        }
+        let frame = self
+            .frame(boot::READY_LABEL_FRAME)
+            .map_err(|error| crate::disc::family::read_error(&error))?;
+        Ok(boot::ready_label(&frame.raw))
+    }
+
     fn fault(&self, frame: u32, reason: impl std::fmt::Display) -> MediaFault {
         MediaFault {
             frame,
@@ -861,7 +879,9 @@ impl Source {
             let bytes = self.hunk(frame, unit)?;
             let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize;
             match main {
-                Main::Raw | Main::Audio => raw = raw_bin(&bytes[at..at + SECTOR], main),
+                Main::Raw | Main::Mode2Raw | Main::Audio => {
+                    raw = raw_bin(&bytes[at..at + SECTOR], main);
+                }
                 Main::Cooked => {
                     raw = coding::cook_mode1(&bytes[at..at + 2048], frame)
                         .map_err(|e| self.fault(frame, e))?;
@@ -879,6 +899,9 @@ impl Source {
             }
         } else if t.data {
             raw = coding::virtual_data(frame).map_err(|e| self.fault(frame, e))?;
+        }
+        if let Some(sidecar) = &self.sidecar {
+            sidecar.apply(frame, &mut subcode);
         }
         let evidence = SectorEvidence {
             main: main_ev,
@@ -1119,6 +1142,7 @@ fn hash_source(
             hasher.push(&frame.raw, sector_evidence.main);
         }
         if frame.kind == SectorKind::Mode1
+            && frame.raw[15] != top_disc::mode2::MODE
             && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
         {
             anomalies.push(note);
@@ -1160,7 +1184,8 @@ fn chd_manifest(
         "lossless integer CD decoding; PCM sample byte swap only; no resampling";
     manifest.provenance.decoder_features =
         "std,want_subcode,want_raw_data_sector,verify_block_crc; default-features=false";
-    manifest.provenance.decoder_options = "CD v5; parent/Mode 2 refused; hunk CRC verified";
+    manifest.provenance.decoder_options =
+        "CD v5; parents and cooked Mode 2 refused; hunk CRC verified";
     manifest.provenance.subcode_policy = if source
         .tracks
         .iter()
@@ -1236,6 +1261,7 @@ pub(super) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
+    has_sidecar: bool,
 ) -> Result<Probe, DiscError> {
     use crate::disc::family;
 
@@ -1243,15 +1269,19 @@ pub(super) fn probe(
     let h = header(&mut file, path)?;
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
-    if built.markers.is_some() || options.session_catalogue().may_match(&built) {
+    if built.markers.is_some() || options.session_catalogue().may_match(&built) || has_sidecar {
         let disc = import(path, options, streaming)?;
-        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA)
-            .then(|| disc.fingerprint());
+        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA
+            || disc.manifest().sidecar.is_some())
+        .then(|| disc.fingerprint());
         let evidence = family::identify_disc(Some(&disc))?;
         return Ok((evidence, fingerprint, Some(disc)));
     }
-    validate_legacy_layout(path, &built)?;
-    if !built.tracks.iter().any(|track| track.data) {
+    if !built.tracks.iter().any(|track| track.data)
+        && built.tracks[0].stored_gap == 0
+        && built.tracks[0].index_one == 150
+        && built.lead_out < MAX_FRAMES
+    {
         let mut evidence = family::no_data(crate::DiscIdentification::AudioOnly);
         evidence.session_diagnostic = built.session_diagnostic;
         return Ok((evidence, None, None));
@@ -1279,7 +1309,10 @@ pub(super) fn probe(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
+    let ready = source.cdi_ready()?;
+    validate_legacy_layout(&source, ready)?;
     let data = source
         .built
         .tracks
@@ -1289,14 +1322,18 @@ pub(super) fn probe(
             number: track.number,
             blocks: track.program,
         });
-    let evidence = family::identify_tracks(data, |number, lba| {
+    let mut evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
         let at = source.built.tracks[usize::from(number) - 1].index_one + lba;
         let frame = source
             .frame(at)
             .map_err(|error| family::read_error(&error))?;
-        family::mode1_payload(at, &frame)
+        family::program_payload(at, &frame)
     })?;
+    if ready {
+        evidence.note_cdi_ready();
+    }
+    evidence.session_diagnostic = source.built.session_diagnostic;
     Ok((evidence, None, None))
 }
 
@@ -1327,6 +1364,7 @@ pub(super) fn import(
         digest: [0; 32],
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
     let mut resolved = source.built.clone();
     options
@@ -1335,8 +1373,9 @@ pub(super) fn import(
             hash_tracks(&source, built, options)
         })?;
     source.built = resolved;
-    validate_legacy_layout(path, &source.built)?;
+    validate_legacy_layout(&source, source.cdi_ready()?)?;
     read_controls(&mut source)?;
+    source.sidecar = crate::disc::sidecar::load(path, None, &source.built)?;
     let toc = source.built.toc(|track| {
         let format = &source.tracks[usize::from(track.number) - 1];
         (
@@ -1351,7 +1390,8 @@ pub(super) fn import(
     let key = identity_key(&source);
     // A session layout requires verified source bytes for each open. The
     // legacy host cache retains its existing CHD identity rules.
-    let cacheable = header_sha1 != [0; 20] && source.built.sessions.is_empty();
+    let cacheable =
+        header_sha1 != [0; 20] && source.built.sessions.is_empty() && source.sidecar.is_none();
     let cached = cacheable
         .then(|| read_identity_cache(streaming, &key, 1))
         .flatten();
@@ -1384,7 +1424,9 @@ pub(super) fn import(
             },
         );
     }
-    let manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
+    let mut manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
+    manifest.sidecar = source.sidecar.clone();
+    let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
     source.fingerprint = fingerprint;
     source.digest = digest;
     source.evidence_digest = evidence_digest;

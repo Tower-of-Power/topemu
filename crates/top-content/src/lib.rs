@@ -80,6 +80,7 @@ pub use disc::{
     overlay_disc, overlay_disc_with_report, probe_disc, probe_disc_file, read_disc_playlist,
     stream_disc,
 };
+pub use disc::{CdiEvidence, dreamcast_boot_sector};
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
     FamilyCandidates, FamilyChoice, FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD,

@@ -43,7 +43,11 @@ fn generated_header_metadata_refusals() {
     for (text, units, reason) in [
         (AUDIO.replace("TRACK:1", "TRACK:2"), 4, "out-of-order"),
         (AUDIO.replace("FRAMES:4", "FRAMES:-1"), 4, "negative"),
-        (AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_RAW"), 4, "Mode 2"),
+        (
+            AUDIO.replace("TYPE:AUDIO", "TYPE:MODE2_FORM1"),
+            4,
+            "unsupported CHD track type",
+        ),
         (AUDIO.replace("FRAMES:4", "FRAMES:5"), 4, "padded"),
         (AUDIO.replace("FRAMES:4", "FRAMES:0"), 4, "empty program"),
         (

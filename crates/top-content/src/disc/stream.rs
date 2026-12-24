@@ -302,6 +302,7 @@ pub(super) struct Storage {
     pub members: Vec<Member>,
     cache: Mutex<Cache>,
     subcode: Option<FileRange>,
+    sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 
 /// One sequential fingerprint pass or block fill opens each needed member once.
@@ -403,10 +404,16 @@ impl Storage {
             members,
             cache: Mutex::new(Cache::default()),
             subcode: None,
+            sidecar: None,
         }
     }
     pub fn with_subcode(mut self, subcode: Option<FileRange>) -> Self {
         self.subcode = subcode;
+        self
+    }
+
+    pub fn with_sidecar(mut self, sidecar: Option<Arc<top_disc::subchannel::Sidecar>>) -> Self {
+        self.sidecar = sidecar;
         self
     }
 
@@ -515,9 +522,13 @@ impl Storage {
         } else {
             raw
         };
+        let mut subcode = self.subcode(absolute)?;
+        if let Some(sidecar) = &self.sidecar {
+            sidecar.apply(absolute, &mut subcode);
+        }
         Ok(Frame {
             raw,
-            subcode: self.subcode(absolute)?,
+            subcode,
             kind: if track.data {
                 SectorKind::Mode1
             } else {

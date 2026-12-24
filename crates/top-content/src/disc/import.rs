@@ -32,7 +32,7 @@
 //!
 //! ```text
 //! | FILE token | Accepted payload and track use |
-//! | BINARY | Raw sectors; MODE1/2048 (2048 bytes), MODE1/2352 or AUDIO (2352). No codec probing can establish a headerless file's meaning: the declaration is required. For AUDIO-only FILEs, a RIFF/WAVE-looking member is imported raw as declared: header bytes become audio and the final partial sector is zero-padded. Record the visible warning “member declared BINARY looks like WAVE; imported raw as declared” in import provenance and session/desktop status. All other recognizable container/declaration mismatches remain DeclarationMismatch. |
+//! | BINARY | Raw sectors; MODE1/2048 (2048 bytes), MODE1/2352, MODE2/2352 or AUDIO (2352). No codec probing can establish a headerless file's meaning: the declaration is required. For AUDIO-only FILEs, a RIFF/WAVE-looking member is imported raw as declared: header bytes become audio and the final partial sector is zero-padded. Record the visible warning “member declared BINARY looks like WAVE; imported raw as declared” in import provenance and session/desktop status. All other recognizable container/declaration mismatches remain DeclarationMismatch. |
 //! | WAVE | RIFF/WAVE PCM or IEEE float, or native `fLaC` (common FLAC-under-WAVE convention, supported explicitly). AUDIO only. |
 //! | FLAC | Native FLAC; AUDIO only. This token is our CUE extension. |
 //! | MP3 | MPEG Layer III elementary audio, with recognized metadata; AUDIO only. Confirm frame structure, not an isolated sync-looking word. MP1/MP2 are unsupported. |
@@ -293,8 +293,8 @@ impl ResidentDisc {
         Ok(hash.finalize().into())
     }
 
-    /// The 2,048 user bytes of sector `relative` of the first data track,
-    /// counted from INDEX 01. `None` without such a sector.
+    /// The Mode 1 or Mode 2 Form 1 user bytes of sector `relative` of the
+    /// first data track, counted from INDEX 01. `None` without such a sector.
     ///
     /// # Errors
     /// Reports a host failure reading admitted media.
@@ -309,9 +309,7 @@ impl ResidentDisc {
         self.toc
             .read_normalized(track.index_one + relative, &mut frame)
             .map_err(|error| super::family::read_error(&error))?;
-        let mut user = Box::new([0; 2048]);
-        user.copy_from_slice(&frame.raw[16..2064]);
-        Ok(Some(user))
+        Ok(super::family::raw_payload(&frame.raw).map(Box::new))
     }
 
     /// Versioned SHA-256 of the NGCD sector-evidence view, when available.
@@ -1116,6 +1114,40 @@ fn plan_member(file: &Prepared) -> PlannedFile {
     }
 }
 
+fn lone_binary_member(prepared: &[Prepared]) -> Option<&Path> {
+    match prepared {
+        [file] if file.declared == FileKind::Binary => Some(&file.resolved),
+        _ => None,
+    }
+}
+
+fn cue_ready(file: &mut Prepared) -> Result<bool, DiscError> {
+    use super::family::boot;
+
+    let Some(track) = file.tracks.first() else {
+        return Ok(false);
+    };
+    if file.declared != FileKind::Binary
+        || track.number != 1
+        || track.kind != TrackKind::Audio
+        || track.pregap.unwrap_or_default() != 0
+        || track.indices.first() != Some(&(0, 0))
+        || !track.indices.get(1).is_some_and(|&(index, frame)| {
+            index == 1 && boot::ready_index_one(frame) && frame < file.frames
+        })
+    {
+        return Ok(false);
+    }
+    let mut raw = [0; SECTOR];
+    file.file
+        .seek(SeekFrom::Start(
+            u64::from(boot::READY_LABEL_FRAME) * SECTOR as u64,
+        ))
+        .and_then(|_| file.file.read_exact(&mut raw))
+        .map_err(|error| io_at(&file.resolved, &error))?;
+    Ok(boot::ready_label(&raw))
+}
+
 fn assemble(
     cue: &Path,
     prepared: &mut [Prepared],
@@ -1123,7 +1155,12 @@ fn assemble(
     options: &ImportOptions<'_>,
 ) -> Result<BuiltDisc, DiscError> {
     let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
-    let mut built = timeline::assemble(cue, &files, markers)?;
+    let ready = if let Some(first) = prepared.first_mut() {
+        cue_ready(first)?
+    } else {
+        false
+    };
+    let mut built = timeline::assemble_with_ready(cue, &files, markers, ready)?;
     if built.markers.is_some() {
         options
             .session_catalogue()
@@ -1202,8 +1239,17 @@ fn publish(
     let mut anomalies = Anomalies::default();
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
     coding::write_subcode(&mut sectors, built)?;
+    let sidecar = super::sidecar::load(cue, lone_binary_member(prepared), built)?;
+    if let Some(sidecar) = &sidecar {
+        for absolute in sidecar.frames() {
+            sidecar.apply(absolute, &mut sectors[absolute as usize].subcode);
+        }
+    }
     let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
-    let fingerprint = coding::fingerprint(built, &toc, &sectors)?;
+    let fingerprint = super::sidecar::fingerprint(
+        coding::fingerprint(built, &toc, &sectors)?,
+        sidecar.as_deref(),
+    );
     let widths: Vec<u32> = prepared
         .iter()
         .map(|file| {
@@ -1233,7 +1279,8 @@ fn publish(
         data_track,
     });
     let toc = coding::toc_from(toc, sectors, fingerprint)?.with_evidence(evidence);
-    let manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    let mut manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    manifest.sidecar = sidecar;
     Ok(ResidentDisc {
         toc,
         fingerprint,
@@ -1764,6 +1811,7 @@ fn manifest(
         layout: toc.layout().expect("imported disc layout").clone(),
         session_diagnostic: built.session_diagnostic,
         jaguar_cd_sha1: built.jaguar_cd_sha1,
+        sidecar: None,
         provenance: Provenance {
             schema: if built.sessions.is_empty() {
                 CANON_SCHEMA
@@ -1865,6 +1913,7 @@ fn kind_name(kind: TrackKind) -> &'static str {
         TrackKind::Audio => "AUDIO",
         TrackKind::Mode1Cooked => "MODE1/2048",
         TrackKind::Mode1Raw => "MODE1/2352",
+        TrackKind::Mode2Raw => "MODE2/2352",
     }
 }
 
@@ -1947,7 +1996,7 @@ fn overflow(stage: &str) -> DiscError {
     )
 }
 
-fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
+pub(super) fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
     DiscError::new(
         ErrorKind::Io,
         format!("{}: read member: {error}", path.display()),

@@ -49,7 +49,9 @@
 //! \[-150,0)); the explicit directive does not add another gap. Hidden first-track
 //! audio and other initial pregaps are `UnsupportedLayout`, never shifted to fit.
 //! Track 1 start is consequently `a=0`. The 150-sector virtual pregap is
-//! materialized as ordinary timeline sectors (`a=\[0,150)`). There is no further
+//! materialized as ordinary timeline sectors (`a=\[0,150)`). A first audio
+//! track with a verified CD-i Ready label may instead start with a stored
+//! INDEX 00 at frame 0. There is no further
 //! lead-in: TOC Q and the physical lead-in are not synthesized, and no lead-out
 //! sector body is materialized past the exclusive lead-out point. Lead-out is that
 //! exclusive end of the final postgap. TOC lead-out reports do not grant access to
@@ -113,6 +115,15 @@ pub(crate) fn assemble(
     files: &[PlannedFile],
     markers: Option<Vec<u8>>,
 ) -> Result<BuiltDisc, DiscError> {
+    assemble_with_ready(cue, files, markers, false)
+}
+
+pub(super) fn assemble_with_ready(
+    cue: &Path,
+    files: &[PlannedFile],
+    markers: Option<Vec<u8>>,
+    cdi_ready: bool,
+) -> Result<BuiltDisc, DiscError> {
     let mut tracks = Vec::new();
     let mut cursor = 0u32;
     for (file_index, file) in files.iter().enumerate() {
@@ -125,7 +136,7 @@ pub(crate) fn assemble(
                     "session-aware CUE has an empty stored INDEX 00",
                 ));
             }
-            let pregap = virtual_pregap(cue, &extent, marked)?;
+            let pregap = virtual_pregap(cue, &extent, marked || cdi_ready)?;
             let postgap = extent.postgap;
             let start = cursor;
             let index_one = checked_add(start, pregap, "index 01")?;

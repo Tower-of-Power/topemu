@@ -361,6 +361,12 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
             DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
             DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+            DiscIdentification::Identified(
+                DiscFamily::Cdi
+                | DiscFamily::PlayStation
+                | DiscFamily::Saturn
+                | DiscFamily::Dreamcast,
+            ) => None,
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
             DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly
@@ -368,7 +374,7 @@ fn inspect_disc(
         };
         if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
             // The dialog that asks for the system offers them in this order.
-            game.candidate = candidates.as_slice().first().copied().map(disc_system);
+            game.candidate = candidates.iter().find_map(disc_system);
         }
         if game.disc == Some(ListedDisc::Tdo) {
             game.details.header_name = crate::launch::tdo::opera_title(evidence);
@@ -638,15 +644,18 @@ fn companion_badge(path: &Path, choice: Option<&str>) -> Option<top_ui::game_lis
     Pair::resolve(path, choice, || top_runtime::mdcd::companion_cue(path)).badge()
 }
 
-const fn disc_system(family: DiscFamily) -> System {
-    match family {
+const fn disc_system(family: DiscFamily) -> Option<System> {
+    Some(match family {
         DiscFamily::Sega => System::MegaCd,
         DiscFamily::NeoGeoCd => System::NeoGeoCd,
         DiscFamily::Tdo => System::Tdo,
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::PcFx,
-    }
+        DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast => {
+            return None;
+        }
+    })
 }
 
 /// A system's place in the fixed order that lists a file fitting several:
