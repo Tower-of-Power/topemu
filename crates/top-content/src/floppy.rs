@@ -18,9 +18,6 @@ pub const ROLE: &str = "floppy";
 /// Extensions of D88 containers and sector dumps.
 const EXTENSIONS: [&str; 7] = ["d77", "d88", "hdm", "ima", "img", "xdf", "2hd"];
 
-/// Where a D88 header has the size of its disk.
-const CONTAINER_SIZE: std::ops::Range<usize> = 0x1c..0x20;
-
 /// One floppy of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Floppy {
@@ -71,18 +68,10 @@ pub fn has_floppy_extension(path: &Path) -> bool {
 /// The bytes are not a floppy image, or only their size says so.
 pub fn read_floppies(bytes: &[u8], expected: bool) -> Result<Vec<Floppy>, FloppyError> {
     let images = FloppyImage::open(bytes).map_err(FloppyError::Image)?;
-    if !expected && !is_container(&images[0]) {
+    if !expected && !images[0].has_header() {
         return Err(FloppyError::OnlySize);
     }
     Ok(images.into_iter().map(Floppy::new).collect())
-}
-
-/// A dump of the same size as its bytes `1Ch` to `1Fh` say would have been read
-/// as a container.
-fn is_container(image: &FloppyImage) -> bool {
-    let bytes = image.bytes();
-    let size = u32::try_from(bytes.len()).map(u32::to_le_bytes);
-    size.is_ok_and(|size| bytes.get(CONTAINER_SIZE) == Some(&size))
 }
 
 impl Floppy {
@@ -103,6 +92,8 @@ mod tests {
     use super::*;
 
     const DUMP: usize = 1_261_568;
+    /// Where a D88 header has the size of its disk.
+    const CONTAINER_SIZE: std::ops::Range<usize> = 0x1c..0x20;
 
     /// A container with one sector of 256 bytes on its first track.
     fn container(fill: u8) -> Vec<u8> {
@@ -141,7 +132,11 @@ mod tests {
 
     #[test]
     fn a_dump_needs_more_than_its_size() {
-        let dump = vec![0xe5; DUMP];
+        let mut dump = vec![0xe5; DUMP];
+        assert_eq!(read_floppies(&dump, false), Err(FloppyError::OnlySize));
+        // Its bytes can look like the size in a header.
+        let size = u32::try_from(DUMP).unwrap().to_le_bytes();
+        dump[CONTAINER_SIZE].copy_from_slice(&size);
         assert_eq!(read_floppies(&dump, false), Err(FloppyError::OnlySize));
         let floppies = read_floppies(&dump, true).unwrap();
         assert_eq!(floppies.len(), 1);
