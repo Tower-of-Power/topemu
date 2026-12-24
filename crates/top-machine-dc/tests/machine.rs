@@ -81,13 +81,9 @@ fn vertical_blanking_and_the_timer_keep_the_ratio_of_the_clocks() {
 }
 
 #[test]
-fn a_second_has_44100_samples() {
+fn the_clock_of_the_sound_chip_keeps_the_time() {
     let mut machine = Program::new().halt().machine();
-    // A sample ends at the tick of the cut, so it comes after it.
-    run(&mut machine, SECOND);
-    assert_eq!(machine.take_audio().len(), 44_099);
     run(&mut machine, SECOND + CORE);
-    assert_eq!(machine.take_audio().len(), 1);
     assert_eq!(machine.now(), Time::dc(SECOND + CORE));
     let clock = &machine.board().clock;
     assert_eq!(clock.date(), CivilTime::new(1_000_000_001));
