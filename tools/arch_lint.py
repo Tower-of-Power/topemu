@@ -1686,19 +1686,24 @@ def test_module_files(crate_dir: Path) -> set[Path]:
     return inner_test | (test_reached - shipped)
 
 
-FRAME_SINK_IMPL = re.compile(r"\bFrameSink for\s+(\(\s*\)|[\w:]+)[^{;]*\{")
+FRAME_SINK_FOR = re.compile(r"\bFrameSink\s+for\b")
+FRAME_SINK_IMPL = re.compile(r"\bFrameSink\s+for\s+(\(\s*\)|[\w:]+)[^{;]*\{")
 
 
 def check_frame_sink_views(root: Path, errors: list[str]) -> None:
-    """A shipped FrameSink forwards views or is listed as single-view."""
+    """A shipped FrameSink forwards views or is listed as single-view.
+
+    This finds the method. The sink's `assert_forwards_views` test checks what
+    it does.
+    """
     seen: dict[str, set[str]] = {}
     for crate_dir in crate_dirs(root).values():
         # Few files name the trait, and stripping one is slow.
-        if not any("FrameSink for" in path.read_text(encoding="utf-8") for path in rs_files(crate_dir)):
+        if not any(FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")) for path in rs_files(crate_dir)):
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root).as_posix()
-            if "FrameSink for" not in path.read_text(encoding="utf-8"):
+            if not FRAME_SINK_FOR.search(path.read_text(encoding="utf-8")):
                 continue
             code = production_code(path)
             for match in FRAME_SINK_IMPL.finditer(code):

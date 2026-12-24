@@ -109,8 +109,9 @@ impl<const N: usize> Retain for ViewWriter<'_, N> {
     }
 }
 
-/// One frame of several views: one record, one source, and one field per view
-/// in view order.
+/// One frame of several views: one record, one source, and one field per view.
+/// The index in `views` is the [`ViewId`], as [`ViewWriter::finish`] returns
+/// them.
 pub struct FrameSet<'a> {
     pub info: FieldInfo,
     pub source: SourceId,
@@ -169,8 +170,8 @@ pub fn assert_forwards_views(through: impl Fn(&mut ViewWriter<'_, 2>, fn(&mut dy
     const ROWS: usize = 3;
     fn digest(run: impl Fn(&mut ViewWriter<'_, 2>)) -> Option<u64> {
         let mut lines = [[SourceLine::default(); ROWS]; 2];
-        let mut spans = [[SourceSpan::default(); ROWS]; 2];
-        let mut codes = [[PixelCode(0); 4 * ROWS]; 2];
+        let mut spans = [[SourceSpan::default(); 2 * ROWS]; 2];
+        let mut codes = [[PixelCode(0); 8 * ROWS]; 2];
         let ([l0, l1], [s0, s1], [c0, c1]) = (lines.each_mut(), spans.each_mut(), codes.each_mut());
         let mut sink =
             ViewWriter::new([FieldWriter::new(l0, s0, c0), FieldWriter::new(l1, s1, c1)]);
@@ -192,14 +193,18 @@ pub fn assert_forwards_views(through: impl Fn(&mut ViewWriter<'_, 2>, fn(&mut dy
     fn produce(sink: &mut dyn FrameSink) {
         for raster in 0..3_u16 {
             for view in [ViewId::LEFT, ViewId::RIGHT] {
-                let start = 100 + 1_000 * u64::from(raster) + 500 * u64::from(view.0);
+                // The line opens after its first pixel, so that a sink which
+                // loses the origin is found.
+                let origin = 100 + 1_000 * u64::from(raster) + 500 * u64::from(view.0);
                 let code = PixelCode(u32::from(raster) * 2 + u32::from(view.0) + 1);
-                let span = Span {
-                    raster,
-                    start,
-                    period: 4,
-                };
-                sink.view_span(view, start, span, &[code; 4]);
+                for start in [origin + 48, origin + 80] {
+                    let span = Span {
+                        raster,
+                        start,
+                        period: 4,
+                    };
+                    sink.view_span(view, origin, span, &[code; 4]);
+                }
             }
         }
     }

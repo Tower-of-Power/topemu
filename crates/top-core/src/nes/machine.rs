@@ -1904,9 +1904,7 @@ struct ZapperBeamTap<'a, S> {
 
 impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
     fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
-        if let Some(&code) = codes.first() {
-            self.pixel = Some(code);
-        }
+        self.pixel = codes.first().copied().or(self.pixel);
         let codes = self.overlay.as_ref().map_or(codes, core::slice::from_ref);
         self.inner.span(span, codes);
     }
@@ -1919,11 +1917,12 @@ impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
         span: av::Span,
         codes: &[av::PixelCode],
     ) {
+        let mut codes = codes;
         if view == av::ViewId::FIRST {
-            self.span(span, codes);
-        } else {
-            self.inner.view_span(view, origin, span, codes);
+            self.pixel = codes.first().copied().or(self.pixel);
+            codes = self.overlay.as_ref().map_or(codes, core::slice::from_ref);
         }
+        self.inner.view_span(view, origin, span, codes);
     }
 
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {
@@ -1946,6 +1945,7 @@ mod tests {
 
     #[test]
     fn the_beam_tap_forwards_views() {
+        // An overlay replaces the first view's pixel on purpose.
         assert_forwards_views(|inner, produce| {
             produce(&mut ZapperBeamTap {
                 inner,
