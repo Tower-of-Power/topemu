@@ -91,9 +91,8 @@ corrected on 2026-12-24, with the first saved layout.)
 
 #### Picture and sound output (added 2026-12-24)
 
-**Source.** One value, `SourceId::I8244`, stands for the 8244 and the 8245. Its
-number is the next free one when this change merges, and is recorded here
-afterwards.
+**Source.** One value, `SourceId::I8244 = 26`, stands for the 8244 and the
+8245.
 
 **Pixel word.** The source tag is in bits 24 to 30. Bits 0 to 3 are the colour
 index: red, green, blue, bright. `SOURCE_BLANK` replaces the index during
