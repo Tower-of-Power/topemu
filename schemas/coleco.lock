@@ -1,0 +1,8 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# ColecoVision (ADR-0045 §3): board latches, processor wires, cartridge latch,
+# Super Game Module latches and sound chip, and the two controller connectors.
+434c4244 1 130dedf4a8765df6
+434c4354 1 b644ab4193767afa
+434c5347 1 c1dbdf232d8074f3
+434c4159 1 9f7117b0c6b30549
+434c434e 1 fe599e91116925b1

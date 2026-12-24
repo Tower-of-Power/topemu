@@ -14,7 +14,7 @@ use top_coleco::{
     sgm, timing,
 };
 
-use super::machine::{INT_PULSE_TICKS, ONE_SHOT_TICKS};
+use super::board::{INT_PULSE_TICKS, ONE_SHOT_TICKS};
 use super::*;
 
 /// Every byte is the low byte of its offset, inverted in the firmware so
@@ -33,25 +33,25 @@ fn cartridge() -> Cartridge {
     Cartridge::Standard(Standard::new(rom.into()).unwrap())
 }
 
-fn machine(expansion: Expansion) -> Machine {
+fn machine(expansion: Expansion) -> Board {
     let config = Config {
         expansion,
         ..Config::default()
     };
-    Machine::new(config, Some(firmware()), cartridge()).unwrap()
+    Board::new(config, Some(firmware()), cartridge()).unwrap()
 }
 
-fn read_port(machine: &mut Machine, tick: u64, port: u8) -> u8 {
+fn read_port(machine: &mut Board, tick: u64, port: u8) -> u8 {
     machine.read_port(tick, port, |_| {}).unwrap()
 }
 
-fn write_port(machine: &mut Machine, tick: u64, port: u8, value: u8) {
+fn write_port(machine: &mut Board, tick: u64, port: u8, value: u8) {
     machine.write_port(tick, port, value, |_| {}).unwrap();
 }
 
 #[test]
 fn firmware_is_required() {
-    let error = Machine::new(Config::default(), None, Cartridge::Empty).err();
+    let error = Board::new(Config::default(), None, Cartridge::Empty).err();
     assert_eq!(
         error,
         Some(LaunchError::MissingFirmware {
