@@ -4238,6 +4238,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mpeg1-audio"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm58321"
 version = "0.1.0"
 dependencies = [
