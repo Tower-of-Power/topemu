@@ -3988,6 +3988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-cdi"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-cdi",
+ "top-cdic",
+ "top-core",
+ "top-m48t08",
+ "top-m68000",
+ "top-mcd212",
+ "top-scc68070",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-coleco"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Philips CD-i machine assembly (Mono-I)
+//!
+//! ## Overview
+//!
+//! Joins the board modules of `top-cdi` with its chips: the devices around
+//! the processor on the SCC68070 (`top-scc68070`), the MCD212 video decoder
+//! and system controller (`top-mcd212`), the CDIC (`top-cdic`) and the
+//! battery RAM (`top-m48t08`). The memory map and the wiring are specified
+//! in the header of `top-cdi/src/lib.rs`; time, identity and order in
+//! ADR-0054.
+//!
+//! ## State of this crate
+//!
+//! [`Board`] owns every unit except the processor, and [`advance`] runs it
+//! with one. The processor of the board, `Cpu<Scc68070>`, is not in
+//! `top-m68000` yet: until it is, any bus master with the inputs of the
+//! 68000 takes its place, and the tests use a plain 68000 and a scripted
+//! master. **Not written yet:** the machine with its processor, power on
+//! through the kernel, state files, sound, and everything that needs a disc
+//! or a cartridge. No system ROM has been run on it.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Order at one tick.** MCD212, timers, serial devices, CDIC, SLAVE,
+//!    calendar, then the effect of the bus cycle that ends, the interrupt
+//!    controller, DMA, and last the processor. A processor sample sees a
+//!    request that rose on its own tick. This is tie revision 1 of ADR-0054
+//!    §4 (`choice`), whose DMA and processor cycles are the ones that start
+//!    on the tick: a cycle that ends is a cause, and a cause comes before
+//!    the request it raises.
+//! 2. **DMA.** A write to the CDIC's DMACTL makes it ask for DMA channel 1
+//!    until the transfer count runs out. Each word is one bus cycle, between
+//!    two cycles of the processor and before it; a channel that steals cycles
+//!    lets the processor have every other one. The two halves of an
+//!    indivisible cycle are not parted. The reference copies the block at
+//!    once inside the write and leaves the channel's count and status alone
+//!    \[1] (U-4642). Priorities: `official` \[2] §8.3.
+//! 3. **Bus error.** An address that nobody answers ends after one line if
+//!    the MCD212's timer is enabled, and never ends if it is not. `official`
+//!    \[3] §3.7.
+//! 4. **Length of a bus cycle.** Four processor clocks; one more with the
+//!    MMU on, for all but the processor's own registers and the interrupt
+//!    acknowledge (`official` \[2] §7). DRAM adds the wait for its slot and
+//!    [`board::DRAM_EXTRA_CLOCKS`]; the ROM ends with the programmed
+//!    acknowledge, counted from the start of the cycle and at its later
+//!    value. The last two follow the reference \[1] (`single-source`,
+//!    U-4675).
+//! 5. **Undriven bytes** read `$FF`: the even half of the SLAVE, the odd
+//!    half of the battery RAM, the ROM range above the image, MCD212
+//!    registers without a described read, and on-chip addresses without a
+//!    register (`choice`; U-4608, U-4624, U-4672).
+//! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The CDIC gives its
+//!    own vector, the SLAVE is autovectored, and on-chip sources answer
+//!    56 plus the level. A request that has gone by the acknowledge cycle
+//!    gives the spurious vector.
+//! 7. **Serial port.** The UART's external clock is 4.9152 MHz and its
+//!    clear-to-send input is held active, as in the reference \[1] (U-4606).
+//!    Its edges come from the tick alone, so no remainder is saved. Nothing
+//!    is connected to it or to the I²C bus.
+//! 8. **Reset.** The SLAVE's reset message resets every device and holds
+//!    the processor for [`board::RESET_CLOCKS`]. DRAM and battery RAM keep
+//!    their contents. A cycle that has the bus still takes effect, and its
+//!    result is dropped (ADR-0007 §5). The `RESET` instruction reaches only the devices on
+//!    the processor's chip. The length is a `choice`; the reach follows the
+//!    reference \[1] except for the DRAM, which it clears (U-4676).
+//! 9. **Lazy devices.** The raster, the serial devices and the SLAVE are
+//!    taken to a tick only by an event of their own or by an access that can
+//!    see them. A cut moves none of them, so cuts leave no trace.
+//! 10. **Pointing devices.** The SLAVE takes the movement 60 times a second,
+//!     as in the reference; the serial packets are not modelled.
+//! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
+//!     periods to a line until software sets DCR1's CF bit, which this
+//!     board's crystal needs for its 1,920. `official` \[3] §5.2.
+//!
+//! ## Known unknowns
+//!
+//! - U-4601 — where a bus cycle falls inside an instruction.
+//! - U-4605 — second source for the interrupt wiring.
+//! - U-4606 — clock of the UART on this board.
+//! - U-4626 — accesses that arrive inside a DRAM slot.
+//! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
+//! - U-4675 — processor clocks of a DRAM and of a ROM access.
+//! - U-4676 — what the reset line reaches, and for how long.
+//!
+//! ## References
+//!
+//! - \[1] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`:
+//!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
+//!   `src/mame/philips/cdicdic.cpp:1180-1202`;
+//!   `src/mame/philips/mcd212.cpp:1148-1189`;
+//!   `src/mame/philips/cdislavehle.cpp:301-306`, `498-528`. Behaviour read;
+//!   no code taken.
+//! - \[2] Philips Semiconductors, *SCC68070 Product specification*, April
+//!   1993, §5.6, §7, §8.3, §9.
+//! - \[3] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
+//!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod board;
+mod run;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use run::{CPU, advance, resource_table};
+pub use state::BoardScalars;
+
+/// First CD-i board behaviour profile (ADR-0054 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+
+/// Machine tag of the family (ADR-0054 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"CDI1";
