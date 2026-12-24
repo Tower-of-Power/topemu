@@ -244,7 +244,8 @@
 //! 42. **End of a read.** `06 02` comes 0.8 ms after the packet of the last
 //!     sector, also if nobody took that sector. Its request then waits for the
 //!     end of the transfer, and the packet itself waits for a processor
-//!     transfer that has begun. `single-source (Geartowns)`.
+//!     transfer that has begun. A last transfer that ends sooner puts the
+//!     packet 1 ms after its own end. `single-source (Geartowns)`.
 //! 43. **CD errors.** A sector whose transfer does not start in 0.1 s is lost:
 //!     the queue is emptied and gets `21 0F`, and the read stops. The last
 //!     sector has no such limit. A read that starts after the last track gets

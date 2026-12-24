@@ -381,7 +381,10 @@ fn state_validation() {
         |cd| (cd.frame, cd.pickup) = (2, 2),
         |cd| cd.pickup = 4,
         |cd| (cd.frame, cd.last_frame) = (1, 1),
-    ] as [fn(&mut Cd); 23]
+        // The sector is handed out before the pickup has it.
+        |cd| (cd.transfer, cd.end, cd.pickup_at) = (Transfer::Dma, 1, 11 * US),
+        |cd| (cd.event_at, cd.pickup_at) = (Some(20 * US), 21 * US),
+    ] as [fn(&mut Cd); 25]
     {
         assert!(!ok(change));
     }
@@ -865,6 +868,32 @@ fn one_long_step_equals_many_short_ones() {
     short.advance(end);
     long.advance(end);
     assert_eq!(long.cd, short.cd);
+}
+
+#[test]
+fn every_state_of_a_read_is_valid() {
+    let mut cd = Drive::new(true);
+    read(&mut cd, 0x62, 150, 158);
+    for sector in 0.. {
+        let Some(time) = cd.next_event() else {
+            break;
+        };
+        for time in [time - 1, time] {
+            cd.advance(time);
+            assert!(cd.validate(time).is_ok(), "sector {sector}");
+        }
+        if cd.peek(0x04c0) & ANSWER == 0 {
+            continue;
+        }
+        packets(&mut cd);
+        // Some transfers are quick, others let the buffer fill.
+        cd.advance(time + sector % 3 * 45_000 * US);
+        cd.write(0x04c6, START_DMA);
+        assert!(cd.validate(cd.now).is_ok(), "sector {sector}");
+        cd.dma_terminal_count();
+        assert!(cd.validate(cd.now).is_ok(), "sector {sector}");
+    }
+    assert!(cd.finished);
 }
 
 #[test]

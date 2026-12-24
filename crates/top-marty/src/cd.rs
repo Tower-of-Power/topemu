@@ -748,9 +748,19 @@ impl Cd {
                 Event::Lose => self.transfer == Transfer::Ready,
                 Event::Finish => self.transfer != Transfer::None,
             };
+        // The pickup is still busy with the sector to hand out. Then nothing is
+        // handed out before the pickup has it.
+        let picks_up = self.pickup == self.frame && self.frame <= self.last_frame;
+        let in_order = !picks_up
+            || match (self.transfer, self.event, self.event_at) {
+                (Transfer::None, Event::Sector, Some(time)) => time >= self.pickup_at,
+                (Transfer::None, ..) => true,
+                _ => self.pickup_at <= now,
+            };
         let read = self.last_frame < FRAMES
             && self.frame <= self.last_frame + 1
-            && self.pickup.wrapping_sub(self.frame) <= BUFFERED;
+            && self.pickup.wrapping_sub(self.frame) <= BUFFERED
+            && in_order;
         if self.now == now
             && times
             && queue
