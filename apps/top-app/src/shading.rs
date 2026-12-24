@@ -32,6 +32,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::{collections::VecDeque, time::Duration};
 
+use top_gfx::deinterlace::Interlace;
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionSet, OptionValue};
 use top_runtime::{config::Config, input::Layout};
 use top_session::MdSettings;
@@ -41,6 +42,8 @@ pub(crate) const DITHER_MD: &str = "md_dither_blending";
 pub(crate) const DITHER_SMS: &str = "sms_dither_blending";
 pub(crate) const DITHER_32X: &str = "32x_dither_blending";
 pub(crate) const DITHER_GG: &str = "gg_dither_blending";
+/// The 3DO's session has no option for it: the desktop owns this row.
+pub(crate) const INTERLACE_TDO: &str = "tdo.interlace";
 
 /// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
@@ -1054,6 +1057,26 @@ pub(crate) fn dither_chosen(
         .and_then(|values| values.get(key))
         .or_else(|| config.options.get(key));
     top_gfx::dither::Mode::from(value.map(String::as_str))
+}
+
+/// How the running system's interlaced fields are shown. A system without the
+/// option shows each picture as its session made it.
+pub(crate) fn interlace_chosen(
+    config: &Config,
+    game: Option<&str>,
+    system: Option<System>,
+) -> Interlace {
+    let (key, default) = match system {
+        Some(
+            System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
+        ) => (top_session::INTERLACE_KEY, Interlace::Bob),
+        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        _ => return Interlace::Single,
+    };
+    game.and_then(|game| config.game_options.get(game))
+        .and_then(|values| values.get(key))
+        .or_else(|| config.options.get(key))
+        .map_or(default, |value| Interlace::from(Some(value.as_str())))
 }
 
 /// Judges the `gl` presenter's GPU time per frame (the game through its
