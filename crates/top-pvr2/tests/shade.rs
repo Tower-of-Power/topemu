@@ -81,7 +81,7 @@ impl Bench {
 }
 
 fn real(value: f32) -> Real {
-    Real(value.to_bits())
+    Real::from_bits(value.to_bits())
 }
 
 /// A right-angled triangle with legs of 16 pixels, `depths` 1/W and one set of

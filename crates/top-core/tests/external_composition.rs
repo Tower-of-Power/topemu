@@ -12,7 +12,7 @@ use top_core::run::{
 use top_core::{
     Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, Play, ProbeEvent,
     Resource, ResourceTable, Rewind, RuleMatch, RunFault, RunOutcome, Silent, SourceId, StateError,
-    StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    StopRequest, StopSite, SubmitError, System, TableKind, Time, UNDECLARED_FAULT,
 };
 use top_state::{
     Cursor, DeltaSink, Form, MachineIdentity, MemBlock, MemClass, MemId, PAGE, PageImportError,
@@ -1693,4 +1693,94 @@ fn a_slot_outside_the_second_history_is_refused() {
         time(1)
     ));
     assert_eq!(instants(&receipts), [second(9)]);
+}
+
+/// Changes the machine and then fails, in every run.
+struct Unreadable<const DECLARED: bool>;
+
+impl<const DECLARED: bool> Composition for Unreadable<DECLARED> {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        DECLARED
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        _: &mut Execution<'_, X>,
+        from: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        machine.scalars.value += 1;
+        Err((time(from), RunFault::UnknownHardware("fixture")))
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {}
+}
+
+fn unreadable_system<const DECLARED: bool>() -> System<Unreadable<DECLARED>> {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Synthetic::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    System::from_synced(synced)
+}
+
+#[test]
+fn an_undeclared_fault_leaves_the_machine_inside_the_run() {
+    let mut system = unreadable_system::<false>();
+    let mut slot = system.slot();
+    let mut start = system.slot();
+    system.save(&mut start).unwrap();
+    let undeclared = StateError::IncompatibleOption(UNDECLARED_FAULT);
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(undeclared)
+    );
+    assert_eq!(system.cut(), time(0));
+    assert_eq!(system.save(&mut slot), Err(StateError::Provisional));
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(StateError::Provisional)
+    );
+    // The refused run did not execute.
+    assert_eq!(system.machine().scalars.value, 1);
+
+    system.load(&mut start).unwrap();
+    assert_eq!(system.machine().scalars.value, 0);
+    system.save(&mut slot).unwrap();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(undeclared)
+    );
+}
+
+#[test]
+fn a_declared_fault_stops_where_the_run_began() {
+    let mut system = unreadable_system::<true>();
+    let mut slot = system.slot();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::UnknownHardware {
+            cut: time(0),
+            evidence: "fixture",
+        }
+    );
+    assert_eq!(system.cut(), time(0));
+    assert_eq!(system.machine().scalars.value, 0);
+    system.save(&mut slot).unwrap();
 }

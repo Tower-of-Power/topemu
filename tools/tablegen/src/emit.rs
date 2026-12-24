@@ -378,8 +378,8 @@ fn counters(program: &Program) -> BTreeSet<&str> {
 }
 
 /// The tables of the SCC68070. The crate's types and bus kinds are shared; the
-/// actions and conditions are its own, and `Act::shared` names the MC68000
-/// action whose body runs. `base` holds the MC68000's actions.
+/// actions and conditions are its own, and `Act::body` names the MC68000 action
+/// or the own one whose body runs. `base` holds the MC68000's actions.
 pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Generated, usize)> {
     let mut generated = Generated::new("scc68070");
     generated.behaviour_item(|out| {
@@ -410,24 +410,43 @@ pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Gene
 }
 
 fn own_actions(out: &mut String, actions: &Map<BTreeSet<String>>, base: &Map<BTreeSet<String>>) {
-    out.push_str("#[derive(Clone, Copy, Debug)]\n#[repr(u16)]\npub enum Act {\n");
-    for name in actions.keys() {
-        writeln!(out, "    {name},").expect("write to String");
+    let own = || actions.keys().filter(|name| !base.contains_key(*name));
+    for (name, variants) in [
+        ("Act", actions.keys().collect::<Vec<_>>()),
+        ("OwnAct", own().collect()),
+    ] {
+        writeln!(
+            out,
+            "#[derive(Clone, Copy, Debug)]\n#[repr(u16)]\npub enum {name} {{"
+        )
+        .expect("write to String");
+        for variant in variants {
+            writeln!(out, "    {variant},").expect("write to String");
+        }
+        out.push_str("}\n\n");
     }
     out.push_str(concat!(
-        "}\n\nimpl Act {\n",
-        "    /// The MC68000 action whose body this action runs, unless it has its own.\n",
-        "    #[must_use]\n",
-        "    #[allow(clippy::too_many_lines, clippy::unnecessary_wraps)]\n",
-        "    pub const fn shared(self) -> Option<crate::Act> {\n",
-        "        match self {\n",
+        "/// Whose body an action runs.\n",
+        "#[derive(Clone, Copy, Debug)]\npub enum Body {\n",
+        "    Shared(crate::Act),\n    Own(OwnAct),\n}\n\n",
+        "impl Act {\n    #[must_use]\n    #[allow(clippy::too_many_lines)]\n",
+        "    pub const fn body(self) -> Body {\n        match self {\n",
     ));
     for name in actions.keys() {
-        if base.contains_key(name) {
-            writeln!(out, "            Self::{name} => Some(crate::Act::{name}),")
-                .expect("write to String");
+        let body = if base.contains_key(name) {
+            format!("Body::Shared(crate::Act::{name})")
         } else {
-            writeln!(out, "            Self::{name} => None,").expect("write to String");
+            format!("Body::Own(OwnAct::{name})")
+        };
+        let arm = format!("            Self::{name} => {body},");
+        if arm.len() <= 100 {
+            writeln!(out, "{arm}").expect("write to String");
+        } else {
+            writeln!(
+                out,
+                "            Self::{name} => {{\n                {body}\n            }}"
+            )
+            .expect("write to String");
         }
     }
     out.push_str("        }\n    }\n}\n\n");

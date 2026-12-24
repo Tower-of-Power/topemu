@@ -225,7 +225,7 @@ impl<'a> Snapshot<'a> {
                 ([get(0), get(1)], 2)
             };
             Attributes {
-                uv: uv.map(Real),
+                uv: uv.map(Real::from_bits),
                 base: get(colours),
                 offset: if isp.offset() { get(colours + 1) } else { 0 },
             }
@@ -237,7 +237,7 @@ impl<'a> Snapshot<'a> {
             first
         };
         Vertex {
-            position: [word(0), word(1), word(2)].map(Real),
+            position: [word(0), word(1), word(2)].map(Real::from_bits),
             areas: [first, second],
         }
     }

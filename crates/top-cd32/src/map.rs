@@ -34,6 +34,22 @@ pub enum Region {
     Unmapped,
 }
 
+impl Region {
+    /// Whether the stock console has something at the address. The value of
+    /// a read is [`UNANSWERED`] where it has not. The expansion bay can put a
+    /// unit in the expansion, autoconfiguration and diagnostic ROM ranges.
+    #[must_use]
+    pub const fn answers(self) -> bool {
+        !matches!(
+            self,
+            Self::Unmapped | Self::Expansion | Self::Autoconfig | Self::DiagnosticRom
+        )
+    }
+}
+
+/// The value read where no unit answers (crate header, quirk 3; `U-4907`).
+pub const UNANSWERED: u32 = 0;
+
 /// Mask of the address lines the EC020 drives.
 pub const ADDRESS_MASK: u32 = 0x00FF_FFFF;
 /// Bytes of the Kickstart image that the overlay shows at `$000000`.

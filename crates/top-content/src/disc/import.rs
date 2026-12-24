@@ -1121,6 +1121,43 @@ fn plan_member(file: &Prepared) -> PlannedFile {
     }
 }
 
+fn lone_binary_member(prepared: &[Prepared]) -> Option<&Path> {
+    match prepared {
+        [file] if file.declared == FileKind::Binary => Some(&file.resolved),
+        _ => None,
+    }
+}
+
+fn cue_ready_prefix(file: &mut Prepared) -> Result<Option<u32>, DiscError> {
+    use super::family::boot;
+
+    let Some(track) = file.tracks.first() else {
+        return Ok(None);
+    };
+    if file.declared != FileKind::Binary
+        || track.number != 1
+        || track.kind != TrackKind::Audio
+        || track.indices.first() != Some(&(0, 0))
+    {
+        return Ok(None);
+    }
+    let Some(&(1, stored_gap)) = track
+        .indices
+        .get(1)
+        .filter(|(_, frame)| *frame < file.frames)
+    else {
+        return Ok(None);
+    };
+    boot::ready_prefix(stored_gap, track.pregap, |frame| {
+        let mut raw = [0; SECTOR];
+        file.file
+            .seek(SeekFrom::Start(u64::from(frame) * SECTOR as u64))
+            .and_then(|_| file.file.read_exact(&mut raw))
+            .map_err(|error| io_at(&file.resolved, &error))?;
+        Ok(raw)
+    })
+}
+
 fn assemble(
     cue: &Path,
     prepared: &mut [Prepared],
@@ -1128,7 +1165,14 @@ fn assemble(
     options: &ImportOptions<'_>,
 ) -> Result<BuiltDisc, DiscError> {
     let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
-    let mut built = timeline::assemble(cue, &files, markers)?;
+    let ready_prefix = if markers.is_none()
+        && let Some(first) = prepared.first_mut()
+    {
+        cue_ready_prefix(first)?
+    } else {
+        None
+    };
+    let mut built = timeline::assemble_with_ready(cue, &files, markers, ready_prefix)?;
     if built.markers.is_some() {
         options
             .session_catalogue()
@@ -1206,9 +1250,26 @@ fn publish(
     place_decoded(options, cue, built, prepared, &mut sectors)?;
     let mut anomalies = Anomalies::default();
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
+    if built.markers.is_none()
+        && built.tracks[0].stored_gap != 0
+        && !super::family::boot::ready_label(
+            &sectors[super::family::boot::READY_LABEL_FRAME as usize].raw,
+        )
+    {
+        return Err(changed(cue, "CD-i Ready label changed during admission"));
+    }
     coding::write_subcode(&mut sectors, built)?;
+    let sidecar = super::sidecar::load(cue, lone_binary_member(prepared), built)?;
+    if let Some(sidecar) = &sidecar {
+        for absolute in sidecar.frames() {
+            sidecar.apply(absolute, &mut sectors[absolute as usize].subcode);
+        }
+    }
     let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
-    let fingerprint = coding::fingerprint(built, &toc, &sectors)?;
+    let fingerprint = super::sidecar::fingerprint(
+        coding::fingerprint(built, &toc, &sectors)?,
+        sidecar.as_deref(),
+    );
     let widths: Vec<u32> = prepared
         .iter()
         .map(|file| {
@@ -1238,7 +1299,8 @@ fn publish(
         data_track,
     });
     let toc = coding::toc_from(toc, sectors, fingerprint)?.with_evidence(evidence);
-    let manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    let mut manifest = manifest(built, &toc, prepared, texts, &anomalies);
+    manifest.sidecar = sidecar;
     Ok(ResidentDisc {
         toc,
         fingerprint,
@@ -1769,6 +1831,7 @@ fn manifest(
         layout: toc.layout().expect("imported disc layout").clone(),
         session_diagnostic: built.session_diagnostic,
         jaguar_cd_sha1: built.jaguar_cd_sha1,
+        sidecar: None,
         provenance: Provenance {
             schema: if built.sessions.is_empty() {
                 CANON_SCHEMA
@@ -1953,7 +2016,7 @@ fn overflow(stage: &str) -> DiscError {
     )
 }
 
-fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
+pub(super) fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
     DiscError::new(
         ErrorKind::Io,
         format!("{}: read member: {error}", path.display()),

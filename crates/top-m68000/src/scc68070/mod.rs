@@ -10,12 +10,32 @@
 //! `scc68070.json`. The profile has its own actions and conditions; an action
 //! it shares runs the MC68000 body. `state.rs` holds its saved state.
 //!
-//! ## Differences from the MC68000
+//! # Differences from the MC68000
 //!
-//! The overlay is empty, so the profile runs as an MC68000 today. The
-//! differences P1 to P12 and the order they arrive in are in
-//! `docs/research/cdi/m68000-68070-profile.md` §2 and §6.
+//! From the Philips *SCC68070 Product specification*, April 1993, by way of
+//! `docs/research/cdi/scc68070.md`. The numbers P1 to P12 are the design's
+//! (`docs/research/cdi/m68000-68070-profile.md` §2); those not listed are not
+//! in yet, and the times are still the MC68000's (P6, P7).
+//!
+//! 1. **Short frame** (P1). Every exception but bus and address error stacks
+//!    four words: SR, PC high, PC low, then format 0 with the vector number in
+//!    bits 9 to 2. The format word is written last, after an interrupt's
+//!    acknowledge cycle. That order is a choice ([U-4601]).
+//! 2. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
+//!    Any other raises vector 14 and leaves the frame on the stack; the stacked
+//!    PC is the address of `RTE`. Both details of the error are choices. Format
+//!    `F` raises it too until the long frame exists (P2).
+//! 3. **`CLR`** (P8) to memory writes and does not read first.
+//! 4. **`RESET`** (P10) takes 154 clocks, with the pin edges 146 apart.
+//! 5. **Addresses** (P11) have 32 bits on the bus and in the debugger. The
+//!    family's bus decodes the on-chip ones and cuts the rest to 24.
+//! 6. **Bus and address errors** still stack the MC68000's seven words, with
+//!    the prefetch position as the PC (`fault.rs`).
+//!
+//! [U-4601]: ../../../../docs/unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md
 
+mod actions;
+mod fault;
 mod state;
 mod tables;
 
@@ -25,7 +45,7 @@ use crate::engine::{RequestTemplate, ResetPulseAction, reset_pulse_action};
 use crate::profile::{Condition, Sealed, Tables};
 use crate::{Edge, Entry, ExceptionEntries, NodeEdges, Scalars, Uop};
 pub use state::Scc68070Scalars;
-use tables::{Act, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES};
+use tables::{Act, Body, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES};
 
 /// Philips SCC68070.
 #[derive(Clone, Copy, Debug)]
@@ -54,28 +74,12 @@ static REQUESTS: [Option<RequestTemplate>; MICRO_OPS.len()] = {
     list
 };
 
-/// The MC68000 action whose body runs. The generator refuses a shared action
-/// with other conditions than the MC68000 declares.
-#[inline]
-fn shared(act: Act) -> crate::Act {
-    act.shared().expect("an action of the SCC68070 has a body")
-}
-
-#[inline]
-fn shared_uop(uop: Uop<Act>) -> Uop {
-    Uop {
-        kind: uop.kind,
-        flags: uop.flags,
-        act: shared(uop.act),
-    }
-}
-
 impl Tables for Scc68070 {
     type Act = Act;
     type Cond = Cond;
 
-    const ADDRESS_MASK: u32 = 0x00ff_ffff;
-    const FRAME_BYTES: u32 = 6;
+    const ADDRESS_MASK: u32 = u32::MAX;
+    const FRAME_BYTES: u32 = 8;
     const GROUP0_FRAME_BYTES: u32 = 14;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
 
@@ -117,7 +121,10 @@ impl Tables for Scc68070 {
     }
     #[inline]
     fn reset_pulse(act: Act) -> Option<ResetPulseAction> {
-        reset_pulse_action(shared(act))
+        match act.body() {
+            Body::Shared(act) => reset_pulse_action(act),
+            Body::Own(_) => None,
+        }
     }
     #[inline]
     fn dispatch(state: &mut Scalars, act: Act, entry: &Entry<Act>, uop: Uop<Act>) -> Cond {
@@ -126,20 +133,28 @@ impl Tables for Scc68070 {
             continuation: entry.continuation,
             segments: entry.segments,
             execute: entry.execute,
-            select: entry.select.map(shared),
+            // Only the engine reads the selector, from the profile's own entry.
+            select: None,
             privileged: entry.privileged,
             size: entry.size,
             ea: entry.ea,
             dst: entry.dst,
         };
-        let cond = state.dispatch(shared(act), &entry, shared_uop(uop));
-        Cond::from_raw(cond.raw()).expect("a shared action returns a shared condition")
+        match act.body() {
+            Body::Shared(act) => {
+                let uop = Uop {
+                    kind: uop.kind,
+                    flags: uop.flags,
+                    act,
+                };
+                let cond = state.dispatch(act, &entry, uop);
+                Cond::from_raw(cond.raw()).expect("a shared action returns a shared condition")
+            }
+            Body::Own(act) => state.dispatch_own(act, &entry, uop.kind),
+        }
     }
-    /// Reads the MC68000's tables by position: right while the forms are the
-    /// same (see the test below).
-    #[inline]
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, odd: bool) {
-        state.capture_fault(req, shared_uop(uop), odd);
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool) {
+        fault::capture(state, req, uop);
     }
 }
 
@@ -155,48 +170,24 @@ mod tests {
     use top_state::{Stateful, file::CpuImage};
     use top_time::{ClockDef, DomainId, Ratio};
 
-    use super::{
-        DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES, Scc68070, Scc68070Scalars,
-        shared,
-    };
+    use super::{DECODE, ENTRIES, EXCEPTIONS, Scc68070, Scc68070Scalars};
     use crate::{Config, Cpu, M68000, Registers, Scalars};
 
-    /// `capture_fault` and the fault-time rules read the MC68000's tables with
-    /// this profile's positions. The change that breaks this test must give the
-    /// profile its own.
+    /// The overlay replaces cycle sequences only: every opcode keeps its form
+    /// and operands, under another continuation.
     #[test]
-    fn positions_are_the_mc68000s() {
+    fn decoding_is_the_mc68000s() {
         assert_eq!(DECODE, crate::DECODE);
         assert_eq!(EXCEPTIONS, crate::EXCEPTIONS);
         assert_eq!(ENTRIES.len(), crate::ENTRIES.len());
         for (own, base) in ENTRIES.iter().zip(&crate::ENTRIES) {
             assert_eq!(
-                (own.id, own.segments, own.execute, own.size, own.ea, own.dst),
-                (
-                    base.id,
-                    base.segments,
-                    base.execute,
-                    base.size,
-                    base.ea,
-                    base.dst
-                )
+                (own.id, own.size, own.ea, own.dst),
+                (base.id, base.size, base.ea, base.dst)
             );
             assert_eq!(own.privileged, base.privileged, "{}", own.id);
-            // The same form is another continuation on another processor.
             assert_ne!(own.continuation, base.continuation, "{}", own.id);
         }
-        assert_eq!(MICRO_OPS.len(), crate::MICRO_OPS.len());
-        for (own, base) in MICRO_OPS.iter().zip(&crate::MICRO_OPS) {
-            assert_eq!(
-                (own.kind.raw(), own.flags, shared(own.act).raw()),
-                (base.kind.raw(), base.flags, base.act.raw())
-            );
-        }
-        assert_eq!(
-            format!("{NODE_EDGES:?}"),
-            format!("{:?}", crate::NODE_EDGES)
-        );
-        assert_eq!(format!("{EDGE_LIST:?}"), format!("{:?}", crate::EDGE_LIST));
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("a78", Family::Atari7800.label()),
     ("lynx", Family::Lynx.label()),
     ("a52", Family::Atari5200.label()),
+    ("a8", Family::Atari8Bit.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("gba", Family::GameBoyAdvance.label()),

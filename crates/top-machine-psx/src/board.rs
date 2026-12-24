@@ -4,6 +4,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
     Access, ConsoleProfile, ConsoleRegion, ControllerPort, Dma, Expansion2, FrontSockets,
@@ -16,7 +17,7 @@ use top_psx::{
     timers::{ClockSource, Hits, Which},
     translate,
 };
-use top_psx_cdc::{Area, Cdc, Controller, Identity, Tray};
+use top_psx_cdc::{Area, Cdc, Controller, Identity, Loaded, SectorMemory};
 use top_psx_gpu::{Generation, Gpu, Step, VideoMemory};
 use top_psx_spu::{SoundMemory, Spu};
 use top_r3000::{Bus, BusFault, Width};
@@ -31,6 +32,10 @@ use crate::{
 /// Clocks of one part of a stopped processor (crate note 12). Shorter than
 /// the shown part of a line.
 pub(crate) const PART: u32 = 512;
+
+/// Clocks before the drive reads a frame from which on the host fetches it
+/// (crate note 18). No part of a step is this long.
+pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
 
 /// Extra clocks of a load (crate note 2).
 const RAM_LOAD: u32 = 5;
@@ -56,6 +61,10 @@ const SOUND_ID: MemId = MemId {
     path: [3, 0, 0, 0],
     key: 1,
 };
+const SECTOR_ID: MemId = MemId {
+    path: [4, 0, 0, 0],
+    key: 1,
+};
 const CARD_IDS: [MemId; 2] = [
     MemId {
         path: [5, 1, 2, 0],
@@ -71,9 +80,17 @@ const _: () = assert!(MemId::ordered(&[
     SCRATCHPAD_ID,
     VIDEO_ID,
     SOUND_ID,
+    SECTOR_ID,
     CARD_IDS[0],
     CARD_IDS[1],
 ]));
+
+/// The disc frame the host read last. It is not part of the state.
+struct Near {
+    disc: u8,
+    number: u32,
+    frame: Box<Frame>,
+}
 
 /// Everything outside the processor core.
 pub struct Board {
@@ -93,6 +110,14 @@ pub struct Board {
     pub(crate) mdec: Mdec,
     pub(crate) cdc: Cdc,
     pub(crate) drive: Controller,
+    /// The sector memory of the CD controller.
+    pub(crate) sectors: SectorMemory,
+    /// The discs of this launch, and the one under the lid.
+    pub(crate) discs: DiscSet,
+    pub(crate) lid: Lid,
+    near: Option<Near>,
+    /// The frame that the drive may read in the present part of a step.
+    offered: Option<u32>,
     pub(crate) controller: ControllerPort,
     pub(crate) front: FrontSockets,
     pub(crate) serial: SerialPort,
@@ -193,10 +218,12 @@ pub(crate) const fn generation(profile: &ConsoleProfile) -> Generation {
 }
 
 impl Board {
-    pub(crate) fn new(profile: ConsoleProfile, firmware: Box<[u8]>) -> Self {
+    pub(crate) fn new(profile: ConsoleProfile, firmware: Box<[u8]>, discs: DiscSet) -> Self {
         let time = timebase(&profile);
         let gpu = Gpu::new(generation(&profile));
         let beam = Beam::new(time, gpu.display());
+        let first = discs.disc(0).map(|_| 0);
+        let lid = Lid::from_parts(&discs, false, first).unwrap_or_default();
         Self {
             ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_LEN as usize),
             scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
@@ -212,7 +239,12 @@ impl Board {
             spu: Spu::new(),
             mdec: Mdec::new(),
             cdc: Cdc::new(),
-            drive: Controller::new(identity(&profile)),
+            drive: Controller::new(identity(&profile), first.is_some()),
+            sectors: SectorMemory::new(SECTOR_ID),
+            discs,
+            lid,
+            near: None,
+            offered: None,
             controller: ControllerPort::new(),
             front: FrontSockets::new(),
             serial: SerialPort::new(),
@@ -276,16 +308,71 @@ impl Board {
         self.interrupts.cpu_line()
     }
 
-    /// Opens or closes the lid over the empty drive.
-    pub(crate) fn set_tray(&mut self, tray: Tray) {
-        self.drive.set_tray(tray);
-        self.drive.step(0, &mut self.cdc);
+    /// The disc in the drive.
+    fn disc(&self) -> Option<(u8, &CdMedia)> {
+        let position = self.lid.disc()?;
+        Some((position, self.discs.disc(position)?))
+    }
+
+    /// One thing the user does to the drive.
+    pub(crate) fn move_lid(&mut self, action: LidAction) -> Result<(), LidError> {
+        self.lid.apply(&self.discs, action)?;
+        self.drive
+            .set_lid(self.lid.is_open(), self.lid.disc().is_some());
+        self.step_drive(0);
         self.sync_interrupts();
+        Ok(())
+    }
+
+    /// Reads the frame that the drive comes to in the next part of a step, if
+    /// there is one. On an error nothing in the machine has changed.
+    pub(crate) fn fetch(&mut self) -> Result<(), MediaFault> {
+        let Some((disc, media)) = self.disc() else {
+            return Ok(());
+        };
+        let due = self.drive.due(media);
+        let Some((number, _)) = due.filter(|&(_, clocks)| clocks < FETCH_AHEAD) else {
+            return Ok(());
+        };
+        let near = self.near.as_ref();
+        if near.is_none_or(|near| (near.disc, near.number) != (disc, number)) {
+            let mut frame = Box::new(Frame::default());
+            media.read_normalized(number, &mut frame)?;
+            self.near = Some(Near {
+                disc,
+                number,
+                frame,
+            });
+        }
+        self.offered = Some(number);
+        Ok(())
+    }
+
+    /// Ends a part of a step. What the drive may read depends on the state
+    /// alone, not on what the host has read before.
+    pub(crate) const fn end_part(&mut self) {
+        self.offered = None;
+    }
+
+    /// Lets time pass in the CD controller.
+    fn step_drive(&mut self, clocks: u32) {
+        let near = self.near.as_ref();
+        let disc = self
+            .lid
+            .disc()
+            .and_then(|position| self.discs.disc(position));
+        let disc = disc.map(|media| Loaded {
+            media,
+            frame: near
+                .filter(|near| self.offered == Some(near.number))
+                .map(|near| (near.number, &*near.frame)),
+        });
+        self.drive
+            .step(clocks, &mut self.cdc, &mut self.sectors, disc);
     }
 
     /// The reset button (crate note 16).
     pub(crate) fn reset(&mut self, profile: &ConsoleProfile) {
-        let tray = self.drive.tray();
         self.memory = MemoryControl::new();
         self.interrupts = InterruptController::new();
         self.timers = Timers::new();
@@ -294,7 +381,8 @@ impl Board {
         self.spu = Spu::new();
         self.mdec = Mdec::new();
         self.cdc = Cdc::new();
-        self.drive = Controller::new(identity(profile));
+        let turning = !self.lid.is_open() && self.lid.disc().is_some();
+        self.drive = Controller::new(identity(profile), turning);
         self.controller = ControllerPort::new();
         self.front.set_lines(FrontSockets::new().lines());
         self.serial = SerialPort::new();
@@ -306,7 +394,11 @@ impl Board {
         self.window = 0;
         self.stopped = 0;
         self.next_window = 0;
-        self.set_tray(tray);
+        if self.lid.is_open() {
+            self.drive.set_lid(true, false);
+        }
+        self.step_drive(0);
+        self.sync_interrupts();
     }
 
     /// Ends an instruction: charges the core's own clocks and runs the
@@ -365,7 +457,7 @@ impl Board {
             let round = left
                 .min((to_edge - 1).max(1) as u32)
                 .min(to_sample as u32)
-                .min(self.drive.wait().unwrap_or(u32::MAX).max(1))
+                .min(self.drive.wait(&self.cdc).unwrap_or(u32::MAX).max(1))
                 .min(self.controller.wait().unwrap_or(u32::MAX).max(1))
                 .min(self.front.wait().unwrap_or(u32::MAX).max(1));
             self.round(round);
@@ -428,12 +520,13 @@ impl Board {
         }
 
         if self.clock % u64::from(SAMPLE_DIVIDER) == 0 {
-            let sample = self.spu.step(&mut self.sound_memory, [0; 2], [0; 2]);
+            let disc = self.drive.sample(&mut self.cdc, &self.sectors);
+            let sample = self.spu.step(&mut self.sound_memory, disc, [0; 2]);
             self.finish_sound();
             self.sound.push(sample);
         }
 
-        self.drive.step(clocks, &mut self.cdc);
+        self.step_drive(clocks);
 
         if let Some(level) = self.front.step(clocks) {
             self.controller.set_acknowledge(level);
@@ -572,7 +665,7 @@ impl Board {
             }
             Region::Cdrom(offset) => (0..bytes(width)).fold(0, |word, index| {
                 let port = self.disc_port(offset, index);
-                word | u32::from(self.cdc.read(port)) << (index * 8)
+                word | u32::from(self.cdc.read(port, &self.sectors)) << (index * 8)
             }),
             Region::ControllerPort(offset) => self.read_controller(offset, width),
             Region::SerialPort(offset) => {
@@ -669,7 +762,7 @@ impl Board {
                     self.cdc.write(port, (value >> (index * 8)) as u8);
                 }
                 // The controller may take a command or go on with a response.
-                self.drive.step(0, &mut self.cdc);
+                self.step_drive(0);
             }
             Region::ControllerPort(offset) => {
                 match offset & 0xe {
