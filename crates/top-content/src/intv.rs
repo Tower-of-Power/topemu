@@ -154,18 +154,21 @@ pub fn cartridge(bytes: &[u8], description: Option<&[u8]>) -> Result<Content, Co
         }
         described = Some(read.map);
     }
-    // A text that places nothing leaves the image to the table.
-    let placed = described.as_ref().is_some_and(|map| !map.rom.is_empty());
-    let (mut map, source) = if placed {
-        (described.take().unwrap_or_default(), MapSource::Description)
-    } else if let Some(map) = maps::lookup(bytes) {
-        (map, MapSource::Known)
-    } else {
-        (maps::describe(bytes), MapSource::Default)
+    let (map, source) = match described {
+        Some(map) if !map.rom.is_empty() => (map, MapSource::Description),
+        // A text that places nothing leaves the image to the table. The RAM it
+        // declares still counts.
+        rest => {
+            let (mut map, source) = maps::lookup(bytes).map_or_else(
+                || (maps::describe(bytes), MapSource::Default),
+                |map| (map, MapSource::Known),
+            );
+            if let Some(rest) = rest.filter(|rest| !rest.ram.is_empty()) {
+                map.ram = rest.ram;
+            }
+            (map, source)
+        }
     };
-    if let Some(rest) = described.filter(|rest| !rest.ram.is_empty()) {
-        map.ram = rest.ram;
-    }
     let features = map.features;
     Ok(Content {
         cartridge: Cartridge::new(map, words).map_err(ContentError::Map)?,
@@ -227,6 +230,24 @@ mod tests {
             let content = cartridge(&bytes, Some(text.as_bytes())).unwrap();
             assert_eq!(content.map, MapSource::Default, "{text}");
             assert_eq!(content.cartridge.read(0x5000), Some(0x0123));
+        }
+    }
+
+    #[test]
+    fn a_description_adds_its_ram_with_and_without_a_map() {
+        let bytes = [0x01, 0x23].repeat(0x1000);
+        let ram = "[memattr]\n$D000 - $D3FF = RAM 8\n";
+        let map = "[mapping]\n$0000 - $0FFF = $5000\n";
+        for (text, source) in [
+            (ram.to_owned(), MapSource::Default),
+            (format!("{map}{ram}"), MapSource::Description),
+        ] {
+            let mut content = cartridge(&bytes, Some(text.as_bytes())).unwrap();
+            assert_eq!(content.map, source);
+            assert_eq!(content.cartridge.read(0x5000), Some(0x0123));
+            assert_eq!(content.cartridge.read(0xd400), None);
+            content.cartridge.write(0xd3ff, 0x5a);
+            assert_eq!(content.cartridge.read(0xd3ff), Some(0x5a));
         }
     }
 
