@@ -979,6 +979,7 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),

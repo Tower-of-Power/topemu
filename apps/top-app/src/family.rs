@@ -44,7 +44,8 @@ pub(crate) fn of(family: Family) -> &'static dyn FamilyDesktop {
 /// The settings page of a family that starts through `top_runtime::family`,
 /// without the picture's own rows.
 pub(crate) fn options(family: Family) -> (Vec<OptionCategory>, Vec<OptionDef>) {
-    let rows = top_runtime::family::of(family).map_or_else(Vec::new, |runtime| runtime.options());
+    let rows = top_runtime::family::of(family)
+        .map_or_else(Vec::new, top_runtime::family::FamilyRuntime::options);
     of(family).arrange(rows)
 }
 

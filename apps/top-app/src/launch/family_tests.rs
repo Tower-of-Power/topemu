@@ -93,7 +93,7 @@ fn a_second_cartridge_has_its_own_slots() {
     let dir = tempfile::tempdir().unwrap();
     let folders = Folders::legacy(dir.path().to_path_buf());
     let mut config = Config::default();
-    let [a, b] = [A, B].map(|bytes| crate::game_key(&bytes));
+    let [a, b] = [&A, &B].map(|bytes| crate::game_key(bytes));
     let first = dir.path().join("first.tgc");
     std::fs::write(&first, A).unwrap();
     let source = Source::file(&first);
