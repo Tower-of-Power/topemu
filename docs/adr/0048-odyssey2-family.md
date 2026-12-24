@@ -63,8 +63,9 @@ No existing domain serves both standards. `SnesMaster` has the NTSC rate, but
 its PAL rate puts the 8048 oscillator at 3.6 ticks. On the `Md` grid a half dot
 is 22.5 ticks.
 
-The Voice has its own 3.12 MHz crystal. Its edges are placed on this grid with
-a saved rational remainder.
+The Voice has its own 3.12 MHz crystal. Its samples are placed on this grid
+from power-on, sample n at n periods, so their position follows from the time
+and no remainder is saved.
 
 ### 3. Identity
 

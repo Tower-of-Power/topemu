@@ -4103,6 +4103,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-dc"
+version = "0.1.0"
+dependencies = [
+ "top-dc",
+ "top-gdrom",
+ "top-holly",
+ "top-maple",
+ "top-pvr2",
+ "top-sh7750",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-gamecom"
 version = "0.1.0"
 dependencies = [
@@ -4187,6 +4200,7 @@ dependencies = [
  "top-i8244",
  "top-mcs48",
  "top-odyssey2",
+ "top-sp0256",
  "top-state",
  "top-time",
 ]
@@ -4582,6 +4596,7 @@ dependencies = [
 name = "top-odyssey2"
 version = "0.1.0"
 dependencies = [
+ "top-sp0256",
  "top-state",
 ]
 
@@ -5274,6 +5289,7 @@ name = "top-vectors"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "perf-event",
  "serde",
  "serde_json",
  "sha1",
