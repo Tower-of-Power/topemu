@@ -11,8 +11,8 @@ use top_state::{Pod, Put, Stateful, file};
 use top_time::{DomainId, SaturnClock, SaturnStandard, SaturnTimebase, Time};
 
 use crate::processor::{
-    Answer, Board, ClockOrigin, Line, LocalTime, NmiLine, Pins, Request, SystemClock, drive_nmi,
-    reached, run,
+    Answer, Board, ClockOrigin, Line, LocalTime, Pins, Request, SystemClock, drive_nmi, reached,
+    run,
 };
 use crate::state::{BOARD_CHUNK, BOARD_VERSION, BoardScalars};
 
@@ -29,7 +29,7 @@ const fn clocks(n: u64) -> LocalTime {
 fn a_clock_edge_converts_without_a_remainder() {
     for time in [NTSC, PAL] {
         let mut origin = ClockOrigin::power_on(time, SLOW);
-        let edge = origin.change(time, FAST, [clocks(1_000), clocks(990)]);
+        let edge = origin.change(time, FAST, [clocks(1_000), clocks(990)], clocks(0));
         assert_eq!(edge, Some(clocks(1_000)));
         let (slow, fast) = (time.system_clock(SLOW), time.system_clock(FAST));
         assert_eq!(origin.time_of(clocks(1_000)), Time::saturn(1_000 * slow));
@@ -79,7 +79,7 @@ fn time_does_not_go_back_around_a_change() {
         let before = origin;
         // One processor is a long access ahead. What it asked for before the
         // edge keeps its tick, and so do the clocks the other still has to do.
-        let edge = origin.change(NTSC, to, [clocks(140), clocks(100)]);
+        let edge = origin.change(NTSC, to, [clocks(140), clocks(100)], clocks(0));
         assert_eq!(edge, Some(clocks(140)));
         for n in 100..=140 {
             assert_eq!(origin.time_of(clocks(n)), before.time_of(clocks(n)));
@@ -92,9 +92,12 @@ fn time_does_not_go_back_around_a_change() {
         }
         // The next change waits for the processor behind.
         let held = origin;
-        assert_eq!(origin.change(NTSC, from, [clocks(150), clocks(139)]), None);
+        assert_eq!(
+            origin.change(NTSC, from, [clocks(150), clocks(139)], clocks(0)),
+            None
+        );
         assert_eq!(origin, held);
-        let edge = origin.change(NTSC, from, [clocks(150), clocks(140)]);
+        let edge = origin.change(NTSC, from, [clocks(150), clocks(140)], clocks(0));
         assert_eq!(edge, Some(clocks(150)));
     }
 }
@@ -113,7 +116,7 @@ fn a_saved_origin_is_checked_and_its_layout_is_registered() {
     assert!(origin.is_valid(NTSC) && !origin.is_valid(PAL));
     for (step, setting) in [FAST, SLOW, SLOW, FAST].into_iter().enumerate() {
         let at = clocks(5_000 * (step as u64 + 1));
-        assert!(origin.change(NTSC, setting, [at; 2]).is_some());
+        assert!(origin.change(NTSC, setting, [at; 2], clocks(0)).is_some());
         assert!(origin.is_valid(NTSC));
     }
     let (short, long) = (NTSC.system_clock(FAST), NTSC.system_clock(SLOW));
@@ -230,7 +233,7 @@ struct Ram {
 }
 
 impl Board for Ram {
-    fn access(&mut self, request: &Request) -> Answer {
+    fn access(&mut self, request: &Request) -> Option<Answer> {
         assert_eq!(request.at.domain, DomainId::Saturn);
         let grant = request.clock.max(self.free);
         self.free = grant.after(3);
@@ -251,11 +254,11 @@ impl Board for Ram {
             grant,
             at: request.at,
         });
-        Answer {
+        Some(Answer {
             grant,
             end: self.free,
             data,
-        }
+        })
     }
 
     fn reset(&mut self, _: u8, at: LocalTime) -> LocalTime {
@@ -313,7 +316,7 @@ impl Pair {
     /// Make a clock change now.
     fn change(&mut self, time: SaturnTimebase, setting: SaturnClock) -> Option<LocalTime> {
         self.clock.request(setting);
-        self.clock.settle(time, self.reached(), true)
+        self.clock.settle(time, self.reached(), true, clocks(0))
     }
 
     fn reached(&self) -> [LocalTime; 2] {
@@ -334,13 +337,10 @@ impl Pair {
 
     /// The same machine, built again from saved bytes.
     fn restored(&self, time: SaturnTimebase) -> Self {
-        let mut board = BoardScalars {
-            clock: SystemClock::power_on(time, SLOW),
-            nmi: NmiLine::IDLE,
-        };
+        let mut board = BoardScalars::power_on(SystemClock::power_on(time, SLOW));
         let saved = BoardScalars {
-            clock: self.clock,
             nmi: self.pins[0].nmi,
+            ..BoardScalars::power_on(self.clock)
         };
         load(&saved, &mut board);
         assert!(board.clock.is_valid(time));
@@ -565,7 +565,7 @@ fn a_second_change_waits_for_both_processors_and_is_then_made() {
     let mut cut = pair.restored(NTSC);
     let settle = |pair: &mut Pair| loop {
         let before = pair.reached();
-        if let Some(edge) = pair.clock.settle(NTSC, before, true) {
+        if let Some(edge) = pair.clock.settle(NTSC, before, true, clocks(0)) {
             return edge;
         }
         assert!(before[1] < first);
@@ -595,16 +595,16 @@ fn a_slave_that_is_off_holds_no_change_up() {
     // It stopped at clock 40 and the master goes on.
     for (master, setting) in [(1_000, FAST), (2_000, SLOW), (3_000, FAST)] {
         clock.request(setting);
-        let edge = clock.settle(NTSC, [clocks(master), clocks(40)], false);
+        let edge = clock.settle(NTSC, [clocks(master), clocks(40)], false, clocks(0));
         assert_eq!(edge, Some(clocks(master)));
     }
     // What it asked for ahead of the master still lies before the edge.
     clock.request(SLOW);
-    let edge = clock.settle(NTSC, [clocks(4_000), clocks(4_020)], false);
+    let edge = clock.settle(NTSC, [clocks(4_000), clocks(4_020)], false, clocks(0));
     assert_eq!(edge, Some(clocks(4_020)));
     clock.request(FAST);
     let reached = [clocks(4_019), clocks(4_020)];
-    assert_eq!(clock.settle(NTSC, reached, false), None);
+    assert_eq!(clock.settle(NTSC, reached, false, clocks(0)), None);
 }
 
 const NMI_COUNT: usize = 0x208;
