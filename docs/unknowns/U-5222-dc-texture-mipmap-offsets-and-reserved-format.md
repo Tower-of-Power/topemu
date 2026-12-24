@@ -2,8 +2,8 @@
 system: dc
 component: "Holly textures"
 question: "At which byte offset does each mip-map level start for 16-bit, palette and VQ textures, and how is texel format code 7 decoded?"
-impact: medium
-impact_note: "every mip-mapped texture"
+impact: resolved
+impact_note: "answered by the system architecture document"
 filed_from: "[Holly specification](../../crates/top-holly/src/lib.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -17,16 +17,14 @@ The exact byte offset of each mip-map level, from 1 by 1 to 1024 by 1024, for 16
 
 Every mip-mapped texture depends on the offsets. A one-level error shows a smaller level's content stretched over the polygon.
 
-## What the references say
+## Answer
 
-- Sega, *Dreamcast / Dev.Box System Architecture*, texture section: gives an offset table per format (official). Not transcribed in this pass.
-- Recollection of that table for 16-bit texels (confidence medium, must be verified): the 1 by 1 level at byte 6, and a level of side `s` (2 or more) at byte `8 + 2 * (s * s - 4) / 3`.
-- Public notes describe code 7 as behaving like ARGB 1555 (single-source, confidence low).
+Sega, *Dreamcast / Dev.Box System Architecture* (official, confidence high):
 
-## How it could be settled
-
-Transcribe the documented table; confirm with a test program that draws each level of a texture whose levels have distinct colours.
+- §3.6.2.4 has the table. In texels, the 1 by 1 level starts at 3 and a level of side `s` (2 or more) at `4 + (s * s - 4) / 3`, for every format. A compressed texture has one index for four 16-bit texels, so its offsets are a quarter of that, after the code book.
+- §3.7.9.3: code 7 is regarded as ARGB 1555.
+- §3.6.2.4: the 1 by 1 level of a YUV texture is stored as RGB 565.
 
 ## Current implementation choice
 
-No offset function exists yet in `texture.rs`. `PixelFormat::Reserved` has no texel size.
+`level_start` and `PixelFormat::Reserved` in `crates/top-pvr2-format/src/texture.rs`.

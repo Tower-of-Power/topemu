@@ -42,6 +42,10 @@ two of them optional.
 | D12 | **Wait states follow the reference emulator until hardware settles them** (one wait per opcode fetch, the sound-chip READY stall), recorded as U-4001. | Ignoring them: they change the number of CPU clocks per frame that software gets. |
 | D13 | **Own firmware is a later, separate project.** No free replacement exists that can run the library. A clean-room firmware would be written from Coleco's published programmers' documentation without copying or transliterating any listing; it is not part of this plan. | Blocking the family on it. |
 
+*Note of 2026-12-24 on D10:* [ADR-0067](../../adr/0067-keypads-and-keyboards.md)
+§6 replaces the route through ADR-0043. The picture of a keypad card is a setting
+of the player for that game. It is still user content, and none is bundled.
+
 ## 3. Crate map
 
 | Crate | Layer | Contents | Depends on |
@@ -89,7 +93,7 @@ reach the machine through `top-systems`).
 | M1 | L | M0, B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. **Kernel side in #3364**, with the state of M3; the title screen waits for a firmware image. |
 | M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**; the module's AY is silent until SGM2. |
 | M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned standalone ids and rewind remain. |
-| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button is not modelled. |
+| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button followed in #3651. |
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |

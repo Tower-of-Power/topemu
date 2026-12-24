@@ -22,6 +22,7 @@ use crate::{
     board::{Board, CPU_CONFIG},
     input::{ControllerInput, ControllerKind, InputError, Inputs},
     output,
+    reset::ResetLine,
     run::{self, MAX_CUT, Wires, owner::KEY},
     state::Parameters,
 };
@@ -36,6 +37,7 @@ pub struct Machine {
     pub(crate) board: Board,
     pub(crate) wires: Wires,
     pub(crate) inputs: Inputs,
+    pub(crate) reset: ResetLine,
 }
 
 impl Machine {
@@ -57,6 +59,7 @@ impl Machine {
             board: Board::new(config, firmware, cartridge)?,
             wires: Wires::cold(),
             inputs: Inputs::COLD,
+            reset: ResetLine::cold(),
         })
     }
 
@@ -83,6 +86,14 @@ pub trait ColecoExt {
     /// Refuses a tick before the cut or out of range, a batch that does not
     /// fit the queue and a provisional machine.
     fn coleco_push_inputs(&mut self, inputs: &[(Time, ControllerInput)]) -> Result<(), InputError>;
+
+    /// Queue presses (`true`) and releases of the reset button, all of them
+    /// or none, under the rules of [`Self::coleco_push_inputs`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::coleco_push_inputs`].
+    fn coleco_push_reset(&mut self, changes: &[(Time, bool)]) -> Result<(), InputError>;
 
     /// The unit on a connector once every queued change has been made.
     fn coleco_controller(&self, connector: ControllerPort) -> ControllerKind;
@@ -148,19 +159,37 @@ pub trait ColecoExt {
     ) -> Result<LoadReport, file::Error>;
 }
 
+fn queue_tick(at: Time, cut: Time) -> Result<u64, InputError> {
+    if at.domain != DomainId::Md || !(cut.edge..=MAX_CUT).contains(&at.edge) {
+        return Err(InputError::Time);
+    }
+    Ok(at.edge)
+}
+
 impl ColecoExt for System<Coleco> {
     fn coleco_push_inputs(&mut self, inputs: &[(Time, ControllerInput)]) -> Result<(), InputError> {
         let cut = self.cut();
         let mut queued = self.machine().inputs;
         for &(at, input) in inputs {
-            if at.domain != DomainId::Md || !(cut.edge..=MAX_CUT).contains(&at.edge) {
-                return Err(InputError::Time);
-            }
-            queued.insert(at.edge, input)?;
+            queued.insert(queue_tick(at, cut)?, input)?;
         }
         self.access(&KEY)
             .admit(|machine| {
                 machine.inputs = queued;
+                Ok(())
+            })
+            .map_err(InputError::State)
+    }
+
+    fn coleco_push_reset(&mut self, changes: &[(Time, bool)]) -> Result<(), InputError> {
+        let cut = self.cut();
+        let mut queued = self.machine().reset;
+        for &(at, held) in changes {
+            queued.insert(queue_tick(at, cut)?, held)?;
+        }
+        self.access(&KEY)
+            .admit(|machine| {
+                machine.reset = queued;
                 Ok(())
             })
             .map_err(InputError::State)

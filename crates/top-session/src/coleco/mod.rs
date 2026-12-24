@@ -337,6 +337,7 @@ impl CoreSession for ColecoSession {
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         match event.kind {
+            HostEventKind::Reset(ResetKind::Soft) => self.press_reset(event.at),
             HostEventKind::Reset(kind) if event.at.is_none_or(|at| at == self.cut()) => {
                 self.reset(kind)
             }
@@ -392,11 +393,10 @@ impl CoreSession for ColecoSession {
 
     fn release_state(&mut self, _: StateToken) {}
 
-    /// Only the power switch exists here. The console's reset button is not
-    /// modelled yet.
+    /// `Soft` is the console's reset button, `PowerOn` its power switch.
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
-        if kind != ResetKind::PowerOn {
-            return Err(EventError::Unsupported);
+        if kind == ResetKind::Soft {
+            return self.press_reset(None);
         }
         // The units stay plugged in, released.
         let mut boot = self.boot.clone();

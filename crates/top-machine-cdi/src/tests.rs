@@ -25,14 +25,14 @@ use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time};
 use super::*;
 use crate::board::{RESET_CLOCKS, UART_TICKS};
 
-const HZ50: Config = Config {
+pub(crate) const HZ50: Config = Config {
     standard: CdiStandard::Hz50,
 };
-const HZ60: Config = Config {
+pub(crate) const HZ60: Config = Config {
     standard: CdiStandard::Hz60,
 };
-const CLOCK: u64 = 28_224;
-const LINE: u64 = 27_095_040;
+pub(crate) const CLOCK: u64 = 28_224;
+pub(crate) const LINE: u64 = 27_095_040;
 const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 
 /// Program start in the ROM, after the two reset vectors.
@@ -41,9 +41,9 @@ const ROM: u32 = 0x0040_0000;
 const CDIC: u32 = 0x0030_0000;
 const SLAVE: u32 = 0x0031_0000;
 const CSR1: u32 = 0x004f_fff0;
-const DCR1: u32 = 0x004f_fff2;
+pub(crate) const DCR1: u32 = 0x004f_fff2;
 /// DCR1 bit of a 30 MHz crystal.
-const CF: u32 = 0x4000;
+pub(crate) const CF: u32 = 0x4000;
 const VSR1: u32 = 0x004f_fff4;
 const DDR1: u32 = 0x004f_fff8;
 const DCP1: u32 = 0x004f_fffa;
@@ -124,7 +124,7 @@ fn board(config: Config, rom: Vec<u8>) -> Board {
     Board::new(config, Some(rom.into())).unwrap()
 }
 
-fn run<S: Sink>(
+pub(crate) fn run<S: Sink>(
     board: &mut Board,
     master: &mut impl Master<Inputs = Inputs>,
     from: u64,
@@ -168,7 +168,7 @@ fn word(board: &Board, address: usize) -> u16 {
 }
 
 /// A bus master that makes one cycle after another.
-struct Script {
+pub(crate) struct Script {
     ops: Vec<CycleReq>,
     done: Vec<Done>,
     now: u64,
@@ -207,7 +207,7 @@ const fn read_byte(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Byte, 0)
 }
 
-const fn write(addr: u32, data: u32) -> CycleReq {
+pub(crate) const fn write(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Word, data)
 }
 
@@ -220,7 +220,7 @@ const fn iack(level: u32) -> CycleReq {
 }
 
 impl Script {
-    fn new(now: u64, ops: &[CycleReq]) -> Self {
+    pub(crate) fn new(now: u64, ops: &[CycleReq]) -> Self {
         Self {
             ops: ops.into(),
             done: Vec::new(),
@@ -290,7 +290,7 @@ fn script(board: &mut Board, from: u64, to: u64, ops: &[CycleReq], sink: &mut Se
 
 /// A board past its reset reads, at the start of the second line. The video
 /// chip counts lines for a 28 MHz crystal until DCR1 tells it about this one.
-fn settled(config: Config) -> Board {
+pub(crate) fn settled(config: Config) -> Board {
     let mut board = board(config, Asm::default().rom());
     let line = CdiTimebase::new(config.standard).line();
     let ops = [read(0), read(0), read(0), read(0), write(DCR1, CF)];

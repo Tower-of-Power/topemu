@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RAM, frame buffer and ROM behind the processor bus (crate header, notes
-//! 1 and 2).
+//! RAM, frame buffer, ROM and host bridge behind the processor bus (crate
+//! header, notes 1 and 2).
 
 use alloc::boxed::Box;
 
 use top_ppc::{Access, Bus, BusFault, Size};
 use top_state::{MemBlock, MemClass, MemId};
 
+use crate::bridge::HostBridge;
 use crate::map::{BANKS, FRAME_BUFFER_BYTES, ROM_BYTES, Region, decode};
 use crate::model::{BANK_MIB, MIB};
 
@@ -26,13 +27,15 @@ pub struct MemoryIds {
     pub frame_buffer: MemId,
 }
 
-/// RAM, frame buffer and ROM of one machine.
+/// RAM, frame buffer, ROM and host bridge of one machine.
 pub struct Memory {
     /// The installed banks one after the other.
     ram: MemBlock,
     banks: [u32; BANKS],
     frame_buffer: MemBlock,
     rom: Box<[u8]>,
+    /// The host bridge, which says where the I/O controller answers.
+    pub bridge: HostBridge,
     /// Accesses that selected no modelled unit, and writes to ROM.
     pub unanswered: u64,
 }
@@ -57,6 +60,7 @@ impl Memory {
             banks,
             frame_buffer: MemBlock::new(ids.frame_buffer, MemClass::Volatile, FRAME_BUFFER_BYTES),
             rom,
+            bridge: HostBridge::new(),
             unanswered: 0,
         })
     }
@@ -87,11 +91,12 @@ impl Memory {
     /// adjacent in the block and not in the address space, so an access
     /// must not run from one into the next.
     fn region(&self, address: u32, len: u32) -> Region {
-        let region = decode(address, &self.banks);
+        let io_base = self.bridge.io_base();
+        let decode = |address| decode(address, &self.banks, io_base);
+        let region = decode(address);
         match region {
             Region::Ram(offset)
-                if decode(address.wrapping_add(len - 1), &self.banks)
-                    != Region::Ram(offset + len - 1) =>
+                if decode(address.wrapping_add(len - 1)) != Region::Ram(offset + len - 1) =>
             {
                 Region::BankHole
             }
@@ -122,7 +127,8 @@ impl Bus for Memory {
                 self.unanswered += 1;
                 return Ok(u64::MAX >> (64 - 8 * len));
             }
-            Region::BankHole | Region::Unknown | Region::Device(..) => None,
+            Region::Device(unit, offset) => self.bridge.read(unit, offset, size),
+            Region::BankHole | Region::Unknown => None,
         };
         if value.is_none() {
             self.unanswered += 1;
@@ -131,8 +137,8 @@ impl Bus for Memory {
     }
 
     fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
-        let bytes = value.to_be_bytes();
-        let bytes = &bytes[8 - size.bytes() as usize..];
+        let all = value.to_be_bytes();
+        let bytes = &all[8 - size.bytes() as usize..];
         let done = match self.region(address, size.bytes()) {
             Region::Ram(offset) => self.ram.write(offset as usize, bytes),
             Region::FrameBuffer(offset) => self.frame_buffer.write(offset as usize, bytes),
@@ -140,7 +146,7 @@ impl Bus for Memory {
                 self.unanswered += 1;
                 return Ok(());
             }
-            Region::Device(..) => false,
+            Region::Device(unit, offset) => self.bridge.write(unit, offset, size, value),
         };
         if done {
             return Ok(());

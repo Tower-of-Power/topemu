@@ -28,4 +28,4 @@ The public hardware tests (`ref: fmtowns-tests@248c37a0385aa92ca4736249ea8e3d1bf
 
 **How it could be settled** — The step "FR AND CFF86H SYNCS" of that test on a console, and a test that writes each register and reads it back.
 
-**Current implementation choice** — As in Geartowns. The readback of port `FDA4h` is not there yet. See `crates/top-marty/src/video/planes.rs` and `Memory::peek_font_register` in `crates/top-marty/src/memory.rs`.
+**Current implementation choice** — As in Geartowns. The readback of port `FDA4h` is U-4751. See `crates/top-marty/src/video/planes.rs` and `Memory::peek_font_register` in `crates/top-marty/src/memory.rs`.

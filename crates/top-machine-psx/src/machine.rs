@@ -147,25 +147,61 @@ impl Machine {
         }
     }
 
-    /// The stereo samples since the last call, 44,100 a second.
+    /// The stereo frames since the last call, 48,000 a second.
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        self.board.drain_audio().map(|(_, sample)| sample).collect()
+        core::mem::take(&mut self.board.frames)
     }
 
-    /// Runs one instruction, then one part of a transfer if a DMA channel
-    /// can run (ADR-0053 §4).
+    /// Runs one instruction, then one uninterrupted part of a transfer if a
+    /// DMA channel can run (ADR-0053 §4).
     ///
     /// # Errors
     /// Returns [`Horizon`] when emulated time has ended.
     pub fn step(&mut self) -> Result<Step, Horizon> {
-        if self.board.edge() >= self.board.timebase().horizon() {
-            return Err(Horizon);
+        self.finish_stop()?;
+        self.check_horizon()?;
+        let step = self.instruction();
+        self.finish_stop()?;
+        Ok(step)
+    }
+
+    fn finish_stop(&mut self) -> Result<(), Horizon> {
+        while self.board.stopped > 0 {
+            self.advance()?;
         }
+        Ok(())
+    }
+
+    const fn check_horizon(&self) -> Result<(), Horizon> {
+        if self.board.edge() < self.board.timebase().horizon() {
+            Ok(())
+        } else {
+            Err(Horizon)
+        }
+    }
+
+    /// Runs one part of a step: an instruction, or some of the time in which
+    /// a transfer stops the processor (crate note 12).
+    ///
+    /// # Errors
+    /// Returns [`Horizon`] when emulated time has ended.
+    pub fn advance(&mut self) -> Result<(), Horizon> {
+        self.check_horizon()?;
+        if self.board.stopped > 0 {
+            self.board.pass_stop();
+        } else {
+            self.instruction();
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self) -> Step {
         self.cpu.set_irq(self.board.cpu_line());
         let step = self.cpu.step(&mut self.board, &mut self.geometry);
         self.board.finish(step.cycles);
+        self.board.finish_sound();
         self.board.serve_transfer();
-        Ok(step)
+        step
     }
 
     /// Runs until at least `clocks` system clocks have passed.

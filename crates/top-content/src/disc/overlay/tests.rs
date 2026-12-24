@@ -208,6 +208,14 @@ fn the_result_is_the_disc_an_image_with_those_sectors_holds() {
     // The hashes are published to the core as well.
     assert_eq!(result.toc().fingerprint(), Some(patched.fingerprint()));
 
+    // The copy flag of the second track reaches the core.
+    for disc in [&patched, &result] {
+        assert_eq!(
+            [0, 1].map(|track| disc.toc().control(track)),
+            [Some(4), Some(2)]
+        );
+    }
+
     // Two computes agree, and so does a resident import.
     assert_eq!(
         identity(&fixture.lay(&tables, files).unwrap()),

@@ -78,6 +78,10 @@ const fn pad_control(button: input::Button) -> PadControl {
         }
         input::Button::L => PadControl::LeftShoulder,
         input::Button::R => PadControl::RightShoulder,
+        input::Button::L2 => PadControl::LeftTrigger,
+        input::Button::R2 => PadControl::RightTrigger,
+        input::Button::L3 => PadControl::LeftStick,
+        input::Button::R3 => PadControl::RightStick,
     }
 }
 
