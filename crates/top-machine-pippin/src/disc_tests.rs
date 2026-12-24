@@ -497,14 +497,17 @@ fn stopping_at_every_part_changes_nothing() {
     assert_eq!(whole.cpu(), parts.cpu());
 }
 
-/// Sequence and count of the phases that end a command without data.
-const STATUS: &[(u8, u8)] = &[(4, 1), (8, 1), (9, 0)];
+/// Sequence and count of each phase after a command.
+type Phases = [(u8, u8)];
+
+/// The phases that end a command without data.
+const STATUS: &Phases = &[(4, 1), (8, 1), (9, 0)];
 
 /// The program of a console that selects the drive, sends it a command and
 /// goes through the phases after it, for each command. The drive starts when
 /// the controller lets go of the last byte of the command, which it does for
 /// the next sequence.
-fn busy(commands: &[([u8; 6], &[(u8, u8)])]) -> Program {
+fn busy(commands: &[([u8; 6], &Phases)]) -> Program {
     let mut program = Program::new();
     program.open_io();
     let store = |program: &mut Program, register: Register, value: u8| {
