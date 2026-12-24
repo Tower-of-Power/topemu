@@ -204,9 +204,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         let key = refusal.key.clone().unwrap_or_default();
         let stored = self.edit_attached(|config| {
-            moved.iter().fold(false, |changed, attachment| {
-                attachment.store(config, &key) || changed
-            })
+            let mut changed = false;
+            for attachment in moved {
+                changed |= attachment.store(config, &key);
+            }
+            changed
         })?;
         // The place that just failed is not tried again.
         if !stored {

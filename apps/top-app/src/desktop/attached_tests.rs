@@ -16,7 +16,7 @@ impl SecondSlot {
         let scratch = Scratch::new(name);
         let media = scratch.0.join("media");
         fs::create_dir_all(media.join("moved")).unwrap();
-        let [first, second] = [[0xa1; 0x8000], [0xb2; 0x8000]];
+        let [first, second] = [0xa1_u8, 0xb2].map(|byte| vec![byte; 0x8000]);
         let game = write(&media, "Alpha.tgc", &first);
         let other = write(&media, "Beta.tgc", &second);
         let mut this = Self {

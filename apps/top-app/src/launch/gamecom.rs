@@ -367,8 +367,9 @@ mod tests {
     }
 
     /// Synthetic cartridges: the slots read no program here.
-    const A: [u8; 0x8000] = [0xa1; 0x8000];
-    const B: [u8; 0x8000] = [0xb2; 0x8000];
+    fn two_images() -> [Vec<u8>; 2] {
+        [0xa1_u8, 0xb2].map(|byte| vec![byte; 0x8000])
+    }
 
     fn attach(config: &mut Config, dir: &Path, first: &[u8], second: &[u8]) -> std::path::PathBuf {
         let path = dir.join("second.tgc");
@@ -386,29 +387,30 @@ mod tests {
     /// cartridge gives other slots under the same key, so the same settings.
     #[test]
     fn a_second_cartridge_has_its_own_slots() {
+        let [one, two] = two_images();
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_path_buf());
         let mut config = Config::default();
-        let [a, b] = [A, B].map(|bytes| crate::game_key(&bytes));
+        let [a, b] = [&one, &two].map(|bytes| crate::game_key(bytes));
         let first = dir.path().join("first.tgc");
-        std::fs::write(&first, A).unwrap();
+        std::fs::write(&first, &one).unwrap();
         let source = Source::file(&first);
         let of = |config: &Config| file_name(&library_files(&folders, config, &a, Some(&source)));
         assert_eq!(of(&config), format!("gamecom-{a}.slot1.state"));
         assert_eq!(
-            stem(&config, &a, image_medium(FIRST, &A)),
+            stem(&config, &a, image_medium(FIRST, &one)),
             format!("gamecom-{a}")
         );
 
-        attach(&mut config, dir.path(), &A, &B);
-        let with_b = stem(&config, &a, image_medium(FIRST, &A));
+        attach(&mut config, dir.path(), &one, &two);
+        let with_b = stem(&config, &a, image_medium(FIRST, &one));
         let set = with_b.strip_prefix("gamecom-set-").expect("a set");
         assert_eq!(set.len(), 64);
         assert_eq!(of(&config), format!("{with_b}.slot1.state"));
 
         // The same two the other way round are another machine.
-        attach(&mut config, dir.path(), &B, &A);
-        assert_ne!(stem(&config, &b, image_medium(FIRST, &B)), with_b);
+        attach(&mut config, dir.path(), &two, &one);
+        assert_ne!(stem(&config, &b, image_medium(FIRST, &two)), with_b);
         // And without it the first slots are back.
         assert!(Attachment::remove(&mut config, &a, SLOTS[0].role));
         assert_eq!(of(&config), format!("gamecom-{a}.slot1.state"));
@@ -417,23 +419,24 @@ mod tests {
     /// Rule B7: the slot, the size and the hash, and no path.
     #[test]
     fn another_file_in_the_place_of_the_second_cartridge_is_refused() {
+        let [one, two] = two_images();
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
-        let path = attach(&mut config, dir.path(), &A, &B);
+        let path = attach(&mut config, dir.path(), &one, &two);
         let refused = |config: &Config| {
-            let refusal = stage_file(config, dir.path(), A.into()).err().unwrap();
-            assert_eq!(refusal.key, Some(crate::game_key(&A)));
+            let refusal = stage_file(config, dir.path(), one.clone()).err().unwrap();
+            assert_eq!(refusal.key, Some(crate::game_key(&one)));
             refusal.problem
         };
         // It is there, so the next thing that is missing is the firmware.
         assert!(refused(&config).firmware);
 
-        std::fs::write(&path, A).unwrap();
+        std::fs::write(&path, &one).unwrap();
         let problem = refused(&config);
         assert!(!problem.firmware);
         assert_eq!(problem.attached_slots(), [&SLOTS[0]]);
         assert!(problem.attached_file_helps());
-        let digest = crate::game_key(&B);
+        let digest = crate::game_key(&two);
         for part in ["Second cartridge slot", "32768", "SHA-256", &digest] {
             assert!(problem.summary.contains(part), "{}", problem.summary);
         }
@@ -444,13 +447,14 @@ mod tests {
 
     #[test]
     fn a_console_with_one_slot_refuses_a_second_cartridge() {
+        let [one, two] = two_images();
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
-        attach(&mut config, dir.path(), &A, &B);
+        attach(&mut config, dir.path(), &one, &two);
         config
             .options
             .insert(GAMECOM_MODEL_KEY.into(), "pocket_pro".into());
-        let problem = stage_file(&config, dir.path(), A.into())
+        let problem = stage_file(&config, dir.path(), one.clone())
             .err()
             .unwrap()
             .problem;

@@ -191,9 +191,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// "Start without it": the slots are emptied, as on the game's page.
     pub(super) fn start_without_attached(&mut self, action: &Action) {
         let emptied = self.edit_attached(|config| {
-            action.slots.iter().fold(false, |changed, slot| {
-                Attachment::remove(config, &action.key, slot.role) || changed
-            })
+            let mut changed = false;
+            for slot in &action.slots {
+                changed |= Attachment::remove(config, &action.key, slot.role);
+            }
+            changed
         });
         match emptied {
             Ok(_) => self.request_open_source(&action.locator),
