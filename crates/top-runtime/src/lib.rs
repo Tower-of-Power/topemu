@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
+pub mod save_names;
 mod session;
 pub use session::Inspected;
 pub mod snes;
