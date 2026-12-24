@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(calendar(CivilTime::Y2000), FIXED);
         // The console cannot say a year before 2000, and says 2100 as 00.
         assert_eq!(calendar(CivilTime::MIN), FIXED);
-        assert_eq!(at(4_102_444_800)[..6], FIXED[..6]);
+        assert_eq!(at(4_102_444_800), [0, 1, 1, 0, 0, 0, 5]);
         for date in [CivilTime::MIN, CivilTime::MAX] {
             assert!(valid_seed(calendar(date)));
         }

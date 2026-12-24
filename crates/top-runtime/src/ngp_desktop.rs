@@ -203,7 +203,9 @@ impl NgpDesktop {
     /// Wrap a booted session. A session with no worker keeps its images in
     /// memory only.
     #[must_use]
-    pub fn new(session: NgpSession, worker: Option<NgpWorker>) -> Self {
+    pub fn new(mut session: NgpSession, worker: Option<NgpWorker>) -> Self {
+        // The first field is confirmed before the first poll.
+        session.set_anchor(Self::now_seconds());
         Self {
             session,
             worker,

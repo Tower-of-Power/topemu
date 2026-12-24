@@ -24,8 +24,9 @@
 //! 4. **Clock** (ADR-0069). The anchor in the profile is the stamp of K2: a
 //!    paused session is made up for at the next start, and a guest that sets
 //!    its date begins a new count. A session with a fixed date leaves the clock
-//!    and the anchor of the profile as they were. If there was no profile, it
-//!    writes the anchor 0, which says that no clock was saved.
+//!    and the anchor of the profile as they were. If there was no profile, or it
+//!    restores the factory profile, it writes the anchor 0, which says that no
+//!    clock was saved.
 use alloc::vec::Vec;
 use top_core::{
     SubmitError, System, Time,
@@ -82,7 +83,7 @@ enum SavedClock {
     /// The date is fixed: what the profile had.
     Kept { anchor: u64, rtc: Backup },
     /// The running clock. The base of an entered date is set at the first cut
-    /// that is confirmed or restored.
+    /// that is confirmed or restored with the host's time.
     Runs(Option<ClockBase>),
 }
 
@@ -220,7 +221,8 @@ fn open_with(
             .as_mut()
             .map(|(body, profile)| (body.anchor, profile)),
     );
-    let saved_clock = SavedClock::new(clock, stored.as_ref().map(|(body, _)| body));
+    // Not `stored`: a factory restore drops the clock with the rest of the profile.
+    let saved_clock = SavedClock::new(clock, retained.as_ref().map(|(body, _)| body));
     // What the store holds, as a capture, so identical images are clean. A
     // cartridge with no member yet is durably pristine.
     let durable = stored.as_ref().map(|(body, _)| Capture {
@@ -300,11 +302,15 @@ impl NgpSaves {
     }
 
     /// Compare the clock of `system` with the host at `utc`, in seconds since
-    /// the Unix epoch. [`Self::confirm`] does this; call it after each restore.
+    /// the Unix epoch, or 0 if it is not known yet. [`Self::confirm`] does this;
+    /// call it after each restore.
     pub fn follow_clock(&mut self, system: &System<Ngp>, utc: u64) {
         let SavedClock::Runs(base) = &mut self.clock else {
             return;
         };
+        if utc == 0 {
+            return;
+        }
         let (cut, date_writes) = (system.cut(), system.ngp_rtc_view().date_writes);
         if let Some(base) = base {
             base.follow(utc, cut, date_writes);

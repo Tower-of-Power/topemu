@@ -6,13 +6,16 @@
 //! BIOS images when `NGP_BIOS_DIR` names a folder that holds them.
 use sha1::{Digest, Sha1};
 use std::{thread, time::Duration};
+use top_core::ngp::persist::ProfileBody;
 use top_host_api::{
     AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind,
     MemoryMap, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
+    clock::{CivilTime, ClockChoice},
 };
 use top_runtime::{
     ConsoleOff, NgpDesktop, NgpLaunch, RuntimeSession,
     ngp_desktop::{FIXED_CLOCK, cartridge},
+    ngp_store::NgpStore,
 };
 
 const BIOS_LEN: usize = 0x1_0000;
@@ -136,6 +139,33 @@ fn a_hold_waits_for_the_confirmed_images_and_the_game_keeps_running() {
     assert!(manifest.exists(), "the hold published the profile");
     field(&mut desktop);
     assert_eq!(desktop.console_off(), None);
+}
+
+#[test]
+fn the_first_field_of_an_entered_date_is_saved_with_the_hosts_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let seconds = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let before = seconds();
+    let mut start = launch(cart(0x5a));
+    start.clock = ClockChoice::Entered(CivilTime::Y2000);
+    let mut desktop = NgpDesktop::open(dir.path(), start).unwrap();
+    // The field is confirmed before the core loop polls for the first time.
+    field(&mut desktop);
+    desktop.commit_durable().unwrap();
+    drop(desktop);
+
+    let launch = launch(cart(0x5a));
+    let loaded = NgpStore::open(dir.path())
+        .unwrap()
+        .load(launch.model, launch.cartridge.as_ref())
+        .unwrap();
+    let (body, _) = ProfileBody::open(&loaded.profile.unwrap()).unwrap();
+    assert!((before..=seconds()).contains(&body.anchor));
 }
 
 /// A cartridge that stores `$A5` at `$4000`, feeds the watchdog and calls the

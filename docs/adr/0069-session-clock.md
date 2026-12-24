@@ -210,7 +210,8 @@ pub fn resolve(
   *Note, 2026-12-24 (with step 4):* a format that keeps the clock in one file with
   other data has to write something on the first save. The Neo Geo Pocket writes
   the stamp 0 there, which means "no clock was saved": the next start with `Host`
-  takes `now` and keeps the rest of the file.
+  takes `now` and keeps the rest of the file. A restore of the factory profile with
+  a `Fixed` date does the same.
 
 *Rejected: one counter in the kernel that all chips read.* Chips stop, divide,
 halt their registers and get set by the guest, each in its own way. A shared

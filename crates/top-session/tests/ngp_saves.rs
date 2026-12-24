@@ -14,7 +14,9 @@ use top_core::{
     },
 };
 use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
-use top_session::{NgpConfirmed, NgpOpenError, NgpSaves, ngp_cartridge_key, ngp_open_saves};
+use top_session::{
+    NgpConfirmed, NgpOpenError, NgpSaves, ngp_cartridge_key, ngp_open_factory_saves, ngp_open_saves,
+};
 
 /// Saturday, 2024-06-15 10:29:59.
 const WALL: CivilTime = CivilTime::new(1_718_447_399).unwrap();
@@ -412,4 +414,47 @@ fn an_entered_date_replaces_the_saved_one_and_is_saved() {
     assert_eq!(saved_clock(&mut store, &game_a()).0, NOW + 500);
     let again = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 560);
     assert_eq!(calendar(&again)[..6], [0, 1, 1, 0, 1, 0]);
+}
+
+#[test]
+fn an_entered_date_waits_for_the_hosts_time() {
+    let mut store = Store::new(MemFiles::default());
+    let entered = ClockChoice::Entered(CivilTime::Y2000);
+    let mut a = open_at(&mut store, Model::Ngpc, &game_a(), false, entered);
+    // A cut before the host said what time it is.
+    a.saves.confirm(&a.system, 0);
+    run(&mut a.system, 16_384);
+    assert_eq!(save(&mut store, &mut a, NOW), Some(Pumped::Committed));
+    assert_eq!(saved_clock(&mut store, &game_a()).0, NOW);
+}
+
+#[test]
+fn a_factory_restore_under_a_fixed_date_drops_the_saved_clock() {
+    let mut store = Store::new(MemFiles::default());
+    let mut a = open(&mut store, Model::Ngpc, &game_b(), false, NOW);
+    run(&mut a.system, 16_384);
+    save(&mut store, &mut a, NOW);
+
+    let game = game_a();
+    let key = ngp_cartridge_key(Some(&game)).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+    let fixed = ClockChoice::Fixed(CivilTime::Y2000);
+    let opened = ngp_open_factory_saves(Model::Ngpc, Some(&game), &loaded, fixed).unwrap();
+    let mut b = Session {
+        system: System::<Ngp>::ngp_boot_saved(
+            Model::Ngpc,
+            bios(false).into(),
+            Some(game),
+            &opened.start,
+            opened.flash.as_ref(),
+            NonZeroU64::MIN,
+        )
+        .unwrap(),
+        saves: opened.saves,
+    };
+    run(&mut b.system, 16_384);
+    assert_eq!(save(&mut store, &mut b, NOW + 5), Some(Pumped::Committed));
+    assert_eq!(saved_clock(&mut store, &game_a()).0, 0);
+    let again = open(&mut store, Model::Ngpc, &game_a(), false, NOW + 3600);
+    assert_eq!(calendar(&again)[..6], [0x24, 0x06, 0x15, 0x10, 0x29, 0x59]);
 }
