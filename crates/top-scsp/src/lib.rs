@@ -124,6 +124,12 @@
 //!     Reading of \[3]. The hardware spreads the slots over the period.
 //! 12. **Write-only registers** of the common block read as 0. Official
 //!     \[1] for which can be read; the 0 is a reading of \[3].
+//! 13. **Mixer.** Each slot goes to both sides with its send level, 6 dB a
+//!    step, and with a pan that lowers one side by 3 dB a step. The effect
+//!    send of slot n takes EFREG n, that of slots 16 and 17 the external
+//!    input. The sum gets the master volume and is clipped to 16 bits.
+//!    Official \[1] pp. 84-87. An odd step of 3 dB is three quarters, MVOL has
+//!    3 dB a step, and the clip comes after it: readings of \[3], U-4845.
 //!
 //! ## Known unknowns
 //!
@@ -131,6 +137,7 @@
 //! - U-4841: LFO frequency table and waveform phases.
 //! - U-4842: FM modulation scaling and rounding.
 //! - U-4843: DSP number format, step encoding details and saturation.
+//! - U-4845: rounding of the mixer and the scale of the master volume.
 //!
 //! ## References
 //!
@@ -147,6 +154,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+mod mix;
 mod slot;
 mod timer;
 
@@ -554,11 +562,13 @@ impl Scsp {
             .write((address as usize) & (SOUND_RAM_BYTES - 1), bytes)
     }
 
-    /// One output sample period, [`CLOCKS_PER_SAMPLE`] clocks.
-    pub fn run_sample(&mut self) {
+    /// One output sample period, [`CLOCKS_PER_SAMPLE`] clocks. Returns what
+    /// goes to the D/A converter, left and right.
+    pub fn run_sample(&mut self) -> [i16; 2] {
         self.state.run_timers();
         self.run_slots();
         self.state.time = self.state.time.wrapping_add(1);
+        self.state.mix()
     }
 
     /// Word write, see [`Scsp::write_lanes`].
