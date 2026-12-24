@@ -3,6 +3,9 @@ use super::*;
 use crate::execute::Step;
 use crate::execute::bench::{Bench, CODE, DATA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, TSS, at};
 
+use crate::regs::{IF, IOPL, Mode, RF};
+use top_x86::CF;
+
 const GENERAL: Exception = Exception::GeneralProtection;
 const ABSENT: Exception = Exception::NotPresent;
 const TASK: Exception = Exception::InvalidTss;
@@ -333,7 +336,7 @@ fn a_task_switch_is_still_missing() {
         let mut b = transfer(true, GATE, 0, CODE_SEGMENT);
         b.gate(ENTRY, TARGET, 0, kind, 0);
         let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
+        assert_eq!(b.step(), Step::Missing(Feature::TaskSwitch));
         assert_eq!(b.r, before);
     }
 }
@@ -482,4 +485,77 @@ fn a_call_and_its_return_give_the_caller_back() {
             assert_eq!((now.selector, now.base), (old.selector, old.base));
         }
     }
+}
+
+/// `IRETD` at a level with a frame that goes to virtual 8086 mode.
+fn virtual_frame(level: u8) -> Bench {
+    let mut b = Bench::protected(&[0x66, 0xcf], level);
+    let frame = [
+        0x5555_0123,
+        0x5555_0c01,
+        VM | IOPL | IF | RF | CF,
+        0xabcd_4321,
+        0x5555_0c02,
+        0x5555_0c03,
+        0x5555_0c04,
+        0x5555_0c05,
+        0x5555_0c06,
+    ];
+    for (index, value) in (0..).zip(frame) {
+        b.poke(STACK, 0x1000 + 4 * index, value, Width::Dword);
+    }
+    b.poke(STACK, 0x1000, 0x0123, Width::Dword);
+    b
+}
+
+#[test]
+fn return_to_virtual_8086_mode() {
+    let mut b = virtual_frame(0);
+    b.done();
+    assert_eq!((b.r.mode(), b.r.level), (Mode::Virtual8086, 3));
+    assert_eq!((b.r.eip, b.r.gpr[gpr::ESP]), (0x0123, 0xabcd_4321));
+    assert_eq!(b.r.eflags, 2 | VM | IOPL | IF | RF | CF);
+    for (seg, selector) in [
+        (Seg::Cs, 0x0c01),
+        (Seg::Ss, 0x0c02),
+        (Seg::Es, 0x0c03),
+        (Seg::Ds, 0x0c04),
+        (Seg::Fs, 0x0c05),
+        (Seg::Gs, 0x0c06),
+    ] {
+        let expected = Segment::real(selector, VIRTUAL_ACCESS);
+        assert_eq!(b.r.seg[seg as usize], expected);
+    }
+}
+
+#[test]
+fn faults_of_the_return_to_virtual_8086_mode() {
+    // Nine doublewords must be inside the stack segment.
+    for (limit, fits) in [(0x1023, true), (0x1022, false), (0x100b, false)] {
+        let mut b = virtual_frame(0);
+        b.r.seg[Seg::Ss as usize].limit = limit;
+        if fits {
+            b.done();
+        } else {
+            b.faults(Exception::Stack);
+        }
+    }
+    let mut b = virtual_frame(0);
+    b.poke(STACK, 0x1000, 0xffff, Width::Dword);
+    b.done();
+    assert_eq!(b.r.eip, 0xffff);
+    let mut b = virtual_frame(0);
+    b.poke(STACK, 0x1000, 0x1_0000, Width::Dword);
+    b.faults(Exception::GeneralProtection);
+}
+
+#[test]
+fn only_level_0_returns_to_virtual_8086_mode() {
+    // The selector names a table entry then, and VM stays clear.
+    let mut b = virtual_frame(3);
+    b.segment(0x20, 0x1000, 0x0fff, at(3, 0x9a));
+    b.poke(STACK, 0x1004, 0x23, Width::Dword);
+    b.done();
+    assert_eq!((b.r.mode(), b.r.level), (Mode::Protected, 3));
+    assert_eq!(b.r.gpr[gpr::ESP], 0x100c);
 }

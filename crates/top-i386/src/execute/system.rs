@@ -56,7 +56,7 @@
 use top_x86::{Width, ZF};
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, Exit, require};
+use super::{Checked, Execution, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 use crate::descriptor::{Descriptor, Kind, Selector};
@@ -93,7 +93,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.store(dst, value, Width::Dword);
             }
             (Map::Two, 0x22) => self.load_control(field)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -166,7 +166,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.set_zero(found.is_some());
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
@@ -282,7 +282,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 *cr0 = *cr0 & !STATUS_WORD | value & (STATUS_WORD | CR0_PE);
                 Ok(())
             }
-            _ => Err(Exit::Missing),
+            _ => Err(UNKNOWN),
         }
     }
 
@@ -321,7 +321,7 @@ fn control(registers: &mut Registers, field: u8) -> Checked<&mut u32> {
         0 => Ok(&mut registers.cr0),
         2 => Ok(&mut registers.cr2),
         3 => Ok(&mut registers.cr3),
-        _ => Err(Exit::Missing),
+        _ => Err(UNKNOWN),
     }
 }
 

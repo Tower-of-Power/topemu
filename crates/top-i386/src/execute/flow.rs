@@ -30,7 +30,7 @@
 
 use top_x86::{Width, ZF};
 
-use super::{Checked, Execution, Exit};
+use super::{Checked, Execution, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::regs::{Mode, Seg, gpr};
@@ -65,12 +65,12 @@ impl<B: Bus> Execution<'_, '_, B> {
                     let (offset, selector) = self.far_pointer()?;
                     self.transfer(offset, Some(selector), field == 3)?;
                 }
-                _ => return Err(Exit::Missing),
+                _ => return Err(UNKNOWN),
             },
             (Map::One, 0xc2 | 0xc3 | 0xca | 0xcb) => {
                 self.return_from_call(matches!(i.opcode, 0xca | 0xcb))?;
             }
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         Ok(())
     }

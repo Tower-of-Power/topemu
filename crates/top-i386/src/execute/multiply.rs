@@ -68,7 +68,7 @@
 
 use top_x86::{AF, CF, Flagged, OF, PF, SF, Width, ZF, add, logic, sub};
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Execution, Target, UNKNOWN};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 use crate::exception::Exception;
@@ -174,7 +174,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::One, 0x27 | 0x2f) => self.decimal_adjust(self.instruction.opcode == 0x2f),
             (Map::One, 0x37 | 0x3f) => self.ascii_adjust(self.instruction.opcode == 0x3f),
             (Map::One, 0xd4 | 0xd5) => self.radix_adjust(self.instruction.opcode == 0xd4)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())

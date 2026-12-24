@@ -43,6 +43,7 @@ use top_x86::{CF, OF, PF, SF, Width, ZF};
 
 use crate::access::{Fault, Intent, Port, Span};
 use crate::bus::{Bus, Purpose};
+use crate::census::Feature;
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
@@ -64,7 +65,7 @@ pub(crate) enum Step {
     Interrupt { vector: u8, next: u32 },
     /// This crate does not execute it yet. No register changed, and
     /// memory only in the accessed and dirty bits of page tables.
-    Missing,
+    Missing(Feature),
 }
 
 /// Why an instruction stopped before its commit point.
@@ -72,8 +73,11 @@ pub(crate) enum Step {
 enum Exit {
     Fault(Fault),
     Interrupt { vector: u8, next: u32 },
-    Missing,
+    Missing(Feature),
 }
+
+/// No group has the instruction that the dispatcher gave it.
+const UNKNOWN: Exit = Exit::Missing(Feature::Instruction);
 
 /// What a complete instruction changes about the next instruction boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +162,7 @@ pub(crate) fn step<B: Bus>(
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
         Err(Exit::Interrupt { vector, next }) => Step::Interrupt { vector, next },
-        Err(Exit::Missing) => Step::Missing,
+        Err(Exit::Missing(feature)) => Step::Missing(feature),
     };
     (step, execution.effect)
 }
@@ -323,7 +327,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.locate(address.segment, offset, width, intent)
             }
             Some(Place::Register(field)) => Ok(Target::Register(field)),
-            None => Err(Exit::Missing),
+            None => Err(UNKNOWN),
         }
     }
 
@@ -349,7 +353,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     /// way is `inferred`.
     fn pair(&self, first: Width) -> Checked<(Seg, u32, u32)> {
         let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
-            return Err(Exit::Missing);
+            return Err(UNKNOWN);
         };
         let start = address.offset(&self.registers.gpr);
         let mut next = start.wrapping_add(first.bytes());

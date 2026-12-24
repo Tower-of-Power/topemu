@@ -48,7 +48,7 @@
 
 use top_x86::{AF, CF, OF, Width, logic, shift, sub, szp};
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Execution, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
@@ -89,7 +89,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::Two, 0xa4 | 0xa5 | 0xac | 0xad) => self.double_shift(opcode)?,
             (Map::Two, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => self.bit_test(opcode)?,
             (Map::Two, 0xbc | 0xbd) => self.bit_scan(opcode == 0xbd)?,
-            _ => return Err(Exit::Missing),
+            _ => return Err(UNKNOWN),
         }
         self.advance();
         Ok(())
@@ -183,7 +183,7 @@ impl<B: Bus> Execution<'_, '_, B> {
         let field = self.field();
         let operation = match opcode {
             0xba if field >= 4 => field - 4,
-            0xba => return Err(Exit::Missing),
+            0xba => return Err(UNKNOWN),
             _ => (opcode >> 3) & 3,
         };
         let intent = if operation == 0 {

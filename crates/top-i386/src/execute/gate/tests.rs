@@ -5,8 +5,8 @@ use crate::exception::Outcome;
 use crate::execute::bench::{
     Bench, CODE, DATA, NEW_SP, NEW_STACK, STACK, START, TABLE_LIMIT, TSS, at,
 };
-use crate::regs::{IOPL, VM};
-use top_x86::CF;
+use crate::regs::{IOPL, Segment, VIRTUAL_ACCESS};
+use top_x86::{CF, OF};
 
 /// Table entries of the tests, without `RPL`.
 const TARGET: u16 = 0x20;
@@ -559,34 +559,214 @@ fn a_frame_wraps_between_slots() {
 
 #[test]
 fn what_is_still_missing_changes_nothing() {
-    let missing = |mut m: Machine| {
+    let missing = |mut m: Machine, feature| {
         let before = m.b.r;
         let memory = m.b.ram.bytes.clone();
-        assert_eq!(m.step(), Event::Missing);
+        assert_eq!(m.step(), Event::Missing(feature));
         assert_eq!(m.b.r, before);
         assert_eq!(m.b.ram.bytes, memory);
     };
     // A task gate.
     let mut m = Machine::new(&[0xcd, LINE], 0);
     m.gate(LINE, 0x85);
-    missing(m);
+    missing(m, Feature::TaskSwitch);
     // The same for the fault of POPA, which has loaded registers.
     let mut m = Machine::new(&[0x61], 0);
     m.gate(12, 0x85);
     m.b.r.gpr[gpr::ESP] = 0xfff1;
     m.b.r.gpr[gpr::EDI] = 0x7777;
-    missing(m);
-    // A return to another task, and one to virtual 8086 mode.
+    missing(m, Feature::TaskSwitch);
+    // A return to another task.
     let mut m = Machine::new(&[0xcf], 0);
     m.b.r.eflags |= NT;
-    missing(m);
-    let mut m = Machine::new(&[0x66, 0xcf], 0);
-    m.b.poke(STACK, 0x1008, VM, Width::Dword);
-    missing(m);
-    // Virtual 8086 mode itself. The request stays on its line.
-    let mut m = Machine::new(&[0xcd, LINE], 3);
-    m.b.r.eflags |= VM | IOPL | IF;
-    m.b.r.load_real(Seg::Ds, DATA);
-    m.line = true;
-    missing(m);
+    missing(m, Feature::TaskSwitch);
+    // Debug and test registers.
+    for (opcode, feature) in [
+        (0x21, Feature::DebugRegisters),
+        (0x23, Feature::DebugRegisters),
+        (0x24, Feature::TestRegisters),
+        (0x26, Feature::TestRegisters),
+    ] {
+        missing(Machine::new(&[0x0f, opcode, 0xf8], 0), feature);
+    }
+}
+
+/// A program in virtual 8086 mode, with a stack for level 0 and different
+/// values in all segment registers.
+fn virtual_machine(code: &[u8], flags: u32) -> Machine {
+    let mut m = Machine::new(code, 3);
+    m.b.task_stack(true, 0, INNER);
+    m.b.poke(0, TSS + 4, 0x1234_0000 | NEW_SP, Width::Dword);
+    m.b.r.eflags |= VM | flags;
+    m.b.r.gpr[gpr::ESP] = 0xabcd_1000;
+    for (seg, selector) in [
+        (Seg::Cs, CODE),
+        (Seg::Ss, STACK),
+        (Seg::Ds, DATA),
+        (Seg::Es, 0x0c01),
+        (Seg::Fs, 0x0c02),
+        (Seg::Gs, 0x0c03),
+    ] {
+        m.b.r.seg[seg as usize] = Segment::real(selector, VIRTUAL_ACCESS);
+    }
+    m
+}
+
+#[test]
+fn out_of_virtual_8086_mode_and_back() {
+    for (code, line, vector, next, error) in CAUSES {
+        for kind in [INTERRUPT32, TRAP32] {
+            let mut m = virtual_machine(code, IF | TF | NT | CF | IOPL);
+            m.line = line;
+            m.gate(vector, at(3, kind));
+            let before = m.b.r;
+            m.enters(vector);
+            m.line = false;
+
+            let r = m.b.r;
+            assert_eq!((r.mode(), r.level, r.eip), (Mode::Protected, 0, HANDLER));
+            assert_eq!(r.seg[Seg::Cs as usize].selector, TARGET);
+            assert_eq!(r.seg[Seg::Ss as usize].selector, INNER);
+            for seg in [Seg::Es, Seg::Ds, Seg::Fs, Seg::Gs] {
+                let segment = r.seg[seg as usize];
+                assert_eq!((segment.selector, segment.access), (0, 0));
+            }
+            let kept = if kind == TRAP32 { IF } else { 0 };
+            assert_eq!(r.eflags, before.eflags & !(IF | TF | NT | VM) | kept);
+
+            let skip = u32::from(error.is_some());
+            if let Some(error) = error {
+                assert_eq!(m.slot(0, true), error);
+            }
+            let restart = if matches!(vector, 6 | 13) { RF } else { 0 };
+            let frame = [
+                next,
+                CODE.into(),
+                before.eflags | restart,
+                0xabcd_1000,
+                STACK.into(),
+                0x0c01,
+                DATA.into(),
+                0x0c02,
+                0x0c03,
+            ];
+            for (index, value) in (skip..).zip(frame) {
+                assert_eq!(m.slot(index, true), value, "slot {index}");
+            }
+            // A 16-bit stack; the upper half is that of the task too.
+            let pointer = 0x1234_0000 | (NEW_SP - 4 * (9 + skip));
+            assert_eq!(r.gpr[gpr::ESP], pointer);
+
+            m.b.r.gpr[gpr::ESP] += 4 * skip;
+            assert_eq!(m.step(), Event::Instruction);
+            let mut expected = before;
+            expected.eip = next;
+            expected.eflags |= restart;
+            assert_eq!(m.b.r, expected);
+        }
+    }
+}
+
+#[test]
+fn a_target_out_of_virtual_8086_mode_is_plain_code_of_level_0() {
+    let machine = |access| {
+        let mut m = virtual_machine(&[0xcd, LINE], IOPL);
+        m.gate(LINE, at(3, INTERRUPT32));
+        m.b.segment(TARGET, 0x1000, 0x0fff, access);
+        m
+    };
+    let code = TARGET;
+    for access in [
+        CONFORMING,
+        at(3, CONFORMING),
+        at(1, CODE_SEGMENT),
+        at(3, CODE_SEGMENT),
+        0x92,
+    ] {
+        let fault = |code| Fault {
+            exception: Exception::GeneralProtection,
+            code,
+        };
+        assert_eq!(refused(machine(access), false), fault(code));
+        assert_eq!(refused(machine(access), true), fault(code | 1));
+    }
+    let absent = Fault {
+        exception: Exception::NotPresent,
+        code,
+    };
+    assert_eq!(refused(machine(CODE_SEGMENT & 0x7f), false), absent);
+}
+
+#[test]
+fn the_stack_out_of_virtual_8086_mode_holds_the_whole_frame() {
+    for (room, fits) in [(36, true), (35, false), (32, false)] {
+        let mut m = virtual_machine(&[0xcd, LINE], IOPL);
+        m.gate(LINE, at(3, INTERRUPT32));
+        // An expand-down segment: the last bytes above its limit are the room.
+        m.b.segment(INNER, NEW_STACK, (NEW_SP - 1 - room) as u16, 0x96);
+        if fits {
+            m.enters(LINE);
+        } else {
+            let fault = refused(m, false);
+            assert_eq!(fault, Fault::new(Exception::Stack));
+        }
+    }
+}
+
+#[test]
+fn a_16_bit_gate_out_of_virtual_8086_mode() {
+    let mut m = virtual_machine(&[0xcd, LINE], IOPL);
+    m.gate(LINE, at(3, INTERRUPT16));
+    m.enters(LINE);
+    let frame = [
+        START + 2,
+        CODE.into(),
+        IOPL | 2,
+        0x1000,
+        STACK.into(),
+        0x0c01,
+        DATA.into(),
+        0x0c02,
+        0x0c03,
+    ];
+    for (index, value) in (0..).zip(frame) {
+        assert_eq!(m.slot(index, false), value);
+    }
+    assert_eq!(m.b.r.mode(), Mode::Protected);
+    assert_eq!(m.b.r.seg[Seg::Ds as usize].selector, 0);
+}
+
+#[test]
+fn software_interrupts_in_virtual_8086_mode() {
+    // INT n without IOPL 3 becomes exception 13, whatever its own gate allows.
+    for iopl in 0..=3 {
+        let mut m = virtual_machine(&[0xcd, LINE], iopl << 12);
+        m.gate(LINE, at(3, INTERRUPT32));
+        m.gate(13, INTERRUPT32);
+        if iopl == 3 {
+            m.enters(LINE);
+            assert_eq!(m.slot(0, true), START + 2);
+        } else {
+            m.enters(13);
+            assert_eq!((m.slot(0, true), m.slot(1, true)), (0, START));
+        }
+    }
+    // The others do not look at IOPL: INT 3, INTO, BOUND, F1h.
+    for (code, vector) in [
+        (&[0xcc][..], 3),
+        (&[0xce], 4),
+        (&[0x62, 0x06, 0x00, 0x00], 5),
+        (&[0xf1], 1),
+    ] {
+        let mut m = virtual_machine(code, OF);
+        m.b.r.gpr[gpr::EAX] = 5;
+        m.gate(vector, at(3, INTERRUPT32));
+        m.enters(vector);
+    }
+    // The level of a gate counts as for any program of level 3.
+    let mut m = virtual_machine(&[0xcd, LINE], IOPL);
+    m.gate(LINE, INTERRUPT32);
+    m.gate(13, INTERRUPT32);
+    m.enters(13);
+    assert_eq!(m.slot(0, true), u32::from(LINE) * 8 + 2);
 }
