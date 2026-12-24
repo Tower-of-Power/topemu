@@ -110,6 +110,9 @@
 
 extern crate alloc;
 
+/// Machine tag in saved states (ADR-0052 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"GCOM";
+
 pub mod board;
 pub mod cartridge;
 pub mod input;

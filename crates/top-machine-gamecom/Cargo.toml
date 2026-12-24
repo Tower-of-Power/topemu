@@ -11,10 +11,14 @@ description = "Tiger Game.com machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core", default-features = false }
 top-gamecom = { path = "../top-gamecom" }
+top-sm85 = { path = "../top-sm85" }
 top-sm8521 = { path = "../top-sm8521" }
+top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-gamecom", "top-sm8521"]
+deps = ["top-core", "top-gamecom", "top-sm85", "top-sm8521"]

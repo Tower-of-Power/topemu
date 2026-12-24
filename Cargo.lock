@@ -4005,8 +4005,12 @@ dependencies = [
 name = "top-machine-gamecom"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-gamecom",
+ "top-sm85",
  "top-sm8521",
+ "top-state",
  "top-time",
 ]
 
@@ -4828,6 +4832,7 @@ dependencies = [
  "top-core",
  "top-machine-a8",
  "top-machine-coleco",
+ "top-machine-gamecom",
  "top-machine-odyssey2",
  "top-machine-tdo",
  "top-state",

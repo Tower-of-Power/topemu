@@ -29,7 +29,7 @@ pub const WIDE_LINE: u8 = 0x20;
 pub const BLANK: u8 = 0x80;
 
 /// The control register, the two timing registers and the beam.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct LcdControl {
     /// Display on, page and grey-scale select.
     #[id(1)]
@@ -46,6 +46,17 @@ pub struct LcdControl {
     /// Main-oscillator periods since the line started.
     #[id(5)]
     phase: u32,
+}
+
+impl LcdControl {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        horizontal: 0,
+        vertical: 0,
+        line: 0,
+        phase: 0,
+    };
 }
 
 impl LcdControl {
@@ -68,6 +79,13 @@ impl LcdControl {
         } else {
             levels.map(|level| 4 - level)
         }
+    }
+
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) const fn is_valid(&self) -> bool {
+        self.vertical & BLANK == 0
+            && self.line < self.lines() + self.blank_lines()
+            && self.phase < self.line_ticks()
     }
 
     /// Bytes of a line in video RAM.
@@ -187,11 +205,11 @@ impl LcdControl {
 
     /// Draw one picture column, top to bottom, as grey levels.
     ///
-    /// A column is 40 bytes and the top pixel of each four is in bits
+    /// `video_ram` is all [`VIDEO_RAM_LEN`] bytes. A column is 40 bytes and the top pixel of each four is in bits
     /// 7..6. With the display off the reference \[4] fills the darkest
     /// level.
     #[must_use]
-    pub fn column(self, video_ram: &[u8; VIDEO_RAM_LEN], column: usize) -> [u8; ROWS] {
+    pub fn column(self, video_ram: &[u8], column: usize) -> [u8; ROWS] {
         if self.control & DISPLAY_ON == 0 || column >= COLUMNS {
             return [4; ROWS];
         }
