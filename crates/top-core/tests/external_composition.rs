@@ -1774,7 +1774,7 @@ impl<W: Workers> Workers for Counted<W> {
     }
 }
 
-fn banded_picture<X: Exec>(exec: &mut X) -> Vec<u8> {
+fn banded_picture<X: Exec<Obs = Silent>>(exec: &mut X) -> Vec<u8> {
     let machine = Machine {
         scalars: Scalars {
             value: 0,

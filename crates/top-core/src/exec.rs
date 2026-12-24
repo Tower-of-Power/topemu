@@ -603,6 +603,7 @@ impl<'a, X: Exec> Exec for WithWorkers<'a, X> {
         self.workers
     }
     #[cfg(test)]
+    #[allow(private_interfaces)]
     fn path_hit(&self, path: SchedulerPath) {
         self.exec.path_hit(path);
     }
