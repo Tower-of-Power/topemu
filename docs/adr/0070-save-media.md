@@ -15,7 +15,7 @@
   [ADR-0066](0066-content-identity-and-media-list.md) §2.7, §2.9 and §2.13; the
   gaps dc G9, gamecom 2, ngage 4, psx KG7, wswan 4, marty 3 and 4 in
   `docs/research/<system>/plan.md`
-- Amends: ADR-0064 §2.3 and §2.5 (one field, and the `save` argument of
+- Amends: ADR-0064 §2.5 (the save functions of `FamilyRuntime` and
   `FamilyStart`), ADR-0066 §2.13 F6 (the event for a change of floppy, §2.4
   here), ADR-0042 §2.4 (the seat's `media` digest and `options` digest, §2.11
   here), decision D11 and gap KG7 of the
@@ -140,22 +140,32 @@ pub enum ClockPart {
 }
 ```
 
-`FamilyDecl` (ADR-0064 §2.3) gets `saves: &'static [SaveDecl]`, empty in `BASE`.
-What needs code goes in `FamilyRuntime`:
+The list, and what needs code, are functions of `FamilyRuntime` (ADR-0064 §2.5).
+Each has a default, so a family without saves writes none of them:
 
 ```rust
+/// The save media the family's machines can have. The saves page reads it while
+/// no machine runs, as the controls page reads `ports()`.
+fn saves(&self) -> &'static [SaveDecl] { &[] }
 /// Which physical console these settings describe: "swan", "eu-pal".
-fn console(&self, config: &Config, key: &str) -> &'static str;
-/// The first image of a `Generated` medium. A pure function.
+fn console(&self, _config: &Config, _key: &str) -> &'static str { "" }
+/// The first image of a medium. A pure function. The default is the image of
+/// `Fill`; a family with a `Generated` medium writes its own.
 fn first_image(&self, decl: &SaveDecl, console: &str, config: &Config) -> Vec<u8>;
-/// The file of another program as an image of `decl`, and back.
+/// The file of another program as an image of `decl`. The default refuses.
 fn import(&self, decl: &SaveDecl, file: &[u8]) -> Result<Vec<u8>, SaveRefusal>;
+/// An image as a file for other programs. The default is the image itself.
+fn export(&self, decl: &SaveDecl, image: &[u8]) -> Vec<u8>;
 ```
 
-`FamilyStart::spawn` takes a `SaveFolder` instead of `save: Option<PathBuf>`, and
-the start answers which media it has:
+`FamilyStart::spawn` takes `save: Option<SaveFolder>` instead of
+`Option<PathBuf>`; `None` is a start without files (§2.10). The start answers which
+media it has:
 
 ```rust
+// FamilyStart
+fn saves(&self) -> Vec<SaveId>;
+
 /// One medium of one start.
 pub struct SaveId {
     pub console: u8,        // 0; a later console of a fused link session
@@ -174,11 +184,15 @@ pub struct SaveId {
   is the console. *Can you put it in your pocket alone?* Then it is a unit.
 - **S3.** The list is static and says what can exist. The start resolves it: a
   cartridge without a battery gives no medium, and no file.
+- **S4.** One shared test function, `check_saves`, runs over every family's list, as
+  `check_ports` does for controls: unique keys, the allowed characters, and at most
+  one row for each role whose file name has no key (§2.3).
 
 *Rejected:* a third and fourth variant of `SaveStoreId`. It fixes the WonderSwan
 and leaves the same work for the next six families. *Rejected:* the machine crate
 declares its media. A page that lists saves is open while no machine exists, and
-the machine must not know files.
+the machine must not know files. *Rejected:* a field of `FamilyDecl`. That type is
+in `top-families`, which depends on no crate of the workspace.
 
 ### 2.3 The three owners and their files
 
@@ -482,6 +496,9 @@ impossible, and so would two machines with one game on a bench.
   compared with the same mask.
 - **C8.** A clock with its own battery and no memory is a medium with an empty
   memory and only a clock part.
+- **C9.** A family declares its clocks beside its saves, in `FamilyRuntime::clocks`
+  (ADR-0069). The two rows describe one chip from two sides, and the **role** ties
+  them: the clock row names the role (M1) of the medium that has its clock part.
 
 ### 2.9 First image and factory reset
 
@@ -508,8 +525,8 @@ impossible, and so would two machines with one game on a bench.
 
 ### 2.10 Writing, backups, export and import
 
-A start without a `SaveFolder` (the headless runner, tests, benchmarks) gives every
-medium its first image and opens no file and no lock.
+A start without a `SaveFolder` (`None`: the headless runner, tests, benchmarks)
+gives every medium its first image and opens no file and no lock.
 
 ```rust
 // top-session. One for a session, whatever the number of media.
@@ -679,7 +696,7 @@ Each step is one pull request.
 | # | Step | Touches | Proof |
 | --- | --- | --- | --- |
 | 1 | Pin what exists: for each row of §3.2 the file names, from synthetic content, and one file of each format read back | tests in `top-app` and `top-runtime` | the vectors pass on the code as it is; later steps do not edit them |
-| 2 | `SaveDecl`, `SaveId` with `validate()`; the names of §2.3 | `top-host-api`, `top-runtime` | vectors for each owner; keys and slugs checked; no new name equals a row of step 1 |
+| 2 | `SaveDecl`, `SaveId` with `validate()`; `check_saves`; the names of §2.3 | `top-host-api`, `top-runtime` | vectors for each owner; keys and slugs checked; no new name equals a row of step 1 |
 | 3 | `SaveSet` | `top-session` | failed write offered again; a prediction is never offered; retained and foreign load; keep; ten media in one set |
 | 4 | The one writer: lock, compare, replace, backup, and the driver's list beside the old fields | `top-runtime` | a taken lock detaches; a replaced file is left; a crash between backup and rename loses nothing; limits of ten and three |
 | **5** | **WonderSwan: console EEPROM and cartridge** (its thread). With the clock part when ADR-0069 has its type | family files | two games of one model see one EEPROM; two models see two; save, close, start |
@@ -696,6 +713,10 @@ Each step is one pull request.
 Steps 4, 6, 7, 11, 13 and 14 touch `driver.rs`, `io_worker.rs` or a desktop file.
 Each asks the guardian for its turn before the final rebase.
 
+`spawn` is a method of a trait only from step 7 of ADR-0064 on. If a step here needs
+`saves()` earlier, it adds the function to the trait that step 4a of ADR-0065 makes,
+and step 7 of ADR-0064 takes over the new parameter of `spawn`.
+
 M5 changes the digests of seats that give a manifest, so bench files of those
 families stop loading once. ADR-0069 M2 changes one of the same digests; the two
 changes go in one pull request if both are ready.
@@ -707,7 +728,7 @@ memory.
 
 ## 5. Consequences
 
-- **Easier.** A family writes a list and two functions. The driver, the worker and
+- **Easier.** A family writes a list and only the functions it needs. The driver, the worker and
   `RuntimeSession` stop growing.
 - **Savestates.** No layout of an existing family changes. A family with cards has
   the 32 bytes of T2; for the PlayStation, whose states no release has written, it
