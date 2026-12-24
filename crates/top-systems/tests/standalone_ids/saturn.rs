@@ -75,6 +75,18 @@ fn saturn_tables_identities_and_files() {
     });
     assert_eq!(
         (Machine::resource_table().fingerprint(), ids),
-        (0, [(0, 0), (0, 0)])
+        (
+            0xb2d4_7ae9_8826_509a,
+            [
+                (
+                    0xb62c_34db_8967_ada1_d085_3f0d_08b2_f7ff,
+                    0xa8f0_fde8_56b2_64d2
+                ),
+                (
+                    0xb92e_f931_83a0_8cf8_da6c_a5ed_8eed_8db7,
+                    0xdd37_325c_ea06_9dab
+                )
+            ]
+        )
     );
 }
