@@ -3596,6 +3596,8 @@ version = "0.1.0"
 dependencies = [
  "top-aica",
  "top-arm",
+ "top-disc",
+ "top-gdrom",
  "top-holly",
  "top-pvr2",
  "top-state",
