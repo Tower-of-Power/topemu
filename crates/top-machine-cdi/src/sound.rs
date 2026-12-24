@@ -228,9 +228,9 @@ impl Sound {
 
     fn start(&mut self, pairs: &[[i16; 2]]) {
         let mut bytes = [0; MAX_FRAMES * PAIR];
-        for (cell, [left, right]) in bytes.as_chunks_mut::<PAIR>().0.iter_mut().zip(pairs) {
+        for (cell, [left, right]) in bytes.chunks_exact_mut(PAIR).zip(pairs) {
             let ([a, b], [c, d]) = (left.to_le_bytes(), right.to_le_bytes());
-            *cell = [a, b, c, d];
+            cell.copy_from_slice(&[a, b, c, d]);
         }
         let stored = self.samples.write(0, &bytes[..pairs.len() * PAIR]);
         debug_assert!(stored);
@@ -253,8 +253,11 @@ impl Sound {
     /// play.
     pub(crate) fn start_disc(&mut self, raw: &[u8; DISC_FRAMES * PAIR], emphasis: bool) {
         let mut pairs = [[0; 2]; DISC_FRAMES];
-        for (pair, &[a, b, c, d]) in pairs.iter_mut().zip(raw.as_chunks::<PAIR>().0) {
-            *pair = [i16::from_be_bytes([a, b]), i16::from_be_bytes([c, d])];
+        for (pair, cell) in pairs.iter_mut().zip(raw.chunks_exact(PAIR)) {
+            *pair = [
+                i16::from_be_bytes([cell[0], cell[1]]),
+                i16::from_be_bytes([cell[2], cell[3]]),
+            ];
         }
         self.start(&pairs);
         self.state.disc = true;
