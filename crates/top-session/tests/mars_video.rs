@@ -514,14 +514,18 @@ fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
 
 #[test]
 fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
-    use top_host_api::{StateContext, StateError, StateSource, StepUnit};
+    use top_host_api::{Rule, RuleSelector, StateContext, StateError, StateSource};
 
     let mut session = unqualified_field();
-    // The 68000 is in STOP by now. The SH-2s loop around SLEEP.
-    let master = top_session::SH_MASTER;
-    let probe = session.probe().unwrap();
-    probe.step(StepUnit::Instruction { master }).unwrap();
+    // The 68000 is in STOP by now. The SH-2s sleep at $08, where a step stays
+    // pending (ADR-0013), so a breakpoint makes the stop.
+    let rule = Rule {
+        source: top_session::SH_MASTER,
+        selector: RuleSelector::Instruction { pc: 0x08 },
+    };
+    let id = session.probe().unwrap().set_rule(rule).unwrap();
     assert!(matches!(run_field(&mut session), RunOutcome::Stopped(_)));
+    session.probe().unwrap().clear_rule(id).unwrap();
     assert!(!session.slot_ready());
     assert_eq!(session.save_slot("inside"), Err(StateError::Invalid));
     assert!(session.capture_rewind().unwrap().is_none());
@@ -614,15 +618,20 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
         }
         panic!("the SH-2 never left its delay");
     };
-    let (_, short, _) = reach_loop(SHORT);
+    let (mut settled, short, _) = reach_loop(SHORT);
     let (_, long, _) = reach_loop(2 * SHORT);
     let per_thousand = long.cut.edge - short.cut.edge;
     assert!(per_thousand > 0);
+    // The boot changes the raster after the end of field 0 is promised, so
+    // only the end of field 1 has the phase of the later fields.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut settled), RunOutcome::FrameDone);
+    }
+    let field_1_end = settled.cut().edge;
 
     let mut tie = None;
-    // Field 0 holds the boot. Its picture has no digest to compare.
     'fields: for field in 2..10 {
-        let target = short.field_target.edge + field * FIELD;
+        let target = field_1_end + (field - 1) * FIELD;
         let near = target - 100 * SH_CLOCK;
         let delay = SHORT + (near - short.cut.edge) * SHORT / per_thousand;
         let (mut session, stop, fields) = reach_loop(delay);
