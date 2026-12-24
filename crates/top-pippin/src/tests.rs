@@ -104,7 +104,7 @@ fn a_larger_bank_has_fewer_aliases() {
 
 #[test]
 fn video_registers_hold_their_field_at_the_top() {
-    assert_eq!(first_pixel(0), 0);
+    assert_eq!((first_pixel(0), first_pixel(0x1000_0000)), (0, 32));
     assert_eq!(row_bytes(0x2800_0000), WIDTH);
     assert_eq!(row_bytes(0x5000_0000), 2 * WIDTH);
 }

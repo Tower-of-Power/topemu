@@ -483,6 +483,14 @@ commit = "82aa59be4a51fd1c891925433d8afe2f6477fb49"
 scope = "Pippin comparison"
 
 [[reference]]
+name = "mame-pippin"
+url = "https://github.com/mamedev/mame"
+commit = "43299ee947b34307404b8c726a19cefd1357d1ad"
+paths = ["src/mame/apple/pippin.cpp", "src/mame/apple/taos.*", "src/mame/apple/heathrow.*", "src/mame/apple/bandit.*", "src/mame/apple/athensprime.*", "src/mame/apple/awacs_macrisc.*", "src/mame/apple/dbdma.*", "src/mame/apple/mesh.*", "src/mame/apple/cuda.*"]
+scope = "Pippin"
+note = "The driver and the chips it uses on this board."
+
+[[reference]]
 name = "qemu"
 url = "https://gitlab.com/qemu-project/qemu"
 commit = "096b0687e608d8b29fb16768af27c46bb4a44da1"

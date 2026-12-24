@@ -248,7 +248,8 @@ Where they differ:
 |---|---|---|---|
 | Controller of the CD-ROM drive | The second one, "MESH", which is in its list of the board's chips | The first one, 53C94 | MAME (U-5055) |
 | Flash storage | 128 KB at `0x40000000` | None | MAME (U-5080) |
-| Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | DingusPPC, because its scale is that of the row length (U-5043) |
+| Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | MAME (U-5043) |
+| Vertical sync pin of the video controller | 0 during vertical blank | 1 during vertical blank; its comment says active low | MAME (U-5023) |
 
 Anyone may read these sources to learn, implementers included, and no code is
 copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).

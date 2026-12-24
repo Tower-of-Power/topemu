@@ -37,11 +37,11 @@ impl Depth {
 }
 
 /// Byte offset of the first pixel, from the frame-buffer address register.
-/// The scale is that of the reference, which its own register list
-/// contradicts (U-5043).
+/// The scale is that of the reference: the top eight bits, in units of two
+/// bytes (U-5043).
 #[must_use]
 pub const fn first_pixel(register: u32) -> usize {
-    (register >> 20) as usize
+    (register >> 24) as usize * 2
 }
 
 /// Bytes from one stored line to the next, from the row length register.
