@@ -25,12 +25,15 @@
 //! | Bus error | not restartable | the long frame allows a rerun | [`frame`] |
 //! | Address space | 24-bit | 32-bit internal, 16 MB external; on-chip space at bits 31–30 = `10` in supervisor mode | [`map`] |
 //! | Interrupts | three encoded lines | decoded pins, latched inputs, programmable on-chip levels | [`interrupts`] |
-//! | On-chip devices | none | timer, UART, I²C, DMA, MMU | [`timer`], [`serial`], [`dma`] |
+//! | On-chip devices | none | timer, UART, I²C, DMA, MMU | [`timer`], [`serial`], [`i2c`], [`dma`], [`mmu`] |
 //!
 //! ## What this crate holds today
 //!
-//! The on-chip address decode and the on-chip register files with their
-//! documented side effects, all as saved state. [`frame`], [`timing`] and
+//! The on-chip address decode and the on-chip devices with their documented
+//! behaviour, all as saved state: the timers, the UART, the I²C interface as
+//! bus master, the DMA channels, the MMU and the interrupt controller. The
+//! machine lets time pass, performs the DMA cycles, and passes processor
+//! accesses through [`mmu::Mmu::translate`]. [`frame`], [`timing`] and
 //! [`decode`] state the processor differences as constants and pure
 //! functions; nothing executes them.
 //!
@@ -73,10 +76,8 @@
 //!    marks it privileged ([U-4602]).
 //! 4. **Status register.** The implemented bits are the MC68000's: trace,
 //!    supervisor, three mask bits and five condition codes.
-//! 5. **On-chip requests.** In [`Peripherals`] a device condition latches a
-//!    pending bit in the interrupt controller. Whether a condition that is
-//!    still true latches again after a pending reset is part of [U-4604];
-//!    here it does, at the next refresh.
+//! 5. **On-chip requests.** A device event latches a pending bit in the
+//!    interrupt controller; the rules are in [`interrupts`] quirk 5.
 //!
 //! ## Known unknowns
 //!
@@ -86,8 +87,12 @@
 //! - [U-4603]: gaps in the time table.
 //! - [U-4604]: spurious interrupt on a level change.
 //! - [U-4606]: UART external clock source on CD-i boards.
-//! - [U-4607]: I²C clock base.
 //! - [U-4608]: mirrors and holes of the on-chip space.
+//! - [U-4609]: UART enable codes and transmitter flags.
+//! - [U-4610]: DMA start rules.
+//! - [U-4611]: overflow flag of T1 and T2.
+//! - [U-4612]: I²C bus conditions.
+//! - [U-4613]: MMU length limit and status lifetime.
 //!
 //! ## References
 //!
@@ -102,8 +107,12 @@
 //! [U-4603]: ../../../docs/unknowns/U-4603-cdi-scc68070-timing-table-gaps.md
 //! [U-4604]: ../../../docs/unknowns/U-4604-cdi-scc68070-spurious-interrupt.md
 //! [U-4606]: ../../../docs/unknowns/U-4606-cdi-scc68070-uart-external-clock.md
-//! [U-4607]: ../../../docs/unknowns/U-4607-cdi-scc68070-i2c-clock-base.md
 //! [U-4608]: ../../../docs/unknowns/U-4608-cdi-scc68070-on-chip-mirrors.md
+//! [U-4609]: ../../../docs/unknowns/U-4609-cdi-scc68070-uart-enable-codes.md
+//! [U-4610]: ../../../docs/unknowns/U-4610-cdi-scc68070-dma-start-rules.md
+//! [U-4611]: ../../../docs/unknowns/U-4611-cdi-scc68070-timer-overflow-flag.md
+//! [U-4612]: ../../../docs/unknowns/U-4612-cdi-scc68070-i2c-conditions.md
+//! [U-4613]: ../../../docs/unknowns/U-4613-cdi-scc68070-mmu-length.md
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -111,19 +120,25 @@
 pub mod decode;
 pub mod dma;
 pub mod frame;
+pub mod i2c;
 pub mod interrupts;
 pub mod map;
+pub mod mmu;
 pub mod serial;
 pub mod timer;
 pub mod timing;
 
 #[cfg(test)]
+mod device_tests;
+#[cfg(test)]
 mod tests;
 
-use dma::{DmaChannel, Mmu};
-use interrupts::{Interrupts, PriorityRegister, Source};
+use dma::{BusSide, DmaChannel};
+use i2c::{I2c, I2cBus};
+use interrupts::{Interrupts, Origin, PriorityRegister, Source};
 use map::{Register, TimerRegister};
-use serial::{I2c, Uart};
+use mmu::Mmu;
+use serial::{Character, Uart};
 use timer::Timer;
 use top_state::pod_struct;
 
@@ -326,40 +341,86 @@ impl Peripherals {
     }
 
     /// One timer tick (every 96 processor clocks).
-    pub fn tick_timer(&mut self) {
-        self.timer.tick();
+    pub const fn tick_timer(&mut self) {
+        if self.timer.tick() {
+            self.interrupts.request(Source::Timer);
+        }
+    }
+
+    /// The pin of T1 (`timer` 1) or T2 (2) has this level now.
+    pub const fn timer_input(&mut self, timer: u8, level: bool) {
+        if self.timer.input(timer, level) {
+            self.interrupts.request(Source::Timer);
+        }
+    }
+
+    /// Lets `processor_clocks` pass for the serial ports, with
+    /// `external_clocks` edges of the UART clock pin. `sent` takes each
+    /// character that leaves the UART.
+    pub fn advance_serial(
+        &mut self,
+        processor_clocks: u32,
+        external_clocks: u32,
+        bus: &mut impl I2cBus,
+        sent: impl FnMut(Character),
+    ) {
+        self.uart.advance(processor_clocks, external_clocks, sent);
+        self.i2c.advance(processor_clocks, bus);
         self.refresh_requests();
     }
 
-    /// Latches the pending bit of every device whose condition is true
-    /// (quirk 5).
-    pub fn refresh_requests(&mut self) {
-        if self.timer.interrupt() {
-            self.interrupts.request(Source::Timer);
-        }
-        if self.i2c.interrupt() {
-            self.interrupts.request(Source::I2c);
-        }
-        if self.uart.receiver_ready() {
-            self.interrupts.request(Source::UartReceive);
-        }
-        if self.uart.transmitter_ready() {
-            self.interrupts.request(Source::UartTransmit);
-        }
-        if self.dma[0].interrupt() {
-            self.interrupts.request(Source::Dma1);
-        }
-        if self.dma[1].interrupt() {
-            self.interrupts.request(Source::Dma2);
-        }
+    /// A character has arrived at the UART; returns the one it echoes.
+    pub const fn receive_character(&mut self, character: Character) -> Option<Character> {
+        let echo = self.uart.receive(character);
+        self.refresh_requests();
+        echo
     }
 
-    /// The on-chip request the processor would take next: level and source.
-    /// The caller compares the level with the interrupt mask and with the
-    /// external pins, which win inside one level.
+    /// The bus owner moved the operand of DMA channel `channel` (0 or 1).
+    /// See [`DmaChannel::complete`].
+    pub const fn dma_complete(&mut self, channel: u8, device_done: bool) -> bool {
+        let channel = channel & 1;
+        let exhausted = self.dma[channel as usize].complete(channel, device_done);
+        self.refresh_requests();
+        exhausted
+    }
+
+    /// The operand of DMA channel `channel` met a bus error.
+    pub const fn dma_bus_error(&mut self, channel: u8, side: BusSide) {
+        self.dma[(channel & 1) as usize].bus_error(side);
+        self.refresh_requests();
+    }
+
+    /// The processor took the interrupt of `source`.
+    pub const fn acknowledge(&mut self, source: Source) {
+        self.interrupts.acknowledge(source);
+    }
+
+    /// Follows the conditions that request by level (quirk 5). The timer
+    /// requests by event instead.
+    const fn refresh_requests(&mut self) {
+        let interrupts = &mut self.interrupts;
+        interrupts.follow(Source::I2c, self.i2c.interrupt());
+        interrupts.follow(Source::UartReceive, self.uart.receiver_ready());
+        interrupts.follow(Source::UartTransmit, self.uart.transmitter_ready());
+        interrupts.follow(Source::Dma1, self.dma[0].interrupt());
+        interrupts.follow(Source::Dma2, self.dma[1].interrupt());
+    }
+
+    /// The on-chip request with the highest level, and its source.
     #[must_use]
     pub fn pending_interrupt(&self) -> Option<(u8, Source)> {
-        self.interrupts
-            .highest([self.dma[0].interrupt_level(), self.dma[1].interrupt_level()])
+        self.interrupts.highest(self.dma_levels())
+    }
+
+    /// The request the processor sees, pins included. The caller compares
+    /// the level with the interrupt mask.
+    #[must_use]
+    pub fn interrupt_request(&self) -> Option<(u8, Origin)> {
+        self.interrupts.request_for(self.dma_levels())
+    }
+
+    const fn dma_levels(&self) -> [u8; 2] {
+        [self.dma[0].interrupt_level(), self.dma[1].interrupt_level()]
     }
 }
