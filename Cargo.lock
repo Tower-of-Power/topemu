@@ -4376,7 +4376,9 @@ name = "top-n64"
 version = "0.1.0"
 dependencies = [
  "top-rdp",
+ "top-rsp",
  "top-state",
+ "top-vr4300",
 ]
 
 [[package]]

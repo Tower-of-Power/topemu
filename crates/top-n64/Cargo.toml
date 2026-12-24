@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 top-rdp = { path = "../top-rdp" }
+top-rsp = { path = "../top-rsp" }
 top-state = { path = "../top-state" }
+top-vr4300 = { path = "../top-vr4300" }
 
 [package.metadata.top-arch]
 layer = "family"

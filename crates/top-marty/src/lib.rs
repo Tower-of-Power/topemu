@@ -32,7 +32,7 @@
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
 //! | [`card`] | IC card slot: window, bank, status |
 //! | [`pad`] | pad ports, pads, mouse |
-//! | [`keyboard`] | keyboard controller, the line and the answers of the keyboard |
+//! | [`keyboard`] | keyboard controller, the keyboard: line, answers, keys, repeat |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -551,6 +551,24 @@
 //!     `consensus` \[3]\[4]; that `A1h` is long only right after `A0h`, and
 //!     that `0602h` turns the interrupt off, is `single-source (Geartowns)`.
 //!     Without a keyboard nothing arrives, `choice` (U-4757).
+//! 87. **Keys.** A key sends its flags, then its code. The flags are `A0h` for
+//!     a press, `B0h` for a release and `F0h` for a repeat, plus `08h` while
+//!     Control and `04h` while Shift is held after the event. The last key
+//!     pressed repeats until its release, first after 400 ms and then every
+//!     30 ms. Commands `A9h` to `ABh` make the delay 400, 500 or 300 ms, `ACh`
+//!     to `AEh` the time between repeats 50, 30 or 20 ms, and a reset on port
+//!     `0602h` goes back to the first values. Flags, times and the codes are
+//!     `consensus` \[3]\[4]. The FPGA core lacks 16 of the 117 keys, `=` and
+//!     `000` of the number pad and PF13 to PF20 among them, and a second `A1h`
+//!     in a row changes no time there: both `single-source (Geartowns)`.
+//!     Control, Shift and Alt do not repeat, a reset on port `0602h` ends the
+//!     repeat, and a press or a repeat needs room for the release of each key
+//!     held, `single-source (Geartowns)`. The keys held follow the answer to a
+//!     reset as far as there is that room, `choice` (U-4758).
+//! 88. **No serial port.** The computers have one at `0A00h` to `0A0Bh`, with
+//!     interrupt 2. The console has none, `consensus` \[3]\[4], so interrupt 2
+//!     stays low. The ports read `FFh` and writes do nothing,
+//!     `single-source (Geartowns)` (U-4759).
 //!
 //! # Known unknowns
 //!
@@ -590,6 +608,8 @@
 //! - U-4755: pauses and delays of the mouse, and its largest movement.
 //! - U-4756: how the bytes of the keyboard are paced.
 //! - U-4757: answers to a keyboard reset, also without a keyboard.
+//! - U-4758: a full queue, repeat of modifiers, keys held at a reset.
+//! - U-4759: what the ports of the missing serial port read.
 //!
 //! # References
 //!
@@ -629,7 +649,8 @@
 //!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
 //!    `rtl/gatearray/towns_vram_ctrl.sv`,
 //!    `rtl/mainboard/towns_iccard.sv`,
-//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`.
+//!    `rtl/mainboard/towns_padport.sv`, `rtl/mainboard/towns_keyboard.sv`,
+//!    `rtl/mainboard/towns_rs232.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
