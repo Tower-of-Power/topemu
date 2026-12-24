@@ -31,7 +31,7 @@
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
 //! | [`card`] | IC card slot: window, bank, status |
-//! | [`pad`] | pad ports, pads |
+//! | [`pad`] | pad ports, pads, mouse |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -526,6 +526,15 @@
 //!     while the common line is one. `consensus` \[3]\[4]. With it bit 7 reads
 //!     one, and A and B do not depend on the trigger outputs,
 //!     `single-source (Geartowns)` (U-4754).
+//! 84. **Mouse.** Each edge of the common line puts the next four bits of a
+//!     report on the data lines: X high, X low, Y high, Y low. The counts are
+//!     signed, right and down negative, and a pause of more than 150 µs starts
+//!     a new report, `official` \[1, section 10]. The buttons are on the
+//!     trigger lines, and a report takes the movement at its first edge,
+//!     `consensus` \[3]\[4]. The 150 µs are for the third edge; the others
+//!     allow 1 ms. A report has at most 127 counts each way, and what is over
+//!     goes into later reports. The lines change at once. A reset of the board
+//!     clears the movement. `single-source (Geartowns)` (U-4755).
 //!
 //! # Known unknowns
 //!
@@ -562,6 +571,7 @@
 //! - U-4752: the de-emphasis of CD audio.
 //! - U-4753: battery, ready and attribute memory of an IC card.
 //! - U-4754: bit 7 and the trigger lines with a six-button pad.
+//! - U-4755: pauses and delays of the mouse, and its largest movement.
 //!
 //! # References
 //!
