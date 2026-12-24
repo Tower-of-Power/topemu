@@ -27,6 +27,7 @@
 //! The clocks count bus cycles only; instruction clocks have their own ticket.
 
 mod bits;
+mod coprocessor;
 mod data;
 mod events;
 mod flow;
@@ -203,6 +204,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             }
             // ARPL, descriptor tables, control registers, CLTS.
             (Map::One, 0x63) | (Map::Two, 0x00..=0x03 | 0x06 | 0x20 | 0x22) => self.system(),
+            // WAIT and the coprocessor escapes.
+            (Map::One, 0x9b | 0xd8..=0xdf) => self.coprocessor(),
             // The rest moves data or computes; it reports what it lacks.
             _ => self.data(),
         }

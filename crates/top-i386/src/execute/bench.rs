@@ -33,6 +33,8 @@ pub struct Ram {
     pub kept: bool,
     /// The part of `accesses` that ran while it refused one.
     pub kept_accesses: usize,
+    /// Answer at the operand port of the coprocessor.
+    pub operand_port: u16,
     /// Vector that the interrupt controller gives.
     pub vector: u16,
     /// Interrupt acknowledge cycles so far.
@@ -74,6 +76,12 @@ impl Bus for Ram {
 
     fn port_in(&mut self, port: u32, word: bool, _: u32) -> Reply {
         self.count(true);
+        if port == 0x0080_00fc {
+            return Reply {
+                value: self.operand_port,
+                wait: 0,
+            };
+        }
         let at = port as usize;
         let high = if word { self.ports[at + 1] } else { 0xee };
         Reply {
@@ -128,6 +136,7 @@ impl Bench {
             ram: Ram {
                 bytes: vec![0; 0x2_0000],
                 ports: vec![0; 0x1_0000],
+                operand_port: 0,
                 accesses: 0,
                 holds: 0,
                 kept: false,

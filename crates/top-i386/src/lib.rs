@@ -454,6 +454,7 @@
 //! - U-4725, U-4726 and U-4727 cover multiply clocks, exception entry
 //!   clocks and the counts missing from the data sheet.
 //! - U-4729 covers the open bits of the system register instructions.
+//! - U-4730 covers coprocessor escapes with no coprocessor.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
