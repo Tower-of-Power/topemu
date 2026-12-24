@@ -356,7 +356,7 @@ fn a_medium_is_written_when_it_rests_and_at_the_latest_after_three_seconds() {
     media.poll(ms(499), &mut session, &events).unwrap();
     assert!(media.under_way.is_empty());
     media.poll(ms(500), &mut session, &events).unwrap();
-    assert!(media.under_way.contains(&EEPROM));
+    assert!(media.under_way.contains(&EEPROM.into()));
     assert_eq!(media.deadline(), None);
     media.settle(ms(500), &mut session, &events);
     assert_eq!(read(&dir.0, "a.sav"), [1; 4]);
@@ -370,7 +370,7 @@ fn a_medium_is_written_when_it_rests_and_at_the_latest_after_three_seconds() {
     }
     assert_eq!(media.deadline(), Some(ms(4000)));
     media.poll(ms(4000), &mut session, &events).unwrap();
-    assert!(media.under_way.contains(&EEPROM));
+    assert!(media.under_way.contains(&EEPROM.into()));
     // What comes back in time needs no write.
     media.settle(ms(4000), &mut session, &events);
     session.set.confirm(EEPROM, &[0; 4]);
@@ -403,7 +403,7 @@ fn a_failing_medium_is_tried_less_and_less_and_holds_up_no_other() {
     now += REST;
     for (times, pause) in (1..).zip([1, 2, 4, 8, 16, 32, 60, 60]) {
         media.poll(now, &mut session, &events).unwrap();
-        assert!(media.under_way.contains(&EEPROM), "{times}");
+        assert!(media.under_way.contains(&EEPROM.into()), "{times}");
         media.settle(now, &mut session, &events);
         assert_eq!((media.failures(), failed(&inbox)), (times, 1));
         media.poll(now, &mut session, &events).unwrap();
