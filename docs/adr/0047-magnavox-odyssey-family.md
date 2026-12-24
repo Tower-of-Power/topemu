@@ -171,17 +171,14 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- SPEED and CENTER on the screen (ADR-0065 step 4b) and the rifle on the
-  desktop. The twelve cards start from the library as built-in entries
-  (ADR-0066 §3.1), and the Controls page shows the ports that
-  `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
-  player gives them one
-- the light probe of the rifle in the front end (#3321, ADR-0065 step 7) and
-  the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
 - a sound output: the console has none
-- a Play profile, unless the speed census asks for one
+- a Play profile. The Exact profile costs little enough (ticket T20,
+  2026-12-24): 1.79 million host instructions for a field of card 1 with its
+  picture and 1.56 million without, 1.47 and 1.28 million for card 2, the same
+  within 1% in the free profile and on BK12. That is about 190 µs on a Ryzen 5
+  PRO 4650GE under load, 1% of a field
 
 ### 9. The session and its controls (added 2026-12-24, ticket T10)
 
@@ -217,6 +214,10 @@ accepts only the power switch.
   first. A trigger that is held over the power switch is not another shot.
   A shot counts from level 32,767 (U-4248), so the grey of the picture is not
   enough and a third of white in it is.
+- **On the desktop** the twelve cards start from the library as built-in entries
+  (ADR-0066 §3.1), cards 9 and 10 with the rifle. SPEED and CENTER are in the
+  Console controls window (ADR-0065 §11). A player's own image of a screen
+  sheet goes over the picture (ADR-0074).
 - **State of the rifle.** `ODRF` version 2 adds the trigger, the pump and the
   light. A file with version 1 loads with nobody at the rifle. The epoch stays
   1, because no other machine runs differently.
