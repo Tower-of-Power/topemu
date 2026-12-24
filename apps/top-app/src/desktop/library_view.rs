@@ -526,9 +526,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some((_, entry)) = self.library.built_in().iter().find(|(row, _)| *row == id) {
             // No file to read: the build knows the key.
             let title = self.bridge.locale().t(entry.name);
-            if let Some(key) = entry.key() {
-                self.settings_window.open_game(opener, key, title);
+            if let Some(system) = entry.system() {
+                self.listed_systems.insert(entry.key.clone(), system);
             }
+            self.settings_window
+                .open_game(opener, entry.key.clone(), title);
             return;
         }
         let Some(game) = self.library.game_of(id) else {

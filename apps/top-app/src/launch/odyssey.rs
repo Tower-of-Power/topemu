@@ -30,18 +30,66 @@ const GENERAL: &str = "general";
 
 /// The id of a card is permanent: the player's marks are stored under it.
 const CARDS: [(Card, BuiltInId, &str); 12] = [
-    (Card::Card1, BuiltInId::new("odyssey/card-1"), "game-odyssey-card-1"),
-    (Card::Card2, BuiltInId::new("odyssey/card-2"), "game-odyssey-card-2"),
-    (Card::Card3, BuiltInId::new("odyssey/card-3"), "game-odyssey-card-3"),
-    (Card::Card4, BuiltInId::new("odyssey/card-4"), "game-odyssey-card-4"),
-    (Card::Card5, BuiltInId::new("odyssey/card-5"), "game-odyssey-card-5"),
-    (Card::Card6, BuiltInId::new("odyssey/card-6"), "game-odyssey-card-6"),
-    (Card::Card7, BuiltInId::new("odyssey/card-7"), "game-odyssey-card-7"),
-    (Card::Card8, BuiltInId::new("odyssey/card-8"), "game-odyssey-card-8"),
-    (Card::Card9, BuiltInId::new("odyssey/card-9"), "game-odyssey-card-9"),
-    (Card::Card10, BuiltInId::new("odyssey/card-10"), "game-odyssey-card-10"),
-    (Card::Card11, BuiltInId::new("odyssey/card-11"), "game-odyssey-card-11"),
-    (Card::Card12, BuiltInId::new("odyssey/card-12"), "game-odyssey-card-12"),
+    (
+        Card::Card1,
+        BuiltInId::new("odyssey/card-1"),
+        "game-odyssey-card-1",
+    ),
+    (
+        Card::Card2,
+        BuiltInId::new("odyssey/card-2"),
+        "game-odyssey-card-2",
+    ),
+    (
+        Card::Card3,
+        BuiltInId::new("odyssey/card-3"),
+        "game-odyssey-card-3",
+    ),
+    (
+        Card::Card4,
+        BuiltInId::new("odyssey/card-4"),
+        "game-odyssey-card-4",
+    ),
+    (
+        Card::Card5,
+        BuiltInId::new("odyssey/card-5"),
+        "game-odyssey-card-5",
+    ),
+    (
+        Card::Card6,
+        BuiltInId::new("odyssey/card-6"),
+        "game-odyssey-card-6",
+    ),
+    (
+        Card::Card7,
+        BuiltInId::new("odyssey/card-7"),
+        "game-odyssey-card-7",
+    ),
+    (
+        Card::Card8,
+        BuiltInId::new("odyssey/card-8"),
+        "game-odyssey-card-8",
+    ),
+    (
+        Card::Card9,
+        BuiltInId::new("odyssey/card-9"),
+        "game-odyssey-card-9",
+    ),
+    (
+        Card::Card10,
+        BuiltInId::new("odyssey/card-10"),
+        "game-odyssey-card-10",
+    ),
+    (
+        Card::Card11,
+        BuiltInId::new("odyssey/card-11"),
+        "game-odyssey-card-11",
+    ),
+    (
+        Card::Card12,
+        BuiltInId::new("odyssey/card-12"),
+        "game-odyssey-card-12",
+    ),
 ];
 
 /// The titles this family has in the build.
@@ -52,14 +100,10 @@ pub(crate) fn entries() -> Vec<Entry> {
             id,
             name,
             content: rt::content(card),
+            key: rt::card_key(card),
             start: stage,
         })
         .collect()
-}
-
-/// The settings key of a title of the build, if it is one of these cards.
-pub(crate) fn entry_key(entry: &Entry) -> Option<String> {
-    card(entry).map(rt::card_key)
 }
 
 fn card(entry: &Entry) -> Option<Card> {
@@ -93,7 +137,10 @@ impl OdysseyStart {
             ..Console::default()
         };
         for option in [ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY] {
-            let own = config.game_options.get(key).and_then(|game| game.get(option));
+            let own = config
+                .game_options
+                .get(key)
+                .and_then(|game| game.get(option));
             if let Some(value) = own.or_else(|| config.options.get(option)) {
                 // A value this build does not know leaves the default.
                 odyssey_select(&mut console, option, value);
@@ -137,7 +184,7 @@ fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Re
         let problem = Problem::new("This version does not have this card.", entry.id.as_str());
         return Err(refuse(None, problem));
     };
-    let key = rt::card_key(card);
+    let key = entry.key.clone();
     let start = OdysseyStart::new(config, &key, card);
     // A trial start, so that a refusal leaves the running game alone.
     start.boot().map_err(|error| {
@@ -206,7 +253,7 @@ mod tests {
         for (number, entry) in (1..).zip(&entries) {
             assert_eq!(entry.id.as_str(), format!("odyssey/card-{number}"));
             assert_eq!(card(entry).unwrap().number(), number);
-            let key = entry_key(entry).unwrap();
+            let key = entry.key.clone();
             assert!(content_key::is_odyssey_card(&key), "{key}");
             let name = locale.t(entry.name);
             assert!(name.contains(&format!("{number:02}")), "{name}");
@@ -225,7 +272,7 @@ mod tests {
             let staged = stage(&Config::default(), &folders, &entry)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary));
             assert_eq!(staged.locator, Locator::BuiltIn(entry.id));
-            assert_eq!(Some(&staged.key), entry_key(&entry).as_ref());
+            assert_eq!(staged.key, entry.key);
             let slot = staged.files.slots[0].file_name().unwrap();
             assert_eq!(slot.to_str(), Some(&*format!("{}.slot1.state", staged.key)));
             assert!(staged.bytes.is_empty() && !staged.save_enabled);

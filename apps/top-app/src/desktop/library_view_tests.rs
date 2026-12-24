@@ -1057,6 +1057,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
                 size: 64,
             }],
         },
+        key: "test-card-1".into(),
         start: start_test_card,
     };
     app.library.add_built_in(vec![entry.clone()]);
@@ -1091,6 +1092,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     let file = app.library.listed()[0].0;
     app.library.add_built_in(vec![Entry {
         id: BuiltInId::new("test/card-2"),
+        key: "test-card-2".into(),
         start: refuse_test_card,
         ..entry
     }]);
@@ -1157,7 +1159,7 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
         let running = game(app);
         assert_eq!(running.locator, Locator::BuiltIn(cards[card].1.id));
         assert_eq!(running.family, Family::Odyssey);
-        assert_eq!(Some(&running.key), cards[card].1.key().as_ref());
+        assert_eq!(running.key, cards[card].1.key);
         command(&mut running.core, Command::Pause);
         command(&mut running.core, Command::RunField);
     };
@@ -1226,7 +1228,7 @@ fn the_settings_of_a_card_open_from_the_library() {
     frame.textures.clear();
     app.open_library_settings(id, &opener.unwrap());
 
-    let key = card.key().unwrap();
+    let key = card.key;
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     assert_eq!(app.game_system(&key), Some(System::Odyssey));
     assert_eq!(app.selected_settings_system(), Some(System::Odyssey));

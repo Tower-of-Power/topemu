@@ -27,6 +27,10 @@ pub(crate) struct Entry {
     /// may differ here (rule L5).
     pub name: &'static str,
     pub content: ContentId,
+    /// The key of its settings and states, from the family's builder in
+    /// `top_runtime::content_key`. The settings page and `start` both take it
+    /// from here.
+    pub key: String,
     pub start: Start,
 }
 
@@ -34,13 +38,6 @@ impl Entry {
     /// The system the entry is listed under and hidden with.
     pub(crate) fn system(&self) -> Option<System> {
         System::from_key(self.content.profile.key())
-    }
-
-    /// The key of its settings and states, for a command that opens the
-    /// settings before the title ever ran. `None` for a family that does not
-    /// say.
-    pub(crate) fn key(&self) -> Option<String> {
-        crate::launch::odyssey::entry_key(self)
     }
 }
 
@@ -62,7 +59,20 @@ mod tests {
         for entry in entries() {
             assert!(ids.insert(entry.id), "{} twice", entry.id.as_str());
             assert!(entry.system().is_some(), "{}", entry.id.as_str());
-            assert!(entry.key().is_some(), "{}", entry.id.as_str());
+        }
+    }
+
+    /// Rule L4: settings and states are shared by the entries with the same
+    /// content, and by no others.
+    #[test]
+    fn the_key_of_an_entry_follows_its_content() {
+        let entries = entries();
+        for a in &entries {
+            assert!(!a.key.is_empty(), "{}", a.id.as_str());
+            for b in &entries {
+                let (a_id, b_id) = (a.id.as_str(), b.id.as_str());
+                assert_eq!(a.key == b.key, a.content == b.content, "{a_id} {b_id}");
+            }
         }
     }
 }
