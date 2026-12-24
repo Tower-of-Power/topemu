@@ -17,16 +17,18 @@
 //! result queue. Sector data is read through a separate data register or
 //! by DMA \[1].
 //!
-//! This crate is the register side only: the banks, the status byte,
+//! [`Cdc`] is the register side: the banks, the status byte,
 //! both queues, the interrupt flags and mask, the request register and
 //! the four volume registers. It hands a written command to its owner
-//! ([`Cdc::take_command`]) and accepts a response ([`Cdc::respond`]). The
-//! command behaviour, the drive, the sector buffer and all timing are
-//! later tickets.
+//! ([`Cdc::take_command`]) and accepts a response ([`Cdc::respond`]).
+//! [`Controller`] is the sub-CPU: it runs the commands of a console with no
+//! disc, or with the lid open. The drive with a disc in it and the sector
+//! buffer are later tickets.
 //!
 //! Evidence labels: `doc (psx-spx)` is the community hardware
 //! specification \[1]. Every statement below carries that label unless it
-//! says `open` or `choice`. No emulator source was consulted.
+//! says `open`, `choice` or `single-source (Mednafen)`, which is the
+//! reference emulator \[2].
 //!
 //! # Register / port map
 //!
@@ -100,18 +102,59 @@
 //!    and CI. Software can see a flag change half way when it polls the
 //!    flags on older boards; the flags change at once here.
 //!
+//!
+//! ## Commands without a disc
+//!
+//! 8. **First response.** It comes `0x5cf4` clocks after the command with
+//!    the motor off and `0xc4e1` with it on, and `0x13cce` after an
+//!    initialisation or a table of contents command. These are the measured
+//!    averages; the real time varies (U-4545).
+//! 9. **Second response**, counted from the first: identification `0x4a00`,
+//!    stop `0x1d7b` and pause `0x1df2` with nothing to stop. Initialisation
+//!    without a disc 70,000 and table of contents 26,000
+//!    (`single-source (Mednafen)`). It waits while another response is
+//!    pending.
+//! 10. **Checks**, in this order: unknown command, parameter count, then the
+//!     command itself. An error replaces the first response and there is no
+//!     second one.
+//! 11. **A command between two responses** cancels the second one
+//!     (`single-source (Mednafen)`; the document calls it unpredictable).
+//! 12. An initialisation command is dropped without a response while the
+//!     second response of another one is due. The document gives no time for
+//!     this. Here the dropped command takes as long as an accepted one, and a
+//!     response that fell due meanwhile follows at once (`choice`).
+//! 13. **No disc.** The commands that need one fail with error `0x80`. The
+//!     document counts setloc, mute, demute, setfilter, stop and pause among
+//!     them; the reference emulator accepts these, and so does this crate
+//!     (U-4546). Identification fails at once if the lid is open. With an
+//!     empty drive its second response is type 5 with `08 40` and six zeros.
+//! 14. **Lid.** Opening it sends a type 5 response with status bits 0 and 4
+//!     and error `0x08`. Status bit 4 stays set after the lid closes until
+//!     the no-operation command has returned it.
+//! 15. **Test command.** Functions `04`, `05`, `20`, `21` and `22` answer.
+//!     The others, the unlock commands and the video CD command answer as
+//!     unsupported here (plan ticket D11).
+//! 16. **Reset** answers and then puts the settings back. The document asks
+//!     programs to wait one eighth of a second after it; a command sent
+//!     earlier is taken here (`choice`). It leaves status bit 4 set, as an
+//!     opened and closed lid does.
+//!
 //! # Known unknowns
 //!
 //! - U-4543: what the result queue returns after an acknowledge drained it.
 //! - U-4544: a command written while the controller is busy.
-//! - Not written and not yet filed: seek and spin-up times (U-4540 and
-//!   U-4542 in the research notes), sub-CPU versions (U-4541).
+//! - U-4545: the spread of the response times.
+//! - U-4546: which commands fail without a disc.
+//! - U-4540, U-4542: seek and spin-up times. U-4541: sub-CPU versions.
 //!
 //! # References
 //!
 //! 1. psx-spx, "CDROM Drive",
 //!    <https://psx-spx.consoledev.net/cdromdrive/>. Community hardware
 //!    specification, read in full for this crate. Confidence: high.
+//! 2. Mednafen `psx`:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cdc.c:699-737,1716-1805,2019-2070,2318-2440`.
+//!    Read for behaviour.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -126,9 +169,11 @@
 
 mod cdc;
 mod command;
+mod controller;
 
 pub use cdc::{Cdc, Request, Snapshot};
 pub use command::{Command, Interrupt};
+pub use controller::{Area, Controller, ControllerState, Identity, Tray};
 
 /// Bus address of the first of the four registers.
 pub const BASE_ADDRESS: u32 = 0x1f80_1800;
