@@ -6,11 +6,12 @@ use core::num::NonZeroU64;
 
 use top_bus::av::{SourceLine, SourceSpan};
 use top_core::{Play, RunOutcome};
-use top_pippin::{model::Model, video::Unmodelled};
+use top_pippin::video::Unmodelled;
 
 use super::*;
 use crate::{
     PippinExt, Refusal, Stop,
+    desktop::program_clock,
     tests::{LOOP, Program},
 };
 
@@ -52,7 +53,7 @@ fn picture() -> Program {
 }
 
 fn power_on(program: &Program) -> System<Pippin> {
-    Pippin::power_on(Model::Atmark, 0, program.image(), NonZeroU64::MIN).unwrap()
+    Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
 }
 
 /// Runs until the program turns the output on.
@@ -262,8 +263,11 @@ fn the_pixel_clock_changes_inside_a_line() {
     };
     let fast = frame(&mut machine);
     // Half the clock: the crystal passes straight through a divider of 2.
-    assert!(machine.program_clock(3, 0x22));
-    assert!(!machine.program_clock(9, 0));
+    let now = machine.now().edge;
+    machine.board.settle(now);
+    let (generator, beam) = (&mut machine.board.generator, &mut machine.board.beam);
+    assert!(program_clock(generator, beam, now, 3, 0x22));
+    assert!(!program_clock(generator, beam, now, 9, 0));
     let mixed = frame(&mut machine);
     let slow = frame(&mut machine);
     assert!(fast < mixed && mixed < slow);

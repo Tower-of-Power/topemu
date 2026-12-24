@@ -65,14 +65,17 @@ sample.
 The codec divides 22.5792 MHz by 512, 768, 1024, 1280, 1536, 2048, 2560 or
 3072. All eight sample periods are whole ticks.
 
-These clocks are not on the grid. Each keeps its exact rate and a saved
-remainder:
+These clocks are not on the grid. Each keeps its exact rate:
 
 | Clock | Rate | Ticks per edge |
 | --- | --- | ---: |
 | Pixel clock | crystal x N / (D x P), all from registers | 4851 x D x P / (10 x N) with the 20 MHz crystal; P x 336,875 / 1,088 in the pass-through setting |
 | VIA timers | 783,360 Hz | 1,684,375 / 136 |
+| Cuda | 2,097,152 Hz | 75,796,875 / 16,384 |
 | SCSI controller | 50 MHz | 4,851 / 25 |
+
+The VIA and the Cuda count their edges from tick zero, so they save nothing.
+The others save a remainder.
 
 **Pixel clock.** The generator has a 20 MHz crystal. P is 1, 2, 4 or 8. N and
 D are register fields. For a line of H pixels the machine adds H times the
@@ -239,8 +242,8 @@ Each of these is a later ticket of the plan:
 
 - One value is appended to `DomainId` and one to `SourceId`, with the decoders
   that list them. Existing values keep their meaning.
-- Three units carry a remainder. Their edges are at most one tick, 0.1 ns, from
-  their exact place, and the error does not grow.
+- Four units have edges between the ticks. Their edges are at most one tick,
+  0.1 ns, from their exact place, and the error does not grow.
 - A state holds 6 MiB of memory for a plain Atmark (5 MiB of RAM and 1 MiB of
   video memory) and 22 MiB with a 16 MB module. The cost for rewind is
   **UNVERIFIED**, and rewind stays off until it is measured (plan decision D14).
