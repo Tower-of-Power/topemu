@@ -59,6 +59,8 @@ fn every_instance_is_registered_in_path_order() {
             ([3, 0, 0, 0], *b"PNIO"),
             ([5, 0, 0, 0], *b"PNVI"),
             ([5, 1, 0, 0], *b"PNCU"),
+            ([6, 1, 0, 0], *b"PNPT"),
+            ([6, 2, 0, 0], *b"PNPT"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {

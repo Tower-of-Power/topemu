@@ -8,7 +8,8 @@
 //! notes below cover what only the assembly decides. So far it has the
 //! processor, the memories, the ROM socket, the host bridge, the interrupt
 //! controller, the DMA channels, the video controller with its clock
-//! generator, and the VIA with the Cuda. The other units of ADR-0058 §6 join in later steps.
+//! generator, the VIA with the Cuda, and the controller ports. The other units
+//! of ADR-0058 §6 join in later steps.
 //!
 //! The machine counts core clocks from power on. One of them is
 //! `PippinTimebase::CORE_CLOCK` ticks.
@@ -90,8 +91,10 @@
 //!     the clock of the chip is not modelled (`choice`).
 //! 19. **Pins of the VIA.** Beside the wires in `desktop.rs`, nothing is known
 //!     to be connected, and those pins are high (`choice`).
-//! 20. **Controller ports.** Both are empty: every command on the desktop bus
-//!     takes its time and nobody answers.
+//! 20. **Controller ports.** Both are empty at power on. The host plugs a unit
+//!     in or takes it out at a cut, and gives its input there. An `AppleJack`
+//!     is the one unit there is; [`applejack`] describes it. The reset button
+//!     and the power switch leave the units alone (`choice`).
 //! 21. **Serial bus.** The first byte of a write to the clock generator selects a
 //!     register, and each further byte, in both directions, goes to the next
 //!     one. A register that does not exist does not acknowledge (`choice`).
@@ -128,6 +131,7 @@
 //! - U-5028, U-5031: details of the VIA and of the Cuda.
 //! - U-5040: pixel clocks and timing. U-5041: television output.
 //! - U-5058: how long the DMA channels hold the bus.
+//! - U-5066: details of the `AppleJack`.
 //!
 //! # References
 //!
@@ -145,6 +149,7 @@
 
 extern crate alloc;
 
+pub mod applejack;
 mod beam;
 mod board;
 mod desktop;

@@ -18,15 +18,19 @@ use top_time::{PippinTimebase, Time};
 use top_via6522::Via;
 
 use crate::{
-    BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, beam::Beam, board::CHANNELS,
-    desktop::CudaScalars, machine::Machine,
+    BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION,
+    applejack::{Port, Ports},
+    beam::Beam,
+    board::CHANNELS,
+    desktop::CudaScalars,
+    machine::Machine,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
-    clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, no controller";
+    clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
     seed: file::DEFAULT_SEED,
@@ -229,6 +233,10 @@ pub struct Scalars {
     via: Via,
     #[id(7)]
     cuda: CudaScalars,
+    #[id(8)]
+    port_1: Port,
+    #[id(9)]
+    port_2: Port,
 }
 
 macro_rules! instances {
@@ -246,6 +254,8 @@ macro_rules! instances {
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
         $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
+        $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);
+        $visit!(port_2, Port, [6, 2, 0, 0], *b"PNPT", 1_u16);
     };
 }
 
@@ -287,6 +297,8 @@ impl Machine {
             },
             via: self.board.desktop.via,
             cuda: self.board.desktop.cuda_scalars(),
+            port_1: self.board.desktop.ports.0[0],
+            port_2: self.board.desktop.ports.0[1],
         }
     }
 }
@@ -318,7 +330,8 @@ impl Stateful for Machine {
         self.board.generator = s.generator;
         self.board.interrupts = s.io.interrupts;
         self.board.channels = s.io.channels;
-        self.board.desktop.load(&s.via, &s.cuda);
+        let ports = Ports([s.port_1, s.port_2]);
+        self.board.desktop.load(&s.via, &s.cuda, ports);
         // The report of the last refusal stays: the kernel loads the state
         // before it to bring the machine back to the cut.
         self.broken = false;
@@ -343,6 +356,8 @@ impl Stateful for Machine {
             && s.io.channels.iter().all(Channel::is_valid)
             && s.cuda
                 .is_valid(s.board.clock * PippinTimebase::CORE_CLOCK, s.board.halted)
+            && s.port_1.is_valid(0)
+            && s.port_2.is_valid(1)
         {
             Ok(())
         } else {

@@ -14,6 +14,7 @@ use top_time::{Time, civil::CivilTime};
 use super::*;
 use crate::{
     Kept, Launch, Machine, Pippin, PippinExt,
+    applejack::{Input, Unit, switch},
     tests::{LOOP, Program, RESET},
 };
 
@@ -190,6 +191,28 @@ fn an_empty_desktop_bus_does_not_answer() {
     // Talk to register 3 of address 3, and a reset of the bus.
     assert_eq!(ask(&mut machine, &[0, 0x3F], 100), [0, 0x82, 0x3F]);
     assert_eq!(ask(&mut machine, &[0, 0x00], 100), [0, 0x80, 0x00]);
+}
+
+#[test]
+fn a_controller_answers_the_program() {
+    let mut machine = start(&mut Program::new());
+    let ports = &mut machine.board.desktop.ports;
+    assert!(ports.plug(1, Unit::AppleJack));
+    // The full form of register 0, then a poll with nothing new.
+    assert_eq!(ask(&mut machine, &[0, 0x3B, 0, 0x46], 100), [0, 0x80, 0x3B]);
+    let input = Input {
+        switches: switch::RED,
+        right: -3,
+        down: 5,
+    };
+    assert!(machine.board.desktop.ports.input(1, input));
+    let report = [0, 0x80, 0x3C, 0x85, 0xFD, 0xBF, 0xFF];
+    assert_eq!(ask(&mut machine, &[0, 0x3C], 100), report);
+    assert_eq!(ask(&mut machine, &[0, 0x3C], 100), [0, 0x82, 0x3C]);
+    // The reset button does not reach the unit.
+    let before = *machine.board.desktop.ports();
+    machine.reset();
+    assert_eq!(*machine.board.desktop.ports(), before);
 }
 
 #[test]
@@ -398,6 +421,36 @@ fn a_reset_beyond_the_cut_is_a_valid_state() {
     system.load(&mut slot).unwrap();
     run_to(&mut system, 9_000);
     assert!(!system.pippin_is_off());
+}
+
+#[test]
+fn a_state_brings_the_units_and_their_input_back() {
+    let mut system = Pippin::power_on(busy().launch(), NonZeroU64::MIN).unwrap();
+    run_to(&mut system, 4_001);
+    assert_eq!(system.pippin_plug(2, Unit::AppleJack), Ok(false));
+    assert_eq!(system.pippin_input(0, Input::default()), Ok(false));
+    let empty = hash(&mut system);
+    assert_eq!(system.pippin_plug(0, Unit::AppleJack), Ok(true));
+    let input = Input {
+        switches: switch::UP | 1 << 5,
+        right: 100,
+        down: 0,
+    };
+    assert_eq!(system.pippin_input(0, input), Ok(true));
+    let held = hash(&mut system);
+    assert_ne!(held, empty);
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    assert_eq!(system.pippin_plug(0, Unit::Empty), Ok(true));
+    assert_eq!(hash(&mut system), empty);
+    system.load(&mut slot).unwrap();
+    assert_eq!(hash(&mut system), held);
+    let ports = system.machine().board().desktop().ports();
+    assert_eq!(ports.unit(0), Some(Unit::AppleJack));
+    assert_eq!(
+        (ports.switches(0), ports.switches(1)),
+        (Some(switch::UP), None)
+    );
 }
 
 #[test]

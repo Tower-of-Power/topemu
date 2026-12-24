@@ -9,3 +9,5 @@
 # VIA, then the Cuda with what listens on its serial bus.
 504e5649 1 5038c44f184e0e9b
 504e4355 1 ff4845df33b9b5aa
+# A controller port with its unit; one instance for each port.
+504e5054 1 30bff67373aee88e
