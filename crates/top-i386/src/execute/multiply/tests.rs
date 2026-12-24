@@ -2,6 +2,7 @@
 
 use super::super::bench::{Bench, DATA as DS, START};
 use super::*;
+use crate::regs::Seg;
 use top_x86::{PF, SF, ZF};
 
 const WIDTHS: [Width; 3] = [Width::Byte, Width::Word, Width::Dword];
@@ -70,6 +71,8 @@ fn mul_and_implicit_imul_at_carry_boundaries() {
                 (5, sign - 1, 1, sign - 1, false),
                 (5, sign / 2, 2, sign, true),
                 (5, sign, 1, 0u64.wrapping_sub(sign), false),
+                (5, 1, width.mask(), u64::MAX, false),
+                (5, sign, width.mask(), sign, true),
                 (5, sign + 1, 2, 2u64.wrapping_sub(2 * sign), true),
             ] {
                 let mut bench = implicit(width, field, left, right, memory);
@@ -170,10 +173,17 @@ fn explicit_imul_at_signed_boundaries() {
 fn div_at_unsigned_boundaries() {
     for width in WIDTHS {
         let max = u64::from(width.mask());
+        let sign = u64::from(width.sign());
         for memory in [false, true] {
             for (dividend, divisor, expected) in [
                 (0, 3, Some(0)),
                 (3 * max + 2, 3, Some(max | (2 << width.bits()))),
+                (sign * 2, width.sign(), Some(2)),
+                (
+                    sign * max + sign - 1,
+                    width.sign(),
+                    Some(max | ((sign - 1) << width.bits())),
+                ),
                 (3 * (max + 1), 3, None),
                 (1, 0, None),
             ] {
@@ -254,6 +264,29 @@ fn multiply_and_divide_segment_faults_precede_writeback() {
             bench.r.eflags = FLAGS;
             bench.faults(Exception::GeneralProtection);
             assert_eq!(bench.ram.accesses, 0);
+        }
+    }
+}
+
+#[test]
+fn memory_operands_need_no_writable_segment() {
+    for width in WIDTHS {
+        for field in 4..=7 {
+            let mut bench = implicit(width, field, 6, 3, true);
+            bench.r.seg[Seg::Ds as usize].access &= !2;
+            bench.done();
+            assert_pair(&bench, width, if field < 6 { 18 } else { 2 });
+        }
+    }
+    for width in [Width::Word, Width::Dword] {
+        for opcode in [0xaf, 0x69, 0x6b] {
+            let (code, len) = explicit_code(width, opcode, true, 3, 0x300);
+            let mut bench = Bench::new(&code[..len]);
+            bench.r.seg[Seg::Ds as usize].access &= !2;
+            bench.r.gpr[gpr::EAX] = 3;
+            bench.poke(DS, 0x300, 6, width);
+            bench.done();
+            assert_eq!(bench.r.gpr[gpr::EAX], 18);
         }
     }
 }

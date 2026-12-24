@@ -186,13 +186,18 @@ fn double_shifts_at_every_defined_count() {
         for (opcode, right) in [(0xa4, false), (0xac, true)] {
             for count in 0..width.bits() {
                 for (raw, cl_form) in [(count, false), (count + 224, false), (count + 224, true)] {
-                    for (dst, src) in [(0x8102_8001, 0xc046_4002), (0x1234_0000, 0)] {
+                    for (dst, src, carry) in [
+                        (0x8102_8001, 0xc046_4002, false),
+                        (0x8102_8001, 0xc046_4002, true),
+                        (0x1234_0000, 0, false),
+                        (0x1234_0000, 0, true),
+                    ] {
                         let code = [0x0f, opcode + u8::from(cl_form), 0xd0, raw as u8];
                         let mut b = machine(width, &code[..if cl_form { 3 } else { 4 }]);
                         b.r.gpr[gpr::EAX] = dst;
                         b.r.gpr[gpr::EDX] = src;
                         b.r.gpr[gpr::ECX] = raw;
-                        b.r.eflags = INITIAL;
+                        b.r.eflags = INITIAL | flag(carry, CF);
                         let (result, flags) = double_reference(
                             width,
                             right,
@@ -200,6 +205,8 @@ fn double_shifts_at_every_defined_count() {
                             dst & width.mask(),
                             src & width.mask(),
                         );
+                        // Only a zero count keeps the old carry.
+                        let flags = flags | flag(carry && count == 0, CF);
                         b.done();
                         assert_eq!(b.r.gpr[gpr::EAX], dst & !width.mask() | result);
                         assert_eq!(b.r.gpr[gpr::EDX], src);
@@ -221,16 +228,22 @@ fn word_double_shift_counts_at_and_above_width() {
         (0xac, 17, 0xa001, false, true),
         (0xac, 31, 0x0002, true, false),
     ] {
-        let mut b = Bench::new(&[0x0f, opcode, 0xd0, count]);
-        b.r.gpr[gpr::EAX] = 0x8765_8001;
-        b.r.gpr[gpr::EDX] = 0xfedc_4002;
-        b.r.eflags = INITIAL;
-        b.done();
-        assert_eq!(b.r.gpr[gpr::EAX], 0x8765_0000 | value);
-        assert_eq!(
-            b.r.eflags,
-            DF | AF | 2 | flag(carry, CF) | flag(overflow, OF) | result_flags(value, Width::Word)
-        );
+        for old in [0, CF] {
+            let mut b = Bench::new(&[0x0f, opcode, 0xd0, count]);
+            b.r.gpr[gpr::EAX] = 0x8765_8001;
+            b.r.gpr[gpr::EDX] = 0xfedc_4002;
+            b.r.eflags = INITIAL | old;
+            b.done();
+            assert_eq!(b.r.gpr[gpr::EAX], 0x8765_0000 | value);
+            assert_eq!(
+                b.r.eflags,
+                DF | AF
+                    | 2
+                    | flag(carry, CF)
+                    | flag(overflow, OF)
+                    | result_flags(value, Width::Word)
+            );
+        }
     }
 }
 
@@ -238,27 +251,29 @@ fn word_double_shift_counts_at_and_above_width() {
 fn double_shift_memory_forms() {
     for width in [Width::Word, Width::Dword] {
         for opcode in [0xa4, 0xa5, 0xac, 0xad] {
-            let code = [0x0f, opcode, 0x17, 3];
-            let mut b = machine(width, &code[..if opcode & 1 == 0 { 4 } else { 3 }]);
-            b.r.gpr[gpr::EDX] = 0xfedc_ba98;
-            b.r.gpr[gpr::EBX] = 0x300;
-            b.r.gpr[gpr::ECX] = 3;
-            b.r.eflags = INITIAL;
-            let dst = 0x8123_4567;
-            b.poke(DATA, 0x300, dst, Width::Dword);
-            let (value, flags) = double_reference(
-                width,
-                opcode & 8 != 0,
-                3,
-                dst & width.mask(),
-                0xfedc_ba98 & width.mask(),
-            );
-            b.done();
-            assert_eq!(
-                b.peek(DATA, 0x300, Width::Dword),
-                dst & !width.mask() | value
-            );
-            assert_eq!(b.r.eflags, flags);
+            for old in [0, CF] {
+                let code = [0x0f, opcode, 0x17, 3];
+                let mut b = machine(width, &code[..if opcode & 1 == 0 { 4 } else { 3 }]);
+                b.r.gpr[gpr::EDX] = 0xfedc_ba98;
+                b.r.gpr[gpr::EBX] = 0x300;
+                b.r.gpr[gpr::ECX] = 3;
+                b.r.eflags = INITIAL | old;
+                let dst = 0x8123_4567;
+                b.poke(DATA, 0x300, dst, Width::Dword);
+                let (value, flags) = double_reference(
+                    width,
+                    opcode & 8 != 0,
+                    3,
+                    dst & width.mask(),
+                    0xfedc_ba98 & width.mask(),
+                );
+                b.done();
+                assert_eq!(
+                    b.peek(DATA, 0x300, Width::Dword),
+                    dst & !width.mask() | value
+                );
+                assert_eq!(b.r.eflags, flags);
+            }
         }
     }
 }
@@ -305,6 +320,17 @@ fn bit_tests_on_registers_and_immediate_indexed_memory() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn an_immediate_bit_offset_wraps_at_the_operand_width() {
+    for (width, value) in [(Width::Word, 1), (Width::Dword, 0x1_0000)] {
+        let mut b = machine(width, &[0x0f, 0xba, 0xe0, 16]); // BT AX/EAX, 16
+        b.r.gpr[gpr::EAX] = value;
+        b.r.eflags = INITIAL;
+        b.done();
+        assert!(b.r.flag(CF), "{width:?}");
     }
 }
 
@@ -495,6 +521,28 @@ fn only_bt_can_use_a_read_only_bit_string() {
             assert_eq!(b.ram.accesses, 1);
         } else {
             operand_fault(&mut b, Exception::GeneralProtection);
+        }
+    }
+}
+
+#[test]
+fn reads_need_no_writable_segment() {
+    // BSF, BSR and BT with an immediate offset on [BX].
+    for code in [
+        [0x0f, 0xbc, 0x07, 0],
+        [0x0f, 0xbd, 0x07, 0],
+        [0x0f, 0xba, 0x27, 4],
+    ] {
+        let mut b = Bench::new(&code);
+        b.r.seg[Seg::Ds as usize].access &= !2;
+        b.r.gpr[gpr::EBX] = 0x300;
+        b.r.eflags = INITIAL;
+        b.poke(DATA, 0x300, 0x10, Width::Word);
+        b.done();
+        if code[1] == 0xba {
+            assert!(b.r.flag(CF));
+        } else {
+            assert_eq!(b.r.gpr[gpr::EAX] & 0xffff, 4);
         }
     }
 }
