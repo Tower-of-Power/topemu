@@ -915,12 +915,18 @@ struct Desktop<I = SdlInput> {
     known_pads: std::collections::BTreeMap<u8, top_ui::settings::AssignedPad>,
     /// Controls test mode: the controls of the last press.
     controls_lit: Vec<input::Control>,
+    /// The same for the sticks and triggers of a declared page.
+    controls_moved: Vec<input::edit::HostMove>,
     /// The last capture moved a control away from another row.
     controls_conflict: Option<controls::PendingConflict>,
     /// The Controls page of a system that declares its ports: the peripheral
     /// in place of a port's own device, and the sticks while a row waits.
     declared_choice: Option<declared_controls::Choice>,
     move_watch: Option<input::edit::MoveWatch>,
+    /// The open adjustments of a declared control.
+    declared_adjust: Option<declared_controls::Adjusting>,
+    /// The switches and knobs of the running machine.
+    console_panel: top_ui::console_panel::ConsolePanel,
     /// The families that declare their ports.
     families: &'static [(
         top_content::Family,
@@ -1245,9 +1251,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             input_profile_port: 0,
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
+            controls_moved: Vec::new(),
             controls_conflict: None,
             declared_choice: None,
             move_watch: None,
+            declared_adjust: None,
+            console_panel: top_ui::console_panel::ConsolePanel::default(),
             families: top_runtime::family::FAMILIES,
             options,
             shader: None,

@@ -1764,6 +1764,7 @@ where
                         pressed: false,
                         badge: None,
                         analog: false,
+                        adjust: false,
                     }
                 })
                 .collect(),

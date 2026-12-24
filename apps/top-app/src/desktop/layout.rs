@@ -306,6 +306,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(super::Running::keypad)
             .is_some_and(|(_, ports, _)| !ports.is_empty())
             || self.xegs_game();
+        let console_rows = self.console_rows();
+        status_model.console_panel = !console_rows.is_empty();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
@@ -450,6 +452,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let a5200_model = self.a5200_model();
         let mut a8_actions = None;
         let a8_model = self.a8_keyboard_model();
+        let mut console_actions = Vec::new();
+        let movie_plays = self.movie_plays();
+        let adjust_pass = self.adjust_pass();
+        if adjust_pass.is_none() {
+            self.declared_adjust = None;
+        }
+        let mut adjust_actions = None;
         let neogeo_model = self
             .neogeo_manager
             .is_open()
@@ -556,6 +565,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = a8_model {
                 a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
             }
+            console_actions = self.console_panel.show(ui.ctx(), &console_rows, movie_plays);
             if !fullscreen
                 && !status_model.integrity
                 && self.audience.is_developer()
@@ -767,6 +777,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 ui.ctx().request_repaint();
             } else {
                 self.settings_window.show_closed(ui);
+            }
+            if let Some((open, pass)) = self.declared_adjust.as_mut().zip(adjust_pass.as_ref()) {
+                adjust_actions = Some(open.show(ui, pass));
             }
             if let Some(import) = &self.import
                 && notice::importing(ui, &import.label())
@@ -1039,6 +1052,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some(actions) = a8_actions {
             self.handle_a8_keyboard(actions);
+        }
+        self.handle_console_panel(console_actions);
+        if let Some(actions) = adjust_actions {
+            self.handle_adjust(actions);
         }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
