@@ -384,7 +384,11 @@ impl Board for Machine {
                 kind: cycle_kind(request),
                 at,
             };
-            self.probe_request(run, &event, (at, beam), request);
+            let ignored_write = match request.direction {
+                Direction::Read => None,
+                Direction::Write(_) => self.ignored_write(selected),
+            };
+            self.probe_request(run, &event, (at, beam), request, ignored_write);
             if let Direction::Write(value) = request.direction {
                 let address = request.pin_address;
                 let detail = Detail::Write {
@@ -645,7 +649,7 @@ impl Board for Machine {
             pc: u32::from(request.pin_address),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(run, &event, (at, beam), request, None);
     }
 
     fn observe_before<X: Exec>(
@@ -664,7 +668,7 @@ impl Board for Machine {
             kind: cycle_kind(request),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(run, &event, (at, beam), request, None);
     }
 }
 

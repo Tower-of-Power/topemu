@@ -35,8 +35,8 @@ use top_audio::a5200::Mixer;
 use top_bus::{
     CycleBacking, Observer, ProbeEvent,
     a5200::{
-        BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position, RAM_BACKING,
-        ROM_BACKING,
+        BIOS_BACKING, Chip, Context, Detail, Event, IgnoredWrite, Interrupt, Owner, Position,
+        RAM_BACKING, ROM_BACKING,
     },
 };
 use top_cart::a8::Slot;
@@ -64,6 +64,7 @@ pub(crate) struct Facts {
     pub returning: bool,
     /// A write reaches only the storage that accepts it.
     pub write: bool,
+    pub ignored_write: Option<IgnoredWrite>,
 }
 
 /// One PIA port, read without acknowledging its interrupt flags.
@@ -243,6 +244,7 @@ impl Machine {
             backing: address
                 .and_then(|address| self.backing(address))
                 .filter(|backing| !facts.write || backing.space == RAM),
+            ignored_write: facts.ignored_write,
         };
         run.probe_contextual(event, None, |observer, resumed, waived| {
             Observer::a5200_probe(observer, event, &context, resumed, waived)
@@ -288,6 +290,21 @@ impl Machine {
         }
     }
 
+    /// Classify the select used for the write, before any pin publication.
+    pub(crate) const fn ignored_write(&self, selected: Region) -> Option<IgnoredWrite> {
+        match selected {
+            Region::Os(_) | Region::SelfTest(_) | Region::Basic(_) | Region::Game(_) => {
+                Some(IgnoredWrite::ReadOnly)
+            }
+            Region::Cartridge(top_cart::a8::Select::Control)
+                if matches!(self.board.primary(), Slot::Empty) =>
+            {
+                Some(IgnoredWrite::EmptyCartridgeSlot)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn nmi_pending(&self) -> bool {
         self.cpu.debug_nmi_pending()
     }
@@ -298,9 +315,11 @@ impl Machine {
         event: &ProbeEvent,
         slot: (u64, Beam),
         request: Proposal,
+        ignored_write: Option<IgnoredWrite>,
     ) {
         let facts = Facts {
             write: matches!(request.direction, Direction::Write(_)),
+            ignored_write,
             ..Facts::default()
         };
         self.probe(run, event, slot, Some(request.pin_address), facts);

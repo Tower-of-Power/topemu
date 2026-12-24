@@ -8,11 +8,11 @@ use top_core::{
     cartridge::a8::{Fact, Scheme, resolve},
 };
 use top_host_api::{
-    A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
-    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
-    HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions,
-    RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
-    StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
+    A8FaultKind, A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget,
+    CoreSession, DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions,
+    HostEvent, HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule,
+    RuleOptions, RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext,
+    StateError, StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -1644,5 +1644,138 @@ fn rom_views_show_the_whole_rom_and_refuse_edits() {
     assert_eq!(
         machine.edit_memory(CARTRIDGE, 0, &[0]),
         Err(DebugError::Refused)
+    );
+}
+
+fn fault_fixture(guest: &[u8], with_cart: bool) -> A8Session {
+    #[rustfmt::skip]
+    let firmware = [
+        0x78, // SEI.
+        0xa9, 0x5a, 0x8d, 0x20, 0xc1, // Probe shadowed RAM from OS ROM.
+        0xa9, 0x36, 0x8d, 0x1a, 0xd0, // Set the background.
+        0xa9, 0x03, 0x8d, 0x0f, 0xd2, // Enable POKEY clocks.
+        0xa9, 0x1f, 0x8d, 0x01, 0xd2, // Enable volume-only sound.
+        0xa9, 0x04, 0x8d, 0x03, 0xd3, // Select the PORTB output latch.
+        0xa9, 0xff, 0x8d, 0x01, 0xd3, // Set the latch before changing direction.
+        0xa9, 0x00, 0x8d, 0x03, 0xd3, // Select the direction register.
+        0xa9, 0xff, 0x8d, 0x01, 0xd3, // Drive PORTB pins high.
+        0xa9, 0x04, 0x8d, 0x03, 0xd3, // Select the output latch again.
+        0xa2, 0x00, // LDX #0.
+        0xbd, 0x00, 0xd9, 0x9d, 0x00, 0x06, 0xe8, // Copy guest code to $0600.
+        0xe0, u8::try_from(guest.len()).unwrap(), 0xd0, 0xf5, // CPX #len; BNE copy.
+        0x4c, 0x00, 0x06, // JMP $0600.
+    ];
+    let mut os = vec![0xea; 0x4000];
+    os[0x1800..0x1800 + firmware.len()].copy_from_slice(&firmware);
+    os[0x1900..0x1900 + guest.len()].copy_from_slice(guest);
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    let payload: Vec<_> = (0..0x1_0000_usize)
+        .map(|offset| u8::try_from(offset / 0x2000).unwrap())
+        .collect();
+    let cart =
+        with_cart.then(|| resolve(&payload, Some(Scheme::Williams64.cart_type()), &[]).unwrap());
+    A8Session::boot(
+        config(VideoStandard::Ntsc),
+        RomImages {
+            os: Some(os.into()),
+            basic: Some(vec![0xea; 0x2000].into()),
+            game: Some(vec![0xea; 0x2000].into()),
+        },
+        A8FirmwareOrigin::Test,
+        cart.as_ref(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn guest_faults_count_each_strobe_without_changing_state_picture_or_sound() {
+    #[rustfmt::skip]
+    let guest = [
+        0xa9, 0x5a, 0x8d, 0x23, 0xc1, // Write into OS ROM from RAM.
+        0x8d, 0x00, 0xd5, // Write to CCTL with an empty slot.
+        0xee, 0xff, 0xd5, // INC CCTL: one dummy write and one final write.
+        0x8d, 0x00, 0x80, 0x8d, 0x00, 0xa0, // Unclaimed cartridge windows are RAM.
+        0xa9, 0x7d, 0x8d, 0x01, 0xd3, // Select self-test and BASIC.
+        0x8d, 0x00, 0x50, 0x8d, 0x00, 0xa0, // Writes to self-test and BASIC ROM.
+        0xa9, 0xbf, 0x8d, 0x01, 0xd3, // Select the built-in game.
+        0x8d, 0x00, 0xa0, // Write to game ROM.
+        0xa9, 0xfe, 0x8d, 0x01, 0xd3, // Disable the firmware overlays.
+        0x8d, 0x23, 0xc1, // Now the write reaches RAM.
+        0x02, // JAM.
+    ];
+    let mut play = fault_fixture(&guest, false);
+    assert!(!play.a8_ext().unwrap().a8_faults_tracking());
+    assert_eq!(
+        play.a8_ext().unwrap().a8_faults_view(),
+        Err(DebugError::Unavailable)
+    );
+    let picture_and_sound = frame(&mut play);
+    let state = play.save_bytes(FILE).unwrap();
+
+    let mut observed = fault_fixture(&guest, false);
+    observed.a8_ext_mut().unwrap().set_a8_faults(true).unwrap();
+    assert!(!observed.armed());
+    assert_eq!(frame(&mut observed), picture_and_sound);
+    assert_eq!(observed.save_bytes(FILE).unwrap(), state);
+    assert_eq!(peek(&observed, 0xc123), 0xfe);
+    assert_eq!(peek(&observed, 0x8000), 0x5a);
+    assert_eq!(peek(&observed, 0xa000), 0x5a);
+
+    let view = observed.a8_ext().unwrap().a8_faults_view().unwrap();
+    let findings: Vec<_> = view
+        .found
+        .iter()
+        .map(|f| (f.kind, f.address, f.value, f.pc, f.count))
+        .collect();
+    let jam = 0x0600 + u16::try_from(guest.len() - 1).unwrap();
+    assert_eq!(
+        findings,
+        [
+            (A8FaultKind::FirmwareRomWrite, 0xc123, 0x5a, Some(0x0602), 4),
+            (
+                A8FaultKind::EmptyCartridgeWrite,
+                0xd500,
+                0x5a,
+                Some(0x0605),
+                3
+            ),
+            (A8FaultKind::Jam, jam, 0x02, Some(jam), 1),
+        ]
+    );
+    assert!(view.found[0].first.edge < view.found[0].last.edge);
+    assert!(view.found[1].first.edge < view.found[1].last.edge);
+    assert_eq!(view.found[2].first, view.found[2].last);
+
+    observed.load_bytes(FILE, &state).unwrap();
+    let faults = observed.a8_ext_mut().unwrap();
+    assert!(faults.a8_faults_tracking());
+    assert!(faults.a8_faults_view().unwrap().found.is_empty());
+    faults.set_a8_faults(false).unwrap();
+    assert_eq!(faults.a8_faults_view(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn guest_faults_allow_bank_selection_with_a_cartridge_fitted() {
+    #[rustfmt::skip]
+    let guest = [
+        0xa9, 0x5a, 0x8d, 0x03, 0xd5, // Williams CCTL write selects bank 3.
+        0xad, 0x00, 0xa0, 0x85, 0x80, // Copy the mapped byte to RAM.
+        0x8d, 0x01, 0xd3, // PORTB is a valid target.
+        0x8d, 0x00, 0xa0, // A mounted window can handle strobes itself.
+        0x4c, 0x10, 0x06, // Loop at the jump.
+    ];
+    let mut machine = fault_fixture(&guest, true);
+    machine.a8_ext_mut().unwrap().set_a8_faults(true).unwrap();
+    frame(&mut machine);
+    assert_eq!(peek(&machine, 0x0080), 3);
+    assert!(
+        machine
+            .a8_ext()
+            .unwrap()
+            .a8_faults_view()
+            .unwrap()
+            .found
+            .is_empty()
     );
 }
