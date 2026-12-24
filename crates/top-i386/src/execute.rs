@@ -32,6 +32,7 @@ mod data;
 mod events;
 mod far;
 mod flow;
+pub(crate) mod gate;
 mod multiply;
 mod segment;
 mod stack;
@@ -123,8 +124,8 @@ struct Execution<'a, 'b, B: Bus> {
     effect: Effect,
 }
 
-/// Fetch and execute the instruction at `CS:EIP`. The effect counts only for
-/// [`Step::Done`].
+/// Fetch and execute the instruction at `CS:EIP`. The effect counts for
+/// [`Step::Done`]; of the others, [`Effect::EndNmi`] counts for a fault too.
 pub(crate) fn step<B: Bus>(registers: &mut Registers, port: &mut Port<'_, B>) -> (Step, Effect) {
     let instruction = match fetch(registers, port) {
         Ok(instruction) => instruction,

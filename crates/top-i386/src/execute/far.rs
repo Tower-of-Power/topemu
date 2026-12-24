@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Far jumps, calls and returns in protected mode.
+//! Far jumps, calls and returns in protected mode, `IRET` without a task switch
+//! included.
 //!
 //! The order of the checks and the error codes are those of the operation
-//! listings of \[1, `CALL`, `JMP`, `RET`]; the table in the crate header gives
+//! listings of \[1, `CALL`, `JMP`, `RET`, `IRET`]; the table in the crate header gives
 //! them in one place, with the cases for which the manual contradicts itself
 //! (U-4723).
 //!
@@ -27,6 +28,12 @@
 //!    the loaded segment, not at the table again (`inferred`). The slot of the
 //!    offset is checked before the selector, although the listing of `RET` has
 //!    it later: only an expand-down stack can show the difference.
+//!    `IRET` has the flags after the selector and checks their slot with the
+//!    other two. The old level decides which of the flags it may change.
+//!    Conforming code of any level up to the new one can go on, as in the
+//!    listing of `RET`. That of `IRET` wants a `DPL` above `CPL` for an outer
+//!    level, with which conforming code of level 0 that was interrupted at level
+//!    3 could not go on (`inferred`, U-4732).
 //! 5. **Stack pointer**: a stack switch loads `SP` or `ESP` by the B bit of the
 //!    new stack segment; the upper half stays for `SP` (`inferred`, U-4731).
 //!    With a 16-bit stack a frame wraps between slots at 64 KiB, as single
@@ -35,8 +42,9 @@
 //!    bits change, then the stack, then the registers. The parameters are all
 //!    read before the first write. This order is `inferred`.
 //!
-//! Task gates and task state segments belong to the task switch, which has
-//! its own ticket: they report [`super::Step::Missing`].
+//! Task gates and task state segments belong to the task switch, and the return
+//! to virtual 8086 mode belongs to that mode. Both have their own tickets and
+//! report [`super::Step::Missing`].
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 
@@ -48,21 +56,21 @@ use crate::access::Fault;
 use crate::bus::{Bus, Purpose};
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{Seg, Segment, gpr};
+use crate::regs::{Seg, Segment, VM, gpr};
 
 /// A table entry that has passed its checks, with the selector to load.
 #[derive(Clone, Copy, Debug)]
-struct Entry {
+pub(super) struct Entry {
     selector: Selector,
     address: u32,
-    descriptor: Descriptor,
+    pub(super) descriptor: Descriptor,
 }
 
 /// Most parameters that a call gate copies.
 const PARAMETERS: usize = 31;
 
 /// Refuse a selector unless its descriptor passes a check.
-fn check(passed: bool, exception: Exception, selector: Selector) -> Checked<()> {
+pub(super) fn check(passed: bool, exception: Exception, selector: Selector) -> Checked<()> {
     if passed {
         return Ok(());
     }
@@ -70,23 +78,31 @@ fn check(passed: bool, exception: Exception, selector: Selector) -> Checked<()> 
 }
 
 /// Refuse an offset beyond the limit of the new code segment.
-fn enter(code: &Entry, offset: u32) -> Checked<()> {
+pub(super) fn enter(code: &Entry, offset: u32) -> Checked<()> {
     super::require(offset <= code.descriptor.limit())
 }
 
-const fn width(wide: bool) -> Width {
+pub(super) const fn width(wide: bool) -> Width {
     if wide { Width::Dword } else { Width::Word }
 }
 
 /// Stack that is not in `SS` yet.
-struct Stack {
-    segment: Segment,
-    pointer: u32,
+pub(super) struct Stack {
+    pub(super) segment: Segment,
+    pub(super) pointer: u32,
 }
 
 impl Stack {
+    /// Stack in a segment that has passed its checks.
+    pub(super) fn new(entry: &Entry, pointer: u32) -> Self {
+        Self {
+            segment: entry.descriptor.segment(entry.selector),
+            pointer,
+        }
+    }
+
     /// Check the slot of the next push, as `Registers::push_slot` does.
-    fn push_slot(&mut self, width: Width) -> Checked<Target> {
+    pub(super) fn push_slot(&mut self, width: Width) -> Checked<Target> {
         let mask = if self.segment.big { u32::MAX } else { 0xffff };
         self.pointer = self.pointer.wrapping_sub(width.bytes()) & mask;
         if !self.segment.contains(self.pointer, width.bytes()) {
@@ -145,7 +161,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     /// Table entry of a selector that must not be null.
-    fn far_entry(&mut self, selector: Selector) -> Checked<Entry> {
+    pub(super) fn far_entry(&mut self, selector: Selector) -> Checked<Entry> {
         let found = if selector.is_null() {
             None
         } else {
@@ -162,7 +178,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     /// Set the accessed bit of a checked entry. Returns its segment, for code
     /// that runs or a stack that serves at `level`.
-    fn accept(&mut self, entry: Entry, level: u8) -> Segment {
+    pub(super) fn accept(&mut self, entry: Entry, level: u8) -> Segment {
         let Entry {
             selector,
             address,
@@ -201,11 +217,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         parameters: u8,
     ) -> Checked<()> {
         let level = code.descriptor.dpl();
-        let (entry, pointer) = self.inner_stack(level)?;
-        let mut stack = Stack {
-            segment: entry.descriptor.segment(entry.selector),
-            pointer,
-        };
+        let (entry, pointer) = self.inner_stack(level, Exception::InvalidTss)?;
+        let mut stack = Stack::new(&entry, pointer);
         let count = usize::from(parameters);
         let stack_slot = stack.push_slot(size)?;
         let pointer_slot = stack.push_slot(size)?;
@@ -244,7 +257,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     /// Install the code and the stack of another level.
-    fn switch_level(&mut self, level: u8, code: Segment, stack: Segment, pointer: u32) {
+    pub(super) fn switch_level(&mut self, level: u8, code: Segment, stack: Segment, pointer: u32) {
         let r = &mut *self.registers;
         r.level = level;
         r.seg[Seg::Cs as usize] = code;
@@ -252,8 +265,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         r.set_stack_pointer(pointer);
     }
 
-    /// Read and check the stack that the task gives to an inner level.
-    fn inner_stack(&mut self, level: u8) -> Checked<(Entry, u32)> {
+    /// Read and check the stack that the task gives to an inner level. A null
+    /// selector there raises `null` with code 0.
+    pub(super) fn inner_stack(&mut self, level: u8, null: Exception) -> Checked<(Entry, u32)> {
         let task = self.registers.tr;
         let Kind::Tss { wide, .. } = task.kind() else {
             return Err(names(Exception::InvalidTss, Selector(task.selector)));
@@ -269,6 +283,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         let pointer = self.port.read(at, size, Purpose::System);
         let at = task.base.wrapping_add(selector_field);
         let selector = Selector(self.port.read(at, Width::Word, Purpose::System) as u16);
+        if selector.is_null() {
+            return Err(names(null, selector));
+        }
         let entry = self.stack_entry(selector, level, Exception::InvalidTss)?;
         check(entry.descriptor.present(), Exception::Stack, selector)?;
         Ok((entry, pointer))
@@ -292,16 +309,26 @@ impl<B: Bus> Execution<'_, '_, B> {
         Ok(entry)
     }
 
-    /// `RET` with a selector on the stack.
-    pub(super) fn far_return(&mut self) -> Checked<()> {
+    /// `RET` with a selector on the stack, or `IRET` with the flags too.
+    pub(super) fn far_return(&mut self, interrupt: bool) -> Checked<()> {
         let size = self.operand();
         let release = self.instruction.immediate;
-        let (slot, pointer) = self.pop_slot(self.stack_pointer(), size)?;
-        let offset = self.load(slot, size);
-        let (slot, pointer) = self.pop_slot(pointer, size)?;
-        let selector = Selector(self.load(slot, size) as u16);
-        let level = selector.rpl();
+        let (offset, pointer) = self.pop_slot(self.stack_pointer(), size)?;
+        let (selector, mut pointer) = self.pop_slot(pointer, size)?;
+        let mut flags = None;
+        if interrupt {
+            let (slot, after) = self.pop_slot(pointer, size)?;
+            (flags, pointer) = (Some(slot), after);
+        }
+        let offset = self.load(offset, size);
+        let selector = Selector(self.load(selector, size) as u16);
+        let flags = flags.map(|slot| self.load(slot, size));
         let old_level = self.registers.cpl();
+        if old_level == 0 && flags.is_some_and(|image| image & VM != 0) {
+            return Err(Exit::Missing);
+        }
+        let flags = flags.map(|image| self.returned_flags(image));
+        let level = selector.rpl();
         check(level >= old_level, Exception::GeneralProtection, selector)?;
         let pointer = pointer.wrapping_add(release) & self.stack_mask();
         let outer = if level > old_level {
@@ -339,6 +366,9 @@ impl<B: Bus> Execution<'_, '_, B> {
             self.set_stack_pointer(pointer);
         }
         self.registers.eip = offset;
+        if let Some(flags) = flags {
+            self.registers.eflags = flags;
+        }
         Ok(())
     }
 
