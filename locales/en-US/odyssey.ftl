@@ -69,7 +69,7 @@ game-odyssey-card-3 = Card 03: Tennis, Hockey, Football, Baseball, Soccer, Analo
 game-odyssey-notes-3 =
     Tennis, Hockey and Analogic: a screen sheet for each.
     Football: a screen sheet, a field board, a scoreboard, tokens and play cards. Card 04 is for running plays.
-    Baseball: a screen sheet, a board, a scoreboard, line-up cards, two decks of event cards, runner tokens and dice.
+    Baseball: a screen sheet, a board, a scoreboard, 26 line-up cards, 10 Power cards, 10 Big Break cards, 12 runner tokens and dice.
     Brain Wave: a screen sheet, a board, 96 tiles, two memory banks, markers and dice.
     Soccer: a screen sheet. It also uses card 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.

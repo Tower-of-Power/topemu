@@ -69,7 +69,7 @@ game-odyssey-card-3 = Karte 03: Tennis, Hockey, Football, Baseball, Soccer, Anal
 game-odyssey-notes-3 =
     Tennis, Hockey und Analogic: je eine Bildschirmfolie.
     Football: eine Bildschirmfolie, ein Spielfeld, eine Anzeigetafel, Marker und Spielzugkarten. Für Laufspielzüge dient Karte 04.
-    Baseball: eine Bildschirmfolie, ein Spielbrett, eine Anzeigetafel, Aufstellungskarten, zwei Stapel Ereigniskarten, Läufermarker und Würfel.
+    Baseball: eine Bildschirmfolie, ein Spielbrett, eine Anzeigetafel, 26 Aufstellungskarten, 10 Power-Karten, 10 Big-Break-Karten, 12 Läufermarker und Würfel.
     Brain Wave: eine Bildschirmfolie, ein Spielbrett, 96 Plättchen, zwei Speicherleisten, Marker und Würfel.
     Soccer: eine Bildschirmfolie. Verwendet auch Karte 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.

@@ -69,7 +69,7 @@ game-odyssey-card-3 = Cartão 03: Tennis, Hockey, Football, Baseball, Soccer, An
 game-odyssey-notes-3 =
     Tennis, Hockey e Analogic: uma película de tela para cada um.
     Football: uma película de tela, um tabuleiro de campo, um placar, fichas e cartas de jogadas. O cartão 04 serve para as corridas.
-    Baseball: uma película de tela, um tabuleiro, um placar, cartas de escalação, dois baralhos de eventos, fichas de corredores e dados.
+    Baseball: uma película de tela, um tabuleiro, um placar, 26 cartas de escalação, 10 cartas Power, 10 cartas Big Break, 12 fichas de corredores e dados.
     Brain Wave: uma película de tela, um tabuleiro, 96 peças, dois bancos de memória, marcadores e dados.
     Soccer: uma película de tela. Também usa o cartão 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.

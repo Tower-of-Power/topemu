@@ -69,8 +69,8 @@ game-odyssey-card-3 = Tarjeta 03: Tennis, Hockey, Football, Baseball, Soccer, An
 game-odyssey-notes-3 =
     Tennis, Hockey y Analogic: una lámina para la pantalla cada uno.
     Football: una lámina para la pantalla, un tablero de campo, un marcador, fichas y cartas de jugadas. La tarjeta 04 sirve para las carreras.
-    Baseball: una lámina para la pantalla, un tablero, un marcador, cartas de alineación, dos mazos de sucesos, fichas de corredores y dados.
-    Brain Wave: una lámina para la pantalla, un tablero, 96 piezas, dos bancos de memoria, marcas y dados.
+    Baseball: una lámina para la pantalla, un tablero, un marcador, 26 cartas de alineación, 10 cartas Power, 10 cartas Big Break, 12 fichas de corredores y dados.
+    Brain Wave: una lámina para la pantalla, un tablero, 96 piezas, dos bancos de memoria, marcadores y dados.
     Soccer: una lámina para la pantalla. También usa la tarjeta 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-4 = Tarjeta 04: Cat and Mouse, Haunted House, Football, Invasion, Win
@@ -80,7 +80,7 @@ game-odyssey-notes-4 =
     Haunted House: una lámina para la pantalla, 30 cartas de pistas y 13 de mensajes secretos.
     Football: para las carreras. El resto está en la tarjeta 03.
     Invasion: una lámina para la pantalla, un tablero, 40 cartas de botín, 300 fichas de ejército, fichas y dados. También usa las tarjetas 05 y 06.
-    Win: una lámina para la pantalla, 45 cartas, cuatro pizarras y ceras.
+    Win: una lámina para la pantalla, 45 cartas, cuatro pizarras y ceras de colores.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-5 = Tarjeta 05: Submarine, Wipeout, Soccer, Invasion
 # Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.

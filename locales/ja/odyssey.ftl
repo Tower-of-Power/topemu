@@ -69,7 +69,7 @@ game-odyssey-card-3 = カード03: Tennis, Hockey, Football, Baseball, Soccer, A
 game-odyssey-notes-3 =
     Tennis、Hockey、Analogic：それぞれの画面用シート。
     Football：画面用シート、フィールド盤、得点板、コマ、プレーカード。ランプレーにはカード04を使います。
-    Baseball：画面用シート、ゲーム盤、得点板、打順カード、イベントカード2組、走者のコマ、サイコロ。
+    Baseball：画面用シート、ゲーム盤、得点板、打順カード26枚、Powerカード10枚、Big Breakカード10枚、走者のコマ12個、サイコロ。
     Brain Wave：画面用シート、ゲーム盤、タイル96枚、メモリーバンク2つ、マーカー、サイコロ。
     Soccer：画面用シート。カード05も使います。
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
