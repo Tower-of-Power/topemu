@@ -19,7 +19,7 @@
 //!
 //! # Address decode
 //!
-//! 24-bit addresses; end points inclusive. Rows marked W come from WinUAE
+//! 24-bit addresses; end points inclusive. Rows marked W come from `WinUAE`
 //! \[6] alone; the others are documented or common to the sources.
 //!
 //! ```text
@@ -43,7 +43,7 @@
 //!
 //! # Interface adapter lines
 //!
-//! CIA-A port A as wired here (WinUAE \[6]; MAME \[7] agrees except where
+//! CIA-A port A as wired here (`WinUAE` \[6]; MAME \[7] agrees except where
 //! noted). The computers use the same bits as in \[1] appendix F.
 //!
 //! ```text
@@ -58,7 +58,7 @@
 //!
 //! The event counter of CIA-A does not count the vertical sync of the
 //! picture. Akiko feeds it a pulse of its own every 313 lines, or every
-//! 262 lines while bit 23 of its control register is set. (WinUAE.) CIA-B
+//! 262 lines while bit 23 of its control register is set. (`WinUAE`.) CIA-B
 //! counts horizontal sync. (Official \[1].)
 //!
 //! # Behaviour and quirks
@@ -66,23 +66,23 @@
 //! 1. After reset the Kickstart ROM answers at `$000000`, so the processor
 //!    finds its reset vectors. The first write to any CIA-A register ends
 //!    this; port A bit 0 does not control it as it does on the computers.
-//!    (WinUAE.)
+//!    (`WinUAE`.)
 //! 2. An address selects exactly one interface adapter. On the computers
 //!    each has its own address line and one address can select both; here
 //!    A12 is not decoded. The byte lane of the other adapter reads 0.
-//!    (WinUAE.)
-//! 3. An address that no unit answers reads 0. WinUAE has this as a
+//!    (`WinUAE`.)
+//! 3. An address that no unit answers reads 0. `WinUAE` has this as a
 //!    setting of its CD32 model; MAME returns ones for every Amiga. A
 //!    write-only custom register is a different case. Both are `U-4907`.
 //! 4. The firmware is two images identified by SHA-1; the values in
 //!    [`firmware`] come from an emulator's user documentation and have
 //!    not been checked against a file. (Secondary \[4].)
 //! 5. The two ROMs are 16 bits wide, so a long-word read takes two bus
-//!    cycles. (WinUAE.)
+//!    cycles. (`WinUAE`.)
 //! 6. `$DE1000` gives an identification byte, one bit per read in bit 7,
-//!    highest bit first: `$F1`. An Amiga 1200 gives `$D1` there. (WinUAE.)
+//!    highest bit first: `$F1`. An Amiga 1200 gives `$D1` there. (`WinUAE`.)
 //! 7. The interrupt of Akiko joins CIA-A on the `PORTS` request of Paula,
-//!    processor level 2. (WinUAE, MAME.)
+//!    processor level 2. (`WinUAE`, MAME.)
 //!
 //! # Known unknowns
 //!
@@ -99,7 +99,7 @@
 //! - \[4] FS-UAE documentation, "Kickstart ROMs".
 //! - \[5] Gerd Kautzmann, "CD32 Gamepad" pin and shift-register
 //!   description.
-//! - \[6] WinUAE, `memory.cpp`, `cia.cpp`, `custom.cpp`, `gayle.cpp`,
+//! - \[6] `WinUAE`, `memory.cpp`, `cia.cpp`, `custom.cpp`, `gayle.cpp`,
 //!   `inputdevice.cpp`, with its CD32 preset.
 //! - \[7] MAME, `amiga.cpp`.
 //! - \[8] AROS, `arch/m68k-amiga`: `devs/cd/cd32.c` and

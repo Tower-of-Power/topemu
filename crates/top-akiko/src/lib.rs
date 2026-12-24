@@ -16,7 +16,7 @@
 //! No manufacturer register specification is public. The converter's
 //! software contract is official \[1]. The CD side comes from three
 //! emulators at the revisions pinned in `docs/research/cd32/references.md`:
-//! WinUAE \[5], which binds, MAME \[6] and Minimig-AGA \[7]. None of them
+//! `WinUAE` \[5], which binds, MAME \[6] and Minimig-AGA \[7]. None of them
 //! names its sources, so their agreement is not independent evidence.
 //! The CD driver, save driver and headers of AROS \[8], a free operating
 //! system, are the software side of the same interface.
@@ -26,7 +26,7 @@
 //! # Register map
 //!
 //! Offsets from `$B80000`. The names are in [`cd`]. The last column says who
-//! implements the row as written: W is WinUAE, G is Minimig-AGA, M is MAME.
+//! implements the row as written: W is `WinUAE`, G is Minimig-AGA, M is MAME.
 //!
 //! ```text
 //! off  size  acc  reset      meaning                                   by
@@ -60,10 +60,10 @@
 //! I²C bits of `$30` and `$32` in one long word at the same bit positions.
 //!
 //! Reads of `$10-$17` and `$1C-$1F` return the four bytes of `$18-$1B`
-//! again, so the two base addresses cannot be read back (WinUAE, Minimig;
+//! again, so the two base addresses cannot be read back (`WinUAE`, Minimig;
 //! MAME returns them). Unlisted offsets read 0. The 64 bytes repeat
 //! through `$B80000-$B87FFF`; `$B88000-$B8FFFF` reads 0 and ignores writes
-//! (WinUAE).
+//! (`WinUAE`).
 //!
 //! Requests and enables use the same bits:
 //!
@@ -96,7 +96,7 @@
 //!
 //! # Buffers in Chip RAM
 //!
-//! The command page at the base in `$14` (all three; a comment in WinUAE
+//! The command page at the base in `$14` (all three; a comment in `WinUAE`
 //! swaps the two rings, its code does not):
 //!
 //! ```text
@@ -106,7 +106,7 @@
 //! ```
 //!
 //! Sector slot `n` (0 to 15) is at the base in `$10` plus `n * $1000`
-//! (WinUAE, Minimig):
+//! (`WinUAE`, Minimig):
 //!
 //! ```text
 //! +$000  3 bytes     0
@@ -136,32 +136,32 @@
 //!    class; the fitted part number is secondary.)
 //! 5. Interrupt line. While a request and its enable are both set, Akiko
 //!    asserts the `PORTS` request of Paula, processor level 2, the line of
-//!    CIA-A. (All three; WinUAE and Minimig treat it as a level.) Software
+//!    CIA-A. (All three; `WinUAE` and Minimig treat it as a level.) Software
 //!    clears the cause here first and `INTREQ` after it.
-//! 6. After reset request 31 is set (WinUAE, Minimig).
+//! 6. After reset request 31 is set (`WinUAE`, Minimig).
 //! 7. A ring moves bytes while its position differs from its end. When
 //!    they become equal it stops, even inside a packet, and raises its
 //!    request. Positions are 8 bits wide and wrap. The rest of a reply
-//!    waits until software moves the end. (WinUAE, Minimig.)
+//!    waits until software moves the end. (`WinUAE`, Minimig.)
 //! 8. The command ring does not move while control bit 26 is set, while a
 //!    command is executing, or while a reply is still waiting.
-//!    (WinUAE; Minimig queues the bytes instead.)
+//!    (`WinUAE`; Minimig queues the bytes instead.)
 //! 9. After a write to `$1D` or `$1F` the ring waits three video lines.
 //!    Then replies move at once and commands at one byte a line.
-//!    (WinUAE, a choice of its author: `U-4912`.)
+//!    (`WinUAE`, a choice of its author: `U-4912`.)
 //! 10. Free slots. A write to `$20` sets slot bits and cannot clear any.
 //!     The highest set bit is filled first; its bit is then cleared and
-//!     request 26 raised, once per sector. (WinUAE, Minimig. WinUAE notes
+//!     request 26 raised, once per sector. (`WinUAE`, Minimig. `WinUAE` notes
 //!     a title that fails to load with another order. MAME picks the slot
 //!     from the sector number and interrupts when all slots are full.)
 //! 11. A sector that arrives with no free slot waits; the drive position
-//!     does not advance. (WinUAE, Minimig. When request 25 rises on
+//!     does not advance. (`WinUAE`, Minimig. When request 25 rises on
 //!     hardware is not known: neither raises it.)
 //! 12. Subcode. The two buffers alternate, starting with the one the
 //!     position is not in. Each gets the 96 interleaved bytes P to W of
 //!     one sector, then `$FF $FF $00 $00`. The position then reads 100 or
-//!     228, and request 31 rises. (WinUAE, Minimig.)
-//! 13. I²C. An input line reads the level on the wire. (Minimig. WinUAE
+//!     228, and request 31 rises. (`WinUAE`, Minimig.)
+//! 13. I²C. An input line reads the level on the wire. (Minimig. `WinUAE`
 //!     applies a new direction only at the next write to `$30`; MAME reads
 //!     the clock as 0 while it is an input.) [`I2cLines`] uses the wire.
 //!
@@ -171,7 +171,7 @@
 //! in bits 3-0 and a counter chosen by software in bits 7-4; the reply
 //! repeats it. One checksum byte follows, and the whole packet adds up to
 //! `$FF` modulo 256. (All three.) Lengths leave out the checksum and
-//! come from WinUAE and Minimig.
+//! come from `WinUAE` and Minimig.
 //!
 //! ```text
 //! code  name      bytes  reply
@@ -195,7 +195,7 @@
 //! Status bits: 0 door closed, 3 playing, 7 error. A command with a wrong
 //! checksum gets `x5 $88|door` and an invalid code `x5 $80|door`, where `x`
 //! is the counter. Without a disc, codes 1 to 3 reply `$F8|door`. The
-//! names of further error codes in WinUAE: `$90` drawer, `$98` unreadable,
+//! names of further error codes in `WinUAE`: `$90` drawer, `$98` unreadable,
 //! `$A0` address, `$A8` data, `$C8` focus, `$D0` spindle, `$D8` tracking,
 //! `$E0` sled, `$E8` track jump, `$F0` seek.
 //!
@@ -213,7 +213,7 @@
 //! ```
 //!
 //! - Bit 7 of byte 7 set: result `$02`. Sectors go to the free slots from
-//!   the start position. WinUAE does not stop at the end position.
+//!   the start position. `WinUAE` does not stop at the end position.
 //! - Clear, start at or after 00:02:00: audio. Result `$42`, then a packet
 //!   `$04 $0A|door` when sound starts and `$04 door` when it ends, or
 //!   `$04 $80|door` if it cannot start.
@@ -232,10 +232,10 @@
 //! Packets without a command. At power-on with a disc in the drive, the
 //! first packet is `$0A $01`. Nothing else is sent until command 7 has been
 //! answered. After that, a change of disc sends `$0A $01` or, for an empty
-//! drive, `$0A $00`. (WinUAE. AROS expects `$83` with a disc and takes
+//! drive, `$0A $00`. (`WinUAE`. AROS expects `$83` with a disc and takes
 //! any other value, `$80` in its table, as no disc: `U-4912`.)
 //!
-//! Times. Sectors arrive 75 times a second, or 150 at double speed. WinUAE
+//! Times. Sectors arrive 75 times a second, or 150 at double speed. `WinUAE`
 //! runs a command in the video line of its last byte. Its seek takes one
 //! sector time below 100 sectors of distance, else ten plus one per 1000
 //! sectors, 100 at most. Those are choices, not measurements (`U-4912`).
@@ -257,7 +257,7 @@
 //!   CD32".
 //! - \[3] The Big Book of Amiga Hardware, CD32 entry.
 //! - \[4] Atmel, AT24C08 two-wire serial EEPROM datasheet.
-//! - \[5] WinUAE, `akiko.cpp`.
+//! - \[5] `WinUAE`, `akiko.cpp`.
 //! - \[6] MAME, `akiko.cpp`, and `amiga.cpp` for the interrupt line.
 //! - \[7] Minimig-AGA for MiSTer, `akiko.v`.
 //! - \[8] AROS, `arch/m68k-amiga`: `devs/cd/cd32.c`, `cd32.h`,
