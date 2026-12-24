@@ -140,6 +140,27 @@ fn every_declaration_is_sound() {
 }
 
 #[test]
+fn the_roller_controller_has_the_hand_controllers_controls_and_two_axes() {
+    use top_host_api::controls::ControlKind;
+    let slots = |unit: &DeviceControls| -> Vec<u8> {
+        unit.controls
+            .iter()
+            .filter_map(|control| match control.kind {
+                ControlKind::Relative { slot, .. } | ControlKind::Absolute { slot, .. } => {
+                    Some(slot)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (hand, ball) = ROLLER.controls.split_at(HAND.controls.len());
+    assert_eq!(hand, HAND.controls);
+    assert_eq!(ball.len(), 2);
+    assert_eq!(slots(&HAND), []);
+    assert_eq!(slots(&ROLLER), [0, 1]);
+}
+
+#[test]
 fn the_stick_and_the_keypad_share_one_unit() {
     let mut session = session(VideoStandard::Ntsc);
     run(&mut session);

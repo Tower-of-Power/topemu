@@ -13,4 +13,4 @@ filed_from: "[top-session](../../crates/top-session/src/coleco/devices.rs) (issu
 - **Why it matters** — The declaration of each unit tells the host how many counts one turn has. It sets how fast a mouse or a stick turns the control. The machine's own behaviour does not depend on it.
 - **What the references say** — Neither the owner's manuals nor the controller notes read for this family give a number.
 - **How it could be settled** — Count the slots of the encoder disc in each unit, or log pins 7 and 9 over one turn.
-- **Current implementation choice** — 64 for all three, a round number and not a measurement: `STEPS_PER_TURN`.
+- **Current implementation choice** — 64 for all three, a round number and not a measurement: `WHEEL_STEPS_PER_TURN`, `SPEED_ROLLER_STEPS_PER_TURN` and `BALL_STEPS_PER_TURN`.

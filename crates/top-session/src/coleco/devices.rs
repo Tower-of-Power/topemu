@@ -10,7 +10,8 @@
 //!
 //! The Roller Controller fills both connectors and carries two hand
 //! controllers. Port 0 is the ball with the first of them, and port 1 the
-//! second, a plain Hand Controller to the host. The keypads are not here.
+//! second, a plain Hand Controller to the host. The first has the same keys and
+//! bits in both declarations. The keypads are not here.
 //!
 //! # Known unknowns
 //!
@@ -20,9 +21,11 @@
 
 use top_host_api::controls::{ControlKind, ControlSpec, DeviceControls, Hint};
 
-/// Encoder steps in one turn of a wheel, a roller or the ball (U-4015). It
-/// only scales the host's motion.
-const STEPS_PER_TURN: u16 = 64;
+// Encoder steps in one turn (U-4015): round numbers, not measurements. They
+// only scale the host's motion.
+const WHEEL_STEPS_PER_TURN: u16 = 64;
+const SPEED_ROLLER_STEPS_PER_TURN: u16 = 64;
+const BALL_STEPS_PER_TURN: u16 = 64;
 
 /// Action bits, which are also the joypad ids of the default buttons.
 pub(super) mod bit {
@@ -48,14 +51,11 @@ const fn contact(key: &'static str, label: &'static str, bit: u8) -> ControlSpec
     }
 }
 
-const fn encoder(key: &'static str, label: &'static str, slot: u8) -> ControlSpec {
+const fn encoder(key: &'static str, label: &'static str, slot: u8, per_turn: u16) -> ControlSpec {
     ControlSpec {
         key,
         label,
-        kind: ControlKind::Relative {
-            slot,
-            per_turn: STEPS_PER_TURN,
-        },
+        kind: ControlKind::Relative { slot, per_turn },
         hint: Hint::Spin,
     }
 }
@@ -84,7 +84,7 @@ pub static SUPER_ACTION: DeviceControls = DeviceControls {
         contact("red", "Red button", bit::RIGHT_FIRE),
         contact("purple", "Purple button", bit::PURPLE),
         contact("blue", "Blue button", bit::BLUE),
-        encoder("roller", "Speed roller", 0),
+        encoder("roller", "Speed roller", 0, SPEED_ROLLER_STEPS_PER_TURN),
     ],
     motors: &[],
 };
@@ -92,7 +92,7 @@ pub static SUPER_ACTION: DeviceControls = DeviceControls {
 pub static DRIVING: DeviceControls = DeviceControls {
     key: "coleco-driving",
     controls: &[
-        encoder("wheel", "Steering wheel", 0),
+        encoder("wheel", "Steering wheel", 0, WHEEL_STEPS_PER_TURN),
         contact("pedal", "Pedal", bit::LEFT_FIRE),
     ],
     motors: &[],
@@ -107,8 +107,8 @@ pub static ROLLER: DeviceControls = DeviceControls {
         RIGHT,
         LEFT_FIRE,
         RIGHT_FIRE,
-        encoder("ball-x", "Ball, left and right", 0),
-        encoder("ball-y", "Ball, up and down", 1),
+        encoder("ball-x", "Ball, left and right", 0, BALL_STEPS_PER_TURN),
+        encoder("ball-y", "Ball, up and down", 1, BALL_STEPS_PER_TURN),
     ],
     motors: &[],
 };
