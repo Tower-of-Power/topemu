@@ -9,15 +9,15 @@
 //!    eight, rounded down, and selects a starting bit within that byte.
 //!    Fields are 1 to 32 bits wide and can span up to five bytes. The width
 //!    is taken modulo 32, with zero meaning 32. (Official [2], section 3.1.6
-//!    and pp. 4-33 to 4-49.)
+//!    and pp. 4-33 to 4-52.)
 //! 2. N comes from the field's leading bit and Z is set for a zero field.
 //!    BFCHG, BFCLR and BFSET test the old field; BFINS tests the inserted
 //!    field. V and C clear and X survives. BFEXTS sign-extends the field;
-//!    BFEXTU zero-extends it. (Official [2], pp. 4-33 to 4-49.)
+//!    BFEXTU zero-extends it. (Official [2], pp. 4-33 to 4-52.)
 //! 3. BFFFO returns the original offset plus the index of the first set
 //!    bit, or the offset plus the width when no bit is set. The result is a
 //!    32-bit sum. The register offset wraps only when selecting the field.
-//!    (Official [2], pp. 4-43 to 4-45, and single source [9] lines
+//!    (Official [2], pp. 4-43 to 4-45, and medium confidence, single source [9] lines
 //!    9137–9147 and 9171–9174 for the original register offset.)
 //!
 //! [2] Motorola, *M68000 Family Programmer's Reference Manual*, rev. 1.
