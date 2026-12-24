@@ -84,7 +84,7 @@ fn attach_probe() {
             format: PixelFormat::Xrgb8888,
             mirrors: Mirrors::new(&mut session),
             session,
-            presenter: Presenter::default(),
+            presenter: Deinterlacer::default(),
             dither: top_gfx::dither::Filter::default(),
             packed: Vec::new(),
             delivery: None,

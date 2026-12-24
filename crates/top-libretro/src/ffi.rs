@@ -39,6 +39,7 @@ use top_cart::identify::{
 };
 use top_core::nes::prelude::*;
 use top_core::{Md, MdLoadError, cartridge::Format};
+use top_gfx::deinterlace::{Deinterlacer, Interlace};
 use top_host_api::{
     CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, OptionSet, PixelFormat,
     ResetKind, RunControl, VideoOut,
@@ -51,7 +52,6 @@ use top_session::{
 
 use audio::{Audio, Delivery};
 use memory::Mirrors;
-use video::{Interlace, Presenter};
 
 #[derive(Clone, Copy, Default)]
 struct Environment(Option<abi::Environment>);
@@ -165,7 +165,7 @@ struct Loaded {
     session: Session,
     av: abi::SystemAvInfo,
     format: PixelFormat,
-    presenter: Presenter,
+    presenter: Deinterlacer,
     dither: top_gfx::dither::Filter,
     packed: Vec<u16>,
     delivery: Option<Delivery>,
@@ -428,7 +428,7 @@ impl Core {
             av: video::av(session.as_core().av_info()),
             session,
             format: video::negotiate(self.environment),
-            presenter: Presenter::default(),
+            presenter: Deinterlacer::default(),
             dither: top_gfx::dither::Filter::default(),
             packed: Vec::new(),
             delivery: None,
@@ -923,7 +923,7 @@ impl Core {
             }
             loaded.av = av;
             if let Some(refresh) = self.video {
-                Presenter::deliver(&mut loaded.packed, refresh, frame, loaded.format);
+                video::deliver(&mut loaded.packed, refresh, frame, loaded.format);
             }
         } else {
             loaded.presenter.invalidate();
