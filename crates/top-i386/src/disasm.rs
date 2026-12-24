@@ -17,8 +17,14 @@
 //! - Relative transfers print the target, cut to 16 bits with 16-bit
 //!   operands.
 //! - Prefixes in front: `lock`; `rep` (`F3h` before `INS OUTS MOVS LODS
-//!   STOS`), else `repe` or `repne`; a segment that no operand shows. An
-//!   unused `66h` or `67h` prints nothing.
+//!   STOS`), else `repe` or `repne`; a segment that no operand shows.
+//! - `66h` and `67h` print as `o16`, `o32`, `a16` or `a32`, the size they
+//!   select, only where that size changes the effect and nothing else shows
+//!   it: `o32 ret`, `a16 movsb`. An unused one prints nothing.
+//! - `EBP` as an index without a base prints its scale, `[ebp*1]`, because
+//!   it uses `DS` and `[ebp]` uses `SS`.
+//! - Encodings with the same effect share a text: the short and near forms of
+//!   a jump, the forms with and without `ModRM`, and the shift by one.
 //! - `LOOP` names its count register, after the target, when `67h` selects the
 //!   one that is not the default: `loop 10h, ecx`.
 //! - Encodings without a page in \[1] follow rule 12 of the crate header.
@@ -571,7 +577,8 @@ fn memory(f: &mut fmt::Formatter<'_>, address: &Address, overridden: bool) -> fm
             f.write_str("+")?;
         }
         f.write_str(names.register(index))?;
-        if address.scale != 0 {
+        let bare_ebp = address.wide && address.base.is_none() && index == 5;
+        if address.scale != 0 || bare_ebp {
             write!(f, "*{}", 1u8 << address.scale)?;
         }
     }
@@ -601,6 +608,47 @@ const fn shows_segment(i: &Instruction, operand: Operand) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether the operand size changes the effect, but not the text.
+const fn hides_operand_size(i: &Instruction) -> bool {
+    let field = match i.modrm {
+        Some(modrm) => modrm.field,
+        None => 0,
+    };
+    match i.map {
+        // Segment registers and immediates on the stack, relative and far
+        // transfers, returns, ENTER and LEAVE.
+        Map::One => matches!(
+            i.opcode,
+            0x06 | 0x07
+                | 0x0e
+                | 0x16
+                | 0x17
+                | 0x1e
+                | 0x1f
+                | 0x68
+                | 0x6a
+                | 0x70..=0x7f
+                | 0x9a
+                | 0xc2
+                | 0xc3
+                | 0xc8..=0xcb
+                | 0xe0..=0xe3
+                | 0xe8..=0xeb
+        ),
+        // LGDT and LIDT load 24 or 32 bits of base.
+        Map::Two => {
+            matches!(i.opcode, 0x80..=0x8f | 0xa0 | 0xa1 | 0xa8 | 0xa9)
+                || (i.opcode == 0x01 && matches!(field, 2 | 3))
+        }
+    }
+}
+
+/// Whether the instruction uses memory at an offset that no operand shows:
+/// the string instructions and `XLAT`.
+const fn hides_address_size(i: &Instruction) -> bool {
+    matches!(i.map, Map::One) && matches!(i.opcode, 0x6c..=0x6f | 0xa4..=0xa7 | 0xaa..=0xaf | 0xd7)
 }
 
 /// One line of a listing.
@@ -703,6 +751,12 @@ impl Line<'_> {
             && !operands.iter().any(|&o| shows_segment(i, o))
         {
             write!(f, "{} ", SEGMENTS[segment as usize])?;
+        }
+        if i.prefixes.operand && hides_operand_size(i) {
+            f.write_str(if i.operand32 { "o32 " } else { "o16 " })?;
+        }
+        if i.prefixes.address && hides_address_size(i) {
+            f.write_str(if i.address32 { "a32 " } else { "a16 " })?;
         }
         f.write_str(name.text())?;
         let mut separator = " ";
