@@ -496,14 +496,12 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         session_chunks: usize,
     ) -> Result<S32xFileTools<LINK, GRID, PEER>, Error> {
         self.check_state_support()?;
-        let mut scratch = Scratch::new(S32xProfile::<LINK, GRID, PEER>::scalar_seed(
-            &self.machine.sys,
-        ));
+        let mut scratch =
+            Scratch::new(S32xProfile::<LINK, GRID, PEER>::scalar_seed(self.machine()));
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .config
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(S32xFileTools {
             scratch,
             bound,
@@ -534,8 +532,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
         self.check_state_support()?;
-        self.machine.sys.config.with_identity(|id| {
-            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, session)
+        self.machine().config.with_identity(|id| {
+            file::encode_with_session(self.state(), id, out, &mut tools.scratch, session)
         })
     }
 
@@ -566,24 +564,24 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         Error,
     > {
         self.check_state_support()?;
-        let config = self.machine.sys.config.clone();
-        let loaded = config.with_identity(|id| {
-            file::decode_with_session(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(loaded)
+        let config = self.machine().config.clone();
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            config.with_identity(|id| {
+                file::decode_with_session(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 
     #[must_use]
     pub fn positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::size_bound(self.state())
     }
 
     /// Encode the self-contained same-schema form at this cut.
@@ -595,7 +593,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         scratch: &mut Scratch<S32xMachine<LINK, GRID, PEER>>,
     ) -> Result<(), StateError> {
         self.check_state_support()?;
-        top_state::encode(&self.machine, top_state::Form::Positional, out, scratch)
+        top_state::encode(self.state(), top_state::Form::Positional, out, scratch)
     }
 
     /// Validate a compatible Positional image before replacing the cut.
@@ -607,15 +605,15 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         scratch: &mut Scratch<S32xMachine<LINK, GRID, PEER>>,
     ) -> Result<(), StateError> {
         self.check_state_support()?;
-        top_state::decode_checked(
-            &mut self.machine,
-            top_state::Form::Positional,
-            input,
-            scratch,
-            S32xMachine::<LINK, GRID, PEER>::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                top_state::Form::Positional,
+                input,
+                scratch,
+                S32xMachine::<LINK, GRID, PEER>::validate_image,
+            )
+        })
     }
 }
 

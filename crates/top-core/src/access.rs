@@ -113,6 +113,22 @@ impl<C: MachineOwner> System<C> {
     }
 }
 
+/// Why an edit with a failure of its own did not happen. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError<E> {
+    /// The machine takes no edit now. [`StateError::Provisional`] means that it
+    /// is inside an unfinished run: try again once the run has ended.
+    State(StateError),
+    /// The edited part does not accept this value.
+    Rejected(E),
+}
+
+impl<E> From<StateError> for EditError<E> {
+    fn from(error: StateError) -> Self {
+        Self::State(error)
+    }
+}
+
 /// Operations reserved for the machine's owner. Callbacks that can fail
 /// must validate before writing or explicitly roll back their own writes.
 pub struct MachineAccess<'a, C: MachineOwner> {

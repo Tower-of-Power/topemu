@@ -62,7 +62,7 @@ fn opening_an_archive_of_several_games_names_the_one_that_started() {
     sms_zip(&single, &[("only.sms", &first)]);
 
     app.open(&pack).unwrap();
-    let source = game(&mut app).source.clone();
+    let source = game(&mut app).locator.file().unwrap().clone();
     let notice = top_i18n::t!("shell-notice-archive-first", title = source.title());
     let shown = app.notice.take().map(|(text, _)| text);
     assert_eq!(shown.as_ref(), Some(&notice));
@@ -71,7 +71,7 @@ fn opening_an_archive_of_several_games_names_the_one_that_started() {
     app.open_source(&source).unwrap();
     assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
     app.open(&single).unwrap();
-    let title = game(&mut app).source.title();
+    let title = game(&mut app).locator.file().unwrap().title();
     let notice = top_i18n::t!("shell-notice-archive-first", title = title);
     assert_ne!(app.notice.take().map(|(text, _)| text), Some(notice));
     app.close().unwrap();
@@ -145,19 +145,26 @@ fn eight_bit_archive_scan_and_open_keep_the_member_and_system() {
         .0
         .clone();
     app.open_source(&source).unwrap();
-    assert_eq!(game(&mut app).source, source);
+    assert_eq!(game(&mut app).locator.file(), Some(&source));
     assert_eq!(game(&mut app).key, game_key(&gg));
     assert_eq!(game(&mut app).family, Family::GameGear);
     app.open(&pack).unwrap();
     assert_eq!(
-        game(&mut app).source.member.as_ref().unwrap().name(),
+        game(&mut app)
+            .locator
+            .file()
+            .unwrap()
+            .member
+            .as_ref()
+            .unwrap()
+            .name(),
         "first.sms"
     );
     assert_eq!(game(&mut app).key, game_key(&sms));
     assert_eq!(game(&mut app).family, Family::MasterSystem);
     let source = &listed.iter().find(|(_, family)| *family == Some(Family::Sc3000)).unwrap().0;
     app.open_source(source).unwrap();
-    assert_eq!(game(&mut app).source, *source);
+    assert_eq!(game(&mut app).locator.file(), Some(source));
     assert_eq!(game(&mut app).key, game_key(&sc));
     assert_eq!(game(&mut app).family, Family::Sc3000);
     app.close().unwrap();

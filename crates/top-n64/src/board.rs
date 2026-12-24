@@ -29,7 +29,11 @@
 //! the PIF waits for the end of a write there (`doc-verified` \[1], *Memory
 //! map*): the read ends the write, and the machine must not end it again. The
 //! length of that wait is part of U-5166.
+//!
+//! The PIF can stop the processor too, see [`crate::pif::Failure`]. The rest of
+//! the console goes on as with rule 4.
 
+use top_joybus::{Answer, Reply, Request as JoybusRequest};
 use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
 use top_rdp::{Dp, Opcode, Pipeline};
@@ -38,9 +42,10 @@ use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
 
 use crate::ai::Ai;
-use crate::map::{PIF_RAM_BYTES, Region, Request, decode, sp_memory_offset};
+use crate::map::{Region, Request, decode, sp_memory_offset};
 use crate::mi::{Interrupt, Mi, Source};
 use crate::pi::{CartridgeBus, Pi};
+use crate::pif::Pif;
 use crate::ram::Ram;
 use crate::rdram::Rdram;
 use crate::si::{Activity, Si};
@@ -124,7 +129,7 @@ pub struct Board {
     pub si: Si,
     pub signal: SignalProcessor,
     pub display: DisplayProcessor,
-    pub pif_ram: [u8; PIF_RAM_BYTES],
+    pub pif: Pif,
     pub stop: Stop,
 }
 
@@ -133,7 +138,9 @@ pub struct Board {
 pub struct ProcessorBus<'a, C> {
     pub board: &'a mut Board,
     pub cartridge: &'a mut C,
-    /// Boot ROM of the PIF, empty while it is hidden or not present.
+    /// Boot ROM of the PIF, empty when there is no image. The PIF hides it,
+    /// see [`Pif::boot_rom_visible`]; it reads as zero then (`reference`
+    /// \[10], `ares/n64/pif/io.cpp`).
     pub boot_rom: &'a [u8],
     /// RCP cycles until the processor write on the cartridge bus is over and
     /// [`Pi::finish_write`] is due. Set by such a write; the machine takes it.
@@ -201,7 +208,8 @@ impl From<top_rsp::Interrupt> for Interrupt {
 }
 
 impl Board {
-    /// The board after power-up.
+    /// The board after power-up. The PIF waits for [`Pif::power_on`], which
+    /// needs to know the cartridge.
     #[must_use]
     pub fn new(expansion_pak: bool) -> Self {
         Self {
@@ -213,15 +221,17 @@ impl Board {
             si: Si::default(),
             signal: SignalProcessor::default(),
             display: DisplayProcessor::default(),
-            pif_ram: [0; PIF_RAM_BYTES],
+            pif: Pif::default(),
             stop: Stop::default(),
         }
     }
 
-    /// Whether the processor waits for an answer that never comes (rule 4).
+    /// Whether the processor waits for an answer that never comes (rule 4) or
+    /// the PIF keeps it from running. [`Board::stop`] and [`Pif::failure`]
+    /// tell which.
     #[must_use]
     pub const fn stopped(&self) -> bool {
-        self.stop.request != 0
+        self.stop.request != 0 || self.pif.failure().is_some()
     }
 
     /// Whether the signal processor core runs.
@@ -276,10 +286,20 @@ impl Board {
         Some((opcode, display.pipeline.execute(command, &mut self.ram)))
     }
 
-    /// Ends the work of the serial interface, after the machine has let the
-    /// PIF do its part.
-    pub fn finish_serial(&mut self) {
-        let request = self.si.finish(&mut self.pif_ram, &mut self.ram);
+    /// Ends the work of the serial interface, with the part that the PIF does
+    /// before a block read and after a write. `device` answers on the joybus.
+    pub fn finish_serial(
+        &mut self,
+        device: impl FnMut(usize, JoybusRequest<'_>, &mut Reply) -> Answer,
+    ) {
+        let activity = self.si.activity();
+        if activity == Activity::ToMemory {
+            self.pif.before_block_read(device);
+        }
+        let request = self.si.finish(&mut self.pif.ram, &mut self.ram);
+        if matches!(activity, Activity::ToPif | Activity::Write) {
+            self.pif.written();
+        }
         self.mi.signal(Source::Si, request);
     }
 
@@ -389,6 +409,9 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             Region::RdramRegisters => self.board.ram.read_register(address),
             Region::PifRom => {
                 self.wait_for_serial();
+                if !self.board.pif.boot_rom_visible() {
+                    return 0;
+                }
                 let start = (address & 0x7fc) as usize;
                 self.boot_rom.get(start..start + 4).map_or(0, |bytes| {
                     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
@@ -397,7 +420,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             Region::PifRam => {
                 self.wait_for_serial();
                 let start = (address & 0x3c) as usize;
-                let bytes = &self.board.pif_ram[start..start + 4];
+                let bytes = &self.board.pif.ram[start..start + 4];
                 u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
             Region::DiskDrive
@@ -417,7 +440,8 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     /// A read of the PIF waits until a processor write there is over.
     fn wait_for_serial(&mut self) {
         if self.board.si.activity() == Activity::Write {
-            self.board.finish_serial();
+            // A write asks nothing of the devices.
+            self.board.finish_serial(|_, _, _| Answer::NoDevice);
         }
     }
 
@@ -429,7 +453,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             }
             Region::PifRam => {
                 let board = &mut *self.board;
-                board.si.write_pif(&mut board.pif_ram, address, word);
+                board.si.write_pif(&mut board.pif.ram, address, word);
             }
             // The interface does not know that nothing takes the word.
             Region::PifRom | Region::PifReserved => self.board.si.write_nothing(),

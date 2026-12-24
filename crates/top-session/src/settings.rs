@@ -1028,7 +1028,7 @@ impl MdSettings {
                 .provenance
                 != top_core::cartridge::Provenance::SaveDisabled
         {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         let mut session = NativeSession::configured(system, settings);
@@ -1057,12 +1057,10 @@ impl MdSettings {
         let options = settings.load_options(modem.bytes(), Format::Raw, board)?;
         let mut system = System::load_xband(board, modem, game, tmss, options, instance)?;
         if let Some(save) = saves.modem {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         if let Some(save) = saves.game {
-            system
-                .import_xband_game_save(save)
-                .map_err(MdLoadError::Cartridge)?;
+            system.import_xband_game_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1106,7 +1104,7 @@ impl MdSettings {
             .install_megasd_audio(content.toc, content.tracks)
             .map_err(MdLoadError::Cartridge)?;
         if let Some(save) = content.save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1222,7 +1220,7 @@ impl MdSettings {
         let image = crate::Image::load(bytes, format).map_err(MdLoadError::Image)?;
         let mut system = System::load_cartridge(board, image, tmss, options, firmware, instance)?;
         if let Some(save) = save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured_s32x(system, settings))

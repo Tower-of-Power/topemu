@@ -816,7 +816,7 @@ impl System<Md> {
     /// Cartridge SHA-256, or a digest of both component hashes for XBAND.
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
-        self.machine.sys.content_hash()
+        self.machine().content_hash()
     }
 
     /// Allocate once per configuration. Reserve extra directory entries only
@@ -824,13 +824,12 @@ impl System<Md> {
     /// # Errors
     /// Refuses unrepresentable sizes.
     pub fn file_tools(&self, session_chunks: usize) -> Result<MdFileTools, Error> {
-        let mut scratch = Scratch::new(self.machine.sys.seed());
+        let mut scratch = Scratch::new(self.machine().seed());
         let (bound, chunks) = self
-            .machine
-            .sys
+            .machine()
             .config
             .file()
-            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+            .with_identity(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
         Ok(MdFileTools {
             scratch,
             directory: Directory::try_new(
@@ -858,8 +857,8 @@ impl System<Md> {
         tools: &mut MdFileTools,
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
-        self.machine.sys.config.file().with_identity(|id| {
-            file::encode_with_session(&self.machine, id, out, &mut tools.scratch, session)
+        self.machine().config.file().with_identity(|id| {
+            file::encode_with_session(self.state(), id, out, &mut tools.scratch, session)
         })
     }
 
@@ -895,19 +894,19 @@ impl System<Md> {
                 return Err(Error::Identity("MD/PBC behaviour epoch"));
             }
         }
-        let config = Arc::clone(self.machine.sys.config.file());
-        let loaded = config.with_identity(|id| {
-            file::decode_with_session(
-                &mut self.machine,
-                id,
-                input,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(loaded)
+        let config = Arc::clone(self.machine().config.file());
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            config.with_identity(|id| {
+                file::decode_with_session(
+                    machine,
+                    id,
+                    input,
+                    &mut tools.scratch,
+                    &mut tools.directory,
+                    MediaPolicy::Require,
+                )
+            })
+        })
     }
 }
 

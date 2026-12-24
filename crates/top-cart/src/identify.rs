@@ -41,7 +41,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -144,6 +144,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if name.has_extension("o2") {
         return Err(Foreign::OtherSystem(Family::Odyssey2.label()));
+    }
+    if name.has_extension("vb") {
+        return Err(Foreign::OtherSystem(Family::VirtualBoy.label()));
     }
     if intv_extension(name)
         || (intv_evidence(head, len).is_some()
@@ -369,6 +372,10 @@ pub enum Family {
     Odyssey2,
     /// Mattel Intellivision cartridges (ADR-0050).
     Intellivision,
+    /// Nintendo Virtual Boy cartridges (ADR-0046). The header at the end of
+    /// the image has no signature, so only the `.vb` name or the player's
+    /// choice selects the family.
+    VirtualBoy,
 }
 
 impl From<sms::System> for Family {
@@ -423,6 +430,7 @@ impl Family {
             Self::Gamecom => "Game.com",
             Self::Odyssey2 => "Odyssey² / Videopac",
             Self::Intellivision => "Intellivision",
+            Self::VirtualBoy => "Virtual Boy",
         }
     }
 
@@ -671,6 +679,7 @@ impl FamilyCandidates {
                                 | Family::Gamecom
                                 | Family::Odyssey2
                                 | Family::Intellivision
+                                | Family::VirtualBoy
                         )
                     })
                     .map(Family::label)
@@ -916,8 +925,10 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_jaguar(choice) {
             return Ok(resolution);
         }
-        if let Some(resolution) = self.resolve_odyssey2(choice) {
-            return Ok(resolution);
+        for family in [Family::Odyssey2, Family::VirtualBoy] {
+            if let Some(resolution) = self.resolve_by_name(family, choice) {
+                return Ok(resolution);
+            }
         }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
@@ -1004,12 +1015,12 @@ impl FamilyCandidates {
         })
     }
 
-    /// The name or the player selects this family: a dump is program code from
-    /// its first byte and shares its sizes with Atari 2600 cartridges. A
-    /// signature of another system outranks the name. The cartridge decoder
-    /// checks the length.
-    fn resolve_odyssey2(self, choice: FamilyChoice) -> Option<FamilyResolution> {
-        let family = Family::Odyssey2;
+    /// The name or the player selects a family whose dumps have no signature:
+    /// an Odyssey² dump is program code from its first byte and shares its
+    /// sizes with Atari 2600 cartridges, and nothing in a Virtual Boy header is
+    /// fixed. A signature of another system outranks the name. The cartridge
+    /// decoder checks the length.
+    fn resolve_by_name(self, family: Family, choice: FamilyChoice) -> Option<FamilyResolution> {
         if matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
             return None;
         }
@@ -1732,6 +1743,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyAdvance)
             } else if ext.eq_ignore_ascii_case("o2") {
                 Some(Family::Odyssey2)
+            } else if ext.eq_ignore_ascii_case("vb") {
+                Some(Family::VirtualBoy)
             } else if jaguar_extension(name) {
                 Some(Family::Jaguar)
             } else if ext.eq_ignore_ascii_case("tgc") {

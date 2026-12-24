@@ -22,8 +22,8 @@
 //! figures): crystal 315/88 MHz; CPU clock = crystal / 2; dot clock =
 //! crystal × 4/7; 128 dots = 112 CPU clocks per scanline; 4 scanlines per
 //! row; 66 rows = 264 scanlines = 29,568 CPU clocks per frame, about
-//! 60.53 Hz. [`Timing::FIRST_NTSC`] holds them on a grid of four times the
-//! colour clock.
+//! 60.53 Hz. [`Timing::FIRST_NTSC`] holds them on the kernel's grid of 45
+//! ticks per crystal period (ADR-0049 §2).
 //!
 //! # Register / port map
 //!
@@ -88,7 +88,7 @@
 //!    with or without a 1-bit RAM on two ports ([`ram_board::RamBoard`]), or
 //!    a 3853 with ordinary memory behind it ([`smi_board::SmiBoard`]).
 //!    [`board::Board`] walks the CPU, the two firmware chips and the
-//!    cartridge in every machine cycle. Neither firmware chip has its
+//!    cartridge in every machine cycle; its header has the order of events. Neither firmware chip has its
 //!    interrupt pins wired; INT REQ comes only from the connector. \[2] sheet 1 (derived), \[4] `Pinouts`.
 //!
 //! # Known unknowns
@@ -101,6 +101,7 @@
 //! - U-4100 — Port wiring of the 1-bit RAM boards. See [`ram_board`].
 //! - U-4101 — The addresses that switch the light of the 3853 board. See [`smi_board`].
 //! - U-4102 — The rate of the tone decay and what restarts it. See [`tone`].
+//! - U-4103 — Memory contents at power-on. Cells start on the background colour, cartridge RAM with zeros.
 //!
 //! # References
 //!

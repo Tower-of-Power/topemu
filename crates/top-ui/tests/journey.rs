@@ -1045,6 +1045,62 @@ impl Shelf {
     }
 }
 
+/// The prompt of a first run depends on the folders, not on the list
+/// (ADR-0066 §2.8): titles of the build do not take its place.
+#[test]
+fn a_first_run_asks_for_a_folder_beside_titles_of_the_build() {
+    let prompt = "Add a folder with your games";
+    let card = || Game {
+        id: GameId(1),
+        title: "Synthetic card".into(),
+        details: top_ui::game_list::CartridgeDetails {
+            built_in: true,
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("Mega Drive".into()),
+        catalogue_system: System::MegaDrive,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    // No folder and no title of the build.
+    let mut s = Shelf::default();
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(state.shows(prompt) && state.shows("0 games"));
+
+    // No folder, one title of the build: the same prompt, and the title is
+    // under its system and in a search.
+    s.list.set_games([card()]);
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(state.shows(prompt) && state.shows("1 game"));
+    assert_eq!(state.list_size(), 0);
+    let state = s.filter("card");
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+    assert!(s.filter("").shows(prompt));
+    s.list.view.system = System::MegaDrive;
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+
+    // A folder is set: it is a row of All Games like any other.
+    s.list.view.system = System::All;
+    s.list.set_status(LibraryStatus {
+        folders: 1,
+        ..LibraryStatus::default()
+    });
+    s.frame(vec![]);
+    let (state, _) = s.frame(vec![]);
+    assert!(!state.shows(prompt));
+    assert_eq!(state.list_size(), 1);
+}
+
 #[test]
 fn large_library_virtualizes_rows_at_both_ends() {
     let mut shelf = Shelf::default();

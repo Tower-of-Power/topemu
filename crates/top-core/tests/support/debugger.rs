@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::md::MdPass;
 use alloc::boxed::Box;
 use core::num::{NonZeroU32, NonZeroU64};
 use top_bus::{Apply, Event, ProbeEvent::Insn};

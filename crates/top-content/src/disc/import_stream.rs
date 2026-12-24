@@ -347,6 +347,7 @@ fn stream_members(
                 number: 1,
                 control: 0,
                 data: false,
+                mode2: false,
                 start: 0,
                 index_one: 0,
                 indices: Vec::new(),
@@ -440,7 +441,7 @@ fn hash_stream(
             files[track.file_index].update(bytes);
             if track.data
                 && file.width == 2352
-                && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
+                && let Some(note) = coding::header_anomaly(&frame.raw, absolute, track.mode2)?
             {
                 anomalies.push(note);
             }

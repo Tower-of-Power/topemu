@@ -2,7 +2,7 @@
 //! The timer and interrupt logic that the 3851 and the 3853 share (see the
 //! `psu` module header, quirks 3 to 8, for the behaviour and its sources).
 
-use top_state::Pod;
+use top_state::{Pod, StateError};
 
 use crate::romc::Romc;
 
@@ -76,6 +76,15 @@ impl InterruptLogic {
         service_request: false,
         frozen: false,
     };
+
+    /// # Errors
+    /// Rejects a divider or a control value the chip cannot hold.
+    pub(crate) const fn validate(self) -> Result<(), StateError> {
+        if self.divider >= PRESCALE || self.control & !CONTROL_MASK != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
 
     /// The device pulls INT REQ: it has a service request and no device
     /// earlier in the chain has one.

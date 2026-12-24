@@ -3,7 +3,7 @@
 //! like the launch of screen 1 (see [`starting`](super::starting)).
 use std::sync::mpsc;
 
-use top_content::Source;
+use top_content::Locator;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{Command, config::Config, input};
 use top_ui::shell::SlotNumber;
@@ -27,7 +27,7 @@ pub(super) enum Asked {
 }
 
 pub(super) struct StartingTwo {
-    source: Source,
+    locator: Locator,
     audio: Option<SdlAudio>,
     gate: Gate,
     config: Config,
@@ -46,7 +46,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) {
         if let Err(error) = self.save_is_free(&staged.files.save) {
             let refusal = staged.refusal(&error);
-            self.screen_two_started(&staged.source, asked, Err(*refusal.problem));
+            self.screen_two_started(&staged.locator, asked, Err(*refusal.problem));
             return;
         }
         let (options, audio, gate) = self.start_options(&staged, focus);
@@ -58,11 +58,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             on_bench: self.forming.is_some(),
         };
         self.starting_two = Some(StartingTwo {
-            source: staged.source.clone(),
+            locator: staged.locator.clone(),
             audio,
             gate,
             config: self.config.settings.clone(),
-            pending: self.pending(&staged.source),
+            pending: self.pending(&staged.locator),
             asked,
             built: self.build(staged, order),
         });
@@ -90,7 +90,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
         let Some(StartingTwo {
-            source,
+            locator,
             audio,
             gate,
             config,
@@ -106,7 +106,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(_) if restage => Err(Problem::settings_changed()),
             Some(built) => self.assemble_screen_two(built, audio, gate),
         };
-        self.screen_two_started(&source, asked, result);
+        self.screen_two_started(&locator, asked, result);
         true
     }
 
@@ -158,20 +158,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.forming.is_none() && running.send_pause(Command::Resume, false).is_err() {
             return Err(*gone.problem);
         }
-        self.log_slow_launch(&trace, &running.source.path.display().to_string());
+        self.log_slow_launch(&trace, &running.locator.to_string());
         running.load_trace.finish("compare");
         Ok(running)
     }
 
     fn screen_two_started(
         &mut self,
-        source: &Source,
+        locator: &Locator,
         asked: Asked,
         result: Result<Running, Problem>,
     ) {
         match asked {
-            Asked::Open(sides) => self.show_compare(source, sides, result),
-            Asked::Rejoin(rejoin) => self.rejoined(*rejoin, &source.title(), result),
+            Asked::Open(sides) => self.show_compare(locator, sides, result),
+            Asked::Rejoin(rejoin) => {
+                let title = self.title_of(locator);
+                self.rejoined(*rejoin, &title, result);
+            }
         }
     }
 
@@ -183,7 +186,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.queued = None;
         self.log_launch(format_args!(
             "Launch abandoned (screen 2): {}",
-            starting.source.path.display()
+            starting.locator
         ));
         if self.forming.is_some() {
             // Screen 1's game waits on a bench that will not be powered on.

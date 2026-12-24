@@ -193,12 +193,12 @@ impl Machine {
     /// acknowledges a PIA flag, strobes a mapper or changes bus retention.
     #[must_use]
     pub fn peek(&self, at: u64, address: u16) -> BusSample {
-        self.board.peek(
+        self.board.peek_with_pia(
             CartEdge {
                 time: Time::md(at),
                 address,
             },
-            pia_wiring::samples(self.ports),
+            || pia_wiring::samples(self.ports),
             |io| read_chip(&self.gtia, &self.pokey, &self.antic, io),
         )
     }
@@ -238,44 +238,52 @@ impl Machine {
     }
 
     #[inline]
-    pub(super) fn read_bus(&mut self, at: u64, address: u16) -> BusSample {
+    pub(super) fn read_bus(&mut self, at: u64, selected: Region, address: u16) -> u8 {
         let edge = CartEdge {
             time: Time::md(at),
             address,
         };
-        let samples = pia_wiring::samples(self.ports);
-        self.board.read(edge, samples, |io| {
-            read_chip(&self.gtia, &self.pokey, &self.antic, io)
-        })
+        self.board
+            .read_selected(
+                edge,
+                selected,
+                || pia_wiring::samples(self.ports),
+                |io| read_chip(&self.gtia, &self.pokey, &self.antic, io),
+            )
+            .value
     }
 
     #[inline]
-    pub(super) fn cpu_transfer(&mut self, at: u64, address: u16, direction: Direction) -> u8 {
-        let (region, value) = match direction {
-            Direction::Read => {
-                let sample = self.read_bus(at, address);
-                (sample.region, sample.value)
-            }
+    pub(super) fn cpu_transfer(
+        &mut self,
+        at: u64,
+        selected: Region,
+        address: u16,
+        direction: Direction,
+    ) -> u8 {
+        let value = match direction {
+            Direction::Read => self.read_bus(at, selected, address),
             Direction::Write(value) => {
                 let edge = CartEdge {
                     time: Time::md(at),
                     address,
                 };
-                let region = self.board.write(edge, value, |io, byte| match io {
-                    Io::Gtia(reg) => {
-                        let cycle = self.antic.beam().cycle;
-                        if let Some(latch) = self.gtia.write(cycle, u16::from(reg), byte) {
-                            self.output.audio.set_speaker(latch & 8 != 0);
+                self.board
+                    .write_selected(edge, selected, value, |io, byte| match io {
+                        Io::Gtia(reg) => {
+                            let cycle = self.antic.beam().cycle;
+                            if let Some(latch) = self.gtia.write(cycle, u16::from(reg), byte) {
+                                self.output.audio.set_speaker(latch & 8 != 0);
+                            }
                         }
-                    }
-                    Io::Pokey(reg) => self.pokey.write(reg, byte),
-                    Io::Antic(reg) => self.antic.write(u16::from(reg), byte),
-                    Io::Pia(_) | Io::Expansion => {}
-                });
-                (region, value)
+                        Io::Pokey(reg) => self.pokey.write(reg, byte),
+                        Io::Antic(reg) => self.antic.write(u16::from(reg), byte),
+                        Io::Pia(_) | Io::Expansion => {}
+                    });
+                value
             }
         };
-        self.publish_pins |= changes_pins(region);
+        self.publish_pins |= changes_pins(selected);
         self.bus.shared = value;
         value
     }
