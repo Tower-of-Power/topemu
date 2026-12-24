@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standard controller (`doc-verified` \[1]; the button bits, which the page
-//! gives as a picture, are `doc-recalled`).
+//! gives as a picture, are `doc-verified` \[3]).
 
 use top_state::pod_struct;
 

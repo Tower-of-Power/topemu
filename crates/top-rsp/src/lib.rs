@@ -26,9 +26,9 @@
 //! are in [`sp`].
 //!
 //! Evidence labels: `hardware-verified` means an expected result of \[2],
-//! whose author ran it on consoles; `doc-recalled` means stated from
-//! knowledge of \[1], whose section list was read on 2026-12-23 but whose
-//! contents were not. Ticket R-SPEC-RSP re-reads those.
+//! whose author ran it on consoles; `doc-verified` means read in the cited
+//! page on 2026-12-24; `reference` means that only another implementation
+//! states it.
 //!
 //! # Register / port map
 //!
@@ -46,12 +46,12 @@
 //! (display processor)   8..15  DP_START .. DP_TMEM_BUSY, owned by the RDP
 //! ```
 //!
-//! All rows are `doc-recalled` \[1].
+//! All rows are `doc-verified` \[3].
 //!
 //! # Behaviour and quirks
 //!
 //! 1. Element 0 of a vector register is its most significant 16 bits. Memory
-//!    is big-endian (`doc-recalled` \[1]).
+//!    is big-endian (`doc-verified` \[5]).
 //! 2. The second source operand of a vector computation passes through an
 //!    element selector of four bits: 0 and 1 use the register as it is; 2 and
 //!    3 repeat one element of each pair; 4 to 7 repeat one element of each
@@ -75,6 +75,7 @@
 //! # Known unknowns
 //!
 //! - U-5121: reserved scalar opcodes.
+//! - U-5123: whether the core is halted after power-up.
 //! - U-5122: pipeline timing visible to the main processor, and what the
 //!   published pipeline rules leave open.
 //!
@@ -93,6 +94,11 @@
 //! 4. N64brew wiki, *Reality Signal Processor/CPU Pipeline*,
 //!    <https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Pipeline>, read
 //!    2026-12-24.
+//! 5. N64brew wiki, *Reality Signal Processor/CPU Core*,
+//!    <https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core>, read
+//!    2026-12-24.
+//! 6. ares, `ares/n64/rsp/rsp.cpp:130`, commit
+//!    `99a40a48677075c4b6b120ef69c656fe48fbed98`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -130,7 +136,7 @@ pub use timing::Timing;
 pub use transfer::Memory;
 pub use vector::{Accumulator, ELEMENTS, Registers, Vector, VectorUnit, select};
 
-/// Clock in hertz: the Reality Co-Processor clock (`doc-recalled` \[1]).
+/// Clock in hertz: the Reality Co-Processor clock (`doc-verified` \[1]).
 pub const CLOCK_HZ: u32 = 62_500_000;
 
 /// Size in bytes of the data memory and of the instruction memory.
