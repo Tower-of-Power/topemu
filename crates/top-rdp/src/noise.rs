@@ -2,10 +2,10 @@
 //! The noise source: three shift registers that run on the RCP clock.
 //!
 //! 1. The combiner's noise input is three bits, one from each register. The
-//!    registers have 29, 28 and 27 bits (`hardware-verified` \[7], from
+//!    registers have 29, 28 and 27 bits (`hardware-verified` \[8], from
 //!    pictures that a console drew).
 //! 2. They step once for each RCP clock from power on, also while nothing is
-//!    drawn (`derived` from the captures in \[7]). In each capture two registers
+//!    drawn (`derived` from the captures in \[8]). In each capture two registers
 //!    can be recovered. Both have made the same number of steps since the state
 //!    of [`Noise::default`], 161 to 257 million. Four pictures drawn one after
 //!    the other are 1787 steps apart, more than the 1016 pixels of each.
@@ -90,8 +90,11 @@ pub struct Noise {
 }
 
 impl Default for Noise {
-    /// Power on. In the first two registers all bits are set, in the third all
-    /// but the top one (rule 2).
+    /// Power on: all bits set, and in the third register one step after that
+    /// (`derived`, rule 2). No capture shows this moment. The evidence is that
+    /// from here the least step counts of the two registers in a capture are
+    /// the same number, which chance gives in one of 2^27 cases. With all bits
+    /// set in the third register too, its counts would be one too high.
     fn default() -> Self {
         Self {
             registers: [0x1fff_ffff, 0x0fff_ffff, 0x03ff_ffff],
@@ -154,7 +157,7 @@ pod_struct!(Noise { 1 => registers: [u32; 3] });
 mod tests {
     use super::{Noise, REGISTERS, Register};
 
-    /// The captures of \[7]. The states follow from their pixels, and the
+    /// The captures of \[8]. The states follow from their pixels, and the
     /// number of steps from the states. The pictures leave one register open.
     #[test]
     fn captures() {

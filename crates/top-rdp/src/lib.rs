@@ -110,11 +110,11 @@
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline>.
 //! 6. N64brew wiki, *Reality Display Processor/Hazards*,
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Hazards>.
-//! 7. RDP-Noise, <https://github.com/Thar0/RDP-Noise>, commit
-//!    `e7f6c7fb36c10ecec8d83fd41570080e6894a77c`: `README.md` and the console
-//!    captures in `rdp_noise_lfsr.c` (public domain).
 //! 7. *libdragon*, commit `e356bf3f56f7afbf7e5246329562f145965cfdfc`,
 //!    `src/rdpq/rdpq_debug.c`: the checks of the command validator.
+//! 8. RDP-Noise, <https://github.com/Thar0/RDP-Noise>, commit
+//!    `e7f6c7fb36c10ecec8d83fd41570080e6894a77c`: `README.md` and the console
+//!    captures in `rdp_noise_lfsr.c` (public domain).
 
 #![no_std]
 #![forbid(unsafe_code)]
