@@ -959,7 +959,7 @@ fn a_long_way_back_takes_few_records() {
     let len = session.positional_len();
     let mut random = 0x9E37_79B9_u32;
     // Each row: how far to go back, and how many records that takes.
-    for jumps in [&[(130, 4)][..], &[(6, 3), (122, 20), (2, 2)]] {
+    for jumps in [&[(130, 3)][..], &[(6, 6), (122, 47), (2, 2)]] {
         assert!(session.enable_rewind(64 * len));
         let mut ends = Vec::new();
         let mut cut = 131;

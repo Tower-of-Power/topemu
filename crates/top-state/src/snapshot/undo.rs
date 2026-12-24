@@ -211,8 +211,9 @@ pub fn save_with_undo<S: Stateful>(
             if old == new {
                 continue;
             }
-            let differences = old.iter().zip(new).map(|(old, new)| old ^ new);
-            record.bytes.extend(differences);
+            let start = record.bytes.len();
+            record.bytes.extend_from_slice(old);
+            xor(&mut record.bytes[start..], new);
             record.places.push((Place { block, page }, new.len()));
             image.origin[page] = stamp == 0;
             if !image.origin[page] {

@@ -222,11 +222,10 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
 - **H7. Joining** two neighbouring records: pages in both are combined by
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
-  - Every 4th cut also gets one joined record for the 4 cuts before it, every
-    16th one for 16 and every 64th one for 64. Going back uses the longest that
-    does not lead too far, so no jump of up to 600 cuts takes more than 25
-    records once the worker has joined them. The single records stay, so each cut
-    can still be reached.
+  - Every 16th cut also gets one joined record for the 16 cuts before it, and
+    every 128th one for the 128 cuts before it. Going back uses the longest that
+    does not lead too far, so the number of records does not grow with every cut
+    of the distance. The single records stay, so each cut can still be reached.
   - The worker joins them in the job that packs the cut. When that job is lost,
     going back uses the shorter records.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes

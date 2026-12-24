@@ -25,7 +25,7 @@ struct Cut<P> {
 /// Every so many cuts there is also one joined record that leads back over all
 /// of them, so that going back far takes few records. Longest first, and each a
 /// multiple of the next.
-const LEAPS: [usize; 3] = [64, 16, 4];
+const LEAPS: [usize; 2] = [128, 16];
 
 /// A record, with its bytes apart so that they can be packed.
 #[derive(Clone)]
