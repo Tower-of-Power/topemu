@@ -10,16 +10,16 @@
 //! This cut holds the state only: [`consts`] (the enumerant values used by the state),
 //! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
 //! the specification's state chapter as a savestate structure with its initial value).
+//! [`atitc`] decodes the vendor's compressed texture blocks.
 //! [`client`] holds the vertex array state and [`egl`] the surface and context state.
-//! [`set`] holds the setters that only check and store, and the error flag. The other entry
-//! points, the transform and the rasteriser do not exist yet (phase G of the plan).
+//! [`set`] holds the setters that only check and store, and the error flag; [`matrix`] the
+//! matrix stacks and commands. The other entry points, the transform and the rasteriser do
+//! not exist yet (phase G of the plan).
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
 //!
 //! 1. State scalars are held as the bit pattern of an IEEE 754 single ([`state::F`]). A
-//!    fixed-point entry point stores `value / 65536` (specification §2.3). Whether the
-//!    pipeline then computes in software floating point or host floating point is ticket
-//!    G-03; no arithmetic on [`state::F`] exists in this cut.
+//!    fixed-point entry point stores `value / 65536` (specification §2.3).
 //! 2. Stack depths are the specification minimums ([`limits`]): the depths of the console's
 //!    driver are not documented.
 //! 3. Colour buffer 5:6:5, depth 16 bits, stencil 4 bits, two texture units, textures up to
@@ -39,6 +39,13 @@
 //!    specification asks for a positive or non-negative number is `INVALID_VALUE`. The
 //!    specification does not define either case.
 //! 9. One error flag (§2.5 allows several).
+//! 10. Arithmetic is IEEE 754 in software (`top-softfloat`), rounded to nearest, so every host
+//!     gets the same bits. The specification asks for about one part in 10^5 (§2.1.1) and
+//!     leaves the rest open. State is binary32 and a matrix product rounds after each step. A
+//!     command that computes a matrix (rotation, frustum, orthographic) works in binary64 and
+//!     rounds each element once. Angles are reduced exactly, so quarter turns are exact.
+//! 11. A rotation about an axis of zero length changes nothing. The specification divides by
+//!     that length and does not say what follows.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -79,8 +86,8 @@
 //!
 //! - U-5431: what the console's graphics core does for each open rule above. Nothing in this
 //!   cut depends on it.
-//! - The vendor compressed texture format is named in the guide but its bit layout was not
-//!   sourced in this session; no constant for it is defined (ticket R-17).
+//! - The vendor's compressed texture formats are decoded as the vendor's own tool does
+//!   ([`atitc`]). Whether the graphics core rounds in the same way is part of U-5431.
 //! - The console's maximum viewport size (rule 7) is not documented.
 //! - Which state queries the console answers ("some", per the guide) is not listed.
 //!
@@ -92,7 +99,7 @@
 //! - Khronos Group, `gl.h` for OpenGL ES 1.1 (public header: enumerant values).
 //! - Khronos Group, *Native Platform Graphics Interface* (EGL) 1.1.02: §3.1 (errors).
 //! - Khronos extension registry: `OES_draw_texture`, `OES_matrix_palette`,
-//!   `OES_point_sprite`, `OES_point_size_array`.
+//!   `OES_point_sprite`, `OES_point_size_array`, `AMD_compressed_ATC_texture`.
 //! - `docs/research/zeebo/README.md` §2.4, §2.5; `docs/research/zeebo/plan.md` D8, phase G.
 
 #![no_std]
@@ -107,10 +114,13 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod atitc;
 pub mod client;
 pub mod consts;
 pub mod egl;
 pub mod limits;
+pub mod matrix;
+mod real;
 pub mod set;
 pub mod state;
 
