@@ -25,6 +25,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a8;
+mod coleco;
 mod gb;
 mod gba;
 mod gtia;
@@ -60,6 +61,7 @@ macro_rules! with_families {
             a5200, A5200, a5200_ext, a5200_ext_mut, A5200ProbeExt, A5200Command;
             a7800, A7800, a7800_ext, a7800_ext_mut, A7800ProbeExt, A7800Command;
             a8, A8, a8_ext, a8_ext_mut, A8ProbeExt, A8Command;
+            coleco, Coleco, coleco_ext, coleco_ext_mut, ColecoProbeExt, ColecoCommand;
             gb, Gb, gb_ext, gb_ext_mut, GbProbeExt, GbCommand;
             gba, Gba, gba_ext, gba_ext_mut, GbaProbeExt, GbaCommand;
             gtia, Gtia, gtia_ext, gtia_ext_mut, GtiaProbeExt, GtiaCommand;

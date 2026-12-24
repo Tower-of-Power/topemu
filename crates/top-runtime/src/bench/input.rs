@@ -242,6 +242,8 @@ impl Controls {
             input.observe_a7800(view.a7800);
             input.observe_contact_pointer(view.contact_pointer);
             input.observe_declared(&view.declared);
+            // A light probe sees no picture here yet (ADR-0065 step 8).
+            input.observe_light(|| None);
             // The bench asks the machine itself. Nothing is refused here.
             let _ = input.latch(view.field, view.cut, view.devices, |event| {
                 events.push((index, event));
