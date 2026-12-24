@@ -55,8 +55,7 @@ interrupt levels and own the DMA channels. Neither crate names the other; the
 board in `top-cdi` joins them, and `top-machine-cdi` schedules them. The saved
 state of the processor is `Scc68070Scalars`, chunk `SC70`, at path
 `[1, 0, 0, 0]`. The design is in `docs/research/cdi/m68000-68070-profile.md`.
-The profile still runs as a 68000; what the 68070 does otherwise comes with the
-next pull requests of that design.
+The header of the profile lists what the 68070 does otherwise.
 
 ### 2. Time
 
@@ -200,8 +199,9 @@ disassembled for it.
 
 **When to lift the deferral:** at the first of these:
 
-1. `RTE` from format `F` with the rerun bit asking for a rerun (the profile
-   already logs it);
+1. `RTE` from format `F` with the rerun bit asking for a rerun. The profile raises
+   vector 14, which `Bus::stack_boundary` reports with the PC and the tick, and
+   leaves the frame on the stack;
 2. a write that turns the MMU on, followed by a bus error raised by the MMU.
 
 The machine reports both events through its diagnostic channel with the program

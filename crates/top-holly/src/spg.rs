@@ -71,17 +71,36 @@ use crate::sb::{Interrupts, normal};
 
 /// Raster position. Both counters start at the first clock of line 0 of
 /// field 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Spg {
     /// Pixel clock within the line.
     #[id(1)]
+    #[range(0..1024)]
     clock: u32,
     /// Line within the field.
     #[id(2)]
+    #[range(0..1024)]
     line: u32,
     /// The current field is field 2.
     #[id(3)]
     field2: bool,
+}
+
+impl Spg {
+    /// The value before anything has happened.
+    const fn start() -> Self {
+        Self {
+            clock: 0,
+            line: 0,
+            field2: false,
+        }
+    }
+}
+
+impl Default for Spg {
+    fn default() -> Self {
+        Self::start()
+    }
 }
 
 /// Lines of the current field (quirks 2 and 4).

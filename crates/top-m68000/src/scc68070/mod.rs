@@ -15,24 +15,72 @@
 //! From the Philips *SCC68070 Product specification*, April 1993, by way of
 //! `docs/research/cdi/scc68070.md`. The numbers P1 to P12 are the design's
 //! (`docs/research/cdi/m68000-68070-profile.md` §2); those not listed are not
-//! in yet, and the times are still the MC68000's (P6, P7).
+//! in yet.
 //!
 //! 1. **Short frame** (P1). Every exception but bus and address error stacks
 //!    four words: SR, PC high, PC low, then format 0 with the vector number in
 //!    bits 9 to 2. The format word is written last, after an interrupt's
 //!    acknowledge cycle. That order is a choice ([U-4601]).
-//! 2. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
-//!    Any other raises vector 14 and leaves the frame on the stack; the stacked
-//!    PC is the address of `RTE`. Both details of the error are choices. Format
-//!    `F` raises it too until the long frame exists (P2).
+//! 2. **Long frame** (P2). A bus or address error stacks 17 words, laid out in
+//!    `fault.rs`.
 //! 3. **`CLR`** (P8) to memory writes and does not read first.
 //! 4. **`RESET`** (P10) takes 154 clocks, with the pin edges 146 apart.
 //! 5. **Addresses** (P11) have 32 bits on the bus and in the debugger. The
 //!    family's bus decodes the on-chip ones and cuts the rest to 24.
-//! 6. **Bus and address errors** still stack the MC68000's seven words, with
-//!    the prefetch position as the PC (`fault.rs`).
+//! 6. **`RTE`** (P3) reads the format word first. Format 0 pops the four words.
+//!    Format `F` then reads the special status word. With `RR` set it pops the
+//!    17 words and goes on at the stacked PC. Any other format raises vector 14
+//!    and leaves the frame on the stack; the stacked PC is the address of `RTE`.
+//!    Both details of the error are choices.
 //!
+//!    With `RR` clear the chip runs the refused cycle again and finishes the
+//!    instruction. That is **not in yet** (P4): it raises vector 14 like an
+//!    unknown format ([U-4600]). The special status word is then still on the
+//!    stack at `0x10` from the new stack pointer, and
+//!    `Bus::stack_boundary` reports the exception.
+//! 7. **Times** (P6, P7). Every instruction and exception has the total of the
+//!    manual's Tables 11 to 23, which `docs/specs/cdi/scc68070-clocks.tsv`
+//!    transcribes. Multiply and divide are constant, and `DIVS` always takes
+//!    its printed maximum ([U-4603]). See below for where the clocks fall.
+//!
+//! # Times
+//!
+//! The manual prints totals and no order, so the place of every internal clock
+//! is a choice ([U-4601]). `tools/tablegen/src/clocks.rs` makes it, and
+//! `CLOCKS` in `tables.rs` holds the result:
+//!
+//! - A bus cycle has 4 clocks. Waits come from the family's bus.
+//! - The address clocks of an operand (3 for `-(An)` and `d16(An)`, 6 for an
+//!   index) go to the idle before its access, or else into the access.
+//! - The idles of the MC68000 keep 2 clocks each while the total allows it. The
+//!   rest goes to the last idle, or else into the last prefetch. Clocks in a
+//!   bus cycle reach the bus as `CycleReq::extra_clocks`.
+//! - A shift step has 3 clocks. A register moved by `MOVEM` has 7 or 11,
+//!   its bus cycles included.
+//!
+//! Not printed, and also choices:
+//!
+//! - Lines A and F take the time of an illegal instruction. A format error takes
+//!   that time after its reads of the refused frame.
+//! - A bus error takes the time of an address error ([U-4603]).
+//! - The 43 clocks of reset end at the first fetch, so the two prefetches come
+//!   on top.
+//! - `NBCD` to memory adds the operand time in full. The manual marks it in a
+//!   way that would leave less time than the bus cycles need ([U-4603]).
+//!
+//! **Longer than printed.** The manual prints one instruction fetch fewer than
+//! the MC68000 makes after a change of flow. These two paths run for as long as
+//! their bus cycles, and the generator refuses any other
+//! (`scc68070.long.txt`):
+//!
+//! | Path | Printed | Taken | Table |
+//! |---|---|---|---|
+//! | `JMP (An)` | 7 | 8 | 20 |
+//! | `RTS` | 15 | 16 | 22 |
+//!
+//! [U-4600]: ../../../../docs/unknowns/U-4600-cdi-scc68070-long-frame-internals.md
 //! [U-4601]: ../../../../docs/unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md
+//! [U-4603]: ../../../../docs/unknowns/U-4603-cdi-scc68070-timing-table-gaps.md
 
 mod actions;
 mod fault;
@@ -45,7 +93,9 @@ use crate::engine::{RequestTemplate, ResetPulseAction, reset_pulse_action};
 use crate::profile::{Condition, Sealed, Tables};
 use crate::{Edge, Entry, ExceptionEntries, NodeEdges, Scalars, Uop};
 pub use state::Scc68070Scalars;
-use tables::{Act, Body, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES};
+use tables::{
+    Act, Body, CLOCKS, Cond, DECODE, EDGE_LIST, ENTRIES, EXCEPTIONS, MICRO_OPS, NODE_EDGES,
+};
 
 /// Philips SCC68070.
 #[derive(Clone, Copy, Debug)]
@@ -80,8 +130,9 @@ impl Tables for Scc68070 {
 
     const ADDRESS_MASK: u32 = u32::MAX;
     const FRAME_BYTES: u32 = 8;
-    const GROUP0_FRAME_BYTES: u32 = 14;
+    const GROUP0_FRAME_BYTES: u32 = 34;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
+    const UNTIMED_IDLES: bool = true;
 
     #[inline]
     fn decode(opcode: u16) -> u16 {
@@ -116,8 +167,18 @@ impl Tables for Scc68070 {
         REQUESTS.get(usize::from(pc))
     }
     #[inline]
-    fn clocks(uop: Uop<Act>) -> u16 {
-        uop.kind.clocks()
+    fn clocks(pc: u16, uop: Uop<Act>) -> u16 {
+        let clocks = u16::from(CLOCKS[usize::from(pc)]);
+        // The table has the length of an idle. The rest have it on top.
+        if uop.kind.is_idle() {
+            clocks
+        } else {
+            clocks + uop.kind.clocks()
+        }
+    }
+    #[inline]
+    fn extra_clocks(pc: u16) -> u16 {
+        u16::from(CLOCKS[usize::from(pc)])
     }
     #[inline]
     fn reset_pulse(act: Act) -> Option<ResetPulseAction> {
@@ -153,8 +214,8 @@ impl Tables for Scc68070 {
             Body::Own(act) => state.dispatch_own(act, &entry, uop.kind),
         }
     }
-    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool) {
-        fault::capture(state, req, uop);
+    fn capture_fault(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, _odd: bool, data: u32) {
+        fault::capture(state, req, uop, data);
     }
 }
 

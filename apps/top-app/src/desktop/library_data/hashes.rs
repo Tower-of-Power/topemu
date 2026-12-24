@@ -470,6 +470,7 @@ impl<'a> Saves<'a> {
                 self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
+            Some(Family::Coleco) => self.states.contains(&("coleco".to_owned(), key.to_owned())),
             Some(Family::Gamecom) => self
                 .states
                 .contains(&("gamecom".to_owned(), key.to_owned())),
@@ -479,6 +480,9 @@ impl<'a> Saves<'a> {
             Some(Family::Intellivision) => {
                 self.states.contains(&("intv".to_owned(), key.to_owned()))
             }
+            Some(Family::Channelf) => self
+                .states
+                .contains(&("channelf".to_owned(), key.to_owned())),
             Some(Family::VirtualBoy) => {
                 self.states.contains(&("vb".to_owned(), key.to_owned()))
                     || crate::launch::vb::save_files(self.folders, self.config, key)

@@ -271,6 +271,12 @@ impl Pif {
         self.pass(0)
     }
 
+    /// Whether the player holds the reset button.
+    #[must_use]
+    pub const fn button(&self) -> bool {
+        self.button
+    }
+
     /// Tells the PIF that a write to its RAM is over (rule 5).
     pub fn written(&mut self) {
         if matches!(self.phase(), Phase::Off | Phase::Failed) {
@@ -297,6 +303,21 @@ impl Pif {
         } else if self.phase() == Phase::Running {
             self.ram[COMMAND_OFFSET] &= !run::CHALLENGE;
             self.challenge();
+        }
+    }
+
+    /// RCP cycles of the work before a block read: the frame on the joybus.
+    /// Nothing else that the PIF does has a time (U-5166).
+    #[must_use]
+    pub fn read_cycles(&self) -> u32 {
+        const MICROSECOND: u32 = 62;
+        let works = !matches!(self.phase(), Phase::Off | Phase::Failed);
+        if works && self.ram[COMMAND_OFFSET] & run::CHALLENGE == 0 {
+            // 62.5 cycles, without a fraction.
+            let time = self.frame.microseconds(&self.ram);
+            time * MICROSECOND + time / 2
+        } else {
+            0
         }
     }
 

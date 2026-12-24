@@ -300,10 +300,7 @@ impl DiscFamily {
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(
-            self,
-            Self::Cdi | Self::PlayStation | Self::Saturn | Self::Dreamcast
-        )
+        matches!(self, Self::Cdi | Self::Saturn | Self::Dreamcast)
     }
 }
 
@@ -621,6 +618,30 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
     }
     if jaguar_marker(disc.toc())? {
         evidence.add_candidate(DiscFamily::JaguarCd);
+    }
+    let layout = &disc.manifest().layout;
+    let dreamcast_tracks = layout
+        .area_toc(top_disc::Density::High)
+        .map(|area| area.first_track..=area.last_track)
+        .or_else(|| {
+            // A MIL-CD boots from the data in its last session.
+            let sessions = layout.sessions();
+            let last = sessions.last().filter(|_| sessions.len() > 1)?;
+            Some(last.first_track..=last.last_track)
+        });
+    if let Some(boot_tracks) = dreamcast_tracks
+        && let Some(track) = tracks
+            .iter()
+            .find(|track| track.data && boot_tracks.contains(&track.number))
+    {
+        let at = track.index_one;
+        let mut frame = Frame::default();
+        disc.toc()
+            .read_normalized(at, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        if dreamcast_boot_sector(&data_payload(at, &frame)?) {
+            evidence.add_candidate(DiscFamily::Dreamcast);
+        }
     }
     Ok(evidence)
 }

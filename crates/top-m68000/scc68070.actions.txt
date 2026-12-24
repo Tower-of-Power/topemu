@@ -1,14 +1,52 @@
 # Actions that only the SCC68070 has: name, continuation revision, comma-separated Cond values
 # The rest are the MC68000's, with the revisions of actions.txt.
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2
+behaviour_rev 4
 ChkShortFrameIr 1 Next
 ChkShortFramePcLow 1 Next
 ClrAddressFetch 1 Next
 DivsShortFrameIr 1 Next
 DivsShortFramePcLow 1 Next
+DivsWaitIdle 1 Next
 DivuShortFrameIr 1 Next
 DivuShortFramePcLow 1 Next
+DivuWaitIdle 1 Next
+EntryAddressErrorFormatFrameIr 1 Next
+EntryAddressErrorInternalAFrameIr 1 Next
+EntryAddressErrorInternalBFrameIr 1 Next
+EntryAddressErrorInternalCFrameIr 1 Next
+EntryAddressErrorLatchIdle 1 Next
+EntryAddressErrorLongFrameAddrHigh 1 Next
+EntryAddressErrorLongFrameAddrLow 1 Next
+EntryAddressErrorLongFramePcHigh 1 Next
+EntryAddressErrorLongFramePcLow 1 Next
+EntryAddressErrorLongFrameSr 1 Next
+EntryAddressErrorLongFrameSsw 1 Next
+EntryAddressErrorMaskFrameIr 1 Next
+EntryAddressErrorOpcodeFrameIr 1 Next
+EntryAddressErrorQueueFrameIr 1 Next
+EntryAddressErrorReadHighFrameIr 1 Next
+EntryAddressErrorReadLowFrameIr 1 Next
+EntryAddressErrorWriteHighFrameIr 1 Next
+EntryAddressErrorWriteLowFrameIr 1 Next
+EntryBusErrorFormatFrameIr 1 Next
+EntryBusErrorInternalAFrameIr 1 Next
+EntryBusErrorInternalBFrameIr 1 Next
+EntryBusErrorInternalCFrameIr 1 Next
+EntryBusErrorLatchIdle 1 Next
+EntryBusErrorLongFrameAddrHigh 1 Next
+EntryBusErrorLongFrameAddrLow 1 Next
+EntryBusErrorLongFramePcHigh 1 Next
+EntryBusErrorLongFramePcLow 1 Next
+EntryBusErrorLongFrameSr 1 Next
+EntryBusErrorLongFrameSsw 1 Next
+EntryBusErrorMaskFrameIr 1 Next
+EntryBusErrorOpcodeFrameIr 1 Next
+EntryBusErrorQueueFrameIr 1 Next
+EntryBusErrorReadHighFrameIr 1 Next
+EntryBusErrorReadLowFrameIr 1 Next
+EntryBusErrorWriteHighFrameIr 1 Next
+EntryBusErrorWriteLowFrameIr 1 Next
 EntryChkNegativeShortFrameIr 1 Next
 EntryChkNegativeShortFramePcLow 1 Next
 EntryChkUpperShortFrameIr 1 Next
@@ -45,10 +83,15 @@ RteErrorIdle 1 Next
 RteErrorVectorHigh 1 Next
 RteErrorVectorLow 1 Next
 RteFormatSupervisorReadWord 1 Next
+RteLongIdleSelectFormatErrorOrFormatShortLongRerunOrLongReturn 1 FormatErrorOrFormatShort,LongRerunOrLongReturn
 RteRaiseIdle 1 Next
+RteRerunIdleSelectLongRerunLongReturn 1 LongRerun,LongReturn
 RteReturnFetch 1 Next
+RteReturnLongFetch 1 Next
 RteShortFrameIr 1 Next
 RteShortFramePcLow 1 Next
+RteSkipSupervisorReadWord 1 Next
+RteSpecialSupervisorReadWord 1 Next
 TrapShortFrameIr 1 Next
 TrapShortFramePcLow 1 Next
 TrapvShortFrameIr 1 Next

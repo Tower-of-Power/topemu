@@ -194,6 +194,11 @@ impl Picture {
         self.frame = Some((frame.info, frame.used));
     }
 
+    /// What is known of the kept frame.
+    pub(super) fn info(&self) -> Option<FieldInfo> {
+        self.frame.as_ref().map(|(info, _)| *info)
+    }
+
     /// Compose the kept frame.
     pub(super) fn show(&mut self) {
         let Some((info, used)) = self.frame else {

@@ -105,6 +105,26 @@ fn a_character_takes_its_bits_times_the_clock_mode() {
 }
 
 #[test]
+fn the_state_does_not_depend_on_the_parts_of_the_time() {
+    let mut whole = Scc::new();
+    asynchronous(&mut whole, CHANNEL_A);
+    whole.write_data(CHANNEL_A, 0x41);
+    let mut parts = whole;
+    let mut again = whole;
+    assert!(whole.is_valid());
+    assert_eq!(run(&mut whole, CHANNEL_A, 200), Some(Sent::Data(0x41)));
+    for _ in 0..200 {
+        let _ = run(&mut parts, CHANNEL_A, 1);
+        assert!(parts.is_valid());
+    }
+    assert_eq!(parts, whole);
+    // A character with no clock left, and clocks without a character.
+    again.channels[CHANNEL_A].transmitter.left = 0;
+    whole.channels[CHANNEL_A].transmitter.left = 1;
+    assert!(!again.is_valid() && !whole.is_valid());
+}
+
+#[test]
 fn character_formats() {
     let mut scc = Scc::new();
     asynchronous(&mut scc, CHANNEL_A);

@@ -12,13 +12,13 @@ use top_scsi::{
 };
 
 use crate::{
-    BUFFER_BYTES, CdDrive, Cdb, HEADER, IDLE, READ, Reply, SEEK, Unit,
+    Audio, BUFFER_BYTES, CdDrive, Cdb, HEADER, IDLE, READ, Reply, SEEK, Unit,
     profile::{last_track, lead_out, track},
 };
 
 const NO_SENSE: Sense = [0; 3];
 const OPERATION_CODE: Sense = [5, 0x20, 0];
-const ADDRESS_RANGE: Sense = [5, 0x21, 0];
+pub const ADDRESS_RANGE: Sense = [5, 0x21, 0];
 pub const COMMAND_FIELD: Sense = [5, 0x24, 0];
 const LOGICAL_UNIT: Sense = [5, 0x25, 0];
 pub const LOCKED: Sense = [5, 0x53, 2];
@@ -74,7 +74,10 @@ impl CdDrive {
     /// Takes the bytes the host sent.
     fn take_list(&mut self) -> Vec<u8> {
         let start = usize::from(self.state.fifo_read);
-        let bytes = self.buffer.bytes().iter().cycle().skip(start);
+        let bytes = self.buffer.bytes()[..BUFFER_BYTES]
+            .iter()
+            .cycle()
+            .skip(start);
         let list = bytes.take(self.state.fifo_len as usize).copied().collect();
         self.state.fifo_len = 0;
         self.state.list_done = false;
@@ -158,6 +161,7 @@ impl CdDrive {
             }
             0x28 | 0xA8 => return self.read(ready?, address(cdb), count(cdb)),
             0x2B => return self.seek(ready?, address(cdb)),
+            0x42 => cut(self.subchannel(ready?, cdb)?, long),
             0x43 => {
                 let disc = ready?;
                 let toc = cd::toc(
@@ -170,6 +174,10 @@ impl CdDrive {
                 cut(toc.ok_or(COMMAND_FIELD)?, long)
             }
             0x44 => return self.header(ready?, address(cdb)),
+            0x45 | 0xA5 => return self.play_blocks(ready?, address(cdb), count(cdb)),
+            0x47 => return self.play_times(ready?, cdb),
+            0x48 => return self.play_tracks(ready?, cdb[4], cdb[7]),
+            0x4B => self.pause(cdb[8] & 1 != 0)?,
             _ => return Err(OPERATION_CODE),
         }))
     }
@@ -211,23 +219,25 @@ impl CdDrive {
                 }
                 .eject()?;
             }
+            self.state.end_audio(Audio::Stopped);
             self.state.spinning = false;
         }
         Ok(Reply::Done)
     }
 
-    /// Clocks until the head is over `sector` on a turning disc.
-    fn access(&mut self, sector: u32) -> u32 {
+    /// Clocks until the head is over `sector` on a turning disc. Audio ends.
+    pub(crate) fn access(&mut self, sector: u32) -> u32 {
         let timing = &self.profile.timing;
         let seek = timing.seek(self.state.head, sector);
         let start = if self.state.spinning { 0 } else { timing.start };
+        self.state.end_audio(Audio::Stopped);
         self.state.spinning = true;
         self.state.head = sector;
         seek.saturating_add(start)
     }
 
     /// Checks a range of blocks and returns the sector of the first one.
-    fn range(&self, disc: &CdMedia, block: u32, blocks: u32) -> Result<u32, Sense> {
+    pub(crate) fn range(&self, disc: &CdMedia, block: u32, blocks: u32) -> Result<u32, Sense> {
         let per_sector = self.blocks_per_sector();
         let end = lead_out(disc) * per_sector;
         if block >= end || blocks > end - block {
@@ -267,7 +277,7 @@ impl CdDrive {
         Ok(None)
     }
 
-    /// The head reached the target of SEEK.
+    /// The head reached the target of SEEK, or the audio its end.
     pub(crate) fn seek_done(&mut self) {
         self.state.job = IDLE;
         self.finish(GOOD);

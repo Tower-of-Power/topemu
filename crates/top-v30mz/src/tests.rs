@@ -9,11 +9,25 @@ mod model;
 use std::{vec, vec::Vec};
 
 use crate::{
-    Bus, Chip, Cpu, Event, FORMS, Form, INTERRUPT_ENTRY_CLOCKS, INTERRUPT_SEQUENCE_CLOCKS,
-    Registers, SALC_CLOCKS, Seg, Step,
+    Bus, Chip, Cpu, Event, FORMS, Fetched, Form, INTERRUPT_ENTRY_CLOCKS, Registers, SALC_CLOCKS,
+    Seg, Step,
     regs::{AF, CF, DF, IF, MD, OF, PF, SF, TF, ZF, gpr},
     table::{modrm_bytes, trailing_bytes},
 };
+
+/// What an interrupt entry adds to the counts \[4] lists for `INT`, `INTO`
+/// and `BOUND`, which leave the interrupt processing out. `test-measured`
+/// \[7] (U-4360).
+const INTERRUPT_SEQUENCE_CLOCKS: u32 = 32;
+
+std::thread_local! {
+    static CODE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The processor took a byte from its queue.
+pub(crate) fn count_code_byte() {
+    CODE_BYTES.set(CODE_BYTES.get() + 1);
+}
 
 const CODE_SEGMENT: u16 = 0x1000;
 const CODE_OFFSET: u16 = 0x0100;
@@ -33,6 +47,7 @@ struct TestBus {
     vector: u8,
     acknowledged: u32,
     wait: u32,
+    fetch_wait: u32,
 }
 
 impl TestBus {
@@ -46,6 +61,7 @@ impl TestBus {
             vector: 0x40,
             acknowledged: 0,
             wait: 0,
+            fetch_wait: 0,
         }
     }
 
@@ -69,17 +85,18 @@ impl TestBus {
         self.set_word(at, offset);
         self.set_word(at + 2, segment);
     }
-
-    /// Bytes read from the instruction stream placed at [`CODE_BASE`].
-    fn code_bytes_read(&self) -> usize {
-        self.reads
-            .iter()
-            .filter(|&&address| (CODE_BASE..CODE_BASE + 16).contains(&address))
-            .count()
-    }
 }
 
 impl Bus for TestBus {
+    fn fetch(&mut self, address: u32) -> Fetched {
+        let byte = |address: u32| self.memory[(address & 0xf_ffff) as usize];
+        Fetched {
+            low: byte(address),
+            high: (address & 1 == 0).then(|| byte(address + 1)),
+            wait: self.fetch_wait,
+        }
+    }
+
     fn read(&mut self, address: u32, _clock: u32) -> u8 {
         self.reads.push(address);
         self.memory[address as usize]
@@ -173,9 +190,10 @@ fn reset_state() {
     assert_eq!(cpu.regs.flags, 0xf002);
     let mut cpu = cpu;
     let mut bus = TestBus::new();
-    bus.load(0xf_fff0, &[0x90]);
+    // INC AX.
+    bus.load(0xf_fff0, &[0x40]);
     cpu.step(&mut bus, false);
-    assert_eq!(bus.reads, [0xf_fff0]);
+    assert_eq!(cpu.regs.gpr[gpr::AX], 1);
 }
 
 /// A physical address is `segment * 16 + offset` cut to 20 bits \[1].
@@ -542,7 +560,7 @@ fn load_effective_address() {
         cpu.regs.gpr[gpr::DI] = 0x0200;
     });
     assert_eq!(cpu.regs.gpr[gpr::AX], 0x1210);
-    assert_eq!(bus.reads.len(), 3);
+    assert!(bus.reads.is_empty());
 }
 
 // --- Stack ---------------------------------------------------------------
@@ -1342,7 +1360,8 @@ fn executor_and_table_agree_on_instruction_length() {
         };
         for modrm in modrm_values {
             let code = [opcode, modrm, 0x02, 0x00, 0x02, 0x00, 0x02, 0x00];
-            let (_, bus, _) = run_with(&code, |cpu, _| {
+            CODE_BYTES.set(0);
+            run_with(&code, |cpu, _| {
                 cpu.regs.gpr[gpr::BX] = 0x4000;
                 cpu.regs.gpr[gpr::BP] = 0x5000;
                 cpu.regs.gpr[gpr::SI] = 0x0100;
@@ -1354,7 +1373,7 @@ fn executor_and_table_agree_on_instruction_length() {
             }
             expected += usize::from(trailing_bytes(opcode, (modrm >> 3) & 7));
             assert_eq!(
-                bus.code_bytes_read(),
+                CODE_BYTES.get(),
                 expected,
                 "opcode {opcode:#04x} modrm {modrm:#04x}"
             );
@@ -1381,8 +1400,8 @@ fn prefix_bytes() {
 // --- Clock counts --------------------------------------------------------
 
 /// The penalties measured by \[7] (quirk 5): one clock for a word access at
-/// an odd address, two for an address made of two registers, one for a
-/// transfer to an odd address, plus the bus wait states.
+/// an odd address, two for an address made of two registers, plus the bus
+/// wait states.
 #[test]
 fn timing_penalties() {
     // MOV AX, [direct].
@@ -1397,10 +1416,6 @@ fn timing_penalties() {
     let single = run(&[0x8a, 0x07]).2.clocks;
     let pair = run(&[0x8a, 0x00]).2.clocks;
     assert_eq!(pair, single + 2);
-    // JMP short to an even and to an odd address.
-    let even = run(&[0xeb, 0x10]).2.clocks;
-    let odd = run(&[0xeb, 0x11]).2.clocks;
-    assert_eq!(odd, even + 1);
     // Wait states reported by the bus are added to the step.
     let plain = run(&[0x90]).2.clocks;
     let waited = run_with(&[0x90], |_, bus| bus.wait = 3).2.clocks;
@@ -1422,7 +1437,8 @@ fn base_clocks(code: &[u8], flags: u16) -> u32 {
 
 /// Every row of the clock table of \[4], register and memory forms, with the
 /// counts of \[7] where the measurement differs: `HLT`, `POPA`, `LEAVE`,
-/// `BOUND` and the near `JMP` through memory (U-4360).
+/// `BOUND` and the near `JMP` through memory (U-4360). The calls take one clock
+/// less, which they lose at their target.
 #[test]
 fn published_clock_table() {
     let check = |code: &[u8], clocks: u32| {
@@ -1542,14 +1558,14 @@ fn published_clock_table() {
         (&[0xc8, 0, 0, 5], 35),
         (&[0xc9], 3),
         // Transfers, all to even addresses.
-        (&[0xe8, 1, 0], 5),
+        (&[0xe8, 1, 0], 4),
         (&[0xe9, 1, 0], 4),
         (&[0xeb, 0], 4),
-        (&[0x9a, 0, 0, 0, 0], 10),
+        (&[0x9a, 0, 0, 0, 0], 9),
         (&[0xea, 0, 0, 0, 0], 7),
-        (&[0xff, 0xd3], 5),
-        (&[0xff, 0x17], 6),
-        (&[0xff, 0x1f], 12),
+        (&[0xff, 0xd3], 4),
+        (&[0xff, 0x17], 5),
+        (&[0xff, 0x1f], 11),
         (&[0xff, 0xe3], 4),
         (&[0xff, 0x27], 6),
         (&[0xff, 0x2f], 10),
@@ -1632,7 +1648,146 @@ fn unpublished_clocks() {
         assert_eq!(step.event, Event::Interrupt(0), "{code:02x?}");
         assert_eq!(step.clocks, clocks + INTERRUPT_ENTRY_CLOCKS, "{code:02x?}");
     }
-    // A handler at an odd address costs one more clock, as any transfer.
-    let (_, _, step) = run_with(&[0xcd, 0x21], |_, bus| bus.set_vector(0x21, 0x7000, 1));
-    assert_eq!(step.clocks, 11 + INTERRUPT_SEQUENCE_CLOCKS);
+}
+
+// --- Prefetch queue ------------------------------------------------------
+
+/// Clocks of the next `count` steps.
+fn clocks_of(cpu: &mut Cpu, bus: &mut TestBus, count: usize) -> u32 {
+    (0..count).map(|_| cpu.step(bus, false).clocks).sum()
+}
+
+/// `MOV AX, imm16` takes one clock for its three bytes. Once the bytes fetched
+/// ahead are gone it runs at the speed of the bus: a word in each clock, or in
+/// two with a wait state.
+#[test]
+fn long_instructions_wait_for_the_bus() {
+    let rate = |wait: u32| {
+        let (mut cpu, mut bus) = machine(&[0xb8, 0x34, 0x12].repeat(200));
+        bus.fetch_wait = wait;
+        assert_eq!(clocks_of(&mut cpu, &mut bus, 1), 1);
+        clocks_of(&mut cpu, &mut bus, 49);
+        clocks_of(&mut cpu, &mut bus, 100)
+    };
+    assert_eq!(rate(0), 150);
+    assert_eq!(rate(1), 300);
+}
+
+/// `PUSH AX` uses the bus in its only clock, so nothing is fetched. `NOP`
+/// leaves it free.
+#[test]
+fn the_queue_fills_in_free_clocks() {
+    let (mut cpu, mut bus) = machine(&[0x50, 0x50, 0x50, 0x90, 0x90, 0x90]);
+    let mut lengths = [0; 6];
+    for length in &mut lengths {
+        cpu.step(&mut bus, false);
+        *length = cpu.queue.len();
+    }
+    assert_eq!(lengths, [15, 14, 13, 14, 15, 16]);
+}
+
+/// A transfer drops the queue. The first fetch at an even address brings two
+/// bytes and at an odd one a single byte, and then nothing comes for two
+/// clocks: the third of three `NOP` waits one clock behind an even target, and
+/// the second waits two behind an odd one. The transfer itself takes the same.
+#[test]
+fn a_transfer_starts_the_queue_again() {
+    let after = |target: u8| {
+        let (mut cpu, mut bus) = machine(&[0xeb, target]);
+        bus.memory[CODE_BASE as usize + 2..][..0x40].fill(0x90);
+        let jump = clocks_of(&mut cpu, &mut bus, 1);
+        let length = cpu.queue.len();
+        (jump, length, clocks_of(&mut cpu, &mut bus, 3))
+    };
+    assert_eq!(after(0x10), (4, 2, 4));
+    assert_eq!(after(0x11), (4, 1, 5));
+}
+
+/// The short loops of \[7], whose rounds its author counted on the console as
+/// lines of 256 clocks for 1000 rounds: 19, 31, 54 and 109 (quirk 13).
+#[test]
+fn short_loops_as_on_the_console() {
+    // DEC CX, then two NOP, then the whole fill sequence of the program:
+    // NOP, NOP, NOP, IN AL, DX. CLI in the last one.
+    let loops: [(&[u8], u32); 4] = [
+        (&[0x49], 19),
+        (&[0x49, 0x90, 0x90], 31),
+        (&[0x90, 0x90, 0x90, 0xec, 0x49], 54),
+        (
+            &[0x90, 0x90, 0x90, 0xec, 0xfa, 0xfa, 0xfa, 0x90, 0x90, 0x49],
+            109,
+        ),
+    ];
+    for (body, lines) in loops {
+        let back = -(body.len() as i8) - 2;
+        let (mut cpu, mut bus) = machine(&[body, &[0x75, back as u8]].concat());
+        cpu.regs.gpr[gpr::CX] = 1000;
+        let mut clocks = 0;
+        while cpu.regs.gpr[gpr::CX] != 0 {
+            clocks += cpu.step(&mut bus, false).clocks;
+        }
+        assert!((clocks / 256).abs_diff(lines) <= 1, "{clocks} {lines}");
+    }
+}
+
+/// The queue holds the bytes themselves: `NOP` written over the `INC AX` that
+/// follows comes too late, unless a transfer drops the queue.
+#[test]
+fn changed_code_runs_after_a_transfer() {
+    // MOV byte CS:[target], 0x90 behind which INC AX stands.
+    let (mut cpu, mut bus) = machine(&[0x2e, 0xc6, 0x06, 0x06, 0x01, 0x90, 0x40]);
+    clocks_of(&mut cpu, &mut bus, 2);
+    assert_eq!(bus.memory[CODE_BASE as usize + 6], 0x90);
+    assert_eq!(cpu.regs.gpr[gpr::AX], 1);
+    // The same with JMP short +0 between.
+    let (mut cpu, mut bus) = machine(&[0x2e, 0xc6, 0x06, 0x08, 0x01, 0x90, 0xeb, 0x00, 0x40]);
+    clocks_of(&mut cpu, &mut bus, 3);
+    assert_eq!(cpu.regs.gpr[gpr::AX], 0);
+}
+
+/// An address pays one clock when the instruction before named one of its
+/// registers as its result \[7]. `MOV AL, [SI]` behind other instructions. An
+/// address of two registers and `LEA` do not.
+#[test]
+fn an_address_waits_for_its_register() {
+    let load = |before: &[u8]| {
+        let (mut cpu, mut bus) = machine(&[before, &[0x8a, 0x04]].concat());
+        clocks_of(&mut cpu, &mut bus, 1);
+        clocks_of(&mut cpu, &mut bus, 1)
+    };
+    let plain = load(&[0x90]);
+    // ADD SI, 2 and INC SI.
+    assert_eq!(load(&[0x83, 0xc6, 0x02]), plain + 1);
+    assert_eq!(load(&[0x46]), plain + 1);
+    // INC DI.
+    assert_eq!(load(&[0x47]), plain);
+    // LODSB moves SI on without naming it.
+    assert_eq!(load(&[0xac]), plain);
+    // INC SI, then MOV AL, [BX + SI] or LEA AX, [SI], against NOP.
+    for address in [[0x8a, 0x00], [0x8d, 0x04]] {
+        let behind = |before: u8| {
+            let (mut cpu, mut bus) = machine(&[before, address[0], address[1]]);
+            clocks_of(&mut cpu, &mut bus, 2)
+        };
+        assert_eq!(behind(0x46), behind(0x90), "{address:x?}");
+    }
+}
+
+/// A segment full of prefixes never gets to an instruction, and no interrupt
+/// comes through. Each step is one round of it.
+#[test]
+fn a_stream_of_prefixes_alone() {
+    let (mut cpu, mut bus) = machine(&[]);
+    bus.memory.fill(0x26);
+    cpu.regs.set_flag(IF, true);
+    // The request comes after the first prefix.
+    for request in [false, true, true] {
+        let step = cpu.step(&mut bus, request);
+        assert_eq!(step.event, Event::Executed);
+        // Two bytes a clock from this bus, less what the queue held. The
+        // prefixes themselves are free here (U-4374).
+        assert!((0x7F00..=0x8100).contains(&step.clocks), "{}", step.clocks);
+        assert_eq!(cpu.regs.ip, CODE_OFFSET);
+        assert_eq!(bus.acknowledged, 0);
+    }
 }

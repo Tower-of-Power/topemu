@@ -7,9 +7,9 @@ use alloc::{boxed::Box, vec::Vec};
 use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
-    Access, ConsoleProfile, ConsoleRegion, ControllerPort, Dma, Expansion2, FrontSockets,
-    GpuGeneration, InterruptController, MemoryControl, ParallelPort, Region, SerialPort, Source,
-    Timers, VideoStandard,
+    Access, ConsoleProfile, ConsoleRegion, ControllerPort, DigitalPad, Dma, Expansion2,
+    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, ParallelPort,
+    Region, SerialPort, Source, Timers, VideoStandard,
     card::CardMemory,
     clock::{Board as Model, SAMPLE_DIVIDER},
     decode,
@@ -120,6 +120,8 @@ pub struct Board {
     offered: Option<u32>,
     pub(crate) controller: ControllerPort,
     pub(crate) front: FrontSockets,
+    /// The reset button is down.
+    pub(crate) reset_held: bool,
     pub(crate) serial: SerialPort,
     pub(crate) expansion2: Expansion2,
     pub(crate) beam: Beam,
@@ -247,6 +249,7 @@ impl Board {
             offered: None,
             controller: ControllerPort::new(),
             front: FrontSockets::new(),
+            reset_held: false,
             serial: SerialPort::new(),
             expansion2: Expansion2::new(false),
             beam,
@@ -371,6 +374,46 @@ impl Board {
             .step(clocks, &mut self.cdc, &mut self.sectors, disc);
     }
 
+    /// Another console with the same firmware and discs, just switched on.
+    /// What is plugged in stays plugged in, the lid stays as it is, and the
+    /// player's fingers stay on the buttons.
+    pub(crate) fn switched_on(&self, profile: ConsoleProfile) -> Self {
+        let mut board = Self::new(profile, self.firmware.clone(), self.discs.clone());
+        for (port, pad) in self.front.pads().into_iter().enumerate() {
+            let fresh = pad.map(|held| {
+                let mut pad = DigitalPad::new();
+                pad.set_buttons(held.buttons());
+                pad
+            });
+            board.front.set_pad(port, fresh);
+        }
+        for (slot, card) in self.front.cards().into_iter().enumerate() {
+            let contents = self.card_memory[slot].bytes().first_chunk();
+            if let (Some(_), Some(contents)) = (card, contents) {
+                board.front.set_card(slot, Some(MemoryCard::new()));
+                board.card_memory[slot].replace(contents);
+            }
+        }
+        board.reset_held = self.reset_held;
+        board.lid = self.lid;
+        board.close_up(&profile);
+        if board.lid.is_open() {
+            board.step_drive(0);
+            board.sync_interrupts();
+        }
+        board
+    }
+
+    /// Gives the drive a controller that finds the lid and the disc as they
+    /// are.
+    fn close_up(&mut self, profile: &ConsoleProfile) {
+        let turning = !self.lid.is_open() && self.lid.disc().is_some();
+        self.drive = Controller::new(identity(profile), turning);
+        if self.lid.is_open() {
+            self.drive.set_lid(true, false);
+        }
+    }
+
     /// The reset button (crate note 16).
     pub(crate) fn reset(&mut self, profile: &ConsoleProfile) {
         self.memory = MemoryControl::new();
@@ -381,8 +424,7 @@ impl Board {
         self.spu = Spu::new();
         self.mdec = Mdec::new();
         self.cdc = Cdc::new();
-        let turning = !self.lid.is_open() && self.lid.disc().is_some();
-        self.drive = Controller::new(identity(profile), turning);
+        self.close_up(profile);
         self.controller = ControllerPort::new();
         self.front.set_lines(FrontSockets::new().lines());
         self.serial = SerialPort::new();
@@ -394,9 +436,6 @@ impl Board {
         self.window = 0;
         self.stopped = 0;
         self.next_window = 0;
-        if self.lid.is_open() {
-            self.drive.set_lid(true, false);
-        }
         self.step_drive(0);
         self.sync_interrupts();
     }

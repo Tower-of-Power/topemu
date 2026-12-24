@@ -323,7 +323,7 @@ enum Place {
 pod_enum!(Place: u8 { Plain = 0, Slot = 1, TakenSlot = 2, Target = 3 });
 
 /// Clock counter of the core. The state starts empty when a program starts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timing {
     /// Clock of the last instruction.
     pub clock: u64,
@@ -337,6 +337,27 @@ pub struct Timing {
     /// The last instruction can be the first of a pair.
     open: bool,
     next: Place,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Timing {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            clock: 0,
+            scalar_ready: [0; 32],
+            vector_ready: [0; 32],
+            loads: 0,
+            last: 0,
+            open: false,
+            next: Place::Plain,
+        }
+    }
 }
 
 pod_struct!(Timing {

@@ -252,6 +252,30 @@ fn the_intellivision_page_shows_both_hand_controllers() {
 }
 
 #[test]
+fn the_channel_f_page_shows_both_controllers_and_the_panel() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Channelf);
+    let page = app.controls_page();
+    let ports: Vec<_> = page
+        .ports
+        .iter()
+        .map(|port| (port.title.as_str(), port.rows.len()))
+        .collect();
+    let expected = [
+        ("Right controller", 8),
+        ("Left controller", 8),
+        ("Console", 5),
+    ];
+    assert_eq!(ports, expected);
+    // Every switch of a controller has a button; only reset has none.
+    for port in &page.ports[..2] {
+        assert!(port.rows.iter().all(|row| row.controller.is_some()));
+    }
+}
+
+#[test]
 fn a_declared_row_takes_a_stick_a_key_and_a_stick_button() {
     use top_host_api::controls::{Axis, Side};
     use top_runtime::input::{Button, edit::HostMove};

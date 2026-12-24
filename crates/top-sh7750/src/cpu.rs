@@ -49,15 +49,21 @@
 //!    The first part that needs no further access keeps the copy. Nothing is
 //!    visible in the registers before that. LDTLB is not a bus access and
 //!    ends its step.
-//! 10. **TAS.B** makes its two accesses without letting go of the bus
+//! 10. **Clocks.** A step costs the sum of the issue rates of its instructions
+//!     ([`crate::timing`]), and one clock more for a conditional branch without
+//!     a slot that is taken to another place than PC + 4. No stall, pairing,
+//!     cache miss or wait state is counted. Entering an exception or interrupt
+//!     costs what TRAPA costs, 7 (choice, U-5204).
+//! 11. **TAS.B** makes its two accesses without letting go of the bus
 //!     (**Official · \[4]; high**): [`Cpu::holds_bus`].
 //!
 //! # Known unknowns
 //!
 //! - U-5200.
 //! - PTEH.VPN, which address errors and TLB faults also write, belongs to
-//!   the MMU and is not modelled here.
-//! - Cycle counts: [`Cpu::step`] does not add up [`crate::timing`] yet.
+//!   the MMU: [`crate::chip`] writes it.
+//! - U-5204 — the real time of a step, and that of FSCA and FSRRA, which count
+//!   one clock here.
 //!
 //! # References
 //!
@@ -71,7 +77,8 @@ use crate::exception::{self, Exception, Outcome};
 use crate::fpu::{FpuTrap, execute_fpu};
 use crate::isa::execute_register;
 use crate::mem::execute_memory;
-use crate::regs::{Registers, sr};
+use crate::regs::{Registers, fpscr, sr};
+use crate::timing;
 
 /// First address user mode cannot fetch from.
 const PRIVILEGED_START: u32 = 0x8000_0000;
@@ -80,6 +87,9 @@ const PRIVILEGED_START: u32 = 0x8000_0000;
 /// of its slot, and the two operands of MAC or the read and write of TAS.B.
 /// The last one ends the step and is never pending.
 const MAX_PENDING: usize = 3;
+
+/// Clocks of an exception or interrupt entry (quirk 10).
+const ENTRY_CLOCKS: u32 = 7;
 
 /// What one step did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +133,7 @@ pub struct Cpu {
     /// Results of the finished accesses of the pending step, oldest first
     /// (quirk 9). A write counts with the value 0.
     results: [u32; MAX_PENDING],
+    clocks: u32,
 }
 pod_struct!(Cpu {
     1 => regs: Registers,
@@ -131,8 +142,9 @@ pod_struct!(Cpu {
     4 => expevt: u32,
     5 => intevt: u32,
     6 => asleep: u32,
-    7 => finished: u32,
+    7 => finished: u32 => 0..4,
     8 => results: [u32; MAX_PENDING],
+    9 => clocks: u32 => 0..0x1_0000,
 });
 
 /// How an instruction ended before it completed.
@@ -181,7 +193,15 @@ impl Cpu {
             asleep: 0,
             finished: 0,
             results: [0; MAX_PENDING],
+            clocks: 0,
         }
+    }
+
+    /// Core clocks of the last finished step, or of the interrupt entry after it
+    /// (quirk 10). Zero while the core sleeps.
+    #[must_use]
+    pub const fn clocks(&self) -> u32 {
+        self.clocks
     }
 
     /// Takes a reset: power-on, manual, H-UDI or a TLB multiple hit. The
@@ -225,6 +245,7 @@ impl Cpu {
         exception::accept_interrupt(&mut self.regs, next);
         self.intevt = code;
         self.asleep = 0;
+        self.clocks = ENTRY_CLOCKS;
         true
     }
 
@@ -236,7 +257,7 @@ impl Cpu {
     }
 
     /// True between the read and the write of TAS.B: no other master may use
-    /// the bus before the next part (quirk 10).
+    /// the bus before the next part (quirk 11).
     #[must_use]
     pub fn holds_bus(&self) -> bool {
         let results = self.pending();
@@ -258,6 +279,11 @@ impl Cpu {
     pub(crate) fn user_break(&mut self, kind: Exception, vector: Option<u32>) -> Event {
         let next = self.regs.pc;
         self.end_step();
+        if !kind.completion() {
+            // No instruction ran.
+            self.clocks = 0;
+        }
+        self.clocks += ENTRY_CLOCKS;
         match exception::enter(&mut self.regs, kind, next, None) {
             Outcome::Entered { code } => {
                 self.expevt = code;
@@ -315,6 +341,7 @@ impl Cpu {
     }
 
     fn whole<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Event {
+        self.clocks = 0;
         if self.asleep() {
             return Event::Asleep;
         }
@@ -332,6 +359,7 @@ impl Cpu {
                 Event::Executed
             }
             Next::Jump(target) => {
+                self.clocks += u32::from(target != pc.wrapping_add(4));
                 self.regs.pc = target;
                 Event::Executed
             }
@@ -353,7 +381,11 @@ impl Cpu {
             Ok(word) => word,
             Err(stop) => return self.stop(stop, pc, Some(branch)),
         };
-        let target = target.unwrap_or_else(|| exception::rte(&mut self.regs));
+        let target = target.unwrap_or_else(|| {
+            let target = exception::rte(&mut self.regs);
+            bus.set_privileged(self.regs.privileged());
+            target
+        });
         match self.execute(bus, word, pc, true) {
             Ok(next) => {
                 self.regs.pc = target;
@@ -376,6 +408,9 @@ impl Cpu {
             Stop::Raise(exception, address) => (exception, address),
             Stop::Unimplemented(op) => return Event::Unimplemented(op),
         };
+        if exception != Exception::Trapa {
+            self.clocks += ENTRY_CLOCKS;
+        }
         let saved = if exception.completion() {
             pc.wrapping_add(2)
         } else {
@@ -429,6 +464,8 @@ impl Cpu {
                 Exception::FpuDisable
             });
         }
+        let double = self.regs.fpscr & fpscr::PR != 0;
+        self.clocks += timing::of(entry.op, double).map_or(1, |timing| timing.issue.into());
         if let Some(next) = self.branch(entry.op, word, pc) {
             return Ok(next);
         }
@@ -568,6 +605,9 @@ impl<B: Bus + ?Sized> Bus for Replay<'_, B> {
     }
     fn load_tlb(&mut self) {
         self.bus.load_tlb();
+    }
+    fn set_privileged(&mut self, privileged: bool) {
+        self.bus.set_privileged(privileged);
     }
     /// A quadword is one access and the last of its step, so its value never
     /// has to be restored.

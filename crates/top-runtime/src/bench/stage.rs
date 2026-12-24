@@ -641,7 +641,7 @@ impl<'a> Stage<'a> {
         self.pause(false);
         let station = &self.stations[usize::from(seat.0)];
         if let Some(machine) = self.machines.get(seat)
-            && let Err(error) = machine.commit(&station.port.events)
+            && let Err(error) = machine.commit(self.clock.now(), &station.port.events)
         {
             station.port.events.send(Event::SaveFailed(error));
         }
@@ -1322,10 +1322,11 @@ impl<'a> Stage<'a> {
     }
 
     fn commit(&mut self, seat: SeatIndex) -> io::Result<()> {
+        let now = self.clock.now();
         let events = &self.stations[usize::from(seat.0)].port.events;
         self.machines
             .get(seat)
-            .map_or(Ok(()), |machine| machine.commit(events))
+            .map_or(Ok(()), |machine| machine.commit(now, events))
     }
 
     fn probe(&mut self, seat: SeatIndex) -> Result<&mut dyn Probe, CommandError> {
@@ -1379,7 +1380,10 @@ impl<'a> Stage<'a> {
             Command::Input(event) => self.seat_input(seat, event)?,
             Command::Save { label } => {
                 let machine = self.machines.get(seat).ok_or_else(unsupported)?;
-                let saved = machine.session.save_user(&label);
+                let session = &mut *machine.session;
+                let saved = session
+                    .save_user(&label)
+                    .and_then(|file| crate::session::listable(session, &label, file));
                 return saved.map(Reply::State).map_err(CommandError::State);
             }
             Command::Load(bytes) => self.seat_load(seat, bytes)?,
@@ -1567,6 +1571,11 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
+        // The log of the bench owns the session's file, so it is copied out of
+        // its envelope once per load. The driver has no such log and borrows it.
+        let file = top_session::slot_file(&bytes).map_err(refused)?;
+        let inner = (file.len() != bytes.len()).then(|| file.to_vec());
+        let bytes = inner.unwrap_or(bytes);
         if self.machines.bench.is_none() || matches!(self.status(), BenchStatus::Interrupted(_)) {
             return Err(refused(StateError::Refused));
         }

@@ -40,7 +40,9 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod channelf;
 pub(crate) mod clock;
+pub(crate) mod coleco;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
@@ -62,6 +64,7 @@ pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+pub(crate) mod psx;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
@@ -422,6 +425,7 @@ enum Launch {
     Ngcd(Box<ngcd::Media>),
     Tdo(Box<tdo::Media>),
     Pcfx(Box<pcfx::Media>),
+    Psx(Box<psx::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -429,6 +433,7 @@ enum Launch {
     A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
     A8(Box<a8::A8Start>),
+    Coleco(Box<coleco::ColecoStart>),
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
@@ -436,6 +441,7 @@ enum Launch {
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
+    Channelf(Box<channelf::ChannelfStart>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -796,6 +802,7 @@ pub(crate) fn sms_settings(
         | Family::Atari2600
         | Family::Atari5200
         | Family::Atari8Bit
+        | Family::Coleco
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
@@ -805,7 +812,9 @@ pub(crate) fn sms_settings(
         | Family::Gamecom
         | Family::Odyssey2
         | Family::Intellivision
+        | Family::Psx
         | Family::VirtualBoy
+        | Family::Channelf
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1090,9 +1099,10 @@ pub(crate) fn stage_disc(
 ) -> Result<Staged, Refusal> {
     use top_content::{DiscFamily, DiscIdentification};
     if crate::disc_target::is_playlist(&source.path) {
-        // A playlist is a Sega set unless its first disc is a PC-FX disc.
+        // A playlist is a Sega set unless its first disc is of a system that
+        // takes playlists too.
         // An unreadable one keeps the Sega path's diagnosis.
-        let pcfx = top_content::read_disc_playlist(&source.path)
+        let set = top_content::read_disc_playlist(&source.path)
             .ok()
             .and_then(|members| members.into_iter().next())
             .and_then(|member| {
@@ -1103,16 +1113,19 @@ pub(crate) fn stage_disc(
                 )
                 .ok()
             })
-            .filter(|probe| {
-                probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+            .and_then(|probe| match probe.evidence.identification {
+                DiscIdentification::Identified(
+                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation),
+                ) => Some((probe, family)),
+                _ => None,
             });
-        let (choice, family) = match pcfx {
-            Some(probe) => (
+        let (choice, family) = match set {
+            Some((probe, family)) => (
                 Some(ngcd::Candidate {
                     path: source.path.clone(),
                     probe,
                 }),
-                DiscFamily::PcFx,
+                family,
             ),
             None => (None, DiscFamily::Sega),
         };
@@ -1161,16 +1174,27 @@ pub(crate) fn stage_disc(
             "This disc identifies as PC-FX. Open it again to choose its system.".into(),
         ));
     }
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PlayStation)
+    {
+        return Err(refuse(
+            "This disc identifies as PlayStation. Open it again to choose its system.".into(),
+        ));
+    }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
             DiscIdentification::Identified(
-                DiscFamily::PceCd | DiscFamily::JaguarCd | DiscFamily::PcFx,
+                DiscFamily::PceCd
+                | DiscFamily::JaguarCd
+                | DiscFamily::PcFx
+                | DiscFamily::PlayStation,
             ) => false,
             DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
                 if candidates.contains(DiscFamily::PceCd)
                     || candidates.contains(DiscFamily::JaguarCd)
                     || candidates.contains(DiscFamily::PcFx)
+                    || candidates.contains(DiscFamily::PlayStation)
                     || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
@@ -1301,8 +1325,10 @@ pub(crate) fn stage_selected_disc(
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::PlayStation => {
+            psx::stage(config, folders, source, imported, trace)
+        }
         top_content::DiscFamily::Cdi
-        | top_content::DiscFamily::PlayStation
         | top_content::DiscFamily::Saturn
         | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
     }
@@ -1891,6 +1917,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Atari5200 {
         return a5200::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Coleco {
+        return coleco::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Atari8Bit {
         return a8::stage(config, folders, &source, &key, bytes, resolution);
     }
@@ -1920,6 +1949,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::VirtualBoy {
         return vb::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Channelf {
+        return channelf::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
@@ -2554,6 +2586,7 @@ impl Staged {
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
+            Launch::Psx(media) => return media.diagnostic_media(),
             Launch::Jag(jaguar) => {
                 use top_runtime::launch::jag::ExecutionProfile;
 
@@ -2577,6 +2610,10 @@ impl Staged {
                 info.region = Some(start.region().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
+            Launch::Coleco(start) => {
+                info.region = Some("NTSC".into());
+                info.firmware.push(start.diagnostic_firmware());
+            }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
@@ -2590,6 +2627,7 @@ impl Staged {
                 info.region = Some(start.model_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
+            Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2657,6 +2695,13 @@ impl Staged {
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn psx_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Psx(media) => Some(&media.titles),
             _ => None,
         }
     }
@@ -2967,13 +3012,16 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
             | Launch::A8(_)
+            | Launch::Coleco(_)
             | Launch::Tdo(_)
             | Launch::A7800(_)
-            | Launch::Pcfx(_) => None,
+            | Launch::Pcfx(_)
+            | Launch::Psx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -3227,6 +3275,7 @@ impl Staged {
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
             | Launch::Pcfx(_)
+            | Launch::Psx(_)
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
@@ -3239,8 +3288,10 @@ impl Staged {
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::A5200(_)
             | Launch::A8(_)
+            | Launch::Coleco(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -3265,6 +3316,7 @@ impl Staged {
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
             | Launch::Pcfx(_)
+            | Launch::Psx(_)
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
@@ -3277,8 +3329,10 @@ impl Staged {
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
             | Launch::Vb(_)
+            | Launch::Channelf(_)
             | Launch::A5200(_)
             | Launch::A8(_)
+            | Launch::Coleco(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -3341,6 +3395,11 @@ impl Staged {
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Pcfx(media) = &self.launch {
+            return media
+                .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Psx(media) = &self.launch {
             return media
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
@@ -3427,6 +3486,17 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::Coleco(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A ColecoVision cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Gamecom(start) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
@@ -3442,6 +3512,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "An Intellivision cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Channelf(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Channel F cartridge cannot start with a companion disc.",
                 )));
             }
             return start

@@ -34,8 +34,6 @@
 //! other pin puts out. Single source (MAME, `dccons.cpp`), medium (U-5285). The
 //! remaining bits are not described and read 0 here (U-5285).
 
-use top_state::pod_struct;
-
 /// Console region, as stored in the flash factory partition.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ConsoleRegion {
@@ -179,6 +177,18 @@ pub struct ConsoleProfile {
 }
 
 impl ConsoleProfile {
+    /// The profile as four bytes, for the identity of saved states. New
+    /// variants of its parts go to the end of their lists.
+    #[must_use]
+    pub const fn code(&self) -> [u8; 4] {
+        [
+            self.region as u8,
+            self.broadcast as u8,
+            self.language as u8,
+            self.cable as u8,
+        ]
+    }
+
     /// The usual retail console of a region with the composite cable.
     #[must_use]
     pub const fn retail(region: ConsoleRegion) -> Self {
@@ -216,16 +226,3 @@ impl ConsoleProfile {
         (self.cable.port_bits() | self.broadcast.port_bits()) as u32 | line
     }
 }
-
-/// Board-level latches that are not inside a chip: the cable levels as
-/// last presented to the general port. Declared now so the machine crate
-/// has a state structure to register at integration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct BoardState {
-    /// Bits 9..8 of the general port as driven by the cable.
-    pub cable_bits: u16,
-}
-
-pod_struct!(BoardState {
-    1 => cable_bits: u16,
-});

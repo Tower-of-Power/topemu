@@ -230,10 +230,12 @@ impl ShellModel<'_> {
             && self.status.hosted_core.is_none()
             && !self.converter()
             && (self.status.events_open || !self.status.integrity)
-            && self
-                .status
-                .cd
-                .is_none_or(|disc| !matches!(disc.kind, DiscKind::MegaLd | DiscKind::PcFx { .. }))
+            && self.status.cd.is_none_or(|disc| {
+                !matches!(
+                    disc.kind,
+                    DiscKind::MegaLd | DiscKind::PcFx { .. } | DiscKind::Psx
+                )
+            })
             && self.status.linked_gg.is_none()
     }
 
@@ -2483,6 +2485,7 @@ impl Shell {
                             DiscKind::NeoGeoCd
                                 | DiscKind::Tdo
                                 | DiscKind::PcFx { .. }
+                                | DiscKind::Psx
                                 | DiscKind::Fds
                         )
                     }) {

@@ -50,13 +50,47 @@ pub enum Activity {
     Write = 3,
 }
 
+impl Activity {
+    /// RCP cycles that the link to the PIF needs, without the work of the PIF
+    /// itself. `derived`: the link has a clock of 16 MHz from the RCP
+    /// (`doc-verified` \[6], pin list), taken as a fourth of the RCP clock and
+    /// as one bit each time; a packet has 11 bits before its data
+    /// (`doc-verified` \[13]). The answer bits are not counted (U-5166).
+    #[must_use]
+    pub const fn link_cycles(self) -> u32 {
+        const BIT: u32 = 4;
+        BIT * match self {
+            Self::Idle => 0,
+            Self::ToMemory | Self::ToPif => 11 + 512,
+            Self::Write => 11 + 32,
+        }
+    }
+}
+
 /// Interface state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Si {
     pub dram_address: u32,
     pub error: bool,
     /// See [`Si::activity`].
     pub active: u8,
+}
+
+impl Default for Si {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Si {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            dram_address: 0,
+            error: false,
+            active: 0,
+        }
+    }
 }
 
 impl Si {
