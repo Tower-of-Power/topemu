@@ -119,6 +119,19 @@ system clock at 7,812.5 ticks.
 | `[7, 0, 0, 0]` | Parallel port; what is plugged in is `[7, 1, 0, 0]` |
 | `[8, 0, 0, 0]` | Audio path |
 
+*Amended 2026-12-24:* `[4, 1, 0, 0]` (`PXDR`) holds the drive mechanism and the
+position in the disc set of the disc under the lid. `PXCD` is at version 2. The
+discs of a launch follow the firmware in the media list of the identity, in the
+order of the set.
+
+*Amended 2026-12-24:* two host events drive the lid. `DiscEjected` opens and
+closes it, and `DiscIndex` chooses a disc of the set, counting discs only
+(ADR-0066 §2.6). The session turns them into `psx_move_lid`, which stays as the
+inner call. Every disc is in the media list at the start. Memory cards go in
+with `psx_set_card` while the machine is built, before the first cut. Moving a
+card during play waits for `Insert` (ADR-0070 step 7) and `Attach` (ADR-0065
+step 9).
+
 ### 4. Order inside a step
 
 The processor drives the board, one instruction per step.
@@ -143,6 +156,10 @@ The processor drives the board, one instruction per step.
    *Amended 2026-12-24:* since #3897 a cut may also fall between the 512-clock
    parts of a transfer that has stopped the processor. The clocks left are
    saved in `PXBD` version 2. Nothing a program sees changes.
+   *Amended 2026-12-24:* the host reads the next frame of the disc before a
+   step, or a part of a stopped one, begins. If it cannot, the run ends at
+   that cut with the kernel's media fault. The frame and the fault are not
+   state.
 
 Item 5 is a `choice`: no source orders these units within one system clock.
 Item 1 is `doc (psx-spx)`, and item 2 applies the wait model of

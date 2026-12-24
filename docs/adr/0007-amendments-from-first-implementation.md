@@ -1929,7 +1929,11 @@ with:**
 >        changes both digests, an edit inside the directory changes the
 >        digest of the processor it can reach, and no file is in
 >        neither. First use: `src/scc68070/` of `top-m68000`, left out
->        by the `m68000` section and hashed by the `scc68070` one;
+>        by the `m68000` section and hashed by the `scc68070` one. The
+>        generator and `tools/arch_lint.py` read the directory from
+>        `tools/tablegen/left-out.txt`, and the lint refuses a file
+>        outside it, other than the crate root, that names it or a
+>        name the root re-exports from it;
 >      - every generated item that a mid-instruction state can reach
 >        and that no form's continuation digest covers (a decode map, a
 >        fault map, a shared edge list, the out-of-band entries). The

@@ -558,7 +558,7 @@ and the meaning of the light level (U-4248).
 | Hand Controller | stick act pad directions; `left`, `right` act pad B, A |
 | Super Action Controller | the same with four buttons (B, A, Y, X); `roller` rel slot 0, `Spin` |
 | Expansion Module #2 | `wheel` rel slot 0, `Spin`; `pedal` act pad B |
-| Roller Controller | `ball-x`, `ball-y` rel slots 0 and 1, `Spin` |
+| Roller Controller, port 0 | the controls of the Hand Controller; `ball-x`, `ball-y` rel slots 0 and 1, `Spin` (note below) |
 
 *The question of #3334:* **yes, the relative path is already enough for the
 machine.** The session takes wheel steps and ball counts, limits them to 24 per
@@ -566,6 +566,13 @@ field and spreads them over it. What is missing is only on the host side: no
 desktop code binds a mouse axis, a stick or two keys to the spinner. The
 declaration gives that. *Still lacks:* the keypad panel (#3341), without which
 no game starts, and the direction of the encoder (U-4009).
+
+*Note of 2026-12-24:* the Roller Controller is declared at port 0 as the ball
+plus the hand controller held in its first cradle, with the control keys and bits
+of `coleco-hand`. Port 1 stays a plain `coleco-hand`. This is a simplification of
+a pass-through unit and is revisited when a pass-through path exists. The device
+key differs between a hand controller at port 0 and a Roller Controller there, so
+a binding of one does not carry over to the other by itself.
 
 **Channel F** (`crates/top-channelf/src/ports.rs`)
 

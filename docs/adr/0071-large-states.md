@@ -237,22 +237,25 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
 
 ```rust
 // top-state
-/// Receives the way back from the new content of a slot to its old one.
-pub trait UndoSink {
-    fn scalars(&mut self, xor: &[u8]);
-    fn page(&mut self, block: u16, page: u32, xor: &[u8]);
+/// The way from one cut of a slot back to an older one: the exclusive-or of the
+/// scalars, and of each page that differs.
+pub struct UndoRecord { /* from, to, scalars, places, bytes */ }
+impl UndoRecord {
+    /// One record for two neighbours (H7).
+    pub fn join(&self, older: &Self) -> Result<Self, StateError>;
 }
-/// `save`, and tell `undo` what the slot held before. Equal pages are not told.
-pub fn save_with_undo<S: Stateful>(m: &mut Synced<S>, slot: &mut Slot<S>, undo: &mut impl UndoSink)
+/// `save`, with the way back to what the slot held before. Equal pages are not
+/// in the record.
+pub fn save_with_undo<S: Stateful>(m: &mut Synced<S>, slot: &mut Slot<S>)
+    -> Result<UndoRecord, StateError>;
+/// Apply a record to a slot, or change nothing. Its pages are marked, so that the
+/// next `load` copies them even if the machine has not written them.
+pub fn undo<S: Stateful>(m: &Synced<S>, slot: &mut Slot<S>, record: &UndoRecord)
     -> Result<(), StateError>;
-/// Apply one part of a record to a slot. The page is marked, so that the next
-/// `load` copies it even if the machine has not written it.
-pub fn undo_page<S: Stateful>(slot: &mut Slot<S>, block: u16, page: u32, xor: &[u8])
-    -> Result<(), StateError>;
-pub fn undo_scalars<S: Stateful>(m: &Synced<S>, slot: &mut Slot<S>, xor: &[u8], cut: Time)
-    -> Result<(), StateError>;
-/// Pages of a slot that are not origin. What it costs in host memory.
-pub fn committed_pages<S: Stateful>(slot: &Slot<S>) -> usize;
+impl<S: Stateful> Slot<S> {
+    /// Pages that are not origin. What the slot costs in host memory.
+    pub fn committed_pages(&self) -> usize;
+}
 
 // top-session, in place of `Ring<P>`
 pub struct History<S: Stateful, P> { /* mirror, records, pictures, budget */ }
@@ -438,8 +441,8 @@ keeps. Both are history of the same machine.
   back uses up the records, so the later anchors are no longer cuts then. Their
   hashes, and all host events up to the present, survive `back_to` until the
   replay ends, because ADR-0068 A5 item 2 compares each of them.
-  `top_state::hash_slot` hashes a slot without a machine. By its code it builds the
-  same tree as `hash`; no test says so yet (L7).
+  `top_state::hash_slot` hashes a slot without a machine and gives the value of
+  `hash` at the same cut (L7).
 - **A4.** The spacing of 600 fields and the count of three stay provisional. They
   are constants of the history now. The limit of 30 seconds of replay stays with
   ADR-0068.
@@ -541,7 +544,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 0 | Benchmark of the present code: §10 | an example in `top-state` | the table of §10, as the first amendment here |
 | 1 | Origin pages: O1 to O7, O10 | `top-state` | golden files and hashes unchanged; a machine with origin pages equals one with all stamps 1, for every consumer; §10 again |
 | 2 | `PowerOn::page_byte` | `top-state` | golden vector. **Before the first state of a large family** |
-| 3 | `save_with_undo`, `undo_page`, `undo_scalars`, joining | `top-state` | random writes, saves and steps back against a full copy without stamps; `hash_slot` equals `hash` (L7) |
+| 3 | `save_with_undo`, `undo`, `UndoRecord::join` | `top-state` | random writes, saves and steps back against a full copy without stamps; `hash_slot` equals `hash` (L7) |
 | 4 | `History`, used by Neo Geo CD | `top-session` | old ring and new history give equal states at every cut; the cost table before and after |
 | 5 | The other native sessions, one pull request for each family or for each group that shares a session file. `Ring`, `positional_delta` and `positional_checkpoint` go with the last | `top-session`, `top-core` | the rewind tests of each family, unchanged |
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
@@ -705,6 +708,6 @@ other kept cuts to go back to; what it plays is the same.
 | L4 | Is joining worth its work, or is a shorter history enough? | step 9, with the first family row |
 | L5 | The capacity of the Zeebo's OpenGL ES arena | the Zeebo family |
 | L6 | Are 5 %, 10 %, two seconds and five seconds the right limits? They are choices | the first two family rows |
-| L7 | Is the root of `hash_slot` equal to `hash` at the same cut? If not, an anchor stores the value of `hash_slot` | a test in step 3 |
+| L7 | Is the root of `hash_slot` equal to `hash` at the same cut? | settled: yes. The tests of step 3 compare them at every cut, also after going back |
 
 This text raises no question about hardware, so it files no unknown.

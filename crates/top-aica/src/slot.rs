@@ -242,4 +242,15 @@ impl SlotRegs {
     pub const fn filter_level(&self, n: usize) -> u16 {
         field(self.raw[11 + n % 5], 0, 13)
     }
+
+    /// Filter rates: attack, decay 1, decay 2, release.
+    #[must_use]
+    pub const fn filter_rates(&self) -> [u16; 4] {
+        [
+            field(self.raw[16], 8, 5),
+            field(self.raw[16], 0, 5),
+            field(self.raw[17], 8, 5),
+            field(self.raw[17], 0, 5),
+        ]
+    }
 }

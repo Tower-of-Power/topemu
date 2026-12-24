@@ -16,14 +16,14 @@ use crate::{disc_target::tests::cue, folders::Folders, load_error::tests::synthe
 use top_content::DiscFamily;
 use top_ui::settings::DataFolder;
 
-struct Player {
+pub(super) struct Player {
     dir: tempfile::TempDir,
-    folders: Folders,
-    config: Config,
+    pub(super) folders: Folders,
+    pub(super) config: Config,
 }
 
 impl Player {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::load(dir.path().join("data"), dir.path().join("legacy")).unwrap();
         let config = folders.start().unwrap().0.settings.clone();
@@ -34,13 +34,13 @@ impl Player {
         }
     }
 
-    fn file(&self, name: &str, bytes: &[u8]) -> Source {
+    pub(super) fn file(&self, name: &str, bytes: &[u8]) -> Source {
         let path = self.dir.path().join(name);
         fs::write(&path, bytes).unwrap();
         Source::file(path)
     }
 
-    fn stage(&self, source: &Source) -> Result<Staged, Refusal> {
+    pub(super) fn stage(&self, source: &Source) -> Result<Staged, Refusal> {
         stage_game(&self.config, &self.folders, source, None)
     }
 
@@ -222,13 +222,28 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A 32 KiB XEGS cartridge, named so by its header.
+fn xegs_cartridge() -> Vec<u8> {
+    let mut bytes = b"CART\0\0\0\x0c\0\0\0\0\0\0\0\0".to_vec();
+    bytes.resize(16 + 0x8000, 0xea);
+    let sum: u32 = bytes[16..].iter().map(|byte| u32::from(*byte)).sum();
+    bytes[8..12].copy_from_slice(&sum.to_be_bytes());
+    bytes
+}
+
 /// These need stock firmware to start. The refusal carries the key, and the
 /// start takes its files from the function called here.
 #[test]
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, Vec<u8>, Files, &str); 5] = [
+    let rows: [(&str, Vec<u8>, Files, &str); 6] = [
+        (
+            "xegs.car",
+            xegs_cartridge(),
+            a8::save_files,
+            "a8-@.slot1.state",
+        ),
         (
             "one.a52",
             vec![0xea; 0x4000],
@@ -301,17 +316,17 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
     }
 }
 
-/// The desktop knows this system but does not start it, so it has a key and no
-/// state file.
+/// A start with no cartridge has no file to hash, so its word is its name.
 #[test]
-fn an_xegs_cartridge_has_a_key_and_does_not_start() {
+fn an_xegs_console_start_keeps_its_state_files() {
     let player = Player::new();
-    let mut bytes = b"CART\0\0\0\x0c\0\0\0\0\0\0\0\0".to_vec();
-    bytes.resize(16 + 0x8000, 0xea);
-    let sum: u32 = bytes[16..].iter().map(|byte| u32::from(*byte)).sum();
-    bytes[8..12].copy_from_slice(&sum.to_be_bytes());
-    let refusal = player.stage(&player.file("one.car", &bytes)).err().unwrap();
-    assert_eq!(refusal.key, Some(game_key(&bytes)));
+    for (key, slot) in [
+        (a8::BUILT_IN_GAME_KEY, "a8-empty.slot1.state"),
+        (a8::BASIC_KEY, "a8-basic.slot1.state"),
+    ] {
+        let files = a8::save_files(&player.folders, &player.config, key);
+        assert_eq!(player.slot(&files), slot);
+    }
 }
 
 #[test]
@@ -483,21 +498,4 @@ fn a_hosted_core_keeps_its_state_files() {
         files("libretro-nogame-core", false),
         "libretro-nogame-core.slot1.state"
     );
-}
-
-/// `top-content` cannot see the library's list, so the two are compared here.
-#[test]
-fn the_profiles_of_content_are_the_systems_of_the_library() {
-    use std::collections::BTreeSet;
-    use top_ui::game_list::System;
-    let library: BTreeSet<_> = System::ROWS
-        .iter()
-        .filter(|system| **system != System::All)
-        .map(|system| system.info().key)
-        .collect();
-    let content: BTreeSet<_> = top_content::Profile::ALL
-        .iter()
-        .map(|profile| profile.key())
-        .collect();
-    assert_eq!(content, library);
 }

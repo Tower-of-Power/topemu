@@ -15,7 +15,10 @@ pub use a5200::{
     A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
-pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
+pub use a8::{
+    A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Crop, A8NtscPicture, A8PalPicture, A8Session,
+    a8_pal_colour,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -84,6 +87,8 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+mod float_mode;
+pub use float_mode::{FloatMode, WrongFloatMode};
 pub mod gamecom;
 pub use gamecom::{
     GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
@@ -277,6 +282,7 @@ pub use pce::{
 mod picture_codec;
 mod rewind;
 mod save_notice;
+pub mod save_set;
 mod sms;
 mod snes;
 mod state;

@@ -18,6 +18,8 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod odyssey;
+
 struct Rig<'a> {
     driver: Driver<'a>,
     events: EventReceiver,
@@ -464,13 +466,13 @@ fn commands_that_the_log_cannot_hold_are_refused() {
     // A saved state is not a change.
     let label = "slot".into();
     rig.driver.command(Command::Save { label }).unwrap();
-    rig.driver.movie.turn_open = true;
+    rig.driver.movie.turn = crate::movie::Turn::Open;
     let event = Command::Input(pad(&[]));
     assert_eq!(
         refusal(rig.driver.command(event)),
         MovieRefusal::InsideField
     );
-    rig.driver.movie.turn_open = false;
+    rig.driver.movie.turn = crate::movie::Turn::Complete;
     rig.run(2);
     let movie = rig.stop();
     assert_eq!(replay(&movie, false), REPRODUCED);
@@ -642,4 +644,79 @@ fn an_unbound_movie_plays_after_it_was_bound() {
     assert_eq!(bound.manifest, recorded.manifest);
     player.play(&bound).unwrap();
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// ADR-0068 section 2.3, F3: the way back is the newest capture from before
+/// the run, and the movie ends at the last cut without the input of the run.
+#[test]
+fn a_run_under_a_wrong_float_mode_leaves_no_trace() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    let good = rig.driver.session.cut();
+    let fields = rig.driver.status.rewind_fields;
+    assert!(fields > 0);
+    let posted = rig.driver.status.pictures.posted;
+    assert!(posted > 0);
+    assert!(!rig.driver.pcm.is_empty());
+    while rig.events.try_recv().is_ok() {}
+
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
+    rig.run(1);
+    let stopped = |event| matches!(event, Event::Stopped(stop) if stop.wrong_float_mode());
+    assert!(std::iter::from_fn(|| rig.events.try_recv().ok()).any(stopped));
+    assert!(rig.driver.status.paused);
+    assert_eq!(rig.driver.status.rewind_fields, fields);
+    assert_eq!(rig.driver.status.pictures.posted, posted);
+    assert!(rig.driver.pcm.is_empty());
+    assert!(rig.driver.status.digests.is_none());
+    assert_eq!(rig.driver.movie.status().unwrap().turn, 5);
+
+    rig.driver.command(Command::Rewind { fields: 1 }).unwrap();
+    assert!(rig.driver.session.cut().edge <= good.edge);
+    rig.run(2);
+    let movie = rig.stop();
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+}
+
+#[test]
+fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(true));
+    rig.run(1);
+    let movie = rig.stop();
+    assert_eq!(movie.end, 5);
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    // The machine cannot be trusted to give the hash of the last cut, so the
+    // movie has no anchor there and its playback claims nothing.
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// A refusal at the entry of a run leaves a good machine that already has the
+/// input of the turn, and the movie does not.
+#[test]
+fn a_movie_that_goes_on_after_a_wrong_float_mode_claims_nothing() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(5);
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
+    rig.run(1);
+    assert!(!rig.driver.movie.status().unwrap().tainted);
+    rig.run(2);
+    assert!(rig.driver.movie.status().unwrap().tainted);
+    let movie = rig.stop();
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
 }

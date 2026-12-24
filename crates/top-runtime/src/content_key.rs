@@ -27,7 +27,7 @@ const PCFX_PROGRAM: &str = "pcfx-exe-";
 const TDO_DISC: &str = "tdo-disc-";
 const X32CD: &str = "32x-cd-";
 
-fn hex(prefix: &str, bytes: &[u8]) -> String {
+pub(crate) fn hex(prefix: &str, bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(prefix.len() + bytes.len() * 2);
     key.push_str(prefix);
