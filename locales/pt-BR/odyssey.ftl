@@ -52,28 +52,80 @@ debug-odyssey-contact = Contato: { $first } e { $second }
 debug-odyssey-no-contact = Nenhuma forma se toca nesta linha
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-1 = Cartão 01: Table Tennis
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-1 =
+    Table Tennis: nada mais.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-2 = Cartão 02: Ski, Simon Says, Fun Zoo, Percepts
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-2 =
+    Ski: uma película de tela.
+    Simon Says: uma película de tela e 28 cartas.
+    Fun Zoo: uma película de tela e 28 cartas.
+    Percepts: uma película de tela e dois baralhos de 15 cartas.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-3 = Cartão 03: Tennis, Hockey, Football, Baseball, Soccer, Analogic, Brain Wave
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-3 =
+    Tennis, Hockey e Analogic: uma película de tela para cada um.
+    Football: uma película de tela, um tabuleiro de campo, um placar, fichas e cartas de jogadas. O cartão 04 serve para as corridas.
+    Baseball: uma película de tela, um tabuleiro, um placar, 26 cartas de escalação, 10 cartas Power, 10 cartas Big Break, 12 fichas de corredores e dados.
+    Brain Wave: uma película de tela, um tabuleiro, 96 peças, dois bancos de memória, marcadores e dados.
+    Soccer: uma película de tela. Também usa o cartão 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-4 = Cartão 04: Cat and Mouse, Haunted House, Football, Invasion, Win
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-4 =
+    Cat and Mouse: uma película de tela.
+    Haunted House: uma película de tela, 30 cartas de pistas e 13 de mensagens secretas.
+    Football: para as corridas. O resto está no cartão 03.
+    Invasion: uma película de tela, um tabuleiro, 40 cartas de tesouro, 300 fichas de exército, fichas e dados. Também usa os cartões 05 e 06.
+    Win: uma película de tela, 45 cartas, quatro lousas e giz de cera.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-5 = Cartão 05: Submarine, Wipeout, Soccer, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-5 =
+    Submarine: uma película de tela.
+    Wipeout: uma película de tela, um tabuleiro, 25 cartas de pit stop e quatro carros.
+    Soccer e Invasion mudam para este cartão durante a partida. Veja os cartões 03 e 04.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-6 = Cartão 06: Roulette, States, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-6 =
+    Roulette: uma película de tela, um tabuleiro de apostas, fichas e dinheiro de brinquedo.
+    States: uma película de tela, 50 cartas, um mapa de estudo e um caderno de respostas.
+    Invasion muda para este cartão durante a partida. Veja o cartão 04.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-7 = Cartão 07: Volleyball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-7 =
+    Volleyball: uma película de tela.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-8 = Cartão 08: Handball, Basketball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-8 =
+    Handball: uma película de tela.
+    Basketball: uma película de tela e um placar.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-9 = Cartão 09: Shootout, Dogfight, Prehistoric Safari
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-9 =
+    Shootout, Dogfight e Prehistoric Safari: o rifle de luz e uma película de tela para cada um.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-10 = Cartão 10: Shooting Gallery
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-10 =
+    Shooting Gallery: o rifle de luz e uma película de tela.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the card was planned and never sold. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-11 = Cartão 11: nunca vendido
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-11 =
+    Planejado para Basketball, que acabou vendido com o cartão 08.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-12 = Cartão 12: Interplanetary Voyage
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-12 =
+    Interplanetary Voyage: uma película de tela, um tabuleiro, 40 cartas de missão, 72 de conhecimento, quatro naves e fichas de mensagem.
 # Context: Magnavox Odyssey setting: which version of the console's circuit board is used. Room: ~28 characters.
 option-odyssey-run = Placa
     .help = A versão do console. Muda a velocidade e o tamanho da bola e vale na próxima vez que o jogo começar.

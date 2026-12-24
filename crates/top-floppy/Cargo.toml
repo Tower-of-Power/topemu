@@ -10,5 +10,8 @@ description = "Floppy disk images and the bytes of a formatted track for TopEmu"
 [lints]
 workspace = true
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [package.metadata.top-arch]
 layer = "library"

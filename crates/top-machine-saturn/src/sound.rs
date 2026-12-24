@@ -59,34 +59,42 @@ const STEP_CLOCKS: u64 = 512;
 /// never comes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct SoundPins {
+    /// The interrupt level.
     #[id(1)]
-    inputs: Inputs,
+    ipl: Received,
     #[id(2)]
+    reset: AsyncIn,
+    #[id(3)]
     hung: bool,
 }
 
 impl SoundPins {
     /// Held in reset since power on.
     pub const HELD: Self = Self {
-        inputs: Inputs {
-            ipl: Received {
-                level: 0,
-                since: 0,
-                edge_id: 0,
-            },
-            reset: AsyncIn {
-                level: 1,
-                edge_id: 0,
-                since: 0,
-                released: None,
-            },
+        ipl: Received {
+            level: 0,
+            since: 0,
+            edge_id: 0,
+        },
+        reset: AsyncIn {
+            level: 1,
+            edge_id: 0,
+            since: 0,
+            released: None,
         },
         hung: false,
     };
 
+    const fn inputs(&self) -> Inputs {
+        Inputs {
+            ipl: self.ipl,
+            reset: self.reset,
+        }
+    }
+
     #[must_use]
     pub const fn is_held(&self) -> bool {
-        self.inputs.reset.level != 0
+        self.reset.level != 0
     }
 
     /// Start a reset at the first clock edge from `tick` on, and let the
@@ -94,9 +102,9 @@ impl SoundPins {
     pub fn reset(&mut self, time: SaturnTimebase, on: bool, tick: u64) {
         let period = time.sound_cpu_clock();
         let edge = tick.div_ceil(period).saturating_mul(period);
-        self.inputs.reset = AsyncIn {
+        self.reset = AsyncIn {
             level: u8::from(!on),
-            edge_id: self.inputs.reset.edge_id.wrapping_add(1),
+            edge_id: self.reset.edge_id.wrapping_add(1),
             since: edge,
             released: on.then_some(edge),
         };
@@ -104,7 +112,7 @@ impl SoundPins {
     }
 
     fn set_level(&mut self, level: u8, at: u64) {
-        let ipl = &mut self.inputs.ipl;
+        let ipl = &mut self.ipl;
         if ipl.level != level {
             // Level 7 is taken on its edge.
             ipl.edge_id = ipl.edge_id.wrapping_add(u64::from(level == 7));
@@ -119,7 +127,7 @@ impl SoundPins {
     pub fn fits(&self, time: SaturnTimebase, now: u64, tick: u64) -> bool {
         let period = time.sound_cpu_clock();
         let edge = |at: u64| at % period == 0 && at < time.horizon();
-        let reset = &self.inputs.reset;
+        let reset = &self.reset;
         let line = match reset.level {
             0 => reset.released == Some(reset.since),
             1 => reset.released.is_none(),
@@ -131,8 +139,8 @@ impl SoundPins {
         let ahead = now.saturating_sub(tick) <= STEP_CLOCKS * period;
         let behind = tick.saturating_sub(now) <= time.sound_sample();
         line && edge(reset.since)
-            && self.inputs.ipl.level <= 7
-            && edge(self.inputs.ipl.since)
+            && self.ipl.level <= 7
+            && edge(self.ipl.since)
             && now < time.horizon()
             && ahead
             && (behind || self.hung || reset.since >= tick)
@@ -202,7 +210,7 @@ pub(crate) fn run_seen(
             seen,
         };
         let steps = u32::MAX;
-        let stop = cpu.run(&mut bus, &pins.inputs, Limit { until, steps });
+        let stop = cpu.run(&mut bus, &pins.inputs(), Limit { until, steps });
         if let Some(at) = bus.restart {
             pins.reset(time, true, at);
         }
@@ -210,7 +218,7 @@ pub(crate) fn run_seen(
             Stop::Bound => {}
             Stop::Blocked => {
                 // A reset at `until` or later has not been taken yet.
-                pins.hung = pins.inputs.reset.since < until;
+                pins.hung = pins.reset.since < until;
                 return;
             }
             Stop::Dormant => {
