@@ -12,6 +12,8 @@ use crate::second::{
 };
 use crate::state::{CCR_C, CCR_N, CCR_V, CCR_Z, Cache, ControlRegister, Registers};
 
+mod contract;
+mod ea_calc;
 mod opmap;
 mod words;
 
