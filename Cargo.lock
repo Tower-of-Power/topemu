@@ -4165,6 +4165,7 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-cdblock",
+ "top-m68000",
  "top-saturn",
  "top-scsp",
  "top-scu",

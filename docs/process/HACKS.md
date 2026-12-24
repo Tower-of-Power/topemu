@@ -187,7 +187,9 @@ for all integrity claims.
 `top-sh7604` marks its bus requests with `Time::md`. On the Saturn that label
 is wrong: the count is the processor's own time (ADR-0056 §2). The adapter in
 `crates/top-machine-saturn/src/processor.rs` reads the bare count and drops the
-label, and the test `time_labels` keeps it out of every other Saturn module.
+label, and the test `time_labels` keeps it out of every other Saturn module. The
+68000 marks its requests with the domain of its clock, which is that of the
+Saturn, so `sound.rs` uses them as they are.
 This is debt in a type, not in behaviour. There is nothing to switch off, so it
 has no `HackId` and no ledger file. Issue #3684 removes it.
 
