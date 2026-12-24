@@ -623,6 +623,27 @@ fn audio_plays_while_the_host_asks() {
 }
 
 #[test]
+fn the_subchannel_has_four_formats() {
+    let mut host = Host::new();
+    host.start_audio(&PLAY_ALL);
+    let ask = |format, sub_q, length| [0x42, 0, sub_q, format, 0, 0, 2, 0, length, 0];
+    assert_eq!(host.good(&ask(1, 0, 255)), [0, 0x11, 0, 0]);
+    let position = [0x10, 2, 1, 0, 0, 0, 40, 0, 0, 0, 0];
+    let zeros = [0; 32];
+    for (format, start) in [
+        (0, [[0, 0x11, 0, 44, 0].as_slice(), &position, &zeros]),
+        (1, [&[0, 0x11, 0, 12, 1], &position, &[]]),
+        (2, [&[0, 0x11, 0, 20, 2], &zeros[..19], &[]]),
+        (3, [&[0, 0x11, 0, 20, 3, 0x10, 2], &zeros[..17], &[]]),
+    ] {
+        let reply = host.good(&ask(format, 0x40, 255));
+        assert_eq!(reply, start.concat(), "{format}");
+        assert_eq!(host.good(&ask(format, 0x40, 6)), reply[..6]);
+    }
+    assert_eq!(host.check(&ask(4, 0x40, 255)), [5, 0x24, 0]);
+}
+
+#[test]
 fn audio_does_not_depend_on_the_parts_of_the_time() {
     let [mut whole, mut parts] = [Host::new(), Host::new()];
     for host in [&mut whole, &mut parts] {
@@ -699,6 +720,17 @@ fn a_play_command_can_wait_for_the_end() {
     let before = timing.command + timing.start + timing.seek(0, 40);
     assert_eq!(host.clocks, before + 2 * SECTOR_CLOCKS);
     assert_eq!(host.audio().0, 0x13);
+
+    // A saved state may stand inside the command.
+    host.select(false);
+    for byte in PLAY_TWO {
+        host.put(byte, false);
+    }
+    while host.drive.output() == [0; 2] {
+        host.run(host.drive.clocks_to_event().unwrap());
+        assert!(host.drive.load_state(host.drive.state()).is_ok());
+    }
+    assert_eq!(host.finish(&[], &[]), (vec![], 0));
 
     // An abort of the command ends the audio.
     host.select(true);
@@ -804,7 +836,8 @@ fn an_impossible_audio_state_is_refused() {
     host.start_audio(&PLAY_ALL);
     let good = host.drive.state();
     assert!(host.drive.load_state(good).is_ok());
-    let changes: [fn(&mut State); 5] = [
+    let changes: [fn(&mut State); 6] = [
+        |state| state.job = READ,
         |state| state.audio_timer = SECTOR_CLOCKS + 1,
         |state| state.audio_end = 40,
         |state| state.audio = Audio::Stopped as u8,

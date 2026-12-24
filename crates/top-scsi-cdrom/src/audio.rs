@@ -14,7 +14,7 @@ use top_scsi::{
 };
 
 use crate::{
-    Audio, BUFFER_BYTES, CdDrive, Cdb, PLAY, Reply, SECTOR_CLOCKS, State,
+    Audio, BUFFER_BYTES, CdDrive, Cdb, EXECUTE, IDLE, PLAY, Reply, SECTOR_CLOCKS, State,
     command::{ADDRESS_RANGE, COMMAND_FIELD},
     profile::{last_track, lead_out, track},
     read::WRONG_MODE,
@@ -84,7 +84,12 @@ impl State {
             Audio::Playing | Audio::Paused => {
                 self.audio_sector < self.audio_end
                     && (!self.audio_loaded || self.audio_timer <= SECTOR_CLOCKS)
-                    && (self.job != PLAY || matches!(self.audio(), Audio::Playing))
+                    // A job that moves the head has ended the audio.
+                    && match self.job {
+                        IDLE | EXECUTE => true,
+                        PLAY => matches!(self.audio(), Audio::Playing),
+                        _ => false,
+                    }
             }
             _ => {
                 self.audio_sector == 0
