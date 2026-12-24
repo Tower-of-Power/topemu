@@ -286,8 +286,8 @@ fn a_mode_that_moves_keeps_the_order_of_the_lines() {
     ] {
         more.crtc(register, value).pause(200).pause(200).pause(177);
     }
-    let back = (start as i32 - (more.0.len() as i32 + 3)) as i16;
-    let [low, high] = back.to_le_bytes();
+    let length = u16::try_from(more.0.len() + 3 - start).unwrap();
+    let [low, high] = length.wrapping_neg().to_le_bytes();
     more.bytes(&[0xe9, low, high]); // JMP
     let mut system = picture(&[], &more);
     let mut pairs = Vec::new();

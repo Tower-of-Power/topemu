@@ -271,11 +271,9 @@ fn the_place_in_the_picture_is_checked() {
     assert_eq!(Machine::validate(&good, params), Ok(()));
     let given = |rows: u16, start: u64, interlaced: bool| {
         let mut bytes = Bytes(Vec::new());
-        (
-            rows.put(&mut bytes),
-            start.put(&mut bytes),
-            interlaced.put(&mut bytes),
-        );
+        rows.put(&mut bytes);
+        start.put(&mut bytes);
+        interlaced.put(&mut bytes);
         let mut s = good;
         s.video.given.get(&mut &bytes.0[..]).unwrap();
         Machine::validate(&s, params).is_ok()
