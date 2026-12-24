@@ -27,14 +27,19 @@
 //! [`crate::ext`]; with the full format they also cover the base
 //! displacement and memory indirect modes of the 68020.
 //!
-//! Address calculation of the 68000 modes and of the brief extension
-//! word is in this module. Displacements are sign-extended to 32 bits.
-//! A word index is sign-extended; a long index is used as-is; the scale
-//! is 1, 2, 4 or 8. `(An)+` and `-(An)` step by the operand size, except
-//! that a byte access through `A7` steps by two. The program-counter
-//! value of a PC-relative mode is the address of the extension word.
-//! Absolute short sign-extends the 16-bit address. (Official \[2]
-//! sections 2.2.3 to 2.2.7, 2.2.11, 2.2.12 and 2.2.16 to 2.2.18.)
+//! Address calculation of the 68000 modes, the brief extension word
+//! and the full extension word is in this module. Displacements are
+//! sign-extended to 32 bits. A word index is sign-extended; a long
+//! index is used as-is; the scale is 1, 2, 4 or 8. `(An)+` and `-(An)`
+//! step by the operand size, except that a byte access through `A7`
+//! steps by two. The program-counter value of a PC-relative mode is
+//! the address of the extension word. Absolute short sign-extends the
+//! 16-bit address. A suppressed base or index counts as zero. A null
+//! displacement is zero. Memory indirect modes read a long pointer:
+//! preindexed modes add the index before that read, postindexed modes
+//! add it after, and an unindexed mode adds only the outer
+//! displacement. A PC-relative indirect read is a program-space
+//! reference. (Official \[2] sections 2.2.3 to 2.2.18.)
 //!
 //! The EC020 drives only `A23..A0`. Calculation keeps all 32 bits; the
 //! bus unit masks the address when it opens a transfer. (Official \[1]
@@ -237,6 +242,60 @@ pub const fn sign_extend_word(word: u16) -> u32 {
     let [high, low] = word.to_be_bytes();
     let fill = if high & 0x80 != 0 { 0xFF } else { 0 };
     u32::from_be_bytes([fill, fill, high, low])
+}
+
+/// Words a full extension occupies after the extension word itself:
+/// the base displacement, then the outer displacement of an indirect
+/// mode. At most four.
+#[must_use]
+pub const fn full_extra_words(
+    base: crate::ext::Displacement,
+    indirect: crate::ext::Indirect,
+) -> u8 {
+    let outer = match indirect {
+        crate::ext::Indirect::None => crate::ext::Displacement::Null,
+        crate::ext::Indirect::PreIndexed(size)
+        | crate::ext::Indirect::PostIndexed(size)
+        | crate::ext::Indirect::Unindexed(size) => size,
+    };
+    displacement_words(base) + displacement_words(outer)
+}
+
+const fn displacement_words(size: crate::ext::Displacement) -> u8 {
+    match size {
+        crate::ext::Displacement::Null => 0,
+        crate::ext::Displacement::Word => 1,
+        crate::ext::Displacement::Long => 2,
+    }
+}
+
+/// The outer displacement of an indirect mode, or null when the mode
+/// does not indirect.
+#[must_use]
+pub const fn outer_displacement(indirect: crate::ext::Indirect) -> crate::ext::Displacement {
+    match indirect {
+        crate::ext::Indirect::None => crate::ext::Displacement::Null,
+        crate::ext::Indirect::PreIndexed(size)
+        | crate::ext::Indirect::PostIndexed(size)
+        | crate::ext::Indirect::Unindexed(size) => size,
+    }
+}
+
+/// Sign-extended displacement taken from `words` at `start`.
+#[must_use]
+pub fn take_displacement(
+    words: &[u16],
+    start: usize,
+    size: crate::ext::Displacement,
+) -> (u32, usize) {
+    match size {
+        crate::ext::Displacement::Null => (0, start),
+        crate::ext::Displacement::Word => (sign_extend_word(words[start]), start + 1),
+        crate::ext::Displacement::Long => (
+            (u32::from(words[start]) << 16) | u32::from(words[start + 1]),
+            start + 2,
+        ),
+    }
 }
 
 /// The scaled index of a brief extension word.
