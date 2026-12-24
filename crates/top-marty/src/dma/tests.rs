@@ -86,6 +86,10 @@ fn device_addresses_go_to_their_windows() {
         (0xc208_0000, 0xe8_0000),
         (0xc214_0000, 0xf4_0000),
         (0xc220_0fff, 0xf8_0fff),
+        // An offset stays in its window.
+        (0x8108_0000, 0xc0_0000),
+        (0x4008_0000, 0xc8_0000),
+        (0xc228_1000, 0xf8_1000),
         (0xfffc_0000, 0xfc_0000),
         // No translation: 24 lines.
         (0x0012_3456, 0x12_3456),
@@ -170,6 +174,26 @@ fn a_channel_without_a_device_never_transfers() {
 }
 
 #[test]
+fn the_request_polarity_does_not_start_a_channel_without_a_device() {
+    let mut dma = Dma::POWER_ON;
+    for channel in [1, 2] {
+        program(&mut dma, channel, TO_MEMORY, 0x3000, 4);
+    }
+    // Active low: only the two lines that a device holds low request.
+    dma.write(0xa8, 0x40);
+    assert_eq!(dma.peek(0xab), 0x90);
+    assert!(!dma.bus_request() && dma.valid());
+    // Back to active high, by the control register and by a software reset.
+    dma.write(0xa8, 0);
+    assert_eq!(dma.peek(0xab), 0);
+    dma.write(0xa8, 0x40);
+    dma.write(0xa0, 1);
+    dma.write(0xaf, 0);
+    assert_eq!(dma.peek(0xab), 0);
+    assert!(!dma.bus_request() && dma.valid());
+}
+
+#[test]
 fn a_software_request_without_a_device_reads_open_bus() {
     let (mut dma, mut memory) = (Dma::POWER_ON, memory());
     let (mut video, mut ends) = (Video::default(), Ends::default());
@@ -216,4 +240,21 @@ fn every_channel_keeps_its_high_byte() {
         );
     }
     assert!(dma.valid());
+}
+
+#[test]
+fn a_channel_that_takes_the_bus_over_uses_its_own_high_byte() {
+    let (mut dma, mut memory) = (Dma::POWER_ON, memory());
+    let (mut video, mut ends) = (Video::default(), Ends::default());
+    program(&mut dma, 3, TO_MEMORY, 0x8000_0000, 4);
+    program(&mut dma, 0, TO_MEMORY, 0x8010_0000, 4);
+    // Bus hold: a channel of higher priority interrupts a demand transfer.
+    dma.write(0xa9, 1);
+    dma.set_request(Source::Cd, true);
+    dma.step(&mut memory, &mut video, &mut ends);
+    dma.set_request(Source::Floppy, true);
+    dma.step(&mut memory, &mut video, &mut ends);
+    let regions = [video.0[0].0, video.0[1].0];
+    assert_eq!(regions, [Region::VramTwoLayers, Region::VramOneLayer]);
+    assert_eq!(ends.asked, [Source::Cd, Source::Floppy]);
 }

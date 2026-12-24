@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — A test that sends a sector to each candidate address and searches for it.
 
-**Current implementation choice** — The reference emulator's list, with one high byte for each channel at port `00A7h` and no carry into it. The FPGA core has a single byte for all four. A value outside the list is ignored. See `crates/top-marty/src/dma.rs`.
+**Current implementation choice** — The reference emulator's list, with one high byte for each channel at port `00A7h` and no carry into it. The FPGA core has a single byte for all four. A value outside the list is ignored. The windows of 512 KiB repeat as in the FPGA core; in Geartowns an offset above 512 KiB runs into the next window. `C2000000h` goes to `E00000h`, where this console shows nothing: its operating system ROM is at `600000h`, and no source says that the translation follows it. See `crates/top-marty/src/dma.rs`.
