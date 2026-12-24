@@ -18,7 +18,10 @@ use top_wswan::{
     video::{Beam, LINE_DOTS, PALETTE_RAM, Registers, VideoMode, beam, line::RAM_BYTES, regs},
 };
 
-use crate::cartridge::{Cartridge, SerialEeprom};
+use crate::{
+    boot,
+    cartridge::{Cartridge, SerialEeprom},
+};
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
@@ -83,7 +86,8 @@ fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
 }
 
 impl Board {
-    /// A board at power-on with a cartridge.
+    /// A board at power-on with a cartridge. Without a boot ROM image it is in
+    /// the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let mut ports = [0; SOC_PORTS];
@@ -92,16 +96,9 @@ impl Board {
         if model != Model::Sphinx2 {
             ports[0x17] = 155;
         }
-        // The boot ROM turns the panel on; without one it starts on.
-        ports[0x14] = u8::from(boot_rom.is_none());
         let mut owner = alloc::vec![0; model.internal_eeprom_bytes() as usize].into_boxed_slice();
         eeprom::default_owner(model, &mut owner);
-        let eeprom_port = if boot_rom.is_none() {
-            eeprom::Port::after_boot()
-        } else {
-            eeprom::Port::new()
-        };
-        Self {
+        let mut board = Self {
             model,
             ram: cleared_ram(),
             cartridge,
@@ -123,12 +120,16 @@ impl Board {
             sound_ahead: 0,
             volume_icons: 0,
             line: 0,
-            eeprom: SerialEeprom::new(eeprom_port, true, owner),
+            eeprom: SerialEeprom::new(eeprom::Port::new(), true, owner),
             beam: Beam::default(),
             picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
             step_clock: 0,
             wait: 0,
+        };
+        if board.boot_rom.is_none() {
+            boot::leave_board(&mut board);
         }
+        board
     }
 
     /// Whether the colour-only resources are switched on (port `0x60` bit 7).

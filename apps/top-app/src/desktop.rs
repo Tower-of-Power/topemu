@@ -14,6 +14,8 @@ mod diagnostics;
 mod disc;
 mod ereader;
 mod events;
+#[cfg(test)]
+mod family_tables_tests;
 mod fonts;
 mod game_runtime;
 mod game_switch;
@@ -702,7 +704,7 @@ struct Running {
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
     sc_capture: bool,
-    source: top_content::Source,
+    locator: top_content::Locator,
     cd: Option<disc::Mounted>,
     mdplus: Option<mdplus::Mounted>,
     xband: Option<crate::launch::xband::Mounted>,
@@ -809,6 +811,11 @@ impl Running {
         } else {
             controls::input_layout_or_default(Some(self.hardware_family))
         }
+    }
+
+    /// A hosted core has the controls of its own layout.
+    fn has_layout(&self) -> bool {
+        self.hosted.is_some() || controls::has_layout(self.hardware_family)
     }
 
     fn is_pbc(&self) -> bool {
@@ -1894,12 +1901,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .game
                 .as_ref()
                 .filter(|game| game.family == top_content::Family::GameGear && !game.linked)
-                .map(|game| GgInsert {
-                    source: game.source.clone(),
-                    patch: game
-                        .patched
-                        .clone()
-                        .map(|bytes| (game.title.clone(), bytes)),
+                .and_then(|game| {
+                    Some(GgInsert {
+                        source: game.locator.file()?.clone(),
+                        patch: game
+                            .patched
+                            .clone()
+                            .map(|bytes| (game.title.clone(), bytes)),
+                    })
                 }),
         };
     }

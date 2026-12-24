@@ -139,6 +139,12 @@ impl HostBridge {
         }
     }
 
+    /// Whether software can have left these values, for a saved state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.io_command & !COMMAND == 0 && self.io_base & (IO_BYTES - 1) == 0
+    }
+
     /// The sizes that software gave the RAM banks, for the debugger.
     #[must_use]
     pub const fn bank_sizes(&self) -> u8 {

@@ -1,0 +1,117 @@
+family a26 "Atari 2600" frame-cut=2
+picker a26 "Atari 2600"
+layout a26_bindings game_a26_bindings ports=2
+default a26_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default a26_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default a26_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default a26_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default a26_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default a26_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default a26_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default a26_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default a26_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default a26_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default a26_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default a26_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default a26_bindings 12 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default a26_bindings 13 {"control":{"Key":7},"port":"One","button":"Y"}
+default a26_bindings 14 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default a26_bindings 15 {"control":{"Key":12},"port":"Two","button":"Up"}
+default a26_bindings 16 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default a26_bindings 17 {"control":{"Key":14},"port":"Two","button":"Down"}
+default a26_bindings 18 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default a26_bindings 19 {"control":{"Key":13},"port":"Two","button":"Left"}
+default a26_bindings 20 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default a26_bindings 21 {"control":{"Key":15},"port":"Two","button":"Right"}
+default a26_bindings 22 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default a26_bindings 23 {"control":{"Key":17},"port":"Two","button":"B"}
+default a26_bindings 24 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default a26_bindings 25 {"control":{"Key":16},"port":"Two","button":"A"}
+default a26_bindings 26 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default a26_bindings 27 {"control":{"Key":51},"port":"Two","button":"Y"}
+default a26_bindings 28 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default a26_bindings 29 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default a26_bindings 30 {"control":{"Key":40},"port":"One","button":"Start"}
+default a26_bindings 31 {"control":{"Key":21},"port":"One","button":"Select"}
+detect game.a26 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | a26 Extension
+detect game.a26 auto - | md | refused Ambiguous { first: Atari2600, second: MegaDrive }
+detect game.a26 auto - | 32x | refused Ambiguous { first: Atari2600, second: S32x }
+detect game.a26 auto - | sms | refused Ambiguous { first: Atari2600, second: MasterSystem }
+detect game.a26 auto - | gg | refused Ambiguous { first: Atari2600, second: GameGear }
+detect game.a26 auto - | gb | gb Header conflict
+detect game.a26 auto - | gbc | gbc Header conflict
+detect game.a26 auto - | nes unif | nes Header conflict
+detect game.a26 auto - | fds quick-disk | fds Header conflict
+detect game.a26 auto - | lynx bll | lynx Header conflict
+detect game.a26 auto - | a78 | a78 Header conflict
+detect game.a26 auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a26 auto - | ngp | ngp Header
+detect game.a26 auto - | ngpc | ngpc Header
+detect game.a26 auto - | gamecom | gamecom Header conflict
+detect game.a26 auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.a26 auto a26 | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | a26 Declaration
+detect game.a26 auto a26 | md | refused Ambiguous { first: Atari2600, second: MegaDrive }
+detect game.a26 auto a26 | 32x | refused Ambiguous { first: Atari2600, second: S32x }
+detect game.a26 auto a26 | sms | refused Ambiguous { first: Atari2600, second: MasterSystem }
+detect game.a26 auto a26 | gg | refused Ambiguous { first: Atari2600, second: GameGear }
+detect game.a26 auto a26 | gb | refused Ambiguous { first: Atari2600, second: GameBoy }
+detect game.a26 auto a26 | gbc | refused Ambiguous { first: Atari2600, second: GameBoyColor }
+detect game.a26 auto a26 | nes unif | refused Ambiguous { first: Atari2600, second: Nes }
+detect game.a26 auto a26 | fds quick-disk | refused Ambiguous { first: Atari2600, second: Fds }
+detect game.a26 auto a26 | lynx bll | lynx Header conflict
+detect game.a26 auto a26 | a78 | a78 Header conflict
+detect game.a26 auto a26 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a26 auto a26 | ngp | ngp Header
+detect game.a26 auto a26 | ngpc | ngpc Header
+detect game.a26 auto a26 | gamecom | gamecom Header conflict
+detect game.a26 auto a26 | zip | refused Foreign(Archive("ZIP"))
+detect game.a26 a26 - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a26 Explicit
+detect game.a26 a26 - | md 32x sms gg a78 | a26 Explicit conflict
+detect game.a26 a26 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.a26 a26 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.a26 a26 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.a26 a26 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.a26 a26 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a26 a26 - | zip | refused Foreign(Archive("ZIP"))
+detect game.a26 a26 a26 | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a26 Explicit
+detect game.a26 a26 a26 | md 32x sms gg a78 | a26 Explicit conflict
+detect game.a26 a26 a26 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.a26 a26 a26 | nes | refused Foreign(OtherSystem("NES"))
+detect game.a26 a26 a26 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.a26 a26 a26 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.a26 a26 a26 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.a26 a26 a26 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto a26 | plain varied small tmr jag jag-program | refused AmbiguousAtari
+detect game.bin auto a26 | md vectors | refused Ambiguous { first: Atari2600, second: MegaDrive }
+detect game.bin auto a26 | 32x | 32x Header
+detect game.bin auto a26 | sms | refused Ambiguous { first: Atari2600, second: MasterSystem }
+detect game.bin auto a26 | gg | refused Ambiguous { first: Atari2600, second: GameGear }
+detect game.bin auto a26 | gb | refused Ambiguous { first: Atari2600, second: GameBoy }
+detect game.bin auto a26 | gbc | refused Ambiguous { first: Atari2600, second: GameBoyColor }
+detect game.bin auto a26 | nes unif | refused Ambiguous { first: Atari2600, second: Nes }
+detect game.bin auto a26 | fds quick-disk | refused Ambiguous { first: Atari2600, second: Fds }
+detect game.bin auto a26 | lynx bll | lynx Header conflict
+detect game.bin auto a26 | a78 | a78 Header conflict
+detect game.bin auto a26 | cart-a52 | refused Ambiguous { first: Atari5200, second: Atari2600 }
+detect game.bin auto a26 | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Atari2600 }
+detect game.bin auto a26 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto a26 | ngp | ngp Header
+detect game.bin auto a26 | ngpc | ngpc Header
+detect game.bin auto a26 | gamecom | gamecom Header conflict
+detect game.bin auto a26 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin a26 - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a26 Explicit
+detect game.bin a26 - | md 32x sms gg a78 | a26 Explicit conflict
+detect game.bin a26 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin a26 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin a26 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin a26 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin a26 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin a26 - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin a26 a26 | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | a26 Explicit
+detect game.bin a26 a26 | md 32x sms gg a78 | a26 Explicit conflict
+detect game.bin a26 a26 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin a26 a26 | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin a26 a26 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin a26 a26 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin a26 a26 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin a26 a26 | zip | refused Foreign(Archive("ZIP"))

@@ -18,7 +18,7 @@ use top_content::{
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
+use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, content_key};
 use top_session::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY,
     NGCD_SPEED_OPTION_KEY, NgcdOptions, NgcdSession, ProtectionMode, SPEED_QUALIFICATION_LABEL,
@@ -43,10 +43,9 @@ const PAGE: &str = "general";
 const MODEL: &str = "ngcd_model";
 const BIOS: &str = "ngcd_bios";
 const REGION: &str = "ngcd_region";
-const EMPTY_KEY: &str = "ngcd-player";
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key == EMPTY_KEY || key.starts_with("ngcd-disc-")
+    content_key::is_ngcd(key)
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -749,10 +748,7 @@ pub(crate) struct Probed {
 
 impl Probed {
     pub(crate) fn key(&self) -> String {
-        format!(
-            "ngcd-disc-{:x}",
-            sha2::digest::Output::<Sha256>::from(self.disc.fingerprint())
-        )
+        content_key::ngcd_disc(self.disc.fingerprint())
     }
 }
 
@@ -959,11 +955,12 @@ pub(crate) fn stage(
     mounted: Option<Choice>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    let key = mounted
-        .as_ref()
-        .map_or_else(|| EMPTY_KEY.into(), |choice| choice.probe.key());
+    let key = mounted.as_ref().map_or_else(
+        || content_key::NGCD_EMPTY.into(),
+        |choice| choice.probe.key(),
+    );
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -1025,7 +1022,7 @@ pub(crate) fn stage(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: board_status(&resolved, &drive, notes),
@@ -1048,13 +1045,26 @@ pub(crate) fn stage(
 }
 
 fn state_key(resolved: &Resolved, drive: &NgcdOptions, discs: &[ResidentDisc]) -> String {
-    let mut digest = Sha256::new();
     let firmware = resolved.firmware.identity();
-    digest.update([resolved.profile.board as u8, resolved.profile.region as u8]);
-    digest.update(firmware.system_sha256);
-    digest.update(firmware.zoom_sha256);
-    for disc in discs {
-        digest.update(disc.fingerprint());
+    state_key_of(
+        [resolved.profile.board as u8, resolved.profile.region as u8],
+        [firmware.system_sha256, firmware.zoom_sha256],
+        drive,
+        discs.iter().map(ResidentDisc::fingerprint),
+    )
+}
+
+fn state_key_of(
+    machine: [u8; 2],
+    firmware: [[u8; 32]; 2],
+    drive: &NgcdOptions,
+    discs: impl IntoIterator<Item = [u8; 32]>,
+) -> String {
+    let mut digest = Sha256::new();
+    digest.update(machine);
+    digest.update(firmware.as_flattened());
+    for fingerprint in discs {
+        digest.update(fingerprint);
     }
     // Keep the existing slots for the Native + Protection On profile.
     if drive.speed.is_enhanced() || drive.protection.bypass_enabled() {
@@ -1135,5 +1145,32 @@ fn fast_cd_speed_inherits_the_global_choice_and_accepts_a_game_override() {
             .insert(setting.into(), speed.key().into());
         assert_eq!(selected(&config, "game"), speed);
         assert_eq!(selected(&config, "other"), CdSpeed::Max);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hex is SHA-256 of the listed parts, from a separate program.
+    #[test]
+    fn state_files_keep_their_names() {
+        let key = |speed, protection| {
+            let drive = NgcdOptions {
+                speed,
+                protection,
+                ..NgcdOptions::default()
+            };
+            let firmware = [[0x11; 32], [0x22; 32]];
+            state_key_of([0, 1], firmware, &drive, [[0x33; 32], [0x44; 32]])
+        };
+        assert_eq!(
+            key(CdSpeed::Native, ProtectionMode::On),
+            "ngcd-ad5c1ce200c510f1d92f9558618b2a9f4e7d4e6d2735369a91397bb8fdb55f98"
+        );
+        assert_eq!(
+            key(CdSpeed::X1_25, ProtectionMode::On),
+            "ngcd-b92106e17e4feeb29407648df5df62deee1fe96ade204dc51faf79fb285d46fa"
+        );
     }
 }

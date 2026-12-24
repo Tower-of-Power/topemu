@@ -15,7 +15,7 @@ filed_from: "[top-i386](../../crates/top-i386/src/prefetch.rs)"
 
 **What the references say** — The SX data sheet (240187-008) gives the size of the queue (16 bytes), the unit of a fetch (a word), the priority of data over code, and the `m` of a transfer: one clock for each component of the next instruction. It has no clocks for the start of a fetch, the way of a byte through the decoder, or the refill behind `IRET` and an interrupt. The bus traces of the `SingleStepTests/80386` vectors, from a 386EX, show all of these (`single-source (SingleStepTests)`), but that part fetches doublewords in two cycles, and some of its counts differ from the sheet: `ADD [m], r` takes 8 clocks and not 7, and a split doubleword 4 more and not 2.
 
-**How it could be settled** — A bus trace of an 80386SX. The timed loops of `fmtowns-tests` (`single-source (FMT)`) limit the answer: on a board without wait states the model gives 2.5% less than the shortest accepted time for `NOP`, and 7.5% less for a move between registers.
+**How it could be settled** — A bus trace of an 80386SX. The timed loops of `fmtowns-tests` (`single-source (FMT)`) limit the answer: without wait states the model gives 2.5% less than the shortest accepted time for `NOP`, and 7.5% less for a move between registers. With the waits of the board (U-4761), all loops are inside the accepted times, but those waits were fitted with this model, so this does not prove the clocks.
 
 **Current implementation choice** — The clocks of the 386EX with fetches of single words, and the counts of the SX sheet:
 

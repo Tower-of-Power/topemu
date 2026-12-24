@@ -54,6 +54,7 @@ pub enum System {
     Atari8Bit,
     Gamecom,
     Odyssey2,
+    Intellivision,
 }
 
 pub struct SystemInfo {
@@ -81,7 +82,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 35] = [
+    pub const ROWS: &'static [Self] = &[
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -92,6 +93,7 @@ impl System {
         Self::Lynx,
         Self::Atari8Bit,
         Self::Odyssey2,
+        Self::Intellivision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -333,12 +335,19 @@ impl System {
                 Color32::from_rgb(150, 172, 104),
                 "GCOM",
             ),
+            Self::Intellivision => info(
+                "mattel.intv",
+                "Mattel - Intellivision",
+                "Intellivision",
+                Color32::from_rgb(196, 152, 92),
+                "INTV",
+            ),
         }
     }
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 33] = [
+    pub const CATALOG: &'static [Self] = &[
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
@@ -347,6 +356,7 @@ impl System {
         Self::JaguarCd,
         Self::Lynx,
         Self::Odyssey2,
+        Self::Intellivision,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -385,7 +395,7 @@ impl System {
 
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ROWS.into_iter().find(|row| row.info().key == key)
+        Self::ROWS.iter().copied().find(|row| row.info().key == key)
     }
 }
 
@@ -410,7 +420,8 @@ impl Default for Counts {
 impl Counts {
     pub fn rows(&self) -> impl Iterator<Item = System> + '_ {
         System::ROWS
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&s| s == System::All || self.present[s as usize] != 0)
     }
 
@@ -1000,7 +1011,7 @@ mod tests {
 
     #[test]
     fn rail_marks_meet_aa_in_both_states() {
-        for system in System::ROWS.into_iter().skip(1) {
+        for &system in &System::ROWS[1..] {
             for dimmed in [false, true] {
                 let (_, fill, ink) = rail_mark_colors(system, dimmed);
                 assert!(
@@ -1013,7 +1024,7 @@ mod tests {
 
     #[test]
     fn catalogue_keys_are_unique_and_systems_are_in_label_order() {
-        let entries = System::ROWS.map(System::info);
+        let entries: Vec<_> = System::ROWS.iter().copied().map(System::info).collect();
         assert_eq!(entries[0].label, "All Games");
         assert!(
             entries[1..]
@@ -1028,13 +1039,14 @@ mod tests {
                 .len(),
             entries.len()
         );
-        for system in System::ROWS {
+        for &system in System::ROWS {
             assert_eq!(System::from_key(system.info().key), Some(system));
         }
         let expected_catalog: Vec<_> = System::ROWS
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&s| !matches!(s, System::All | System::Atari8Bit))
             .collect();
-        assert_eq!(System::CATALOG.as_slice(), expected_catalog.as_slice());
+        assert_eq!(System::CATALOG, expected_catalog.as_slice());
     }
 }

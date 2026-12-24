@@ -5,11 +5,12 @@
 use top_channelf::{
     Model, Timing,
     board::Board,
+    cartridge::Inserted,
     ports::{Panel, button, switch},
     ram_board::{RamBoard, RamPorts},
     slot::{Cartridge, Empty, PsuSet},
     smi_board::{RAM_BASE, RAM_LEN, SmiBoard},
-    tone,
+    tone::{self, Envelope},
     video::{COLUMNS, Colour, ROWS, Video, WriteLatches, cell},
 };
 use top_f8::{ROM_LEN, Romc};
@@ -270,6 +271,88 @@ fn tones_follow_the_row_counter() {
     assert_eq!(middle[16], (false, 2));
     let low = [(false, 40), (true, 8), (false, 8), (true, 8), (false, 2)];
     assert_eq!(runs(3), low);
+}
+
+#[test]
+fn the_tone_halves_in_9_ms_and_restarts_on_another_selection() {
+    let mut envelope = Envelope::default();
+    assert_eq!(envelope.output(true), 0);
+    envelope.write_port5(0x40);
+    assert_eq!((envelope.output(true), envelope.output(false)), (0xffff, 0));
+    // 144 lines of 62.58 microseconds are 9.01 ms.
+    for _ in 0..144 {
+        envelope.end_line();
+    }
+    let half = envelope.output(true);
+    assert!((0x7f00..=0x8000).contains(&half), "{half:04X}");
+    // The row bits of the port and the same tone again change nothing.
+    envelope.write_port5(0x7f);
+    assert_eq!(envelope.output(true), half);
+    envelope.write_port5(0x80);
+    assert_eq!(envelope.output(true), 0xffff);
+    envelope.write_port5(0);
+    assert_eq!(envelope.output(true), 0);
+}
+
+#[test]
+fn a_program_makes_the_board_sound() {
+    // LI 40; OUTS 5; BR to itself.
+    let mut board = console(&[0x20, 0x40, 0xb5, 0x90, 0xff]);
+    let mut rows = [None; 66];
+    let mut elapsed = 0;
+    while elapsed < 29_568 {
+        let (cycle, _) = board.step_cycle(&mut Empty, Panel::default());
+        elapsed += u32::from(cycle.length.phi());
+        rows[usize::from(board.video().row_counter())] = Some(board.sound());
+    }
+    // Rows 2 and 3 of every 4 sound, each group fainter than the last.
+    let mut last = u16::MAX;
+    for (row, sound) in rows.iter().enumerate().skip(1) {
+        let sound = sound.expect("the row was reached");
+        assert_eq!(sound > 0, row & 2 != 0, "row {row}");
+        if sound > 0 {
+            assert!(sound < last, "row {row}");
+            last = sound;
+        }
+    }
+}
+
+/// A `.chf` file: hardware type 3, a ROM at 0800 and 2 KiB of RAM at 2800.
+fn container(rom: &[u8]) -> Vec<u8> {
+    let mut file = b"CHANNEL F       ".to_vec();
+    file.extend([0x30, 0, 0, 0, 0, 1, 3, 0]);
+    file.resize(0x30, 0);
+    let size = u16::try_from(rom.len()).expect("a small ROM");
+    let packet = (0x10 + size).next_multiple_of(16);
+    file.extend(b"CHIP");
+    file.extend(u32::from(packet).to_le_bytes());
+    file.extend([0, 0, 0, 0, 0x00, 0x08]);
+    file.extend(size.to_le_bytes());
+    file.extend(rom);
+    file.resize(0x30 + usize::from(packet), 0);
+    file.extend(b"CHIP");
+    file.extend([0x10, 0, 0, 0, 1, 0, 0, 0, 0x00, 0x28, 0x00, 0x08]);
+    file
+}
+
+#[test]
+fn image_files_run_on_the_board_they_ask_for() {
+    // Firmware: JMP 0800. Cartridge: DCI 2800; LI 5A; ST; DCI 2800; CLR;
+    // LM; LR 5,A; BR to itself.
+    let program = [
+        0x2a, 0x28, 0x00, 0x20, 0x5a, 0x17, 0x2a, 0x28, 0x00, 0x70, 0x16, 0x55, 0x90, 0xff,
+    ];
+    for (file, expected) in [
+        // Without RAM the load reads the undriven bus.
+        (program.to_vec(), 0xff),
+        (container(&program), 0x5a),
+    ] {
+        let image = top_cart::channelf::load(&file).expect("a good image");
+        let mut cartridge = Inserted::from(image);
+        let mut board = console(&[0x29, 0x08, 0x00]);
+        run(&mut board, &mut cartridge, Panel::default(), 400);
+        assert_eq!(board.cpu().registers().scratchpad[5], expected);
+    }
 }
 
 /// A write to an I/O port as the CPU makes it.

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Play of the audio tracks: the frame under the pickup, its samples, and the
-//! pause (quirks 67-69).
+//! pause (quirks 67-69 and 75).
 
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind};
 use top_state::{Pod, StateError, pod_enum};
 
+use super::deemphasis::Deemphasis;
 use super::subcode::Subcode;
 use super::{FIRST_FRAME, FRAMES, LONGEST_ACCESS};
 use crate::clock::{CD_AUDIO_HZ, CD_SECTOR, GRID_HZ};
@@ -12,8 +13,10 @@ use crate::clock::{CD_AUDIO_HZ, CD_SECTOR, GRID_HZ};
 /// This many samples take a whole number of ticks, `SAMPLES_TIME`.
 const SAMPLES: u64 = 49;
 const SAMPLES_TIME: u64 = GRID_HZ * SAMPLES / CD_AUDIO_HZ as u64;
-const SAMPLE_BYTES: usize = 4;
-const FRAME_BYTES: usize = 2352;
+/// Control bit of a track with pre-emphasis.
+const PRE_EMPHASIS: u8 = 1;
+pub(super) const SAMPLE_BYTES: usize = 4;
+pub(super) const FRAME_BYTES: usize = 2352;
 
 const _: () = assert!(
     SAMPLES_TIME * CD_AUDIO_HZ as u64 == GRID_HZ * SAMPLES
@@ -65,6 +68,8 @@ pub(super) struct Play {
     pub(super) back: u64,
     #[id(13)]
     pub(super) subcode: Subcode,
+    #[id(14)]
+    pub(super) deemphasis: Deemphasis,
 }
 
 impl Play {
@@ -83,6 +88,7 @@ impl Play {
             heard: 0,
             back: 0,
             subcode: Subcode::POWER_ON,
+            deemphasis: Deemphasis::OFF,
         }
     }
 
@@ -204,23 +210,33 @@ impl Play {
         }
         if self.repeat {
             self.frame = self.first;
+            self.deemphasis = Deemphasis::OFF;
             self.frame_at = self.frame_at.saturating_add(self.back);
             return Ok(false);
         }
         Ok(self.stop(self.frame_at))
     }
 
-    /// Everything that is not audio is silent.
+    /// Everything that is not audio is silent. `samples` has the frame as it
+    /// sounds, after the de-emphasis.
     fn load(&mut self, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
         let mut sector = Frame::default();
+        let mut control = 0;
         if let Some(disc) = disc.filter(|disc| self.frame < disc.lead_out()) {
             disc.read_normalized(self.frame, &mut sector)?;
+            let track = disc.track(self.frame).checked_sub(1);
+            control = track.and_then(|track| disc.control(track)).unwrap_or(0);
         }
-        self.samples = if sector.kind == SectorKind::Audio {
-            sector.raw
+        if sector.kind != SectorKind::Audio {
+            sector.raw = [0; FRAME_BYTES];
+            control = 0;
+        }
+        self.samples = sector.raw;
+        if control & PRE_EMPHASIS != 0 {
+            self.deemphasis.run(&mut self.samples);
         } else {
-            [0; FRAME_BYTES]
-        };
+            self.deemphasis = Deemphasis::OFF;
+        }
         self.subcode.begin(sector.subcode);
         self.loaded = true;
         self.begun = true;
@@ -258,7 +274,8 @@ impl Play {
         let frame = if self.loaded {
             self.begun && self.frame_at <= held && held - self.frame_at < CD_SECTOR
         } else {
-            self.frame_at > held && self.frame_at - held <= LONGEST_ACCESS
+            // A frame that the host could not read is still due.
+            self.frame_at >= held && self.frame_at - held <= LONGEST_ACCESS
         };
         let range = (FIRST_FRAME..=self.frame).contains(&self.first)
             && self.frame < self.end
@@ -266,6 +283,7 @@ impl Play {
             && self.back <= LONGEST_ACCESS;
         let active = range && frame && held <= now && (self.plays() || self.begun);
         if self.heard <= now && (self.mode == Mode::Off && !self.loaded || active) {
+            self.deemphasis.validate()?;
             self.subcode.validate(self.elapsed(now))
         } else {
             Err(StateError::InvalidScalar)

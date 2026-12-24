@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Fujitsu FM Towns Marty, the machine
+//!
+//! Used in: FM Towns Marty, Marty 2, TC Marty.
+//!
+//! # Overview
+//!
+//! This crate puts the 386SX of [`top_i386`] on the board of [`top_marty`].
+//! The time is a tick of the family grid, from power-on: ADR-0055, section 2.
+//!
+//! # Modules
+//!
+//! | Module | Content |
+//! |---|---|
+//! | [`step`] | steps of a processor that can stop at any tick |
+//! | [`processor`] | the 386SX as such a processor |
+//! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor and of DMA |
+//! | `video` | the video devices and the picture that they make |
+//! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
+//!
+//! # Behaviour
+//!
+//! 1. **Open step.** An instruction can be longer than the time that is left
+//!    before the target of a run. The board then gets only the calls before the
+//!    target, and the next run makes the same step again, with those calls
+//!    answered from a record. A device sees each access once, at its own tick.
+//!    The rules are in [`step`].
+//! 2. **Schedule.** A device runs when a cycle can observe or change it, and
+//!    when an interrupt line can change. The rules are in [`board`] and
+//!    [`machine`].
+//! 3. **Picture and sound.** A run gives strips of picture lines and sample
+//!    pairs to a [`board::Sink`]. The rules are in `video` and in
+//!    [`top_marty::mixer`].
+//!
+//! # Not here yet
+//!
+//! - A disc, a disk, an IC card and a keyboard.
+//! - A reset of the whole board. Only the processor can be reset.
+//! - The state file and the session.
+//!
+//! # References
+//!
+//! 1. `docs/adr/0055-fm-towns-marty-family.md`, sections 2 to 5.
+//! 2. The headers of the crates named above, with their citations.
+#![no_std]
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "record lengths are bounded and bus values are fixed bit patterns"
+)]
+
+extern crate alloc;
+
+pub mod board;
+pub mod machine;
+pub mod processor;
+pub mod step;
+mod video;
+
+#[cfg(test)]
+mod testing;
+
+#[cfg(test)]
+mod tests {
+    use top_marty::clock;
+    use top_time::MartyTimebase as Grid;
+
+    #[test]
+    fn the_board_counts_on_the_grid_of_the_timebase() {
+        for (board, grid) in [
+            (clock::GRID_HZ, Grid::TICKS_PER_SECOND),
+            (clock::CPU, Grid::CPU_CLOCK),
+            (clock::VIDEO, Grid::VIDEO_CLOCK),
+            (clock::LINE, Grid::LINE),
+            (clock::FIELD, Grid::FIELD),
+            (clock::SOUND, Grid::SOUND_CLOCK),
+            (clock::FM_SAMPLE, Grid::FM_SAMPLE),
+            (clock::PCM_SAMPLE, Grid::PCM_SAMPLE),
+            (clock::TIMER, Grid::TIMER_CLOCK),
+            (clock::SERIAL_TIMER, Grid::SERIAL_TIMER_CLOCK),
+            (clock::MICROSECOND, Grid::MICROSECOND),
+            (clock::CD_SECTOR, Grid::DISC_SECTOR),
+            (top_marty::mixer::PAIR, Grid::HOST_SAMPLE),
+        ] {
+            assert_eq!(board, grid);
+        }
+    }
+}

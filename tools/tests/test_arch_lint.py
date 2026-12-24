@@ -1316,6 +1316,77 @@ class CoreSourceRuleTests(FixtureCase):
         self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
 
 
+@mock.patch.object(arch_lint, "HOST_FLOAT", {"crates/top-hf/src/host.rs": {"top-user"}})
+class HostFloatTests(FixtureCase):
+    GOOD = ("#![allow(clippy::cast_lossless)]\nuse super::{A, B};\n#[derive(PartialOrd)]\npub(super) struct S(f32);\nimpl S {\n"
+            "    pub(super) const fn from_bits(bits: u32) -> Self { Self(f32::from_bits(bits)) }\n"
+            "    pub(super) fn add(self, other: Self) -> Self { Self(self.0 + other.0) }\n"
+            "    pub(super) fn whole(self) -> i32 { self.0 as i32 }\n}\n")
+
+    def errors_with(self, code: str) -> list[str]:
+        self.add_crate("top-hf", top_arch("library"), files={"host.rs": code})
+        return self.errors_of(arch_lint.check_host_float) + self.errors_of(arch_lint.check_core_source_rules)
+
+    def test_closed_operations_pass(self) -> None:
+        self.assertEqual(self.errors_with(self.GOOD), [])
+
+    def test_the_file_next_to_it_may_not_name_a_float(self) -> None:
+        self.add_crate("top-hf", files={"other.rs": "fn f(x: f32) {}\n"})
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("other.rs:1: no f32/f64", errors[0])
+
+    def test_library_functions_are_refused_by_name(self) -> None:
+        for name in ("mul_add sqrt powi powf exp exp2 exp_m1 ln ln_1p log log2 log10 cbrt hypot sin cos tan "
+                     "asin acos atan atan2 sinh cosh tanh asinh acosh atanh sin_cos min max minimum maximum clamp "
+                     "floor ceil trunc fract round round_ties_even rem_euclid div_euclid recip midpoint copysign "
+                     "signum is_sign_positive is_sign_negative total_cmp to_int_unchecked algebraic_add").split():
+            for code in (f"fn f(a: f32) {{ a.{name}(a); }}\n", f"fn f(a: f32) {{ f32::{name}(a); }}\n"):
+                with self.subTest(code=code):
+                    errors = self.errors_with(code)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"host.rs:1: '{name}' is not in the closed list", errors[0])
+
+    def test_other_ways_out_are_refused(self) -> None:
+        for code in ("fn f(a: f32) -> f32 { a % a }\n",
+                     "use core::arch::x86_64;\n",
+                     "use core::{intrinsics};\n",
+                     "use core::f32::*;\n",
+                     "fn f(a: f32) { <f32>::from_bits(1); }\n",
+                     "macro_rules! m { () => {} }\n",
+                     "type Hidden = f32;\n",
+                     "extern crate std;\n",
+                     "const T: &str = include_str!(\"x\");\n",
+                     "fn f(a: f32) -> u32 { a as u32 }\n",
+                     "fn f(a: f32) -> u8 { a as\n    u8 }\n",
+                     "fn f(a: f32) { a as <u8 as X>::Y; }\n",
+                     "pub struct S(u8);\n",
+                     "pub(super) struct S(pub(super) f32);\n",
+                     "pub(super) fn f() -> f32 { 0.0 }\n",
+                     "impl From<f32> for S {}\n"):
+            with self.subTest(code=code):
+                self.assertTrue(self.errors_with(code))
+
+    def test_users_are_listed(self) -> None:
+        dependency = '[dependencies]\ntop-hf = { path = "../top-hf" }\n'
+        self.add_crate("top-user", dependency)
+        self.assertEqual(self.errors_with(self.GOOD), [])
+        self.add_crate("top-cpu", dependency)
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("'top-cpu' may not depend on 'top-hf'", errors[0])
+
+    def test_llvm_arguments_are_refused(self) -> None:
+        write(self.root, ".cargo/config.toml", '[build]\nrustflags = ["-Cllvm-args=-fp-contract=fast"]\n')
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".cargo/config.toml: llvm-args", errors[0])
+
+    def test_a_row_without_its_file_is_refused(self) -> None:
+        self.add_crate("top-hf")
+        self.assertIn("does not exist", self.errors_of(arch_lint.check_host_float)[0])
+
+
 class FrameSinkViewTests(FixtureCase):
     PATH = "crates/top-core/src/a.rs"
 
@@ -1774,6 +1845,103 @@ class SelectorTests(FixtureCase):
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.lint(body), [])
+
+    def test_associated_type_may_name_a_selector(self):
+        tables = "trait Tables { type Phase; }\nstruct Chip;\n"
+        for prefix in (
+            "impl Tables for Chip { type Phase = Phase; }",
+            "impl Tables for Chip { type Phase = crate::execution::Phase; }",
+            "impl<T> Tables for Wrap<T> where T: Copy { const N: u8 = 1; type Phase = Phase; }",
+            # A bound on the way to the implementation's own `for`.
+            "impl<F: for<'a> Fn(&'a u8)> Tables for Wrap<F> { type Phase = Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.lint(self.EXHAUSTIVE, tables + prefix), [])
+                # The dispatch rules still see the selector declared beside it.
+                self.assertTrue(any("wildcard" in error for error in self.lint(
+                    "match phase { Phase::Read => true, _ => false }", tables + prefix)))
+        for prefix in (
+            "type Phase2 = Phase;",
+            "pub type Route = (Phase);",
+            "type Route = <Chip as Tables>::Phase;",
+            "type Route<P> = <P as Tables>::Phase;",
+            "impl Chip { type Phase = Phase; }",
+            "impl<F> Wrap<F> where F: for<'a> Fn(&'a u8) { type Phase = Phase; }",
+            "impl Tables for Chip { type Route = Phase; }",
+            "impl Tables for Chip { fn f() { type Phase = crate::Phase; } }",
+            "mod routes { pub type Phase = crate::Phase; }",
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, tables + prefix)))
+
+    def test_selector_of_another_crate_is_not_renamed(self):
+        self.add_crate("top-m68000", top_arch("chip"), files={
+            "tables.rs": "enum Act { Other }",
+        })
+        for prefix in ("impl Tables for Chip { type Act = top_m68000::Act; }",
+                       "use top_m68000::Act;\nimpl Tables for Chip { type Act = Act; }",
+                       "type Remote = top_m68000::Act;"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(any("type alias" in error for error in
+                                    self.lint(self.EXHAUSTIVE, prefix)))
+
+    def lint_two(self, body):
+        """A crate of two processors, each with generated selectors."""
+        self.add_crate("top-m68000", top_arch("chip"), files={
+            "lib.rs": "mod tables; pub use tables::Act; mod scc68070;",
+            "tables.rs": "enum Act { Next, Gone }",
+            "actions.rs": "match act { Act::Next => a(), Act::Gone => b() }",
+            "scc68070/tables.rs": "enum Act { Next, Own }",
+            "scc68070/mod.rs": body,
+        })
+        return self.errors_of(arch_lint.check_action_matches)
+
+    def test_each_processor_dispatches_on_its_own_selector(self):
+        good = "match act { Act::Next => a(), Act::Own => b() }"
+        for body in (good, "use tables::Act;\n" + good, "use super::scc68070::tables::Act;\n" + good,
+                     good.replace("Act::", "crate::scc68070::tables::Act::"),
+                     "fn shared(act: Act) -> Option<crate::Act> { act.shared() }",
+                     "fn raw() -> Option<crate::Act> { crate::Act::from_raw(0) }",
+                     "use tables::Act;\nimpl Tables for Chip { type Act = Act; }"):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint_two(body), [])
+        for body, reason in (
+            ("match act { Act::Next => a() }", "dispatch omits Own"),
+            ("match act { Act::Next => a(), Act::Gone => b() }", "dispatch omits Own"),
+            ("match act { Act::Next => a(), _ => b() }", "wildcard"),
+            ("fn f() { matches!(act, crate::Act::Gone) }", "another processor's selector"),
+            ("fn f() { matches!(act, super::tables::Act::Gone) }", "another processor's selector"),
+            ("use crate::tables;\nfn f() { matches!(act, tables::Act::Gone) }",
+             "another processor's selector"),
+            ("use crate::Act;", "import of another processor's selector"),
+            ("use super::Act;", "import of another processor's selector"),
+        ):
+            with self.subTest(body=body):
+                errors = self.lint_two(body)
+                self.assertTrue(any(reason in error for error in errors), errors)
+
+    def test_variant_through_the_associated_type(self):
+        for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
+                     "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
+                     "P :: Phase", "p::Phase", "$t::Phase"):
+            for body in (f"fn f<P: Tables>() -> P::Phase {{ {path}::Read }}",
+                         f"match phase {{ {path}::Read => true, {path}::Write => false }}"):
+                with self.subTest(body=body):
+                    self.assertTrue(any("through a type" in error for error in self.lint(body)))
+        for body in (
+            "fn f<P: Tables>(raw: u8) -> Option<P::Phase> { P::Phase::from_raw(raw) }",
+            "fn f() -> Phase { crate::execution::Phase::Read }",
+            "match phase { crate::execution::Phase::Read => 0, self::Phase::Write => 1 }",
+            "macro_rules! read { () => { $crate::Phase::Read } }",
+            "use crate::execution;\nfn f() -> Phase { execution::Phase::Read }",
+            "mod inner { } fn f() -> Phase { inner::Phase::Read }",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint(body), [])
+        # A module path does not hide a dispatch either.
+        self.assertTrue(any("wildcard" in error for error in self.lint(
+            "match phase { crate::execution::Phase::Read => true, _ => false }")))
 
     def test_declarations_and_action_arms(self):
         for prefix, body, reason in (

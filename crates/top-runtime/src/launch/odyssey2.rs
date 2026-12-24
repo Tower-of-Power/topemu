@@ -8,9 +8,12 @@
 
 use std::{fmt, io, num::NonZeroU64, path::Path};
 
-use top_content::firmware::{
-    Folder, Slot, images,
-    odyssey2::{self as firmware, firmware_slot},
+use top_content::{
+    firmware::{
+        Folder, Slot, images,
+        odyssey2::{self as firmware, firmware_slot},
+    },
+    odyssey2,
 };
 pub use top_core::odyssey2::{Board, Key, Model};
 use top_core::odyssey2::{Cartridge, LaunchError};
@@ -203,12 +206,32 @@ impl Odyssey2Launch {
     }
 }
 
-/// The cartridge of a dump, with the board its length suggests.
+/// The cartridge of a dump, with the board that is on record for it or else
+/// the one its length suggests.
 ///
 /// # Errors
-/// Refuses a length that no board has.
+/// Refuses a length that no board has, and a cartridge that needs a module
+/// this emulator does not have.
 pub fn cartridge(dump: &[u8]) -> io::Result<Cartridge> {
-    Cartridge::from_dump(dump.to_vec()).map_err(|LaunchError::CartridgeLength(len)| {
+    with_record(dump, odyssey2::identify(dump))
+}
+
+fn with_record(dump: &[u8], record: Option<odyssey2::Cartridge>) -> io::Result<Cartridge> {
+    let cartridge = match record {
+        None => Cartridge::from_dump(dump.to_vec()),
+        Some(odyssey2::Cartridge::Board(board)) => Cartridge::new(board, dump.to_vec()),
+        Some(odyssey2::Cartridge::Module(module)) => {
+            let name = match module {
+                odyssey2::Module::Chess => "C7010 chess module",
+                odyssey2::Module::HomeComputer => "C7420 home computer module",
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("This is the {name}. Its own processor is not emulated yet."),
+            ));
+        }
+    };
+    cartridge.map_err(|LaunchError::CartridgeLength(len)| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("No Odyssey² or Videopac cartridge has {len} bytes."),
@@ -313,5 +336,19 @@ mod tests {
     fn a_dump_needs_the_length_of_a_board() {
         assert!(cartridge(&[0; 2048]).is_ok());
         assert!(cartridge(&[0; 2049]).is_err());
+    }
+
+    #[test]
+    fn a_record_goes_before_the_length() {
+        let board = |dump: &[u8], record| with_record(dump, record).unwrap().board();
+        let dump = [0; 0x1000];
+        let record = odyssey2::Cartridge::Board(Board::DataReadable);
+        assert_eq!(board(&dump, None), Board::Standard);
+        assert_eq!(board(&dump, Some(record)), Board::DataReadable);
+        for module in [odyssey2::Module::Chess, odyssey2::Module::HomeComputer] {
+            let record = odyssey2::Cartridge::Module(module);
+            let error = with_record(&dump, Some(record)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
     }
 }

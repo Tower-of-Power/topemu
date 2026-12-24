@@ -714,7 +714,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }),
                         options: active_options,
                         running_options,
-                        systems: &System::CATALOG,
+                        systems: System::CATALOG,
                         game_system: settings_game_system,
                         video: Some(&pages.video),
                         audio_output: Some(&pages.audio_output),
@@ -878,7 +878,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(prompt) = &self.mdplus_prompt
                 && let Some(answer) = notice::mdplus_pairing(
                     ui,
-                    &prompt.staged.source.title(),
+                    &prompt
+                        .staged
+                        .locator
+                        .file()
+                        .map(top_content::Source::title)
+                        .unwrap_or_default(),
                     &prompt.cue.file_name().unwrap_or_default().to_string_lossy(),
                 )
             {
@@ -1059,10 +1064,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(reboot) = ra_reset_answer {
             if reboot {
                 self.achievements.reset_prompt = None;
-                if let Some(source) = self.game.as_ref().map(|g| g.source.clone()) {
+                if let Some(locator) = self.game.as_ref().map(|g| g.locator.clone()) {
                     self.config.settings.retroachievements.hardcore = true;
                     self.save_config();
-                    if let Err(error) = self.open_source(&source) {
+                    if let Err(error) = self.open_source(&locator) {
                         self.report(error);
                     }
                 }
@@ -1117,7 +1122,10 @@ fn status_bar<'a>(
                 && game.family == top_content::Family::MegaDrive
                 && !game.no_disc
                 && game.core.runtime.status().cd_tray.is_none()
-                && game.source.member.is_none()
+                && game
+                    .locator
+                    .file()
+                    .is_some_and(|file| file.member.is_none())
                 && game.patched.is_none()
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);

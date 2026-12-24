@@ -20,6 +20,7 @@ use crate::{
     Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
     audio::{Audio, PcmQueue},
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
+    input::declared_devices,
     io_worker::{self, SaveWorker},
     movie::{MovieRefusal, SEAT},
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
@@ -1253,6 +1254,9 @@ impl Driver<'_> {
             Command::Odyssey2Keyboard(keys) => {
                 self.update_input(|input| input.set_odyssey2_keys(keys));
             }
+            Command::PanelKeys { path, down } => {
+                self.update_input(|input| input.set_panel_keys(path, down));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -1547,7 +1551,8 @@ impl Driver<'_> {
             _ => {}
         }
         let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
-            if key == top_session::S32X_VIDEO_VIEW_KEY);
+            if key == top_session::S32X_VIDEO_VIEW_KEY
+                || top_session::vb::OPTION_KEYS.contains(&key.as_str()));
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
@@ -1869,6 +1874,9 @@ impl Driver<'_> {
                 .mld()
                 .is_some_and(|session| session.active_integrity_claim().is_some())
         {
+            if let Some(input) = &mut self.io.input {
+                input.skipped();
+            }
             return;
         }
         if let Some(input) = &mut self.io.input {
@@ -1881,6 +1889,7 @@ impl Driver<'_> {
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
+            input.observe_declared(&declared_devices(self.session.core().ports()));
             let mut recorder = self.movie.recorder();
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(recorder) = &mut recorder {
@@ -2352,7 +2361,9 @@ impl Driver<'_> {
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
         if let Some(packet) = packet {
             self.io.video.timing = None;
-            self.io.video.post(packet, None, None);
+            self.io
+                .video
+                .post(packet, self.session.active_lines(), None);
         } else {
             self.io.video.discard_pending();
         }
@@ -3804,6 +3815,8 @@ mod cheat_tests;
 mod history_bench;
 #[cfg(test)]
 mod movie_tests;
+#[cfg(test)]
+mod pacing_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

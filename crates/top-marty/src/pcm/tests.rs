@@ -192,3 +192,23 @@ fn an_impossible_state_is_refused() {
     refuse(&bad, now);
     assert!(pcm.restore(&good, now + PCM_SAMPLE - 1).is_ok());
 }
+
+#[test]
+fn the_next_event_is_the_end_of_a_sample() {
+    let mut pcm = playing();
+    assert_eq!(pcm.next_event(), None);
+    pcm.write(MASK, 0x01);
+    assert_eq!(pcm.next_event(), Some(PCM_SAMPLE));
+    pcm.write(CONTROL, 0x40);
+    assert_eq!(pcm.next_event(), None);
+    pcm.write(CONTROL, 0xc0);
+    pcm.write(0x04f4, 0xff);
+    pcm.write(0x04f5, 0x1f);
+    while !pcm.interrupt() {
+        let next = pcm.next_event().unwrap();
+        collect(&mut pcm, next);
+    }
+    assert_eq!(pcm.next_event(), None);
+    assert_eq!(pcm.read(FLAGS), 0x01);
+    assert!(pcm.next_event().is_some());
+}

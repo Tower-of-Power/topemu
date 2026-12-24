@@ -15,7 +15,7 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, PreparedPceCd, config::Config,
+    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, NecPacRegion, PreparedPceCd, config::Config, content_key,
     identify_nec_pac,
 };
 use top_ui::{
@@ -30,14 +30,11 @@ pub(crate) const NAME: &str = "LD-ROM²";
 pub(crate) const BIOS: &str = "pce-nec-pac";
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("pceld-")
+    content_key::is_pceld(key)
 }
 
 fn key(info: &MediaInfo) -> String {
-    format!(
-        "pceld-{:x}",
-        sha2::digest::Output::<sha2::Sha256>::from(info.manifest_sha256)
-    )
+    content_key::pceld(info.manifest_sha256)
 }
 
 pub(crate) fn key_at(path: &Path) -> io::Result<String> {
@@ -155,7 +152,7 @@ pub(super) fn stage(
         mdplus: None,
         patch_title: Some(info.name.clone()),
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {

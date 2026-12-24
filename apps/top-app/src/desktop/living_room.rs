@@ -317,7 +317,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 model: SettingsModel {
                     options,
                     running_options: None,
-                    systems: &System::CATALOG,
+                    systems: System::CATALOG,
                     game_system: None,
                     video: Some(video_page),
                     guest_diagnostics: Some(self.options.guest_diagnostics()),

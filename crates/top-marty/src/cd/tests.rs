@@ -362,9 +362,9 @@ fn state_validation() {
     assert!(ok(|_| {}));
     assert!(cd.validate(11 * US).is_err());
     for change in [
-        |cd| cd.answer_at = Some(10 * US),
+        |cd| cd.answer_at = Some(10 * US - 1),
         |cd| cd.answer_at = Some(2011 * US),
-        |cd| cd.event_at = Some(10 * US),
+        |cd| cd.event_at = Some(10 * US - 1),
         |cd| cd.event_at = Some(3_000_000 * US),
         |cd| cd.holds_at = Some(400_000 * US),
         |cd| cd.enables = 4,
@@ -935,6 +935,7 @@ fn a_host_that_cannot_read_stops_the_time() {
     let time = cd.next_event();
     assert!(cd.cd.advance(u64::MAX, empty.as_ref()).is_err());
     assert_eq!((cd.next_event(), Some(cd.now)), (time, time));
+    assert!(cd.validate(cd.now).is_ok());
     finish(&mut cd);
     assert_eq!(packets(&mut cd).len(), 2);
 }

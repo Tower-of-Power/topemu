@@ -181,15 +181,17 @@ what \[FMT] or \[GT] adds for the Marty.
 | `05C0/05C2` | expansion interrupt mask and status, bit 3 | |
 | `05C8`, `05CA` | text RAM written flag, cleared by reading; write clears the vertical interrupt | |
 | `0600–0604` | keyboard controller | section 10 |
-| `0A00–0A0B` | serial port, 8251 type | |
 | `3000–3FFE` | settings RAM on even addresses | |
 | `FD90–FD96`, `FD98–FD9F`, `FDA0` | palettes; digital palette; layer enable and sync status | section 7 |
 | `FF80–FF99`, `FFA0` | FM-R video, kanji font and buzzer registers, the same as at `CFF80` in memory (`consensus` of \[GT] and \[M-MAP]) | section 4 |
 
-Not on the console: SCSI (`0C30h`), memory wait registers (`05E2h`).
+Not on the console: SCSI (`0C30h`), memory wait registers (`05E2h`), and the
+serial port that the computers have at `0A00–0A0B` (`consensus` of \[GT] and
+the FPGA core; what the ports read: U-4759).
 
 **Interval timers** \[TDB 55–96]. Channels 0, 1, 2 count 307.2 kHz; channel 4
-counts 1.2288 MHz for the serial port; 3 and 5 are reserved. Modes: 3 on
+counts 1.2288 MHz for the serial port of the computers; 3 and 5 are
+reserved. Modes: 3 on
 channels 0, 2 and 4, 0 on channel 1. Channel 2 is the buzzer. A timeout of
 channel 1 is cleared by writing its counter; on the console it is already set
 at power-on (`single-source (Geartowns)`).
@@ -207,8 +209,8 @@ interval. Disabling drops a pending request.
 |---|---|---|---|
 | 0 | timers | 8 | SCSI (absent) |
 | 1 | keyboard | 9 | CD controller |
-| 2 | serial | 10 | expansion |
-| 3 | external serial | 11 | vertical sync |
+| 2 | serial (absent) | 10 | expansion |
+| 3 | external serial (absent) | 11 | vertical sync |
 | 4, 5 | expansion | 12 | printer |
 | 6 | floppy | 13 | FM and PCM |
 | 7 | cascade | 14, 15 | expansion, reserved |
@@ -361,7 +363,7 @@ console has no drive type lines (`single-source (Geartowns)`).
 
 ## 10. Controls
 
-- Pads (`04D0h`, `04D2h` in, `04D6h` out): active low. Run is left+right, Select is up+down. The common line must be 0 to read directions and the two trigger outputs 1 to read buttons (`official` \[TDB 240–246]). The Marty pad adds Zoom, bit 6 in \[GT] (`single-source`): U-4715.
+- Pads (`04D0h`, `04D2h` in, `04D6h` out): active low. Run is left+right, Select is up+down. The common line must be 0 to read directions and the two trigger outputs 1 to read buttons (`official` \[TDB 240–246]). The Marty pad adds Zoom: bit 6 reads 1 while it is held and the common line is 1 (`consensus`, \[GT] and the FPGA core): U-4715.
 - A six-button pad exists for some titles \[G-DOC].
 - Mouse: four nibbles, X high, X low, Y high, Y low, one per strobe edge; signed, right and down negative; the counters clear after a 150 µs timeout (`official`).
 - Keyboard: optional; 8042-type controller at `0600h`–`0604h`, 9600 bit/s, even parity (`official`).
@@ -394,13 +396,17 @@ Split files (Marty 2 packaging), \[M-ROM], confirmed by \[RB] where listed:
 | Serial identification (optional) | 32 bytes | `e4d3be54e66931c947993ded9ddbae716ad51ca5` |
 
 The Car Marty has its own system ROM
-(`e6c359177e4e9fb5bbb7989c6bbf6e95c091fd88`) and four extension ROMs \[M-ROM].
+(`e6c359177e4e9fb5bbb7989c6bbf6e95c091fd88`), four extension ROMs and a serial
+identification (`483087d823c3952cc29bd827e5ef36d12c57ad49`) \[M-ROM].
 
 Free replacement: the Free FM Towns Project \[FREE] supplies system, operating
 system, font and dictionary replacements for the computers, each part under its
 own licence. Its files do not mention the Marty, and it has no replacement for
-the 2 MiB extension ROM. Whether its system ROM boots the console map is
-U-4717. Until then the firmware is required.
+the 2 MiB extension ROM. As published it cannot boot software on the console:
+it reports a processor other than the 386SX, a wrong memory size and a SCSI
+port, and its operating system ROM is read at an address that is RAM here. Its
+own start uses only addresses that the console has. U-4717 has the details and
+the test that is left. The firmware is required.
 
 ## 12. Library and compatibility
 
@@ -418,7 +424,7 @@ not depend on it. A compatibility table, keyed by media hash, is a ticket.
 | PCM sound | `top-audio` (`rf5c164`) | Same eight-channel model, wave RAM and register model. To check: 27-bit address, the 10-bit output, the block interrupt flags, and board code in the same file (see also U-0022). |
 | Disc media | `top-disc` | Media, layout, error correction and ISO 9660 are reused. The controller and drive are new. |
 | 8086-family processor | `top-v30mz` (staged) | Shares ModRM decoding for 16-bit addresses and the 8/16-bit flag arithmetic, through a small leaf crate that neither processor crate owns. |
-| Interrupt controller, timers, DMA, serial, floppy controller, clock chip | none | New generic chip crates. Other PC-style systems can use them. |
+| Interrupt controller, timers, DMA, floppy controller, clock chip | none | New generic chip crates. Other PC-style systems can use them. |
 | State, time, bus | `top-state`, `top-time`, `top-bus` | As for every family. |
 
 What the two processors cannot share: operand and address size prefixes, the
@@ -471,7 +477,7 @@ suites do not, so the processor can be finished first.
 | U-4714 | Car Marty hardware |
 | U-4715 | Zoom button |
 | U-4716 | Two hash pairs for the mask ROMs |
-| U-4717 | Free firmware on the console |
+| U-4717 | First sector of a disc with the free system ROM |
 | U-4718 | Run logs behind the expected values of \[FMT] |
 | U-4722 | Window of the 20-dot font |
 
@@ -489,7 +495,7 @@ suites do not, so the processor can be finished first.
 | \[M-MAP] | Same file, `:2030-2052` and `:2152-2206`. |
 | \[M-ROM] | Same file, `:2962-3008` (sizes and hashes; media facts only). |
 | \[G-DOC] | Geartowns core documentation, <https://docs.libretro.com/library/geartowns/>. |
-| \[FREE] | `ref: TOWNSROM@7c0aa28be7a75d632564dc356cc5672cc16e7f20`. |
+| \[FREE] | `ref: TOWNSROM@7c0aa28be7a75d632564dc356cc5672cc16e7f20`: `FMT_SYS/src/sys.asm:126-215,1366-1379`, `sys_p32.asm:77-152`, `sys_osr.asm:13-34`, `scsiio.asm:84-205`, `FMT_DOS/YSDOS/YSDOS.ASM:13`. |
 | \[RB] | RetroBIOS, Fujitsu page, <https://abdess.github.io/retrobios/systems/fujitsu/>. |
 | \[WP] | Wikipedia, "FM Towns Marty", <https://en.wikipedia.org/wiki/FM_Towns_Marty>, read 2026-12-23. Its statements used here carry no citation there. |
 | \[T-SST] | <https://github.com/SingleStepTests/80386>. |

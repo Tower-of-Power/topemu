@@ -393,6 +393,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::Lynx => Family::Lynx.label(),
         Family::Gamecom => Family::Gamecom.label(),
         Family::Odyssey2 => Family::Odyssey2.label(),
+        Family::Intellivision => Family::Intellivision.label(),
         Family::PcEngine => Family::PcEngine.label(),
         Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
@@ -549,12 +550,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn refuse_compare(&mut self, source: &top_content::Source, lines: Vec<String>) {
+    fn refuse_compare(&mut self, game: impl Into<top_content::Locator>, lines: Vec<String>) {
+        let title = self.title_of(&game.into());
         self.dialog = Some(Dialog::plain(
-            &format!(
-                "\u{201c}{}\u{201d} did not start on screen 2",
-                source.title()
-            ),
+            &format!("\u{201c}{title}\u{201d} did not start on screen 2"),
             lines,
         ));
     }
@@ -640,7 +639,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Show a game the player chose for screen 2, or say why it did not start.
     pub(super) fn show_compare(
         &mut self,
-        source: &top_content::Source,
+        locator: &top_content::Locator,
         Sides {
             active,
             controllers,
@@ -652,7 +651,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(problem) => {
                 // Screen 1 takes the controllers again if screen 2 had them.
                 self.apply_compare_focus();
-                self.refuse_compare(source, vec![problem.summary, problem.detail]);
+                self.refuse_compare(locator, vec![problem.summary, problem.detail]);
                 return;
             }
         };

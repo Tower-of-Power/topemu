@@ -1,0 +1,126 @@
+family sms "Master System" frame-cut=1
+picker mark-iii-ntsc "Mark III NTSC"
+picker sms "Master System"
+picker sms-japan-ntsc "Japanese Master System NTSC"
+picker sms1-export-ntsc "Master System I export NTSC"
+picker sms1-export-pal "Master System I export PAL"
+picker sms2-export-ntsc "Master System II export NTSC"
+picker sms2-export-pal "Master System II export PAL"
+layout sms_bindings game_sms_bindings ports=2
+default sms_bindings 00 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default sms_bindings 01 {"control":{"Key":40},"port":"One","button":"Start"}
+default sms_bindings 02 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default sms_bindings 03 {"control":{"Key":21},"port":"One","button":"Select"}
+default sms_bindings 04 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default sms_bindings 05 {"control":{"Key":82},"port":"One","button":"Up"}
+default sms_bindings 06 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default sms_bindings 07 {"control":{"Key":81},"port":"One","button":"Down"}
+default sms_bindings 08 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default sms_bindings 09 {"control":{"Key":80},"port":"One","button":"Left"}
+default sms_bindings 10 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default sms_bindings 11 {"control":{"Key":79},"port":"One","button":"Right"}
+default sms_bindings 12 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default sms_bindings 13 {"control":{"Key":4},"port":"One","button":"B"}
+default sms_bindings 14 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default sms_bindings 15 {"control":{"Key":22},"port":"One","button":"A"}
+default sms_bindings 16 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default sms_bindings 17 {"control":{"Key":12},"port":"Two","button":"Up"}
+default sms_bindings 18 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default sms_bindings 19 {"control":{"Key":14},"port":"Two","button":"Down"}
+default sms_bindings 20 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default sms_bindings 21 {"control":{"Key":13},"port":"Two","button":"Left"}
+default sms_bindings 22 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default sms_bindings 23 {"control":{"Key":15},"port":"Two","button":"Right"}
+default sms_bindings 24 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default sms_bindings 25 {"control":{"Key":17},"port":"Two","button":"B"}
+default sms_bindings 26 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default sms_bindings 27 {"control":{"Key":16},"port":"Two","button":"A"}
+profile light-phaser "Light Phaser" 0:Trigger:-
+profile paddle "Paddle controller" 0:Fire:-
+profile sms-pad "Master System pad" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:Button_1:- 8:Button_2:-
+profile sports-pad "Sports Pad" 0:Button_1:- 1:Button_2:-
+mark sms 32768 32752:544d522053454741 32767:4c
+detect game.sms auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | sms Extension
+detect game.sms auto - | md | refused Ambiguous { first: MasterSystem, second: MegaDrive }
+detect game.sms auto - | 32x | 32x Header
+detect game.sms auto - | sms | sms Header
+detect game.sms auto - | gg | refused Ambiguous { first: MasterSystem, second: GameGear }
+detect game.sms auto - | gb | gb Header conflict
+detect game.sms auto - | gbc | gbc Header conflict
+detect game.sms auto - | nes unif | nes Header conflict
+detect game.sms auto - | fds quick-disk | fds Header conflict
+detect game.sms auto - | lynx bll | lynx Header conflict
+detect game.sms auto - | a78 | a78 Header conflict
+detect game.sms auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sms auto - | ngp | ngp Header
+detect game.sms auto - | ngpc | ngpc Header
+detect game.sms auto - | gamecom | gamecom Header conflict
+detect game.sms auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.sms auto sms | plain varied small vectors sms tmr cart-a52 cart-a8 jag jag-program | sms Declaration
+detect game.sms auto sms | md | refused Ambiguous { first: MasterSystem, second: MegaDrive }
+detect game.sms auto sms | 32x | 32x Header
+detect game.sms auto sms | gg | refused Ambiguous { first: MasterSystem, second: GameGear }
+detect game.sms auto sms | gb | refused Ambiguous { first: MasterSystem, second: GameBoy }
+detect game.sms auto sms | gbc | refused Ambiguous { first: MasterSystem, second: GameBoyColor }
+detect game.sms auto sms | nes unif | refused Ambiguous { first: MasterSystem, second: Nes }
+detect game.sms auto sms | fds quick-disk | refused Ambiguous { first: MasterSystem, second: Fds }
+detect game.sms auto sms | lynx bll | lynx Header conflict
+detect game.sms auto sms | a78 | a78 Header conflict
+detect game.sms auto sms | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sms auto sms | ngp | ngp Header
+detect game.sms auto sms | ngpc | ngpc Header
+detect game.sms auto sms | gamecom | gamecom Header conflict
+detect game.sms auto sms | zip | refused Foreign(Archive("ZIP"))
+detect game.sms sms - | plain varied small vectors sms tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sms Explicit
+detect game.sms sms - | md gg a78 | sms Explicit conflict
+detect game.sms sms - | 32x | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.sms sms - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sms sms - | nes | refused Foreign(OtherSystem("NES"))
+detect game.sms sms - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sms sms - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sms sms - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sms sms - | zip | refused Foreign(Archive("ZIP"))
+detect game.sms sms sms | plain varied small vectors sms tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sms Explicit
+detect game.sms sms sms | md gg a78 | sms Explicit conflict
+detect game.sms sms sms | 32x | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.sms sms sms | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sms sms sms | nes | refused Foreign(OtherSystem("NES"))
+detect game.sms sms sms | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sms sms sms | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sms sms sms | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sms sms sms | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto sms | plain varied small sms tmr jag jag-program | sms Declaration
+detect game.bin auto sms | md vectors | refused Ambiguous { first: MasterSystem, second: MegaDrive }
+detect game.bin auto sms | 32x | 32x Header
+detect game.bin auto sms | gg | refused Ambiguous { first: MasterSystem, second: GameGear }
+detect game.bin auto sms | gb | refused Ambiguous { first: MasterSystem, second: GameBoy }
+detect game.bin auto sms | gbc | refused Ambiguous { first: MasterSystem, second: GameBoyColor }
+detect game.bin auto sms | nes unif | refused Ambiguous { first: MasterSystem, second: Nes }
+detect game.bin auto sms | fds quick-disk | refused Ambiguous { first: MasterSystem, second: Fds }
+detect game.bin auto sms | lynx bll | lynx Header conflict
+detect game.bin auto sms | a78 | a78 Header conflict
+detect game.bin auto sms | cart-a52 | refused Ambiguous { first: Atari5200, second: MasterSystem }
+detect game.bin auto sms | cart-a8 | refused Ambiguous { first: Atari8Bit, second: MasterSystem }
+detect game.bin auto sms | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto sms | ngp | ngp Header
+detect game.bin auto sms | ngpc | ngpc Header
+detect game.bin auto sms | gamecom | gamecom Header conflict
+detect game.bin auto sms | zip | refused Foreign(Archive("ZIP"))
+detect game.bin sms - | plain varied small sms tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sms Explicit
+detect game.bin sms - | md vectors gg a78 | sms Explicit conflict
+detect game.bin sms - | 32x | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.bin sms - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin sms - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin sms - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin sms - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin sms - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin sms - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin sms sms | plain varied small sms tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | sms Explicit
+detect game.bin sms sms | md vectors gg a78 | sms Explicit conflict
+detect game.bin sms sms | 32x | refused Ambiguous { first: S32x, second: MasterSystem }
+detect game.bin sms sms | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin sms sms | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin sms sms | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin sms sms | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin sms sms | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin sms sms | zip | refused Foreign(Archive("ZIP"))

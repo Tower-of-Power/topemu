@@ -357,6 +357,20 @@ pub struct AxisBinding {
 - M6. `Button` gains L2, R2, L3 and R3, and the host reports its triggers as
   axes. A trigger also works as a button past half travel.
 
+Note of 2026-12-24, from step 3:
+
+- A setting holds one source, a list of sources, or `null` for none. With one
+  source alone, a control would lose either its key or its controller button.
+- `AxisSource::Pointer` comes with the pointer step (6). A `Gun` sample is in the
+  units of the machine, not a host fraction, so it needs the size of the surface.
+- A session that declares any device takes all its input through this latch. No
+  family needs a mix of declared and older devices now: ColecoVision and
+  Intellivision declare their sticks, disc and buttons, and keep their twelve keys
+  off the desktop until ADR-0067 step 2; the Odyssey is fully declared; Game.com
+  and Odyssey² declare nothing and stay on the older path whole.
+- Until step 6 a pointer still arrives as `Gun` in every field: for each port
+  that declares a pointer, and for port 0 of a session with a contact pointer.
+
 ### 6. Determinism, movies and rewind
 
 - R1. **Only integers in guest units cross the door.** Dead zone, sensitivity,
@@ -564,6 +578,15 @@ All are switches, as the plan decides (D13). The second layout of the plan
 | `psx-mouse` | two act; `x`, `y` rel |
 | `psx-twist` | buttons act; `twist` abs 0..255 springs to 128; analogue buttons abs 0..255 springs to 0, `Trigger` |
 | Guns | `Pointer { Aim, Picture }`; other buttons act |
+
+*Amended 2026-12-24:* a port is a connector on the console, and there are four.
+Ports 0 and 1 are the controller connectors, and ports 2 and 3 the card slots
+of the same sides. `{ port: 2, sockets: [0, 0, 0] }` is the card in the
+console's own slot 1. The card sockets of a multitap on side 1 are
+`{ port: 2, sockets: [n, 0, 0] }`, n from 1 to 4. A card is never nested behind
+a pad on this console. The two card ports declare no controls, so the mapping
+page shows nothing for them. Until `Attach` (tag 43) is on main, a card goes in
+and out through the machine's own `psx_set_card`.
 
 A pad behind a multitap is `{ port: 0, sockets: [n, 0, 0] }`. The small motor
 gives 0 or 65535; the large one its byte times 257. The light of the analogue

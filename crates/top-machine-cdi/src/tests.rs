@@ -6,7 +6,6 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
 
 use top_bus::{
     Access, Bus, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received, SampleAt, Size,
@@ -14,25 +13,25 @@ use top_bus::{
 };
 use top_cdi::{firmware::SYSTEM_ROM_BYTES, timing::Standard};
 use top_core::{Execution, Play};
-use top_m68000::{Inputs, M68000, Registers};
+use top_m68000::{Inputs, M68000};
 use top_mcd212::{beam::Line, regs::Channel};
 use top_state::{
     MemBlock, Pod, Stateful,
     file::{self, Schema, Visitor},
 };
-use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time};
+use top_time::{CdiStandard, CdiTimebase, Time};
 
 use super::*;
 use crate::board::{RESET_CLOCKS, UART_TICKS};
 
-const HZ50: Config = Config {
+pub(crate) const HZ50: Config = Config {
     standard: CdiStandard::Hz50,
 };
-const HZ60: Config = Config {
+pub(crate) const HZ60: Config = Config {
     standard: CdiStandard::Hz60,
 };
-const CLOCK: u64 = 28_224;
-const LINE: u64 = 27_095_040;
+pub(crate) const CLOCK: u64 = 28_224;
+pub(crate) const LINE: u64 = 27_095_040;
 const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 
 /// Program start in the ROM, after the two reset vectors.
@@ -41,9 +40,9 @@ const ROM: u32 = 0x0040_0000;
 const CDIC: u32 = 0x0030_0000;
 const SLAVE: u32 = 0x0031_0000;
 const CSR1: u32 = 0x004f_fff0;
-const DCR1: u32 = 0x004f_fff2;
+pub(crate) const DCR1: u32 = 0x004f_fff2;
 /// DCR1 bit of a 30 MHz crystal.
-const CF: u32 = 0x4000;
+pub(crate) const CF: u32 = 0x4000;
 const VSR1: u32 = 0x004f_fff4;
 const DDR1: u32 = 0x004f_fff8;
 const DCP1: u32 = 0x004f_fffa;
@@ -124,7 +123,7 @@ fn board(config: Config, rom: Vec<u8>) -> Board {
     Board::new(config, Some(rom.into())).unwrap()
 }
 
-fn run<S: Sink>(
+pub(crate) fn run<S: Sink>(
     board: &mut Board,
     master: &mut impl Master<Inputs = Inputs>,
     from: u64,
@@ -136,30 +135,8 @@ fn run<S: Sink>(
     advance(board, master, &mut exec, from, sink);
 }
 
-fn processor(config: Config) -> M68000 {
-    let grid = CdiTimebase::new(config.standard);
-    M68000::power_on(
-        top_m68000::Config {
-            master: CPU,
-            clock: ClockDef {
-                domain: DomainId::Cdi,
-                period: NonZeroU64::new(grid.processor_clock()).unwrap(),
-                phase: 0,
-                cost: Ratio::IDENTITY,
-            },
-        },
-        Registers {
-            d: [0; 8],
-            a: [0; 7],
-            usp: 0,
-            ssp: 0,
-            sr: 0x2700,
-            au: 0,
-            ird: 0,
-            irc: 0,
-        },
-        0,
-    )
+pub(crate) fn processor(config: Config) -> M68000 {
+    M68000::power_on(machine::processor(config), machine::REGISTERS, 0)
 }
 
 fn word(board: &Board, address: usize) -> u16 {
@@ -168,7 +145,7 @@ fn word(board: &Board, address: usize) -> u16 {
 }
 
 /// A bus master that makes one cycle after another.
-struct Script {
+pub(crate) struct Script {
     ops: Vec<CycleReq>,
     done: Vec<Done>,
     now: u64,
@@ -207,7 +184,7 @@ const fn read_byte(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Byte, 0)
 }
 
-const fn write(addr: u32, data: u32) -> CycleReq {
+pub(crate) const fn write(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Word, data)
 }
 
@@ -220,7 +197,7 @@ const fn iack(level: u32) -> CycleReq {
 }
 
 impl Script {
-    fn new(now: u64, ops: &[CycleReq]) -> Self {
+    pub(crate) fn new(now: u64, ops: &[CycleReq]) -> Self {
         Self {
             ops: ops.into(),
             done: Vec::new(),
@@ -290,7 +267,7 @@ fn script(board: &mut Board, from: u64, to: u64, ops: &[CycleReq], sink: &mut Se
 
 /// A board past its reset reads, at the start of the second line. The video
 /// chip counts lines for a 28 MHz crystal until DCR1 tells it about this one.
-fn settled(config: Config) -> Board {
+pub(crate) fn settled(config: Config) -> Board {
     let mut board = board(config, Asm::default().rom());
     let line = CdiTimebase::new(config.standard).line();
     let ops = [read(0), read(0), read(0), read(0), write(DCR1, CF)];
@@ -608,7 +585,7 @@ fn the_slave_reports_a_pointing_device_in_either_port() {
     for port in [PointerPort::One, PointerPort::Two] {
         let mut board = settled(HZ50);
         board.move_pointer(port, 9, 9, [true, true]);
-        assert_eq!(*board.pointer(port), board::Pointer::default());
+        assert_eq!(*board.pointer(port), board::Pointer::UNPLUGGED);
         board.connect_pointer(port, true);
         board.move_pointer(port, 5, -3, [true, false]);
         board.move_pointer(port, 4, 9, [true, false]);
@@ -796,7 +773,7 @@ fn a_control_program_change_shows_from_the_fetch_on() {
 /// A program that keeps the units busy: interrupts of the CDIC and of the
 /// SLAVE, a pointing device, a picture, and sleep in between. A 68000 cannot
 /// address the devices on the chip, DMA among them.
-fn busy() -> Vec<u8> {
+pub(crate) fn busy() -> Vec<u8> {
     let program = Asm::default();
     let handler = program.here() + 0x100;
     let mut program = program
@@ -864,7 +841,7 @@ fn a_cut_leaves_no_trace_in_the_run() {
         let (scalars, blocks, registers) = capture(&cut, &cpu_cut);
         // Carry on in a new machine.
         let (mut next, mut cpu_next) = start();
-        next.validate_cut(&scalars, Time::cdi(to)).unwrap();
+        Board::validate_cut(HZ60, &scalars, Time::cdi(to)).unwrap();
         next.load_scalars(&scalars);
         let mut stored = blocks.iter();
         next.blocks_mut(|block| {
@@ -904,7 +881,7 @@ fn a_cut_leaves_no_trace_in_a_dma_transfer() {
             let scalars = cut.scalars();
             inside += usize::from(cut.wires.dma_cycle.is_some());
             let mut other = settled(HZ50);
-            other.validate_cut(&scalars, Time::cdi(next)).unwrap();
+            Board::validate_cut(HZ50, &scalars, Time::cdi(next)).unwrap();
             other.load_scalars(&scalars);
             let mut stored: Vec<Vec<u8>> = Vec::new();
             cut.blocks(|block| stored.push(block.bytes().into()));
@@ -929,12 +906,12 @@ fn a_state_no_run_reaches_is_refused() {
     let board = settled(HZ50);
     let cut = Time::cdi(LINE);
     let good = board.scalars();
-    assert_eq!(board.validate_cut(&good, cut), Ok(()));
-    assert!(board.validate_cut(&good, Time::md(LINE)).is_err());
+    assert_eq!(Board::validate_cut(HZ50, &good, cut), Ok(()));
+    assert!(Board::validate_cut(HZ50, &good, Time::md(LINE)).is_err());
     let refused = |change: fn(&mut Board)| {
         let mut other = settled(HZ50);
         change(&mut other);
-        assert!(board.validate_cut(&other.scalars(), cut).is_err());
+        assert!(Board::validate_cut(HZ50, &other.scalars(), cut).is_err());
     };
     refused(|board| board.wires.at.timer += 1);
     refused(|board| board.wires.at.video = 0);

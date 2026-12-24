@@ -75,6 +75,23 @@
 //! and the fault-path data file `docs/specs/md/m68000-fault-paths.tsv` stay
 //! in place: tooling reads them.
 //!
+//! # Profiles
+//!
+//! The engine is `Cpu<P>`, generic over a sealed, zero-sized [`Profile`]
+//! (`profile.rs`). A profile supplies the generated tables, the actions, the
+//! address width, the frame sizes, the phase clocks and the fault capture.
+//! [`M68000`] is `Cpu<Mc68000>`, and everything in this header describes it.
+//!
+//! | Profile | Processor | Status |
+//! |---|---|---|
+//! | [`Mc68000`] | MC68000, MC68HC000 | complete |
+//! | [`Scc68070`] | Philips SCC68070, processor half | runs as an MC68000: the differences are not in yet |
+//!
+//! `Cpu<Scc68070>` (`scc68070/`) has generated tables, lock sections and a
+//! saved chunk (`SC70`) of its own, and shares the engine and the bodies of the
+//! actions. Its design and its differences are in
+//! `docs/research/cdi/m68000-68070-profile.md`.
+//!
 //! # Register / port map
 //!
 //! The architectural register model (D0-D7, A0-A6, USP/SSP, PC, SR) and the
@@ -382,6 +399,8 @@
 
 mod file;
 mod group0;
+mod profile;
+mod scc68070;
 mod selectors;
 mod tables;
 pub use group0::{FaultDivergence, address_error_divergence};
@@ -394,10 +413,10 @@ pub use tables::{
 /// One cycle or internal phase. Its control-flow and fault edges live in `NODE_EDGES`.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
-pub struct Uop {
+pub struct Uop<A = Act> {
     pub kind: Kind,
     pub flags: UopFlags,
-    pub act: Act,
+    pub act: A,
 }
 
 const _: () = assert!(core::mem::size_of::<Uop>() == 4);
@@ -561,8 +580,8 @@ pub enum Target {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Edge {
-    pub cond: Cond,
+pub struct Edge<C = Cond> {
+    pub cond: C,
     pub target: Target,
 }
 
@@ -645,7 +664,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Entry {
+pub struct Entry<A = Act> {
     /// Stable continuation identity. The decode entry index is derived.
     pub id: u16,
     pub continuation: u64,
@@ -653,14 +672,14 @@ pub struct Entry {
     pub segments: [Span; 3],
     /// Execute entry choices in `EDGE_LIST`. EA segments start at step zero.
     pub execute: Span,
-    pub select: Option<Act>,
+    pub select: Option<A>,
     pub privileged: bool,
     pub size: Size,
     pub ea: Option<Mode>,
     pub dst: Option<Mode>,
 }
 
-impl Entry {
+impl<A> Entry<A> {
     /// Address of a saved continuation within this form.
     #[must_use]
     pub const fn pc(&self, segment: Segment, step: u16) -> Option<u16> {
@@ -731,21 +750,21 @@ pub enum BusErrorTarget {
 
 impl Fault {
     #[must_use]
-    pub const fn address_error(self) -> Option<u16> {
+    pub const fn address_error(self, exceptions: &ExceptionEntries) -> Option<u16> {
         match self {
-            Self::AddressOrBus => Some(EXCEPTIONS.address_error),
-            Self::DoubleAddressOrBus => Some(EXCEPTIONS.halt),
+            Self::AddressOrBus => Some(exceptions.address_error),
+            Self::DoubleAddressOrBus => Some(exceptions.halt),
             Self::None | Self::Bus | Self::DoubleBus | Self::Spurious => None,
         }
     }
 
     #[must_use]
-    pub const fn bus_error(self) -> Option<BusErrorTarget> {
+    pub const fn bus_error(self, exceptions: &ExceptionEntries) -> Option<BusErrorTarget> {
         match self {
             Self::None => None,
-            Self::Bus | Self::AddressOrBus => Some(BusErrorTarget::Entry(EXCEPTIONS.bus_error)),
+            Self::Bus | Self::AddressOrBus => Some(BusErrorTarget::Entry(exceptions.bus_error)),
             Self::DoubleBus | Self::DoubleAddressOrBus => {
-                Some(BusErrorTarget::Entry(EXCEPTIONS.halt))
+                Some(BusErrorTarget::Entry(exceptions.halt))
             }
             Self::Spurious => Some(BusErrorTarget::SpuriousVector24),
         }
@@ -763,7 +782,9 @@ mod state;
 
 #[cfg(feature = "fold-coverage")]
 pub use engine::CompletionCoverage;
-pub use engine::{DebugPokeError, DebugRegister, M68000};
+pub use engine::{Cpu, DebugPokeError, DebugRegister, M68000};
+pub use profile::{Mc68000, Profile};
+pub use scc68070::{Scc68070, Scc68070Scalars};
 pub use state::{Config, Inputs, Registers, Scalars};
 mod execute;
 

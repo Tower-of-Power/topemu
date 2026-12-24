@@ -31,6 +31,13 @@ const CENTRES: Registers = Registers {
     fog_density: 0,
     clamp_max: 0,
     clamp_min: 0,
+    alpha_reference: 0,
+    write_control: 0,
+    write_stride: 0,
+    write_start: [0; 2],
+    clip_x: 0,
+    clip_y: 0,
+    scaler: 0,
 };
 
 const ALWAYS: u32 = 7 << 29;

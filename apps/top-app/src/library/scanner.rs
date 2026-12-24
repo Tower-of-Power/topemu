@@ -12,11 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use top_content::Source;
+use top_content::{Locator, Source};
 use top_ui::game_list::{GameId, System};
 
 use super::{
-    FileEntry, FolderScan, Listed, Overrides, ScanOptions, Stamp, Walk, cache, inspect, open, walk,
+    FileEntry, FolderScan, Listed, Overrides, ScanOptions, Stamp, Walk, built_in, cache, inspect,
+    open, walk,
 };
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -128,6 +129,8 @@ pub(crate) struct Scanner {
     edits: HashMap<Source, (Option<Stamp>, Listed, bool)>,
     // IDs survive refreshes and keep Enter attached to the focused game.
     ids: HashMap<Source, GameId>,
+    // The titles of the build. No scan changes them and no cache holds them.
+    built_in: Vec<(GameId, built_in::Entry)>,
 }
 
 impl Scanner {
@@ -201,8 +204,41 @@ impl Scanner {
         id
     }
 
+    /// An id that no file and no title of the build has.
+    fn next_id(&self) -> GameId {
+        GameId((self.ids.len() + self.built_in.len()) as u64 + 1)
+    }
+
+    /// List the titles of the build. One that is listed already stays.
+    pub(crate) fn add_built_in(&mut self, entries: Vec<built_in::Entry>) {
+        for entry in entries {
+            if self
+                .built_in
+                .iter()
+                .all(|(_, listed)| listed.id != entry.id)
+            {
+                self.built_in.push((self.next_id(), entry));
+            }
+        }
+    }
+
+    pub(crate) fn built_in(&self) -> &[(GameId, built_in::Entry)] {
+        &self.built_in
+    }
+
+    /// The declaration behind a locator of a title of the build.
+    pub(crate) fn declared(&self, locator: &Locator) -> Option<&built_in::Entry> {
+        let Locator::BuiltIn(id) = locator else {
+            return None;
+        };
+        self.built_in
+            .iter()
+            .map(|(_, entry)| entry)
+            .find(|entry| entry.id == *id)
+    }
+
     pub(crate) fn id_for(&mut self, source: &Source) -> GameId {
-        let id = GameId(self.ids.len() as u64 + 1);
+        let id = self.next_id();
         *self.ids.entry(source.clone()).or_insert(id)
     }
 
@@ -418,16 +454,18 @@ impl Scanner {
         self.poll_updates().finished
     }
 
-    /// The games the library shows. A remembered file with no system to be
+    /// The files the library shows, without the titles of
+    /// [`Self::built_in`]. A remembered file with no system to be
     /// listed under is not among them.
     pub(crate) fn listed(&mut self) -> Vec<(GameId, &Listed)> {
+        let built_in = self.built_in.len();
         self.files
             .values()
             .flat_map(|file| &file.games)
             .filter(|game| game.is_listed())
             .map(|game| {
                 let id = self.ids.get(&game.source).copied().unwrap_or_else(|| {
-                    let id = GameId(self.ids.len() as u64 + 1);
+                    let id = GameId((self.ids.len() + built_in) as u64 + 1);
                     self.ids.insert(game.source.clone(), id);
                     id
                 });
@@ -436,6 +474,16 @@ impl Scanner {
             .collect()
     }
 
+    /// Where to get the game of a listed row.
+    pub(crate) fn locator_of(&self, id: GameId) -> Option<Locator> {
+        self.built_in
+            .iter()
+            .find(|(listed, _)| *listed == id)
+            .map(|(_, entry)| Locator::BuiltIn(entry.id))
+            .or_else(|| self.source_of(id).cloned().map(Locator::File))
+    }
+
+    /// The file of a listed row, for a command that needs one.
     pub(crate) fn source_of(&self, id: GameId) -> Option<&Source> {
         self.game_of(id).map(|game| &game.source)
     }

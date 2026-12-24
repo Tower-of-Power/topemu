@@ -190,6 +190,15 @@ impl Controller {
         self.s.muted
     }
 
+    #[must_use]
+    pub const fn tray(&self) -> Tray {
+        if self.s.lid_open {
+            Tray::Open
+        } else {
+            Tray::Empty
+        }
+    }
+
     /// Opens or closes the lid (note 14).
     pub fn set_tray(&mut self, tray: Tray) {
         let open = tray == Tray::Open;

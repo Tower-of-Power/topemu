@@ -92,7 +92,8 @@ pub(crate) struct Queue {
     /// Clock at which the last component was decoded.
     #[id(6)]
     decoded: i32,
-    /// Clock at which the bus is free.
+    /// Clock at which the bus is free. Never before the step, because a step
+    /// does not see the difference and equal processors must have equal states.
     #[id(7)]
     free: i32,
 }
@@ -222,7 +223,18 @@ impl Queue {
             *time = time.saturating_sub_unsigned(clocks);
         }
         // The difference of two clocks is small in one direction only.
-        self.free = i32::try_from(i64::from(free) - i64::from(clocks)).unwrap_or(i32::MIN);
+        self.free = i32::try_from(i64::from(free) - i64::from(clocks))
+            .unwrap_or(0)
+            .max(0);
+    }
+
+    /// Let clocks pass between two steps.
+    pub fn rest(&mut self, clocks: u32) {
+        let times = self.usable.iter_mut();
+        for time in times.chain([&mut self.decoded, &mut self.free]) {
+            *time = time.saturating_sub_unsigned(clocks);
+        }
+        self.free = self.free.max(0);
     }
 }
 

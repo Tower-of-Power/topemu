@@ -490,11 +490,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let settings_key = self.settings_window.game().map(str::to_owned);
         if let Some(game) = &self.game
             && let Some(mounted) = &game.xband
+            && let Some(modem) = game.locator.file()
             && settings_key.as_deref().is_none_or(|key| key == game.key)
         {
             let (family, modem, key, snes_fingerprints, inserted) = (
                 game.family,
-                game.source.clone(),
+                modem.clone(),
                 game.key.clone(),
                 mounted.snes_fingerprints.clone(),
                 mounted.game.clone(),

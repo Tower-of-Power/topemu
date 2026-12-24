@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{collections::VecDeque, vec::Vec};
 
+use top_scsi::bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget};
+
 use super::{put, reg, restore, select, wide};
 use crate::{
     DmaEffect, DmaInitiator, DmaLane, King, KramAddress, KramBank, KramPage, RainbowPort,
     SoundChannel,
-    bus::{ScsiBus, ScsiInitiator, ScsiPhase, ScsiTarget},
 };
 
 #[derive(Clone, Default)]

@@ -2,7 +2,7 @@
 //! Unit tests for the register map, the Copper model, the beam, the
 //! fixed slots, the Blitter data path and the colour table.
 
-use crate::beam::{FixedSlot, Standard, fixed_slot};
+use crate::beam::{FixedSlot, Slot, Standard, fixed_slot};
 use crate::blitter::{fill, logic};
 use crate::copper::{Compare, Instruction, move_allowed};
 use crate::counter::{Counter, Edge, LOLDIS, PAL, Totals};
@@ -106,15 +106,50 @@ fn copper_protected_registers() {
 
 #[test]
 fn fixed_slots_of_a_line() {
-    assert_eq!(fixed_slot(0x01), Some(FixedSlot::Refresh));
-    assert_eq!(fixed_slot(0xE2), Some(FixedSlot::Refresh));
-    assert_eq!(fixed_slot(0x09), Some(FixedSlot::Disk(1)));
-    assert_eq!(fixed_slot(0x0F), Some(FixedSlot::Audio(1)));
-    assert_eq!(fixed_slot(0x15), Some(FixedSlot::Sprite(0, false)));
-    assert_eq!(fixed_slot(0x33), Some(FixedSlot::Sprite(7, true)));
-    assert_eq!(fixed_slot(0x16), None);
-    assert_eq!(fixed_slot(0x35), None);
-    assert_eq!(fixed_slot(0x00), None);
+    assert_eq!(fixed_slot(Slot::short(0x01)), Some(FixedSlot::Refresh));
+    assert_eq!(fixed_slot(Slot::short(0xE2)), Some(FixedSlot::Refresh));
+    assert_eq!(fixed_slot(Slot::short(0x09)), Some(FixedSlot::Disk(1)));
+    assert_eq!(fixed_slot(Slot::short(0x0F)), Some(FixedSlot::Audio(1)));
+    assert_eq!(
+        fixed_slot(Slot::short(0x15)),
+        Some(FixedSlot::Sprite(0, false))
+    );
+    assert_eq!(
+        fixed_slot(Slot::short(0x33)),
+        Some(FixedSlot::Sprite(7, true))
+    );
+    assert_eq!(fixed_slot(Slot::short(0x16)), None);
+    assert_eq!(fixed_slot(Slot::short(0x35)), None);
+    assert_eq!(fixed_slot(Slot::short(0x00)), None);
+    let long = |clock| Slot {
+        clock,
+        long_line: true,
+    };
+    assert_eq!(fixed_slot(long(0xE2)), None);
+    assert_eq!(fixed_slot(long(0xE3)), Some(FixedSlot::Refresh));
+}
+
+#[test]
+fn slots_follow_the_beam_counter_across_lines() {
+    // NTSC, from the end of a short line through a whole long one.
+    let totals = Totals::fixed(0);
+    let mut counter = Counter {
+        clock: 225,
+        ..Counter::default()
+    };
+    let mut slot = Slot::decided(&counter, totals);
+    assert_eq!(slot, Slot::short(0xDE));
+    let mut wraps = 0;
+    while wraps < 3 {
+        let next = slot.next_clock();
+        counter.step(totals, false);
+        slot = Slot::decided(&counter, totals);
+        assert_eq!(slot.clock, next);
+        if next == 0 {
+            wraps += 1;
+            assert_eq!(slot.long_line, wraps % 2 == 1);
+        }
+    }
 }
 
 #[test]

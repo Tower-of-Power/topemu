@@ -34,6 +34,7 @@ pub(crate) mod display_list;
 pub(crate) mod dma;
 mod faults;
 pub(crate) mod gtia;
+mod keys;
 mod memory;
 mod movie;
 mod observe;
@@ -46,6 +47,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
+pub use keys::A5200_KEYPAD;
 pub use movie::{A5200_FRAME_CUT, A5200Identity, A5200Movie, A5200Seed};
 pub use observe::A5200SharedObserver;
 pub use present::{

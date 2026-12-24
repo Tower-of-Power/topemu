@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use top_gte::Gte;
-use top_psx::{ConsoleProfile, DigitalPad, map::FIRMWARE_LEN};
+use top_psx::{ConsoleProfile, DigitalPad, MemoryCard, card::CARD_LEN, map::FIRMWARE_LEN};
 use top_psx_cdc::Tray;
 use top_r3000::{Coprocessor, Cpu, Step};
 use top_time::Time;
@@ -145,6 +145,35 @@ impl Machine {
         if let Some(pad) = self.board.front.pad_mut(connector) {
             pad.set_buttons(pressed);
         }
+    }
+
+    /// Puts a memory card with these contents into slot 0 or 1, or takes the
+    /// card out. The program sees a card that was just plugged in.
+    ///
+    /// # Panics
+    /// Panics for another slot.
+    pub fn set_card(&mut self, slot: usize, contents: Option<&[u8; CARD_LEN]>) {
+        let card = contents.map(|_| MemoryCard::new());
+        self.board.front.set_card(slot, card);
+        let memory = &mut self.board.card_memory[slot];
+        match contents {
+            Some(contents) => memory.replace(contents),
+            None => memory.erase(),
+        }
+    }
+
+    /// The contents of the card in slot 0 or 1, if there is one.
+    #[must_use]
+    pub fn card(&self, slot: usize) -> Option<&[u8]> {
+        self.board.front.cards().get(slot)?.as_ref()?;
+        Some(self.board.card_memory[slot].bytes())
+    }
+
+    /// Presses the reset button (crate note 16).
+    pub fn reset(&mut self) {
+        self.cpu = Cpu::new();
+        self.geometry = Geometry(Gte::new());
+        self.board.reset(self.params.profile());
     }
 
     /// The stereo frames since the last call, 48,000 a second.

@@ -2,13 +2,14 @@
 //! CD controller \[1, section 9.1]: ports `04C0h`-`04CDh`, the command and its
 //! parameters, the queue of answer packets, the reads with their two kinds of
 //! transfer, interrupt 9, the table of contents, and the play of audio with
-//! its position (quirks 23-26, 40-43 and 67-73).
+//! its position (quirks 23-26, 40-43, 67-73 and 75).
 
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind, mode2, subchannel::bcd_frames};
 use top_state::{Pod, StateError, pod_enum};
 
 use crate::clock::{CD_SECTOR, MICROSECOND};
 
+mod deemphasis;
 mod drive;
 mod play;
 mod subcode;
@@ -791,7 +792,7 @@ impl Cd {
             self.push(ACCEPTED, state);
             self.push_all([
                 POSITION_TRACK,
-                control(track.data),
+                control(disc, number),
                 decimal(number as u32 + 1),
                 index,
             ]);
@@ -844,7 +845,7 @@ impl Cd {
             _ => (decimal(index as u32 + 1), decimal_frames(track.index_one)),
         };
         self.state = HOLDS;
-        self.push_all([ENTRY, control(track.data), point, 0]);
+        self.push_all([ENTRY, control(Some(disc), index), point, 0]);
         self.push_all([ENTRY_VALUE, a, b, c]);
         if self.drive_command & WITH_INTERRUPT != 0 {
             self.raise(true);
@@ -1159,8 +1160,9 @@ impl Cd {
     /// # Errors
     /// No sequence of accesses leads to the state.
     pub fn validate(&self, now: u64) -> Result<(), StateError> {
+        // After a media fault a step is still due at the present time.
         let within =
-            |at: Option<u64>, limit| at.is_none_or(|time| time > now && time - now <= limit);
+            |at: Option<u64>, limit| at.is_none_or(|time| time >= now && time - now <= limit);
         // A command can wait for the end of a stop, a pause or a seek, or for the
         // start of a play. It keeps its time if another disc ends that play.
         let waits = self.answer_at == self.busy_until()
@@ -1237,8 +1239,8 @@ fn decimal_frames(frame: u32) -> [u8; 3] {
 }
 
 /// Control and address of a track as its subcode has them.
-const fn control(data: bool) -> u8 {
-    if data { 0x41 } else { 0x01 }
+fn control(disc: Option<&CdMedia>, index: usize) -> u8 {
+    disc.and_then(|disc| disc.control(index)).unwrap_or(0) << 4 | 1
 }
 
 #[cfg(test)]

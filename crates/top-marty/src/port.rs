@@ -59,8 +59,6 @@ pub enum Device {
     VideoInterrupt,
     /// Keyboard controller.
     Keyboard,
-    /// Serial port.
-    Serial,
     /// Battery-backed settings memory, on even ports.
     SettingsRam,
     /// Palettes, layer enable, sync status and output control readback.
@@ -111,7 +109,6 @@ pub const fn decode(port: u16) -> Device {
         0x05c0 | 0x05c2 => Device::Expansion,
         0x05c8 | 0x05ca => Device::VideoInterrupt,
         0x0600 | 0x0602 | 0x0604 => Device::Keyboard,
-        0x0a00..=0x0a0b => Device::Serial,
         0x3000..=0x3fff if port & 1 == 0 => Device::SettingsRam,
         0xfd90..=0xfda0 | 0xfda2 | 0xfda4 => Device::Palette,
         0xff80..=0xffff => Device::TextRegisters,
@@ -147,6 +144,10 @@ mod tests {
     fn absent_devices_are_open() {
         // SCSI and the memory wait registers of the computers.
         for port in [0x0c30, 0x0c32, 0x05e2, 0x05e8] {
+            assert_eq!(decode(port), Device::Open);
+        }
+        // The serial port of the computers (quirk 88).
+        for port in 0x0a00..=0x0a0b {
             assert_eq!(decode(port), Device::Open);
         }
     }

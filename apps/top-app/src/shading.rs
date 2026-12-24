@@ -44,6 +44,8 @@ pub(crate) const DITHER_32X: &str = "32x_dither_blending";
 pub(crate) const DITHER_GG: &str = "gg_dither_blending";
 /// The 3DO's session has no option for it: the desktop owns this row.
 pub(crate) const INTERLACE_TDO: &str = "tdo.interlace";
+/// The SNES session hands out native fields; the desktop owns this row too.
+pub(crate) const INTERLACE_SNES: &str = "snes.interlace";
 
 /// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
@@ -68,6 +70,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Lynx => "shader.atari.lynx",
         System::Gamecom => "shader.tiger.gamecom",
         System::Odyssey2 => "shader.magnavox.odyssey2",
+        System::Intellivision => "shader.mattel.intv",
         System::PcEngine => "shader.nec.pce",
         System::PcEngineCd => "shader.nec.pcecd",
         System::PcEngineLd => "shader.nec.pceld",
@@ -290,6 +293,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Lynx => System::Lynx,
         Family::Gamecom => System::Gamecom,
         Family::Odyssey2 => System::Odyssey2,
+        Family::Intellivision => System::Intellivision,
         Family::Atari5200 => System::Atari5200,
         Family::Atari8Bit => System::Atari8Bit,
         Family::Jaguar => System::Jaguar,
@@ -325,6 +329,7 @@ pub(crate) struct DesktopOptions {
     lynx: VideoOptions,
     gamecom: VideoOptions,
     odyssey2: VideoOptions,
+    intv: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -413,6 +418,7 @@ impl Default for DesktopOptions {
         let lynx = lynx_options(&shader);
         let gamecom = gamecom_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
+        let intv = intv_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -482,6 +488,7 @@ impl Default for DesktopOptions {
             lynx,
             gamecom,
             odyssey2,
+            intv,
             ngp,
             neogeo,
             snes,
@@ -614,6 +621,18 @@ fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> Video
     }
 }
 
+/// Intellivision settings: the console model and the shader.
+fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::intv::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
 /// Jaguar settings: the console and its boot ROM, the CD unit's rows on
 /// Jaguar CD, clock, run-ahead, the two controller ports and the shader.
 fn jaguar_options(cd: bool, shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
@@ -664,13 +683,17 @@ fn neogeo_options(shader: &OptionDef) -> VideoOptions {
 }
 
 /// Super Nintendo / Super Famicom settings: region, console board row,
-/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+/// S-SMP IPL firmware, Port-2 device, run-ahead, shader preset, and interlace.
 fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = top_session::snes_option_schema();
     if !categories.iter().any(|category| category.key == "video") {
         categories.push(video_category);
     }
     rows.push(shader.clone());
+    rows.push(top_gfx::deinterlace::option(
+        INTERLACE_SNES,
+        Interlace::Weave,
+    ));
     VideoOptions {
         rows,
         categories,
@@ -936,6 +959,7 @@ impl DesktopOptions {
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
+            System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
@@ -1089,6 +1113,7 @@ pub(crate) fn interlace_chosen(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
         Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };
     game.and_then(|game| config.game_options.get(game))
@@ -1151,7 +1176,8 @@ mod tests {
     fn every_family_option_has_a_class() {
         let desktop = DesktopOptions::default();
         let mut rows: Vec<_> = System::CATALOG
-            .into_iter()
+            .iter()
+            .copied()
             .flat_map(|system| {
                 let schema = desktop.for_system(system).schema().to_vec();
                 schema
@@ -1181,6 +1207,7 @@ mod tests {
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
+            ("Intellivision", crate::launch::intv::options().1),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),
             ("Jaguar", crate::launch::jag::options(false).1),
@@ -1213,7 +1240,7 @@ mod tests {
     #[test]
     fn explicit_resolver_covers_all_catalog_systems_and_disc_and_sg_paths() {
         let desktop = DesktopOptions::default();
-        for system in System::CATALOG {
+        for &system in System::CATALOG {
             let (options, meta) = desktop.resolve(system);
             assert_eq!(meta.id, system);
             assert_eq!(meta.shader_key, shader_key(system));
@@ -1520,7 +1547,7 @@ mod tests {
 
     #[test]
     fn system_shader_keys_are_the_stable_library_ids() {
-        for system in System::ROWS {
+        for &system in System::ROWS {
             let key = shader_key(system);
             assert_eq!(key, format!("shader.{}", system.info().key), "{system:?}");
             assert!(is_shader_key(key), "{key}");

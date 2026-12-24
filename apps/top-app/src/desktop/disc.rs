@@ -148,11 +148,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(pair) = Mode1::saved(&self.config.settings, &staged.key)? else {
             return Ok(());
         };
-        if pair.matches(&staged.source) {
+        let Some(source) = staged.locator.file() else {
+            return Ok(());
+        };
+        if pair.matches(source) {
             return Ok(());
         }
-        let pair = pair.relocated(&staged.source)?;
-        self.save_mode1_pair(&staged.source, &staged.key, Some(&pair))?;
+        let pair = pair.relocated(source)?;
+        self.save_mode1_pair(source, &staged.key, Some(&pair))?;
         Ok(())
     }
 
@@ -211,7 +214,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         let source = match id {
             Some(id) => self.library.source_of(id),
-            None => self.game.as_ref().map(|g| &g.source),
+            None => self.game.as_ref().and_then(|g| g.locator.file()),
         };
         let mode1 = matches!(choice, DiscChoice::Pair32x | DiscChoice::Unpair32x);
         let Some(source) = source.filter(|s| mode1 || s.member.is_none()).cloned() else {
@@ -307,14 +310,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn start_pairing(&mut self, staged: Staged) -> io::Result<()> {
-        self.disc_reports.remove(&staged.source);
+        let Some(source) = staged.locator.file().cloned() else {
+            return self.switch(staged, None, None);
+        };
+        self.disc_reports.remove(&source);
         let Some(md) = staged.md() else {
             return self.switch(staged, None, None);
         };
-        if staged.family == top_content::Family::S32x || staged.source.member.is_some() {
+        if staged.family == top_content::Family::S32x || source.member.is_some() {
             return self.switch(staged, None, None);
         }
-        let path = &staged.source.path;
+        let path = &source.path;
         let pair = Pair::resolve(
             path,
             pairing::saved(&self.config.settings, &staged.key),
@@ -398,24 +404,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn disc_error(&mut self, staged: &Staged, message: &str) {
-        self.disc_reports.insert(
-            staged.source.clone(),
-            DiscBadge {
-                label: "CD !",
-                detail: message.into(),
-                mega_cd_pairing: false,
-            },
-        );
+        if let Some(source) = staged.locator.file() {
+            self.disc_reports.insert(
+                source.clone(),
+                DiscBadge {
+                    label: "CD !",
+                    detail: message.into(),
+                    mega_cd_pairing: false,
+                },
+            );
+        }
         self.publish_library();
     }
 
     pub(super) fn disc_refusal(&mut self, staged: &Staged, message: String) {
         self.log_launch(format_args!(
             "Launch failed: {} kind=companion-disc: {message}",
-            staged.source.path.display()
+            staged.locator
         ));
         self.dialog = Some(Dialog::plain(
-            &format!("Could not attach CD to {}", staged.source.title()),
+            &format!("Could not attach CD to {}", self.title_of(&staged.locator)),
             vec![message],
         ));
     }
@@ -507,6 +515,11 @@ mod slot_tests {
             profile: Some("profile"),
         };
         let original = slot_directory(id, "cartridge", "profile");
+        // SHA-256 of the parts in order, from a separate program.
+        assert_eq!(
+            original,
+            "cd-6220fc7eb60c2e53c878b00bf0e5b84c5056acd1ee2c173874d9eb4b852b16fd"
+        );
         id.bios.model = top_core::CdModel::Model2;
         id.bios.status = top_core::CdBiosStatus::Verified;
         assert_eq!(slot_directory(id, "cartridge", "profile"), original);

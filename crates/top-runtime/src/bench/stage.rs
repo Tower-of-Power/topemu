@@ -1411,6 +1411,10 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.set_odyssey2_keys(keys));
             }
+            Command::PanelKeys { path, down } => {
+                self.controls
+                    .update(index, |input| input.set_panel_keys(path, down));
+            }
             Command::A5200Sticks(sticks) => {
                 self.controls
                     .update(index, |input| input.set_a5200_sticks(sticks));
