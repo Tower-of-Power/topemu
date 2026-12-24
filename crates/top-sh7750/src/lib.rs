@@ -18,8 +18,9 @@
 //! exception model ([`exception`]), the decode table ([`mod@decode`]), the
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
 //! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
-//! modules in it, the interrupt controller ([`intc`]) and the timers
-//! ([`tmu`]) work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
+//! modules in it, the interrupt controller ([`intc`]), the timers ([`tmu`]),
+//! the DMA controller ([`dmac`]) and the serial port with FIFOs ([`scif`])
+//! work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -163,7 +164,6 @@
 //! - U-5205 — FPU denormal results and the vector instructions.
 //! - U-5206 — MACH after a saturated MAC.W or MAC.L.
 //! - U-5208 — the operand ranges that trap before the result is known.
-//! - U-5209 — the order of GPIO, DMAC and REF among equal interrupt levels.
 //! - Instruction issue rates and latencies are not transcribed yet
 //!   ([`decode::Entry::issue`] is zero everywhere).
 //!
@@ -174,7 +174,7 @@
 //! 2. FIPR, FTRV, FSCA and FSRRA.
 //! 3. The P0–P4 address decode with the on-chip register window, the store
 //!    queues and the MMU behind [`bus::Bus`].
-//! 4. DMAC, SCIF and the remaining on-chip modules.
+//! 4. The remaining on-chip modules.
 //! 5. The cached interpreter and the recompilers are foundation work and stay
 //!    outside this crate's exact reference.
 //!
@@ -190,7 +190,9 @@
 //!    MMUCR), the cache chapter (CCR, QACR, store queues), exception and
 //!    interrupt controller chapters (INTEVT codes, ICR, IPRA–IPRC), BSC,
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
-//!    address appendix.
+//!    address appendix. The DMAC, the SCIF and the interrupt order were read in
+//!    the Renesas edition R01UH0456EJ0702 (2013), chapters 14 and 16 and
+//!    table 19.5.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
 //! 4. "Renesas SH Instruction Set Summary",
 //!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
@@ -210,6 +212,7 @@ pub mod bus;
 pub mod cpu;
 pub mod decode;
 pub mod disasm;
+pub mod dmac;
 pub mod exception;
 pub mod fpu;
 pub mod intc;
@@ -217,13 +220,16 @@ pub mod isa;
 pub mod mem;
 pub mod peripherals;
 pub mod regs;
+pub mod scif;
 pub mod tmu;
 
 pub use bus::{Bus, CacheOp, Fault};
 pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
 pub use disasm::{Disassembly, FpuMode};
+pub use dmac::Dmac;
 pub use exception::{Exception, Interrupt, Vector};
 pub use intc::Intc;
 pub use regs::Registers;
+pub use scif::Scif;
 pub use tmu::Tmu;

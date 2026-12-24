@@ -189,6 +189,14 @@ impl LinkSet {
         Some(Self { nets })
     }
 
+    /// The same links with the nets in one fixed order. Two cards that join
+    /// the same pins have equal canonical forms.
+    #[must_use]
+    pub fn canonical(mut self) -> Self {
+        self.nets.sort_unstable_by(|a, b| b.cmp(a));
+        self
+    }
+
     /// The nets as pin masks.
     #[must_use]
     pub const fn nets(&self) -> &[u64; MAX_NETS] {

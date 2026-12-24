@@ -102,7 +102,7 @@ pub struct Inputs {
 }
 
 /// One bistable module. `high` is the level of its output pin 6.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct FlipFlop {
     #[id(1)]
     pub high: bool,
@@ -130,7 +130,7 @@ impl FlipFlop {
 }
 
 /// The thyristor latch.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Crowbar {
     #[id(1)]
     pub latched: bool,

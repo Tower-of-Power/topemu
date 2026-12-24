@@ -521,6 +521,7 @@ tagged!(DomainId {
     23 Dc;
     24 Cd32;
     26 Pippin;
+    27 Marty;
 });
 
 records! {

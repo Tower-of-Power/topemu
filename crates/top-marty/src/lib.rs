@@ -27,6 +27,10 @@
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
 //! | [`interrupt`] | interrupt lines, the two controllers, vertical interrupt |
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
+//! | [`dma`] | DMA controller, its two devices, the high address byte |
+//! | [`cd`] | command interface of the CD controller |
+//! | [`fm`] | FM chip: clock, ports, output samples |
+//! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -120,15 +124,161 @@
 //!     clears its own, `official`; so does a mode that leaves its output low,
 //!     and it is set at power-on, both `single-source (Geartowns)`. An enable
 //!     bit lets a timeout request, and does not change it.
+//! 21. **Sync status**, port `FDA0h`. Bit 0 is one in vertical sync, the first
+//!     191 µs of the field, and bit 1 is zero in horizontal sync,
+//!     `single-source (FMT)`. The vertical interrupt rises with bit 0. The
+//!     field runs at the same rate whether the display controller is set or
+//!     stopped, `single-source (FMT)`. Horizontal sync lasts 116 video clocks,
+//!     and lines run on from one field to the next, so every second field
+//!     starts in the middle of a line, both `single-source (Geartowns)`.
+//! 22. **DMA addresses.** Port `00A7h` holds address bits 31-24, one byte for
+//!     each channel, and reads back. The high bytes that the computers use for
+//!     devices go to the console's windows: `80h` video memory, `81h` sprite
+//!     memory, `40h` expansion, `C0h` IC card, `C2h` ROM, settings and wave
+//!     memory. Other values are ignored, which takes `FFFC0000h` to the system
+//!     ROM. The controller does not carry into this byte.
+//!     `single-source (Geartowns)`; the list is `consensus` \[3]\[4]. Channels 0
+//!     and 3 are the floppy and the CD, `official`; 1 and 2 have no device.
+//! 23. **CD commands.** The drive takes a command when it has the command byte
+//!     and eight parameters, in either order; a ninth parameter pushes the
+//!     first one out. The table of contents needs no parameter. Bit 5 asks for
+//!     answers and bit 6 for the interrupt with them, `consensus` \[3]\[4]. A
+//!     command written before the last request is cleared keeps those two bits
+//!     of the command before it, `consensus` \[3]\[4].
+//! 24. **CD answer time.** Commands `80h`, `81h`, `85h` and `87h` answer after
+//!     1.5 ms and the others after 2 ms, `single-source (Geartowns)`. The ready
+//!     bit is zero until then. A command that comes earlier takes the place of
+//!     the one that waits, which never answers, `consensus` \[3]\[4].
+//! 25. **CD answers.** A missing disc gives `00 09`. A changed disc gives
+//!     `21 08` once, in one packet, `single-source (Marty_MiSTer)`; for `80h`,
+//!     Geartowns adds a second packet, `00 00`, for one computer driver. An
+//!     unknown command, `9Fh`, and `87h` without a pause get `01` and the state,
+//!     `86h` and `1Fh` get `00` and the state, `single-source (FMT)`. The state
+//!     is `00` until a command moves the head, `single-source (Geartowns)`.
+//! 26. **CD request.** Status bit 7 rises with the answer and again with each
+//!     packet that is left when one was read, if the last command asked for the
+//!     interrupt; control bit 7 or a reset clears it. `consensus` \[3]\[4]. A
+//!     sector sets it without the interrupt line if the command did not ask for
+//!     that, `single-source (Geartowns)`.
+//! 27. **Display controller registers.** The index has five bits. The
+//!     registers keep all 16 bits, `single-source (Geartowns)`. The high byte of
+//!     register `1Eh` is live: the display windows, the field and the syncs,
+//!     `official` \[1, section 7.2]. The syncs are those of the television
+//!     field, `single-source (Geartowns)`.
+//! 28. **Start and timing.** The controller does not make the television
+//!     field: a start joins the field that runs, `single-source (FMT)`. The
+//!     counters run on after a stop, which only blanks the picture. The line
+//!     length, the parity of the field length and the dot clock take effect at
+//!     the next field; the windows and the first half line at once.
+//!     `single-source (Geartowns)`. Bit 0 of the line length register counts
+//!     as one, `official`.
+//! 29. **24 and 31 kHz modes.** From a line rate of 23 600 Hz, two controller
+//!     lines pass in one television line, and the counters start 22 television
+//!     lines into the field. The horizontal window bits of register `1Eh` follow
+//!     the line that shows, which takes the whole television line, and the
+//!     window and field bits are zero until the counters start. The field bit
+//!     alternates only if the field has an odd number of half lines; below that
+//!     rate it always does.
+//!     `single-source (Geartowns)`, U-4704.
+//! 30. **Display windows.** A layer does not show in horizontal sync or after
+//!     the end of the line; the window bits of register `1Eh` follow the
+//!     programmed edges. `single-source (Geartowns)`.
+//! 31. **One-layer view.** The layer reads four bytes of page 0, then four of
+//!     page 1, `consensus` \[3]\[4]. A unit of the address registers is eight
+//!     bytes there and four in a two-layer mode, `official`.
+//! 32. **Fetch start.** A layer takes its start address and its fetch start
+//!     when its window opens: a later write waits for the next field. A write
+//!     compares the beam with the window as it is then programmed. The line
+//!     offset, the zoom and the field offset act at once.
+//!     `single-source (Geartowns)`.
+//! 33. **Rows.** The first pixel of a row is at the fetch start. One before the
+//!     window hides the pixels that pass before it opens, and one inside the
+//!     window leaves the clocks before it without the layer. The second field
+//!     of a picture adds the field offset. Without the carry bit, a row wraps
+//!     in its block of 256 units. `consensus` \[3]\[4].
+//! 34. **Output control.** Port `0448h` has two bits, and all four registers
+//!     read back. Register 0 selects the layers: with bit 4 set, `1` is 16
+//!     colours and `3` direct colour in the two bits of each layer; with bit 4
+//!     clear, `Ah` is 256 colours and `Fh` direct colour. Other values turn the
+//!     layer off. `single-source (Geartowns)`. Port `FDA0h` has bits 3 and 2 for
+//!     layer 0, 1 and 0 for layer 1; one of the two shows it, `consensus` \[3]\[4].
+//! 35. **Palette ports.** Bits 5 and 4 of output control register 1 select the
+//!     palette: `0` and `2` the 16 colours of layers 0 and 1, `1` and `3` the
+//!     256 colours. The low half of a component of the 16-colour palettes reads
+//!     as zero. The digital palette of the FM-R changes no picture; bit 7 of
+//!     port `044Ch` reports a write to it, until it is read.
+//!     `consensus` \[3]\[4].
+//! 36. **Priority.** Bit 0 of output control register 1 is the layer in front.
+//!     The layer behind has no transparent pixels, even where the one in front
+//!     is off, and nor has a one-layer mode: they show their colour.
+//!     `consensus` \[3]\[4].
+//! 37. **Write mask.** Two registers of 16 bits, behind port `0458h`, give one
+//!     mask bit for each bit of a 32-bit group; a zero keeps the bit in memory.
+//!     It covers writes through both linear windows, and all bits are ones at
+//!     power-on. `consensus` \[3]\[4].
+//! 38. **Video memory waits.** A read cycle holds the processor for 5.07 clocks
+//!     and a write cycle for 3.39; the later cycles of one read operand overlap
+//!     the first and take 3.28. Fitted to loops measured on a console,
+//!     `single-source (Geartowns)`.
+//! 39. **Lines of the picture.** A 15 kHz mode shows each line in both fields,
+//!     the second with the field offset. A 24 or 31 kHz mode shows every other
+//!     line of the controller in each field, `single-source (Geartowns)`; that
+//!     the field from the middle of a television line has the later ones is a
+//!     `choice`. In a high-rate mode with the dot clock of the 31 kHz modes, a
+//!     palette write shows 17 television lines below the beam,
+//!     `single-source (Geartowns)`, U-4704.
+//! 40. **CD reads.** The parameters are the first and the last frame, each as
+//!     minute, second and frame in decimal digits, counted from 150 frames
+//!     before the first sector. `02h` gives the 2048 bytes after the header,
+//!     `01h` the 2336 bytes after it, and `03h` the 2340 bytes from it on,
+//!     `consensus` \[3]\[4]. The answer `00` and the state comes even if bit 5
+//!     does not ask for it, then `22 02` for each sector and `06 02` at the
+//!     end, `single-source (Geartowns)`. Port `04C6h` starts the transfer of
+//!     the sector that is ready: bit 4 by DMA, bit 3 by the processor, and DMA
+//!     if both are set. The controller ends it after the last byte; a DMA count
+//!     that ends sooner drops the rest. Only DMA sets status bit 6, with its
+//!     own enable and clear. `single-source (Geartowns)`.
+//! 41. **CD buffer.** The pickup reads a sector each 1/75 s and stops when the
+//!     8 KiB buffer holds three whole ones. A place that gets free starts it
+//!     again, one sector time later. The next packet comes 1 ms after a
+//!     transfer or when its sector arrives. `single-source (Geartowns)`.
+//! 42. **End of a read.** `06 02` comes 0.8 ms after the packet of the last
+//!     sector, also if nobody took that sector. Its request then waits for the
+//!     end of the transfer, and the packet itself waits for a processor
+//!     transfer that has begun. A last transfer that ends sooner puts the
+//!     packet 1 ms after its own end. `single-source (Geartowns)`.
+//! 43. **CD errors.** A sector whose transfer does not start in 0.1 s is lost:
+//!     the queue is emptied and gets `21 0F`, and the read stops. The last
+//!     sector has no such limit. A read that starts after the last track gets
+//!     `21 80` after 2.65 s, and a sector that cannot be read or is audio after
+//!     two turns of the disc. One that starts before frame 150 gets no more
+//!     answer, and one without a disc gets `21 09`. `single-source (Geartowns)`.
+//! 44. **FM ports.** `04D8h` gives the live status and latches it. The other
+//!     three ports give the latch, for about 30 s, and then zero. A data write
+//!     makes the chip busy for 24 µs, quirk 45; an address write does not.
+//!     `single-source (FMT)`; the 30 s are `single-source (Geartowns)`.
+//! 45. **FM clock.** The chip runs at 8 MHz, so a sample lasts 144 clocks,
+//!     18 µs. It takes a write at the end of a slot of 0.75 µs: an address and
+//!     its data in the same slot would both see the data (`inferred`). Two port
+//!     writes of the processor are further apart. The busy flag shows
+//!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
+//!     a write can miss it, U-4739.
 //!
 //! # Known unknowns
 //!
+//! - U-4704: 24 and 31 kHz modes in the television field.
+//! - U-4705: exact dot clocks.
+//! - U-4710: high byte of a DMA address.
+//! - U-4708: seek, spin-up and rotation of the CD drive.
+//! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
 //! - U-4711: memory expansion.
 //! - U-4712: mirrors of the video memory views.
 //! - U-4713: ports `0487h`, `0488h`, `0494h` and `0496h`.
 //! - U-4714: extra hardware of the Car Marty.
 //! - U-4716: which mask ROM digests belong to good dumps.
 //! - U-4722: where the console shows the 20-dot font.
+//! - U-4738: half brightness in output control.
+//! - U-4739: a status read of the FM chip right after a data write.
 //!
 //! # References
 //!
@@ -136,14 +286,19 @@
 //! 2. `fmtowns-tests`, commit `248c37a0`: `disc1-cpu-board/t12_memory.c`,
 //!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
 //!    `disc5-pass-fail/c313_irq.c`,
-//!    `disc2-video/t21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
+//!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
-//!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`.
+//!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
+//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`, the text window of `video.cpp`, the
-//!    wave window of `audio.cpp`.
-//! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
+//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
+//!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
+//!    `audio/ym3438.cpp`, the wave window of `audio.cpp`.
+//! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
+//!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
+//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -162,11 +317,15 @@
 
 extern crate alloc;
 
+pub mod cd;
 pub mod clock;
+pub mod dma;
 pub mod firmware;
+pub mod fm;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
 pub mod port;
 pub mod system;
 pub mod timers;
+pub mod video;

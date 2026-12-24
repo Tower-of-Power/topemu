@@ -52,6 +52,7 @@ pub enum System {
     Jaguar,
     JaguarCd,
     Atari8Bit,
+    Gamecom,
 }
 
 pub struct SystemInfo {
@@ -79,7 +80,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 33] = [
+    pub const ROWS: [Self; 34] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -113,6 +114,7 @@ impl System {
         Self::NeoGeoCd,
         Self::NeoGeoPocket,
         Self::NeoGeoPocketColor,
+        Self::Gamecom,
     ];
 
     #[must_use]
@@ -315,12 +317,19 @@ impl System {
                 Color32::from_rgb(208, 120, 164),
                 "NGPC",
             ),
+            Self::Gamecom => info(
+                "tiger.gamecom",
+                "Tiger - Game.com",
+                "Game.com",
+                Color32::from_rgb(150, 172, 104),
+                "GCOM",
+            ),
         }
     }
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 31] = [
+    pub const CATALOG: [Self; 32] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
@@ -352,6 +361,7 @@ impl System {
         Self::NeoGeoCd,
         Self::NeoGeoPocket,
         Self::NeoGeoPocketColor,
+        Self::Gamecom,
     ];
 
     /// Maker group prefix from the library label (for example `"Sega"`).

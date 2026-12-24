@@ -849,6 +849,22 @@ impl Hotkey {
 
     fn enabled(self, model: &ShellModel<'_>, slot: SlotNumber) -> bool {
         let Some(game) = model.game else { return false };
+        if model.status.rejoining
+            && matches!(
+                self,
+                Self::TogglePause
+                    | Self::Continue
+                    | Self::AdvanceFrame
+                    | Self::StepInstruction
+                    | Self::RewindField
+                    | Self::LoadSlot
+                    | Self::SaveSlot
+                    | Self::Reset
+                    | Self::PocketPower
+            )
+        {
+            return false;
+        }
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
             Self::PocketPower => model.status.pocket(),
@@ -1222,7 +1238,7 @@ impl Shell {
             slot: self.slot,
             slots: game.slots,
             enabled,
-            load_states: !model.status.integrity,
+            load_states: !model.status.integrity && !model.status.rejoining,
         };
         let mut living_output = self.living_room.show_quick_menu(
             ui,

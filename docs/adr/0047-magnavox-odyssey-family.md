@@ -226,7 +226,8 @@ A board run without a characterised table is refused.
 
 ## Unverified and open questions
 
-- §§4–6 are not written in code, so none of it has been built or run.
+- §§3–5 are in code since ticket T9 (`top-machine-odyssey`), with tests. §6, the
+  picture, is not.
 - Nothing in the model has been compared with a real console.
 - Hardware questions: [U-4241](../unknowns/U-4241-odyssey-sync-pulse-shape.md),
   [U-4243](../unknowns/U-4243-odyssey-vertical-lock.md),

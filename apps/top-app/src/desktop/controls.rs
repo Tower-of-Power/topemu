@@ -290,6 +290,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::Atari8Bit => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Jaguar => Layout::Jaguar,
+        top_content::Family::Gamecom => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem

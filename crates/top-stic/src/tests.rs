@@ -375,11 +375,15 @@ fn draw(registers: &mut Registers, words: &[u16; 240]) -> Vec<[u8; WIDTH]> {
     };
     let mut frame = FrameState::COLD;
     let mut picture = vec![[0x55; WIDTH]; HEIGHT];
+    let mut next = 0;
     for (row, line) in (0u8..).zip(words.chunks_exact(20)) {
         frame.row = row;
         frame.row_buffer.copy_from_slice(line);
-        frame.draw_row(registers, graphics, &mut picture);
+        let drawn = frame.draw_row(registers, graphics, &mut picture);
+        assert_eq!(drawn.start, next, "every line once and in order");
+        next = drawn.end;
     }
+    assert_eq!(next, HEIGHT);
     assert!(picture.iter().flatten().all(|colour| *colour < 16));
     picture
 }
@@ -487,6 +491,15 @@ fn delays_move_everything_and_uncover_the_last_backdrop() {
     assert_eq!(picture[5][..3], [1; 3]);
     assert_eq!(picture[20][..4], [1, 1, 1, 2]);
     assert_eq!(picture[21][..4], [2; 4]);
+}
+
+#[test]
+fn every_vertical_delay_draws_every_line_once() {
+    for delay in 0..8 {
+        let mut registers = coloured();
+        registers.write(VERTICAL_DELAY, delay);
+        draw(&mut registers, &[0; 240]);
+    }
 }
 
 #[test]

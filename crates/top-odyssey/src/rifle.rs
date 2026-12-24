@@ -22,7 +22,7 @@
 //! 4. The rifle works only when the card links pin 24 to the supply.
 
 /// The rifle as fitted to the accessory socket.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Rifle {
     /// Plugged into the accessory socket.
     #[id(1)]

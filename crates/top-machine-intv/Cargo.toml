@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
 top-ay = { path = "../top-ay" }
+top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-cp1610 = { path = "../top-cp1610" }
 top-intv = { path = "../top-intv" }
@@ -22,4 +24,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-ay", "top-core", "top-cp1610", "top-intv", "top-stic"]
+deps = ["top-audio", "top-ay", "top-core", "top-cp1610", "top-intv", "top-stic"]

@@ -996,6 +996,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .into_iter()
         .any(|slot| key == slot.key()),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1076,6 +1077,8 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
         ),
+        Slot::GamecomInternal => ("Game.com internal ROM", "Needed to run Game.com games."),
+        Slot::GamecomSystem => ("Game.com system ROM", "Needed to run Game.com games."),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",

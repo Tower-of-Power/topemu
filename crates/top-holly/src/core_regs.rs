@@ -34,7 +34,9 @@
 //!    ignored. (official \[1], confidence medium)
 //! 5. `TA_LIST_INIT` bit 31 copies `TA_ISP_BASE` into `TA_ITP_CURRENT` and
 //!    `TA_NEXT_OPB_INIT` into `TA_NEXT_OPB`, and closes any open list.
-//!    (official \[1] §3.4.2, confidence high)
+//!    (official \[1] §3.4.2, confidence high) `TA_NEXT_OPB` counts 32-bit
+//!    words and starts one block lower with downward growth (`ta_bin.rs`,
+//!    quirk 10).
 //! 6. `FB_W_SOF1` and `FB_W_SOF2` bit 24 selects rendering into texture
 //!    memory (64-bit path) instead of the frame buffer (32-bit path).
 //!    (official \[1], confidence medium)

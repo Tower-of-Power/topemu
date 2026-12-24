@@ -667,7 +667,7 @@ impl DmaState {
             .unwrap_or(NO_CHANNEL)
     }
 
-    fn next_channel(&self) -> u8 {
+    fn winner_or_active(&self) -> u8 {
         if self.control & DISABLE != 0 || self.release {
             return NO_CHANNEL;
         }
@@ -688,12 +688,19 @@ impl DmaState {
         }
     }
 
+    /// Channel that the next [`Self::step`] serves, the source for a copy. A
+    /// board that extends the address by channel reads it before the step.
+    #[must_use]
+    pub fn next_channel(&self) -> Option<u8> {
+        Some(self.winner_or_active()).filter(|&channel| channel != NO_CHANNEL)
+    }
+
     /// Report whether the controller requests or retains the bus at this boundary.
     /// After a release, advance through the idle boundary with `step` before
     /// checking for a fresh request.
     #[must_use]
     pub fn bus_request(&self) -> bool {
-        self.next_channel() != NO_CHANNEL
+        self.winner_or_active() != NO_CHANNEL
     }
 
     fn finish_service(&mut self, channel: u8, copy: bool, cascade: bool) {
@@ -732,7 +739,7 @@ impl DmaState {
             return Step::Idle;
         }
 
-        let channel = self.next_channel();
+        let channel = self.winner_or_active();
         if channel == NO_CHANNEL {
             if self.active != NO_CHANNEL {
                 let cascade =

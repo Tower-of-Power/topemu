@@ -590,6 +590,7 @@ mod domain_tests {
             (23, DomainId::Dc),
             (24, DomainId::Cd32),
             (26, DomainId::Pippin),
+            (27, DomainId::Marty),
         ]) {
             let time = Time { domain, edge: 142 };
             let encoded = domain_tag(time.domain);
@@ -602,7 +603,7 @@ mod domain_tests {
         }
         assert_eq!(domain_tag(DomainId::Gamecom), 19);
         assert_eq!(domain_from_u8(19), Some(DomainId::Gamecom));
-        for tag in [21, 25].into_iter().chain(27..=255) {
+        for tag in [21, 25].into_iter().chain(28..=255) {
             assert_eq!(domain_from_u8(tag), None);
         }
     }
