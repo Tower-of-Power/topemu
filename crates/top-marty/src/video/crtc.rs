@@ -13,7 +13,7 @@ use top_state::{Pod, StateError};
 
 use super::field::Beam;
 use super::layer::{Format, Row, View};
-use crate::clock::{FIELD, LINE, Rate};
+use crate::clock::{FIELD, GRID_HZ, LINE, Rate};
 
 /// Width of horizontal sync.
 const HSW1: usize = 0x00;
@@ -106,6 +106,15 @@ impl Timing {
         self.rate().is_at_least(self.line as u64 * HIGH_LINE_RATE)
     }
 
+    /// Television lines that the picture stands above the counters.
+    const fn lead(self) -> u32 {
+        if self.high_rate() && self.clock == EARLY_CLOCK {
+            PALETTE_LEAD
+        } else {
+            0
+        }
+    }
+
     /// Half lines of the controller in one line of the picture.
     const fn step(self) -> u32 {
         if self.high_rate() { 4 } else { 2 }
@@ -143,6 +152,23 @@ pub struct Scan {
     pub line: u32,
     /// Clocks since the start of the line.
     pub clock: u32,
+}
+
+/// Most lines of the picture that start in a field.
+pub const FIELD_LINES: usize = (HIGH_LINE_RATE * FIELD).div_ceil(GRID_HZ) as usize + 1;
+/// Most dots of the lines that start in a field: a field of the fastest dot
+/// clock, and the end of the longest line.
+pub const FIELD_DOTS: usize = DOT_CLOCKS[0].periods(FIELD) as usize + (1 << 16);
+
+/// Where a line of the picture stands on the television.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Raster {
+    /// Lines since the start of the field.
+    pub line: u16,
+    /// Grid ticks since power-on at clock 0 of the line.
+    pub start: u64,
+    /// Grid ticks of a clock, rounded down.
+    pub dot: u64,
 }
 
 /// What a line of the picture shows, for [`Crtc::row`].
@@ -330,10 +356,55 @@ impl Crtc {
     pub fn palette_scan(&self, uptime: u64) -> Option<Scan> {
         let timing = self.timing?;
         let mut scan = self.scan(uptime)?;
-        if timing.high_rate() && timing.clock == EARLY_CLOCK {
-            scan.line += PALETTE_LEAD;
-        }
+        scan.line += timing.lead();
         Some(scan)
+    }
+
+    /// Where a line of the picture stands in the field that runs at `uptime`.
+    /// None if it does not start in that field.
+    ///
+    /// A 15 kHz line starts when the counters reach it. A line of a 24 or 31 kHz
+    /// mode takes a television line, and stands where a palette write shows
+    /// at the beam, see [`Self::palette_scan`]. `inferred`, U-4704.
+    #[must_use]
+    pub fn raster(&self, line: u32, uptime: u64) -> Option<Raster> {
+        let timing = self.timing?;
+        let first = u32::from(self.registers[VST1]);
+        let half_lines = u64::from(line.checked_mul(timing.step())?.checked_sub(first)?);
+        let length = u64::from(timing.line);
+        let (number, since, dot) = if timing.high_rate() {
+            let top = HIGH_RATE_START - u64::from(timing.lead()) * LINE;
+            let since = top + half_lines * (LINE / 4);
+            (since / LINE, since, LINE / length)
+        } else {
+            let since = timing.rate().ticks(half_lines * length / 2)?;
+            (half_lines / 2, since, timing.rate().period())
+        };
+        if since >= FIELD {
+            return None;
+        }
+        Some(Raster {
+            line: number as u16,
+            start: (uptime - uptime % FIELD).checked_add(since)?,
+            dot,
+        })
+    }
+
+    /// Whether a line of the running field has this clock. Without timing there
+    /// is clock 0 only.
+    #[must_use]
+    pub fn has_clock(&self, clock: u32) -> bool {
+        clock == 0 || self.timing.is_some_and(|timing| clock < timing.line)
+    }
+
+    /// Whether the two fields of a picture show different lines of it: always in
+    /// a 24 or 31 kHz mode, and with a field offset in a 15 kHz mode.
+    #[must_use]
+    pub fn interlaced(&self) -> bool {
+        self.timing.is_some_and(Timing::high_rate)
+            || [0, 1]
+                .into_iter()
+                .any(|layer| self.window(layer).is_some() && self.registers[FO0 + 4 * layer] != 0)
     }
 
     /// What a line of the picture shows. Lines count from half line 0. In a 24

@@ -140,7 +140,7 @@ pod_struct!(Tmu {
     2 => tstr: u32,
     3 => channels: [Channel; CHANNELS],
     4 => tcpr2: u32,
-    5 => phase: u32,
+    5 => phase: u32 => 0..PRESCALER_WRAP,
     6 => tclk: u32,
 });
 

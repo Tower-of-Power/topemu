@@ -32,7 +32,7 @@ impl Bench {
             self.converter.feed(
                 unit.try_into().expect("32 bytes"),
                 &mut self.regs,
-                &mut self.memory,
+                &mut self.memory[..],
                 &mut self.irq,
             );
         }

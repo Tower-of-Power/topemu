@@ -45,13 +45,19 @@
 //!    \[11] `agnus_spritedma.v:33`; \[10] `Agnus.cpp:856-885` ends it one line
 //!    earlier for NTSC, `U-4968`.)
 //!
-//! The light-pen latch (`LPENDIS`) is ticket A-21 and programmed totals are
-//! ticket A-4.
+//! 10. For programmed lines too short to reach colour clock 2, the model
+//!     advances the vertical counter at the horizontal wrap. At the maximum
+//!     representable total, the extra clock or line of a long period is
+//!     capped to the width of the corresponding counter. (`U-4981`.)
+//!
+//! The programmed registers are in [`crate::beam::BeamRegisters`].
+//! The light-pen latch is in [`crate::light_pen`].
 //!
 //! # Known unknowns
 //!
 //! - `U-4909`: the position the comparators and a register access see.
 //! - `U-4968`: the last line of vertical blank for NTSC.
+//! - `U-4981`: terminal counts at the limits of the programmed beam.
 //!
 //! References are numbered in the crate header.
 
@@ -108,6 +114,22 @@ impl Totals {
             last_line: if pal { 311 } else { 261 },
             alternate: !pal && beamcon0 & LOLDIS == 0,
             blank_end: if pal { 25 } else { 20 },
+        }
+    }
+
+    /// Last representable colour clock of the current line.
+    #[must_use]
+    pub const fn last_clock(self, long_line: bool) -> u8 {
+        self.last_clock.saturating_add(long_line as u8)
+    }
+
+    /// Last representable line of the current field.
+    #[must_use]
+    pub const fn last_line(self, long_field: bool) -> u16 {
+        if long_field && self.last_line < VERTICAL_MASK {
+            self.last_line + 1
+        } else {
+            self.last_line
         }
     }
 }
@@ -168,7 +190,7 @@ impl Counter {
             vertical: false,
             field: false,
         };
-        let last_clock = totals.last_clock.wrapping_add(self.long_line as u8);
+        let last_clock = totals.last_clock(self.long_line);
         if self.clock == last_clock {
             self.clock = 0;
             self.long_line = totals.alternate && !self.long_line;
@@ -176,9 +198,9 @@ impl Counter {
         } else {
             self.clock = self.clock.wrapping_add(1);
         }
-        if self.clock == LINE_CHANGE {
+        if self.clock == LINE_CHANGE || (edge.line && last_clock < LINE_CHANGE) {
             edge.vertical = true;
-            let long_end = totals.last_line + 1;
+            let long_end = totals.last_line(true);
             if self.line == long_end || (self.line == totals.last_line && !self.long_field) {
                 self.line = 0;
                 self.long_field ^= lace;
@@ -193,7 +215,7 @@ impl Counter {
     /// Where the current line is in vertical blank.
     #[must_use]
     pub const fn blank(&self, totals: Totals) -> Blank {
-        let last_line = totals.last_line + self.long_field as u16;
+        let last_line = totals.last_line(self.long_field);
         if self.line == totals.blank_end {
             Blank::Last
         } else if self.line < totals.blank_end || self.line == last_line {

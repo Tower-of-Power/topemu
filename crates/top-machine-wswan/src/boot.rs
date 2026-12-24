@@ -83,7 +83,6 @@ pub(crate) fn leave_board(board: &mut Board) {
     board.ports[usize::from(port::LCD_CONTROL)] = 0x01;
     if colour {
         board.system2 = SystemControl2(0x0A);
-        board.ram[usize::from(PALETTE_RAM)..].fill(0xFF);
     } else {
         for (index, value) in MONO_SHADES {
             board.ports[index] = value;
@@ -92,9 +91,23 @@ pub(crate) fn leave_board(board: &mut Board) {
     board.key_select = 0x40;
 
     let protect = footer.is_none_or(|footer| !footer.leaves_eeprom_unprotected());
-    board.eeprom.port = eeprom::Port::after_boot(protect);
+    leave_ram(board);
+    board.eeprom.latches.port = eeprom::Port::after_boot(protect);
     if let Some(footer) = footer {
-        remember_cartridge(board.model, footer, &mut board.eeprom.memory);
+        let memory = &mut board.eeprom.memory;
+        let stored = memory.update(0, memory.len(), |bytes| {
+            remember_cartridge(board.model, footer, bytes);
+        });
+        debug_assert!(stored);
+    }
+}
+
+/// The internal RAM, which was all zero.
+pub(crate) fn leave_ram(board: &mut Board) {
+    if board.model.is_colour() {
+        let palettes = usize::from(PALETTE_RAM);
+        let stored = board.ram.fill(palettes, board.ram.len() - palettes, 0xFF);
+        debug_assert!(stored);
     }
 }
 

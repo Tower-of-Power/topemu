@@ -7,6 +7,7 @@
 use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
 use top_holly::maple::{DELAY_UNIT_NS, Pattern, TIMEOUT_UNIT_NS};
+use top_state::Pod;
 use top_time::DcTimebase;
 
 use crate::maple::Exchange;
@@ -36,30 +37,47 @@ const G2_UNIT: u64 = 16 * 4 * BUS;
 /// (`choice`, U-5244).
 const G1_UNIT: u64 = 192 * BUS;
 
+/// More than any piece of work takes. The longest are 65,535 seconds until
+/// the drive goes to standby.
+const LONGEST_WORK: u64 = 0x1_0000 * SECOND;
+
 /// How far each part has got, and when it goes on. A `None` waits for
 /// nothing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Schedule {
     /// The tick of the last pixel clock.
+    #[id(1)]
     pub raster: u64,
     /// Bus clocks that the renderer has had.
+    #[id(2)]
     pub render: u64,
     /// Core, bus and module clocks that the modules of the processor have had.
+    #[id(3)]
     pub on_chip: [u64; 3],
     /// Cycles of the crystal that the clock of the sound chip has had.
+    #[id(4)]
     pub crystal: u64,
     /// End of the present sound sample.
+    #[id(5)]
     pub sample: u64,
+    #[id(6)]
     pub drive_wait: Option<u64>,
+    #[id(7)]
     pub drive_motion: Option<u64>,
     /// The channels of Holly's bus DMA.
+    #[id(8)]
     pub channels: [Option<u64>; CHANNELS],
+    #[id(9)]
     pub sort: Option<u64>,
     /// The DMA controller of the processor.
+    #[id(10)]
     pub dmac: Option<u64>,
+    #[id(11)]
     pub maple: Option<u64>,
+    #[id(12)]
     pub exchange: Exchange,
     /// Holly has a request for channel 2 of the processor under way.
+    #[id(13)]
     pub demanded: bool,
 }
 
@@ -80,6 +98,40 @@ impl Schedule {
             exchange: Exchange::None,
             demanded: false,
         }
+    }
+
+    /// Whether a machine that has done everything before the tick `cut` can
+    /// have this schedule.
+    pub fn is_valid(&self, cut: u64) -> bool {
+        let [core, bus, module] = self.on_chip;
+        let counted = [
+            Some(self.raster),
+            self.render.checked_mul(BUS),
+            core.checked_mul(CORE),
+            bus.checked_mul(BUS),
+            module.checked_mul(MODULE),
+        ];
+        let waiting = [
+            Some(self.sample),
+            self.drive_wait,
+            self.drive_motion,
+            self.sort,
+            self.dmac,
+            self.maple,
+        ];
+        let soon = cut..cut.saturating_add(LONGEST_WORK);
+        counted
+            .into_iter()
+            .all(|tick| tick.is_some_and(|tick| tick <= cut))
+            && self.crystal <= crystal_cycles(cut)
+            && self.sample % SAMPLE == 0
+            && self.sample <= cut.saturating_add(SAMPLE)
+            && self.maple.is_some() == (self.exchange != Exchange::None)
+            && waiting
+                .into_iter()
+                .chain(self.channels)
+                .flatten()
+                .all(|tick| soon.contains(&tick))
     }
 
     /// Forgets the work of the board and keeps the clocks.

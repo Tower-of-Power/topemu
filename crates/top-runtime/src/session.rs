@@ -631,6 +631,25 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The declared save media (ADR-0070 §2.10). A family with a list answers
+    /// here, and has none of the methods for single stores.
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        None
+    }
+
+    /// The files of [`Self::saves`]. The driver takes them once, after the
+    /// start. `None` for a session without a folder of saves and a sealed one.
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        None
+    }
+
+    /// The clock part that goes beside the memory of a medium, for the host's
+    /// time in seconds since 1970. `None` leaves the file as it is (ADR-0070
+    /// C3).
+    fn save_clock(&mut self, _id: top_host_api::SaveId, _utc: u64) -> Option<Vec<u8>> {
+        None
+    }
+
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
         None
     }
@@ -2799,6 +2818,44 @@ impl RuntimeSession for top_session::IntvSession {
 
     fn state_hash(&mut self) -> Result<u64, StateError> {
         top_session::IntvSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::ChannelFSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::ChannelFSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::ChannelFSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::ChannelFSession::state_hash(self)
     }
 
     fn active_lines(&self) -> Option<u32> {
