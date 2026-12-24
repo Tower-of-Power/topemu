@@ -1,7 +1,7 @@
 ---
 system: n64
 component: PIF joybus frame
-question: "What does the PIF do with a joybus frame whose transmit and receive lengths run past the end of PIF RAM?"
+question: "Does a joybus frame end at byte 63 or byte 64 of PIF RAM, and what does the PIF do with a length byte that holds only a flag?"
 impact: low
 impact_note: "only malformed frames; test ROMs may probe it"
 filed_from: "[Joybus specification](../../crates/top-joybus/src/lib.rs) (family plan, ticket S0-JOY)"
@@ -11,19 +11,22 @@ filed_from: "[Joybus specification](../../crates/top-joybus/src/lib.rs) (family 
 
 ## What is known
 
-A frame is a sequence of transfers, each with a transmit length, a receive
-length, the bytes to send and room for the answer, inside the first 63 bytes
-of PIF RAM. The documentation read while the skeleton was written describes
-well-formed frames only.
+The N64brew wiki page *PIF-NUS* (read 2026-12-24, community documentation,
+which cites a disassembly of the PIF firmware) says that a transfer that does
+not fully fit in PIF RAM is ignored and ends the parsing. It gives `0x01` to
+`0x3F` as the valid transmit lengths, with the upper two bits ignored while
+parsing. Two details stay open:
+
+- whether the last byte, which is the command byte, counts as room for a
+  transfer;
+- what a transmit length of `0x40`, `0x80` or `0xC0` does. These are not
+  escape codes, and their length field is zero.
 
 ## Current code path
 
-`top_joybus::parse` stops at the first transfer whose bytes would pass the
-end of the frame area and reports the transfers before it. This is not
-asserted as hardware behaviour.
+`top_joybus::parse` ends the frame area before the command byte and treats
+those three values as a transfer that sends no bytes.
 
 ## How to settle
 
-Ticket R-SPEC-PIF re-reads the PIF documentation. If it is silent, the
-reference emulator's behaviour is taken through a research thread and a
-hardware test is proposed.
+The disassembly the page cites answers both. Ticket R-SPEC-PIF reads it.

@@ -3698,6 +3698,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-joybus"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-jrisc"
 version = "0.1.0"
 dependencies = [
