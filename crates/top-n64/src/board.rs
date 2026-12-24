@@ -14,9 +14,8 @@
 //!    processor takes its part; the cartridge bus gives the wrong word for
 //!    some addresses, see [`Pi::read_bus`]. A write stores the whole word on the bus,
 //!    and of a 64-bit store the upper half.
-//! 4. A request that no device answers stops the processor for good: only a
-//!    power cycle helps. See [`crate::map::Region::answers`]. [`Board::stopped`]
-//!    then holds, and the machine must not run the processor any more.
+//! 4. A request that no device answers stops the processor for good, see
+//!    [`crate::map::ANSWERS`] and [`Stop`].
 //! 5. A processor clock count comes with each access as far as it is known:
 //!    5 clocks for a register of the companion chip and 2 for one of the
 //!    MIPS interface, as the page says "5-6" and "about 2" (`doc-verified`
@@ -34,10 +33,11 @@ use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
 use top_rdp::{Dp, Opcode, Pipeline};
 use top_rsp::{Core, Interface, Memory, Sp, Step, Timing};
+use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
 
 use crate::ai::Ai;
-use crate::map::{PIF_RAM_BYTES, Region, decode, sp_memory_offset};
+use crate::map::{PIF_RAM_BYTES, Region, Request, decode, sp_memory_offset};
 use crate::mi::{Interrupt, Mi, Source};
 use crate::pi::{CartridgeBus, Pi};
 use crate::ram::Ram;
@@ -80,6 +80,38 @@ pub struct DisplayProcessor {
     pub pipeline: Pipeline,
 }
 
+/// The request that stopped the processor.
+///
+/// The processor waits for an answer that never comes, so its instruction
+/// does not end. The rest of the console goes on: the machine gives the
+/// processor no more steps and keeps the time of the other units, so the
+/// picture stands still and each field still ends.
+///
+/// Only power helps ("requiring a hard reset", `doc-verified` \[1], *Memory
+/// map*). The reset button gives the processor an interrupt that cannot be
+/// masked and resets nothing else (`doc-verified` \[6]); the processor takes
+/// that between two instructions, so the button does not help (`derived`).
+/// The machine therefore keeps this through a reset.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Stop {
+    /// Address of the instruction, as the machine gave it in
+    /// [`ProcessorBus::program_counter`].
+    pub program_counter: u64,
+    pub address: u32,
+    /// The [`Request`], or 0 while the processor runs.
+    pub request: u8,
+}
+
+impl Stop {
+    /// What the processor asked for, or `None` while it runs.
+    #[must_use]
+    pub const fn request(&self) -> Option<Request> {
+        Request::from_saved(self.request)
+    }
+}
+
+pod_struct!(Stop { 1 => program_counter: u64, 2 => address: u32, 3 => request: u8 });
+
 /// Every device of the console except the processor and what is plugged in.
 #[derive(Clone, Debug)]
 pub struct Board {
@@ -92,8 +124,7 @@ pub struct Board {
     pub signal: SignalProcessor,
     pub display: DisplayProcessor,
     pub pif_ram: [u8; PIF_RAM_BYTES],
-    /// The processor waits for an answer that never comes (rule 4).
-    pub stopped: bool,
+    pub stop: Stop,
 }
 
 /// What the machine plugs into the board for a run of the processor.
@@ -106,6 +137,9 @@ pub struct ProcessorBus<'a, C> {
     /// RCP cycles until the processor write on the cartridge bus is over and
     /// [`Pi::finish_write`] is due. Set by such a write; the machine takes it.
     pub cartridge_write: Option<u32>,
+    /// Address of the instruction that runs. The machine sets it before each
+    /// step; [`Stop`] keeps it.
+    pub program_counter: u64,
     /// Processor clocks of the last request.
     clocks: u32,
 }
@@ -179,8 +213,14 @@ impl Board {
             signal: SignalProcessor::default(),
             display: DisplayProcessor::default(),
             pif_ram: [0; PIF_RAM_BYTES],
-            stopped: false,
+            stop: Stop::default(),
         }
+    }
+
+    /// Whether the processor waits for an answer that never comes (rule 4).
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.stop.request != 0
     }
 
     /// Whether the signal processor core runs.
@@ -306,20 +346,28 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             cartridge,
             boot_rom,
             cartridge_write: None,
+            program_counter: 0,
             clocks: 0,
         }
     }
 
     /// The device of a request, or `None` when the processor stops there.
-    fn select(&mut self, address: u32, cached: bool, wide_read: bool) -> Option<Region> {
+    fn select(&mut self, address: u32, request: Request) -> Option<Region> {
         let region = decode(address);
         self.clocks = match region {
             Region::Rdram | Region::RdramRegisters | Region::PifRom | Region::PifRam => 0,
             Region::Mi => MI_CLOCKS,
             _ => REGISTER_CLOCKS,
         };
-        if self.board.stopped || !region.answers(cached, wide_read) {
-            self.board.stopped = true;
+        if self.board.stopped() {
+            return None;
+        }
+        if !region.answers(request) {
+            self.board.stop = Stop {
+                program_counter: self.program_counter,
+                address,
+                request: request as u8,
+            };
             return None;
         }
         Some(region)
@@ -391,7 +439,12 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
 
 impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
     fn read(&mut self, physical: u32, bytes: u32) -> u64 {
-        let Some(region) = self.select(physical, false, bytes == 8) else {
+        let request = if bytes == 8 {
+            Request::WideRead
+        } else {
+            Request::Read
+        };
+        let Some(region) = self.select(physical, request) else {
             return 0;
         };
         if region == Region::Rdram {
@@ -408,7 +461,7 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
     }
 
     fn write(&mut self, physical: u32, bytes: u32, value: u64) {
-        let Some(region) = self.select(physical, false, false) else {
+        let Some(region) = self.select(physical, Request::Write) else {
             return;
         };
         if region == Region::Rdram {
@@ -427,7 +480,7 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
     }
 
     fn read_line(&mut self, physical: u32, line: &mut [u64]) {
-        if self.select(physical, true, true).is_none() {
+        if self.select(physical, Request::LineRead).is_none() {
             line.fill(0);
             return;
         }
@@ -438,7 +491,7 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
     }
 
     fn write_line(&mut self, physical: u32, line: &[u64]) {
-        if self.select(physical, true, false).is_none() {
+        if self.select(physical, Request::LineWrite).is_none() {
             return;
         }
         let board = &mut *self.board;

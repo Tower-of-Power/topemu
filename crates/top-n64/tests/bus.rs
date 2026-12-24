@@ -3,11 +3,13 @@
 //! from n64-systemtest.
 
 use top_n64::board::{Board, ProcessorBus};
-use top_n64::mi::{Source, mode};
+use top_n64::map::Request;
+use top_n64::mi::{Interrupt, Source, mode};
 use top_n64::pi::{CartridgeBus, status};
 use top_n64::ram::Ram;
 use top_n64::si::Activity;
 use top_rdp::Opcode;
+use top_state::{Pod, Put};
 use top_vr4300::{Access, Bus, Cpu, Step};
 
 /// A cartridge with the data of `cart_memory/mod.rs`.
@@ -27,6 +29,15 @@ impl CartridgeBus for Cartridge {
 
     fn write(&mut self, address: u32, value: u16) {
         self.writes.push((address, value));
+    }
+}
+
+/// The bytes of a saved layout.
+struct Saved(Vec<u8>);
+
+impl Put for Saved {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 
@@ -133,7 +144,7 @@ fn a_cartridge_write_holds_its_bus() {
 
 #[test]
 fn requests_without_an_answer_stop_the_processor() {
-    let stops = |body: fn(&mut ProcessorBus<'_, Cartridge>)| with_bus(body).stopped;
+    let stops = |body: fn(&mut ProcessorBus<'_, Cartridge>)| with_bus(body).stopped();
     assert!(stops(|bus| {
         bus.read(0x8000_0000, 4);
     }));
@@ -148,15 +159,46 @@ fn requests_without_an_answer_stop_the_processor() {
         bus.read_line(0, &mut [0; 4]);
         bus.read(0x100, 8);
     }));
-    // Nothing gets through any more.
-    with_bus(|bus| {
+}
+
+#[test]
+fn a_stop_keeps_its_cause_and_the_rest_goes_on() {
+    let mut board = with_bus(|bus| {
         bus.write(0, 4, 0x55);
+        bus.program_counter = 0xffff_ffff_8000_1000;
         bus.read(0x8000_0000, 4);
+        // The processor does not get through any more, and the first cause
+        // stays.
+        bus.program_counter = 0;
         bus.write(4, 4, 0x55);
-        assert_eq!(bus.read(0, 4), 0);
-        bus.board.stopped = false;
-        assert_eq!(bus.read(0, 8), 0x55_0000_0000);
+        assert_eq!(bus.read(DATA_MEMORY, 8), 0);
+        bus.write(0x0404_0004, 4, 0);
     });
+    assert_eq!(board.stop.program_counter, 0xffff_ffff_8000_1000);
+    assert_eq!(board.stop.address, 0x8000_0000);
+    assert_eq!(board.stop.request(), Some(Request::Read));
+    let mut word = [0; 8];
+    Ram::read(&mut board.ram, 0, &mut word);
+    assert_eq!(word, [0, 0, 0, 0x55, 0, 0, 0, 0]);
+
+    // A saved state keeps the stop.
+    let mut saved = Saved(Vec::new());
+    board.stop.put(&mut saved);
+    let mut loaded = Board::new(false);
+    loaded
+        .stop
+        .get(&mut saved.0.as_slice())
+        .expect("the bytes just written");
+    assert_eq!(loaded.stop, board.stop);
+    assert!(loaded.stopped());
+
+    // The other units still work.
+    board.vi.write(0, 2);
+    board.vi.write(6, 525);
+    board.vi.write(3, 2);
+    assert_eq!(board.vi.next_line(), Interrupt::Raise);
+    board.signal.interface.write(3, 7);
+    assert!(!board.transfer_signal());
 }
 
 #[test]

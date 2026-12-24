@@ -59,7 +59,7 @@
 //! of \[5] and against \[10]. The gaps, `0x040C_0000` to `0x040F_FFFF`,
 //! `0x0490_0000` to `0x04FF_FFFF` and everything from `0x8000_0000` on, have
 //! no device: an access there stops the processor for good, see
-//! [`map::Region::answers`].
+//! [`map::ANSWERS`].
 //!
 //! # Behaviour and quirks
 //!
@@ -92,6 +92,7 @@
 //! - U-5158: serial interface 4-byte transfers and address after a transfer.
 //! - U-5159: limit of the module current, and words read without a module.
 //! - U-5160: ninth bits after writes by the processor and the transfers.
+//! - U-5161: writes above `0x8000_0000`.
 //! - U-5165: peripheral interface transfers towards the cartridge bus.
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
