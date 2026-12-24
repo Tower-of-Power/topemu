@@ -99,6 +99,7 @@ members = [
     "crates/top-gtia",
     "crates/top-pia",
     "crates/top-pokey",
+    "crates/top-paula",
     "crates/top-arm",
     "crates/top-v810",
     "crates/top-psx",
