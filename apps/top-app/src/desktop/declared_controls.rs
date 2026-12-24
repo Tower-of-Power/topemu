@@ -241,6 +241,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .iter()
             .find(|(family, _)| family.system() == system)
             .map(|(_, family)| family.ports())
+            .filter(|ports| !ports.is_empty())
     }
 
     /// The running game is of a family that declares its ports. A hosted core
@@ -248,10 +249,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn declared_game(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             game.hosted.is_none()
-                && self
-                    .families
-                    .iter()
-                    .any(|(family, _)| *family == game.hardware_family)
+                && self.families.iter().any(|(family, runtime)| {
+                    *family == game.hardware_family && !runtime.ports().is_empty()
+                })
         })
     }
 

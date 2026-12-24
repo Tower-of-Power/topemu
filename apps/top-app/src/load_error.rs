@@ -12,7 +12,7 @@ use std::{
 use top_content::identify;
 use top_content::{Family, FamilyError, Foreign, MediumId, MediumScheme};
 use top_i18n::{LocaleSnapshot, t};
-use top_runtime::{attachment::Missing, content::family_label};
+use top_runtime::{attachment::Missing, content::family_label, start::StartError};
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 
 use crate::attached::{Slot, slots};
@@ -34,6 +34,34 @@ pub(crate) enum A8FirmwareProblem {
     Unusable(top_runtime::firmware::Slot, String),
 }
 
+/// Why a declared family does not start its content.
+#[derive(Debug)]
+pub(crate) struct FamilyProblem {
+    family: Family,
+    error: StartError,
+}
+
+impl FamilyProblem {
+    /// The slot that the console the player chose does not have.
+    fn no_slot(&self) -> Option<&'static Slot> {
+        let StartError::NoSlot { role } = &self.error else {
+            return None;
+        };
+        let mut slots = slots(Some(self.family)).iter();
+        slots.find(|slot| slot.role == role)
+    }
+}
+
+/// Two are the same when they say the same: the error of a family has no type
+/// here to compare.
+impl PartialEq for FamilyProblem {
+    fn eq(&self, other: &Self) -> bool {
+        self.family == other.family && self.error.to_string() == other.error.to_string()
+    }
+}
+
+impl Eq for FamilyProblem {}
+
 /// What went wrong, with the facts its message names (UX-B3). The dialog
 /// formats a typed kind in the interface language on every pass, so a
 /// language switch reaches an open dialog. A kind that carries no message of
@@ -52,15 +80,13 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
-    GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
-    GamecomCartridge(top_session::gamecom::CartridgeError),
+    /// What a declared family refuses. `crate::family` has its words.
+    Family(FamilyProblem),
     /// Media the player attached to the game, with the slot of each, that are
     /// neither where they were nor in the library (ADR-0066 rule B7).
     AttachedMissing(Vec<(&'static Slot, MediumId)>),
     /// The setting of this slot does not say which medium it is.
     AttachedUnreadable(&'static Slot),
-    /// The console the player chose does not have this slot.
-    GamecomNoSlot(&'static Slot),
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
@@ -215,7 +241,7 @@ fn keyed(locale: &LocaleSnapshot, id: &str, english: &str) -> String {
 }
 
 /// A BIOS slot's name, as the BIOS page names it.
-fn slot_name(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
+pub(crate) fn slot_name(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
     let id = format!(
         "settings-bios-slot-{}",
         top_ui::settings::option_text::id_part(slot.key())
@@ -274,14 +300,12 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
-            Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
-            Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
+            Self::Family(FamilyProblem { family, error }) => {
+                return crate::family::of(*family).problem(error, locale);
+            }
             Self::AttachedMissing(media) => attached_missing_text(locale, media),
             Self::AttachedUnreadable(slot) => {
                 t!(locale => "error-attached-unreadable", slot = locale.t(slot.label))
-            }
-            Self::GamecomNoSlot(slot) => {
-                t!(locale => "error-gamecom-no-slot", slot = locale.t(slot.label))
             }
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
@@ -474,40 +498,6 @@ fn lynx_firmware_text(
             locale => "error-lynx-firmware-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
-        ),
-    }
-}
-
-fn gamecom_firmware_text(
-    locale: &LocaleSnapshot,
-    error: &top_runtime::launch::gamecom::FirmwareError,
-) -> String {
-    use top_runtime::launch::gamecom::FirmwareError;
-    let name = |slot, image: &top_session::gamecom::Firmware| {
-        let slot = slot_name(locale, slot);
-        t!(
-            locale => "error-gamecom-firmware-image",
-            slot = slot.as_str(),
-            size = image.len.to_string(),
-            sha1 = image.sha1
-        )
-    };
-    match error {
-        FirmwareError::Missing(images) => {
-            let names: Vec<_> = images
-                .iter()
-                .map(|(slot, image)| name(*slot, image))
-                .collect();
-            t!(locale => "error-gamecom-firmware-missing", images = names.join("; "))
-        }
-        FirmwareError::Unusable {
-            slot,
-            image,
-            detail,
-        } => t!(
-            locale => "error-gamecom-firmware-unusable",
-            image = name(*slot, image),
-            detail = detail.as_str()
         ),
     }
 }
@@ -1017,21 +1007,21 @@ impl Problem {
         }
     }
 
-    pub(crate) fn gamecom_firmware(error: top_runtime::launch::gamecom::FirmwareError) -> Self {
-        let detail = error.to_string();
+    pub(crate) fn family(family: Family, error: StartError) -> Self {
+        let firmware = matches!(error, StartError::Firmware(_));
+        let detail = match &error {
+            StartError::Content(error) => format!("{} cartridge: {error:?}", family.label()),
+            error => error.to_string(),
+        };
         Self {
-            firmware: true,
-            firmware_system: Some(top_ui::game_list::System::Gamecom),
-            ..Self::typed(ProblemKind::GamecomFirmware(error), "", detail)
+            firmware,
+            firmware_system: firmware.then(|| family.system()),
+            ..Self::typed(
+                ProblemKind::Family(FamilyProblem { family, error }),
+                detail.clone(),
+                detail,
+            )
         }
-    }
-
-    pub(crate) fn gamecom_cartridge(error: top_session::gamecom::CartridgeError) -> Self {
-        Self::typed(
-            ProblemKind::GamecomCartridge(error),
-            "",
-            format!("Game.com cartridge: {error:?}"),
-        )
     }
 
     /// A game does not start without the media the player attached to it: it
@@ -1051,17 +1041,13 @@ impl Problem {
         Self::typed(ProblemKind::AttachedUnreadable(slot), "", detail)
     }
 
-    pub(crate) fn gamecom_no_slot(slot: &'static Slot) -> Self {
-        let detail = format!("The console has no slot {}", slot.role);
-        Self::typed(ProblemKind::GamecomNoSlot(slot), "", detail)
-    }
-
     /// The slots that keep the game from starting. Without their media it can
     /// start.
     pub(crate) fn attached_slots(&self) -> Vec<&'static Slot> {
         match &self.kind {
             ProblemKind::AttachedMissing(media) => media.iter().map(|(slot, _)| *slot).collect(),
-            ProblemKind::AttachedUnreadable(slot) | ProblemKind::GamecomNoSlot(slot) => vec![*slot],
+            ProblemKind::AttachedUnreadable(slot) => vec![*slot],
+            ProblemKind::Family(problem) => problem.no_slot().into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -1069,7 +1055,7 @@ impl Problem {
     /// Whether another file in the slot can help. A console without the slot
     /// takes none.
     pub(crate) fn attached_file_helps(&self) -> bool {
-        !matches!(self.kind, ProblemKind::GamecomNoSlot(_))
+        !matches!(&self.kind, ProblemKind::Family(problem) if problem.no_slot().is_some())
     }
 
     pub(crate) fn odyssey2_firmware(
@@ -1295,7 +1281,9 @@ impl Problem {
             ProblemKind::MissingFile => "missing_file".into(),
             ProblemKind::AttachedMissing(_) => "attached_missing".into(),
             ProblemKind::AttachedUnreadable(_) => "attached_unreadable".into(),
-            ProblemKind::GamecomNoSlot(_) => "gamecom_no_slot".into(),
+            ProblemKind::Family(problem) if problem.no_slot().is_some() => {
+                format!("{}_no_slot", problem.family.key())
+            }
             ProblemKind::NotInLibrary => "not_in_library".into(),
             ProblemKind::QueueFailed => "queue_failed".into(),
             ProblemKind::WorkerStopped => "worker_stopped".into(),
@@ -2255,6 +2243,12 @@ pub(crate) mod tests {
     #[test]
     fn typed_kinds_have_source_messages() {
         let source = LocaleSnapshot::source();
+        let gamecom = |error| {
+            ProblemKind::Family(FamilyProblem {
+                family: Family::Gamecom,
+                error,
+            })
+        };
         for kind in [
             ProblemKind::A5200Firmware(A5200FirmwareProblem::Missing),
             ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
@@ -2273,11 +2267,17 @@ pub(crate) mod tests {
             ProblemKind::ColecoCartridge(
                 top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },
             ),
-            ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
+            gamecom(StartError::Content(Box::new(
+                top_session::GamecomBootError::Cartridge(
+                    top_session::gamecom::CartridgeError::Empty,
+                ),
+            ))),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::VbCartridge(1025),
-            ProblemKind::AttachedUnreadable(&crate::launch::gamecom::SLOTS[0]),
-            ProblemKind::GamecomNoSlot(&crate::launch::gamecom::SLOTS[0]),
+            ProblemKind::AttachedUnreadable(&slots(Some(Family::Gamecom))[0]),
+            gamecom(StartError::NoSlot {
+                role: "cartridge.2".into(),
+            }),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),

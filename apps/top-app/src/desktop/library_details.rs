@@ -220,9 +220,6 @@ pub(super) fn save_files(
             Some(crate::launch::gb::save_files(folders, config, key))
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
-        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
-            folders, config, key, source,
-        )),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
         Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
@@ -243,7 +240,9 @@ pub(super) fn save_files(
             | Family::NeoGeoPocket
             | Family::NeoGeoPocketColor,
         ) => folders.library_save_files(config, key),
-        Some(family) => Some(crate::launch::own_save_files(folders, config, family, key)),
+        Some(family) => Some(crate::launch::family::library_files(
+            folders, config, family, key, source,
+        )),
     }
 }
 

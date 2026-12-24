@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What a declared family tells the desktop without a session (ADR-0064 §2.5).
+//! What a declared family tells a host, and how it starts (ADR-0064 §2.5).
+//!
+//! One file for each family holds its answers, its start, and what the core
+//! thread needs from its session. `crate::start` has the types of a start.
 //!
 //! The mapping page for all games reads [`FamilyRuntime::ports`], because no
 //! session is open there to ask (ADR-0065 §11, ADR-0067 K9). The page of saves
@@ -14,32 +17,47 @@
 //! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
 //!    page then shows its declared controls.
 //! 4. A family with save media calls [`check_saves`] on its list in a test.
+//! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
+//!    host. The older ones here are still started by the desktop itself.
 
-use std::{collections::BTreeSet, ptr};
+use std::{collections::BTreeSet, io, ptr};
 
 use top_content::Family;
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl,
+    DeviceControls, DeviceKeys, DevicePath, OptionDef, PortSet, SaveDecl,
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::save_names;
+use crate::{
+    save_names,
+    start::{FamilyStart, Medium, StartError, StartRequest},
+};
 
 mod channelf;
 mod coleco;
+mod gamecom;
 mod intv;
 mod vb;
 
-/// The families that answer here. The others keep the mapping page they have.
+/// The families that answer here.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
+    (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 
+/// The answers of a family, if it has any.
+#[must_use]
+pub fn of(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    let row = FAMILIES.iter().find(|(row, _)| *row == family);
+    row.map(|(_, runtime)| *runtime)
+}
+
 pub trait FamilyRuntime: Sync {
-    /// The devices each port takes, the console's own controls included.
+    /// The devices each port takes, the console's own controls included. An
+    /// empty list is a family with a mapping page from before this trait.
     fn ports(&self) -> &'static [PortDecl];
 
     /// Every save medium that its machines can have, one row for each physical
@@ -47,6 +65,29 @@ pub trait FamilyRuntime: Sync {
     /// of one role has a file name of its own form, so a new row goes behind.
     fn saves(&self) -> &'static [SaveDecl] {
         &[]
+    }
+
+    /// Settings of the family, in English and without a page.
+    fn options(&self) -> Vec<OptionDef> {
+        Vec::new()
+    }
+
+    /// Whether a medium can go in the place `role` of some model. It reads the
+    /// medium alone, so a host can ask before it starts anything.
+    ///
+    /// # Errors
+    /// Says what is wrong with the medium.
+    fn check_medium(&self, _role: &str, _medium: &Medium) -> Result<(), StartError> {
+        Ok(())
+    }
+
+    /// Read the settings, the firmware and the content, and check them. Starts
+    /// nothing.
+    ///
+    /// # Errors
+    /// Says what keeps the content from starting.
+    fn prepare(&self, _start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
+        Err(StartError::Start(io::ErrorKind::Unsupported.into()))
     }
 }
 

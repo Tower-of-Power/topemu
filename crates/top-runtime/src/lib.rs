@@ -54,6 +54,7 @@ pub mod save_names;
 mod session;
 pub use session::Inspected;
 pub mod snes;
+pub mod start;
 pub mod tdo;
 pub mod thread_priority;
 mod video;
@@ -64,7 +65,7 @@ pub use audio::{
     AudioBand, AudioBufferTarget, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput,
     AudioStatus, AudioTargetFallback, Balance, MasterVolume, NullAudioDevice, SeatMix, StereoFrame,
 };
-pub use clock::{Clock, MonotonicClock};
+pub use clock::{BoxClock, Clock, MonotonicClock};
 pub use content::{PceLaunchOptions, PceLiveOptions, PreparedPce};
 pub use events::EventReceiver;
 pub use io_worker::{

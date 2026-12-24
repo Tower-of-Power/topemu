@@ -847,7 +847,7 @@ The guardian answered on 2026-12-24.
   check of a cartridge file, the refusal as data and the stem. The host gives the
   search its candidates.
 - Step 7 is built. The Game.com is the first user: its slots are in
-  `apps/top-app/src/launch/gamecom.rs`, and what any slot needs is in
+  `apps/top-app/src/family/gamecom.rs`, and what any slot needs is in
   `apps/top-app/src/attached.rs` and `apps/top-app/src/desktop/attached.rs`. A
   start reads the place in the hint. Only a start that fails there looks in the
   library: files with the digest, and files of the same size whose hash is not

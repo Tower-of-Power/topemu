@@ -74,7 +74,7 @@ pub trait RuntimeRewind {
 }
 
 /// For a session without an integrity gate.
-const fn no_integrity_gate<T>(_: &T) -> bool {
+pub(crate) const fn no_integrity_gate<T>(_: &T) -> bool {
     false
 }
 
@@ -108,6 +108,8 @@ macro_rules! runtime_rewind {
         }
     };
 }
+pub(crate) use runtime_rewind;
+
 runtime_rewind!(
     top_session::TdoSession,
     top_session::TdoSession::integrity_mode
@@ -120,7 +122,6 @@ runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
-runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
 runtime_rewind!(top_session::OdysseySession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
@@ -2716,52 +2717,6 @@ impl RuntimeRewind for top_session::LynxSession {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::LynxSession::rewind(self, fields)
-    }
-}
-
-impl RuntimeSession for top_session::GamecomSession {
-    fn core(&mut self) -> &mut dyn CoreSession {
-        self
-    }
-
-    fn cut(&self) -> Time {
-        top_session::GamecomSession::cut(self)
-    }
-
-    fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::GamecomSession::ticks_per_second()
-    }
-
-    fn slot_ready(&self) -> bool {
-        top_session::GamecomSession::slot_ready(self)
-    }
-
-    fn pause_handle(&mut self) -> Option<PauseHandle> {
-        Some(top_session::GamecomSession::pause_handle(self))
-    }
-
-    fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
-    }
-
-    fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
-    }
-
-    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
-        Some(top_session::GamecomSession::gun_geometry())
-    }
-
-    fn contact_pointer(&self) -> bool {
-        true
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        Some(self.retained_picture())
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
     }
 }
 

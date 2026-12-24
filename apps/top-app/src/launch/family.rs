@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Starting a cartridge of a declared family (ADR-0064 §2.5). The family's own
+//! part is in `top_runtime::family`, and its words are in `crate::family`.
+
+use std::{io, path::Path};
+
+use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
+use top_runtime::{
+    attachment::{Change, Placed, image_medium, read_image, slot_stem},
+    config::Config,
+    family::FamilyRuntime,
+    start::{Content, FamilyStart, Medium, StartError, StartRequest},
+};
+use top_ui::settings::DataFolder;
+
+use super::{BoardStatus, Launch, Refusal, Staged, own_save_files, state_files};
+use crate::{
+    attached,
+    folders::{Folders, GameFiles},
+    load_error::{self, Problem},
+};
+
+/// The role of the game's own cartridge.
+const FIRST: &str = "cartridge";
+
+/// The cartridge and what the player attached to it, read and checked.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+fn content(
+    config: &Config,
+    key: &str,
+    family: Family,
+    runtime: &dyn FamilyRuntime,
+    bytes: &[u8],
+) -> Result<Content, Problem> {
+    let first = Medium::Bytes(bytes.into());
+    // Before a second medium is looked for: without the first there is no game.
+    runtime
+        .check_medium(FIRST, &first)
+        .map_err(|error| Problem::family(family, error))?;
+    let attached = attached::read(config, key, family)?
+        .into_iter()
+        .map(|found| (found.medium, Medium::Bytes(found.payload.into())));
+    let media = [(image_medium(FIRST, bytes), first)];
+    Ok(Content::new(
+        profile(family),
+        media.into_iter().chain(attached),
+    ))
+}
+
+fn profile(family: Family) -> Profile {
+    Profile::from_key(family.system().info().key).expect("a system of the library")
+}
+
+/// Stage a cartridge before touching any running game.
+pub(super) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    runtime: &dyn FamilyRuntime,
+) -> Result<Staged, Refusal> {
+    let family = resolution.family;
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
+    let content = content(config, &key, family, runtime, &bytes).map_err(&refuse)?;
+    let start = runtime
+        .prepare(&StartRequest {
+            config,
+            key: &key,
+            content: &content,
+            firmware: &folders.path(DataFolder::Bios, config),
+        })
+        .map_err(|error| match error {
+            StartError::Start(error) => failed(error),
+            error => refuse(Problem::family(family, error)),
+        })?;
+    // A trial start, so that a refusal leaves the running game alone.
+    start.session().map_err(&failed)?;
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(&failed)?;
+
+    let files = state_files(folders, config, &stem(family, &key, content.id.media));
+    let mut board = super::system_status(resolution);
+    if let Some(model) = start.facts().model {
+        board = BoardStatus {
+            short: model.into(),
+            full: model.into(),
+            ..board
+        };
+    }
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        content: Vec::new(),
+        locator: source.into(),
+        key,
+        files,
+        board,
+        svp_cartridge_boot: false,
+        family,
+        disc_targets: Vec::new(),
+        machine_key: None,
+        launch: Launch::Family(start),
+        save_enabled: !runtime.saves().is_empty(),
+        bytes,
+    })
+}
+
+/// The stem of a game's states (ADR-0066 §3.3). `media` is the game's own
+/// cartridge, then what is attached to it.
+fn stem(family: Family, key: &str, media: Vec<MediumId>) -> String {
+    let media: Vec<_> = media
+        .into_iter()
+        .enumerate()
+        .map(|(place, medium)| Placed {
+            medium,
+            attached: (place > 0).then_some(Change::PowerOn),
+        })
+        .collect();
+    let slug = family.key();
+    slot_stem(format!("{slug}-{key}"), slug, profile(family), &media)
+}
+
+/// The files of a game in the library. With a medium attached the name of its
+/// states also needs the size of the first, so this may read the file.
+pub(crate) fn library_files(
+    folders: &Folders,
+    config: &Config,
+    family: Family,
+    key: &str,
+    source: Option<&Source>,
+) -> GameFiles {
+    // A start refuses a value that is not readable.
+    let attached = attached::stored(config, key, family).unwrap_or_default();
+    let first = source
+        .filter(|_| !attached.is_empty())
+        .and_then(|source| read_image(FIRST, source).ok());
+    let Some(first) = first else {
+        return own_save_files(folders, config, family, key);
+    };
+    let mut media = vec![first.medium];
+    media.extend(attached.into_iter().map(|attachment| attachment.medium));
+    state_files(folders, config, &stem(family, key, media))
+}
+
+/// A headless start with the same settings and firmware choice.
+///
+/// # Errors
+/// Returns content, firmware or boot errors.
+pub(crate) fn headless(
+    config: &Config,
+    key: &str,
+    family: Family,
+    runtime: &dyn FamilyRuntime,
+    rom: &[u8],
+) -> io::Result<Box<dyn FamilyStart>> {
+    let refused = |problem: Problem| io::Error::other(problem.summary);
+    let content = content(config, key, family, runtime, rom).map_err(refused)?;
+    let firmware = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+    runtime
+        .prepare(&StartRequest {
+            config,
+            key,
+            content: &content,
+            firmware,
+        })
+        .map_err(|error| match error {
+            StartError::Start(error) => error,
+            error => refused(Problem::family(family, error)),
+        })
+}
+
+#[cfg(test)]
+#[path = "family_tests.rs"]
+mod tests;
