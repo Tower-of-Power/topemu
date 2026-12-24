@@ -248,6 +248,9 @@ impl Board {
     /// controller, the codec, which runs on its own ([`Sound::run`]) with the
     /// output of the drive at each step, and the flash storage, which only the
     /// processor sees.
+    ///
+    /// The codec must run ([`Sound::run`]) before the next of its steps comes,
+    /// which is far longer than a part of a step of the processor.
     pub(crate) fn run_devices(&mut self, now: u64) {
         loop {
             // On one tick the drive comes first.
@@ -329,7 +332,10 @@ impl Board {
 
     fn take_disc_sound(&mut self, step: u64) {
         match self.disc.sound(step) {
-            Ok(sample) => self.sound.hear_disc(sample),
+            Ok(sample) => {
+                self.sound.hear_disc(sample);
+                self.drive_disc_lines();
+            }
             Err(fault) => {
                 self.fault.get_or_insert(fault);
             }

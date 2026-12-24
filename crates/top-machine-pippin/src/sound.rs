@@ -295,6 +295,7 @@ impl Sound {
 
     /// The reset line of the board. The way to the host goes on.
     pub(crate) fn reset(&mut self) {
+        self.disc = None;
         self.unit = CodecScalars {
             edge: self.unit.edge,
             ..CodecScalars::new()

@@ -200,8 +200,9 @@ impl Disc {
         }
     }
 
-    /// Brings the drive to tick `now`, with no change before it, and returns
-    /// its analogue output there.
+    /// The analogue output of the drive at tick `now`, with no change before
+    /// it. A drive that plays comes to that tick; another is silent and stays
+    /// where it is.
     ///
     /// # Errors
     /// As [`Self::run`].
