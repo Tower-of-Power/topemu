@@ -37,7 +37,6 @@ use std::{env, fs, thread};
 
 use top_i386::regs::{FLAGS_DEFINED, gpr};
 use top_i386::{Bus, Cpu, Event, Port, Purpose, Reply, Seg};
-use top_x86::{AF, CF, OF, PF, SF, ZF};
 
 /// Vectors that their author has withdrawn. They count as skipped.
 const REVOKED: [&str; 1] = ["8abbbc61a5866292b0bc816660d7b334bea7962a"];
@@ -54,28 +53,6 @@ const PREFETCHED: [(&str, u32); 4] = [
 
 /// Longest repeated instruction: the recordings keep `CX` below 128.
 const STEPS: usize = 200;
-
-/// Flags that the manual leaves undefined and that follow no known rule, by
-/// the opcode in the file name. `BSF` and `BSR` set all of them by rule when
-/// the source is zero, so the table counts only for the other sources.
-const UNDEFINED: &[(&str, u32)] = &[
-    ("0FAF", MULTIPLY),
-    ("0FBC", SCAN),
-    ("0FBD", SCAN),
-    ("69", MULTIPLY),
-    ("6B", MULTIPLY),
-    ("F6.4", MULTIPLY),
-    ("F6.5", MULTIPLY),
-    ("F6.6", DIVIDE),
-    ("F6.7", DIVIDE),
-    ("F7.4", MULTIPLY),
-    ("F7.5", MULTIPLY),
-    ("F7.6", DIVIDE),
-    ("F7.7", DIVIDE),
-];
-const MULTIPLY: u32 = SF | ZF | AF | PF;
-const SCAN: u32 = OF | SF | AF | PF | CF;
-const DIVIDE: u32 = OF | SF | ZF | AF | PF | CF;
 
 const HLT: u8 = 0xf4;
 
@@ -324,7 +301,7 @@ enum Verdict {
     Failed(String),
 }
 
-fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
+fn check(board: &mut Board, test: &[u8]) -> Verdict {
     let (mut first, mut last) = (&[][..], &[][..]);
     let (mut exception, mut title) = (None, "");
     let mut recorded = Vec::new();
@@ -335,7 +312,7 @@ fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
             b"BYTS" => length = word(content),
             b"INIT" => first = content,
             b"FINA" => last = content,
-            b"EXCP" => exception = Some((content[0], word(&content[1..]))),
+            b"EXCP" => exception = Some(content[0]),
             b"CYCL" => recorded = data_cycles(&content[4..]),
             b"HASH" => {
                 let hash = content.iter().fold(String::new(), |mut text, byte| {
@@ -382,25 +359,18 @@ fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
     }
 
     let mut report = String::new();
-    let vector = exception.map(|(vector, _)| vector);
-    if raised != vector {
-        write!(report, " exception {raised:?}, not {vector:?};").unwrap();
+    if raised != exception {
+        write!(report, " exception {raised:?}, not {exception:?};").unwrap();
     }
     if title == "hlt" && cpu.step(&mut Port::new(board), false) != Event::Halted {
         report.push_str(" no halt;");
     }
-    let undefined = match vector {
-        // `AAM` by zero comes from the divider too.
-        Some(0) => DIVIDE,
-        None if undefined == SCAN && last.registers[EFLAGS] & ZF != 0 => 0,
-        _ => undefined,
-    };
     let mut expected = last.registers;
     expected[EIP] = halt;
     let actual = store(&cpu);
     for (index, name) in REGISTERS.into_iter().enumerate() {
         let mask = match index {
-            EFLAGS => FLAGS_DEFINED & !undefined,
+            EFLAGS => FLAGS_DEFINED,
             CS..=SS => 0xffff,
             _ => !0,
         };
@@ -409,8 +379,7 @@ fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
             write!(report, " {name} {actual:x}, not {expected:x};").unwrap();
         }
     }
-    let flags = exception.map_or(u32::MAX, |(_, address)| address);
-    memory(board, &first, &last, (flags, undefined), &mut report);
+    memory(board, &first, &last, &mut report);
     if board.cycles != recorded {
         write!(report, " cycles {:x?}, not {recorded:x?};", board.cycles).unwrap();
     }
@@ -423,30 +392,17 @@ fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
     }
 }
 
-/// Compare the memory and clear it for the next vector. `flags` is the address
-/// of the flags on the stack, with their undefined bits.
-fn memory(
-    board: &mut Board,
-    first: &Snapshot,
-    last: &Snapshot,
-    flags: (u32, u32),
-    report: &mut String,
-) {
+/// Compare the memory and clear it for the next vector.
+fn memory(board: &mut Board, first: &Snapshot, last: &Snapshot, report: &mut String) {
     for (address, value) in first.bytes() {
         let actual = board.memory[address as usize];
         if actual != value && last.bytes().all(|(at, _)| at != address) {
             write!(report, " [{address:x}] {actual:x}, not the old {value:x};").unwrap();
         }
     }
-    let [low, high, ..] = (!flags.1).to_le_bytes();
     for (address, value) in last.bytes() {
-        let mask = match address.wrapping_sub(flags.0) {
-            0 => low,
-            1 => high,
-            _ => 0xff,
-        };
         let actual = board.memory[address as usize];
-        if (actual ^ value) & mask != 0 {
+        if actual != value {
             write!(report, " [{address:x}] {actual:x}, not {value:x};").unwrap();
         }
         // Whatever is not in the recording must be as it was.
@@ -466,11 +422,6 @@ fn memory(
 
 /// Passed, failed and skipped vectors of a file, and the first failure.
 fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3], String) {
-    let opcode = name.trim_start_matches("67").trim_start_matches("66");
-    let undefined = UNDEFINED
-        .iter()
-        .filter(|(prefix, _)| opcode == *prefix)
-        .fold(0, |all, (_, flags)| all | flags);
     let mut counts = [0; 3];
     let mut example = String::new();
     for (kind, content) in chunks(content) {
@@ -480,7 +431,7 @@ fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3
         let verdict = if PREFETCHED.contains(&(name, word(content))) {
             Verdict::Skipped
         } else {
-            check(board, content, undefined)
+            check(board, content)
         };
         match verdict {
             Verdict::Passed => counts[0] += 1,
