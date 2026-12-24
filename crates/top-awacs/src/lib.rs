@@ -21,7 +21,9 @@
 //! ```text
 //! 0 control      bits 3-0, 7-4   subframe of input and output
 //!                bits 10-8       rate
-//!                bit 11 error    bit 12 port change   13, 14 their interrupts
+//!                bit 11 error    bit 12 port change: writing 1 clears them
+//!                bits 13, 14     their interrupts
+//!                bits 16-15      subframe of status
 //! 1 command      bit 24          busy
 //!                bits 23-22      subframe
 //!                bits 21-12      number of the codec register
@@ -52,13 +54,17 @@
 //! 2. A sample is four bytes, left before right, big-endian unless byte swap
 //!    is set. (Reference \[1], \[2]. \[1] knows machines without byte swap.)
 //! 3. A command is through at once: the busy bit reads 0 (`choice`; \[1] waits
-//!    for it). A command to a register above 7 does nothing (`choice`).
+//!    for it). Only the low three bits of the number
+//!    count (reference \[2], \[3]).
 //! 4. A step of attenuation is 1.5 dB, so the lowest level is -22.5 dB
 //!    (`choice`: the step of the separate codecs of this maker). In \[2] the
 //!    steps are linear and the last one is silence.
 //! 5. Without a sample from DMA the output is silent (`choice`).
-//! 6. The inputs are silent, nothing is plugged in, and the clip count stays
-//!    at what the program wrote. The codec has no interrupt to give.
+//! 6. The inputs are silent, nothing is plugged in, and there is no error, so
+//!    this model never asks for an interrupt. The clip count stays at what the
+//!    program wrote (`choice`; in \[3] a read clears it).
+//! 7. At power-on nothing is muted (`choice`). \[2] mutes the codec until the
+//!    program sets it up; without DMA both are silent.
 //!
 //! # Known unknowns
 //!
@@ -88,8 +94,8 @@ pub const CLOCK_HZ: u32 = 22_579_200;
 pub const REVISION_AWACS: u8 = 2;
 /// Clocks of a sample for each rate.
 const DIVIDERS: [u16; 8] = [512, 768, 1024, 1280, 1536, 2048, 2560, 3072];
-/// Bits of the control register that the program can write.
-const CONTROL: u32 = 0x1_FFFF;
+/// Bits of the control register that the program can set.
+const CONTROL: u32 = 0x1_E7FF;
 const VALID: u32 = 1 << 22;
 const CRYSTAL: u32 = 1 << 8;
 
@@ -193,10 +199,7 @@ impl Awacs {
             Register::Control => self.control = value & CONTROL,
             Register::Command => {
                 self.command = value & 0x00FF_FFFF;
-                let number = (value >> 12 & 0x3FF) as usize;
-                if let Some(register) = self.registers.get_mut(number) {
-                    *register = (value & 0xFFF) as u16;
-                }
+                self.registers[(value >> 12 & 7) as usize] = (value & 0xFFF) as u16;
             }
             Register::Status => {}
             Register::ClipCount => self.clip_count = value,

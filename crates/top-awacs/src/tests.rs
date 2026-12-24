@@ -14,7 +14,7 @@ fn the_registers_have_their_numbers() {
     let register = |number| Register::from_number(number).unwrap();
     assert_eq!(codec.read(register(2)), 0x0040_2100);
     for (number, written, read) in [
-        (0, u32::MAX, 0x0001_FFFF),
+        (0, u32::MAX, 0x0001_E7FF),
         (1, 0x0155_5555, 0x0055_5555),
         (2, u32::MAX, 0x0040_2100),
         (3, 0x1234, 0x1234),
@@ -78,19 +78,20 @@ fn a_step_is_a_decibel_and_a_half() {
 }
 
 #[test]
-fn an_unknown_register_of_the_codec_takes_nothing() {
+fn the_number_of_a_codec_register_has_three_bits() {
     let mut codec = Awacs::new(REVISION_AWACS);
     command(&mut codec, 7, 0xABC);
     assert_eq!(codec.codec_register(7), 0xABC);
-    command(&mut codec, 8, 0x555);
-    command(&mut codec, 0x3FF, 0x555);
-    assert!((0..7).all(|number| codec.codec_register(number) == 0));
+    command(&mut codec, 0x3FA, 0x555);
+    assert_eq!(codec.codec_register(2), 0x555);
+    assert_eq!(codec.codec_register(7), 0xABC);
 }
 
 #[test]
 fn an_impossible_state_is_refused() {
     let mut codec = Awacs::new(REVISION_AWACS);
     codec.write(Register::Control, u32::MAX);
+    codec.write(Register::Command, u32::MAX);
     command(&mut codec, 6, 0xFFF);
     assert!(codec.is_valid() && codec.record() == [0; 4]);
     let refused = [
