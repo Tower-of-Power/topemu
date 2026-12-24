@@ -131,6 +131,7 @@ members = [
     "crates/top-sh2-lockstep",
     "crates/top-mcp",
     "crates/top-vr4300",
+    "crates/top-rdp",
     "apps/top-app",
     "tools/tablegen",
     "tools/md-bench",
