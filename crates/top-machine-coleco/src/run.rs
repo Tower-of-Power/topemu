@@ -9,7 +9,7 @@ use core::num::NonZeroU64;
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, EdgeRule, Event, Filter, Finish,
     Limit, Master, Observer, ProbeEvent, Receiver, Receiving, RecordPhase, Reservation, SampleAt,
-    SourceId, Stop, Timing, Transaction, av::FrameSink,
+    SourceId, Stop, Timing, Transaction, av::FrameSink, observe::StackBoundary,
 };
 use top_coleco::{
     io::{self, PortWrite},
@@ -336,6 +336,12 @@ impl<X: Exec, O: BoardSink> CpuBus<'_, '_, X, O> {
 impl<X: Exec, O: BoardSink> Bus for CpuBus<'_, '_, X, O> {
     const OBSERVED: bool = X::OBSERVED;
     const COUNT_STEPS: bool = X::COUNTED;
+    const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
+
+    fn stack_boundary(&mut self, boundary: StackBoundary) {
+        self.exec
+            .observe(|observer| observer.md_stack(CPU, boundary, 0));
+    }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         debug_assert_eq!(req.request, Time::md(self.at));
@@ -453,8 +459,12 @@ impl<X: Exec, O: BoardSink> Bus for CpuBus<'_, '_, X, O> {
 
 impl Machine {
     /// Run from the published cut to the exclusive target of the pass.
-    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl BoardSink) {
-        let target = exec.target();
+    /// A stop of the observer brings that target forward on the way.
+    pub(crate) fn advance<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        output: &mut impl BoardSink,
+    ) {
         let mut bus = CpuBus {
             board: &mut self.board,
             output,
@@ -475,7 +485,7 @@ impl Machine {
             // Video events up to and at the next event, which they precede.
             loop {
                 let at = bus.board.video().next_event();
-                if at > next || at >= target {
+                if at > next || at >= bus.exec.target() {
                     break;
                 }
                 bus.at = at;
@@ -484,7 +494,7 @@ impl Machine {
                     .expect("video chip driven in order");
                 bus.settle_nmi();
             }
-            if next >= target {
+            if next >= bus.exec.target() {
                 break;
             }
             bus.at = next;
@@ -504,7 +514,7 @@ impl Machine {
             }
         }
         // Sound events at the cut stay pending, like every other.
-        bus.board.advance_sound(target, bus.output);
+        bus.board.advance_sound(bus.exec.target(), bus.output);
     }
 
     /// The one static table of this board.

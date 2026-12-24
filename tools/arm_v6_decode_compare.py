@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Compare the ARM decode rows of `top-arm-v6` with LLVM's disassembler.
+"""Compare the ARM decode rows of `top_arm::v6` with LLVM's disassembler.
 
     python3 tools/arm_v6_decode_compare.py [--llvm-mc PATH] [--show-lenient]
 
 A recorded procedure, not a test: it needs `llvm-mc` (built with the ARM target) on the
 machine, and no part of LLVM is in this repository. It reads the rows from
-`crates/top-arm-v6/src/decode.rs`, builds words from a fixed seed (random words inside each
+`crates/top-arm/src/v6/decode.rs`, builds words from a fixed seed (random words inside each
 row, the same words with one fixed bit flipped, random words of the whole space) and
 compares names.
 
@@ -24,9 +24,9 @@ import re
 import subprocess
 import sys
 
-DECODE = pathlib.Path(__file__).resolve().parent.parent / "crates/top-arm-v6/src/decode.rs"
+DECODE = pathlib.Path(__file__).resolve().parent.parent / "crates/top-arm/src/v6/decode.rs"
 ROW = re.compile(
-    r"row\(\s*(0x\w+),\s*(\w+),\s*\"([^\"]+)\",\s*Level::\w+,?\s*\)", re.S
+    r"row\(\s*(0x\w+),\s*(\w+),\s*\"([^\"]+)\",\s*Arch::\w+,\s*Class::\w+,?\s*\)", re.S
 )
 PARALLEL = 0x0600_0010
 PREFIXES = {1: "s", 2: "q", 3: "sh", 5: "u", 6: "uq", 7: "uh"}

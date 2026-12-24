@@ -5,13 +5,22 @@
 //! of characters inside the video chip. An image is taken by length and SHA-1
 //! only, never by its name. The Brazilian Odyssey is assumed to have the
 //! processor ROM of the Odyssey² (U-4180).
+//!
+//! The Voice, a module between the console and the cartridge, holds two more.
+//! They are wanted only while the module is plugged in.
 
 use super::{Known, Slot};
 
 use top_core::odyssey2::Model;
-pub use top_core::odyssey2::{CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, FIRMWARE_LEN};
+pub use top_core::odyssey2::{
+    CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, FIRMWARE_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
+    VOICE_ROM_LEN, VOICE_ROM_SHA1,
+};
 
-const CATALOG: [Known; 3] = [
+/// The ROMs of The Voice.
+pub const VOICE_SLOTS: [Slot; 2] = [Slot::VoiceInternal, Slot::VoiceSpeech];
+
+const CATALOG: [Known; 5] = [
     Known {
         slot: Slot::Odyssey2Firmware,
         sha1: Model::Odyssey2.firmware().sha1(),
@@ -28,6 +37,18 @@ const CATALOG: [Known; 3] = [
         slot: Slot::Odyssey2Characters,
         sha1: CHARACTER_ROM_SHA1,
         revision: "8244 / 8245",
+        cd: None,
+    },
+    Known {
+        slot: Slot::VoiceInternal,
+        sha1: VOICE_INTERNAL_SHA1,
+        revision: "The Voice",
+        cd: None,
+    },
+    Known {
+        slot: Slot::VoiceSpeech,
+        sha1: VOICE_ROM_SHA1,
+        revision: "The Voice",
         cd: None,
     },
 ];
@@ -67,6 +88,8 @@ mod tests {
             Slot::Odyssey2Firmware,
             Slot::C52Firmware,
             Slot::Odyssey2Characters,
+            Slot::VoiceInternal,
+            Slot::VoiceSpeech,
         ] {
             let sha1 = sha1(slot).unwrap();
             assert_eq!(identify(slot.size(), sha1).unwrap().slot, slot);
