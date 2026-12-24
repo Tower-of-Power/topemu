@@ -127,69 +127,97 @@ fn a_sample_the_device_cannot_make_is_refused() {
     );
 }
 
-#[test]
-fn a_declaration_may_use_the_limits() {
-    const PAD_15: ControlSpec = ControlSpec {
+/// Every bound at its last legal value.
+const LIMITS: DeviceControls = device(&[
+    ControlSpec {
         hint: Hint::Pad(15),
         ..action("a-0", 31)
-    };
-    let limits = device(&[
-        PAD_15,
-        absolute("low", 0, 0, 5, Rest::Springs(0)),
-        absolute("high", 1, 0, 5, Rest::Springs(5)),
-        absolute("low-down", 2, 5, -5, Rest::Springs(5)),
-        absolute("high-down", 3, 5, -5, Rest::Springs(-5)),
-        relative("last", 7, 1),
-    ]);
-    assert_eq!(limits.validate(), Ok(()));
+    },
+    absolute("low", 0, 0, 5, Rest::Springs(0)),
+    absolute("high", 1, 0, 5, Rest::Springs(5)),
+    absolute("low-down", 2, 5, -5, Rest::Springs(5)),
+    absolute("high-down", 3, 5, -5, Rest::Springs(-5)),
+    relative("last", 7, 1),
+]);
+
+#[test]
+fn a_declaration_may_use_the_limits() {
+    assert_eq!(LIMITS.validate(), Ok(()));
 }
 
 #[test]
 fn a_bit_past_the_mask_is_refused_without_validation() {
     let input = DeviceInput::default();
     assert_eq!(
-        device(&[action("a", 32)]).check(&input),
+        device(const { &[action("a", 32)] }).check(&input),
         Err(EventError::Refused)
     );
     assert_eq!(
-        device(&[relative("a", 8, 1)]).check(&input),
+        device(const { &[relative("a", 8, 1)] }).check(&input),
         Err(EventError::Refused)
     );
 }
+
+const PAD_16: ControlSpec = ControlSpec {
+    hint: Hint::Pad(16),
+    ..action("a", 0)
+};
+
+const FAULTS: &[(&[ControlSpec], DeclarationError)] = &[
+    (&[action("", 0)], DeclarationError::Key("")),
+    (&[action("12", 0)], DeclarationError::Key("12")),
+    (&[action("-", 0)], DeclarationError::Key("-")),
+    (&[action("a.b", 0)], DeclarationError::Key("a.b")),
+    (&[action("Fire", 0)], DeclarationError::Key("Fire")),
+    (
+        &[action("vibration", 0)],
+        DeclarationError::Key("vibration"),
+    ),
+    (
+        &[action("a", 0), action("a", 1)],
+        DeclarationError::DuplicateKey("a"),
+    ),
+    (&[action("a", 32)], DeclarationError::Limit("a")),
+    (
+        &[action("a", 3), action("b", 3)],
+        DeclarationError::Taken("b"),
+    ),
+    (&[relative("a", 8, 1)], DeclarationError::Limit("a")),
+    (
+        &[relative("a", 0, 1), absolute("b", 0, 0, 1, Rest::Stays)],
+        DeclarationError::Taken("b"),
+    ),
+    (&[relative("a", 0, 0)], DeclarationError::Range("a")),
+    (
+        &[absolute("a", 0, 5, 5, Rest::Stays)],
+        DeclarationError::Range("a"),
+    ),
+    (
+        &[absolute("a", 0, 0, 5, Rest::Springs(6))],
+        DeclarationError::Range("a"),
+    ),
+    (
+        &[absolute("a", 0, 5, 0, Rest::Springs(-1))],
+        DeclarationError::Range("a"),
+    ),
+    (
+        &[pointer("a", 2, Surface::Picture)],
+        DeclarationError::Limit("a"),
+    ),
+    (
+        &[
+            pointer("a", 1, Surface::Picture),
+            pointer("b", 1, Surface::Picture),
+        ],
+        DeclarationError::Taken("b"),
+    ),
+];
 
 #[test]
 fn a_faulty_declaration_names_its_control() {
     use DeclarationError as E;
     let own = |width, height| Surface::Own { width, height };
-    let faults: &[(&'static [ControlSpec], DeclarationError)] = &[
-        (&[action("", 0)], E::Key("")),
-        (&[action("12", 0)], E::Key("12")),
-        (&[action("-", 0)], E::Key("-")),
-        (&[action("a.b", 0)], E::Key("a.b")),
-        (&[action("Fire", 0)], E::Key("Fire")),
-        (&[action("vibration", 0)], E::Key("vibration")),
-        (&[action("a", 0), action("a", 1)], E::DuplicateKey("a")),
-        (&[action("a", 32)], E::Limit("a")),
-        (&[action("a", 3), action("b", 3)], E::Taken("b")),
-        (&[relative("a", 8, 1)], E::Limit("a")),
-        (
-            &[relative("a", 0, 1), absolute("b", 0, 0, 1, Rest::Stays)],
-            E::Taken("b"),
-        ),
-        (&[relative("a", 0, 0)], E::Range("a")),
-        (&[absolute("a", 0, 5, 5, Rest::Stays)], E::Range("a")),
-        (&[absolute("a", 0, 0, 5, Rest::Springs(6))], E::Range("a")),
-        (&[absolute("a", 0, 5, 0, Rest::Springs(-1))], E::Range("a")),
-        (&[pointer("a", 2, Surface::Picture)], E::Limit("a")),
-        (
-            &[
-                pointer("a", 1, Surface::Picture),
-                pointer("b", 1, Surface::Picture),
-            ],
-            E::Taken("b"),
-        ),
-    ];
-    for &(controls, error) in faults {
+    for &(controls, error) in FAULTS {
         assert_eq!(device(controls).validate(), Err(error));
     }
     for surface in [own(0, 1), own(1, 0)] {
@@ -197,10 +225,6 @@ fn a_faulty_declaration_names_its_control() {
         let controls = alloc::boxed::Box::leak(alloc::boxed::Box::new(controls));
         assert_eq!(device(controls).validate(), Err(E::Range("a")));
     }
-    const PAD_16: ControlSpec = ControlSpec {
-        hint: Hint::Pad(16),
-        ..action("a", 0)
-    };
     assert_eq!(device(&[PAD_16]).validate(), Err(E::Hint("a")));
     let motors = DeviceControls {
         motors: &[RumbleMotor::Weak, RumbleMotor::Weak],
