@@ -78,18 +78,36 @@ fn masked_bits_keep_their_value() {
 #[test]
 fn both_windows_show_the_same_memory() {
     let mask = WriteMask::default();
-    let mut vram = memory();
-    // Four bytes of page 0, then four of page 1.
-    for address in (0..VRAM_SIZE as u32).step_by(2) {
-        let value = (address >> 1) as u16 ^ (address >> 17) as u16;
-        mask.write(&mut vram, place(0xb0_0000 + address), value, true);
-        let page = address >> 2 & 1;
-        let other = page * 0x4_0000 + (address >> 3) * 4 + (address & 3);
-        assert_eq!(read(&vram, place(0xa0_0000 + other), true), value);
-        // Each window repeats in its block.
-        assert_eq!(read(&vram, place(0xb8_0000 + address), true), value);
-        assert_eq!(read(&vram, place(0xa8_0000 + other), true), value);
+    // The number of a word has 18 bits: two passes show all of them.
+    for shift in [0, 2] {
+        let mut vram = memory();
+        let words = (0..VRAM_SIZE as u32).step_by(2);
+        let value = |address: u32| (address >> 1 >> shift) as u16;
+        for address in words.clone() {
+            let place = place(0xb0_0000 + address);
+            mask.write(&mut vram, place, value(address), true);
+        }
+        for address in words {
+            // Four bytes of page 0, then four of page 1.
+            let page = address >> 2 & 1;
+            let other = page * 0x4_0000 + (address >> 3) * 4 + (address & 3);
+            // Each window repeats in its block.
+            for window in [0xa0_0000 + other, 0xa8_0000 + other, 0xb8_0000 + address] {
+                assert_eq!(read(&vram, place(window), true), value(address));
+            }
+        }
     }
+}
+
+#[test]
+fn a_full_mask_keeps_everything() {
+    let mut mask = WriteMask::default();
+    set_mask(&mut mask, [0; 4]);
+    let mut vram = memory();
+    assert!(vram.write(0, &[0x5a; 4]));
+    mask.write(&mut vram, 0, 0xffff, true);
+    mask.write(&mut vram, 3, 0xff, false);
+    assert_eq!(vram.bytes()[..4], [0x5a; 4]);
 }
 
 #[test]
@@ -110,7 +128,9 @@ fn waits_in_grid_ticks() {
 
 #[test]
 fn state_validation() {
-    let good = WriteMask::default();
-    assert!(good.validate().is_ok());
-    assert!(WriteMask { index: 4, ..good }.validate().is_err());
+    let bytes = [0x12, 0, 0xff, 0x80];
+    for index in 0..=0xff {
+        let state = WriteMask { index, bytes };
+        assert_eq!(state.validate().is_ok(), index < 4);
+    }
 }
