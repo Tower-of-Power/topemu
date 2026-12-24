@@ -194,7 +194,9 @@ pub fn save_with_undo<S: Stateful>(
 
 /// Takes a slot from `record.from()` back to `record.to()`. The machine does
 /// not change; the next [`load`](super::load) of the slot copies the pages that
-/// the machine wrote and those that the records touched.
+/// the machine wrote and those that the records touched. A page that goes back
+/// to its origin still counts in [`Slot::committed_pages`], since its memory
+/// stays in use.
 ///
 /// # Errors
 /// Refuses a record that does not start at the slot's cut or does not fit its
