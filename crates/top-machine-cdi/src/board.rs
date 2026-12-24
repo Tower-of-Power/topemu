@@ -451,6 +451,17 @@ impl Board {
         })
     }
 
+    /// See [`crate::Machine::power_cycled`].
+    pub(crate) fn power_cycled(&self) -> Result<Self, LaunchError> {
+        let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
+        board.battery.restore(&self.battery.image());
+        board.drive = self.drive.power_cycled();
+        for (new, old) in board.pointers.iter_mut().zip(&self.pointers) {
+            new.connected = old.connected;
+        }
+        Ok(board)
+    }
+
     #[must_use]
     pub const fn config(&self) -> Config {
         self.config
