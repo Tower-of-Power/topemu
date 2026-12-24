@@ -394,7 +394,6 @@ impl Device {
             // Preserve encoded colour values, including alpha-zero additive colours.
             gl.disable(glow::FRAMEBUFFER_SRGB);
             gl.disable(glow::DITHER);
-            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.active_texture(glow::TEXTURE0);
@@ -496,12 +495,14 @@ impl Device {
             .ok_or(GfxError::InvalidFrame)
     }
 
+    #[allow(clippy::too_many_arguments)] // One draw call and its state.
     fn draw(
         &mut self,
         texture: glow::Texture,
         verts: &[Vertex2D],
         indices: &[u32],
         clip: Rect,
+        blend: Blend,
         rotation: Option<Rotation>,
     ) -> Result<(), GfxError> {
         let target = self.target.as_ref().ok_or(GfxError::InvalidFrame)?;
@@ -532,6 +533,17 @@ impl Device {
                 gl.disable(glow::BLEND);
             } else {
                 gl.enable(glow::BLEND);
+                match blend {
+                    Blend::Premultiplied => {
+                        gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                    }
+                    Blend::Multiply => gl.blend_func_separate(
+                        glow::DST_COLOR,
+                        glow::ONE_MINUS_SRC_ALPHA,
+                        glow::ZERO,
+                        glow::ONE,
+                    ),
+                }
             }
             gl.use_program(Some(self.program));
             gl.uniform_2_i32(Some(&self.target_size), target.size[0], target.size[1]);
@@ -1356,7 +1368,14 @@ impl GfxBackend for GlBackend {
                 device.source = original;
                 return Err(GfxError::InvalidFrame);
             }
-            let result = device.draw(texture, &verts, QUAD_INDICES, dst, Some(params.rotation));
+            let result = device.draw(
+                texture,
+                &verts,
+                QUAD_INDICES,
+                dst,
+                Blend::Premultiplied,
+                Some(params.rotation),
+            );
             device.source = original;
             result
         })
@@ -1369,7 +1388,7 @@ impl GfxBackend for GlBackend {
         verts: &[Vertex2D],
         indices: &[u32],
         clip: Rect,
-        _: Blend,
+        blend: Blend,
     ) -> Result<(), GfxError> {
         if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= verts.len()) {
             return Err(GfxError::InvalidFrame);
@@ -1377,7 +1396,7 @@ impl GfxBackend for GlBackend {
         self.with_device(|device| {
             let texture = device.textures.get(&id).ok_or(GfxError::UnknownTexture)?;
             device.target(frame)?;
-            device.draw(texture.name, verts, indices, clip, None)
+            device.draw(texture.name, verts, indices, clip, blend, None)
         })
     }
 
