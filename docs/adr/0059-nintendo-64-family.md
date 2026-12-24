@@ -242,6 +242,15 @@ one named switch, so that it can be overturned.
    leave, and then starts the cartridge's own boot code. Play uses it when no
    image is present. The registers and memory it writes are one table with a
    source for each row. It is a stated deviation, and the identity records it.
+
+   *Note, 2026-12-24:* direct boot is refused for a cartridge whose boot code
+   reads the copy that the boot ROM leaves of itself in RSP memory. That copy is
+   part of the ROM, so it does not go into the repository. This is the boot code
+   for the 6105 and 7105 chips, 43 of the known cartridge dumps or 4.5% (N64brew
+   wiki, *Initial Program Load*, read 2026-12-24). The refusal names the PIF image
+   by hash and size. With the image such a cartridge starts as on the console: the
+   full boot path has no such limit. A boot code that no known chip accepts is
+   refused too ([U-5163](../unknowns/U-5163-n64-unknown-boot-codes.md)).
 3. **MPAL** is a third row of the video standard: the video clock, the VI timing
    and the colour encoding. It has no code path of its own.
 
