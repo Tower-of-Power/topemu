@@ -19,8 +19,8 @@ describes the console as the model has it.
 - **Saved states** work, one set for each card.
 - **Settings.** The circuit board and the vertical hold, for all cards or for
   one card. Both are read when the card starts.
-- **Cards 9 and 10** start, but the rifle is not available yet, so nothing can
-  be hit.
+- **Cards 9 and 10** start with the rifle plugged in. Aim and fire with the
+  mouse: a shot counts when the picture is bright enough under the pointer.
 
 ## How the console works
 
@@ -94,7 +94,6 @@ serve it again.
 
 - SPEED and CENTER on the screen. They have no key or button until you give
   them one on the Controls page.
-- The rifle.
 - A place for your own screen sheet over the picture.
 
 Owner-verified results: none recorded yet.

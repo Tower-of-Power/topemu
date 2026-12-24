@@ -171,13 +171,11 @@ A board run without a characterised table is refused.
 
 ### 8. Out of scope
 
-- SPEED and CENTER on the screen (ADR-0065 step 4b) and the rifle on the
-  desktop. The twelve cards start from the library as built-in entries
+- SPEED and CENTER on the screen (ADR-0065 step 4b). The twelve cards start from the library as built-in entries
   (ADR-0066 §3.1), and the Controls page shows the ports that
   `family/odyssey.rs` declares. SPEED and CENTER have no source there until the
   player gives them one
-- the light probe of the rifle in the front end (#3321, ADR-0065 step 7) and
-  the screen overlay slot (#3316)
+- the screen overlay slot (#3316)
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
 - a sound output: the console has none
