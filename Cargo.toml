@@ -63,6 +63,7 @@ members = [
     "crates/top-mpeg1",
     "crates/top-x32",
     "crates/top-m68000",
+    "crates/top-m68020",
     "crates/top-vdp",
     "crates/top-mcd212",
     "crates/top-lspc",
