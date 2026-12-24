@@ -8,14 +8,14 @@
 //! call and `rfi`, register moves, byte / halfword / word loads and stores
 //! with their update, indexed and byte-reversed forms, `lmw` / `stmw`,
 //! the string instructions, `lwarx` / `stwcx.`, the TLB instructions,
-//! `dcbz` and floating point (`fpu`).
+//! `dcbz`, floating point (`fpu`), the trace exception and the instruction
+//! address breakpoint.
 //!
-//! Not implemented, reported as [`Step::Unimplemented`]: `fres` and
-//! `frsqrte` (U-5013), the bus transfer of `eciwx` / `ecowx`, and loads and
-//! stores to a direct-store segment. Not modelled: instruction timing (the
-//! executor counts instructions only), the caches (the cache instructions
-//! other than `dcbz` only translate their address), little-endian mode,
-//! trace exceptions and the instruction address breakpoint.
+//! Not implemented, reported as [`Step::Unimplemented`]: the bus transfer
+//! of `eciwx` / `ecowx`, and loads and stores to a direct-store segment. Not
+//! modelled: instruction timing (the executor counts instructions only;
+//! `timing` has the table), the caches (the cache instructions other than
+//! `dcbz` only translate their address) and little-endian mode.
 //!
 //! Numbered notes:
 //!
@@ -47,6 +47,17 @@
 //!    segment \[3] p. C-18.
 //! 8. `lmw`, `stmw`, `lwarx` and `stwcx.` need a word-aligned address. The
 //!    two multiples report the address plus 4 in `DAR` \[1] p. 4-29.
+//! 9. Trace: with `MSR[SE]` set, every instruction that completes except
+//!    `rfi` and `isync`; with `MSR[BE]` set, every branch, taken or not. An
+//!    instruction that raises another exception is not traced \[1] p. 4-10,
+//!    4-32, \[2] p. 6-33. The bits that count are those in force when the
+//!    instruction started, so an `mtmsr` that sets `SE` is not traced and
+//!    the instruction after it is; the manuals do not state this.
+//! 10. The breakpoint is taken before the instruction at the address in
+//!     `IABR` bits 0-29 while bit 30 is set, and precedes every exception of
+//!     that instruction but those of its fetch \[1] p. 4-8, 4-35. It is in
+//!     force at once after `mtspr`; the hardware needs a context
+//!     synchronising instruction in between \[1] p. 4-36.
 
 use top_state::Pod;
 
@@ -54,13 +65,16 @@ use crate::bus::{Access, Bus, Size};
 use crate::decode::{Insn, Op, decode, rotate_mask};
 use crate::exception::{Exception, Fault, ProgramCause, TlbMiss, alignment, dsisr, isi};
 use crate::mmu::{self, Tlb};
-use crate::reg::{EAR_IMPLEMENTED, PVR_603_VERSION, Registers, cr, hid0, msr, spr, xer};
+use crate::observe::Observer;
+use crate::reg::{
+    EAR_IMPLEMENTED, PVR_603_VERSION, Registers, cr, fpscr, hid0, iabr, msr, spr, xer,
+};
 
 /// Bytes a reservation covers \[1] p. 2-37.
-const RESERVATION: u32 = 32;
+pub(crate) const RESERVATION: u32 = 32;
 
 /// Latched interrupt requests, sampled at instruction boundaries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Lines {
     /// Level of the external interrupt input.
     #[id(1)]
@@ -79,6 +93,9 @@ pub struct Lines {
 pub enum Step {
     /// The instruction completed.
     Executed(Op),
+    /// The instruction completed and the trace exception was taken after
+    /// it; `pc` is at the vector.
+    Traced(Op),
     /// An exception was taken; `pc` is at its vector.
     Exception(Exception),
     /// This executor does not implement the instruction, or its access to
@@ -152,6 +169,21 @@ impl Cpu {
 
     /// Execute one instruction or take one pending interrupt.
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Step {
+        self.step_observed(bus, &mut ())
+    }
+
+    /// [`Self::step`], reported to `observer`.
+    pub fn step_observed<B: Bus, O: Observer>(&mut self, bus: &mut B, observer: &mut O) -> Step {
+        let step = self.advance(bus, observer);
+        match step {
+            Step::Exception(exception) => observer.exception(&self.reg, exception),
+            Step::Traced(_) => observer.exception(&self.reg, Exception::Trace),
+            Step::Executed(_) | Step::Unimplemented(_) | Step::Checkstop => {}
+        }
+        step
+    }
+
+    fn advance<B: Bus, O: Observer>(&mut self, bus: &mut B, observer: &mut O) -> Step {
         let pc = self.reg.pc;
         if let Some(exception) = self.pending() {
             exception.enter(&mut self.reg, pc);
@@ -162,19 +194,44 @@ impl Cpu {
             // A fetch never reports a fault that needs the instruction.
             Err(fault) => return self.fail(fault, Op::Illegal, pc),
         };
+        // Note 10.
+        if self.reg.iabr & iabr::ENABLE != 0 && (self.reg.iabr ^ pc) & iabr::ADDRESS == 0 {
+            return self.take(Exception::InstructionBreakpoint, pc);
+        }
+        observer.instruction(&self.reg, word);
         let op = decode(word);
+        let started = self.reg.msr;
         match self.execute(bus, op, Insn(word), pc) {
-            Ok(Flow::Next) => {
-                self.reg.pc = pc.wrapping_add(4);
-                Step::Executed(op)
-            }
-            Ok(Flow::Jump(target)) => {
-                self.reg.pc = target;
-                Step::Executed(op)
-            }
+            Ok(Flow::Next) => self.complete(op, started, pc.wrapping_add(4)),
+            Ok(Flow::Jump(target)) => self.complete(op, started, target),
             Ok(Flow::Unimplemented) => Step::Unimplemented(op),
             Err(fault) => self.fail(fault, op, pc),
         }
+    }
+
+    /// The instruction `op`, started with the state `started`, is done and
+    /// `next` follows it.
+    fn complete(&mut self, op: Op, started: u32, next: u32) -> Step {
+        const MODES: u32 = msr::FE0 | msr::FE1;
+        self.reg.pc = next;
+        // `exception` header, note 1.
+        if matches!(op, Op::Mtmsr | Op::Rfi)
+            && started & MODES == 0
+            && self.reg.msr & MODES != 0
+            && self.reg.fpscr & fpscr::FEX != 0
+        {
+            let exception = Exception::Program(ProgramCause::PendingFloatingPoint);
+            exception.enter(&mut self.reg, next);
+            return Step::Exception(exception);
+        }
+        // Note 9.
+        let single = started & msr::SE != 0 && !matches!(op, Op::Rfi | Op::Isync);
+        let branch = started & msr::BE != 0 && matches!(op, Op::B | Op::Bc | Op::Bclr | Op::Bcctr);
+        if single || branch {
+            Exception::Trace.enter(&mut self.reg, next);
+            return Step::Traced(op);
+        }
+        Step::Executed(op)
     }
 
     fn fail(&mut self, fault: Fault, op: Op, pc: u32) -> Step {
