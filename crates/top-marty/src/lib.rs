@@ -37,7 +37,7 @@
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
-//! | [`firmware`] | parts, packagings, digests |
+//! | [`firmware`] | parts, packagings, a manifest per model |
 //!
 //! # Behaviour and quirks
 //!
@@ -569,6 +569,14 @@
 //!     interrupt 2. The console has none, `consensus` \[3]\[4], so interrupt 2
 //!     stays low. The ports read `FFh` and writes do nothing,
 //!     `single-source (Geartowns)` (U-4759).
+//! 89. **Firmware by digest.** The parts of the firmware are recognised by
+//!     their SHA-1 alone, never by name or size, in either byte order. In a
+//!     2 MiB mask ROM one known part fixes which ROM it is and its byte order.
+//!     The 20-dot font has no digest of its own in the console's lists and
+//!     counts only in a mask ROM whose whole digest is listed. A part with
+//!     another digest is named and not used. The digests are
+//!     `single-source (MAME)` \[5]; a second list confirms some of the console's
+//!     \[1, section 11]. The rules are a `choice` (U-4716).
 //!
 //! # Known unknowns
 //!

@@ -396,7 +396,8 @@ Split files (Marty 2 packaging), \[M-ROM], confirmed by \[RB] where listed:
 | Serial identification (optional) | 32 bytes | `e4d3be54e66931c947993ded9ddbae716ad51ca5` |
 
 The Car Marty has its own system ROM
-(`e6c359177e4e9fb5bbb7989c6bbf6e95c091fd88`) and four extension ROMs \[M-ROM].
+(`e6c359177e4e9fb5bbb7989c6bbf6e95c091fd88`), four extension ROMs and a serial
+identification (`483087d823c3952cc29bd827e5ef36d12c57ad49`) \[M-ROM].
 
 Free replacement: the Free FM Towns Project \[FREE] supplies system, operating
 system, font and dictionary replacements for the computers, each part under its

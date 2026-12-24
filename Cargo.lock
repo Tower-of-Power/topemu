@@ -4194,6 +4194,7 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-audio",
  "top-disc",
  "top-floppy",
