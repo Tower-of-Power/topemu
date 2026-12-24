@@ -46,6 +46,18 @@ The processor follows the accepted design: `Cpu<Scc68070>`, chunk `SC70` in
 cycle repeated by `BERR` with `HALT` (P5), one more clock per external cycle
 while the MMU is on (P9), and the vectors of on-chip interrupts (P12).
 
+#### The processor: `Cpu<Scc68070>` with `top-scc68070`
+
+The family composes two units for the one chip. `top_m68000::Cpu<Scc68070>` is
+the bus master: it runs instructions and asks for bus cycles. The devices in
+`top-scc68070` answer the on-chip addresses, translate through the MMU, raise
+interrupt levels and own the DMA channels. Neither crate names the other; the
+board in `top-cdi` joins them, and `top-machine-cdi` schedules them. The saved
+state of the processor is `Scc68070Scalars`, chunk `SC70`, at path
+`[1, 0, 0, 0]`. The design is in `docs/research/cdi/m68000-68070-profile.md`.
+The header of the profile lists what the 68070 does otherwise. The rest comes with the
+next pull requests of that design.
+
 ### 2. Time
 
 Append `DomainId::Cdi = 21`. The grid has one rate for both television
@@ -83,7 +95,9 @@ Rules:
    deadline against it and refuses one past the end.
 3. **Calendar.** The battery RAM has a crystal of its own. Software sees only
    whole seconds, so the machine calls the chip every 423,360,000,000 ticks. The
-   first date comes from the session, never from the host clock.
+   first date comes from the session, never from the host clock. A clock
+   without saved data starts at that date and runs (ADR-0069 S4); one with
+   saved data goes on from it.
 4. **UART.** The board may feed the UART from 4.9152 MHz (U-4606). That period
    is 86,132.8125 ticks. Its edges are placed on the grid with a saved
    rational remainder, as for The Voice in ADR-0048.

@@ -47,6 +47,23 @@ impl PcmState {
             flags: 0,
         }
     }
+
+    /// Check a state that the owner saved at the time `now`.
+    ///
+    /// # Errors
+    /// No sequence of accesses leads to the state.
+    pub fn validate(&self, now: u64) -> Result<(), StateError> {
+        let end = self.sample_end;
+        // The sample began at a chip clock since power-on and has not ended.
+        let in_progress = end
+            .checked_sub(PCM_SAMPLE)
+            .is_some_and(|start| start <= now && now < end && start % SOUND == 0);
+        if in_progress && self.chip.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
 }
 
 /// PCM chip with its clock, ports and wave memory.
@@ -102,6 +119,19 @@ impl Pcm {
     #[must_use]
     pub const fn interrupt(&self) -> bool {
         self.state.flags != 0
+    }
+
+    /// A time before which [`Self::interrupt`] stays as it is, if no access comes.
+    /// It can be earlier than the change, but always comes after the last
+    /// [`Self::advance`]. None while only an access can change the level.
+    #[must_use]
+    pub const fn next_event(&self) -> Option<u64> {
+        let state = &self.state;
+        if state.mask != 0 && state.flags == 0 && state.chip.on() {
+            Some(state.sample_end)
+        } else {
+            None
+        }
     }
 
     /// Read a port. A read of the interrupt flags clears them. The registers of
@@ -182,16 +212,9 @@ impl Pcm {
     /// not change. Nothing changes on an error.
     ///
     /// # Errors
-    /// No sequence of accesses leads to the state.
+    /// Those of [`PcmState::validate`].
     pub fn restore(&mut self, state: &PcmState, now: u64) -> Result<(), StateError> {
-        let end = state.sample_end;
-        // The sample began at a chip clock since power-on and has not ended.
-        let in_progress = end
-            .checked_sub(PCM_SAMPLE)
-            .is_some_and(|start| start <= now && now < end && start % SOUND == 0);
-        if !in_progress || !state.chip.valid() {
-            return Err(StateError::InvalidScalar);
-        }
+        state.validate(now)?;
         self.state = *state;
         Ok(())
     }

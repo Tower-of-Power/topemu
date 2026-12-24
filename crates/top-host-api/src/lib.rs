@@ -9,6 +9,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
 mod av;
+pub mod clock;
 pub mod controls;
 mod debug;
 mod entries;
@@ -18,6 +19,7 @@ pub mod keys;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
+pub mod saves;
 pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
@@ -29,6 +31,7 @@ pub use entries::{
     refused_class,
 };
 pub use keys::{DeviceKeys, KeySet};
+pub use saves::{SaveDecl, SaveId};
 pub use top_bus::{
     DevicePath,
     av::{Level, RumbleMotor},

@@ -12,10 +12,18 @@ workspace = true
 
 [dependencies]
 top-bus = { path = "../top-bus" }
+top-cdblock = { path = "../top-cdblock" }
+top-m68000 = { path = "../top-m68000" }
+top-saturn = { path = "../top-saturn" }
+top-scsp = { path = "../top-scsp" }
+top-scu = { path = "../top-scu" }
 top-sh7604 = { path = "../top-sh7604" }
+top-smpc = { path = "../top-smpc" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-vdp1 = { path = "../top-vdp1" }
+top-vdp2 = { path = "../top-vdp2" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-bus", "top-sh7604"]
+deps = ["top-bus", "top-cdblock", "top-m68000", "top-saturn", "top-scsp", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]

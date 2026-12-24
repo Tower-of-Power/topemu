@@ -6,6 +6,7 @@ pub mod a7800;
 pub mod a8;
 /// The Atari 5200 cold-entry types its hosts name.
 pub use top_core::a5200 as a5200_board;
+pub mod channelf;
 pub mod gamecom;
 pub mod gb;
 pub mod gba;
@@ -13,4 +14,6 @@ pub mod intv;
 pub mod jag;
 pub mod lynx;
 pub mod md;
+pub mod odyssey;
 pub mod odyssey2;
+pub mod vb;

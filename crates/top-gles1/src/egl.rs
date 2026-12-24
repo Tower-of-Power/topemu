@@ -9,7 +9,8 @@
 //!
 //! The caller owns what is not EGL state: the OpenGL ES state, which starts again when a
 //! context is created, and the [`crate::framebuffer::Framebuffer`], which is replaced when a
-//! surface is created or gets another size.
+//! surface is created or gets another size. The memory of both is in [`Objects`]: these calls
+//! take it for a surface and give it back when an object ends.
 //!
 //! # Numbered rules
 //!
@@ -21,7 +22,8 @@
 //! 3. The configuration offers window surfaces only. The guide lists rendering to a texture as
 //!    absent, and pbuffers and pixmaps are not mentioned.
 //! 4. There is one native window, the display, so there is one surface. Creating another is
-//!    `BAD_ALLOC`, which §3.5.1 asks for when a window already has a surface.
+//!    `BAD_ALLOC`, which §3.5.1 asks for when a window already has a surface. So is a surface,
+//!    or a new size for one, that the memory of the driver has no room for.
 //! 5. An object that is destroyed while it is current stays valid until the first
 //!    `eglMakeCurrent` that does not bind it again.
 //! 6. The swap interval is kept, from 0 to 1, and has no effect yet (U-5430).
@@ -38,7 +40,9 @@
 
 use top_state::Pod;
 
+use crate::framebuffer;
 use crate::limits::{COLOR_BITS, DEPTH_BITS, STENCIL_BITS, SURFACE_HEIGHT, SURFACE_WIDTH};
+use crate::objects::Objects;
 use crate::state::Context;
 
 /// The handle of no display, surface or context.
@@ -306,6 +310,27 @@ pub struct State {
 
 type Outcome<T> = Result<T, u32>;
 
+/// The corner that a rectangle reaches, if it is not empty and fits the display.
+fn reach(rectangle: [i32; 4]) -> Outcome<[u32; 2]> {
+    let [x, y, width, height] = rectangle;
+    let end = |start: i32, size: i32, limit: u32| {
+        let end = start.checked_add(size).and_then(|n| u32::try_from(n).ok());
+        end.filter(|&end| start >= 0 && size > 0 && end <= limit)
+            .ok_or(error::BAD_PARAMETER)
+    };
+    Ok([
+        end(x, width, SURFACE_WIDTH)?,
+        end(y, height, SURFACE_HEIGHT)?,
+    ])
+}
+
+/// Take memory for a surface of this size.
+fn claim(objects: &mut Objects, size: [u32; 2]) -> Outcome<[u32; 2]> {
+    framebuffer::claim(&mut objects.heap, Some(size))
+        .map(|()| size)
+        .map_err(|_| error::BAD_ALLOC)
+}
+
 impl State {
     /// State before `eglInitialize`.
     #[must_use]
@@ -323,6 +348,41 @@ impl State {
         }
     }
 
+    /// Whether calls can bring EGL to this state. The counters may not be near their end, which
+    /// no run reaches.
+    pub(crate) fn is_possible(&self) -> bool {
+        let Self {
+            context, surface, ..
+        } = self;
+        let names = [context.name, surface.object.name];
+        let objects = [context, &surface.object].into_iter().all(|object| {
+            let absent = object.name == NONE;
+            let doomed = object.doomed;
+            // One that ends waits only while it is current, and one that is alive has a display.
+            object.name < self.next_name
+                && !(absent && doomed)
+                && (!doomed || self.current)
+                && (absent || doomed || self.initialized)
+        });
+        let bound = !self.current || (self.context_used && !names.contains(&NONE));
+        let edge = |size: u32| i32::try_from(size).unwrap_or(i32::MAX);
+        let shape = if surface.scaled {
+            reach(surface.source) == Ok([surface.width, surface.height])
+                && reach(surface.destination).is_ok()
+        } else {
+            surface.source == [0, 0, edge(surface.width), edge(surface.height)]
+                && surface.destination == Surface::initial().destination
+        };
+        objects
+            && bound
+            && shape
+            && (names[0] != names[1] || names[0] == NONE)
+            && (1..1 << 31).contains(&self.next_name)
+            && self.swap_interval <= 1
+            && (error::SUCCESS..=error::CONTEXT_LOST).contains(&self.error)
+            && self.posted_frames < 1 << 63
+    }
+
     /// Store how a call ended and hand its result on.
     fn finish<T>(&mut self, outcome: Outcome<T>) -> Option<T> {
         self.error = outcome.as_ref().err().copied().unwrap_or(error::SUCCESS);
@@ -336,6 +396,25 @@ impl State {
         Object {
             name,
             doomed: false,
+        }
+    }
+
+    /// End the surface in this way, and give its memory back when it is gone.
+    fn end_surface(&mut self, objects: &mut Objects, end: fn(&mut Object, bool)) {
+        let had = self.surface.object.name != NONE;
+        end(&mut self.surface.object, self.current);
+        if had && self.surface.object.name == NONE {
+            // Taking nothing cannot fail.
+            let _ = framebuffer::claim(&mut objects.heap, None);
+        }
+    }
+
+    /// The same for the context and all its objects.
+    fn end_context(&mut self, objects: &mut Objects, end: fn(&mut Object, bool)) {
+        let had = self.context.name != NONE;
+        end(&mut self.context, self.current);
+        if had && self.context.name == NONE {
+            objects.clear();
         }
     }
 
@@ -397,13 +476,13 @@ impl State {
     }
 
     /// `eglTerminate`. Allowed on a display that is not initialised.
-    pub fn terminate(&mut self, display: u32) -> bool {
+    pub fn terminate(&mut self, display: u32, objects: &mut Objects) -> bool {
         if display != DISPLAY {
             return self.finish::<()>(Err(error::BAD_DISPLAY)).is_some();
         }
         self.initialized = false;
-        self.surface.object.destroy(self.current);
-        self.context.destroy(self.current);
+        self.end_surface(objects, Object::destroy);
+        self.end_context(objects, Object::destroy);
         self.finish(Ok(())).is_some()
     }
 
@@ -450,6 +529,7 @@ impl State {
         config: u32,
         window: Option<[u32; 2]>,
         attributes: &[u32],
+        objects: &mut Objects,
     ) -> u32 {
         let checked = self.check_config(display, config).and_then(|()| {
             let size = window.ok_or(error::BAD_NATIVE_WINDOW)?;
@@ -458,7 +538,7 @@ impl State {
             } else if self.surface.object.name != NONE {
                 Err(error::BAD_ALLOC)
             } else {
-                Ok(size)
+                claim(objects, size)
             }
         });
         let Some([width, height]) = self.finish(checked) else {
@@ -483,10 +563,10 @@ impl State {
     }
 
     /// `eglDestroySurface`.
-    pub fn destroy_surface(&mut self, display: u32, surface: u32) -> bool {
+    pub fn destroy_surface(&mut self, display: u32, surface: u32, objects: &mut Objects) -> bool {
         let checked = self.check_surface(display, surface);
         if checked.is_ok() {
-            self.surface.object.destroy(self.current);
+            self.end_surface(objects, Object::destroy);
         }
         self.finish(checked).is_some()
     }
@@ -535,27 +615,14 @@ impl State {
         surface: u32,
         source: [i32; 4],
         destination: [i32; 4],
+        objects: &mut Objects,
     ) -> bool {
-        /// The corner that a rectangle reaches, if it is not empty and fits the display.
-        fn reach(rectangle: [i32; 4]) -> Outcome<[u32; 2]> {
-            let [x, y, width, height] = rectangle;
-            let end = |start: i32, size: i32, limit: u32| {
-                let end = start.checked_add(size).and_then(|n| u32::try_from(n).ok());
-                end.filter(|&end| start >= 0 && size > 0 && end <= limit)
-                    .ok_or(error::BAD_PARAMETER)
-            };
-            Ok([
-                end(x, width, SURFACE_WIDTH)?,
-                end(y, height, SURFACE_HEIGHT)?,
-            ])
-        }
-
         let checked = self.check_surface(display, surface).and_then(|()| {
             if self.current {
                 return Err(error::BAD_ACCESS);
             }
             reach(destination)?;
-            reach(source)
+            claim(objects, reach(source)?)
         });
         let size = self.finish(checked);
         if let Some([width, height]) = size {
@@ -601,10 +668,10 @@ impl State {
     }
 
     /// `eglDestroyContext`.
-    pub fn destroy_context(&mut self, display: u32, context: u32) -> bool {
+    pub fn destroy_context(&mut self, display: u32, context: u32, objects: &mut Objects) -> bool {
         let checked = self.check_context(display, context);
         if checked.is_ok() {
-            self.context.destroy(self.current);
+            self.end_context(objects, Object::destroy);
         }
         self.finish(checked).is_some()
     }
@@ -629,6 +696,7 @@ impl State {
         read: u32,
         context: u32,
         gl: &mut Context,
+        objects: &mut Objects,
     ) -> bool {
         let checked = self.check_display(display).and_then(|()| {
             if [draw, read, context] == [NONE; 3] {
@@ -647,13 +715,13 @@ impl State {
         };
         self.current = bind;
         if !bind {
-            self.context.release();
-            self.surface.object.release();
+            self.end_context(objects, |context, _| context.release());
+            self.end_surface(objects, |surface, _| surface.release());
         } else if !self.context_used {
             self.context_used = true;
             let edge = |size: u32| i32::try_from(size).unwrap_or(i32::MAX);
             let window = [0, 0, edge(self.surface.width), edge(self.surface.height)];
-            gl.raster.viewport = window;
+            gl.viewport(0, 0, window[2], window[3]);
             gl.fragment.scissor = window;
         }
         true

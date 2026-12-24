@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0025 — Game Boy family
 
-- Status — Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
+- Status — Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below. Note of 2026-12-24 in §7.1: the two clock events, amended by [ADR-0069](0069-session-clock.md).
 - Scope — M-GB [#742], architecture and implementation gates.
 - Basis — [M-GB plan] D1–D19, [ADR-0002], [ADR-0003], [ADR-0004],
   [ADR-0005], [ADR-0006] and [ADR-0013]. [ADR-0020] supplies the bounded
@@ -569,6 +569,12 @@ wall clock or reapply an already-consumed event. Use checked O(1)
 calendar/counter arithmetic. Preserve width-valid out-of-range
 MBC3 values through the first wrap, then apply normal modular day
 and sticky carry rules.
+
+*Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) §7.3):*
+`GbRtcStart` (tag 24) and `GbRtcAdvance` (tag 25) retire. The start value
+and the seconds away come from the session's start record, and a change
+during play is the event `Clock` (tag 45). The two tags keep decoding, are
+never sent and never reused. This holds once ADR-0069's step 7 is on main.
 
 - With no host epoch, keep the imported clock and use zero delta.
   For a halted clock preserve its counters and re-anchor when an

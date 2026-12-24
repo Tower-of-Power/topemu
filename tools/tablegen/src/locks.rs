@@ -124,8 +124,11 @@ fn digest_arms(source: &str, actions: &Map<Action>) -> Result<Map<String>> {
             }
             require(!ended, || "check 6: action marker after end".into())?;
             if let Some(prior) = name.take() {
+                // `OwnAct` holds the actions that only a second processor has.
                 let expected = format!("Act::{prior} =>");
-                require(arm.trim_start().starts_with(&expected), || {
+                let head = arm.trim_start();
+                let head = head.strip_prefix("Own").unwrap_or(head);
+                require(head.starts_with(&expected), || {
                     format!("check 6: marker {prior} has no matching Act arm")
                 })?;
                 let mut digest = Digest::new();
@@ -199,16 +202,71 @@ pub fn behaviour_digest(chip: &Path, output: &Path, digest: Digest) -> Result<St
     behaviour_digest_in(chip, &chip.join("src"), output, digest)
 }
 
+/// Directories under a crate that the section of `cpu` leaves out: only
+/// another section's processor compiles them, and that section hashes the whole
+/// tree. `tools/arch_lint.py` reads the same file and refuses the same rows.
+pub fn left_out(cpu: &str) -> Result<Vec<&'static str>> {
+    left_out_in(include_str!("../left-out.txt"), cpu)
+}
+
+pub fn left_out_in<'a>(source: &'a str, cpu: &str) -> Result<Vec<&'a str>> {
+    let mut directories = Vec::new();
+    for (i, row) in source.lines().enumerate() {
+        if row.trim().is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let line = i + 1;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [section, _, directory] = fields[..] else {
+            return Err(format!(
+                "left-out.txt: line {line}: expected section, crate and directory"
+            ));
+        };
+        require(
+            directory
+                .strip_prefix("src/")
+                .is_some_and(|rest| !rest.is_empty()),
+            || format!("left-out.txt: line {line}: {directory} is not a directory under src/"),
+        )?;
+        if section == cpu {
+            directories.push(directory);
+        }
+    }
+    Ok(directories)
+}
+
+/// The digest of a crate that holds more than one processor. `excluded` holds
+/// generated files, and a directory that only another section's processor
+/// compiles, whose section hashes the whole tree (ADR-0007 §12.1).
+pub fn behaviour_digest_excluding(
+    chip: &Path,
+    excluded: &[PathBuf],
+    digest: Digest,
+) -> Result<String> {
+    digest_tree(chip, &chip.join("src"), digest, |path| {
+        excluded.iter().any(|skip| path.starts_with(skip))
+    })
+}
+
 pub fn behaviour_digest_in(
     chip: &Path,
     dir: &Path,
     output: &Path,
+    digest: Digest,
+) -> Result<String> {
+    digest_tree(chip, dir, digest, |path| path == output)
+}
+
+fn digest_tree(
+    chip: &Path,
+    dir: &Path,
     mut digest: Digest,
+    excluded: impl Fn(&Path) -> bool,
 ) -> Result<String> {
     let mut files = Map::new();
     source_files(chip, dir, &mut files)?;
     for (name, path) in files {
-        if path != output {
+        if !excluded(&path) {
             let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut content = Vec::with_capacity(bytes.len());
             let mut offset = 0;
@@ -385,7 +443,12 @@ pub fn continuation_lock<'a>(
     for (id, (name, digest)) in seen {
         writeln!(text, "retired {id} {name} {digest}").expect("write to String");
     }
-    let state = if cpu == "z80" { "Z80State" } else { "Scalars" };
+    // The type a file is decoded into, and the module of its handlers.
+    let (state, handlers) = match cpu {
+        "z80" => ("Z80State", "file"),
+        "scc68070" => ("Scc68070Scalars", "scc68070"),
+        _ => ("Scalars", "file"),
+    };
     let args = if released.values().any(Option::is_some) {
         ("state", "address")
     } else {
@@ -414,7 +477,7 @@ pub fn continuation_lock<'a>(
         write!(text, "released {id} {name} {digest}").expect("write to String");
         if let Some((mode, rev, handler)) = handler {
             write!(text, " {mode} {rev} {handler}").expect("write to String");
-            writeln!(dispatch,"    if (address.form, address.digest, address.behaviour_rev) == ({id}, 0x{digest}, {rev}) {{ return crate::file::{handler}(state, address); }}").expect("write to String");
+            writeln!(dispatch,"    if (address.form, address.digest, address.behaviour_rev) == ({id}, 0x{digest}, {rev}) {{ return crate::{handlers}::{handler}(state, address); }}").expect("write to String");
         }
         text.push('\n');
     }
@@ -422,10 +485,14 @@ pub fn continuation_lock<'a>(
     Ok(ContinuationLock { text, dispatch })
 }
 
-pub fn split_cpu_sections(source: &str) -> (&str, &str) {
-    source
-        .find("\n# z80 ")
-        .map_or((source, ""), |offset| source.split_at(offset + 1))
+/// Split the lock's first sections: MC68000, SCC68070 and Z80.
+pub fn split_cpu_sections(source: &str) -> (&str, &str, &str) {
+    let cut = |source, marker| {
+        str::find(source, marker).map_or((source, ""), |offset| str::split_at(source, offset + 1))
+    };
+    let (source, z80) = cut(source, "\n# z80 ");
+    let (m68000, scc68070) = cut(source, "\n# scc68070 ");
+    (m68000, scc68070, z80)
 }
 
 #[cfg(test)]

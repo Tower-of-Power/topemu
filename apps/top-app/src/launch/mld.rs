@@ -202,7 +202,7 @@ fn stage_with(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {
@@ -400,5 +400,7 @@ mod tests {
             files.slots[0].file_name().unwrap(),
             "mega-ld-japan-cdcdcdcdcdcdcdcd-player.slot1.state"
         );
+        // The backup RAM belongs to the PAC of a region (ADR-0070 §3.2).
+        assert_eq!(files.save.file_name().unwrap(), "sega-pac-japan.bram");
     }
 }

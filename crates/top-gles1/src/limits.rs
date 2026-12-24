@@ -33,9 +33,18 @@ pub const STENCIL_MASK: u32 = (1 << STENCIL_BITS) - 1;
 /// Fraction bits of window coordinates: the specification minimum of table 6.20, because the
 /// console's own precision is not documented (crate header, rule 2).
 pub const SUBPIXEL_BITS: u32 = 4;
-/// Bytes all buffer objects may hold together: the memory of the whole machine, 128 MB and
-/// 32 MB (developer guide). The driver's own limit was lower and is not documented.
-pub const BUFFER_BYTES: usize = 160 << 20;
+/// The largest width and height of the viewport in pixels. The console's is not documented; this
+/// one keeps the coverage and the interpolation of a fragment within 64-bit integers (crate
+/// header, rules 7 and 40).
+pub const MAX_VIEWPORT: i32 = 4096;
+/// The largest point size and line width in pixels, the edge of the largest texture. The
+/// console's limits are not documented (crate header, rule 32).
+pub const MAX_WIDTH: i64 = 1024;
+/// Bytes of memory in the whole machine: 128 MB and 32 MB (developer guide).
+pub const MACHINE_BYTES: usize = 160 << 20;
+/// Bytes that the console's software sets aside for 3D graphics: 2 MB of the memory inside the
+/// chip's package and 6 MB of the main memory (developer guide; crate header, rule 23).
+pub const GRAPHICS_BYTES: usize = 8 << 20;
 /// Default surface width in pixels (the display size; a scaled surface may differ).
 pub const SURFACE_WIDTH: u32 = 640;
 /// Default surface height in pixels.

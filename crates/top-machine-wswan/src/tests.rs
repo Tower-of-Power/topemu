@@ -28,6 +28,8 @@ fn cartridge(program: &[u8], handler: &[u8]) -> Box<[u8]> {
     rom[0x40..0x40 + handler.len()].copy_from_slice(handler);
     let start = ROM_BYTES - 16;
     rom[start..start + 5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0x40]);
+    // The 16-bit bus without a wait state.
+    rom[start + 12] = 0x04;
     rom.into_boxed_slice()
 }
 
@@ -37,9 +39,11 @@ fn slot(rom: Box<[u8]>, save: u32) -> Cartridge {
 }
 
 fn board(model: Model) -> Board {
-    let rom: Vec<u8> = (0..ROM_BYTES)
+    let mut rom: Vec<u8> = (0..ROM_BYTES)
         .map(|at| (at >> 8) as u8 ^ at as u8)
         .collect();
+    // The 16-bit bus without a wait state.
+    rom[ROM_BYTES - 4] = 0x04;
     Board::new(model, slot(rom.into_boxed_slice(), 0x8000), None)
 }
 
@@ -77,7 +81,7 @@ fn program_sets_the_background() {
 #[test]
 fn vertical_blank_interrupt() {
     let program = [
-        0xBC, 0x00, 0x20, // MOV SP, 0x2000
+        0x31, 0xC0, 0x8E, 0xD8, // XOR AX, AX; MOV DS, AX
         0xC7, 0x06, 0x18, 0x01, 0x40, 0x00, // MOV WORD [0x0118], 0x0040
         0xC7, 0x06, 0x1A, 0x01, 0x00, 0x40, // MOV WORD [0x011A], 0x4000
         0xB0, 0x40, 0xE6, 0xB0, // MOV AL, 0x40; OUT 0xB0, AL
@@ -100,15 +104,17 @@ fn vertical_blank_interrupt() {
 /// length runs the expected number of times.
 #[test]
 fn frame_length_in_clocks() {
-    // INC AX (1 clock); JMP back to it (4 clocks, even target).
+    // WAIT (10 clocks, in which the prefetch queue fills); INC AX (1 clock);
+    // JMP back to the start (4 clocks).
     let mut machine = Machine::new(
         Model::Aswan,
-        slot(cartridge(&[0x40, 0xEB, 0xFD], &[]), 0),
+        slot(cartridge(&[0x9B, 0x40, 0xEB, 0xFC], &[]), 0),
         None,
     );
+    let start = machine.cpu.regs.gpr[0];
     machine.run_frame();
-    let turns = u32::from(machine.cpu.regs.gpr[0]);
-    let expected = timing::CLOCKS_PER_FRAME / 5;
+    let turns = u32::from(machine.cpu.regs.gpr[0].wrapping_sub(start));
+    let expected = timing::CLOCKS_PER_FRAME / 15;
     assert!(turns.abs_diff(expected) <= 2, "{turns} of {expected}");
 }
 
@@ -164,6 +170,7 @@ fn boot_rom_lock_out() {
 #[test]
 fn cartridge_windows() {
     let mut board = board(Model::Sphinx);
+    board.port_out(0x60, 0x00, 0);
     board.write(0x1_0123, 0x77, 0);
     assert_eq!(board.read(0x1_0123, 0), 0x77);
     // The 32 KiB repeat inside the 64 KiB window.
@@ -186,6 +193,86 @@ fn cartridge_windows() {
     let mut mono = Board::new(Model::Aswan, slot(Box::default(), 0x2000), None);
     mono.read(0x1_0000, 0);
     assert_eq!(mono.take_wait(), 1);
+}
+
+/// Clocks a word takes more than a byte without a wait state, and what an
+/// instruction fetch brings, on each bus.
+#[test]
+fn bus_widths() {
+    // A port, its value, an address and what is expected there.
+    let cases = [
+        // Internal RAM, and the save RAM without and with its wait state.
+        (0x60, 0x00, 0x0_0100, 0, true),
+        (0x60, 0x00, 0x1_0100, 1, false),
+        (0x60, 0x02, 0x1_0100, 3, false),
+        // The ROM on both bus widths and with the wait state.
+        (0xA0, 0x04, 0x2_0100, 0, true),
+        (0xA0, 0x0C, 0x2_0100, 1, true),
+        (0xA0, 0x00, 0x2_0100, 1, false),
+        (0xA0, 0x08, 0x2_0100, 3, false),
+    ];
+    for (port, value, address, wait, word) in cases {
+        let mut board = board(Model::Sphinx);
+        board.port_out(port, value, 0);
+        let expected = u16::from_le_bytes([board.read(address, 0), board.read(address + 1, 0)]);
+        board.take_wait();
+        assert_eq!(board.read_word(address, 0), expected);
+        assert_eq!(board.take_wait(), wait, "{port:#x} {value:#x} {address:#x}");
+        board.write_word(address, expected, 0);
+        assert_eq!(board.take_wait(), wait, "{port:#x} {value:#x} {address:#x}");
+        let fetched = board.fetch(address);
+        assert_eq!(fetched.low, expected as u8);
+        assert_eq!(fetched.high, word.then_some((expected >> 8) as u8));
+        assert_eq!(board.fetch(address + 1).high, None);
+        // Reading ahead costs the processor's own accesses nothing.
+        assert_eq!(board.take_wait(), 0);
+    }
+    // The ports of the cartridge are on an 8-bit bus with a wait state of
+    // their own; those of the system chip are not.
+    for (value, byte, word) in [(0x00, 0, 1), (0x08, 1, 3)] {
+        let mut board = board(Model::Sphinx);
+        board.port_out(0x60, value, 0);
+        board.port_in(0xC2, 0);
+        assert_eq!(board.take_wait(), byte);
+        board.port_in_word(0xC2, 0);
+        assert_eq!(board.take_wait(), word);
+        board.port_out_word(0xC2, 0x0100, 0);
+        assert_eq!(board.take_wait(), word);
+        board.port_in_word(0x10, 0);
+        assert_eq!(board.take_wait(), 0);
+    }
+}
+
+/// Instruction fetches see a bank, the bus width and the wait state change at
+/// once, on images with and without room for a whole bank, and never the ROM
+/// under the boot ROM.
+#[test]
+fn fetches_follow_the_mapping() {
+    let mut board = board(Model::Sphinx);
+    for (port, value) in [
+        (0xC2, 0),
+        (0xC2, 1),
+        (0xA0, 0x0C),
+        (0xA0, 0x00),
+        (0xA0, 0x04),
+    ] {
+        board.port_out(port, value, 0);
+        for address in [0x2_0302, 0x2_0303, 0x2_FFFE, 0x3_0000, 0x4_1234, 0xF_FFF0] {
+            let fetched = board.fetch(address);
+            board.take_wait();
+            assert_eq!(fetched.low, board.read(address, 0), "{address:#x}");
+            assert_eq!(fetched.wait, board.take_wait());
+            let high = fetched.high.unwrap_or_else(|| board.read(address + 1, 0));
+            assert_eq!(high, board.read(address + 1, 0), "{address:#x}");
+        }
+    }
+    let boot = vec![0x5A; Model::Aswan.boot_rom_bytes() as usize].into_boxed_slice();
+    let rom = cartridge(&[], &[]);
+    let mut board = Board::new(Model::Aswan, slot(rom, 0), Some(boot));
+    assert_eq!(board.fetch(0xF_0000).low, 0);
+    assert_eq!(board.fetch(0xF_FFF0).low, 0x5A);
+    board.port_out(0xA0, 0x05, 0);
+    assert_eq!(board.fetch(0xF_FFF0).low, 0xEA);
 }
 
 // --- Ports ---------------------------------------------------------------
@@ -224,7 +311,8 @@ fn system_ports_after_a_write() {
         assert_eq!(after(0x60, 0x7F), if colour { 0x6F } else { 0x90 });
         let chip = if model == Model::Sphinx2 { 0x80 } else { 0 };
         assert_eq!(after(0x62, 0x7F), if colour { 1 | chip } else { 0x90 });
-        assert_eq!(after(0xA0, 0xFF), if colour { 0x0F } else { 0x0D });
+        // The two status bits stay as the boot ROM left them.
+        assert_eq!(after(0xA0, 0x7D), if colour { 0x8F } else { 0x8D });
         assert_eq!(after(0xA3, 0xFF), 0x0F);
         assert_eq!(after(0xB7, 0xFF), 0x10);
         // The DMA registers answer in colour mode only.
@@ -324,6 +412,8 @@ fn general_dma() {
     ];
     let mut board = board(Model::Sphinx);
     write_ports(&mut board, &setup);
+    // The bank port of the cartridge has its wait state at power-on.
+    board.take_wait();
     // In mono mode the unit is not reachable, its registers included.
     board.port_out(0x48, 0x80, 0);
     assert_eq!(board.take_wait(), 0);
@@ -564,6 +654,50 @@ fn cartridge_flash() {
     assert_eq!(board.read(0x1_0000, 0), 0x77);
 }
 
+/// The state after the boot ROM: registers, ports and the last cartridge in
+/// the console's EEPROM.
+#[test]
+fn start_without_a_boot_rom() {
+    for (model, footer_9, footer_12, system, protected) in [
+        (Model::Aswan, 0x00, 0x04, 0x85, true),
+        (Model::Aswan, 0x80, 0x08, 0x89, false),
+        (Model::Sphinx, 0x05, 0x04, 0x87, true),
+        (Model::Sphinx2, 0x80, 0x0C, 0x8F, false),
+    ] {
+        let mut rom = image(0x1_0000, [0, 0, footer_12, 1]);
+        rom[0xFFF6..0xFFFA].copy_from_slice(&[0x12, 0x01, 0x34, footer_9]);
+        let cartridge = Cartridge::from_rom(rom).unwrap();
+        let mut machine = Machine::new(model, cartridge, None);
+        let colour = model.is_colour();
+        let regs = &machine.cpu.regs;
+        assert_eq!(regs.gpr[0], 0xFF00 | u16::from(system));
+        assert_eq!(regs.gpr[4], 0x2000);
+        assert_eq!((regs.seg[1], regs.ip), (0xFFFF, 0));
+        assert_eq!(regs.seg[3], if colour { 0xFE00 } else { 0xFF00 });
+        let board = &mut machine.board;
+        assert_eq!(board.port_in(0xA0, 0), system);
+        assert_eq!(board.port_in(0xBE, 0) & 0x80 != 0, protected);
+        assert_eq!(board.eeprom.memory[0x76..0x79], [0x12, 0x01, 0x34]);
+        assert_eq!(board.port_in(0x14, 0) & 0x01, 0x01);
+        assert_eq!(board.port_in(0xB5, 0) & 0x70, 0x40);
+        if colour {
+            assert_eq!(board.eeprom.memory[0x80..0x83], [0x12, 0x01, 0x34]);
+            assert_eq!(board.port_in(0x60, 0), 0x0A);
+            assert_eq!((board.ram[0xFDFF], board.ram[0xFE00]), (0x00, 0xFF));
+        } else {
+            assert_eq!(board.port_in(0x1C, 0), 0x20);
+            assert_eq!(board.port_in(0x31, 0), 0x75);
+        }
+    }
+    // With a boot ROM the processor starts at reset and nothing is applied.
+    let cartridge = slot(cartridge(&[], &[]), 0);
+    let boot = Some(vec![0x90; 0x1000].into());
+    let mut machine = Machine::new(Model::Aswan, cartridge, boot);
+    assert_eq!(machine.cpu.regs, top_v30mz::Registers::RESET);
+    assert_eq!(machine.board.port_in(0xA0, 0), 0x04);
+    assert_eq!(machine.board.eeprom.memory[0x76..0x79], [0, 0, 0]);
+}
+
 // --- Serial port ---------------------------------------------------------
 
 /// The send interrupt follows the buffer, and nothing arrives by itself.
@@ -759,8 +893,9 @@ fn colours_change_inside_a_line() {
     end_line(&mut board);
     board.write(0xFE00, 0x5A, 50);
     end_line(&mut board);
-    assert_eq!(row(&board, 0)[..50], [0x000; 50]);
-    assert_eq!(row(&board, 0)[50..], [0x05A; 174]);
+    // The palette RAM starts white.
+    assert_eq!(row(&board, 0)[..50], [0xFFF; 50]);
+    assert_eq!(row(&board, 0)[50..], [0xF5A; 174]);
 }
 
 /// Scroll and windows are latched when a line starts; the tiles are read at
@@ -909,7 +1044,8 @@ fn display_port_masks() {
         }
     }
     // The panel timing can be written until the boot ROM is locked out.
-    let mut board = board(Model::Sphinx2);
+    let boot = Some(vec![0; 0x2000].into());
+    let mut board = Board::new(Model::Sphinx2, slot(Box::default(), 0), boot);
     write_ports(&mut board, &[(0x70, 0x12), (0xA0, 0x01), (0x70, 0x34)]);
     assert_eq!(board.port_in(0x70, 0), 0x12);
 }

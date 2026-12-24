@@ -10,7 +10,8 @@
 //! arithmetic itself is `top-softfloat`: integers only, the same bits on
 //! every host. This module adds what is particular to the SH-4: the operand
 //! classes, the denormal rules, the FPSCR fields and the trap conditions.
-//! The forms that only move or flip bits are in [`crate::isa`].
+//! The forms that only move or flip bits are in [`crate::isa`], and FIPR,
+//! FTRV, FSRRA and FSCA are in [`crate::geometry`].
 //!
 //! # Behaviour and quirks
 //!
@@ -50,7 +51,6 @@
 //! # Known unknowns
 //!
 //! - U-5205 for denormal results, U-5208 for the early traps.
-//! - FIPR, FTRV, FSCA and FSRRA are not implemented (U-5201, U-5205).
 //!
 //! # References
 //!
@@ -66,6 +66,7 @@ use core::cmp::Ordering;
 use top_softfloat::{Class, Env, F32, F64, Flags, Float, NanRule, Rounding, ToInt};
 
 use crate::decode::{self, Op};
+use crate::geometry;
 use crate::regs::{Registers, fpscr, sr};
 
 /// The instruction ended in an FPU exception. FPSCR is written, the
@@ -74,7 +75,7 @@ use crate::regs::{Registers, fpscr, sr};
 pub struct FpuTrap;
 
 /// Cause bits as [`fpscr::INEXACT`] and its neighbours name them.
-type Cause = u32;
+pub(crate) type Cause = u32;
 
 /// A format with its registers: FRn, or DRn from the upper three bits of
 /// the field.
@@ -110,7 +111,7 @@ struct Watch {
 }
 
 /// Biased exponent of a value.
-fn exponent<F: Float>(x: F) -> i32 {
+pub(crate) fn exponent<F: Float>(x: F) -> i32 {
     ((x.raw() >> F::FRACTION) & ((1 << F::EXPONENT) - 1)) as i32
 }
 
@@ -173,14 +174,14 @@ impl Watch {
 
 /// The parts of FPSCR the arithmetic looks at.
 #[derive(Clone, Copy)]
-struct Unit {
-    env: Env,
+pub(crate) struct Unit {
+    pub(crate) env: Env,
     flush: bool,
-    enable: Cause,
+    pub(crate) enable: Cause,
 }
 
 impl Unit {
-    fn new(value: u32) -> Self {
+    pub(crate) fn new(value: u32) -> Self {
         Self {
             env: Env {
                 rounding: if value & 1 == 0 {
@@ -202,7 +203,7 @@ impl Unit {
     }
 
     /// The operand as the arithmetic sees it (quirk 4).
-    fn operand<F: Float>(self, x: F) -> F {
+    pub(crate) fn operand<F: Float>(self, x: F) -> F {
         if self.flush && x.classify() == Class::Subnormal {
             signed_zero(x.is_negative())
         } else {
@@ -211,7 +212,7 @@ impl Unit {
     }
 
     /// The result and its causes, with a denormal flushed (quirk 4).
-    fn deliver<F: Float>(self, (value, flags): (F, Flags)) -> (F, Cause) {
+    pub(crate) fn deliver<F: Float>(self, (value, flags): (F, Flags)) -> (F, Cause) {
         // The five IEEE bits are in FPSCR order.
         let cause = Cause::from(flags.intersection(Flags::IEEE).bits());
         if self.flush && value.classify() == Class::Subnormal {
@@ -230,7 +231,12 @@ impl Unit {
 
     /// Writes the cause and flag fields and says whether the destination may
     /// be written (quirks 6 and 7).
-    fn report(self, regs: &mut Registers, cause: Cause, early: bool) -> Result<(), FpuTrap> {
+    pub(crate) fn report(
+        self,
+        regs: &mut Registers,
+        cause: Cause,
+        early: bool,
+    ) -> Result<(), FpuTrap> {
         let sticky = cause & !fpscr::FPU_ERROR;
         regs.fpscr = (regs.fpscr & !fpscr::CAUSE_MASK)
             | (cause << fpscr::CAUSE_SHIFT)
@@ -256,11 +262,11 @@ impl Unit {
     }
 }
 
-fn signed_zero<F: Float>(negative: bool) -> F {
+pub(crate) fn signed_zero<F: Float>(negative: bool) -> F {
     F::from_raw(u64::from(negative) << (F::FRACTION + F::EXPONENT))
 }
 
-fn is<F: Float>(x: F, class: Class) -> bool {
+pub(crate) fn is<F: Float>(x: F, class: Class) -> bool {
     x.classify() == class
 }
 
@@ -393,7 +399,7 @@ fn narrow(regs: &mut Registers, word: u16) -> Result<(), FpuTrap> {
 }
 
 /// Runs one FPU arithmetic instruction. Returns `Ok(false)`, with nothing
-/// changed, when `op` is not one or is not implemented yet.
+/// changed, when `op` is not one.
 ///
 /// # Errors
 ///
@@ -414,7 +420,7 @@ pub fn execute_fpu(regs: &mut Registers, op: Op, word: u16) -> Result<bool, FpuT
         Op::Float => from_integer::<F32>(regs, word)?,
         Op::Fcnvsd => widen(regs, word)?,
         Op::Fcnvds => narrow(regs, word)?,
-        _ => return Ok(false),
+        _ => return geometry::execute(regs, op, word),
     }
     Ok(true)
 }

@@ -19,9 +19,12 @@ All three crates are workspace members and pass clippy and their tests.
 Two tickets were added to the list below: C-0 and B-0, the workspace entry
 of `top-ppc` and `top-pippin`.
 
-Unknown files written: U-5001..U-5010, U-5020..U-5022, U-5025,
-U-5040..U-5043. No `top-machine-pippin` crate exists: it needs the kernel
-interface.
+`crates/top-machine-pippin` (M-1) puts the processor, the memories, the host
+bridge, the interrupt controller, the DMA channels, the video controller
+with its clock generator (B-19 and the VGA part of B-20) and the VIA with the
+Cuda on the kernel, with saved states, the controller ports with the
+AppleJack (B-13), and the SCSI controller with an empty CD-ROM drive (the SCSI
+part of B-6). The other devices stop the run with a typed error.
 
 ## Summary
 

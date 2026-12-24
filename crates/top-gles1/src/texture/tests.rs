@@ -2,42 +2,49 @@
 //! Expected values are worked out by hand from tables 3.4, 3.6, 3.11 and 3.12.
 
 use super::*;
+use crate::objects::Objects;
+use crate::objects::tests::objects;
 use crate::state::F_ONE;
 
 const ATC_RGB: u32 = 0x8C92;
 
 struct Gl {
     context: Context,
-    textures: Textures,
+    objects: Objects,
 }
 
 impl Gl {
     fn new() -> Self {
         Self {
             context: Context::initial(),
-            textures: Textures::default(),
+            objects: objects(),
         }
     }
 
     fn bind(&mut self, name: u32) {
-        self.textures.bind(&mut self.context, TEXTURE_2D, name);
+        self.objects
+            .edit_textures()
+            .bind(&mut self.context, TEXTURE_2D, name);
     }
 
     /// `glTexImage2D` with matching formats.
     fn image(&mut self, pixels: &Pixels) -> u32 {
-        self.textures
+        self.objects
+            .edit_textures()
             .image(&mut self.context, TEXTURE_2D, pixels.format, 0, pixels);
         self.error()
     }
 
     fn sub_image(&mut self, offset: [i32; 2], pixels: &Pixels) -> u32 {
-        self.textures
+        self.objects
+            .edit_textures()
             .sub_image(&mut self.context, TEXTURE_2D, offset, pixels);
         self.error()
     }
 
     fn compressed(&mut self, image: &Compressed) -> u32 {
-        self.textures
+        self.objects
+            .edit_textures()
             .compressed_image(&mut self.context, TEXTURE_2D, 0, image);
         self.error()
     }
@@ -45,19 +52,21 @@ impl Gl {
     fn parameter(&mut self, name: u32, value: u32) -> u32 {
         let value = [i32::try_from(value).unwrap()];
         let values = Values::Fixed(&value);
-        self.textures
+        self.objects
+            .edit_textures()
             .parameter(&mut self.context, TEXTURE_2D, name, values);
         self.error()
     }
 
     fn error(&mut self) -> u32 {
+        self.objects.assert_stored();
         self.context.get_error()
     }
 
     /// The object bound to the active unit.
     fn texture(&self) -> &Texture {
         let name = self.context.units[active_unit(&self.context)].binding;
-        self.textures.get(name).unwrap()
+        self.objects.textures().get(name).unwrap()
     }
 
     fn texels(&self) -> &[Texel] {
@@ -200,12 +209,13 @@ fn short_and_missing_data_read_as_zero() {
 fn wrong_images_change_nothing() {
     let mut gl = Gl::new();
     assert_eq!(gl.image(&blank(0, 4, 4)), error::NO_ERROR);
-    let before = gl.textures.clone();
+    let before = gl.objects.textures().clone();
     let mut check = |target: u32, internal: u32, border: i32, pixels: &Pixels, code: u32| {
-        gl.textures
+        gl.objects
+            .edit_textures()
             .image(&mut gl.context, target, internal, border, pixels);
         assert_eq!(gl.context.get_error(), code, "{pixels:?}");
-        assert_eq!(gl.textures, before);
+        assert_eq!(*gl.objects.textures(), before);
     };
     let good = blank(0, 4, 4);
     check(0x0DE0, format::RGBA, 0, &good, error::INVALID_ENUM);
@@ -255,7 +265,7 @@ fn sub_images() {
     let want = [1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 102, 12, 13, 103, 104, 16];
     assert_eq!(alphas, want);
 
-    let before = gl.textures.clone();
+    let before = gl.objects.textures().clone();
     for offset in [[-1, 0], [0, -1], [3, 0], [0, 3]] {
         assert_eq!(gl.sub_image(offset, &patch), error::INVALID_VALUE);
     }
@@ -270,7 +280,7 @@ fn sub_images() {
     assert_eq!(gl.sub_image([0, 0], &level), error::INVALID_VALUE);
     let empty = pixels(format::ALPHA, kind, [0, 2], &[]);
     assert_eq!(gl.sub_image([4, 0], &empty), error::NO_ERROR);
-    assert_eq!(gl.textures, before);
+    assert_eq!(*gl.objects.textures(), before);
 }
 
 #[test]
@@ -317,7 +327,7 @@ fn paletted_images() {
     assert!(gl.texture().is_complete());
 
     // Too long, too short, too deep, and a positive level.
-    let before = gl.textures.clone();
+    let before = gl.objects.textures().clone();
     for wrong in [
         Compressed { level: -1, ..image },
         Compressed {
@@ -335,10 +345,11 @@ fn paletted_images() {
         assert_eq!(gl.compressed(&wrong), error::INVALID_VALUE);
     }
     // No part of it can be replaced.
-    gl.textures
+    gl.objects
+        .edit_textures()
         .compressed_sub_image(&mut gl.context, TEXTURE_2D, [0, 0], &image);
     assert_eq!(gl.context.get_error(), error::INVALID_OPERATION);
-    assert_eq!(gl.textures, before);
+    assert_eq!(*gl.objects.textures(), before);
 }
 
 #[test]
@@ -436,11 +447,12 @@ fn block_images_are_replaced_whole() {
     };
     gl.compressed(&image(&old, 4));
     let mut replace = |offset, image: &Compressed| {
-        gl.textures
+        gl.objects
+            .edit_textures()
             .compressed_sub_image(&mut gl.context, TEXTURE_2D, offset, image);
         (
             gl.context.get_error(),
-            gl.textures.get(0).unwrap().base().unwrap().texels[0],
+            gl.objects.textures().get(0).unwrap().base().unwrap().texels[0],
         )
     };
     let refused = (error::INVALID_OPERATION, [0, 0, 0, 255]);
@@ -517,11 +529,12 @@ fn parameters() {
         wrap_s: CLAMP_TO_EDGE,
         wrap_t: CLAMP_TO_EDGE,
         generate_mipmap: false,
+        crop: [0; 4],
     };
     assert_eq!(gl.texture().params, want);
     // GL_GENERATE_MIPMAP, which this console does not have.
     assert_eq!(gl.parameter(0x8191, 1), error::INVALID_ENUM);
-    gl.textures.parameter(
+    gl.objects.edit_textures().parameter(
         &mut gl.context,
         TEXTURE_2D,
         tex_param_name::WRAP_S,
@@ -535,12 +548,14 @@ fn parameters() {
 fn objects_and_units() {
     let mut gl = Gl::new();
     let mut names = [0; 2];
-    gl.textures.generate(&mut names);
+    gl.objects
+        .edit_textures()
+        .generate(&mut gl.context, &mut names);
     assert_eq!(names, [1, 2]);
     // A name becomes an object when it is bound.
-    assert!(!gl.textures.is_texture(1));
+    assert!(!gl.objects.textures().is_texture(1));
     gl.bind(1);
-    assert!(gl.textures.is_texture(1) && !gl.textures.is_texture(0));
+    assert!(gl.objects.textures().is_texture(1) && !gl.objects.textures().is_texture(0));
     gl.image(&blank(0, 8, 8));
     gl.context.active_texture(TEXTURE0 + 1);
     // Zero is an object too, and another one.
@@ -552,42 +567,45 @@ fn objects_and_units() {
     assert_eq!(gl.context.units[1].binding, 9);
     gl.bind(1);
 
-    gl.textures.delete(&mut gl.context, &[0, 1, 77]);
+    gl.objects
+        .edit_textures()
+        .delete(&mut gl.context, &[0, 1, 77]);
     assert_eq!(gl.context.units.each_ref().map(|unit| unit.binding), [0, 0]);
-    assert!(!gl.textures.is_texture(1));
+    assert!(!gl.objects.textures().is_texture(1));
     assert!(gl.texture().base().is_none());
-    gl.textures.generate(&mut names);
+    gl.objects
+        .edit_textures()
+        .generate(&mut gl.context, &mut names);
     assert_eq!(names, [1, 3]);
     assert_eq!(gl.error(), error::NO_ERROR);
 
-    gl.textures.bind(&mut gl.context, 0x806F, 9);
+    gl.objects.edit_textures().bind(&mut gl.context, 0x806F, 9);
     assert_eq!(gl.error(), error::INVALID_ENUM);
     assert_eq!(gl.context.units[1].binding, 0);
 }
 
 #[test]
-fn all_images_fit_in_the_memory_of_the_machine() {
+fn images_share_the_memory_of_the_driver() {
     let mut gl = Gl::new();
-    // The images only claim their size here; no texels are made for them.
-    let claim = |bytes: usize| {
-        let image = Image {
-            width: 1,
-            height: 1,
-            internal_format: format::RGBA,
-            base: format::RGBA,
-            bits: OCTETS,
-            texels: vec![[0; 4]],
-            bytes,
-        };
-        vec![Some(image)]
-    };
-    let store = |gl: &mut Gl, bytes| gl.textures.store(&gl.context, 0, claim(bytes));
-    assert_eq!(store(&mut gl, BUFFER_BYTES - 4), Ok(()));
-    gl.bind(1);
-    assert_eq!(gl.image(&blank(0, 1, 2)), error::OUT_OF_MEMORY);
+    // The memory of the tests has room for 80 images of this size.
+    let big = blank(0, 256, 64);
+    for name in 0..80 {
+        gl.bind(name);
+        assert_eq!(gl.image(&big), error::NO_ERROR, "{name}");
+    }
+    gl.bind(80);
+    assert_eq!(gl.image(&blank(0, 1, 1)), error::OUT_OF_MEMORY);
     assert!(gl.texture().base().is_none());
-    assert_eq!(gl.image(&blank(0, 1, 1)), error::NO_ERROR);
-    // Replacing an image frees the old one first.
+    // An image that takes the place of another needs no more room, and one that does not fit
+    // leaves the other as it was.
     gl.bind(0);
-    assert_eq!(store(&mut gl, BUFFER_BYTES - 4), Ok(()));
+    assert_eq!(gl.image(&big), error::NO_ERROR);
+    let filled = [7; 16];
+    let small = pixels(format::RGBA, data_type::UNSIGNED_BYTE, [2, 2], &filled);
+    assert_eq!(gl.image(&small), error::NO_ERROR);
+    assert_eq!(gl.image(&blank(0, 256, 128)), error::OUT_OF_MEMORY);
+    assert_eq!(gl.texels(), [[7; 4]; 4]);
+    gl.bind(80);
+    assert_eq!(gl.image(&big), error::OUT_OF_MEMORY);
+    assert_eq!(gl.image(&blank(0, 128, 64)), error::NO_ERROR);
 }

@@ -29,7 +29,11 @@
 //! the PIF waits for the end of a write there (`doc-verified` \[1], *Memory
 //! map*): the read ends the write, and the machine must not end it again. The
 //! length of that wait is part of U-5166.
+//!
+//! The PIF can stop the processor too, see [`crate::pif::Failure`]. The rest of
+//! the console goes on as with rule 4.
 
+use top_joybus::{Answer, Reply, Request as JoybusRequest};
 use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
 use top_rdp::{Dp, Opcode, Pipeline};
@@ -38,9 +42,10 @@ use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
 
 use crate::ai::Ai;
-use crate::map::{PIF_RAM_BYTES, Region, Request, decode, sp_memory_offset};
+use crate::map::{Region, Request, decode, sp_memory_offset};
 use crate::mi::{Interrupt, Mi, Source};
 use crate::pi::{CartridgeBus, Pi};
+use crate::pif::Pif;
 use crate::ram::Ram;
 use crate::rdram::Rdram;
 use crate::si::{Activity, Si};
@@ -50,6 +55,48 @@ use crate::vi::Vi;
 const REGISTER_CLOCKS: u32 = 5;
 /// Clocks of a MIPS interface register (rule 5).
 const MI_CLOCKS: u32 = 2;
+
+/// Time in units that the machine chooses. It sets this before each part that
+/// may read it; it is not saved.
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    pub now: u64,
+    /// Units in one RCP cycle, not 0.
+    pub cycle: u64,
+}
+
+impl Default for Time {
+    fn default() -> Self {
+        Self { now: 0, cycle: 1 }
+    }
+}
+
+impl Time {
+    /// The free-running clock counter behind `DP_CLOCK`. [`Dp::clock`] holds
+    /// its value at the last clear.
+    #[allow(clippy::cast_possible_truncation, reason = "the counter wraps")]
+    const fn counter(self) -> u32 {
+        (self.now / self.cycle) as u32
+    }
+}
+
+/// A read of a display processor register, by its index.
+fn read_display(display: &Dp, time: Time, index: u32) -> u32 {
+    if index & 7 == top_rdp::dp::CLOCK {
+        time.counter().wrapping_sub(display.clock) & top_rdp::dp::COUNTER_MASK
+    } else {
+        display.read(index)
+    }
+}
+
+/// A write to a display processor register, by its index.
+fn write_display(display: &mut Dp, time: Time, index: u32, value: u32) {
+    display.write(index, value);
+    let clear = top_rdp::dp::command::CLEAR_CLOCK;
+    if index & 7 == top_rdp::dp::STATUS && value & clear != 0 {
+        display.clock = time.counter();
+    }
+}
 
 /// The signal processor with its two memories.
 #[derive(Clone, Debug)]
@@ -93,7 +140,7 @@ pub struct DisplayProcessor {
 /// masked and resets nothing else (`doc-verified` \[6]); the processor takes
 /// that between two instructions, so the button does not help (`derived`).
 /// The machine therefore keeps this through a reset.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stop {
     /// Address of the instruction, as the machine gave it in
     /// [`ProcessorBus::program_counter`].
@@ -101,6 +148,23 @@ pub struct Stop {
     pub address: u32,
     /// The [`Request`], or 0 while the processor runs.
     pub request: u8,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Stop {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            program_counter: 0,
+            address: 0,
+            request: 0,
+        }
+    }
 }
 
 impl Stop {
@@ -114,7 +178,7 @@ impl Stop {
 pod_struct!(Stop { 1 => program_counter: u64, 2 => address: u32, 3 => request: u8 });
 
 /// Every device of the console except the processor and what is plugged in.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Board {
     pub ram: Rdram,
     pub mi: Mi,
@@ -124,8 +188,10 @@ pub struct Board {
     pub si: Si,
     pub signal: SignalProcessor,
     pub display: DisplayProcessor,
-    pub pif_ram: [u8; PIF_RAM_BYTES],
+    pub pif: Pif,
     pub stop: Stop,
+    /// The present time, for the clock counter of the display processor.
+    pub time: Time,
 }
 
 /// What the machine plugs into the board for a run of the processor.
@@ -133,7 +199,9 @@ pub struct Board {
 pub struct ProcessorBus<'a, C> {
     pub board: &'a mut Board,
     pub cartridge: &'a mut C,
-    /// Boot ROM of the PIF, empty while it is hidden or not present.
+    /// Boot ROM of the PIF, empty when there is no image. The PIF hides it,
+    /// see [`Pif::boot_rom_visible`]; it reads as zero then (`reference`
+    /// \[10], `ares/n64/pif/io.cpp`).
     pub boot_rom: &'a [u8],
     /// RCP cycles until the processor write on the cartridge bus is over and
     /// [`Pi::finish_write`] is due. Set by such a write; the machine takes it.
@@ -141,6 +209,9 @@ pub struct ProcessorBus<'a, C> {
     /// Address of the instruction that runs. The machine sets it before each
     /// step; [`Stop`] keeps it.
     pub program_counter: u64,
+    /// A request went to something other than main memory. The machine takes
+    /// it: a unit may have work now.
+    pub reached_device: bool,
     /// Processor clocks of the last request.
     clocks: u32,
 }
@@ -150,6 +221,7 @@ struct CoreRegisters<'a> {
     signal: &'a mut Sp,
     display: &'a mut Dp,
     mi: &'a mut Mi,
+    time: Time,
 }
 
 impl Interface for CoreRegisters<'_> {
@@ -157,7 +229,7 @@ impl Interface for CoreRegisters<'_> {
         if index < 8 {
             self.signal.read(index)
         } else {
-            self.display.read(index)
+            read_display(self.display, self.time, index)
         }
     }
 
@@ -166,7 +238,7 @@ impl Interface for CoreRegisters<'_> {
             let request = self.signal.write(index, value);
             self.mi.signal(Source::Sp, request.into());
         } else {
-            self.display.write(index, value);
+            write_display(self.display, self.time, index, value);
         }
     }
 }
@@ -201,7 +273,8 @@ impl From<top_rsp::Interrupt> for Interrupt {
 }
 
 impl Board {
-    /// The board after power-up.
+    /// The board after power-up. The PIF waits for [`Pif::power_on`], which
+    /// needs to know the cartridge.
     #[must_use]
     pub fn new(expansion_pak: bool) -> Self {
         Self {
@@ -213,15 +286,18 @@ impl Board {
             si: Si::default(),
             signal: SignalProcessor::default(),
             display: DisplayProcessor::default(),
-            pif_ram: [0; PIF_RAM_BYTES],
+            pif: Pif::default(),
             stop: Stop::default(),
+            time: Time::default(),
         }
     }
 
-    /// Whether the processor waits for an answer that never comes (rule 4).
+    /// Whether the processor waits for an answer that never comes (rule 4) or
+    /// the PIF keeps it from running. [`Board::stop`] and [`Pif::failure`]
+    /// tell which.
     #[must_use]
     pub const fn stopped(&self) -> bool {
-        self.stop.request != 0
+        self.stop.request != 0 || self.pif.failure().is_some()
     }
 
     /// Whether the signal processor core runs.
@@ -238,6 +314,7 @@ impl Board {
             signal: &mut signal.interface,
             display: &mut self.display.interface,
             mi: &mut self.mi,
+            time: self.time,
         };
         let (step, clocks) = signal.core.step_timed(
             &mut signal.timing,
@@ -260,9 +337,10 @@ impl Board {
             .transfer(&mut signal.data, &mut signal.instructions, &mut self.ram)
     }
 
-    /// Fetches and runs one command of the display processor. Returns it
+    /// Fetches and begins one command of the display processor. Returns it
     /// with its cost in RCP clocks, or `None` when there is none to run. The
-    /// machine raises the interrupt when the time of a `SyncFull` is over.
+    /// machine raises the interrupt when the time of a `SyncFull` is over, and
+    /// draws a primitive with [`Board::line_display`].
     pub fn step_display(&mut self) -> Option<(Opcode, u32)> {
         let display = &mut self.display;
         let mut source = Commands {
@@ -273,13 +351,29 @@ impl Board {
         let mut command = [0; MAX_WORDS];
         let command = &mut command[..words.len()];
         command.copy_from_slice(words);
-        Some((opcode, display.pipeline.execute(command, &mut self.ram)))
+        Some((opcode, display.pipeline.begin(command, &mut self.ram)))
     }
 
-    /// Ends the work of the serial interface, after the machine has let the
-    /// PIF do its part.
-    pub fn finish_serial(&mut self) {
-        let request = self.si.finish(&mut self.pif_ram, &mut self.ram);
+    /// Draws one line of the primitive in work and returns its cost in RCP
+    /// clocks, or `None` when it is finished or there is none.
+    pub fn line_display(&mut self) -> Option<u32> {
+        self.display.pipeline.line(&mut self.ram)
+    }
+
+    /// Ends the work of the serial interface, with the part that the PIF does
+    /// before a block read and after a write. `device` answers on the joybus.
+    pub fn finish_serial(
+        &mut self,
+        device: impl FnMut(usize, JoybusRequest<'_>, &mut Reply) -> Answer,
+    ) {
+        let activity = self.si.activity();
+        if activity == Activity::ToMemory {
+            self.pif.before_block_read(device);
+        }
+        let request = self.si.finish(&mut self.pif.ram, &mut self.ram);
+        if matches!(activity, Activity::ToPif | Activity::Write) {
+            self.pif.written();
+        }
         self.mi.signal(Source::Si, request);
     }
 
@@ -294,7 +388,7 @@ impl Board {
             }
             Region::SpRegisters => self.signal.interface.read(index),
             Region::SpProgramCounter if address & 0x1c == 0 => self.signal.core.registers.pc,
-            Region::DpCommand => self.display.interface.read(index),
+            Region::DpCommand => read_display(&self.display.interface, self.time, index),
             Region::Mi => self.mi.read(address),
             Region::Vi => self.vi.read(index),
             Region::Ai => self.ai.read(index),
@@ -303,6 +397,12 @@ impl Board {
             Region::Si => self.si.read(index & 7, self.mi.pending(Source::Si)),
             _ => 0,
         }
+    }
+
+    /// Writes a word to a register of the companion chip, as the processor
+    /// does.
+    pub fn write_device(&mut self, address: u32, word: u32) {
+        self.write_register(decode(address), address, word);
     }
 
     fn write_register(&mut self, region: Region, address: u32, word: u32) {
@@ -320,7 +420,9 @@ impl Board {
             Region::SpProgramCounter if address & 0x1c == 0 => {
                 return self.signal.core.set_pc(word);
             }
-            Region::DpCommand => return self.display.interface.write(index, word),
+            Region::DpCommand => {
+                return write_display(&mut self.display.interface, self.time, index, word);
+            }
             Region::Mi => return self.mi.write(address, word),
             Region::Vi => (Source::Vi, self.vi.write(index, word)),
             Region::Ai => (Source::Ai, self.ai.write(index, word)),
@@ -350,6 +452,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             boot_rom,
             cartridge_write: None,
             program_counter: 0,
+            reached_device: false,
             clocks: 0,
         }
     }
@@ -357,6 +460,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     /// The device of a request, or `None` when the processor stops there.
     fn select(&mut self, address: u32, request: Request) -> Option<Region> {
         let region = decode(address);
+        self.reached_device |= region != Region::Rdram;
         self.clocks = match region {
             Region::Rdram | Region::RdramRegisters | Region::PifRom | Region::PifRam => 0,
             Region::Mi => MI_CLOCKS,
@@ -383,6 +487,9 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             Region::RdramRegisters => self.board.ram.read_register(address),
             Region::PifRom => {
                 self.wait_for_serial();
+                if !self.board.pif.boot_rom_visible() {
+                    return 0;
+                }
                 let start = (address & 0x7fc) as usize;
                 self.boot_rom.get(start..start + 4).map_or(0, |bytes| {
                     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
@@ -391,7 +498,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             Region::PifRam => {
                 self.wait_for_serial();
                 let start = (address & 0x3c) as usize;
-                let bytes = &self.board.pif_ram[start..start + 4];
+                let bytes = &self.board.pif.ram[start..start + 4];
                 u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
             Region::DiskDrive
@@ -411,7 +518,8 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     /// A read of the PIF waits until a processor write there is over.
     fn wait_for_serial(&mut self) {
         if self.board.si.activity() == Activity::Write {
-            self.board.finish_serial();
+            // A write asks nothing of the devices.
+            self.board.finish_serial(|_, _, _| Answer::NoDevice);
         }
     }
 
@@ -423,7 +531,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             }
             Region::PifRam => {
                 let board = &mut *self.board;
-                board.si.write_pif(&mut board.pif_ram, address, word);
+                board.si.write_pif(&mut board.pif.ram, address, word);
             }
             // The interface does not know that nothing takes the word.
             Region::PifRom | Region::PifReserved => self.board.si.write_nothing(),

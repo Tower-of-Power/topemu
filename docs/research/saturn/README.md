@@ -502,5 +502,7 @@ PRs touch are filed in this run.
 | U-4831 | SCU DMA duration and CPU stall |
 | U-4832 | SCU DSP flag rules, errata and control-port writes while running |
 | U-4840..U-4843 | SCSP envelope tables, LFO tables, FM rounding, DSP number format |
+| U-4844 | Waits of the sound processor and its unmapped addresses |
 | U-4850, U-4851 | SMPC command durations; clock change settling |
+| U-4853 | SMPC clock: dates that do not exist, years after 2099 |
 | U-4860..U-4863 | CD block seek time, report period, buffer fill timing, authentication result details |

@@ -189,6 +189,8 @@ pub mod tex_param_name {
     pub const MIN_FILTER: u32 = 0x2801;
     pub const WRAP_S: u32 = 0x2802;
     pub const WRAP_T: u32 = 0x2803;
+    /// Four values; the others have one.
+    pub const CROP_RECT_OES: u32 = 0x8B9D;
 }
 
 /// Paletted texture formats (`OES_compressed_paletted_texture`). Those with 8-bit indices

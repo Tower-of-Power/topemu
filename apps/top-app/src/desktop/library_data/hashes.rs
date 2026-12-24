@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_content::{Family, Source};
-use top_runtime::{config::Config, content::family_key};
+use top_runtime::config::Config;
 use top_ui::{
     game_list::{CartridgeHashes, GameId},
     settings::DataFolder,
@@ -452,7 +452,7 @@ impl<'a> Saves<'a> {
                 @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
             ) => {
                 let key = key.to_owned();
-                let identity = (family_key(family).to_owned(), key.clone());
+                let identity = (family.key().to_owned(), key.clone());
                 self.battery.contains(&identity)
                     || self.states.contains(&identity)
                     || (family == Family::MasterSystem
@@ -478,6 +478,15 @@ impl<'a> Saves<'a> {
                 .contains(&("odyssey2".to_owned(), key.to_owned())),
             Some(Family::Intellivision) => {
                 self.states.contains(&("intv".to_owned(), key.to_owned()))
+            }
+            Some(Family::Channelf) => self
+                .states
+                .contains(&("channelf".to_owned(), key.to_owned())),
+            Some(Family::VirtualBoy) => {
+                self.states.contains(&("vb".to_owned(), key.to_owned()))
+                    || crate::launch::vb::save_files(self.folders, self.config, key)
+                        .save
+                        .is_file()
             }
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))

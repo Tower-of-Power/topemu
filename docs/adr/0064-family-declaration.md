@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0064 — One declaration per family on the desktop
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Amended 2026-12-24 in §2.5 by [ADR-0070](0070-save-media.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
@@ -415,6 +416,12 @@ pub(crate) trait FamilyDesktop: Sync {
 }
 ```
 
+*Amended 2026-12-24 (ADR-0070 §2.2).* `FamilyStart::spawn` takes
+`save: Option<SaveFolder>` in place of `Option<PathBuf>`, because a family can have
+several save media, and `FamilyStart::saves` answers which media the start has.
+`FamilyRuntime` gets `saves()`, the list of them, beside `ports()`, and `console`,
+`first_image`, `import` and `export`, all with defaults.
+
 `Content` is there from the first version, and it may be empty. So a disc, a
 package and a built-in entry change no signature: only a new kind of medium adds
 a variant. `ContentId` and its parts are step 1 of ADR-0066, which step 7 needs.
@@ -717,11 +724,35 @@ entry is open at that time.
 | **7. Code** | The two directories of §2.5; `Launch::Family`; sessions are built in `top-runtime` from ADR-0066's content; Game.com and Odyssey² move. `top-run` and the sweep run every declared family. The test-family and merge checks of §10. Needs step 1 of ADR-0066 | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs`, `game_switch.rs`, both tools | Dispatch rows, the settings-page fields, the tests of a game's key by its prefix | The launch tests of both families move unedited; both tools give the same results for the older families | Moves two files |
 | **9. Discs** | `FamilyDecl::disc`; `Own(Family)` in `DiscFamily`, `ListedDisc`, `DiscKind` and `ConsoleBoot`; probes collected from `disc/family/`. No older disc system moves (§6.3) | `disc/family.rs`, `library.rs`, `launch.rs`, `settings_key.rs`, `layout.rs`, `loading.rs`, `library_view.rs`, `game_switch.rs`, `game_list.rs`, `shell.rs`, `status.rs` | Nothing of the older systems. A declared family writes 42 places less | §6.3 | A disc family: 42 places become one field and, if it needs one, a probe |
 
+Note of 2026-12-24 on step 5: its `ports` part comes with step 4a of ADR-0065.
+That is the trait `FamilyRuntime` with its first method, in
+`crates/top-runtime/src/family.rs`, and `PortDecl`: a path, a label and its
+devices, each with an id, a label, and optional references to its
+`DeviceControls` and its `DeviceKeys`. `check_ports` there is the comparison with
+the session of §2.3. What remains of step 5 is `Layout::Declared` and the
+generated parts. No older family moves.
+
 There is no step 8. It was the keyboards, which are #3341 now (§2.7).
 
 Step 1 is useful alone: it ends the silent merge. Steps 4, 5 and 6 are
 independent. They can be *written* at the same time after step 3, and land one
 after the other.
+
+**Added to step 7 on 2026-12-24.** The headless runner has no start for
+seven systems, because each start is written by hand. The step gives a start to
+every family with a runtime file, through `FamilyStart::session()`:
+
+- The Intellivision's start moves too, beside Game.com's and Odyssey²'s.
+- `top-bench` uses the same table as `top-run` and the sweep. Its benches for one
+  family stay.
+- The three tools take two shared arguments: the family by `FamilyDecl::key`, and
+  the folder of firmware files. A missing image is reported as "needs firmware",
+  with the slot.
+- Four systems are not reached by the step alone. ColecoVision, Magnavox Odyssey,
+  Virtual Boy and PlayStation each need a declaration and a runtime file. The
+  Odyssey also needs `built_in()`. The PlayStation needs step 9 before a disc is
+  recognised; until then the family is named on the command line. An entry that
+  lands before step 7 is moved afterwards.
 
 **Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
 edits. Each asks the architecture guardian for the turn before its last rebase,

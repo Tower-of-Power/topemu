@@ -3,7 +3,7 @@
 
 use alloc::boxed::Box;
 
-use top_v30mz::Bus;
+use top_v30mz::{Bus, Fetched};
 use top_wswan::{
     dma::{self, General, GeneralControl, Sound as SoundDma, SoundControl},
     eeprom::{self, Part},
@@ -18,7 +18,10 @@ use top_wswan::{
     video::{Beam, LINE_DOTS, PALETTE_RAM, Registers, VideoMode, beam, line::RAM_BYTES, regs},
 };
 
-use crate::cartridge::{Cartridge, SerialEeprom};
+use crate::{
+    boot,
+    cartridge::{Cartridge, SerialEeprom},
+};
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
@@ -73,6 +76,29 @@ pub struct Board {
     pub step_clock: u32,
     /// Wait-state clocks collected since the processor last asked.
     wait: u32,
+    /// Where instructions last came from. It follows from the banks and the
+    /// two system registers, so every port write forgets it.
+    code: CodeWindow,
+}
+
+/// 64 KiB of plain ROM on the bus of the processor.
+#[derive(Clone, Copy, Debug)]
+struct CodeWindow {
+    /// The upper bits of the address.
+    bank: u32,
+    /// Place of the first byte in the image.
+    start: usize,
+    wide: bool,
+    wait: u32,
+}
+
+impl CodeWindow {
+    const NONE: Self = Self {
+        bank: u32::MAX,
+        start: 0,
+        wide: false,
+        wait: 0,
+    };
 }
 
 fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
@@ -83,7 +109,8 @@ fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
 }
 
 impl Board {
-    /// A board at power-on with a cartridge.
+    /// A board at power-on with a cartridge. Without a boot ROM image it is in
+    /// the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let mut ports = [0; SOC_PORTS];
@@ -92,16 +119,9 @@ impl Board {
         if model != Model::Sphinx2 {
             ports[0x17] = 155;
         }
-        // The boot ROM turns the panel on; without one it starts on.
-        ports[0x14] = u8::from(boot_rom.is_none());
         let mut owner = alloc::vec![0; model.internal_eeprom_bytes() as usize].into_boxed_slice();
         eeprom::default_owner(model, &mut owner);
-        let eeprom_port = if boot_rom.is_none() {
-            eeprom::Port::after_boot()
-        } else {
-            eeprom::Port::new()
-        };
-        Self {
+        let mut board = Self {
             model,
             ram: cleared_ram(),
             cartridge,
@@ -123,12 +143,17 @@ impl Board {
             sound_ahead: 0,
             volume_icons: 0,
             line: 0,
-            eeprom: SerialEeprom::new(eeprom_port, true, owner),
+            eeprom: SerialEeprom::new(eeprom::Port::new(), true, owner),
             beam: Beam::default(),
             picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
             step_clock: 0,
             wait: 0,
+            code: CodeWindow::NONE,
+        };
+        if board.boot_rom.is_none() {
+            boot::leave_board(&mut board);
         }
+        board
     }
 
     /// Whether the colour-only resources are switched on (port `0x60` bit 7).
@@ -489,35 +514,116 @@ impl Board {
     }
 }
 
-impl Bus for Board {
-    fn read(&mut self, address: u32, clock: u32) -> u8 {
-        match self.region(address) {
-            Region::InternalRam => self.ram[(address & 0xFFFF) as usize],
-            Region::InternalOpen => OPEN_MEMORY_VALUE,
-            Region::Save => {
-                self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                self.cartridge
-                    .read_save(address, clock)
-                    .unwrap_or(OPEN_MEMORY_VALUE)
-            }
+impl Board {
+    /// Wait states of an access.
+    fn wait_states(&self, region: Region) -> u32 {
+        u32::from(match region {
+            Region::Save => !self.model.is_colour() || self.system2.save_wait(),
+            Region::Rom0 | Region::Rom1 | Region::RomLinear => self.system.rom_wait(),
+            Region::InternalRam | Region::InternalOpen | Region::BootRom => false,
+        })
+    }
+
+    /// Whether the memory answers with a word at an even address.
+    const fn is_wide(&self, region: Region) -> bool {
+        match region {
+            Region::Save => false,
+            Region::Rom0 | Region::Rom1 | Region::RomLinear => self.system.rom_bus_16(),
+            Region::InternalRam | Region::InternalOpen | Region::BootRom => true,
+        }
+    }
+
+    /// Clocks a word access takes more than a byte without a wait state.
+    fn word_wait(&self, region: Region) -> u32 {
+        let wait = self.wait_states(region);
+        if self.is_wide(region) {
+            wait
+        } else {
+            1 + 2 * wait
+        }
+    }
+
+    /// The same for the ports. Those of the cartridge are on an 8-bit bus.
+    fn port_wait(&self, port: u16) -> u32 {
+        u32::from(map::port_owner(port) == PortOwner::Cartridge && self.system2.cartridge_io_wait())
+    }
+
+    /// Byte at an address, without its wait state.
+    fn peek(&mut self, region: Region, address: u32, clock: u32) -> u8 {
+        match region {
+            Region::InternalRam => Some(self.ram[(address & 0xFFFF) as usize]),
+            Region::InternalOpen => None,
+            Region::Save => self.cartridge.read_save(address, clock),
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
-                self.wait += u32::from(self.system.rom_wait());
-                self.cartridge
-                    .read_rom(address, clock)
-                    .unwrap_or(OPEN_MEMORY_VALUE)
+                self.cartridge.read_rom(address, clock)
             }
             Region::BootRom => {
                 let offset = (address & map::ADDRESS_MASK) - self.model.boot_rom_base();
                 self.boot_rom
                     .as_deref()
                     .and_then(|image| image.get(offset as usize).copied())
-                    .unwrap_or(OPEN_MEMORY_VALUE)
             }
+        }
+        .unwrap_or(OPEN_MEMORY_VALUE)
+    }
+
+    /// Word at an even address, low byte first, without its wait state.
+    fn peek_word(&mut self, region: Region, address: u32, clock: u32) -> [u8; 2] {
+        match region {
+            Region::InternalRam => {
+                let at = (address & 0xFFFE) as usize;
+                [self.ram[at], self.ram[at + 1]]
+            }
+            Region::Rom0 | Region::Rom1 | Region::RomLinear => self
+                .cartridge
+                .read_rom_word(address, clock)
+                .map(|byte| byte.unwrap_or(OPEN_MEMORY_VALUE)),
+            Region::InternalOpen | Region::Save | Region::BootRom => [
+                self.peek(region, address, clock),
+                self.peek(region, address + 1, clock),
+            ],
         }
     }
 
-    fn write(&mut self, address: u32, value: u8, clock: u32) {
-        match self.region(address) {
+    fn fetch_slowly(&mut self, address: u32) -> Fetched {
+        let region = self.region(address);
+        self.find_code(region, address);
+        let wait = self.wait_states(region);
+        if address & 1 == 0 && self.is_wide(region) {
+            let [low, high] = self.peek_word(region, address, 0);
+            return Fetched {
+                low,
+                high: Some(high),
+                wait,
+            };
+        }
+        Fetched {
+            low: self.peek(region, address, 0),
+            high: None,
+            wait,
+        }
+    }
+
+    /// Finds the window of an address, if it shows plain ROM.
+    fn find_code(&mut self, region: Region, address: u32) {
+        let rom = matches!(region, Region::Rom0 | Region::Rom1 | Region::RomLinear);
+        // The boot ROM covers a part of the last bank only.
+        let covered = !self.system.boot_locked() && self.boot_rom.is_some();
+        if rom
+            && !covered
+            && let Some(start) = self.cartridge.plain_rom(address)
+        {
+            self.code = CodeWindow {
+                bank: address >> 16,
+                start,
+                wide: self.is_wide(region),
+                wait: self.wait_states(region),
+            };
+        }
+    }
+
+    fn write_byte(&mut self, region: Region, address: u32, value: u8, clock: u32) {
+        match region {
             Region::InternalRam => {
                 // The palette RAM, and the sprite table while it is copied.
                 if address & 0xFFFF >= u32::from(PALETTE_RAM)
@@ -530,10 +636,7 @@ impl Bus for Board {
                 }
                 self.ram[(address & 0xFFFF) as usize] = value;
             }
-            Region::Save => {
-                self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                self.cartridge.write_save(address, value, clock);
-            }
+            Region::Save => self.cartridge.write_save(address, value, clock),
             // The system chip drops writes to the ROM windows, so a flash is
             // programmed through the save window.
             Region::InternalOpen
@@ -543,9 +646,74 @@ impl Bus for Board {
             | Region::BootRom => {}
         }
     }
+}
+
+impl Bus for Board {
+    #[inline]
+    fn fetch(&mut self, address: u32) -> Fetched {
+        let code = self.code;
+        if address >> 16 == code.bank {
+            let at = code.start + (address & 0xFFFF) as usize;
+            let rom = self.cartridge.rom();
+            return Fetched {
+                low: rom[at],
+                high: (code.wide && address & 1 == 0).then(|| rom[at + 1]),
+                wait: code.wait,
+            };
+        }
+        // RAM in every model and mode.
+        if address < 0x4000 {
+            let at = (address & 0x3FFF) as usize;
+            return Fetched {
+                low: self.ram[at],
+                high: (address & 1 == 0).then(|| self.ram[at | 1]),
+                wait: 0,
+            };
+        }
+        self.fetch_slowly(address)
+    }
+
+    fn read_word(&mut self, address: u32, clock: u32) -> u16 {
+        let region = self.region(address);
+        self.wait += self.word_wait(region);
+        u16::from_le_bytes(self.peek_word(region, address, clock))
+    }
+
+    fn write_word(&mut self, address: u32, value: u16, clock: u32) {
+        let region = self.region(address);
+        self.wait += self.word_wait(region);
+        let [low, high] = value.to_le_bytes();
+        self.write_byte(region, address, low, clock);
+        self.write_byte(region, address + 1, high, clock);
+    }
+
+    fn read(&mut self, address: u32, clock: u32) -> u8 {
+        let region = self.region(address);
+        self.wait += self.wait_states(region);
+        self.peek(region, address, clock)
+    }
+
+    fn write(&mut self, address: u32, value: u8, clock: u32) {
+        let region = self.region(address);
+        self.wait += self.wait_states(region);
+        self.write_byte(region, address, value, clock);
+    }
+
+    fn port_in_word(&mut self, port: u16, clock: u32) -> u16 {
+        self.wait += u32::from(map::port_owner(port) == PortOwner::Cartridge);
+        u16::from_le_bytes([self.port_in(port, clock), self.port_in(port + 1, clock)])
+    }
+
+    fn port_out_word(&mut self, port: u16, value: u16, clock: u32) {
+        self.wait += u32::from(map::port_owner(port) == PortOwner::Cartridge);
+        let [low, high] = value.to_le_bytes();
+        self.port_out(port, low, clock);
+        self.port_out(port + 1, high, clock);
+    }
 
     fn port_in(&mut self, number: u16, clock: u32) -> u8 {
         let index = number as u8;
+        self.wait += self.port_wait(number);
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_read(index, clock),
             PortOwner::InternalEeprom => match index {
@@ -564,6 +732,8 @@ impl Bus for Board {
 
     fn port_out(&mut self, number: u16, value: u8, clock: u32) {
         let index = number as u8;
+        self.wait += self.port_wait(number);
+        self.code = CodeWindow::NONE;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
             PortOwner::Cartridge => self.cartridge.write_port(index, value, clock),

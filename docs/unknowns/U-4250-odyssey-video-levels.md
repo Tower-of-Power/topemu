@@ -13,4 +13,4 @@ filed_from: "[Odyssey hardware inventory](../research/odyssey/README.md)"
 - **Why it matters** — The grey background is what lights a screen overlay. The levels also feed the rifle model.
 - **What the references say** — Service manual 6500-2 and 6500-8 (`official`); hardware write-up on the summer straps (`single-source`).
 - **How it could be settled** — A composite capture of a real unit.
-- **Current implementation choice** — The video output is a list of spans with one of three levels (sync, background, spot). Overlap does not add.
+- **Current implementation choice** — The video output is a list of spans with one of three levels (sync, background, spot). Overlap does not add. The session shows them as black, `#404040` and white (ADR-0047 §9).

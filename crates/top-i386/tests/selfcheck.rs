@@ -43,7 +43,7 @@ use std::{env, fs};
 
 use top_i386::paging::{ACCESSED, directory_entry};
 use top_i386::regs::gpr;
-use top_i386::{Bus, Cpu, Event, Port, Purpose, Reply, Seg};
+use top_i386::{Bus, Cpu, Event, LONGEST_STEP, Port, Purpose, Reply, Seg};
 
 /// Port for the number of the stage.
 const STAGE: u32 = 0x190;
@@ -86,6 +86,9 @@ struct Board {
     image: usize,
     stages: Vec<u8>,
     text: Vec<u8>,
+    /// Bus calls of the current step, and of the longest one.
+    calls: usize,
+    longest: usize,
 }
 
 impl Board {
@@ -99,6 +102,8 @@ impl Board {
             image: image.len(),
             stages: Vec::new(),
             text: Vec::new(),
+            calls: 0,
+            longest: 0,
         }
     }
 
@@ -115,6 +120,7 @@ impl Board {
 
 impl Bus for Board {
     fn read(&mut self, address: u32, word: bool, _: Purpose, _: u32) -> Reply {
+        self.calls += 1;
         let at = address as usize;
         let high = if word { self.memory[at + 1] } else { 0 };
         Reply {
@@ -124,6 +130,7 @@ impl Bus for Board {
     }
 
     fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, _: u32) -> u32 {
+        self.calls += 1;
         let [low, high] = value.to_le_bytes();
         self.put(address as usize, low);
         if word {
@@ -133,6 +140,7 @@ impl Bus for Board {
     }
 
     fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
+        self.calls += 1;
         Reply {
             value: 0xffff,
             wait: 0,
@@ -140,6 +148,7 @@ impl Bus for Board {
     }
 
     fn port_out(&mut self, port: u32, value: u16, _: bool, _: u32) -> u32 {
+        self.calls += 1;
         let [low, _] = value.to_le_bytes();
         match port {
             STAGE => self.stages.push(low),
@@ -149,7 +158,9 @@ impl Bus for Board {
         0
     }
 
-    fn hold_allowed(&mut self, _: bool, _: u32) {}
+    fn hold_allowed(&mut self, _: bool, _: u32) {
+        self.calls += 1;
+    }
 
     fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
         unreachable!("the board has no interrupt controller")
@@ -164,7 +175,11 @@ impl Bus for Board {
 fn run(cpu: &mut Cpu, board: &mut Board) -> Result<(), String> {
     for step in 0..STEPS {
         let before = cpu.registers;
-        match cpu.step(&mut Port::new(board), false) {
+        board.calls = 0;
+        let event = cpu.step(&mut Port::new(board), false);
+        board.longest = board.longest.max(board.calls);
+        assert!(cpu.valid(), "step {step}");
+        match event {
             Event::Instruction if cpu.registers == before => {
                 return Err(format!("jump to itself after {step} steps"));
             }
@@ -243,6 +258,8 @@ fn image() {
     );
     assert_eq!(board.stages, STAGES, "the last stage did not pass");
     assert_eq!(stop, Ok(()));
+    println!("{} bus calls in the longest step", board.longest);
+    assert!(board.longest <= LONGEST_STEP);
 
     if let Some(path) = env::var_os("I386_REFERENCE") {
         let reference = fs::read(path).unwrap();

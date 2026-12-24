@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-marty"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Fujitsu FM Towns Marty machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core", default-features = false }
+top-i386 = { path = "../top-i386" }
+top-marty = { path = "../top-marty" }
+top-mb87078 = { path = "../top-mb87078" }
+top-opn2 = { path = "../top-opn2" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-upd71071 = { path = "../top-upd71071" }
+
+[dev-dependencies]
+top-disc = { path = "../top-disc" }
+top-floppy = { path = "../top-floppy" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = [
+    "top-core",
+    "top-disc",
+    "top-floppy",
+    "top-i386",
+    "top-marty",
+    "top-mb87078",
+    "top-opn2",
+    "top-time",
+    "top-upd71071",
+]

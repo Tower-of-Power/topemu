@@ -62,9 +62,8 @@
 //!
 //! ## Not yet in this crate
 //!
-//! - The card as a library entry, analogue inputs in recorded sessions, and
-//!   the picture's light as the rifle's input. Each waits for the shared
-//!   architecture (plan section 5: K1, K3, K6).
+//! - The card as a library entry and the picture's light as the rifle's input.
+//!   Each waits for the shared architecture (plan section 5: K1, K6).
 //!
 //! ## Known unknowns
 //!
@@ -98,7 +97,7 @@ pub use input::{Control, Player};
 pub use machine::{Config, LaunchError, Machine, OdysseyExt};
 pub use output::{FieldTarget, MAX_ROWS, MAX_SPANS};
 pub use run::{LINE_STEPPER, Odyssey, PowerOnError};
-pub use state::{Parameters, Scalars};
+pub use state::{Parameters, Scalars, card_bytes, card_digest, card_from_bytes};
 pub use top_odyssey::{
     MACHINE_TAG,
     card::{Card, LinkSet},
@@ -108,6 +107,8 @@ pub use top_odyssey::{
     timing::{Beam, TICKS_PER_SECOND, VerticalLock},
     video::{Edge, Level, LineVideo},
 };
+/// How the two flip-flops come up, a part of [`Config`].
+pub use top_state::file::{FillProfile, PowerOn};
 
 /// First Odyssey board behaviour profile (ADR-0047).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

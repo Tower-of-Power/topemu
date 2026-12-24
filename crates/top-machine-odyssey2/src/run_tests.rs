@@ -23,7 +23,7 @@ impl Sink for Quiet {
 /// Interrupts and T1 counting are on. The main loop moves a byte between
 /// the RAM, the video chip and the cartridge latch, and changes the
 /// background colour, the sound and port 1.
-fn busy_firmware() -> Box<Firmware> {
+pub(crate) fn busy_firmware() -> Box<Firmware> {
     let handler: &[u8] = &[
         0xd5, // SEL RB1
         0xaf, // MOV R7,A
@@ -62,7 +62,7 @@ fn busy_firmware() -> Box<Firmware> {
 }
 
 /// 16 KiB of banks whose code at `$700` is `MOV R4,#bank; RET`.
-fn banks() -> Cartridge {
+pub(crate) fn banks() -> Cartridge {
     let mut dump = vec![0; 0x4000];
     for (number, bank) in (0..).zip(dump.chunks_exact_mut(0x800)) {
         for page in bank.chunks_exact_mut(0x100) {
@@ -72,11 +72,11 @@ fn banks() -> Cartridge {
     Cartridge::from_dump(dump).unwrap()
 }
 
-fn characters() -> CharacterRom {
+pub(crate) fn characters() -> CharacterRom {
     CharacterRom([0x5a; CHARACTER_ROM_LEN])
 }
 
-fn power_on(model: Model) -> System<Odyssey2> {
+pub(crate) fn power_on(model: Model) -> System<Odyssey2> {
     Odyssey2::power_on(
         model,
         busy_firmware(),
@@ -88,7 +88,7 @@ fn power_on(model: Model) -> System<Odyssey2> {
 }
 
 /// Runs to the first cut at or after a tick and returns it.
-fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
+pub(crate) fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
     let cycle = system.machine().timebase().machine_cycle();
     let cut = Time::odyssey2(tick.next_multiple_of(cycle));
     let mut recovery = system.slot();
@@ -100,7 +100,7 @@ fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
     cut.edge
 }
 
-fn hash(system: &mut System<Odyssey2>) -> StateHash {
+pub(crate) fn hash(system: &mut System<Odyssey2>) -> StateHash {
     let (mut scratch, mut cache) = system.hash_tools();
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
@@ -141,8 +141,13 @@ fn the_kernel_run_equals_the_plain_loop_wherever_it_stops() {
 
 /// Saves at a cut, by slot and by file, and compares both continuations
 /// with the run that never stopped.
-fn check_cut(model: Model, cut: u64, end: u64, expected: StateHash) {
-    let mut system = power_on(model);
+pub(crate) fn check_cut(
+    boot: impl Fn() -> System<Odyssey2>,
+    cut: u64,
+    end: u64,
+    expected: StateHash,
+) {
+    let mut system = boot();
     let cut = run_to(&mut system, cut);
     let at_cut = hash(&mut system);
     let mut slot = system.slot();
@@ -156,7 +161,7 @@ fn check_cut(model: Model, cut: u64, end: u64, expected: StateHash) {
     run_to(&mut system, end);
     assert_eq!(hash(&mut system), expected, "slot at {cut}");
 
-    let mut fresh = power_on(model);
+    let mut fresh = boot();
     let mut scratch = fresh.state_scratch();
     let mut directory = Directory::new(entries);
     fresh
@@ -193,7 +198,7 @@ fn every_cycle_around_an_interrupt_restores_identically() {
         run_to(&mut whole, end);
         let expected = hash(&mut whole);
         for step in 0..120 {
-            check_cut(model, start + step * cycle, end, expected);
+            check_cut(|| power_on(model), start + step * cycle, end, expected);
         }
     }
 }

@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use top_content::{MemberId, Source};
+use top_content::{Locator, MemberId, Source};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -37,25 +37,33 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
     /// Every launch failure ends here or in `refused`: the dialog, and the
     /// launch log with the file and the failure kind.
-    pub(super) fn refuse(&mut self, source: &Source, key: Option<String>, problem: Problem) {
+    pub(super) fn refuse(
+        &mut self,
+        game: impl Into<Locator>,
+        key: Option<String>,
+        problem: Problem,
+    ) {
         self.load_trace.finish("refused");
-        let name = source.title();
+        let locator = game.into();
+        let name = self.title_of(&locator);
         self.log_launch(format_args!(
-            "Launch failed: {} kind={}: {} ({})",
-            source.path.display(),
+            "Launch failed: {locator} kind={}: {} ({})",
             problem.log_kind(),
             problem.summary,
             problem.detail
         ));
         let action = if problem.choose_board {
-            key.map(|key| (key, source.title(), CartridgeChoice::Board))
+            key.map(|key| (key, name.clone(), CartridgeChoice::Board))
         } else {
             None
         };
-        let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
-        let find_disc = problem.find_disc.then(|| source.clone());
-        let missing_file =
-            (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
+        // What follows acts on a file. A title of the build has none.
+        let file = locator.file();
+        let mega_cd_retry = file.filter(|_| problem.mega_cd_retry).cloned();
+        let find_disc = file.filter(|_| problem.find_disc).cloned();
+        let missing_file = file
+            .filter(|_| !problem.missing_file_actions().is_empty())
+            .map(|source| super::MissingFile {
                 source: source.clone(),
                 in_library: self.lists_source(source),
             });
@@ -74,16 +82,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         });
     }
 
-    pub(super) fn stage(&self, source: &Source) -> Result<launch::Staged, launch::Refusal> {
+    /// The name of a title: its file's, or the one its family declares.
+    pub(super) fn title_of(&self, locator: &Locator) -> String {
+        match locator {
+            Locator::File(source) => source.title(),
+            Locator::BuiltIn(id) => self.library.declared(locator).map_or_else(
+                || id.as_str().into(),
+                |entry| self.bridge.locale().t(entry.name),
+            ),
+        }
+    }
+
+    pub(super) fn stage(
+        &self,
+        game: impl Into<Locator>,
+    ) -> Result<launch::Staged, launch::Refusal> {
+        let locator = game.into();
         let fallback = self
             .game
             .as_ref()
             .filter(|game| game.files.notice.is_some())
             .map(|game| (game.key.as_str(), &game.files));
-        launch::stage_game_traced(
+        launch::stage_located(
             &self.config.settings,
             &self.folders,
-            source,
+            &locator,
+            self.library.declared(&locator),
             fallback,
             &self.load_trace,
         )
@@ -98,14 +122,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// started.
     #[cfg(test)]
     pub(super) fn open(&mut self, rom: &Path) -> io::Result<()> {
-        self.open_source(&Source::file(rom))
+        self.open_source(Source::file(rom))
     }
 
-    pub(super) fn open_source(&mut self, source: &Source) -> io::Result<()> {
+    pub(super) fn open_source(&mut self, game: impl Into<Locator>) -> io::Result<()> {
+        let locator = game.into();
         self.begin_launch();
-        self.opened_whole = source.member.is_none().then(|| source.path.clone());
+        self.opened_whole = whole_file(&locator);
         self.load_trace = crate::load_trace::Trace::start();
-        let staged = self.stage(source);
+        let staged = self.stage(&locator);
         self.finish_open(staged)
     }
 
@@ -126,22 +151,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.cartridge_page = None;
-        self.known.insert(staged.key.clone(), staged.source.clone());
+        self.know(&staged.key, &staged.locator);
         if staged.is_libretro() || staged.xband().is_some() {
             return self.switch(staged, None, None);
         }
-        if staged.is_xband() {
+        if staged.is_xband()
+            && let Some(modem) = staged.locator.file().cloned()
+        {
             let snes_fingerprints = staged.snes_xband_fingerprints();
-            self.open_xband_picker(
-                staged.family,
-                staged.source,
-                &staged.key,
-                snes_fingerprints,
-                None,
-            );
+            self.open_xband_picker(staged.family, modem, &staged.key, snes_fingerprints, None);
             return Ok(());
         }
         self.start_mdplus_pairing(staged)
+    }
+
+    /// Remember the file of a game key, for the settings pages that read it.
+    fn know(&mut self, key: &str, locator: &Locator) {
+        if let Some(source) = locator.file() {
+            self.known.insert(key.to_owned(), source.clone());
+        }
     }
 
     pub(super) fn open_neogeo_cabinet(
@@ -167,7 +195,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Err(error) = self.folders.name_preferences(&mut self.config) {
                     self.report(error);
                 }
-                self.known.insert(staged.key.clone(), staged.source.clone());
+                self.know(&staged.key, &staged.locator);
                 self.switch(staged, None, None)
             }
             Err(refusal) => {
@@ -199,7 +227,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.regroup(false, super::locked::Second::Keep, false);
             if self.starting.is_some() || self.starting_two.is_some() {
                 self.queued = Some(Queued {
-                    pending: self.pending(&staged.source),
+                    pending: self.pending(&staged.locator),
                     staged,
                     attachment,
                     notice,
@@ -213,7 +241,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 let save = self.game.as_ref().map(|game| game.files.save.clone());
                 self.refuse(
-                    &staged.source,
+                    &staged.locator,
                     None,
                     load_error::save_kept(&error, save.as_deref().unwrap_or(Path::new(""))),
                 );
@@ -286,7 +314,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // commands. Resume waits until the game is installed, so the question
         // `build` asks stands in for it.
         self.starting = Some(Starting {
-            source: staged.source.clone(),
+            locator: staged.locator.clone(),
             setup: Setup {
                 audio,
                 gate,
@@ -301,7 +329,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             resume,
             cheats_enabled,
             rewind_enabled,
-            pending: self.pending(&staged.source),
+            pending: self.pending(&staged.locator),
             then: After::Nothing,
             built: self.build(staged, order),
         });
@@ -427,14 +455,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
         drop(assemble_span);
-        let started = running.source.path.display().to_string();
-        let first_of_several = opened_whole.is_some_and(|path| path == running.source.path)
-            && running
-                .source
-                .member
-                .as_ref()
-                .is_some_and(MemberId::shows_member_name);
-        let archive_game = first_of_several.then(|| running.source.title());
+        let started = running.locator.to_string();
+        let archive_game = running
+            .locator
+            .file()
+            .filter(|file| {
+                opened_whole.is_some_and(|path| path == file.path)
+                    && file
+                        .member
+                        .as_ref()
+                        .is_some_and(MemberId::shows_member_name)
+            })
+            .map(Source::title);
         // Ending a bench above gives `self.load_trace` to other launches.
         let trace = running.load_trace.clone();
         self.install_game(running, svp_cartridge_boot);
@@ -465,7 +497,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Err(error) = game.send_pause(Command::Resume, false) else {
             return true;
         };
-        let source = game.source.clone();
+        let locator = game.locator.clone();
         let key = game.key.clone();
         let problem = load_error::from_start(&error, &game.files.save);
         if let Err(error) = self.close() {
@@ -473,7 +505,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.achievements.unload_game();
         self.publish_library();
-        self.refuse(&source, Some(key), problem);
+        self.refuse(&locator, Some(key), problem);
         false
     }
 
@@ -545,7 +577,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             {
                                 lr.core_name.clone()
                             } else {
-                                staged.source.title()
+                                self.title_of(&staged.locator)
                             }
                         })
                     },
@@ -617,7 +649,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             id: GameId(self.launch_id),
             patched: staged.take_patch_bytes(),
             title,
-            source: staged.source,
+            locator: staged.locator,
             key: staged.key,
             files: staged.files,
             pcb_path,
@@ -673,13 +705,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Option<launch::xband::Mounted>,
     ) {
         let xband = staged.xband().cloned();
-        if let Some(pair) = &xband {
-            self.remember_xband(&staged.key, staged.family, &staged.source, &pair.game);
+        let file = staged.locator.file();
+        if let Some((pair, modem)) = xband.as_ref().zip(file) {
+            self.remember_xband(&staged.key, staged.family, modem, &pair.game);
         }
         let cd = attachment.zip(identity).map(|(cd, identity)| {
             let mounted = super::disc::Mounted::new(&cd, identity, &staged.key);
-            self.disc_reports
-                .insert(staged.source.clone(), mounted.badge());
+            if let Some(source) = file {
+                self.disc_reports.insert(source.clone(), mounted.badge());
+            }
             mounted
         });
         let cd = cd.or_else(|| staged_disc(staged));
@@ -821,15 +855,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
+        let played = (!launch::jag::game_key(&running.key)).then(|| running.locator.clone());
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();
         }
-        if !self.library.settled(&running.source)
+        if let Some(source) = running.locator.file()
+            && !self.library.settled(source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
-            self.library_meta.ran_as(&running.source, system);
+            self.library_meta.ran_as(source, system);
         }
         self.game = Some(running);
         self.read_watch_list();
@@ -960,77 +995,89 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     )]
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
-        if let Some(choice) = refusal.disc_choice.take() {
+        // Every choice below is about a file.
+        let file = refusal.locator.file().cloned();
+        if let Some((choice, source)) = refusal.disc_choice.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a disc choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.disc_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.disc_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.lynx_geometry.take() {
+        if let Some((choice, source)) = refusal.lynx_geometry.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a Lynx geometry choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.lynx_geometry_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.a5200_scheme.take() {
+        if let Some((choice, source)) = refusal.a5200_scheme.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for an Atari 5200 cartridge type: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.a5200_scheme_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.a5200_scheme_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.libretro_choice.take() {
+        if let Some((choice, source)) = refusal.a8_type.take().zip(file.clone()) {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari XEGS cartridge type: {} kind={}: {}",
+                refusal.locator,
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a8_type_prompt = Some((source, *choice, *refusal.problem));
+            return;
+        }
+        if let Some((choice, source)) = refusal.libretro_choice.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
-                refusal.source.path.display(),
+                refusal.locator,
                 choice.extension,
                 choice.candidates.len()
             ));
             self.open_libretro_picker(
-                *refusal.source,
+                source,
                 choice.extension,
                 &choice.candidates,
                 choice.preloaded,
             );
             return;
         }
-        if let Some(choice) = refusal.nes_board.take() {
+        if let Some((choice, source)) = refusal.nes_board.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a NES board choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.nes_board_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(prompt) = refusal.a7800_board.take() {
+        if let Some((prompt, source)) = refusal.a7800_board.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for an Atari 7800 layout choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.a7800_board_prompt = Some((*refusal.source, *prompt, *refusal.problem));
+            self.a7800_board_prompt = Some((source, *prompt, *refusal.problem));
             return;
         }
-        if let Some(key) = refusal.pce_order.take() {
+        if let Some((key, source)) = refusal.pce_order.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a HuCard bit order: {}",
-                refusal.source.path.display()
+                refusal.locator
             ));
-            self.pce_order_prompt = Some((*refusal.source, key));
+            self.pce_order_prompt = Some((source, key.into()));
             return;
         }
         let bios = refusal.problem.firmware;
@@ -1039,16 +1086,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .firmware_system
             .unwrap_or(top_ui::game_list::System::MegaDrive);
         if let Some(key) = &refusal.key {
-            self.known
-                .insert(key.clone(), refusal.source.as_ref().clone());
+            self.know(key, &refusal.locator);
         }
         self.cartridge_page = None;
         let action = refusal
             .key
             .as_ref()
             .filter(|_| refusal.choose_system)
-            .map(|key| (key.clone(), refusal.source.title(), CartridgeChoice::System));
-        self.refuse(&refusal.source, refusal.key, *refusal.problem);
+            .map(|key| {
+                (
+                    key.clone(),
+                    self.title_of(&refusal.locator),
+                    CartridgeChoice::System,
+                )
+            });
+        self.refuse(*refusal.locator, refusal.key, *refusal.problem);
         if bios && let Some(dialog) = &mut self.dialog {
             dialog.cartridge_action = Some((
                 String::new(),
@@ -1087,7 +1139,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(load) = &self.loading {
             self.log_launch(format_args!(
                 "Launch abandoned (closed): {}",
-                load.source().path.display()
+                load.locator()
             ));
         }
         if let Some(game) = &mut self.game {
@@ -1101,6 +1153,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.lynx_geometry_prompt = None;
         self.a5200_scheme_prompt = None;
         self.a5200 = super::a5200::A5200Desk::default();
+        self.a8_type_prompt = None;
+        self.a8 = super::a8::A8Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
@@ -1160,6 +1214,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             closed
         })
     }
+}
+
+/// The path of a file opened as a whole, not as one member of an archive.
+pub(super) fn whole_file(locator: &Locator) -> Option<std::path::PathBuf> {
+    locator
+        .file()
+        .filter(|file| file.member.is_none())
+        .map(|file| file.path.clone())
 }
 
 /// The disc a staged launch mounts by itself, with no attached companion

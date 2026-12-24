@@ -14,6 +14,9 @@ mod declared;
 mod jaguar;
 mod odyssey2;
 mod profiles;
+pub use a8::{
+    A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
+};
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, Sticks, Triggers, a5200_stick_source,
 };
@@ -24,7 +27,9 @@ pub use a7800::{
 };
 pub use atari::ConsoleAction;
 pub use calibration::StickCalibration;
-pub use declared::{AxisBinding, AxisSource, DeclaredBindings, HostSource, option_key};
+pub use declared::{
+    AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, edit, option_key,
+};
 pub(crate) use declared::{Declared, declared_devices};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
@@ -179,13 +184,16 @@ pub enum Layout {
     Jaguar,
     /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
     Gamecom,
+    /// Atari XEGS: the joystick and its trigger, a second paddle button, and
+    /// the console's Start, Select, Option and Reset.
+    Atari8Bit,
     /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
     /// device profile.
     Odyssey2,
 }
 
 impl Layout {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: &'static [Self] = &[
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -205,6 +213,7 @@ impl Layout {
         Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
+        Self::Atari8Bit,
         Self::Odyssey2,
     ];
 
@@ -244,6 +253,7 @@ impl Layout {
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
+            Self::Atari8Bit => ("a8_bindings", "game_a8_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
         }
     }
@@ -281,6 +291,9 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
+        }
+        if self == Self::Atari8Bit {
+            return default_a8_bindings();
         }
         if self == Self::Odyssey2 {
             return default_odyssey2_bindings();
@@ -739,6 +752,43 @@ pub(crate) fn default_a52_bindings() -> Vec<Binding> {
     bindings
 }
 
+/// Atari XEGS rows: the stick, the trigger on `B`, the second paddle button
+/// on `A`, and the console's Start on `Start`, Select on `Select`, Option on
+/// `X` and Reset on `R`. Reset has no default, so that a stray press cannot
+/// restart the game; its hotkey presses it.
+pub(crate) fn default_a8_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+        for button in [Button::Start, Button::Select, Button::X] {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+        }
+    }
+    // Enter, R and O.
+    for (key, button) in [
+        (0x28, Button::Start),
+        (0x15, Button::Select),
+        (0x12, Button::X),
+    ] {
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub control: Control,
@@ -1191,6 +1241,10 @@ pub trait InputProvider: Send {
     fn raw_sticks(&mut self) -> Sticks {
         self.sticks()
     }
+    /// The triggers in the same way, for a mapping row that waits.
+    fn raw_triggers(&mut self) -> Triggers {
+        self.triggers()
+    }
     fn set_trackball(&self, _input: Option<TrackballInput>) {}
     /// Discard buffered gun edges when the emulated timeline changes.
     fn clear_gun_pulses(&self) {}
@@ -1288,6 +1342,7 @@ pub struct Input {
     a7800: a7800::State,
     a5200: a5200::State,
     jaguar: jaguar::State,
+    a8: a8::State,
     odyssey2: odyssey2::State,
     declared: declared::State,
 }
@@ -1336,6 +1391,7 @@ impl Input {
             a7800: a7800::State::default(),
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
+            a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
             declared: declared::State::default(),
         }
@@ -1439,6 +1495,7 @@ impl Input {
         self.a7800.loaded();
         self.a5200.loaded();
         self.jaguar.release();
+        self.a8.loaded();
         self.odyssey2.release();
         self.declared.loaded();
         self.last_field = None;
@@ -1544,6 +1601,9 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
+        }
+        if self.layout == Layout::Atari8Bit {
+            return self.latch_a8(field, cut, devices, push);
         }
         if self.layout == Layout::Odyssey2 {
             return self.latch_odyssey2(field, cut, push);

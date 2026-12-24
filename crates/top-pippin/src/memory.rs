@@ -87,10 +87,12 @@ impl Memory {
         &mut self.frame_buffer
     }
 
-    /// The region that holds all `len` bytes at `address`. The banks are
-    /// adjacent in the block and not in the address space, so an access
-    /// must not run from one into the next.
-    fn region(&self, address: u32, len: u32) -> Region {
+    /// The region that holds all of an access. The banks are adjacent in the
+    /// block and not in the address space, so an access must not run from
+    /// one into the next.
+    #[must_use]
+    pub fn region(&self, address: u32, size: Size) -> Region {
+        let len = size.bytes();
         let io_base = self.bridge.io_base();
         let decode = |address| decode(address, &self.banks, io_base);
         let region = decode(address);
@@ -119,7 +121,7 @@ fn read_be(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
 impl Bus for Memory {
     fn read(&mut self, address: u32, size: Size, access: Access) -> Result<u64, BusFault> {
         let len = size.bytes() as usize;
-        let value = match self.region(address, size.bytes()) {
+        let value = match self.region(address, size) {
             Region::Ram(offset) => read_be(self.ram.bytes(), offset as usize, len),
             Region::FrameBuffer(offset) => read_be(self.frame_buffer.bytes(), offset as usize, len),
             Region::Rom(offset) => read_be(&self.rom, offset as usize, len),
@@ -139,7 +141,7 @@ impl Bus for Memory {
     fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
         let all = value.to_be_bytes();
         let bytes = &all[8 - size.bytes() as usize..];
-        let done = match self.region(address, size.bytes()) {
+        let done = match self.region(address, size) {
             Region::Ram(offset) => self.ram.write(offset as usize, bytes),
             Region::FrameBuffer(offset) => self.frame_buffer.write(offset as usize, bytes),
             Region::BankHole | Region::Unknown | Region::Rom(_) => {

@@ -188,7 +188,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T15 | Screen overlay slot in the desktop: user image, geometry, opacity | M | K7 |
 | T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained) | M | T10, T14 |
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |
-| T18 | States, rewind and movies: state round trip, movie input rows for knobs | S | T10 |
+| T18 | States, rewind and movies: state round trip, movie input rows for knobs. Done through the shared history and the container of ADR-0042 (ADR-0047 §9) | S | T10 |
 | T19 | Board runs: BK12 and run 1 tables, 50 Hz profile | M | R2, T11 |
 | T20 | Play profile and cost: confirm one profile is enough (expected cost is negligible) | S | T8 |
 | T21 | Documentation: user guide page, known differences, unknowns closed or queued for the hardware lab | S | T12 |
@@ -212,8 +212,9 @@ An open one is marked KERNEL-GAP for the guardian.
   Either the kernel admits zero masters, or the machine declares one
   nominal master (the line stepper) and the debugger learns that it has
   no registers, no trace and no code/data log.
-- **K3, KERNEL-GAP: analogue inputs with three axes per player and
-  machine panel knobs.** The host API has a two-paddle input and a
+- **K3, decided (ADR-0065, ADR-0047 §9): declared device controls.** Done in
+  T10. The original request was: analogue inputs with three axes per player
+  and machine panel knobs. The host API has a two-paddle input and a
   light-gun input per family. The Odyssey needs three absolute axes and a
   button per player, two console knobs that change during play, and a
   place in the input mapping for "knob from a relative device". A shared

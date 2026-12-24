@@ -1,0 +1,6 @@
+system nec.pcfx "NEC - PC-FX" "PC-FX" PCFX 70b0ba catalog
+page nec.pcfx shader.nec.pcfx layout=PcFx console=- controls=- enhanced-psg=false
+options nec.pcfx pcfx_fxbmp=off pcfx.port1=pad pcfx.port2=none shader=off
+bios nec.pcfx pcfx.bios pcfx.fxga
+bios-row pcfx.bios "PC-FX BIOS"
+bios-row pcfx.fxga "PC-FXGA BIOS"

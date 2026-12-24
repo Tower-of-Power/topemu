@@ -28,7 +28,12 @@ the PIF and the RCP.
 
 ## Current code path
 
-`top-joybus` parses frames and has no timing.
+`top_joybus::Frame::microseconds` counts the bits of a frame, 1 millisecond for
+a reset signal, and nothing for the gaps or for a device that does not answer.
+`top_n64::si` counts the 64 bytes between the PIF and the RCP. The machine moves
+the whole block at the end of both times, and lets the devices answer then. `crates/top-n64/src/pif.rs` has
+the boot phase window of 5 seconds and the 500 milliseconds of the reset. Its
+commands take no time.
 
 ## How to settle
 

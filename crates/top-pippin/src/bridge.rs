@@ -44,14 +44,18 @@
 //!
 //! ```text
 //! 0x10  board identification, 0x40010000    0x14  revision, 0x01000000
-//! 0x18  size of the RAM banks, two bits each (write; reads zero)
+//! 0x18  size of the RAM banks, two bits each
 //! 0x30  pins in   0x34  pin enable   0x38  pins out
 //! ```
 //!
 //! 4. **The bank sizes** have no effect here, as in both references: a bank
 //!    answers by the size of what is fitted (U-5022).
-//! 5. **The pins** read as zero and nothing is known to be connected
-//!    (U-5027).
+//! 5. **The pins.** A pin that is enabled as an output reads what software
+//!    drives; the others read as on a console: 3, 4, 6 and 7 high, the rest
+//!    low. What is connected to them is not known (U-5027).
+//! 6. **Read back.** The bank sizes, the pin enable and the pins out read as
+//!    written. The registers and this rule follow a dump that the owner of a
+//!    console made of the 2 KiB, not the references, which return zero.
 
 use top_ppc::Size;
 use top_state::Pod;
@@ -82,8 +86,13 @@ mod register {
     pub const BOARD: u32 = 0x10;
     pub const REVISION: u32 = 0x14;
     pub const BANK_SIZES: u32 = 0x18;
+    pub const PINS_IN: u32 = 0x30;
     pub const PIN_ENABLE: u32 = 0x34;
+    pub const PINS_OUT: u32 = 0x38;
 }
+
+/// Level of each pin that nothing on the bridge's side drives (U-5027).
+const PINS: u8 = 0b1101_1000;
 
 /// Registers of the bridge, and the configuration of the I/O controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -101,6 +110,8 @@ pub struct HostBridge {
     io_base: u32,
     #[id(6)]
     io_interrupt_line: u8,
+    #[id(7)]
+    pins_out: u8,
 }
 
 /// The bytes that an access of `size` at `offset` moves.
@@ -124,6 +135,7 @@ impl HostBridge {
             io_command: 0,
             io_base: 0,
             io_interrupt_line: 0xFF,
+            pins_out: 0,
         }
     }
 
@@ -137,6 +149,12 @@ impl HostBridge {
         } else {
             None
         }
+    }
+
+    /// Whether software can have left these values, for a saved state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.io_command & !COMMAND == 0 && self.io_base & (IO_BYTES - 1) == 0
     }
 
     /// The sizes that software gave the RAM banks, for the debugger.
@@ -227,11 +245,19 @@ impl HostBridge {
         }
     }
 
+    const fn pins_in(&self) -> u8 {
+        self.pins_out & self.pin_enable | PINS & !self.pin_enable
+    }
+
     fn register(&self, at: u32) -> u8 {
+        let top = |field: u8| u32::from(field) << 24;
         let value = match at & 0x7C {
             register::BOARD => 0x4001_0000,
             register::REVISION => 0x0100_0000,
-            register::PIN_ENABLE => u32::from(self.pin_enable) << 24,
+            register::BANK_SIZES => top(self.bank_sizes),
+            register::PINS_IN => top(self.pins_in()),
+            register::PIN_ENABLE => top(self.pin_enable),
+            register::PINS_OUT => top(self.pins_out),
             _ => 0,
         };
         value.to_be_bytes()[lane(at)]
@@ -242,6 +268,7 @@ impl HostBridge {
         match at & 0x7F {
             register::BANK_SIZES => self.bank_sizes = byte,
             register::PIN_ENABLE => self.pin_enable = byte,
+            register::PINS_OUT => self.pins_out = byte,
             _ => {}
         }
     }
@@ -359,9 +386,46 @@ mod tests {
         write(&mut bridge, 0x34, Size::Byte, 0x81);
         write(&mut bridge, 0x35, Size::Byte, 0x42);
         assert_eq!(bridge.bank_sizes(), 0x55);
-        assert_eq!(read(&bridge, 0x18, Size::Word), 0);
+        assert_eq!(read(&bridge, 0x18, Size::Word), 0x5500_0000);
         assert_eq!(read(&bridge, 0x34, Size::Word), 0x8100_0000);
-        assert_eq!(read(&bridge, 0x30, Size::Word), 0);
+    }
+
+    #[test]
+    fn the_memory_controller_reads_as_on_a_console() {
+        let mut bridge = HostBridge::new();
+        for (at, value) in [(0x18, 0x45), (0x34, 0x20), (0x38, 0x20)] {
+            assert!(bridge.write(Unit::MemoryController, at, Size::Byte, value));
+        }
+        for (at, value) in [
+            (0x10, 0x4001_0000),
+            (0x14, 0x0100_0000),
+            (0x18, 0x4500_0000),
+            (0x30, 0xF800_0000),
+            (0x34, 0x2000_0000),
+            (0x38, 0x2000_0000),
+        ] {
+            for at in [at, at + 0x80, at + 0x780] {
+                let read = bridge.read(Unit::MemoryController, at, Size::Word);
+                assert_eq!(read, Some(value), "{at:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_reads_what_drives_it() {
+        let mut bridge = HostBridge::new();
+        for (enable, out, pins) in [
+            (0x00, 0xFF, 0xD8),
+            (0xFF, 0x00, 0x00),
+            (0xFF, 0x5A, 0x5A),
+            (0x0F, 0xF5, 0xD5),
+        ] {
+            for (at, value) in [(0x34, enable), (0x38, out)] {
+                assert!(bridge.write(Unit::MemoryController, at, Size::Byte, value));
+            }
+            let read = bridge.read(Unit::MemoryController, 0x30, Size::Byte);
+            assert_eq!(read, Some(pins));
+        }
     }
 
     #[test]

@@ -80,7 +80,7 @@ Alice (Commodore 8374) replaces Agnus: beam counters, DMA slot allocation, the C
 | Fetch modes | `FMODE` bits 1..0 select 16, 32 or 64-bit bit-plane fetches (1×, 2×, 4× bandwidth); bits 3..2 the same for sprites | official [R2] |
 | Scroll | `BPLCON1` extended to 35 ns steps and a larger range through the added high bits | official [R2] |
 | Fixed DMA slots per line | memory refresh `$01 $03 $05` and `$E2`; disk `$07 $09 $0B`; audio `$0D $0F $11 $13`; sprites `$15..$33` (two odd slots each); bit planes between `DDFSTRT` and `DDFSTOP` | official [R1 fig. 6-9 "DMA time slot allocation"] |
-| Copper | Fetches on even slots that are free; `MOVE` two fetches, `WAIT` two fetches plus one slot to wake; horizontal compare resolution 2 colour clocks (bits `HP8..HP2`) | official [R1 ch. 2]; wake-up cost: consensus [R8] |
+| Copper | Fetches on even slots that are free; `MOVE` two fetches, `WAIT` two fetches plus one slot to wake (four slots in the emulators, `U-4909`); horizontal compare resolution 2 colour clocks (bits `HP8..HP2`) | official [R1 ch. 2]; wake-up cost: consensus [R8] |
 | Blitter | Four channels, 256 minterms, area / line / fill modes, 16-bit barrel shifters, first and last word masks; ECS-size registers `BLTSIZV`/`BLTSIZH`; the per-combination cycle sequence is documented by community diagrams | official [R1 ch. 6]; cycle sequences: consensus [R8] |
 | Composite / S-Video / RF | Output connectors of the console; no analogue RGB connector on the stock unit | consensus [R6][R7] |
 
@@ -232,9 +232,18 @@ Filed as unknown files when the code that depends on them is written (the number
 | U-4906 | CD-DA / Paula mixing ratio and the presence of the switchable audio filter |
 | U-4907 | Value read from unmapped addresses |
 | U-4908 | 68EC020 instruction timing with the cache enabled against Chip RAM wait states (how Alice stretches a CPU cycle that loses its slot) |
+| U-4909 | Hardware evidence for the Copper's slots: waiting, skipping, jumping, and the slot lost at the end of a line |
 | U-4910..U-4919 | Akiko register details on which the emulators differ, narrow converter accesses, times and open commands of the drive |
 | U-4920 | The trademark file check at boot |
 | U-4921 | TOC-based copy deterrents and what a title reads to detect a copy |
 | U-4930 | Pad shift edge and the bits after the buttons |
 | U-4940..U-4944 | FMV module: address range, CL450 and L64111 host interfaces, ROM, video keying |
 | U-4950 | Whether the AROS ROM can serve as CD32 firmware |
+| U-4967 | What a bit-plane fetch does when DMA or the vertical window goes off and on again within a line |
+| U-4968 | Register writes one slot before the DMA access that uses the register; the last NTSC line of vertical blank; the lines of its strobes |
+| U-4969 | Which mice and joysticks pull the pins of their second and third buttons up |
+| U-4990 | When an audio channel takes its volume, samples its interrupt and passes a restart |
+| U-4991 | When the serial interrupts show; serial words without a proper stop bit |
+| U-4992 | What the disk controller reads with no drive |
+| U-4993 | `BPLAM` in hold-and-modify mode, `BYPASS`, and other corner cases of the colour modes |
+| U-4994 | Two overlapping playfields and a sprite, collisions in the border, and other corner cases of sprites and the border |

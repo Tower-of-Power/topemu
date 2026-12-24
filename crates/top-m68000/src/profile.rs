@@ -36,7 +36,8 @@ impl Condition for Cond {
 mod sealed {
     pub trait Sealed {}
 }
-impl sealed::Sealed for Mc68000 {}
+pub(crate) use sealed::Sealed;
+impl Sealed for Mc68000 {}
 
 /// One processor of the family.
 pub trait Profile: Tables {}
@@ -46,7 +47,7 @@ impl<P: Tables> Profile for P {}
 /// profile's own tables, which only its engine and a validated savestate make.
 /// They return references: a row returned by value is packed and unpacked in
 /// every bus cycle, for the one field that is read.
-pub trait Tables: sealed::Sealed + Sized + 'static {
+pub trait Tables: Sealed + Sized + 'static {
     type Act: Copy + 'static;
     type Cond: Condition;
 
@@ -56,6 +57,8 @@ pub trait Tables: sealed::Sealed + Sized + 'static {
     const FRAME_BYTES: u32;
     const GROUP0_FRAME_BYTES: u32;
     const EXCEPTIONS: ExceptionEntries;
+    /// Some idles take no time.
+    const UNTIMED_IDLES: bool;
 
     fn decode(opcode: u16) -> u16;
     fn entry(index: u16) -> &'static Entry<Self::Act>;
@@ -66,8 +69,10 @@ pub trait Tables: sealed::Sealed + Sized + 'static {
     fn edges() -> &'static [Edge<Self::Cond>];
     fn request(pc: u16) -> Option<&'static Option<RequestTemplate>>;
     /// Nominal clocks of a phase without a bus transaction, and of an access
-    /// refused for its odd address.
-    fn clocks(uop: Uop<Self::Act>) -> u16;
+    /// refused for its odd address. 0 only if `UNTIMED_IDLES` says so.
+    fn clocks(pc: u16, uop: Uop<Self::Act>) -> u16;
+    /// Clocks the micro-program adds to a bus cycle (`CycleReq::extra_clocks`).
+    fn extra_clocks(pc: u16) -> u16;
     fn reset_pulse(act: Self::Act) -> Option<ResetPulseAction>;
     fn dispatch(
         state: &mut Scalars,
@@ -90,6 +95,7 @@ impl Tables for Mc68000 {
     const FRAME_BYTES: u32 = 6;
     const GROUP0_FRAME_BYTES: u32 = 14;
     const EXCEPTIONS: ExceptionEntries = EXCEPTIONS;
+    const UNTIMED_IDLES: bool = false;
 
     #[inline]
     fn decode(opcode: u16) -> u16 {
@@ -124,8 +130,12 @@ impl Tables for Mc68000 {
         REQUESTS.get(usize::from(pc))
     }
     #[inline]
-    fn clocks(uop: Uop) -> u16 {
+    fn clocks(_pc: u16, uop: Uop) -> u16 {
         uop.kind.clocks()
+    }
+    #[inline]
+    fn extra_clocks(_pc: u16) -> u16 {
+        0
     }
     #[inline]
     fn reset_pulse(act: Act) -> Option<ResetPulseAction> {

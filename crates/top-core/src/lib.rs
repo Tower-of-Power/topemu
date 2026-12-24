@@ -67,14 +67,14 @@ pub use x32cd::{
     S32xCdMode1Config,
 };
 
-pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
+pub use access::{EditError, HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
 pub use exec::{
     AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
     ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
     RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
-    TableKind, Tapped,
+    TableKind, Tapped, UNDECLARED_FAULT,
 };
 pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]

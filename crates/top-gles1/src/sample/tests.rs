@@ -3,9 +3,12 @@
 
 use super::*;
 use crate::consts::{data_type, format, tex_param::*};
+use crate::fixed;
+use crate::interpolate::Interpolator;
+use crate::objects::tests::objects;
 use crate::raster::weight_steps;
-use crate::state::{Context, F_ONE, F_ZERO};
-use crate::texture::{Pixels, TEXTURE_2D, Textures};
+use crate::state::{Context, F, F_ONE, F_ZERO};
+use crate::texture::{Pixels, TEXTURE_2D};
 use crate::transform::Processed;
 use crate::window::Window;
 
@@ -14,15 +17,16 @@ fn f(x: f32) -> F {
 }
 
 fn lod(level: f32) -> Lod {
-    let scale = Wide::from_int(Lod::ONE);
-    Lod(Wide::from(f(level)).times(scale).to_int())
+    Lod(Wide::from(f(level))
+        .times(Wide::from_int(Lod::ONE))
+        .to_int())
 }
 
 /// A luminance texture with these levels, clamped, unfiltered.
 fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
     let mut context = Context::initial();
     context.misc.unpack_alignment = 1;
-    let mut textures = Textures::default();
+    let mut objects = objects();
     for (level, &(width, height, data)) in (0..).zip(levels) {
         let pixels = Pixels {
             level,
@@ -32,10 +36,12 @@ fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
             kind: data_type::UNSIGNED_BYTE,
             data: Some(data),
         };
-        textures.image(&mut context, TEXTURE_2D, format::LUMINANCE, 0, &pixels);
+        objects
+            .edit_textures()
+            .image(&mut context, TEXTURE_2D, format::LUMINANCE, 0, &pixels);
     }
     assert_eq!(context.get_error(), 0);
-    let mut texture = textures.get(0).unwrap().clone();
+    let mut texture = objects.textures().get(0).unwrap().clone();
     texture.params.min_filter = NEAREST;
     texture.params.mag_filter = NEAREST;
     texture.params.wrap_s = CLAMP_TO_EDGE;
@@ -43,16 +49,20 @@ fn texture(levels: &[(i32, i32, &[u8])]) -> Texture {
     texture
 }
 
-/// The luminance at (s, t), in 255ths.
-fn at(texture: &Texture, s: f32, t: f32, lod: Lod) -> F {
-    let color = Sampler::new(texture).unwrap().sample([f(s), f(t)], lod);
-    assert_eq!(color[1..], [color[0], color[0], F_ONE]);
+fn coord(s: f32, t: f32) -> [i64; 2] {
+    [s, t].map(|x| fixed::coord(Wide::from(f(x))))
+}
+
+/// The luminance at (s, t).
+fn at(texture: &Texture, s: f32, t: f32, lod: Lod) -> i64 {
+    let color = Sampler::new(texture).unwrap().sample(coord(s, t), lod);
+    assert_eq!(color[1..], [color[0], color[0], fixed::ONE]);
     color[0]
 }
 
 /// `n / 255`, rounded once.
-fn part(n: i32) -> F {
-    crate::real::ratio(n, 255)
+fn part(n: i32) -> i64 {
+    fixed::unit(crate::real::ratio(n, 255))
 }
 
 const ROW: [u8; 4] = [0, 40, 80, 200];
@@ -196,7 +206,7 @@ fn incomplete_textures_have_no_sampler() {
 #[test]
 fn components_keep_their_resolution() {
     let mut context = Context::initial();
-    let mut textures = Textures::default();
+    let mut objects = objects();
     let pixels = Pixels {
         level: 0,
         width: 1,
@@ -206,14 +216,16 @@ fn components_keep_their_resolution() {
         // 10001 00010 11111 0.
         data: Some(&[0xBE, 0x88]),
     };
-    textures.image(&mut context, TEXTURE_2D, format::RGBA, 0, &pixels);
-    let mut texture = textures.get(0).unwrap().clone();
+    objects
+        .edit_textures()
+        .image(&mut context, TEXTURE_2D, format::RGBA, 0, &pixels);
+    let mut texture = objects.textures().get(0).unwrap().clone();
     texture.params.min_filter = LINEAR;
     let sampler = Sampler::new(&texture).unwrap();
     assert_eq!(sampler.base_format(), format::RGBA);
     let ratio = crate::real::ratio;
-    let want = [ratio(17, 31), ratio(2, 31), F_ONE, F_ZERO];
-    assert_eq!(sampler.sample([f(0.2), f(0.9)], Lod::ZERO), want);
+    let want = [ratio(17, 31), ratio(2, 31), F_ONE, F_ZERO].map(fixed::unit);
+    assert_eq!(sampler.sample(coord(0.2, 0.9), Lod::ZERO), want);
 }
 
 fn corner(w: f32, coord: [f32; 2]) -> Processed {
@@ -232,20 +244,23 @@ fn corner(w: f32, coord: [f32; 2]) -> Processed {
 /// The level at the middle of the bottom edge of a triangle 8 pixels wide and high.
 fn level(sampler: &Sampler, corners: [&Processed; 3]) -> Lod {
     /// Half the sum of the weights, which is twice the area in sub-pixel units.
-    const HALF: i128 = (8 * 16) * (8 * 16) / 2;
+    const HALF: i64 = (8 * 16) * (8 * 16) / 2;
     let at = |x, y| Window { x, y, z: F_ZERO };
     let windows = [at(0, 0), at(8 * 16, 0), at(0, 8 * 16)];
-    let steps = weight_steps(&windows);
-    let interpolator = Interpolator::new(corners, [F_ZERO; 3], true);
-    let level = sampler.lod(&interpolator, [HALF, HALF, 0], &steps, 0);
+    let lod = |corners, windows, weights| {
+        let steps = weight_steps(&windows);
+        let interpolator = Interpolator::new(corners, [F_ZERO; 3], true, &steps, [true, false]);
+        let coord = interpolator.at(weights).tex_coord[0];
+        sampler.lod(&interpolator.slopes(weights, coord, 0).unwrap())
+    };
+    let level = lod(corners, windows, [HALF, HALF, 0]);
     // The other winding is the same picture.
-    let steps = weight_steps(&[windows[0], windows[2], windows[1]]);
-    let corners = [corners[0], corners[2], corners[1]];
-    let interpolator = Interpolator::new(corners, [F_ZERO; 3], true);
-    assert_eq!(
-        sampler.lod(&interpolator, [HALF, 0, HALF], &steps, 0),
-        level
+    let turned = lod(
+        [corners[0], corners[2], corners[1]],
+        [windows[0], windows[2], windows[1]],
+        [HALF, 0, HALF],
     );
+    assert_eq!(turned, level);
     level
 }
 
@@ -264,10 +279,11 @@ fn level_of_detail() {
     // Both along x: the root of 1.5² + 2² = 2.5 texels a pixel.
     let both = corner(1.0, [0.75, 4.0]);
     let got = level(&sampler, [&origin, &both, &still]);
-    let square = Wide::from(f(6.25)).log2_q48();
-    assert_eq!(got, Lod(square >> 1));
+    // log2(2.5) is 1.32193, and 338.41 in 256ths.
+    assert_eq!(got, Lod(338));
+    assert_eq!(got, Lod::from_square(Wide::from(f(6.25))));
     // A texture that stands still is magnified without end.
-    assert_eq!(level(&sampler, [&origin, &still, &still]), Lod(i64::MIN));
+    assert_eq!(level(&sampler, [&origin, &still, &still]), Lod::LOWEST);
 }
 
 #[test]
@@ -279,7 +295,40 @@ fn level_of_detail_in_perspective() {
     // it grows by 2 / 1.5² = 8/9 for the 8 pixels, so 16/9 texels a pixel.
     let right = corner(2.0, [1.0, 0.0]);
     let got = level(&sampler, [&origin, &right, &origin]);
-    let ratio = Wide::from_int(256).divided_by(Wide::from_int(81));
-    let want = ratio.log2_q48() >> 1;
-    assert!((got.0 - want).abs() < 16, "{} {want}", got.0);
+    // log2(16 / 9) is 0.830075, and 212.499 in 256ths.
+    assert!([212, 213].contains(&got.0), "{}", got.0);
+}
+
+/// The levels along a floor that goes from w = 1 to w = 1000 agree with equation 3.14 in
+/// floating point.
+#[test]
+#[allow(
+    clippy::float_arithmetic,
+    reason = "a second computation, by other means"
+)]
+fn level_of_detail_far_away() {
+    let texture = texture(&[(16, 16, &[0; 256])]);
+    let sampler = Sampler::new(&texture).unwrap();
+    // 200 pixels high; t is 0 at the bottom and 60 at the top.
+    let (near, far) = (corner(1.0, [0.0, 0.0]), corner(1000.0, [0.0, 60.0]));
+    let side = corner(1.0, [0.0, 0.0]);
+    let at = |x, y| Window { x, y, z: F_ZERO };
+    let steps = weight_steps(&[at(0, 0), at(3200, 0), at(0, 3200)]);
+    let corners = [&near, &side, &far];
+    let interpolator = Interpolator::new(corners, [F_ZERO; 3], true, &steps, [true, false]);
+    for row in 0..200_i64 {
+        let up = (row * 16 + 8) * 3200;
+        let weights = [3200 * 3200 - up, 0, up];
+        let coord = interpolator.at(weights).tex_coord[0];
+        let got = sampler.lod(&interpolator.slopes(weights, coord, 0).unwrap());
+        // With b of the way up, t = 0.06 b / (1 - 0.999 b), and dt/db = 0.06 / (1 - 0.999 b)².
+        let b = (f64::from(i32::try_from(row).unwrap()) + 0.5) / 200.0;
+        let rest = 1.0 - 0.999 * b;
+        let want = ((0.06 * 16.0 / 200.0) / (rest * rest)).log2() * 256.0;
+        let off = f64::from(i32::try_from(got.0).unwrap()) - want;
+        assert!(off.abs() < 1.0, "{row}: {} {want}", got.0);
+        let want = 0.06 * b / rest;
+        let got = f64::from(i32::try_from(coord[1] >> 12).unwrap()) / f64::from(1 << 20);
+        assert!((got - want).abs() < 1.0e-4, "{row}: {got} {want}");
+    }
 }

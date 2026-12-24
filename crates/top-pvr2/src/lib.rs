@@ -29,14 +29,15 @@
 //! | [`passes`] | punch-through and translucent polygons, modifier volumes |
 //! | [`texture`] | texel formats and filters |
 //! | [`shade`] | colours, fog and the blend unit |
+//! | [`series`] | a render as jobs of one tile each |
 //! | [`frame`] | the whole render, and the frame buffer formats |
 //! | [`readout`] | frame buffer pixels to 24-bit colours |
 //!
 //! ## Known unknowns
 //!
 //! U-5223 (precision), U-5239 (mip-map level and bump maps), U-5225 (object code `110`), U-5227 (sort, fog, dither,
-//! scaler), U-5237 (lists without an end), U-5238 (coverage of edges) and U-5242
-//! (`fb_concat` for green).
+//! scaler), U-5237 (lists without an end), U-5238 (coverage of edges) U-5242
+//! (`fb_concat` for green) and U-5243 (buffers at the start of a tile).
 //!
 //! ## References
 //!
@@ -53,6 +54,7 @@ pub mod params;
 pub mod passes;
 pub mod readout;
 pub mod scene;
+pub mod series;
 pub mod setup;
 pub mod shade;
 pub mod texture;

@@ -43,6 +43,7 @@ use crate::depth::{self, Verdict};
 use crate::dither::{self, Dither};
 use crate::edge::{Line, Walker};
 use crate::framebuffer::{self, Dram, WriteBuffer};
+use crate::noise::Noise;
 use crate::primitive::{ATTRIBUTES, DEPTH, Primitive, TEXTURE};
 use crate::state::{Attributes, TILES, Tmem};
 use crate::texel::{Rules, Sampler};
@@ -70,23 +71,31 @@ pub struct Rasterizer {
     level: i32,
     /// Stored depth delta of the last pixel, as logarithm.
     past_delta: i32,
-    noise: u32,
+    /// Moves on with the clocks that the lines cost.
+    pub noise: Noise,
 }
 
 impl Default for Rasterizer {
     fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Rasterizer {
+    /// The value before anything has happened.
+    fn blank() -> Self {
         Self {
             hung: false,
             active: false,
-            walker: Walker::default(),
-            next: Line::default(),
+            walker: Walker::blank(),
+            next: Line::blank(),
             ahead: false,
-            buffer: WriteBuffer::default(),
+            buffer: WriteBuffer::blank(),
             combined: [0; 4],
             memory: [0; 4],
             level: 0,
             past_delta: 0,
-            noise: 1,
+            noise: Noise::default(),
         }
     }
 }
@@ -465,6 +474,12 @@ impl Rasterizer {
         self.active
     }
 
+    /// Whether a run can leave this state. A saved state is checked with this.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.next.is_valid()
+    }
+
     fn advance(&mut self) {
         let line = self.walker.next_line();
         self.ahead = line.is_some();
@@ -497,6 +512,16 @@ impl Rasterizer {
         if !self.start(attributes, words) {
             return 0;
         }
+        self.finish(attributes, tmem, memory)
+    }
+
+    /// Draws what is left of the primitive in work and returns its cost.
+    pub(crate) fn finish(
+        &mut self,
+        attributes: &Attributes,
+        tmem: &Tmem,
+        memory: &mut impl Dram,
+    ) -> u32 {
         let setup = Setup::new(&self.walker.primitive, attributes);
         let mut clocks = 0;
         while let Some(cost) = self.line(&setup, tmem, memory) {
@@ -513,7 +538,9 @@ impl Rasterizer {
         let line = self.next;
         self.advance();
         if !line.visible {
-            return Some(cost::line(setup.cycle, setup.image.size, 0));
+            let clocks = cost::line(setup.cycle, setup.image.size, 0);
+            self.noise.pass(u64::from(clocks));
+            return Some(clocks);
         }
         let next = self.next;
         let span = Span::new(setup, &line, Some(&next).filter(|line| line.visible));
@@ -524,7 +551,13 @@ impl Rasterizer {
             CycleType::Fill => self.fill(&span, &line, memory),
         }
         let pixels = (span.last + 1).max(0) as u32;
-        Some(cost::line(setup.cycle, setup.image.size, pixels))
+        let clocks = cost::line(setup.cycle, setup.image.size, pixels);
+        // The pixels of the first two modes have made their own steps.
+        self.noise.pass(match setup.cycle {
+            CycleType::OneCycle | CycleType::TwoCycle => 1,
+            CycleType::Copy | CycleType::Fill => u64::from(clocks),
+        });
+        Some(clocks)
     }
 
     /// Frame buffer read and depth test of one pixel.
@@ -554,13 +587,13 @@ impl Rasterizer {
     }
 
     /// The comparison of a pixel's alpha with the threshold.
-    fn alpha_passes(&mut self, setup: &Setup, alpha: i32) -> bool {
-        !setup.has(mode::ALPHA_COMPARE) || alpha >= self.threshold(setup)
+    fn alpha_passes(setup: &Setup, alpha: i32, dither: &Dither) -> bool {
+        !setup.has(mode::ALPHA_COMPARE) || alpha >= Self::threshold(setup, dither.threshold)
     }
 
-    fn threshold(&mut self, setup: &Setup) -> i32 {
+    fn threshold(setup: &Setup, noise: i32) -> i32 {
         if setup.has(mode::DITHER_ALPHA) {
-            (dither::noise(&mut self.noise) & 0xff) as i32
+            noise
         } else {
             setup.blend_color[3]
         }
@@ -618,7 +651,8 @@ impl Rasterizer {
             let z = setup
                 .slopes
                 .depth(setup.depth.unwrap_or(values[DEPTH]), covered);
-            let dither = Dither::new(setup.dither, &mut self.noise, x, line.y);
+            let dither = Dither::new(setup.dither, &self.noise, x, line.y);
+            self.noise.step();
             inputs.noise = dither.noise;
 
             let output = combiner.run(&inputs);
@@ -630,7 +664,7 @@ impl Rasterizer {
             let (color, stored, verdict) = self.test(setup, memory, index, z, count);
             self.memory = color;
             if !verdict.pass
-                || !self.alpha_passes(setup, pixel[3])
+                || !Self::alpha_passes(setup, pixel[3], &dither)
                 || !setup.covers(covered, verdict.count)
             {
                 continue;
@@ -671,7 +705,7 @@ impl Rasterizer {
         let mut inputs = setup.constants;
         let mut texels = fetch(0, self.level);
         let mut covered = line.coverage(line.first, setup.left_major);
-        let mut dither = Dither::new(setup.dither, &mut self.noise, line.first, line.y);
+        let mut dither = Dither::new(setup.dither, &self.noise, line.first, line.y);
         inputs.shade = setup.slopes.shade(&span.values, covered);
         inputs.set_texels(&texels);
         inputs.combined = self.combined;
@@ -714,7 +748,7 @@ impl Rasterizer {
             let output = setup.combine[0].run(&inputs);
             inputs.combined = output.color();
             let (alpha, _) = adjust(setup.modes, output.alpha(), covered.count, dither.alpha);
-            drawn = drawn && self.alpha_passes(setup, alpha);
+            drawn = drawn && Self::alpha_passes(setup, alpha, &dither);
             if drawn {
                 let second = setup.blend_inputs(pixel, color, shade_alpha(&inputs.shade, &dither));
                 let color = setup.blend[1].finish(
@@ -733,7 +767,10 @@ impl Rasterizer {
                 };
                 self.write(setup, memory, &pixel, &dither);
             }
-            dither = Dither::new(setup.dither, &mut self.noise, x + direction, line.y);
+            // Two clocks for a pixel.
+            self.noise.step();
+            self.noise.step();
+            dither = Dither::new(setup.dither, &self.noise, x + direction, line.y);
             inputs.noise = dither.noise;
         }
         self.combined = inputs.combined;
@@ -763,7 +800,7 @@ impl Rasterizer {
 
     /// Which of eight bytes pass the alpha comparison of copy mode, one bit
     /// for each, the first byte in bit 7 (rule 8).
-    fn copy_mask(&mut self, setup: &Setup, bytes: [u8; 8]) -> u8 {
+    fn copy_mask(setup: &Setup, bytes: [u8; 8], noise: &Noise) -> u8 {
         if !setup.has(mode::ALPHA_COMPARE) {
             return 0xff;
         }
@@ -777,7 +814,7 @@ impl Rasterizer {
                 }
             }
             1 => {
-                let threshold = self.threshold(setup) as u8;
+                let threshold = Self::threshold(setup, noise.threshold()) as u8;
                 for pair in 0..4 {
                     // The noise turns by two bits for each pixel pair.
                     let turn = if setup.has(mode::DITHER_ALPHA) {
@@ -813,6 +850,7 @@ impl Rasterizer {
         let start = address(line.first);
         let total = bytes_before((span.last + 1).max(0) as u32);
         let mut at = line.values;
+        let mut noise = self.noise;
         for group in 0..total.div_ceil(8) {
             let tile = if setup.has(mode::TEXTURE_LOD) {
                 let mut ahead = [Pair::default(); 2];
@@ -832,7 +870,8 @@ impl Rasterizer {
             } else {
                 sampler.copy(&setup.texture, tmem, span.project(&at, 0))
             };
-            let mask = self.copy_mask(setup, bytes);
+            let mask = Self::copy_mask(setup, bytes, &noise);
+            noise.step();
             for (offset, byte) in bytes.into_iter().enumerate() {
                 let distance = 8 * group + offset as u32;
                 if distance >= total {
@@ -865,5 +904,5 @@ struct Finished {
 pod_struct!(Rasterizer {
     1 => hung: bool, 2 => active: bool, 3 => walker: Walker, 4 => next: Line, 5 => ahead: bool,
     6 => buffer: WriteBuffer, 7 => combined: [i32; 4], 8 => memory: [i32; 4], 9 => level: i32,
-    10 => past_delta: i32, 11 => noise: u32,
+    10 => past_delta: i32, 11 => noise: Noise,
 });

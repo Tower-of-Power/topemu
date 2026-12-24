@@ -7,21 +7,23 @@ use top_bus::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent,
     av::{FrameSink, PcmBatch, PixelCode, Retain, Span},
 };
+use top_cart::a8::{Scheme, resolve};
 use top_core::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind, run::StopWorkspace,
 };
 use top_machine_a8::{
-    A8, A8Ext, BoardProfile, Config, ConsoleInput, ConsoleKey, Machine, Model, RomImages,
-    VideoStandard,
+    A8, A8Ext, BoardProfile, Config, ConsoleInput, ConsoleKey, ControllerChange, ControllerInput,
+    ControllerKind, KeyboardInput, Machine, MatrixKey, Model, Paddle, RomImages, VideoStandard,
+    Xg1Levels,
 };
-use top_state::Slot;
+use top_state::{Slot, StateHash};
 use top_time::Time;
 
 const END: u64 = 160_001;
 
 // Start in the OS mapping, write the RAM beneath the built-in game, then
 // select the game and point ANTIC at the mapped window.
-fn program() -> RomImages {
+fn program(extra_writes: &[(u16, u8)]) -> RomImages {
     let mut os = vec![0xea; 0x4000];
     let mut code = vec![0x78]; // SEI
     for (address, value) in [
@@ -42,8 +44,12 @@ fn program() -> RomImages {
         (0xd403, 0x30),
         (0xd400, 0x22),
         (0xd01f, 0x08), // Enable the console speaker source.
-        (0x0080, 0x42), // Completion marker.
-    ] {
+    ]
+    .into_iter()
+    .chain(extra_writes.iter().copied())
+    .chain([(0x0080, 0x42)])
+    // Completion marker and clear Z for the loop.
+    {
         let [lo, hi] = address.to_le_bytes();
         code.extend([0xa9, value, 0x8d, lo, hi]); // LDA #value / STA address
     }
@@ -58,12 +64,16 @@ fn program() -> RomImages {
 }
 
 fn system(instance: u64, standard: VideoStandard) -> System<A8> {
+    boot(instance, standard, program(&[]))
+}
+
+fn boot(instance: u64, standard: VideoStandard, rom: RomImages) -> System<A8> {
     let mut config = Config {
         profile: BoardProfile::new(Model::Xegs, standard, None).unwrap(),
         ..Config::default()
     };
     config.power.profile = top_state::file::FillProfile::Zeros;
-    A8::power_on(config, program(), NonZeroU64::new(instance).unwrap()).unwrap()
+    A8::power_on(config, rom, NonZeroU64::new(instance).unwrap()).unwrap()
 }
 
 fn run(
@@ -80,6 +90,11 @@ fn run(
 
 fn peek(machine: &System<A8>, address: u16) -> u8 {
     machine.machine().peek(machine.cut().edge, address).value
+}
+
+fn state_hash(machine: &mut System<A8>) -> StateHash {
+    let (mut scratch, mut cache) = machine.hash_tools();
+    machine.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -192,6 +207,265 @@ fn continuous_split_and_restored_mid_cycle_have_equal_raster_pcm_and_state() {
         let (mut scratch, mut cache) = split.hash_tools();
         assert_eq!(split.state_hash(&mut scratch, &mut cache), Ok(hash));
         assert_eq!(peek(&split, 0xd01f) & 1, 0);
+    }
+}
+
+struct Eager;
+
+impl Observer for Eager {
+    type Reason = core::convert::Infallible;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for Eager {
+    type Mark = ();
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+fn with_live_audio_inputs(instance: u64, standard: VideoStandard, change: u64) -> System<A8> {
+    let mut machine = boot(
+        instance,
+        standard,
+        program(&[
+            (0xd20f, 3),    // Enable keyboard scanning.
+            (0xd20e, 0x40), // Enable keyboard IRQ.
+            (0xd208, 0x40), // Fast channel 1.
+            (0xd200, 127),
+            (0xd201, 0xaf),
+            (0xd209, 0),
+            (0xd20b, 0), // Start a slow POT scan.
+        ]),
+    );
+    for (tick, input) in [
+        (700, KeyboardInput::Connected(true)),
+        (
+            701,
+            KeyboardInput::Key {
+                key: MatrixKey::A,
+                pressed: true,
+            },
+        ),
+        (
+            change,
+            KeyboardInput::Key {
+                key: MatrixKey::A,
+                pressed: false,
+            },
+        ),
+        (
+            change + 2,
+            KeyboardInput::Key {
+                key: MatrixKey::C,
+                pressed: true,
+            },
+        ),
+        (change + 333, KeyboardInput::Connected(false)),
+        (change + 2_179, KeyboardInput::Connected(true)),
+    ] {
+        machine.a8_keyboard(Time::md(tick), input).unwrap();
+    }
+    for (tick, device) in [
+        (0, ControllerChange::attach(ControllerKind::Paddles)),
+        (
+            1,
+            ControllerChange::paddles(
+                [Paddle {
+                    position: 228,
+                    pressed: false,
+                }; 2],
+            ),
+        ),
+        (
+            change,
+            ControllerChange::paddles(
+                [Paddle {
+                    position: 107,
+                    pressed: false,
+                }; 2],
+            ),
+        ),
+    ] {
+        machine
+            .a8_controller(
+                Time::md(tick),
+                ControllerInput {
+                    port: 0,
+                    change: device,
+                },
+            )
+            .unwrap();
+    }
+    console_events(&mut machine);
+    machine
+}
+
+#[test]
+fn batched_audio_matches_odd_cuts_and_observation_with_live_inputs() {
+    for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let change = standard.field_ticks() / 2 + 1;
+        let end = change + 490_001;
+        let rig = |instance| {
+            let machine = with_live_audio_inputs(instance, standard, change);
+            (machine.slot(), machine, Capture::default())
+        };
+        let (mut recovery, mut play, mut expected) = rig(1);
+        run(&mut play, &mut recovery, end, &mut expected);
+        assert!(!expected.raster.is_empty());
+        assert!(expected.pcm.iter().any(|(_, frame)| *frame != [0; 2]));
+        let hash = state_hash(&mut play);
+
+        let (mut recovery, mut split, mut output) = rig(2);
+        for tick in (1..change).step_by(4_006) {
+            run(&mut split, &mut recovery, tick, &mut output);
+        }
+        run(&mut split, &mut recovery, change, &mut output);
+        assert_ne!(
+            peek(&split, 0xd208) & 3,
+            0,
+            "POT scan still tracking at the input change"
+        );
+        for tick in (change + 2..end).step_by(2_002).chain([end]) {
+            run(&mut split, &mut recovery, tick, &mut output);
+        }
+        assert_eq!(output, expected);
+        assert_eq!(state_hash(&mut split), hash);
+
+        let (mut recovery, mut observed, mut output) = rig(3);
+        let mut inspect = Inspect::trace(Eager, TableKind::Exact);
+        let target = Time::md(end);
+        assert_eq!(
+            observed.run_a8_with_output(&mut inspect, target, &mut recovery, &mut output),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(output, expected);
+        assert_eq!(state_hash(&mut observed), hash);
+    }
+}
+
+fn switched_cartridge_with_light_gun(standard: VideoStandard) -> System<A8> {
+    let mut code = vec![0x78]; // SEI
+    for (address, value) in [
+        (0xd20f_u16, 3), // Enable POKEY clocks.
+        (0xd200, 17),
+        (0xd201, 0xaf),
+        (0xd01a, 0x0e), // Bright background for the gun.
+    ] {
+        let [lo, hi] = address.to_le_bytes();
+        code.extend([0xa9, value, 0x8d, lo, hi]);
+    }
+    let [lo, hi] = (0xd800 + u16::try_from(code.len()).unwrap()).to_le_bytes();
+    code.extend([
+        0x8d, 0x08, 0xd5, // Unmap the cartridge.
+        0xad, 0x00, 0xa0, 0x85, 0x80, // The next data read sees RAM.
+        0x8d, 0x03, 0xd5, // Map bank 3.
+        0xad, 0x00, 0xa0, 0x85, 0x81, // The next data read sees bank 3.
+        0x4c, lo, hi,
+    ]);
+
+    let mut os = vec![0xea; 0x4000];
+    os[0x1800..0x1800 + code.len()].copy_from_slice(&code);
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    let rom = RomImages {
+        os: Some(os.into()),
+        ..RomImages::default()
+    };
+    let mut config = Config {
+        profile: BoardProfile::new(Model::Xegs, standard, None).unwrap(),
+        ..Config::default()
+    };
+    config.power.profile = top_state::file::FillProfile::Zeros;
+    let scheme = Scheme::Williams64;
+    let mut bytes = vec![0x40; scheme.geometry().bytes];
+    bytes[0x6000..0x8000].fill(0x43);
+    let cart = resolve(&bytes, Some(scheme.cart_type()), &[]).unwrap();
+    let mut machine = A8::power_on_with_cartridge(config, rom, &cart, NonZeroU64::MIN).unwrap();
+    for change in [
+        ControllerChange::attach(ControllerKind::LightGun),
+        ControllerChange::light_gun(Xg1Levels::new(Some([128, 8]), true).unwrap()),
+    ] {
+        machine
+            .a8_controller(Time::md(0), ControllerInput { port: 0, change })
+            .unwrap();
+    }
+    machine
+}
+
+#[test]
+fn coalesced_slots_match_every_split_cut_with_a_banked_cart_and_light_gun() {
+    const SLOT: u64 = 90;
+    const LINE: u64 = SLOT * 114;
+    const START: u64 = 9 * LINE;
+    const END: u64 = 13 * LINE;
+    const PEN_EDGE: u64 = 10 * LINE + 171 * 45;
+    for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let mut play = switched_cartridge_with_light_gun(standard);
+        let mut split = switched_cartridge_with_light_gun(standard);
+        let mut inspect = Inspect::trace(Eager, TableKind::Exact);
+        let mut checkpoint = play.slot();
+        let mut play_recovery = play.slot();
+        let mut split_recovery = split.slot();
+        let (mut play_scratch, mut play_cache) = play.hash_tools();
+        let (mut split_scratch, mut split_cache) = split.hash_tools();
+        let mut played = Capture::default();
+        let mut traced = Capture::default();
+        let mut trace_to = |split: &mut System<A8>, tick, output: &mut Capture| {
+            let cut = Time::md(tick);
+            assert_eq!(
+                split.run_a8_with_output(&mut inspect, cut, &mut split_recovery, output),
+                RunOutcome::Reached(cut)
+            );
+        };
+        run(&mut play, &mut play_recovery, START, &mut played);
+        trace_to(&mut split, START, &mut traced);
+        assert_eq!(played, traced);
+        assert_eq!(peek(&split, 0xd40c), 0);
+
+        let mut saw_coalesced_mapping = false;
+        for opening in (START..END).step_by(usize::try_from(SLOT).unwrap()) {
+            play.save(&mut checkpoint).unwrap();
+            let prefix = played.mark();
+            let before = peek(&play, 0xd013);
+            // Work falls only on the two half-slot edges. Cut on each edge and
+            // on both sides of it.
+            for tick in [1, 44, 45, 46, 89, 90].map(|offset| opening + offset) {
+                play.load(&mut checkpoint).unwrap();
+                played.resume(prefix);
+                run(&mut play, &mut play_recovery, tick, &mut played);
+                trace_to(&mut split, tick, &mut traced);
+                assert_eq!(
+                    play.state_hash(&mut play_scratch, &mut play_cache).unwrap(),
+                    split
+                        .state_hash(&mut split_scratch, &mut split_cache)
+                        .unwrap(),
+                    "{standard:?} at tick {tick}"
+                );
+                assert_eq!(&played.raster[prefix.0..], &traced.raster[prefix.0..]);
+                assert_eq!(&played.pcm[prefix.1..], &traced.pcm[prefix.1..]);
+                if tick == PEN_EDGE + 1 {
+                    assert_eq!(peek(&play, 0xd40c), 171);
+                    assert_eq!(peek(&play, 0xd40d), 5);
+                }
+            }
+            // Cycles 10–24 are ordinary and ready with DMA disabled. The
+            // coalesced line sample checks that the write has published its
+            // pins already, and the same slot shows the new TRIG3 and map.
+            if (10..=24).contains(&(opening % LINE / SLOT)) {
+                let after = peek(&play, 0xd013);
+                if before != after {
+                    saw_coalesced_mapping = true;
+                    assert_eq!(peek(&play, 0xa000), if after == 0 { 0 } else { 0x43 });
+                }
+            }
+        }
+        assert!(saw_coalesced_mapping);
+        assert_eq!([peek(&play, 0x80), peek(&play, 0x81)], [0, 0x43]);
     }
 }
 

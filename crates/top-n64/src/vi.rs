@@ -2,7 +2,7 @@
 //! Video interface registers and standard timing (`doc-verified` \[3],
 //! "Configuration Registers"). Registers start at `0x0440_0000`, four bytes
 //! apart, in the order of [`Register`]. This module counts lines; the pixel
-//! path is ticket IO-06 and later.
+//! path is [`crate::scan`].
 
 use top_state::pod_struct;
 

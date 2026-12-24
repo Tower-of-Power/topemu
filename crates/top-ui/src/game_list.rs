@@ -29,7 +29,7 @@ pub use soundtrack::{
     AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
     album_time, track_time,
 };
-pub use systems::{System, SystemInfo};
+pub use systems::{System, system_color};
 pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
@@ -120,6 +120,10 @@ pub struct CartridgeDetails {
     pub sgb_enhanced: bool,
     pub recent_only: bool,
     pub missing: bool,
+    /// The title is in the build and has no file (ADR-0066 rule B2). The
+    /// commands that need a file are absent. Those are all the menus hold
+    /// today, so the menus are absent too.
+    pub built_in: bool,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
     pub disc_target: Option<DiscTargetChoice>,
@@ -161,7 +165,7 @@ pub struct Game {
 
 impl Game {
     pub(crate) fn supports_game_gear_link(&self) -> bool {
-        self.catalogue_system == System::GameGear
+        self.catalogue_system == System::GameGear && !self.details.built_in
     }
 
     pub(crate) fn has_mega_cd_pairing(&self) -> bool {
@@ -172,6 +176,9 @@ impl Game {
     }
 
     fn supports_companion_disc(&self) -> bool {
+        if self.details.built_in {
+            return false;
+        }
         self.has_mega_cd_pairing()
             || self.catalogue_system == System::S32x
             || (self.catalogue_system == System::MegaDrive
@@ -224,16 +231,20 @@ pub enum ConsoleBoot {
     NeoGeoCd,
     Tdo,
     PcFx,
+    XegsGame,
+    XegsBasic,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::MegaLdUsa,
         Self::MegaLdJapan,
         Self::NeoGeoCd,
         Self::Tdo,
         Self::PcFx,
+        Self::XegsGame,
+        Self::XegsBasic,
     ];
 
     /// The catalogue message that names the item (`shell.ftl`).
@@ -245,6 +256,8 @@ impl ConsoleBoot {
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
             Self::Tdo => "tdo-start-console",
             Self::PcFx => "pcfx-start-console",
+            Self::XegsGame => "a8-menu-start-game",
+            Self::XegsBasic => "a8-menu-start-basic",
         }
     }
 }
@@ -914,6 +927,7 @@ impl GameList {
     }
 
     pub fn set_status(&mut self, status: LibraryStatus) {
+        self.changed |= (status.folders == 0) != (self.status.folders == 0);
         self.status = status;
     }
 
@@ -1675,13 +1689,24 @@ impl GameList {
         command.or(refresh)
     }
 
-    fn empty_collection(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
-        let empty = ui.make_persistent_id("empty library collection");
-        if self.counts.present[System::All as usize] == 0
-            && self.status.folders == 0
+    /// All Games asks for a folder while none is set. Titles of the build need
+    /// no folder, so they do not answer the question: they are listed under
+    /// their system, by a search and in Recently played, and in All Games once
+    /// there is a folder. This is the only place that decides it.
+    fn asks_for_folder(&self) -> bool {
+        self.status.folders == 0
+            && self.filter.system == System::All
             && self.filter.text.trim().is_empty()
             && !self.filter.recently_played
-        {
+            && self.entries.values().all(|entry| {
+                let details = &entry.game.details;
+                details.built_in || details.recent_only
+            })
+    }
+
+    fn empty_collection(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        let empty = ui.make_persistent_id("empty library collection");
+        if self.asks_for_folder() {
             return draw_first_run(ui, &mut self.focus, &mut self.empty_widget, self.audience);
         }
         let response = ui.interact(
@@ -1778,6 +1803,9 @@ impl GameList {
             }
             if self.launching == Some(*id) {
                 draw_launching(ui, &response, &game.title);
+            }
+            if game.details.built_in {
+                return response;
             }
             design::context_menu(&response, |ui| {
                 if removable && remove_recent_button(ui) {
@@ -2100,7 +2128,7 @@ impl GameList {
     fn game_count_label(&self) -> String {
         let shown = self.rows.len();
         let total = self.counts.present[System::All as usize];
-        if shown == total {
+        if shown == total || self.asks_for_folder() {
             t!("library-game-count", total = total)
         } else {
             t!("library-game-count-shown", shown = shown, total = total)
@@ -2352,11 +2380,13 @@ impl GameList {
         self.filter.system = selected;
         let query = self.filter.text.to_lowercase();
         self.rows.clear();
+        let asks_for_folder = self.asks_for_folder();
         let mut grouped: BTreeMap<String, Vec<GameId>> = BTreeMap::new();
         let mut ungrouped = Vec::new();
         for (&id, entry) in &self.entries {
-            if !((selected == System::All || selected == entry.game.catalogue_system)
-                && matches_filters(entry, &query))
+            if asks_for_folder
+                || !((selected == System::All || selected == entry.game.catalogue_system)
+                    && matches_filters(entry, &query))
             {
                 continue;
             }

@@ -112,10 +112,10 @@ pub fn resolve_firmware<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::num::NonZeroU64;
 
-    use top_host_api::{CoreSession as _, DevicePath};
+    use top_host_api::{CoreSession as _, DevicePath, KeySet};
     use top_session::intv::{IntvBoot, IntvSession};
 
     use super::*;
@@ -164,8 +164,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn keys_and_a_direction_pad_drive_the_hand_controllers_without_a_table_here() {
+    pub(crate) fn session() -> IntvSession {
         let boot = IntvBoot {
             profile: BoardProfile::default(),
             firmware: Firmware {
@@ -175,14 +174,24 @@ mod tests {
             },
             cartridge: None,
         };
-        let mut session = IntvSession::boot(boot, NonZeroU64::MIN).unwrap();
+        IntvSession::boot(boot, NonZeroU64::MIN).unwrap()
+    }
+
+    /// One field of a player who holds these controls and nothing else.
+    fn hold(session: &mut IntvSession, held: Vec<Control>) {
+        let mut input = Input::new(Held(held), Vec::new());
+        input.observe_declared(&declared_devices(session.ports()));
+        let cut = session.cut();
+        input
+            .latch(0, cut, [None; 2], |event| session.push_event(event))
+            .unwrap();
+    }
+
+    #[test]
+    fn keys_and_a_direction_pad_drive_the_hand_controllers_without_a_table_here() {
+        let mut session = session();
         let mut hold = |held| {
-            let mut input = Input::new(Held(held), Vec::new());
-            input.observe_declared(&declared_devices(session.ports()));
-            let cut = session.cut();
-            input
-                .latch(0, cut, [None; 2], |event| session.push_event(event))
-                .unwrap();
+            hold(&mut session, held);
             [0, 1].map(|port| {
                 let state = session.ports().device_state(DevicePath::port(port));
                 let state = state.unwrap();
@@ -201,6 +210,25 @@ mod tests {
         for (keys, action) in [([0x04, 0x11], 1), ([0x16, 0x10], 0), ([0x07, 0x37], 8)] {
             let pressed = ([0, 0], 1 << action);
             assert_eq!(hold(keys.map(Control::Key).into()), [pressed; 2]);
+        }
+    }
+
+    #[test]
+    fn the_number_row_and_the_numeric_keypad_play_one_keypad_each() {
+        let mut session = session();
+        // `1` to `9`, `[`, `0` and `]`, and the same places of the numeric
+        // keypad, in the order of the console's keys.
+        let row = (0x1e..=0x26).chain([0x2f, 0x27, 0x30]);
+        let numeric = (0x59..=0x61).chain([0x63, 0x62, 0x58]);
+        let columns = [row.collect::<Vec<u16>>(), numeric.collect()];
+        for (port, column) in columns.iter().enumerate() {
+            for (code, usage) in (0..).zip(column) {
+                hold(&mut session, vec![Control::Key(*usage)]);
+                let mut expected = [Some(KeySet::EMPTY); 2];
+                expected[port] = Some(KeySet::EMPTY.with(code));
+                let held = [0, 1].map(|port| session.ports().key_state(DevicePath::port(port)));
+                assert_eq!(held, expected, "{usage:#x}");
+            }
         }
     }
 }

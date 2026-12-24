@@ -4,15 +4,16 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
 use top_cdi::{
     board::{self, InterruptInput},
     firmware::SYSTEM_ROM_BYTES,
-    slave::{self, Action, Disc, Player, Slave},
+    slave::{self, Action, Player, Slave},
 };
-use top_cdic::Cdic;
+use top_cdic::{AudioSector, Cdic, MAX_FRAMES, Playback};
+use top_disc::{DiscSet, MediaFault};
 use top_m48t08::M48t08;
 use top_mcd212::{
     Mcd212,
@@ -30,6 +31,11 @@ use top_scc68070::{
 };
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
+
+use crate::{
+    drive::{Drive, Loaded},
+    sound::Sound,
+};
 
 /// Bytes of one DRAM bank.
 pub const BANK_BYTES: usize = board::DRAM_BANK_BYTES as usize;
@@ -63,6 +69,10 @@ const BANK_IDS: [MemId; 2] = [
     },
 ];
 
+/// Control bits in the first byte of the Q channel.
+const Q_DATA: u8 = 0x40;
+const Q_EMPHASIS: u8 = 0x10;
+
 /// What nobody drives reads as (note 5).
 const UNDRIVEN: u8 = 0xff;
 /// First vector of the autovectored interrupts, less one level.
@@ -83,6 +93,9 @@ pub enum LaunchError {
     NoSystemRom,
     /// A system ROM has 512 KiB.
     SystemRomSize(usize),
+    /// The disc at this position of the set has no track, or no canonical
+    /// fingerprint to tell its states by.
+    Disc(usize),
 }
 
 /// The two sockets for pointing devices.
@@ -93,7 +106,7 @@ pub enum PointerPort {
 }
 
 /// A pointing device: what it did since the SLAVE last looked.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Pointer {
     #[id(1)]
     pub connected: bool,
@@ -109,15 +122,35 @@ pub struct Pointer {
     pub dy: i16,
 }
 
+impl Pointer {
+    /// An empty socket.
+    pub const UNPLUGGED: Self = Self {
+        connected: false,
+        button_1: false,
+        button_2: false,
+        dx: 0,
+        dy: 0,
+    };
+}
+
 /// The attenuator between the CDIC and the audio output, as the SLAVE set
-/// it. Nothing is heard yet.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+/// it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Attenuator {
     #[id(1)]
     pub muted: bool,
     /// Steps left to left, left to right, right to right, right to left.
     #[id(2)]
     pub steps: [u8; 4],
+}
+
+impl Attenuator {
+    /// Each side goes to its own output with no attenuation, and not to the
+    /// other one (`choice`, U-4679).
+    pub const RESET: Self = Self {
+        muted: false,
+        steps: [0, slave::ATTENUATION_SILENT, 0, slave::ATTENUATION_SILENT],
+    };
 }
 
 /// The SLAVE and the segments it shows on the front panel.
@@ -141,7 +174,7 @@ pub(crate) struct DmaCycle {
 }
 
 /// How far each device has run, in its own periods since power on.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct Positions {
     /// Periods of the video crystal.
     #[id(1)]
@@ -162,6 +195,19 @@ pub(crate) struct Positions {
     /// Fields started since power on, and resets, which start one too.
     #[id(8)]
     pub(crate) field: u64,
+}
+
+impl Positions {
+    const POWER_ON: Self = Self {
+        video: 0,
+        timer: 0,
+        serial: 0,
+        sector: 0,
+        slave: 0,
+        poll: 0,
+        second: 0,
+        field: 0,
+    };
 }
 
 /// Bus, reset and interrupt wiring.
@@ -206,7 +252,7 @@ impl Wires {
             dma_request: None,
             dma_cycle: None,
             dma_yields: false,
-            at: Positions::default(),
+            at: Positions::POWER_ON,
         }
     }
 }
@@ -245,7 +291,7 @@ impl Target {
         Self::Refused,
     ];
 
-    const fn of_external(address: u32) -> Self {
+    pub(crate) const fn of_external(address: u32) -> Self {
         match board::decode(address) {
             board::Device::Dram { .. } => Self::Dram,
             board::Device::Cdic { .. } => Self::Cdic,
@@ -284,6 +330,9 @@ pub trait Sink {
     /// The MMU refused a processor access. ADR-0054 §5 wants every one
     /// reported.
     fn mmu_fault(&mut self, _tick: u64, _address: u32) {}
+
+    /// Samples of the 48 kHz grid, from this one of the grid on.
+    fn sound(&mut self, _first: u64, _frames: &[[i16; 2]]) {}
 }
 
 impl Sink for () {}
@@ -295,11 +344,12 @@ pub struct Board {
     pub(crate) dram: [MemBlock; 2],
     pub(crate) video: Mcd212,
     pub(crate) cdic: Cdic,
+    pub(crate) drive: Drive,
     pub(crate) battery: M48t08,
     pub(crate) chip: Peripherals,
     pub(crate) slave: SlaveUnit,
     pub(crate) pointers: [Pointer; 2],
-    pub(crate) attenuator: Attenuator,
+    pub(crate) sound: Sound,
     pub(crate) wires: Wires,
 }
 
@@ -388,14 +438,15 @@ impl Board {
             dram: BANK_IDS.map(|id| MemBlock::new(id, MemClass::Volatile, BANK_BYTES)),
             video: Mcd212::new(),
             cdic: Cdic::new(),
+            drive: Drive::new(DiscSet::default()),
             battery: M48t08::new(),
             chip: on_chip_at_reset(),
             slave: SlaveUnit {
                 messages: Slave::RESET,
                 display: [0; 16],
             },
-            pointers: [Pointer::default(); 2],
-            attenuator: Attenuator::default(),
+            pointers: [Pointer::UNPLUGGED; 2],
+            sound: Sound::new(),
             wires: Wires::power_on(),
         })
     }
@@ -430,6 +481,12 @@ impl Board {
         &self.cdic
     }
 
+    /// Closes the drive with the first disc of the set in it, if it has one,
+    /// before the first tick.
+    pub fn load_discs(&mut self, discs: DiscSet) {
+        self.drive = Drive::new(discs);
+    }
+
     /// The battery RAM and calendar, to read the battery file.
     #[must_use]
     pub const fn battery(&self) -> &M48t08 {
@@ -450,7 +507,7 @@ impl Board {
 
     #[must_use]
     pub const fn attenuator(&self) -> Attenuator {
-        self.attenuator
+        self.sound.state.attenuator
     }
 
     /// Segments of the front panel display.
@@ -468,7 +525,7 @@ impl Board {
     pub fn connect_pointer(&mut self, port: PointerPort, connected: bool) {
         self.pointers[port as usize] = Pointer {
             connected,
-            ..Pointer::default()
+            ..Pointer::UNPLUGGED
         };
     }
 
@@ -500,7 +557,7 @@ impl Board {
         [
             self.next_line(),
             (at.timer + 1) * self.timebase().timer_tick(),
-            (at.sector + 1) * CdiTimebase::DISC_SECTOR,
+            self.next_sector(),
             (at.poll + 1) * POLL_PERIOD,
             (at.second + 1) * SECOND,
             self.next_serial().unwrap_or(u64::MAX),
@@ -536,6 +593,23 @@ impl Board {
         next_line(self.timebase(), &self.video, self.wires.at.video)
     }
 
+    /// Tick of the next sector period of the CDIC.
+    pub(crate) const fn next_sector(&self) -> u64 {
+        (self.wires.at.sector + 1) * CdiTimebase::DISC_SECTOR
+    }
+
+    /// Reads the sector that the CDIC takes at [`Self::next_sector`]. It
+    /// changes nothing, so a run that ends here can go on later.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failure of the host to read its media.
+    pub(crate) fn read_disc(&self) -> Result<Option<Box<Loaded>>, MediaFault> {
+        self.cdic
+            .next_request()
+            .map_or(Ok(None), |request| self.drive.read(request))
+    }
+
     fn next_answer(&self) -> Option<u64> {
         next_answer(&self.slave.messages, self.wires.at.slave)
     }
@@ -545,8 +619,9 @@ impl Board {
     }
 
     /// Runs every device event that falls on this tick, in the order of
-    /// tie revision 1. No event may lie before it.
-    pub(crate) fn run_devices(&mut self, at: u64, sink: &mut impl Sink) {
+    /// tie revision 1. No event may lie before it. `sector` is what
+    /// [`Self::read_disc`] gave, if this is the end of a sector period.
+    pub(crate) fn run_devices(&mut self, at: u64, sector: Option<&Loaded>, sink: &mut impl Sink) {
         if self.next_line() == at {
             self.sync_video(at, sink);
         }
@@ -557,13 +632,10 @@ impl Board {
         if self.next_serial() == Some(at) {
             self.sync_serial(at);
         }
-        if (self.wires.at.sector + 1) * CdiTimebase::DISC_SECTOR == at {
+        if self.next_sector() == at {
             self.wires.at.sector += 1;
-            // There is no disc: a sector the chip asks for never comes. A
-            // sound map still runs, and moves the decoder's predictors.
-            if let Some(audio) = self.cdic.tick().audio {
-                self.cdic.decode(audio, &mut [[0; 2]; top_cdic::MAX_FRAMES]);
-            }
+            self.sound.advance(at);
+            self.run_disc(sector);
         }
         if self.next_answer() == Some(at) {
             self.sync_slave(at);
@@ -580,6 +652,40 @@ impl Board {
             self.wires.release = None;
             self.wires.reset.level = 0;
             self.wires.reset.released = Some(at);
+        }
+    }
+
+    /// One sector period of the CDIC, and the sound that starts with it. The
+    /// sound of the period before is made.
+    fn run_disc(&mut self, sector: Option<&Loaded>) {
+        if let Some(audio) = self.cdic.tick().audio {
+            self.play(audio);
+        }
+        let Some(sector) = sector.map(Loaded::sector) else {
+            return;
+        };
+        match self.cdic.deliver(sector) {
+            Playback::None => {}
+            Playback::Adpcm(audio) => self.play(audio),
+            Playback::Cdda => {
+                let emphasis = sector.q[0] & (Q_DATA | Q_EMPHASIS) == Q_EMPHASIS;
+                self.sound.start_disc(sector.raw, emphasis);
+            }
+        }
+    }
+
+    fn play(&mut self, audio: AudioSector) {
+        let mut pairs = [[0; 2]; MAX_FRAMES];
+        let count = self.cdic.decode(audio, &mut pairs);
+        self.sound.start_adpcm(audio.coding, &pairs[..count]);
+    }
+
+    /// Hands out the sound that is made.
+    pub(crate) fn deliver_sound(&mut self, sink: &mut impl Sink) {
+        let sound = &mut self.sound;
+        if !sound.made.is_empty() {
+            sink.sound(sound.state.next - sound.made.len() as u64, &sound.made);
+            sound.made.clear();
         }
     }
 
@@ -673,7 +779,8 @@ impl Board {
         self.cdic.reset();
         self.chip = on_chip_at_reset();
         self.slave.messages = Slave::RESET;
-        self.attenuator = Attenuator::default();
+        self.sound.advance(at);
+        self.sound.reset();
         self.wires.dma_request = None;
         self.wires.dma_cycle = None;
         self.wires.dma_yields = false;
@@ -955,6 +1062,12 @@ impl Board {
         }
     }
 
+    /// The attenuator, with the sound before this tick made.
+    fn attenuator_at(&mut self, at: u64) -> &mut Attenuator {
+        self.sound.advance(at);
+        &mut self.sound.state.attenuator
+    }
+
     fn write_byte(&mut self, address: u32, value: u8, at: u64) {
         match board::decode(address) {
             board::Device::Dram { channel, offset } => {
@@ -964,15 +1077,15 @@ impl Board {
             board::Device::Slave { channel: Some(_) } => {
                 self.sync_slave(at);
                 let player = Player {
-                    disc: Disc::None,
+                    disc: self.drive.status(),
                     sixty_hertz: self.config.standard == CdiStandard::Hz60,
                     test_plug: false,
                 };
                 let action = slave::Channel::at((address & 7) as u8)
                     .and_then(|channel| self.slave.messages.write(channel, value, player));
                 match action {
-                    Some(Action::Mute(muted)) => self.attenuator.muted = muted,
-                    Some(Action::Attenuate(steps)) => self.attenuator.steps = steps,
+                    Some(Action::Mute(muted)) => self.attenuator_at(at).muted = muted,
+                    Some(Action::Attenuate(steps)) => self.attenuator_at(at).steps = steps,
                     Some(Action::Display(segments)) => self.slave.display = segments,
                     Some(Action::ResetProcessor) => self.reset(at),
                     None => {}

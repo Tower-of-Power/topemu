@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 [crates.top-session]
 foundation = true
-deps = ["top-enhance", "top-host-api", "top-media", "top-probe", "top-systems"]
+deps = ["top-enhance", "top-host-api", "top-hostfloat", "top-media", "top-probe", "top-systems"]
 test_only_deps = ["top-mmi-synth"]
 
 [single_view_sinks."crates/top-session/src/palette.rs"]

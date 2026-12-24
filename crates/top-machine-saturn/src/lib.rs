@@ -4,10 +4,13 @@
 //! # Overview
 //!
 //! This crate wires the two SH7604 processors to the board and the chips and
-//! steps them on one clock. So far it holds the clock: [`processor`] is the
-//! only place where time of a processor and time of the board meet, and
-//! [`state`] has the layout that saves their relation. The chips carry their
-//! own specifications, and `top-saturn` has the board's.
+//! steps them on one clock. [`sound`] does the same for the 68EC000, which the
+//! devices run as a part of the sound chip. [`processor`] is the only place where time of a
+//! processor and time of the board meet. `devices` has the chips, the memories
+//! and their order inside a tick. [`machine`] picks who runs next, arbitrates
+//! the bus, and saves and restores. [`state`] has the layout of the board's own
+//! scalars. The chips carry their own specifications, and `top-saturn` has the
+//! board's.
 //!
 //! # Register / port map
 //!
@@ -15,11 +18,26 @@
 //!
 //! # Behaviour and quirks
 //!
-//! See the header of [`processor`].
+//! The headers of [`processor`] and [`machine`] have the rules.
+//!
+//! # Not here yet
+//!
+//! - Picture and sound output, and the public kernel API with the file form of
+//!   the state. The tags and paths of the chips are provisional until then.
+//! - Answers to CD block commands, discs and cartridges.
+//! - The drawing time of a VDP1 command. A table takes the time to read it.
+//! - The board level that tells the master from the slave in a bus register of
+//!   the SH7604, which that crate does not take as an input.
 //!
 //! # Known unknowns
 //!
 //! - U-4800: the exact system clocks.
+//! - U-4803: the change of the owner of the bus.
+//! - U-4812: the drawing time of the VDP1.
+//! - U-4831: the time of SCU transfers.
+//! - U-4833: when the SCU drops an accepted request.
+//! - U-4844: the waits of the 68EC000 and what its bus does off the map.
+//! - U-4850: the time of the SMPC commands.
 //! - U-4851: what the processors see while the clock settles after a change.
 //! - U-4852: how long the SMPC holds the NMI line low.
 //!
@@ -31,11 +49,17 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-#[cfg(test)]
 extern crate alloc;
 
+mod devices;
+pub mod machine;
 pub mod processor;
+pub mod sound;
 pub mod state;
 
 #[cfg(test)]
+mod machine_tests;
+#[cfg(test)]
 mod processor_tests;
+#[cfg(test)]
+mod sound_tests;

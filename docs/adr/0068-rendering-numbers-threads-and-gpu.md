@@ -5,6 +5,8 @@
   delegation. Read whole by the guardian at `a55864694` and accepted with six
   edits (F3, W2, A5 with §6.4, G3, the origin of the two GPU stages, this line),
   which were made after that read.
+  Amended by [ADR-0071](0071-large-states.md) (accepted) — §6.4 A5 and A6: what
+  an anchor is and who pays for it.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3134 (worker threads), #3167 (exact GPU renderer), #3175 (draw-list
@@ -98,7 +100,7 @@ signature, size or cost is **UNVERIFIED** until its step lands.
 | Metal may flush subnormals, may round toward zero, and has no `double`. | Metal Shading Language 4.1 §2.1, §8.1, §8.2 \[4] | read |
 | Metal has 64-bit integers. Unsigned arithmetic wraps. Signed overflow is undefined, and a division by zero gives an unspecified value. | \[4] §2.1 and the section on operators | read |
 | A compute rasteriser for the Nintendo 64 can equal its software reference on several vendors' GPUs. | parallel-rdp README \[6], which also lists one driver whose small integers fail | read; not reproduced |
-| The two hosts really give equal bits for our code. | none | **UNVERIFIED** until step 1 |
+| The two hosts really give equal bits for our code. | the tests of `top-hostfloat`, run on x86-64 and arm64 in debug and release (#3964) | tested 2026-12-24 |
 
 ## 2. Numbers
 
@@ -128,7 +130,8 @@ signature, size or cost is **UNVERIFIED** until its step lands.
   `aarch64`. On any other target, `wasm32-unknown-unknown` included, the same
   types compile over `top-softfloat`. A target joins the first list when it
   passes §2.4 itself.
-- **N8. Users are listed.** `top-pvr2` and `top-gles1` may depend on the crate.
+- **N8. Users are listed.** `top-pvr2` and `top-gles1` may depend on the crate,
+  and `top-session` for the check of §2.3 only (added 2026-12-24 with step 2).
   Processors are outside this ADR. A faster processor engine may use the types
   later under ADR-0004 §8. Exception flags still come from the soft path.
 - **N9. A hardware rule can overrule this.** If a measurement shows that a chip
@@ -191,9 +194,17 @@ be found, not tolerated.
     keeps anchors and that one is newer. The session takes no extra copy for this.
   - *When there is neither*, the session ends with the message and offers nothing.
     States that the player saved before that run stay as they are.
+  - *Where it is* (added 2026-12-24 with step 2). `FloatMode` in `top-session`
+    wraps the run of a family that uses the crate. The stop carries
+    `Diagnostic::FloatMode`. After it the runtime takes no rewind capture.
   - *A movie that is being recorded* keeps everything up to the last cut before
     that run, and is closed there as a valid, shorter movie. Input of the failed
-    run is not in it.
+    run is not in it. If the player stops it before going back, it has no state
+    hash at its last cut, because the machine may be damaged. Its playback then
+    ends as unchecked (ADR-0042), not as reproduced. If the machine
+    runs on without going back, which only a refusal at entry allows, the
+    recording is marked as tainted: the machine already has the input that the
+    movie dropped.
 - **F4. Who may restore the mode.** A crate that calls foreign code on a thread
   of the core puts the mode back before it returns to Rust: `top-libretro-host`,
   the video backends and `top-platform-sdl`. `top-libretro`, whose thread belongs
@@ -510,6 +521,13 @@ the load is drawn in order, with the cached texels.
 
 ### 6.4 Stage 2: authority
 
+> **Amended 2026-12-24 by [ADR-0071](0071-large-states.md) §6.** In A5 item 1 an
+> anchor is a kept cut of the session's one rewind history, with its state hash
+> and the host events that follow it, and not a slot of its own. In A6 anchors are
+> paid from the history's budget, before visible rewind; 78 MiB is the upper bound
+> for a Dreamcast. If the mirror and three anchors do not fit, the session does
+> not offer the engine. The spacing, the count and the replay limit do not change.
+
 The switch is a **host option**, off by default, for sessions that run `Play`. It
 is not a machine option: it is in no identity, no state and no movie, and it is
 off whenever A7 applies. The engine is handed in beside the executor.
@@ -595,7 +613,7 @@ Each step is one or more small pull requests and leaves main green.
 | 11 | Dreamcast: overlap (§3.3) | equal bytes with delays in the job and in the processor; the cost of the snapshot |
 | 12 | First pull request: the lint learns the layer `render` with the rules of G3, before any crate of that layer exists. Then `top-gpu`, `top-gpu-metal`, `top-render-n64` in shadow mode | the lint refuses each forbidden edge of G3 in a fixture tree; A1 for one family, on an Apple device |
 | 13 | Above-native resolution for the Nintendo 64 | ADR-0044 acceptance 1, 2 and 4 for this producer |
-| 14 | Authority for one family, off by default | A2 to A8, and a measurement with the read-back |
+| 14 | Authority for one family, off by default. After step 9 of ADR-0071, which builds the anchors | A2 to A8, and a measurement with the read-back |
 
 Steps 5z, 7, 8 and 9 do not depend on each other. Steps 7 to 9 need step 3. Steps
 12 to 14 need step 10. Step 14 does not start before 12 has run for a stated time
@@ -663,7 +681,7 @@ without a difference; the guardian states it then.
 
 | # | Question | Who settles it |
 | --- | --- | --- |
-| O1 | Do both hosts give equal bits for the whole table of §2.4? | step 1 |
+| O1 | Do both hosts give equal bits for the whole table of §2.4? **Yes**, 2026-12-24: x86-64 and arm64 reach the digest `0x4caebe48bbed60b2` (#3964) | settled by step 1 |
 | O2 | How much faster is the Dreamcast renderer over `H32`? | the Dreamcast family, in a measurement turn after step 4 |
 | O3 | Does a driver, audio callback or libretro host really change the mode of our threads? | step 2, by the canary in use |
 | O4 | `std::thread::scope` or `rayon`, and the smallest batch worth splitting | step 6 |

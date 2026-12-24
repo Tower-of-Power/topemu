@@ -62,8 +62,9 @@
 //!    user count, \[9] `blitter.cpp:1755`, `custom.cpp:12797-12804`, \[11]
 //!    `agnus.v:426-430`. \[10] lets the
 //!    processor in after two, `Agnus.cpp:528-533`, `AgnusDma.cpp:50, 75`.)
-//! 4. The Blitter's last write, after its interrupt request is raised, does
-//!    not yield to the processor. (Consensus \[9]
+//! 4. The Blitter's last area write does not yield to the processor,
+//!    even when it is still pending after the interrupt request.
+//!    (Consensus \[9]
 //!    `custom.cpp:12959-12966`, \[11] `agnus.v:208`. \[9] places the cause in
 //!    the board logic of two AGA computers; that the CD32 board has it too is
 //!    assumed, `U-4901`.)
@@ -74,7 +75,7 @@
 //!    longer ones, \[9] `custom.cpp:9641-9685` and \[11]
 //!    `agnus_bitplanedma.v:445-470`.)
 //! 6. The block starts at `DDFSTRT` itself, not at a multiple of its
-//!    length. `DDFSTRT` and `DDFSTOP` have a resolution of 2 colour clocks.
+//!    length. [`crate::planes`] has the sequencer. `DDFSTRT` and `DDFSTOP` have a resolution of 2 colour clocks.
 //!    (Official for the resolution \[2]; consensus \[9]
 //!    `custom.cpp:1258, 3830, 3841` for the mask, `9711-9730` for the
 //!    comparison.)
@@ -84,6 +85,16 @@
 //! 8. A plane count above the maximum of the pattern fetches nothing.
 //!    (Single source \[9] `custom.cpp:978-983, 1037-1044`; \[11] fetches the
 //!    planes that have a slot.)
+//! 9. The Copper's slots are the ones decided while the beam counter is odd.
+//!    In a long line these are the even slots. A short line ends with an even
+//!    count, `$E2`, and the next begins with another, `$00`: there the
+//!    Copper asks once too early. An access it wants in slot `$E0` takes the
+//!    bus, reads address 0 and is lost; the Copper repeats it in slot `$E1`,
+//!    which it gets if no fetch uses it. The next one is `$00`. (Consensus
+//!    \[9] `custom.cpp:9382-9392, 9487-9500` and \[10] `AgnusDma.cpp:33-41`,
+//!    `Copper.cpp:244-252`. In \[10] an internal step of the Copper also
+//!    takes slot `$E0`, and one that comes to slot `$E1` of a long line
+//!    takes that; here neither does, as in \[9].)
 //!
 //! # Known unknowns
 //!
@@ -100,7 +111,7 @@ use core::fmt;
 
 use top_state::pod_struct;
 
-use crate::beam::{FETCH_HARD_START, FixedSlot, fixed_slot};
+use crate::beam::{FixedSlot, Slot, fixed_slot};
 use crate::lisa::{HIRES, SHRES};
 
 /// `DMACON`: the Blitter keeps every colour clock it wants.
@@ -124,10 +135,8 @@ pub const AUD0EN: u16 = 0x0001;
 /// Blitter (quirk 3).
 pub const PROCESSOR_PATIENCE: u8 = 3;
 
-/// The clock at which the hardware limit ends a fetch (quirk 5).
-const FETCH_LIMIT: u8 = 0xD7;
-/// The shortest fetch unit, and the length of the final one.
-const UNIT: u8 = 8;
+/// The shortest fetch unit, and the length of the final one (quirk 5).
+pub const FINAL_UNIT: u8 = 8;
 
 /// Who has the Chip RAM bus during one colour clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,6 +155,8 @@ pub enum Owner {
     Sprite(u8, bool),
     /// The Copper.
     Copper,
+    /// Taken by the Copper and of no use to it (quirk 9).
+    CopperLost,
     /// The Blitter.
     Blitter,
     /// The processor.
@@ -164,6 +175,7 @@ impl fmt::Display for Owner {
             Self::Plane(plane) => write!(f, "P{}", plane + 1),
             Self::Sprite(sprite, _) => write!(f, "S{sprite}"),
             Self::Copper => f.write_str("CO"),
+            Self::CopperLost => f.write_str("CX"),
             Self::Blitter => f.write_str("BL"),
             Self::Processor => f.write_str("CP"),
         }
@@ -202,12 +214,26 @@ pub struct Requests {
     pub processor: bool,
 }
 
+/// What a slot is to the Copper.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopperTurn {
+    /// Nothing: the position is not one of the Copper's, another user has
+    /// it, or Copper DMA is off. The Copper stands still.
+    None,
+    /// The Copper can use it, for an access or for an internal step.
+    Open,
+    /// An access asked for here takes the bus and does not work (quirk 9).
+    Lost,
+}
+
 /// What the Blitter wants in one colour clock.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BlitterRequest {
     /// Nothing.
     #[default]
     None,
+    /// An internal cycle. The processor can use this slot for a transfer.
+    Idle,
     /// An access.
     Access,
     /// The last write of an operation (quirk 4).
@@ -227,50 +253,56 @@ pod_struct!(Allocator {
 });
 
 impl Allocator {
-    /// Decides the owner of colour clock `clock` and counts the wait of the
-    /// processor. Call it once per colour clock.
-    pub fn grant(&mut self, clock: u8, dmacon: u16, requests: Requests) -> Owner {
-        let owner = self.owner(clock, dmacon, requests);
+    /// Decides the owner of `slot` and counts the wait of the processor. Call
+    /// it once per colour clock.
+    pub fn grant(&mut self, slot: Slot, dmacon: u16, requests: Requests) -> Owner {
+        self.grant_with_blitter(slot, dmacon, requests).0
+    }
+
+    /// Decides the owner and whether the Blitter can advance. An internal
+    /// Blitter cycle can coincide with a processor transfer, provided
+    /// the processor did not take the slot through the wait rule.
+    pub fn grant_with_blitter(
+        &mut self,
+        slot: Slot,
+        dmacon: u16,
+        requests: Requests,
+    ) -> (Owner, bool) {
+        let yields = requests.processor
+            && self.waited >= PROCESSOR_PATIENCE
+            && dmacon & BLTPRI == 0
+            && blitter_can_yield(requests.blitter);
+        let owner = Self::owner(slot, dmacon, requests, yields);
+        let blitter_advances = owner == Owner::Blitter
+            || (requests.blitter == BlitterRequest::Idle
+                && enabled(dmacon, BLTEN)
+                && !yields
+                && matches!(owner, Owner::Free | Owner::Processor));
         self.waited = if requests.processor && owner != Owner::Processor {
             (self.waited + 1).min(PROCESSOR_PATIENCE)
         } else {
             0
         };
-        owner
+        (owner, blitter_advances)
     }
 
-    fn owner(self, clock: u8, dmacon: u16, requests: Requests) -> Owner {
-        let enabled = |channel: u16| dmacon & DMAEN != 0 && dmacon & channel != 0;
-        let fixed = fixed_slot(clock);
-        match fixed {
-            Some(FixedSlot::Refresh) => return Owner::Refresh,
-            Some(FixedSlot::Disk(index)) if enabled(DSKEN) && bit(requests.disk, index) => {
-                return Owner::Disk;
-            }
-            Some(FixedSlot::Audio(channel))
-                if enabled(AUD0EN << channel) && bit(requests.audio, channel) =>
-            {
-                return Owner::Audio(channel);
-            }
-            _ => {}
+    fn owner(slot: Slot, dmacon: u16, requests: Requests, yields: bool) -> Owner {
+        if let Some(owner) = above_the_copper(slot, dmacon, requests) {
+            return owner;
         }
-        match (requests.fetch, fixed) {
-            (Fetch::Plane(plane), _) if enabled(BPLEN) => return Owner::Plane(plane),
-            (Fetch::Idle, Some(FixedSlot::Sprite(sprite, second)))
-                if enabled(SPREN) && bit(requests.sprites, sprite) =>
-            {
-                return Owner::Sprite(sprite, second);
+        if requests.copper {
+            match copper_turn(slot, dmacon, requests) {
+                CopperTurn::Open => return Owner::Copper,
+                CopperTurn::Lost => return Owner::CopperLost,
+                CopperTurn::None => {}
             }
-            _ => {}
         }
-        if requests.copper && enabled(COPEN) && clock & 1 == 0 {
-            return Owner::Copper;
-        }
-        let yields = requests.processor
-            && self.waited >= PROCESSOR_PATIENCE
-            && dmacon & BLTPRI == 0
-            && requests.blitter != BlitterRequest::Final;
-        if requests.blitter != BlitterRequest::None && enabled(BLTEN) && !yields {
+        if matches!(
+            requests.blitter,
+            BlitterRequest::Access | BlitterRequest::Final
+        ) && enabled(dmacon, BLTEN)
+            && !yields
+        {
             Owner::Blitter
         } else if requests.processor {
             Owner::Processor
@@ -278,6 +310,65 @@ impl Allocator {
             Owner::Free
         }
     }
+}
+
+/// What `slot` is to the Copper. The Copper also steps in slots in which it
+/// does not use the bus, so it asks here whether it can; [`Allocator::grant`]
+/// gives the same answer for an access. `requests.copper` is not used.
+#[must_use]
+pub fn copper_turn(slot: Slot, dmacon: u16, requests: Requests) -> CopperTurn {
+    if !enabled(dmacon, COPEN) || above_the_copper(slot, dmacon, requests).is_some() {
+        return CopperTurn::None;
+    }
+    if !slot.long_line && slot.clock == 0xE0 {
+        return CopperTurn::Lost;
+    }
+    // After the lost slot a short line has one odd slot for the Copper.
+    let open_parity = u8::from(!slot.long_line && slot.clock > 0xE0);
+    if slot.clock & 1 == open_parity {
+        CopperTurn::Open
+    } else {
+        CopperTurn::None
+    }
+}
+
+/// The owner of `slot` among the users with a higher priority than the
+/// Copper.
+fn above_the_copper(slot: Slot, dmacon: u16, requests: Requests) -> Option<Owner> {
+    let fixed = fixed_slot(slot);
+    match fixed {
+        Some(FixedSlot::Refresh) => return Some(Owner::Refresh),
+        Some(FixedSlot::Disk(index)) if enabled(dmacon, DSKEN) && bit(requests.disk, index) => {
+            return Some(Owner::Disk);
+        }
+        Some(FixedSlot::Audio(channel))
+            if enabled(dmacon, AUD0EN << channel) && bit(requests.audio, channel) =>
+        {
+            return Some(Owner::Audio(channel));
+        }
+        _ => {}
+    }
+    match (requests.fetch, fixed) {
+        (Fetch::Plane(plane), _) if enabled(dmacon, BPLEN) => Some(Owner::Plane(plane)),
+        (Fetch::Idle, Some(FixedSlot::Sprite(sprite, second)))
+            if enabled(dmacon, SPREN) && bit(requests.sprites, sprite) =>
+        {
+            Some(Owner::Sprite(sprite, second))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the Blitter lets a processor that has waited long enough go
+/// first. The last write of an operation does not (quirk 4). That this holds
+/// on the console's board is an assumption, `U-4901`; no other place depends
+/// on it.
+fn blitter_can_yield(request: BlitterRequest) -> bool {
+    request != BlitterRequest::Final
+}
+
+const fn enabled(dmacon: u16, channel: u16) -> bool {
+    dmacon & DMAEN != 0 && dmacon & channel != 0
 }
 
 const fn bit(mask: u8, index: u8) -> bool {
@@ -332,7 +423,11 @@ impl Pattern {
     /// Colour clocks in a unit: the fetch ends only between units (quirk 5).
     #[must_use]
     pub const fn unit(self) -> u8 {
-        if self.block > UNIT { self.block } else { UNIT }
+        if self.block > FINAL_UNIT {
+            self.block
+        } else {
+            FINAL_UNIT
+        }
     }
 
     /// The most planes the pattern has slots for.
@@ -356,55 +451,6 @@ impl Pattern {
                 Fetch::Plane(plane - 1)
             }
             _ => Fetch::Unused,
-        }
-    }
-}
-
-/// The fetch of a whole line whose registers do not change during the line
-/// (quirks 5 and 6). The bit-plane engine follows changes clock by clock;
-/// this is the result it has to give when there are none.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Window {
-    pattern: Pattern,
-    /// First colour clock.
-    pub start: u8,
-    /// First colour clock after the fetch.
-    pub end: u8,
-}
-
-impl Window {
-    /// The fetch between `ddfstrt` and `ddfstop`, or `None` when the start
-    /// is after the hardware limit. A stop that is not after the start is
-    /// never reached, so the hardware limit ends the fetch (\[9]; `U-4901`).
-    #[must_use]
-    pub fn new(pattern: Pattern, ddfstrt: u16, ddfstop: u16) -> Option<Self> {
-        let [_, start] = (ddfstrt & 0x00FE).to_be_bytes();
-        let [_, stop] = (ddfstop & 0x00FE).to_be_bytes();
-        if start > FETCH_LIMIT {
-            return None;
-        }
-        let stop = if stop > start {
-            stop.min(FETCH_LIMIT)
-        } else {
-            FETCH_LIMIT
-        };
-        let start = start.max(FETCH_HARD_START);
-        let units = stop.saturating_sub(start).div_ceil(pattern.unit());
-        let end = u16::from(start) + u16::from(units) * u16::from(pattern.unit()) + u16::from(UNIT);
-        Some(Self {
-            pattern,
-            start,
-            end: u8::try_from(end).unwrap_or(u8::MAX),
-        })
-    }
-
-    /// The state of the sequencer at colour clock `clock`.
-    #[must_use]
-    pub fn at(self, clock: u8, planes: u8) -> Fetch {
-        if clock < self.start || clock >= self.end {
-            Fetch::Idle
-        } else {
-            self.pattern.at(clock - self.start, planes)
         }
     }
 }

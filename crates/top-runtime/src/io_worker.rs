@@ -368,7 +368,7 @@ fn open_a7800_battery(
     Ok(store.initial().map(<[u8]>::to_vec))
 }
 
-fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -510,7 +510,7 @@ impl std::error::Error for SaveIoError {
         Some(&self.source)
     }
 }
-fn at_path(path: &Path, source: io::Error) -> io::Error {
+pub(crate) fn at_path(path: &Path, source: io::Error) -> io::Error {
     if save_error_path(&source).is_some() {
         return source;
     }
@@ -530,6 +530,9 @@ pub fn save_error_path(error: &io::Error) -> Option<&Path> {
         .downcast_ref::<SaveIoError>()
         .map(|error| error.path.as_path())
 }
+
+#[cfg(test)]
+mod pins;
 
 #[cfg(test)]
 mod tests {

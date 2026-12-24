@@ -1,0 +1,10 @@
+family snes nintendo.snes layout=Snes recording=snes disc=snes
+files snes data/Saves/snes-<key>.srm data/States/snes-<key>.slot1.state
+files-pbc snes data/Saves/pbc-<key>.srm data/States/pbc-<key>.slot1.state
+system nintendo.snes "Nintendo - Super Nintendo" "Super Nintendo" SNES 7e70cc catalog
+page nintendo.snes shader.nintendo.snes layout=Snes console=- controls=- enhanced-psg=false
+options nintendo.snes snes.region=auto snes.board=auto snes.ipl=open-ipl snes.xband_offline_modem=on snes.port1=pad snes.port2=pad snes.run_ahead=0 shader=off snes.interlace=weave
+bios nintendo.snes snes-smp-ipl snes-sgb-bios snes-sgb2-bios
+bios-row snes-sgb-bios "Super Game Boy (SGB) SNES program BIOS"
+bios-row snes-sgb2-bios "Super Game Boy 2 (SGB2) SNES program BIOS"
+bios-row snes-smp-ipl "SNES stock S-SMP IPL ROM"

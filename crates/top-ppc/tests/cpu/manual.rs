@@ -153,6 +153,47 @@ fn bus_errors() {
 }
 
 #[test]
+fn a_store_bus_error_does_not_update_the_base() {
+    // The aligned store reaches the bus and reports TEA [1] p. 4-22.
+    let mut m = Machine::with(&[(3, 0x1234_5678), (4, END - 4)]);
+    assert_eq!(
+        m.step(d(37, 3, 4, 4)), // stwu
+        Step::Exception(Exception::MachineCheck)
+    );
+    assert_eq!((m.cpu.reg.pc, m.cpu.reg.srr0), (0x200, CODE));
+    assert_eq!(m.cpu.reg.srr1, msr::ME | machine_check::TEA);
+    assert_eq!(m.gpr(4), END - 4);
+}
+
+#[test]
+fn system_management_is_level_sensitive_and_has_priority() {
+    // The 603 samples SMI with EE set and ranks it above external and
+    // decrementer interrupts [1] table 4-3, section 4.5.16.
+    let mut m = Machine::new();
+    m.cpu.lines.system_management = true;
+    m.cpu.lines.external = true;
+    m.cpu.reg.dec = 0;
+    m.cpu.advance_timebase(1);
+    let nop = 0x6000_0000;
+    m.run(nop);
+    let resume = m.cpu.reg.pc;
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    let smi = Step::Exception(Exception::SystemManagement);
+    assert_eq!(m.step(nop), smi);
+    assert_eq!((m.cpu.reg.srr0, m.cpu.reg.pc), (resume, 0x1400));
+    assert_eq!(m.cpu.reg.msr & msr::EE, 0);
+    m.run(nop); // The still-asserted line is masked in the handler.
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    assert_eq!(m.step(nop), smi);
+    m.cpu.lines.system_management = false;
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    assert_eq!(m.step(nop), Step::Exception(Exception::External));
+    m.cpu.lines.external = false;
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    assert_eq!(m.step(nop), Step::Exception(Exception::Decrementer));
+}
+
+#[test]
 fn cache_instructions_translate_their_address() {
     for (extended, for_store) in [
         (DCBST, false),

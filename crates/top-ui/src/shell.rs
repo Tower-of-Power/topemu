@@ -378,6 +378,14 @@ pub enum ShellCommand {
     OpenNeoGeoCd,
     OpenTdo,
     OpenPcfx,
+    /// The Atari XEGS with no cartridge: BASIC, or the built-in game.
+    OpenXegs {
+        basic: bool,
+    },
+    /// Plug the Atari XEGS keyboard in or out.
+    XegsKeyboard(bool),
+    /// Open the Atari XEGS on-screen keyboard.
+    ShowXegsKeyboard,
     OpenMegaLd {
         japan: bool,
     },
@@ -836,7 +844,15 @@ impl Hotkey {
                 t!("shell-menu-resume")
             }
             Self::TogglePause => t!("shell-menu-pause"),
-            Self::Reset if model.status.console().is_some() => t!("shell-menu-power"),
+            // The XEGS has a Reset key; the others' button is their power.
+            Self::Reset
+                if model
+                    .status
+                    .console()
+                    .is_some_and(|console| !console.is_xegs()) =>
+            {
+                t!("shell-menu-power")
+            }
             // The toolbar's names (UX-A2): the slot is the item's
             // description.
             Self::LoadSlot => t!("shell-menu-load-state"),
@@ -875,10 +891,11 @@ impl Hotkey {
                 .status
                 .console()
                 .is_some_and(ConsoleReading::colour_wired),
-            Self::GameReset
-            | Self::ConsoleSelect
-            | Self::LeftDifficulty
-            | Self::RightDifficulty => model.status.console().is_some(),
+            Self::ConsoleSelect => model.status.console().is_some(),
+            Self::GameReset | Self::LeftDifficulty | Self::RightDifficulty => model
+                .status
+                .console()
+                .is_some_and(|console| !console.is_xegs()),
             Self::ConsolePause => model.status.console().is_some_and(ConsoleReading::is_7800),
             Self::StepInstruction
                 if model.status.cd.is_some()
@@ -1246,6 +1263,7 @@ impl Shell {
             slots: game.slots,
             enabled,
             load_states: !model.status.integrity && !model.status.rejoining,
+            screen_keyboard: model.status.console().is_some_and(ConsoleReading::is_xegs),
         };
         let mut living_output = self.living_room.show_quick_menu(
             ui,
@@ -1710,6 +1728,8 @@ impl Shell {
             QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
             QuickMenuItem::Keypad => model.status.keypad,
         });
+        self.quick_menu
+            .set_screen_keyboard(model.status.console().is_some_and(ConsoleReading::is_xegs));
         let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
             return;
         };
@@ -2404,7 +2424,10 @@ impl Shell {
                             out,
                         );
                     }
-                    if model.status.keypad {
+                    // The XEGS keyboard is on the Console menu.
+                    if model.status.keypad
+                        && !model.status.console().is_some_and(ConsoleReading::is_xegs)
+                    {
                         menu_item(
                             ui,
                             &t!("shell-menu-keypad"),
@@ -3478,6 +3501,8 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
         ConsoleBoot::Tdo => ShellCommand::OpenTdo,
         ConsoleBoot::PcFx => ShellCommand::OpenPcfx,
+        ConsoleBoot::XegsGame => ShellCommand::OpenXegs { basic: false },
+        ConsoleBoot::XegsBasic => ShellCommand::OpenXegs { basic: true },
     }
 }
 

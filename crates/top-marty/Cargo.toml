@@ -19,10 +19,12 @@ top-i8253 = { path = "../top-i8253" }
 top-i8259 = { path = "../top-i8259" }
 top-mb87078 = { path = "../top-mb87078" }
 top-mb8877 = { path = "../top-mb8877" }
+top-msm58321 = { path = "../top-msm58321" }
 top-opn2 = { path = "../top-opn2" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 top-upd71071 = { path = "../top-upd71071" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-audio", "top-disc", "top-floppy", "top-i8253", "top-i8259", "top-mb87078", "top-mb8877", "top-opn2", "top-upd71071"]
+deps = ["top-audio", "top-disc", "top-floppy", "top-i8253", "top-i8259", "top-mb87078", "top-mb8877", "top-msm58321", "top-opn2", "top-upd71071"]

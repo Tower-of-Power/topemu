@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Texture objects: names, images, parameters and completeness (§3.6, §3.7.1 to §3.7.11).
 //!
-//! The binding of each unit is in the context; the objects are here. Saving them is part of the
-//! machine's savestate, which does not exist yet.
+//! The binding of each unit is in the context; the objects are here, decoded for drawing. Their
+//! images are in the memory of the driver ([`crate::heap`]) in the format they were given in.
 //!
-//! Not here: images taken from the framebuffer (`glCopyTexImage2D`), because there is none yet;
-//! the crop rectangle of `OES_draw_texture`; and mipmap generation, which this console does not
-//! have (crate header, rule 5).
+//! Images taken from the framebuffer are in [`copy`]. Not here: mipmap generation, which this
+//! console does not have (crate header, rule 5).
 
+pub mod copy;
+
+use alloc::collections::btree_map::Entry as Place;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use top_state::StateError;
+
 use crate::atitc;
 use crate::consts::{TEXTURE0, data_type, error, format, palette, tex_param, tex_param_name};
-use crate::limits::{BUFFER_BYTES, MAX_TEXTURE_SIZE};
-use crate::names::{self, Names};
+use crate::heap::{Full, Heap, Kind, Record, Table};
+use crate::limits::MAX_TEXTURE_SIZE;
+use crate::names::{self, Entry, Names};
 use crate::parameter::Values;
 use crate::state::{Context, TextureParams};
 
@@ -40,8 +45,223 @@ pub struct Image {
     pub bits: [u8; 4],
     /// Rows from `t` = 0 upwards.
     pub texels: Vec<Texel>,
-    /// Bytes of the image as it was given, for the memory limit.
-    bytes: usize,
+    /// How a texel is stored: a value of [`data_type`], [`COPIED_LUMINANCE`] or, for blocks, 0.
+    kind: u32,
+    /// Where the image is in the memory of the driver.
+    slot: usize,
+}
+
+/// The [`Image::kind`] of a luminance copied from the framebuffer: one byte with the 5 bits of
+/// red.
+const COPIED_LUMINANCE: u32 = 1;
+
+/// A rectangle that lies within an image.
+struct Part {
+    left: usize,
+    bottom: usize,
+    width: usize,
+    height: usize,
+}
+
+/// An image and the bytes to store it as. Its slot is not known yet.
+struct Level {
+    image: Image,
+    bytes: Vec<u8>,
+}
+
+/// The base format of a stored image and the layout of its texels, `None` for blocks. Fails for
+/// formats that no command leaves behind.
+fn stored(internal: u32, kind: u32) -> Option<(u32, Option<Layout>)> {
+    if let Some(format) = atitc::Format::from_enumerant(internal) {
+        return (kind == 0).then_some((block_base(format), None));
+    }
+    let base = match palette_entry(internal) {
+        Some((_, base, entry)) if entry == kind => base,
+        Some(_) => return None,
+        None => internal,
+    };
+    let layout = if (base, kind) == (format::LUMINANCE, COPIED_LUMINANCE) {
+        Layout {
+            bytes: 1,
+            bits: [5, 5, 5, 8],
+        }
+    } else {
+        layout(base, kind).ok()?
+    };
+    Some((base, Some(layout)))
+}
+
+impl Image {
+    fn record(&self, name: u32, level: u16, len: usize) -> Record {
+        let edge = |size: usize| u32::try_from(size).unwrap_or(u32::MAX);
+        Record {
+            kind: Kind::Image,
+            level,
+            name,
+            at: 0,
+            len: edge(len),
+            info: [
+                self.internal_format,
+                self.kind,
+                edge(self.width),
+                edge(self.height),
+                0,
+                0,
+                0,
+                0,
+            ],
+        }
+    }
+
+    /// Texels as the bytes they are stored as.
+    fn encode(&self, texels: &[Texel]) -> Vec<u8> {
+        let Some((_, Some(layout))) = stored(self.internal_format, self.kind) else {
+            return Vec::new();
+        };
+        let pixel = |texel| pack(self.base, self.kind, texel);
+        let pixels = texels.iter().map(|texel| pixel(*texel));
+        pixels
+            .flat_map(|pixel| pixel.into_iter().take(layout.bytes))
+            .collect()
+    }
+
+    /// The image that a record describes, without its texels.
+    fn load(slot: usize, record: &Record) -> Option<Self> {
+        let [internal_format, kind, width, height, ..] = record.info;
+        let (base, layout) = stored(internal_format, kind)?;
+        let [Ok(columns), Ok(rows)] = [width, height].map(i32::try_from) else {
+            return None;
+        };
+        let (width, height) = dimensions(record.level.into(), columns, rows).ok()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let len = match layout {
+            Some(layout) => width * height * layout.bytes,
+            None => atitc::Format::from_enumerant(internal_format)?.image_bytes(width, height)?,
+        };
+        let image = Self {
+            width,
+            height,
+            internal_format,
+            base,
+            bits: layout.map_or(OCTETS, |layout| layout.bits),
+            texels: Vec::new(),
+            kind,
+            slot,
+        };
+        let same = image.record(record.name, record.level, len);
+        (same == Record { at: 0, ..*record }).then_some(image)
+    }
+
+    /// Decode the texels from the bytes they are stored as. All bytes mean something.
+    fn decode(&mut self, data: &[u8]) {
+        let texels = if let Some(format) = atitc::Format::from_enumerant(self.internal_format) {
+            decode_blocks(format, data, self.width, self.height)
+        } else {
+            let layout = stored(self.internal_format, self.kind).and_then(|(_, layout)| layout);
+            layout.map(|layout| {
+                let texel = |pixel: &[u8]| match self.kind {
+                    COPIED_LUMINANCE => unpack(self.base, self.kind, &[pixel[0] & 0x1F]),
+                    _ => unpack(self.base, self.kind, pixel),
+                };
+                data.chunks(layout.bytes).map(texel).collect()
+            })
+        };
+        // There is no other length: the record was checked.
+        self.texels = texels.unwrap_or_default();
+    }
+
+    fn part(&self, offset: [i32; 2], size: [i32; 2]) -> Result<Part, u32> {
+        let span = |axis: usize, limit: usize| {
+            let [start, size] = [offset[axis], size[axis]].map(usize::try_from);
+            match (start, size) {
+                (Ok(start), Ok(size)) if start + size <= limit => Ok((start, size)),
+                _ => Err(error::INVALID_VALUE),
+            }
+        };
+        let (left, width) = span(0, self.width)?;
+        let (bottom, height) = span(1, self.height)?;
+        Ok(Part {
+            left,
+            bottom,
+            width,
+            height,
+        })
+    }
+
+    /// Put texels of these bits into a part, at the resolution of the image.
+    fn replace(&mut self, heap: &mut Heap, part: &Part, texels: &[Texel], bits: [u8; 4]) {
+        for (row, texels) in texels.chunks(part.width.max(1)).enumerate() {
+            let start = (part.bottom + row) * self.width + part.left;
+            for (slot, texel) in self.texels[start..].iter_mut().zip(texels) {
+                *slot = core::array::from_fn(|i| resize(texel[i], bits[i], self.bits[i]));
+            }
+            let row = self.encode(&self.texels[start..start + texels.len()]);
+            // All texels have the same number of bytes.
+            heap.store(self.slot, start * (row.len() / texels.len()), &row);
+        }
+    }
+}
+
+/// The object called `name` as the memory of the driver has it.
+fn texture_record(name: u32, params: &TextureParams) -> Record {
+    Record {
+        kind: Kind::Texture,
+        name,
+        info: params_info(params),
+        ..Record::default()
+    }
+}
+
+fn params_info(params: &TextureParams) -> [u32; 8] {
+    let [left, bottom, width, height] = params.crop.map(|n| u32::from_le_bytes(n.to_le_bytes()));
+    [
+        params.min_filter,
+        params.mag_filter,
+        params.wrap_s,
+        params.wrap_t,
+        left,
+        bottom,
+        width,
+        height,
+    ]
+}
+
+/// The parameters of a record, if they are ones that `glTexParameter` stores.
+fn load_params(info: [u32; 8]) -> Option<TextureParams> {
+    let [min_filter, mag_filter, wrap_s, wrap_t, crop @ ..] = info;
+    let good = [
+        (tex_param_name::MIN_FILTER, min_filter),
+        (tex_param_name::MAG_FILTER, mag_filter),
+        (tex_param_name::WRAP_S, wrap_s),
+        (tex_param_name::WRAP_T, wrap_t),
+    ]
+    .iter()
+    .all(|&(name, value)| takes(name, value) == Some(true));
+    good.then(|| TextureParams {
+        min_filter,
+        mag_filter,
+        wrap_s,
+        wrap_t,
+        crop: crop.map(|n| i32::from_le_bytes(n.to_le_bytes())),
+        ..TextureParams::initial()
+    })
+}
+
+/// Whether a parameter takes a value, or `None` when there is no such parameter.
+fn takes(name: u32, value: u32) -> Option<bool> {
+    let filter = matches!(value, tex_param::NEAREST | tex_param::LINEAR);
+    let mipmaps = tex_param::NEAREST_MIPMAP_NEAREST..=tex_param::LINEAR_MIPMAP_LINEAR;
+    match name {
+        tex_param_name::MIN_FILTER => Some(filter || mipmaps.contains(&value)),
+        tex_param_name::MAG_FILTER => Some(filter),
+        tex_param_name::WRAP_S | tex_param_name::WRAP_T => Some(matches!(
+            value,
+            tex_param::REPEAT | tex_param::CLAMP_TO_EDGE
+        )),
+        _ => None,
+    }
 }
 
 /// One texture object.
@@ -79,7 +299,7 @@ pub struct Compressed<'a> {
 
 /// How one pixel is stored.
 #[derive(Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     /// Bytes of a pixel.
     bytes: usize,
     bits: [u8; 4],
@@ -89,7 +309,7 @@ struct Layout {
 const OCTETS: [u8; 4] = [8; 4];
 
 /// The layout of a valid pair of format and type (table 3.4).
-fn layout(format: u32, kind: u32) -> Result<Layout, u32> {
+pub(crate) fn layout(format: u32, kind: u32) -> Result<Layout, u32> {
     let octets = match format {
         format::ALPHA | format::LUMINANCE => 1,
         format::LUMINANCE_ALPHA => 2,
@@ -139,8 +359,27 @@ fn unpack(format: u32, kind: u32, pixel: &[u8]) -> Texel {
     }
 }
 
+/// The bytes of a texel, the first ones of four: the inverse of [`unpack`].
+fn pack(format: u32, kind: u32, texel: Texel) -> [u8; 4] {
+    let [red, green, blue, alpha] = texel;
+    let [r, g, b, a] = texel.map(u16::from);
+    let word = |word: u16| {
+        let [low, high] = word.to_le_bytes();
+        [low, high, 0, 0]
+    };
+    match (kind, format) {
+        (data_type::UNSIGNED_SHORT_5_6_5, _) => word((r << 11) + (g << 5) + b),
+        (data_type::UNSIGNED_SHORT_4_4_4_4, _) => word((r << 12) + (g << 8) + (b << 4) + a),
+        (data_type::UNSIGNED_SHORT_5_5_5_1, _) => word((r << 11) + (g << 6) + (b << 1) + a),
+        (_, format::ALPHA) => [alpha, 0, 0, 0],
+        (_, format::LUMINANCE_ALPHA) => [red, alpha, 0, 0],
+        // Of one byte or of three, a pixel ends before the rest.
+        _ => [red, green, blue, alpha],
+    }
+}
+
 /// `value` of `from` bits at a resolution of `to` bits, rounded to nearest (§3.7.1).
-fn resize(value: u8, from: u8, to: u8) -> u8 {
+pub(crate) fn resize(value: u8, from: u8, to: u8) -> u8 {
     if from == to {
         return value;
     }
@@ -150,7 +389,7 @@ fn resize(value: u8, from: u8, to: u8) -> u8 {
 }
 
 /// Bytes from one row to the next (equation 3.11): the row's own, filled up to the alignment.
-fn row_stride(row: usize, alignment: u8) -> usize {
+pub(crate) fn row_stride(row: usize, alignment: u8) -> usize {
     row.next_multiple_of(usize::from(alignment.max(1)))
 }
 
@@ -201,7 +440,7 @@ fn palette_entry(internal: u32) -> Option<(usize, u32, u32)> {
 fn paletted(
     image: &Compressed,
     (index_bits, base, kind): (usize, u32, u32),
-) -> Result<Vec<Option<Image>>, u32> {
+) -> Result<Vec<Option<Level>>, u32> {
     let last = level_index(image.level.checked_neg().ok_or(error::INVALID_VALUE)?)?;
     let (width, height) = dimensions(0, image.width, image.height)?;
     // There is nothing below one texel. The null texture has no levels at all.
@@ -235,15 +474,16 @@ fn paletted(
             4 => indices[i / 2] & 0xF,
             _ => indices[i],
         };
-        levels.push(Some(Image {
+        levels.push(Some(Level::new(Image {
             width,
             height,
             internal_format: image.format,
             base,
             bits,
             texels: (0..count).map(|i| entries[usize::from(index(i))]).collect(),
-            bytes: indices.len(),
-        }));
+            kind,
+            slot: 0,
+        })));
     }
     if rest.is_empty() {
         Ok(levels)
@@ -252,20 +492,35 @@ fn paletted(
     }
 }
 
-/// One level in the vendor's block format.
-fn blocks(image: &Compressed, format: atitc::Format) -> Result<Option<Image>, u32> {
-    let level = level_index(image.level)?;
-    let (width, height) = dimensions(level, image.width, image.height)?;
-    if format.image_bytes(width, height) != Some(image.data.len()) {
-        return Err(error::INVALID_VALUE);
+impl Level {
+    /// An image that is stored texel by texel.
+    fn new(image: Image) -> Self {
+        let bytes = image.encode(&image.texels);
+        Self { image, bytes }
     }
-    if width == 0 || height == 0 {
-        return Ok(None);
+}
+
+const fn block_base(format: atitc::Format) -> u32 {
+    match format {
+        atitc::Format::Rgb => format::RGB,
+        _ => format::RGBA,
+    }
+}
+
+/// The texels of an image in the vendor's block format, if `data` is as long as it has to be.
+fn decode_blocks(
+    format: atitc::Format,
+    data: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<Vec<Texel>> {
+    if format.image_bytes(width, height) != Some(data.len()) {
+        return None;
     }
     let mut texels = vec![[0; 4]; width * height];
     let across = width.div_ceil(4);
-    for (n, block) in image.data.chunks(format.block_bytes()).enumerate() {
-        let decoded = atitc::decode_block(format, block).ok_or(error::INVALID_VALUE)?;
+    for (n, block) in data.chunks(format.block_bytes()).enumerate() {
+        let decoded = atitc::decode_block(format, block)?;
         let (left, bottom) = (n % across * 4, n / across * 4);
         for (i, texel) in decoded.into_iter().enumerate() {
             // Blocks of a small level reach beyond it.
@@ -275,17 +530,30 @@ fn blocks(image: &Compressed, format: atitc::Format) -> Result<Option<Image>, u3
             }
         }
     }
-    Ok(Some(Image {
+    Some(texels)
+}
+
+/// One level in the vendor's block format.
+fn blocks(image: &Compressed, format: atitc::Format) -> Result<Option<Level>, u32> {
+    let level = level_index(image.level)?;
+    let (width, height) = dimensions(level, image.width, image.height)?;
+    let texels = decode_blocks(format, image.data, width, height).ok_or(error::INVALID_VALUE)?;
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let decoded = Image {
         width,
         height,
         internal_format: image.format,
-        base: match format {
-            atitc::Format::Rgb => format::RGB,
-            _ => format::RGBA,
-        },
+        base: block_base(format),
         bits: OCTETS,
         texels,
-        bytes: image.data.len(),
+        kind: 0,
+        slot: 0,
+    };
+    Ok(Some(Level {
+        image: decoded,
+        bytes: image.data.to_vec(),
     }))
 }
 
@@ -346,10 +614,6 @@ impl Texture {
             self.base().is_some()
         }
     }
-
-    fn bytes(&self) -> usize {
-        self.levels.iter().flatten().map(|image| image.bytes).sum()
-    }
 }
 
 /// All texture objects of a context.
@@ -357,16 +621,8 @@ impl Texture {
 pub struct Textures {
     /// The object called zero, which is always there.
     default: Texture,
+    default_slot: usize,
     names: Names<Texture>,
-}
-
-impl Default for Textures {
-    fn default() -> Self {
-        Self {
-            default: Texture::new(),
-            names: Names::new(),
-        }
-    }
 }
 
 /// The unit that `glActiveTexture` chose.
@@ -390,19 +646,85 @@ fn record(context: &mut Context, outcome: Result<(), u32>) {
 }
 
 impl Textures {
+    /// The object called zero alone, in a memory that has room for its record.
+    pub(crate) fn new(heap: &mut Heap) -> Self {
+        let default = Texture::new();
+        let slot = heap.insert(texture_record(0, &default.params));
+        Self {
+            default,
+            // Without objects there is a free slot.
+            default_slot: slot.unwrap_or(0),
+            names: Names::new(),
+        }
+    }
+
+    /// The objects that a table describes, without the texels of their images.
+    pub(crate) fn load(table: Table) -> Result<Self, StateError> {
+        const WRONG: StateError = StateError::InvalidScalar;
+        let mut names: Names<Texture> = Names::new();
+        for (slot, record) in table.records() {
+            let object = match record.kind {
+                Kind::TextureName if record.name != 0 => None,
+                Kind::Texture => Some(Texture {
+                    params: load_params(record.info).ok_or(WRONG)?,
+                    ..Texture::new()
+                }),
+                Kind::TextureName => return Err(WRONG),
+                _ => continue,
+            };
+            let same = match &object {
+                Some(texture) => texture_record(record.name, &texture.params),
+                None => name_record(record.name),
+            };
+            let entry = Entry { slot, object };
+            if record != same || names.insert(record.name, entry).is_some() {
+                return Err(WRONG);
+            }
+        }
+        for (slot, record) in table.records() {
+            if record.kind != Kind::Image {
+                continue;
+            }
+            let texture = names
+                .get_mut(&record.name)
+                .and_then(|entry| entry.object.as_mut());
+            let level = texture
+                .and_then(|texture| texture.levels.get_mut(usize::from(record.level)))
+                .ok_or(WRONG)?;
+            let image = Image::load(slot, &record).ok_or(WRONG)?;
+            if level.replace(image).is_some() {
+                return Err(WRONG);
+            }
+        }
+        // The object called zero is always there.
+        let default = names.remove(&0).ok_or(WRONG)?;
+        Ok(Self {
+            default: default.object.ok_or(WRONG)?,
+            default_slot: default.slot,
+            names,
+        })
+    }
+
+    /// Decode the texels of every image.
+    pub(crate) fn decode(&mut self, heap: &Heap) {
+        let named = self.names.values_mut();
+        let named = named.filter_map(|entry| entry.object.as_mut());
+        for texture in named.chain([&mut self.default]) {
+            for image in texture.levels.iter_mut().flatten() {
+                let record = heap.record(image.slot);
+                image.decode(heap.data(&record));
+            }
+        }
+    }
+
     /// The object called `name`; zero is the default one.
     #[must_use]
     pub fn get(&self, name: u32) -> Option<&Texture> {
         if name == 0 {
             Some(&self.default)
         } else {
-            self.names.get(&name)?.as_ref()
+            self.names.get(&name)?.object.as_ref()
         }
-    }
-
-    /// `glGenTextures`.
-    pub fn generate(&mut self, names: &mut [u32]) {
-        names::generate(&mut self.names, names);
     }
 
     /// `glIsTexture`.
@@ -411,13 +733,56 @@ impl Textures {
         name != 0 && self.get(name).is_some()
     }
 
+    /// The object bound to the active unit, with its name and slot.
+    fn bound(&mut self, context: &Context) -> (u32, usize, &mut Texture) {
+        let name = context.units[active_unit(context)].binding;
+        // Every bound name has an object, because deleting it breaks the binding.
+        if let Some(Entry {
+            slot,
+            object: Some(texture),
+        }) = self.names.get_mut(&name)
+        {
+            return (name, *slot, texture);
+        }
+        (0, self.default_slot, &mut self.default)
+    }
+}
+
+fn name_record(name: u32) -> Record {
+    Record {
+        kind: Kind::TextureName,
+        name,
+        ..Record::default()
+    }
+}
+
+/// The commands that change textures ([`crate::objects::Objects::edit_textures`]).
+pub struct Commands<'a> {
+    pub(crate) heap: &'a mut Heap,
+    pub(crate) textures: &'a mut Textures,
+}
+
+impl Commands<'_> {
+    /// `glGenTextures`.
+    pub fn generate(&mut self, context: &mut Context, names: &mut [u32]) {
+        let known = &mut self.textures.names;
+        if names::generate(self.heap, known, Kind::TextureName, names) == Err(Full) {
+            context.record_error(error::OUT_OF_MEMORY);
+        }
+    }
+
     /// `glDeleteTextures`. Unknown names and zero are ignored, and units bound to a deleted
     /// object go back to zero.
     pub fn delete(&mut self, context: &mut Context, names: &[u32]) {
         for name in names {
-            if self.names.remove(name).is_none() {
+            let Some(entry) = self.textures.names.remove(name) else {
                 continue;
+            };
+            let levels = entry.object.into_iter().flat_map(|texture| texture.levels);
+            for image in levels.flatten() {
+                self.heap.free(image.slot);
             }
+            self.heap.free(entry.slot);
             for unit in &mut context.units {
                 if unit.binding == *name {
                     unit.binding = 0;
@@ -431,46 +796,66 @@ impl Textures {
         if let Err(code) = check_target(target) {
             return context.record_error(code);
         }
-        context.units[active_unit(context)].binding = name;
-        if name != 0 {
-            let slot = self.names.entry(name).or_default();
-            slot.get_or_insert_with(Texture::new);
+        if name != 0 && self.create(name) == Err(Full) {
+            return context.record_error(error::OUT_OF_MEMORY);
         }
+        context.units[active_unit(context)].binding = name;
     }
 
-    /// The object bound to the active unit.
-    fn bound(&mut self, context: &Context) -> &mut Texture {
-        let name = context.units[active_unit(context)].binding;
-        // Every bound name has an object, because deleting it breaks the binding.
-        self.names
-            .get_mut(&name)
-            .and_then(Option::as_mut)
-            .unwrap_or(&mut self.default)
+    /// Make sure that `name` has an object.
+    fn create(&mut self, name: u32) -> Result<(), Full> {
+        let entry = match self.textures.names.entry(name) {
+            Place::Occupied(place) => place.into_mut(),
+            Place::Vacant(place) => place.insert(Entry {
+                slot: self.heap.insert(name_record(name))?,
+                object: None,
+            }),
+        };
+        if entry.object.is_none() {
+            let texture = Texture::new();
+            let record = texture_record(name, &texture.params);
+            self.heap.edit(entry.slot, |held| *held = record);
+            entry.object = Some(texture);
+        }
+        Ok(())
     }
 
-    /// Put `levels` into the bound object, from level `first` on, when the memory limit allows
-    /// it (crate header, rule 23).
+    /// Put `levels` into the bound object, from level `first` on, when there is room for all of
+    /// them (crate header, rule 23).
     fn store(
         &mut self,
         context: &Context,
         first: usize,
-        levels: Vec<Option<Image>>,
+        levels: Vec<Option<Level>>,
     ) -> Result<(), u32> {
-        let named = self.names.values().flatten().map(Texture::bytes);
-        let held = self.default.bytes() + named.sum::<usize>();
-        let bytes = |images: &[Option<Image>]| -> usize {
-            images.iter().flatten().map(|image| image.bytes).sum()
-        };
-        let slots = self
-            .bound(context)
+        let (name, _, texture) = self.textures.bound(context);
+        let places = texture
             .levels
             .get_mut(first..first + levels.len())
             .ok_or(error::INVALID_VALUE)?;
-        if held - bytes(slots) + bytes(&levels) > BUFFER_BYTES {
-            return Err(error::OUT_OF_MEMORY);
-        }
-        for (slot, level) in slots.iter_mut().zip(levels) {
-            *slot = level;
+        let old: Vec<usize> = places.iter().flatten().map(|image| image.slot).collect();
+        let records: Vec<Record> = (0..)
+            .zip(&levels)
+            .filter_map(|(n, level)| {
+                let Level { image, bytes } = level.as_ref()?;
+                let number = u16::try_from(first + n).unwrap_or(u16::MAX);
+                Some(image.record(name, number, bytes.len()))
+            })
+            .collect();
+        let mut slots = self
+            .heap
+            .replace(&old, &records)
+            .map_err(|Full| error::OUT_OF_MEMORY)?
+            .into_iter();
+        for (place, level) in places.iter_mut().zip(levels) {
+            *place = None;
+            let Some(Level { mut image, bytes }) = level else {
+                continue;
+            };
+            // There is one for each image.
+            image.slot = slots.next().ok_or(error::OUT_OF_MEMORY)?;
+            self.heap.store(image.slot, 0, &bytes);
+            *place = Some(image);
         }
         Ok(())
     }
@@ -506,14 +891,17 @@ impl Textures {
         }
         let level = level_index(pixels.level)?;
         let (width, height) = dimensions(level, pixels.width, pixels.height)?;
-        let image = (width > 0 && height > 0).then(|| Image {
-            width,
-            height,
-            internal_format,
-            base: internal_format,
-            bits,
-            texels: context.unpack_rows(pixels, bytes, width, height),
-            bytes: width * height * bytes,
+        let image = (width > 0 && height > 0).then(|| {
+            Level::new(Image {
+                width,
+                height,
+                internal_format,
+                base: internal_format,
+                bits,
+                texels: context.unpack_rows(pixels, bytes, width, height),
+                kind: pixels.kind,
+                slot: 0,
+            })
         });
         self.store(context, level, vec![image])
     }
@@ -540,32 +928,17 @@ impl Textures {
         check_target(target)?;
         let Layout { bytes, bits } = layout(pixels.format, pixels.kind)?;
         let level = level_index(pixels.level)?;
-        let image = self.bound(context).levels[level]
+        let (_, _, texture) = self.textures.bound(context);
+        let image = texture.levels[level]
             .as_mut()
             .ok_or(error::INVALID_OPERATION)?;
         // A compressed image has a format of its own, so it never matches.
         if image.internal_format != pixels.format {
             return Err(error::INVALID_OPERATION);
         }
-        let span = |start: i32, size: i32, limit: usize| {
-            let [start, size] = [start, size].map(usize::try_from);
-            match (start, size) {
-                (Ok(start), Ok(size)) if start + size <= limit => Ok((start, size)),
-                _ => Err(error::INVALID_VALUE),
-            }
-        };
-        let (left, width) = span(offset[0], pixels.width, image.width)?;
-        let (bottom, height) = span(offset[1], pixels.height, image.height)?;
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        let texels = context.unpack_rows(pixels, bytes, width, height);
-        for (row, texels) in texels.chunks(width).enumerate() {
-            let start = (bottom + row) * image.width + left;
-            for (slot, texel) in image.texels[start..].iter_mut().zip(texels) {
-                *slot = core::array::from_fn(|i| resize(texel[i], bits[i], image.bits[i]));
-            }
-        }
+        let part = image.part(offset, [pixels.width, pixels.height])?;
+        let texels = context.unpack_rows(pixels, bytes, part.width, part.height);
+        image.replace(self.heap, &part, &texels, bits);
         Ok(())
     }
 
@@ -629,7 +1002,8 @@ impl Textures {
         }
         let format = atitc::Format::from_enumerant(image.format).ok_or(error::INVALID_OPERATION)?;
         let level = level_index(image.level)?;
-        let old = self.bound(context).levels[level]
+        let (_, _, texture) = self.textures.bound(context);
+        let old = texture.levels[level]
             .as_mut()
             .ok_or(error::INVALID_OPERATION)?;
         let size = [image.width, image.height].map(usize::try_from);
@@ -640,7 +1014,9 @@ impl Textures {
             return Err(error::INVALID_OPERATION);
         }
         if let Some(new) = blocks(image, format)? {
-            *old = new;
+            // It is as long as the one it replaces.
+            self.heap.store(old.slot, 0, &new.bytes);
+            old.texels = new.image.texels;
         }
         Ok(())
     }
@@ -659,27 +1035,25 @@ impl Textures {
         name: u32,
         values: Values,
     ) -> Result<(), u32> {
-        const MIPMAPS: core::ops::RangeInclusive<u32> =
-            tex_param::NEAREST_MIPMAP_NEAREST..=tex_param::LINEAR_MIPMAP_LINEAR;
         check_target(target)?;
-        let value = values.enumerant().ok_or(error::INVALID_ENUM)?;
-        let is_filter = matches!(value, tex_param::NEAREST | tex_param::LINEAR);
-        let is_wrap = matches!(value, tex_param::REPEAT | tex_param::CLAMP_TO_EDGE);
-        let params = &mut self.bound(context).params;
-        let (slot, valid) = match name {
-            tex_param_name::MIN_FILTER => (
-                &mut params.min_filter,
-                is_filter || MIPMAPS.contains(&value),
-            ),
-            tex_param_name::MAG_FILTER => (&mut params.mag_filter, is_filter),
-            tex_param_name::WRAP_S => (&mut params.wrap_s, is_wrap),
-            tex_param_name::WRAP_T => (&mut params.wrap_t, is_wrap),
-            _ => return Err(error::INVALID_ENUM),
-        };
-        if !valid {
-            return Err(error::INVALID_ENUM);
+        let (_, slot, texture) = self.textures.bound(context);
+        let params = &mut texture.params;
+        if name == tex_param_name::CROP_RECT_OES {
+            params.crop = values.integers().ok_or(error::INVALID_ENUM)?;
+        } else {
+            let value = values.enumerant().ok_or(error::INVALID_ENUM)?;
+            if takes(name, value) != Some(true) {
+                return Err(error::INVALID_ENUM);
+            }
+            *match name {
+                tex_param_name::MIN_FILTER => &mut params.min_filter,
+                tex_param_name::MAG_FILTER => &mut params.mag_filter,
+                tex_param_name::WRAP_S => &mut params.wrap_s,
+                _ => &mut params.wrap_t,
+            } = value;
         }
-        *slot = value;
+        let info = params_info(params);
+        self.heap.edit(slot, |record| record.info = info);
         Ok(())
     }
 }

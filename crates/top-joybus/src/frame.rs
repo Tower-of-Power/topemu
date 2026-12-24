@@ -2,6 +2,8 @@
 //! The frame the main processor writes into PIF RAM (quirks 3 and 4 of the
 //! crate header).
 
+use top_state::pod_struct;
+
 /// Bytes of PIF RAM.
 pub const PIF_RAM_BYTES: usize = 64;
 
@@ -36,29 +38,60 @@ pub mod marker {
     pub const RESET_FLAG: u8 = 0x40;
 }
 
-/// Where one channel's transfer sits in PIF RAM.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Transfer {
-    /// Offset of the transmit-length byte, whose two flags are read each
-    /// time the frame runs.
-    pub send_length_at: u8,
-    /// Offset of the receive-length byte, where the PIF writes error flags.
-    pub receive_length_at: u8,
-    /// Offset of the first byte to send (the command).
-    pub send_at: u8,
-    pub send_bytes: u8,
-    /// Offset of the first byte of the answer.
-    pub receive_at: u8,
-    pub receive_bytes: u8,
-}
+/// Value of [`Frame::starts`] for a channel without a transfer.
+pub const NO_TRANSFER: u8 = 0xff;
 
-/// The transfers of one frame, by channel. `resets` has bit `n` set when
-/// channel `n` was given the reset marker.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// What the PIF keeps of a frame that it parsed: the positions only. It reads
+/// the lengths and their flags again each time the frame runs
+/// (`doc-verified` \[4], `joybusTransferChannel`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Frame {
-    pub transfers: [Option<Transfer>; CHANNELS],
+    /// Offset of the transmit-length byte of each channel's transfer, or
+    /// [`NO_TRANSFER`].
+    pub starts: [u8; CHANNELS],
+    /// Bit `n` is set when channel `n` was given the reset marker.
     pub resets: u8,
 }
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            starts: [NO_TRANSFER; CHANNELS],
+            resets: 0,
+        }
+    }
+}
+
+impl Frame {
+    /// Microseconds that the frame takes, if every device answers with all
+    /// the bytes that are asked for (quirk 7 of the crate header; a reset
+    /// signal lasts a millisecond, `doc-verified` \[1]). The time of a device
+    /// that does not answer, and the gaps between channels, are part of
+    /// U-5166.
+    #[must_use]
+    pub fn microseconds(&self, ram: &[u8; PIF_RAM_BYTES]) -> u32 {
+        const BYTE: u32 = 8 * 4;
+        const STOPS_AND_WAIT: u32 = 3 + 7 + 4;
+        const RESET: u32 = 1000;
+        let mut time = 0;
+        for (channel, start) in self.starts.into_iter().enumerate() {
+            let start = usize::from(start);
+            if self.resets & 1 << channel != 0 {
+                time += RESET;
+            } else if start < PIF_RAM_BYTES && ram[start] & marker::SKIP_FLAG == 0 {
+                let length = |at: usize| u32::from(ram[at % PIF_RAM_BYTES] & marker::LENGTH);
+                time += if ram[start] & marker::RESET_FLAG != 0 {
+                    RESET
+                } else {
+                    BYTE * (length(start) + length(start + 1)) + STOPS_AND_WAIT
+                };
+            }
+        }
+        time
+    }
+}
+
+pod_struct!(Frame { 1 => starts: [u8; CHANNELS], 2 => resets: u8 });
 
 /// Parses the frame in PIF RAM. Parsing stops at the end marker, after the
 /// last channel, or at the first transfer that does not fit (quirk 4).
@@ -68,43 +101,27 @@ pub fn parse(ram: &[u8; PIF_RAM_BYTES]) -> Frame {
     let mut offset = 0;
     let mut channel = 0;
     while offset < FRAME_BYTES && channel < CHANNELS {
-        let send = ram[offset];
-        if send == marker::END {
-            break;
-        }
-        if send == marker::PAD {
-            offset += 1;
-            continue;
-        }
-        if send == marker::SKIP || send == marker::RESET {
-            if send == marker::RESET {
-                frame.resets |= 1 << channel;
+        match ram[offset] {
+            marker::END => break,
+            marker::PAD => {
+                offset += 1;
+                continue;
             }
-            offset += 1;
-            channel += 1;
-            continue;
+            marker::SKIP => offset += 1,
+            marker::RESET => {
+                frame.resets |= 1 << channel;
+                offset += 1;
+            }
+            send => {
+                let length = |byte: u8| usize::from(byte & marker::LENGTH);
+                let end = offset + 2 + length(send) + length(ram[offset + 1]);
+                if end > FRAME_BYTES {
+                    break;
+                }
+                frame.starts[channel] = offset as u8;
+                offset = end;
+            }
         }
-        let send_bytes = usize::from(send & marker::LENGTH);
-        let receive_length_at = offset + 1;
-        if receive_length_at >= FRAME_BYTES {
-            break;
-        }
-        let receive_bytes = usize::from(ram[receive_length_at] & marker::LENGTH);
-        let send_at = offset + 2;
-        let receive_at = send_at + send_bytes;
-        let end = receive_at + receive_bytes;
-        if end > FRAME_BYTES {
-            break;
-        }
-        frame.transfers[channel] = Some(Transfer {
-            send_length_at: offset as u8,
-            receive_length_at: receive_length_at as u8,
-            send_at: send_at as u8,
-            send_bytes: send_bytes as u8,
-            receive_at: receive_at as u8,
-            receive_bytes: receive_bytes as u8,
-        });
-        offset = end;
         channel += 1;
     }
     frame
@@ -149,8 +166,9 @@ impl From<Option<usize>> for Answer {
 /// taken. Both flags are cleared before a transfer runs (`doc-verified`
 /// \[2], "RX byte: special flags").
 ///
-/// A set reset flag resets the device and sends no command; the page does
-/// not say whether the command follows (U-5168).
+/// A set reset flag resets the device, sends no command and leaves the
+/// receive length alone. A transfer that became longer since the RAM was
+/// parsed goes on at the start of the RAM (`doc-verified` \[4]).
 pub fn run(
     frame: &Frame,
     ram: &mut [u8; PIF_RAM_BYTES],
@@ -162,32 +180,37 @@ pub fn run(
             device(channel, Request::Reset, &mut reply);
             continue;
         }
-        let Some(transfer) = frame.transfers[channel] else {
+        let start = usize::from(frame.starts[channel]);
+        if start >= PIF_RAM_BYTES {
             continue;
-        };
-        let flags = ram[usize::from(transfer.send_length_at)];
+        }
+        let flags = ram[start];
         if flags & marker::SKIP_FLAG != 0 {
             continue;
         }
-        let status = usize::from(transfer.receive_length_at);
-        ram[status] &= marker::LENGTH;
         if flags & marker::RESET_FLAG != 0 {
             device(channel, Request::Reset, &mut reply);
             continue;
         }
-        let send_at = usize::from(transfer.send_at);
-        let sent = &ram[send_at..send_at + usize::from(transfer.send_bytes)];
-        let wanted = usize::from(transfer.receive_bytes);
-        let came = match device(channel, Request::Command(sent), &mut reply) {
+        let status = (start + 1) % PIF_RAM_BYTES;
+        ram[status] &= marker::LENGTH;
+        let length = usize::from(flags & marker::LENGTH);
+        let wanted = usize::from(ram[status]);
+        let mut sent = [0; marker::LENGTH as usize];
+        for (offset, byte) in sent[..length].iter_mut().enumerate() {
+            *byte = ram[(start + 2 + offset) % PIF_RAM_BYTES];
+        }
+        let came = match device(channel, Request::Command(&sent[..length]), &mut reply) {
             Answer::NoDevice => {
                 ram[status] |= marker::NO_DEVICE;
                 continue;
             }
             Answer::Silent => 0,
-            Answer::Bytes(length) => length.min(wanted),
+            Answer::Bytes(bytes) => bytes.min(wanted),
         };
-        let receive_at = usize::from(transfer.receive_at);
-        ram[receive_at..receive_at + came].copy_from_slice(&reply[..came]);
+        for (offset, byte) in reply[..came].iter().enumerate() {
+            ram[(start + 2 + length + offset) % PIF_RAM_BYTES] = *byte;
+        }
         if came < wanted {
             ram[status] |= marker::TIMEOUT;
         }

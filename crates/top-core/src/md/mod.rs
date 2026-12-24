@@ -66,11 +66,11 @@ mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
 mod debugger;
-pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
     DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange, DebugRegisterId,
     DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, PeekError,
 };
+pub(crate) use debugger::{M68kPhaseRegisters, announce_handlers};
 mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
@@ -432,42 +432,41 @@ impl<const N: usize> MdIsland<N> {
 impl System<Md> {
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {
-        self.machine.sys.island.board.work.bytes()
+        self.machine().island.board.work.bytes()
     }
 
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
-        self.machine.sys.island.board.sound.bytes()
+        self.machine().island.board.sound.bytes()
     }
 
     #[must_use]
     pub fn main_registers(&self) -> Registers {
-        self.machine.sys.island.main.registers()
+        self.machine().island.main.registers()
     }
 
     #[cfg(feature = "m68000-fold-coverage")]
     #[must_use]
     pub fn main_folded_starts(&self) -> u64 {
-        self.machine.sys.island.main.folded_starts()
+        self.machine().island.main.folded_starts()
     }
 
     #[cfg(feature = "m68000-fold-coverage")]
     #[must_use]
     pub fn main_completion_coverage(&self) -> top_m68000::CompletionCoverage {
-        self.machine.sys.island.main.completion_coverage()
+        self.machine().island.main.completion_coverage()
     }
 
     #[must_use]
     pub fn sound_registers(&self) -> top_z80::Registers {
-        self.machine.sys.island.sound.state().regs
+        self.machine().island.sound.state().regs
     }
 
     /// Queued soft-reset assert edges in host-queue order (time-ordered,
     /// stable for equal times), mirroring the board host queue. Read-only:
     /// a session rebuilding its reset mirror after a load calls this.
     pub fn queued_reset_edges(&self) -> impl Iterator<Item = Time> + '_ {
-        self.machine
-            .sys
+        self.machine()
             .island
             .board
             .state
@@ -492,14 +491,17 @@ impl System<Md> {
         if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        let queue = &mut self.machine.sys.island.board.state;
-        if queue.host[queue.host.len() - 2].at != u64::MAX {
-            return Err(SubmitError::Full);
-        }
-        queue.queue_reset(at.edge, true)?;
-        queue.queue_reset(release, false)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
-        Ok(())
+        self.access(&OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                let queue = &mut m.island.board.state;
+                if queue.host[queue.host.len() - 2].at != u64::MAX {
+                    return Err(SubmitError::Full);
+                }
+                queue.queue_reset(at.edge, true)?;
+                queue.queue_reset(release, false)
+            },
+        )
     }
 
     /// Submits a front-panel reset pin change as a host event at `at`
@@ -513,17 +515,13 @@ impl System<Md> {
         if at.domain != DomainId::Md {
             return Err(SubmitError::Invalid);
         }
-        if at.edge < self.machine.cut().edge {
+        if at.edge < self.cut().edge {
             return Err(SubmitError::Past);
         }
-        self.machine
-            .sys
-            .island
-            .board
-            .state
-            .queue_reset(at.edge, asserted)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.island.board.state.queue_reset(at.edge, asserted),
+        )
     }
 }
 

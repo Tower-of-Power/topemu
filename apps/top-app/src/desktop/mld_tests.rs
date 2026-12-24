@@ -379,7 +379,7 @@ fn nec_pac_fixture_uses_the_ld_rom2_library_and_bios_route() {
     let data = root.path().join("data");
     let app = desktop(&data);
     let source = top_content::Source::file(&path);
-    let refusal = app.stage(&source).err().unwrap();
+    let refusal = app.stage(source).err().unwrap();
     assert!(refusal.problem.firmware);
     assert_eq!(
         refusal.problem.firmware_system,

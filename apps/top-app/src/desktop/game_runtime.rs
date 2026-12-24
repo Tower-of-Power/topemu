@@ -726,6 +726,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             })
                     })
                     .flatten();
+                let wrong_float_mode = stop.wrong_float_mode();
                 let kdebug_halt = stop
                     .stops
                     .iter()
@@ -748,11 +749,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 game.refresh = true;
                 if let Some(error) = live_m92_error {
                     // The host can fail after the launch was logged as started.
-                    let path = game.source.path.clone();
-                    self.log_launch(format_args!(
-                        "Runtime stopped: {} kind=m92: {error}",
-                        path.display()
-                    ));
+                    let locator = game.locator.clone();
+                    self.log_launch(format_args!("Runtime stopped: {locator} kind=m92: {error}"));
                     self.notify(error, 6.);
                 }
                 if let Some(code @ (1 | 2)) = a7800_refusal {
@@ -761,6 +759,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else {
                         top_i18n::t!("error-a7800-2600-video")
                     });
+                }
+                if wrong_float_mode {
+                    self.report(top_i18n::t!("error-float-mode"));
                 }
                 if kdebug_halt && !self.audience.is_developer() {
                     self.notify(
@@ -883,9 +884,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         game.family,
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
+                            | top_content::Family::Atari8Bit
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::Intellivision
+                            | top_content::Family::VirtualBoy
+                            | top_content::Family::Channelf
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
@@ -993,6 +997,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
                         Switch::RightDifficulty => Action::ToggleRightDifficulty,
                         Switch::Pause => Action::Pause,
+                        Switch::Start => Action::Start,
+                        Switch::Option => Action::Option,
                     }),
                     None,
                 )
@@ -1048,18 +1054,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            // The XEGS opens its keyboard where other consoles have a keypad.
+            ShellCommand::OpenKeypadForPad if game.family == top_content::Family::Atari8Bit => {
+                self.a8.keyboard.open(true);
+                return Ok(());
+            }
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
                 let Some((kind, ..)) = game.keypad() else {
                     return Ok(());
                 };
-                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                let Some(top_ui::keypad::KeypadAction::Keys { path, keys }) =
                     self.a5200.command(&command)
                 else {
                     return Ok(());
                 };
-                (super::a5200::keys_command(kind, port, keys), None)
+                (super::a5200::keys_command(kind, path, keys), None)
             }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();

@@ -3,9 +3,8 @@
 //! with the initial values the tables give. Enumerated state is stored as the enumerant
 //! value ([`crate::consts`]); scalar state as [`F`] (crate header, rule 1).
 //!
-//! Not here yet: texture objects' images, buffer objects' contents, client array pointers'
-//! targets (they live in guest memory), the framebuffer. Those arrive with tickets G-04,
-//! G-17 and G-33.
+//! The client state is in [`crate::client`]; textures, buffer objects and the surface are in
+//! [`crate::objects`]. [`crate::pipeline`] holds them all.
 
 use top_state::Pod;
 
@@ -32,9 +31,8 @@ pub const F_0_8: F = 0x3F4C_CCCD;
 /// `180.0`.
 pub const F_180: F = 0x4334_0000;
 
-/// Largest point size: the specification minimum of table 6.21, because the console's own
-/// range is not documented (crate header, rule 2).
-pub const MAX_POINT_SIZE: F = F_ONE;
+/// Largest point size, [`crate::limits::MAX_WIDTH`].
+pub const MAX_POINT_SIZE: F = 0x4480_0000;
 
 /// A 4 × 4 matrix in the column-major order of the specification.
 pub type Matrix = [F; 16];
@@ -320,6 +318,9 @@ pub struct TextureParams {
     pub wrap_t: u32,
     #[id(5)]
     pub generate_mipmap: bool,
+    /// Left, bottom, width and height of the part that `OES_draw_texture` draws, in texels.
+    #[id(6)]
+    pub crop: [i32; 4],
 }
 
 impl TextureParams {
@@ -332,6 +333,7 @@ impl TextureParams {
             wrap_s: tex_param::REPEAT,
             wrap_t: tex_param::REPEAT,
             generate_mipmap: false,
+            crop: [0; 4],
         }
     }
 }

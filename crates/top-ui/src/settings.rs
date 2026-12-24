@@ -222,7 +222,7 @@ pub struct CartridgePage {
     pub a2600_scheme: bool,
     /// The Atari 7800 layouts, whose sound chip row sits above the board.
     pub a7800: bool,
-    /// An Atari 5200 cartridge: the choice is the cartridge type.
+    /// An Atari 5200 or XEGS cartridge: the choice is the cartridge type.
     pub a5200_cartridge: bool,
     /// A Neo Geo AES/MVS cartridge: the choice is a board variant row (I-NG-VARIANTS).
     pub neogeo_board: bool,
@@ -3049,6 +3049,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "dac_profile"
             | "md_interlace"
             | "tdo.interlace"
+            | "snes.interlace"
             | "32x_video_view"
             // Audio: per-channel mutes.
             | "md_fm_1"
@@ -3073,6 +3074,7 @@ fn is_run_ahead_key(key: &str) -> bool {
             | "ngp.run_ahead"
             | "a2600_run_ahead"
             | "a7800_run_ahead"
+            | "a8.run_ahead"
             | "gb.run_ahead"
     )
 }

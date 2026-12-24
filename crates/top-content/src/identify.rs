@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_name_or_the_player_selects_the_odyssey2() {
+    fn only_the_name_or_the_player_selects_a_family_without_a_signature() {
         let bytes = [0; 2048];
         let resolve = |name, bytes: &[u8], choice| {
             let path = Path::new(name);
@@ -649,23 +649,20 @@ mod tests {
                 .and_then(|candidates| candidates.resolve(choice))
                 .map(|resolution| resolution.family)
         };
-        let explicit = FamilyChoice::Explicit(Family::Odyssey2);
-        assert_eq!(
-            resolve("game.o2", &bytes, FamilyChoice::Auto),
-            Ok(Family::Odyssey2)
-        );
-        assert_eq!(resolve("game.bin", &bytes, explicit), Ok(Family::Odyssey2));
-        assert_ne!(
-            resolve("game.bin", &bytes, FamilyChoice::Auto),
-            Ok(Family::Odyssey2)
-        );
         // A signature outranks the name.
         let mut nes = vec![0; 16 + 0x4000];
         nes[..6].copy_from_slice(b"NES\x1a\x01\0");
-        assert_ne!(
-            resolve("game.o2", &nes, FamilyChoice::Auto),
-            Ok(Family::Odyssey2)
-        );
+        for (family, name) in [
+            (Family::Odyssey2, "game.o2"),
+            (Family::VirtualBoy, "game.vb"),
+            (Family::Channelf, "game.chf"),
+        ] {
+            let explicit = FamilyChoice::Explicit(family);
+            assert_eq!(resolve(name, &bytes, FamilyChoice::Auto), Ok(family));
+            assert_eq!(resolve("game.bin", &bytes, explicit), Ok(family));
+            assert_ne!(resolve("game.bin", &bytes, FamilyChoice::Auto), Ok(family));
+            assert_ne!(resolve(name, &nes, FamilyChoice::Auto), Ok(family));
+        }
     }
 
     #[test]

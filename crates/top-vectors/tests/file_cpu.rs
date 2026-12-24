@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exercise the same per-CPU adapters the composition will visit.
 use core::num::{NonZeroU32, NonZeroU64};
-use top_m68000::{Config, M68000, Registers};
+use top_m68000::{Config, Cpu, M68000, Registers, Scc68070};
 use top_state::{
     HashCache, MachineIdentity, Scratch, Synced,
     file::{self, Compatibility, CpuImage, Directory, FileMachine, Identity, MediaPolicy, PowerOn},
@@ -68,7 +68,12 @@ fn m68000_reset_sequence() {
             cost: Ratio::IDENTITY,
         },
     };
-    roundtrip(M68000::power_on(cfg, regs, 0), M68000::scalar_seed(regs, 0));
+    let seed = M68000::scalar_seed(regs, 0);
+    let bytes = roundtrip(M68000::power_on(cfg, regs, 0), seed);
+    let own = roundtrip(Cpu::<Scc68070>::power_on(cfg, regs, 0), seed.into());
+    // One layout, and another chunk tag and continuation identity.
+    assert_eq!(bytes.len(), own.len());
+    assert_ne!(bytes, own);
 }
 #[test]
 fn z80_reset_held_uses_the_absent_address_even_when_index_zero_names_a_step() {

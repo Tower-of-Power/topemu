@@ -4,9 +4,10 @@
 //! **State of this crate: skeleton.** It holds what the research note
 //! (`docs/research/pippin/README.md`) establishes: the models, the address
 //! map, a bus over RAM, frame buffer, ROM and host bridge for the `top-ppc`
-//! core, and the frame-buffer pixel formats. The interrupt controller and the DMA channels
-//! are units with their own tests, not on the bus yet. The devices are
-//! decoded and not modelled: an access to one is reported, not guessed.
+//! core. The interrupt controller, the DMA channels, the video controller
+//! and its clock generator are units that `top-machine-pippin` puts on the
+//! bus. The other devices are decoded and not modelled: an access to one is
+//! reported, not guessed.
 //!
 //! ## Overview
 //!
@@ -22,7 +23,7 @@
 //!
 //! No Apple document with the map was found. The rows marked "reference"
 //! are what the reference emulator decodes \[2]; \[3] agrees except where a
-//! note says so. The flash storage is not decoded here yet.
+//! note says so.
 //!
 //! ```text
 //! range                     unit                              confidence
@@ -74,8 +75,8 @@
 //! software writes its clear bit, even if its source falls (U-5026, \[4]);
 //! clear bit 31 in the second mode clears all of them. The processor input
 //! is active while an event is not masked.
-//! The input of the video controller is U-5023; `map::VIDEO_INTERRUPT` is
-//! the one place that names it.
+//! The input of the video controller comes from the firmware of two
+//! consoles (U-5023); `map::VIDEO_INTERRUPT` is the one place that names it.
 //!
 //! ## DMA channels
 //!
@@ -97,15 +98,17 @@
 //!    unmapped.
 //! 4. **Video.** 640×480 in 8-bit indexed or 16-bit direct colour \[1]. A
 //!    direct pixel takes each component through the colour table (U-5042).
-//!    The registers are in the research note, section 2.4; the scale of the
-//!    frame-buffer address is U-5043 (`video::first_pixel`). Timing per
-//!    output is U-5040, the convolution filter U-5041.
+//!    The registers are in `video`; the scale of the frame-buffer address
+//!    is U-5043 (`video::first_pixel`). Timing per output is U-5040, the
+//!    convolution filter U-5041.
+//! 5. **Pixel clock.** A separate part on the serial bus of the Cuda makes
+//!    it; see `clock`.
 //!
 //! ## Known unknowns
 //!
 //! - U-5020: clock tree. U-5021: whether the memory map is that of the
 //!   hardware. U-5022: RAM per model and bank aliases.
-//! - U-5023: interrupt input of the video controller. U-5024: DMA command
+//! - U-5023: interrupt bits of the video controller. U-5024: DMA command
 //!   descriptor. U-5026: latched events. U-5027: registers of the host
 //!   bridge. U-5055: SCSI controller of the drive. U-5080: flash.
 //! - U-5025: unmapped accesses and writes to ROM.
@@ -118,11 +121,12 @@
 //! - \[2] MAME `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!   `src/mame/apple/pippin.cpp:97-275`, `src/mame/apple/heathrow.cpp:55-113`,
 //!   `src/mame/apple/bandit.cpp:67-376`, `src/mame/apple/taos.cpp`,
+//!   `src/mame/apple/athensprime.cpp:22-115`,
 //!   `src/devices/machine/pci.cpp:52-73, 208-300, 1004-1067`.
 //! - \[3] `DingusPPC` `82aa59be4a51fd1c891925433d8afe2f6477fb49`:
 //!   `machines/machinepippin.cpp:38-90` (ROM, banks, bus slots),
 //!   `devices/memctrl/aspen.cpp:28-178`, `devices/video/taos.h:39-118`,
-//!   `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
+//!   `devices/common/clockgen/athens.cpp:43-167`, `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
 //!   `devices/ioctrl/grandcentral.cpp:160-560`,
 //!   `devices/ioctrl/macio.h:59-89`, `cpu/ppc/ppcmmu.cpp:800-910`.
 //! - \[4] Operating-system drivers of the same interrupt controller, for
@@ -130,9 +134,11 @@
 //!   `arch/powerpc/platforms/powermac/pic.c`, and NetBSD
 //!   `4133890626cf48aa23d1b706909ea90e348f8e67`,
 //!   `sys/arch/macppc/macppc/pic_ohare.c`.
+//! - \[5] `ClassicMac` `980eb68d488446e0c9ca05b80b48367bf3e62626`:
+//!   `pippin/hw_display_pippin_taos.c:22-73, 296-306, 470-490`.
 //!
 //! Savestate identity (machine tag, chunk ids, memory block ids, schema
-//! rows) is not defined here: integration assigns the numbers.
+//! rows) is in `top-machine-pippin`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -144,6 +150,7 @@
 extern crate alloc;
 
 pub mod bridge;
+pub mod clock;
 pub mod dma;
 pub mod interrupt;
 pub mod map;

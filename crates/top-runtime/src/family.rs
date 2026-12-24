@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What a declared family tells the desktop without a session (ADR-0064 §2.5).
+//!
+//! The mapping page for all games reads [`FamilyRuntime::ports`], because no
+//! session is open there to ask (ADR-0065 §11, ADR-0067 K9). The page of saves
+//! reads [`FamilyRuntime::saves`] for the same reason (ADR-0070 §2.2).
+//!
+//! # Rules
+//!
+//! 1. A port list names the session's own constants, by reference. It never
+//!    repeats a control or a key.
+//! 2. A family's tests plug in each device and call [`check_ports`], so that
+//!    the list and the session cannot drift apart.
+//! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
+//!    page then shows its declared controls.
+//! 4. A family with save media calls [`check_saves`] on its list in a test.
+
+use std::{collections::BTreeSet, ptr};
+
+use top_content::Family;
+use top_host_api::{
+    DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl,
+    saves::{SaveForm, SaveOwner},
+};
+
+use crate::save_names;
+
+mod channelf;
+mod intv;
+mod vb;
+
+/// The families that answer here. The others keep the mapping page they have.
+pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Channelf, &channelf::Channelf),
+    (Family::Intellivision, &intv::Intellivision),
+    (Family::VirtualBoy, &vb::VirtualBoy),
+];
+
+pub trait FamilyRuntime: Sync {
+    /// The devices each port takes, the console's own controls included.
+    fn ports(&self) -> &'static [PortDecl];
+
+    /// Every save medium that its machines can have, one row for each physical
+    /// part. A start answers which of them it has. The first of several rows
+    /// of one role has a file name of its own form, so a new row goes behind.
+    fn saves(&self) -> &'static [SaveDecl] {
+        &[]
+    }
+}
+
+/// One place that takes a device.
+#[derive(Clone, Copy, Debug)]
+pub struct PortDecl {
+    pub path: DevicePath,
+    /// English name: "Controller port 1".
+    pub label: &'static str,
+    /// The devices it takes. The first is there when nothing was chosen.
+    pub devices: &'static [DeviceDecl],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceDecl {
+    /// The id that [`PortSet::set_device`] takes. It is 0 on the console and
+    /// in a socket, where nothing is chosen by id.
+    pub id: u32,
+    /// English name.
+    pub label: &'static str,
+    pub controls: Option<&'static DeviceControls>,
+    pub keys: Option<&'static DeviceKeys>,
+}
+
+/// Ports looked at for one that the list does not have.
+const PORTS: u32 = 8;
+
+/// Whether a port list says what the session answers: the same choice of
+/// devices on each port, and the controls and keys of the ones plugged in now.
+/// A port may be empty; the console always has what the list says.
+///
+/// # Errors
+/// Names the first place where the two differ.
+pub fn check_ports(declared: &[PortDecl], session: &dyn PortSet) -> Result<(), String> {
+    for path in (0..PORTS)
+        .map(DevicePath::port)
+        .chain([DevicePath::CONSOLE])
+    {
+        let there = session.controls(path).is_some()
+            || session.keys(path).is_some()
+            || (path != DevicePath::CONSOLE && !session.devices(path.port).is_empty());
+        if there && !declared.iter().any(|port| port.path == path) {
+            return Err(format!("{path:?} is not in the list"));
+        }
+    }
+    for (place, port) in declared.iter().enumerate() {
+        let path = port.path;
+        if declared[..place].iter().any(|other| other.path == path) {
+            return Err(format!("{path:?} is declared twice"));
+        }
+        // Only a port has ids to ask for. A console or a socket has the one
+        // device that its answers match.
+        let is_port = path.sockets == [0; 3] && path != DevicePath::CONSOLE;
+        if is_port {
+            let offered: BTreeSet<_> = session
+                .devices(path.port)
+                .iter()
+                .map(|device| device.id)
+                .collect();
+            let listed: BTreeSet<_> = port.devices.iter().map(|device| device.id).collect();
+            if offered != listed {
+                return Err(format!(
+                    "{path:?} takes the devices {offered:?}, and the list has {listed:?}"
+                ));
+            }
+        }
+        let id = is_port.then(|| session.device(path.port)).flatten();
+        let (controls, keys) = (session.controls(path), session.keys(path));
+        let fits = |device: &DeviceDecl| {
+            id.is_none_or(|id| id == device.id)
+                && same(device.controls, controls)
+                && same(device.keys, keys)
+        };
+        let empty =
+            path != DevicePath::CONSOLE && id.is_none() && controls.is_none() && keys.is_none();
+        if !empty && !port.devices.iter().any(fits) {
+            return Err(format!(
+                "{path:?} holds device {id:?} with controls {:?} and keys {:?}, which the list does not have",
+                controls.map(|controls| controls.key),
+                keys.map(|keys| keys.key),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a list of save media can stand: every row is sound, and no two rows
+/// can come to one role in a movie or to one file (ADR-0070 S4).
+///
+/// # Errors
+/// Names the first row that cannot stay, and why.
+pub fn check_saves(slug: &str, decls: &[SaveDecl]) -> Result<(), String> {
+    if !decls.is_empty() && !save_names::is_slug(slug) {
+        return Err(format!(
+            "{slug:?} cannot start the name of a save: it has 1 to 12 of a-z and 0-9, a letter among them, and no older family uses it"
+        ));
+    }
+    if decls.len() > usize::from(u8::MAX) + 1 {
+        return Err("a list has at most 256 rows".into());
+    }
+    for (place, decl) in decls.iter().enumerate() {
+        let (key, before) = (decl.key, &decls[..place]);
+        decl.validate()
+            .map_err(|error| format!("{key:?}: {error:?}"))?;
+        if before.iter().any(|other| other.key == key) {
+            return Err(format!("{key:?} is declared twice"));
+        }
+        // "a" of the console "b-c" and "a-b" of the console "c" are one name.
+        let begins = |long: &SaveDecl, short: &SaveDecl| {
+            short.owner == SaveOwner::Console
+                && !matches!(long.owner, SaveOwner::Content { .. })
+                && long
+                    .key
+                    .strip_prefix(short.key)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        };
+        if let Some(other) = before
+            .iter()
+            .find(|other| begins(decl, other) || begins(other, decl))
+        {
+            return Err(format!(
+                "{key:?} and {:?} can come to one file name",
+                other.key
+            ));
+        }
+        let SaveOwner::Content { role } = decl.owner else {
+            continue;
+        };
+        let raw = decl.form == SaveForm::Raw;
+        let earlier = |role: &'static str| {
+            before.iter().find(|other| {
+                other.owner == SaveOwner::Content { role } && (other.form == SaveForm::Raw) == raw
+            })
+        };
+        let kind = save_names::kind(role);
+        if earlier(role).is_some() && (!raw || kind != role) {
+            return Err(format!(
+                "{key:?}: {role:?} has a row before it, and there is no name for a second one"
+            ));
+        }
+        // One medium has one file in both places (N2), so the rows say the same.
+        if kind != role {
+            let first = earlier(kind)
+                .ok_or_else(|| format!("{key:?}: {kind:?} has no such row before {role:?}"))?;
+            let same = SaveDecl {
+                key,
+                label: decl.label,
+                owner: decl.owner,
+                ..*first
+            };
+            if same != *decl {
+                return Err(format!(
+                    "{key:?} differs from {:?}, the same medium in the first place",
+                    first.key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same declaration, by content: a constant may have two addresses.
+fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => ptr::eq(one, other) || one == other,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use top_host_api::{
+        ControlError, PortDevice,
+        saves::{ClockPart, FirstImage, SaveSize},
+    };
+
+    use super::*;
+
+    const PAD: DeviceControls = DeviceControls {
+        key: "pad",
+        controls: &[],
+        motors: &[],
+    };
+    const CASE: DeviceControls = DeviceControls { key: "case", ..PAD };
+    const WHEEL: DeviceControls = DeviceControls {
+        key: "wheel",
+        ..PAD
+    };
+
+    const fn device(id: u32, controls: &'static DeviceControls) -> DeviceDecl {
+        DeviceDecl {
+            id,
+            label: controls.key,
+            controls: Some(controls),
+            keys: None,
+        }
+    }
+
+    const LIST: &[PortDecl] = &[
+        PortDecl {
+            path: DevicePath::CONSOLE,
+            label: "Console",
+            devices: &[device(0, &CASE)],
+        },
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "Port 1",
+            devices: &[device(1, &PAD), device(2, &WHEEL)],
+        },
+    ];
+
+    struct Session {
+        id: Option<u32>,
+        port: Option<&'static DeviceControls>,
+        case: Option<&'static DeviceControls>,
+        offers: Vec<PortDevice>,
+    }
+
+    impl Session {
+        fn with(id: Option<u32>, port: Option<&'static DeviceControls>) -> Self {
+            Self {
+                id,
+                port,
+                case: Some(&CASE),
+                offers: offers(&[1, 2]),
+            }
+        }
+    }
+
+    fn offers(ids: &[u32]) -> Vec<PortDevice> {
+        ids.iter()
+            .map(|&id| PortDevice {
+                id,
+                label: String::new(),
+            })
+            .collect()
+    }
+
+    impl PortSet for Session {
+        fn devices(&self, port: u32) -> &[PortDevice] {
+            if port == 0 { &self.offers } else { &[] }
+        }
+        fn device(&self, port: u32) -> Option<u32> {
+            // A console port is no port: it must not be asked for.
+            assert_eq!(port, 0);
+            self.id
+        }
+        fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+            Err(ControlError::Unsupported)
+        }
+        fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+            match path {
+                DevicePath::CONSOLE => self.case,
+                _ => self.port.filter(|_| path.port == 0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_matches_the_session_with_each_device() {
+        for (id, port, fits) in [
+            (Some(1), Some(&PAD), true),
+            (Some(2), Some(&WHEEL), true),
+            (None, None, true),
+            (Some(1), Some(&WHEEL), false),
+            (Some(3), Some(&PAD), false),
+            (Some(1), None, false),
+        ] {
+            let result = check_ports(LIST, &Session::with(id, port));
+            assert_eq!(result.is_ok(), fits, "{id:?}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_with_too_much_or_too_little_is_refused() {
+        let session = Session::with(Some(1), Some(&PAD));
+        for (list, why) in [
+            (vec![LIST[0], LIST[1], LIST[1]], "twice"),
+            (vec![LIST[0]], "not in the list"),
+            (vec![LIST[1]], "not in the list"),
+        ] {
+            let error = check_ports(&list, &session).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        for ids in [&[1][..], &[1, 2, 3], &[]] {
+            let session = Session {
+                offers: offers(ids),
+                ..Session::with(Some(1), Some(&PAD))
+            };
+            let error = check_ports(LIST, &session).unwrap_err();
+            assert!(error.contains("takes the devices"), "{error}");
+        }
+        // Nobody unplugs a console.
+        let bare = Session {
+            case: None,
+            ..Session::with(None, None)
+        };
+        assert!(check_ports(LIST, &bare).is_err());
+    }
+
+    const CASE_MEMORY: SaveDecl = SaveDecl {
+        key: "flash",
+        label: "Console memory",
+        owner: SaveOwner::Console,
+        size: SaveSize::Fixed(0x2000),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "bin",
+        first: FirstImage::Fill(0),
+    };
+
+    const fn row(key: &'static str, owner: SaveOwner, form: SaveForm) -> SaveDecl {
+        SaveDecl {
+            key,
+            owner,
+            form,
+            ..CASE_MEMORY
+        }
+    }
+
+    const fn cartridge(key: &'static str, role: &'static str, form: SaveForm) -> SaveDecl {
+        row(key, SaveOwner::Content { role }, form)
+    }
+
+    #[test]
+    fn a_save_list_with_every_owner_stands() {
+        use SaveForm::{Family, Raw};
+        let list = [
+            CASE_MEMORY,
+            row("card", SaveOwner::Unit, Raw),
+            row("card-large", SaveOwner::Unit, Raw),
+            cartridge("cartridge", "cartridge", Raw),
+            cartridge("eeprom", "cartridge", Raw),
+            cartridge("program", "cartridge", Family),
+            cartridge("second", "cartridge.2", Raw),
+            cartridge("floppy", "floppy", Family),
+            cartridge("second-floppy", "floppy.2", Family),
+        ];
+        assert_eq!(check_saves("vb", &list), Ok(()));
+        // A family without saves can have any slug.
+        assert_eq!(check_saves("snes", &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_save_list_that_can_lose_a_file_is_refused() {
+        use SaveForm::{Family, Raw};
+        let refused = |slug, list: &[SaveDecl], part: &str| {
+            let error = check_saves(slug, list).unwrap_err();
+            assert!(error.contains(part), "{error}");
+        };
+        let console = |key| row(key, SaveOwner::Console, Raw);
+        refused("snes", &[CASE_MEMORY], "older family");
+        refused("vb", &[console("")], "Key");
+        refused("vb", &[CASE_MEMORY, CASE_MEMORY], "twice");
+        refused("vb", &[console("a"), console("a-b")], "one file name");
+        refused("vb", &[console("a-b"), console("a")], "one file name");
+        refused(
+            "vb",
+            &[
+                cartridge("one", "floppy", Family),
+                cartridge("two", "floppy", Family),
+            ],
+            "no name for a second",
+        );
+        let first = cartridge("one", "cartridge", Raw);
+        let second = cartridge("two", "cartridge.2", Raw);
+        refused(
+            "vb",
+            &[first, second, cartridge("three", "cartridge.2", Raw)],
+            "no name for a second",
+        );
+        refused("vb", &[second], "has no such row before");
+        let floppy = cartridge("three", "floppy", Family);
+        let drive = cartridge("four", "floppy.2", SaveForm::Sectors(512));
+        refused("vb", &[floppy, drive], "differs from");
+        for other in [
+            SaveDecl {
+                extension: "sav",
+                ..second
+            },
+            SaveDecl {
+                size: SaveSize::Fixed(0x4000),
+                ..second
+            },
+            SaveDecl {
+                clock: ClockPart::Beside,
+                ..second
+            },
+        ] {
+            refused("vb", &[first, other], "differs from");
+        }
+    }
+}

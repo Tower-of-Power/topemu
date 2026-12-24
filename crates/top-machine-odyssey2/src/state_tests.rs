@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_i8244::CHARACTER_ROM_LEN;
 
 use super::*;
-use crate::{Key, stick};
+use crate::{Key, VoiceModule, stick};
 
 fn machine(model: Model, cartridge: Option<Cartridge>, fill: u8) -> Machine {
     let characters = CharacterRom([fill; CHARACTER_ROM_LEN]);
@@ -14,6 +14,18 @@ fn machine(model: Model, cartridge: Option<Cartridge>, fill: u8) -> Machine {
 
 fn latched() -> Cartridge {
     Cartridge::new(Board::Latched, vec![0; 0x2000]).unwrap()
+}
+
+fn with_voice(cartridge: Option<Cartridge>, fill: u8) -> Machine {
+    let characters = CharacterRom([0; CHARACTER_ROM_LEN]);
+    let port = CartridgePort {
+        voice: Some(VoiceModule {
+            internal: Box::new([fill; 0x800]),
+            rom: Box::new([0; 0x4000]),
+        }),
+        cartridge,
+    };
+    Machine::new(Model::Odyssey2, Box::new([0; 1024]), characters, port)
 }
 
 #[test]
@@ -55,6 +67,22 @@ fn every_instance_is_registered_in_path_order() {
             ([5, 0, 0, 0], *b"O2AU"),
         ]
     );
+    seen.0.clear();
+    let scalars = with_voice(None, 0).scalars();
+    Machine::visit(&mut { scalars }, &mut seen).unwrap();
+    assert_eq!(
+        seen.0[3..],
+        [
+            ([3, 1, 0, 0], *b"O2VO"),
+            ([3, 1, 1, 0], *b"S256"),
+            ([3, 1, 2, 0], *b"O2SL"),
+            ([4, 0, 0, 0], *b"O2CN"),
+            ([5, 0, 0, 0], *b"O2AU"),
+        ]
+    );
+    let mut hashed = Vec::new();
+    Machine::scalar_instances(&scalars, |path, tag, _| hashed.push((path, tag)));
+    assert_eq!(hashed, seen.0);
 }
 
 #[test]
@@ -71,6 +99,10 @@ fn the_launch_is_part_of_the_identity() {
         machine(Model::Odyssey2, Some(latched()), 0),
         // The same dump on another board.
         machine(Model::Odyssey2, standard, 0),
+        // The same console with The Voice, and with another ROM in it.
+        with_voice(None, 0),
+        with_voice(None, 1),
+        with_voice(Some(latched()), 0),
     ]
     .map(fingerprint);
     for (index, other) in others.iter().enumerate() {
@@ -112,6 +144,19 @@ fn an_impossible_state_is_refused() {
     let mut scalars = banked.scalars();
     scalars.slot.bank_latch = 0xff;
     assert_eq!(Machine::validate(&scalars, &banked.params), Ok(()));
+}
+
+#[test]
+fn a_state_with_another_slot_module_is_refused() {
+    let bare = machine(Model::Odyssey2, None, 0);
+    let voice = with_voice(Some(latched()), 0).scalars().voice;
+    refused(&bare, |s| s.voice = voice);
+    let fitted = with_voice(Some(latched()), 0);
+    refused(&fitted, |s| s.voice = None);
+    // The module's level is part of the held output, and the write to the
+    // cartridge's latch does not get through.
+    refused(&fitted, |s| s.voice.as_mut().unwrap().module.level = 1);
+    refused(&fitted, |s| s.slot.bank_latch = 1);
 }
 
 #[test]

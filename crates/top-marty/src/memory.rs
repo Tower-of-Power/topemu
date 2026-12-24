@@ -5,13 +5,18 @@
 //! and the firmware. Video memory, wave memory, the IC card and the FM-R
 //! registers belong to other devices: their cycles go out through [`Windows`].
 //!
+//! The memories start with the fill of [`PowerOn`], ADR-0003 section 9: main
+//! memory by pages (ADR-0071), the others byte by byte. No source says what the
+//! battery-backed ones hold without a battery.
+//!
 //! Processor and DMA cycles use the same two methods, so both obey the same
 //! map and the same protections. A word cycle has an even address, as on the
 //! 16-bit data bus; a byte is in the low half of the value.
 
 use alloc::boxed::Box;
 
-use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful, ordered_blocks};
+use top_state::file::PowerOn;
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
 use crate::firmware::Part;
 use crate::glyph::Glyph;
@@ -22,8 +27,8 @@ use crate::map::{
 
 const MAIN: MemId = id(1);
 const SPRITE: MemId = id(2);
-const SETTINGS: MemId = id(3);
-const BACKUP: MemId = id(4);
+const SETTINGS: MemId = battery(1);
+const BACKUP: MemId = battery(2);
 
 /// Main memory bytes that hold the non-maskable interrupt vector.
 const NMI_VECTOR: core::ops::RangeInclusive<u32> = 0x08..=0x0b;
@@ -36,6 +41,15 @@ const FONT_8X16: u32 = 0x3_d800;
 
 const fn id(key: u8) -> MemId {
     MemId { path: [0; 4], key }
+}
+
+/// The battery-backed memories are a unit of their own in a state (ADR-0055,
+/// section 3).
+const fn battery(key: u8) -> MemId {
+    MemId {
+        path: [13, 0, 0, 0],
+        key,
+    }
 }
 
 /// Memory-mapped devices outside [`Memory`].
@@ -86,6 +100,33 @@ impl Roms {
             ],
         })
     }
+
+    /// The images, in the order of [`Part::ALL`].
+    pub fn images(&self) -> impl Iterator<Item = &[u8]> {
+        [&self.system, &self.os, &self.font, &self.dictionary]
+            .into_iter()
+            .chain(&self.extension)
+            .map(|image| &image[..])
+    }
+}
+
+/// Fill a block of hardware memory as at power-on.
+pub fn power_on_fill(block: &mut MemBlock, power: PowerOn) {
+    const BLOCK: u8 = 1;
+    /// From this size on, the fill goes by pages.
+    const LARGE: usize = 0x10_0000;
+    let MemId { path, key } = block.id();
+    let (key, size) = (key.into(), block.len());
+    let filled = block.update(0, size, |bytes| {
+        for (offset, byte) in (0..).zip(bytes) {
+            *byte = if size >= LARGE {
+                power.page_byte(path, BLOCK, key, offset)
+            } else {
+                power.byte(path, BLOCK, key, offset)
+            };
+        }
+    });
+    debug_assert!(filled);
 }
 
 /// Latches of the board that change what a memory cycle does.
@@ -129,6 +170,24 @@ impl Latches {
         };
         self.font_window = false;
     }
+
+    /// Check a loaded copy.
+    ///
+    /// # Errors
+    /// A latch has a bit that its register does not store.
+    pub fn validate(&self) -> Result<(), StateError> {
+        let Switches {
+            dictionary_bank,
+            backup_protect,
+            ..
+        } = self.switches;
+        self.glyph.validate()?;
+        if dictionary_bank & !0x0f == 0 && backup_protect & !0x0e == 0 {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
 }
 
 /// The memories, their latches and the firmware.
@@ -143,10 +202,14 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Zero-filled memories, latches as after reset.
+    /// Memories and latches at power-on.
     #[must_use]
-    pub fn new(roms: Roms) -> Self {
-        let block = |id, class, size: u32| MemBlock::new(id, class, size as usize);
+    pub fn new(roms: Roms, power: PowerOn) -> Self {
+        let block = |id, class, size: u32| {
+            let mut block = MemBlock::new(id, class, size as usize);
+            power_on_fill(&mut block, power);
+            block
+        };
         Self {
             main: block(MAIN, MemClass::Volatile, MAIN_RAM_SIZE),
             sprite: block(SPRITE, MemClass::Volatile, SPRITE_RAM_SIZE),
@@ -155,6 +218,34 @@ impl Memory {
             roms,
             latches: Latches::POWER_ON,
         }
+    }
+
+    /// The firmware.
+    #[must_use]
+    pub const fn roms(&self) -> &Roms {
+        &self.roms
+    }
+
+    /// Main and sprite memory, for a state.
+    #[must_use]
+    pub const fn volatile(&self) -> [&MemBlock; 2] {
+        [&self.main, &self.sprite]
+    }
+
+    /// The same, to fill them.
+    pub const fn volatile_mut(&mut self) -> [&mut MemBlock; 2] {
+        [&mut self.main, &mut self.sprite]
+    }
+
+    /// The battery-backed memories, settings and backup, for a state.
+    #[must_use]
+    pub const fn battery_backed(&self) -> [&MemBlock; 2] {
+        [&self.settings, &self.backup]
+    }
+
+    /// The same, to fill them.
+    pub const fn battery_backed_mut(&mut self) -> [&mut MemBlock; 2] {
+        [&mut self.settings, &mut self.backup]
     }
 
     /// Sprite memory, for the sprite engine and the text layer.
@@ -350,41 +441,6 @@ impl Memory {
         };
         debug_assert!(stored);
     }
-}
-
-impl Stateful for Memory {
-    type Scalars = Latches;
-    type Config = ();
-    const CHUNK: [u8; 4] = *b"MTMM";
-    const VERSION: u16 = 1;
-
-    fn config(&self) -> &Self::Config {
-        &()
-    }
-
-    fn save_scalars(&self, out: &mut Self::Scalars) {
-        *out = self.latches;
-    }
-
-    fn load_scalars(&mut self, source: &Self::Scalars) {
-        self.latches = *source;
-    }
-
-    fn validate(state: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
-        let Switches {
-            dictionary_bank,
-            backup_protect,
-            ..
-        } = state.switches;
-        state.glyph.validate()?;
-        if dictionary_bank & !0x0f == 0 && backup_protect & !0x0e == 0 {
-            Ok(())
-        } else {
-            Err(StateError::InvalidScalar)
-        }
-    }
-
-    ordered_blocks!(main => MAIN, sprite => SPRITE, settings => SETTINGS, backup => BACKUP);
 }
 
 #[cfg(test)]

@@ -379,3 +379,24 @@ fn a_savestate_at_any_step_continues_with_the_same_result() {
         assert_eq!(bus.data, expected_bus.data, "cut at {cut}");
     }
 }
+
+#[test]
+fn only_a_transfer_between_the_outer_buses_leaves_the_processor_bus() {
+    let on_cpu_bus = |read: u32, write: u32, mode: u32| {
+        let mut scu = Scu::new(Config { version: 0 });
+        assert!(!scu.dma_active() && !scu.dma_on_cpu_bus());
+        scu.write(reg::DNR, read);
+        scu.write(reg::DNW, write);
+        scu.write(reg::DNC, 8);
+        scu.write(reg::DNMD, mode);
+        scu.write(reg::DNEN, 0x101);
+        assert!(scu.dma_active());
+        scu.dma_on_cpu_bus()
+    };
+    assert!(on_cpu_bus(WORK_RAM, B_BUS, 7));
+    assert!(on_cpu_bus(A_BUS, WORK_RAM, 7));
+    assert!(!on_cpu_bus(A_BUS, B_BUS, 7));
+    // An indirect level first reads its table, at the write address.
+    assert!(on_cpu_bus(0, WORK_RAM, 7 | 1 << 24));
+    assert!(!on_cpu_bus(0, A_BUS, 7 | 1 << 24));
+}

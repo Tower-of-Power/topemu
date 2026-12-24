@@ -24,9 +24,7 @@
 //!   traits, the time domain for 12 288 000 Hz, the state file), which needs
 //!   the numbers the architecture guardian assigns at integration;
 //! - the other end of the serial cable, and the KARNAK ports, which read as
-//!   open bus;
-//! - the firmware-free start (plan decision D6): without a boot ROM the
-//!   processor is left at its reset state.
+//!   open bus.
 //!
 //! ## Behaviour and quirks
 //!
@@ -46,10 +44,14 @@
 //!    the DMA registers read zero in mono mode. Memory
 //!    with nothing behind it reads [`board::OPEN_MEMORY_VALUE`].
 //!    `single-source (Mesen2)` (U-4376).
-//! 4. **Wait states.** One clock is added for a cartridge ROM access when
-//!    port `0xA0` bit 3 is set, and for a save RAM access on the mono chip or
-//!    when port `0x60` bit 1 is set. `inferred` from the access-time column
-//!    of the memory map.
+//! 4. **Wait states and bus widths.** One clock is added for a cartridge ROM
+//!    access when port `0xA0` bit 3 is set, for a save RAM access on the mono
+//!    chip or when port `0x60` bit 1 is set, and for a cartridge port when port
+//!    `0x60` bit 3 is set. `inferred` from the access-time column of the memory
+//!    map. A word on an 8-bit bus is two accesses, each with its wait state:
+//!    the save RAM, the cartridge ports, and the ROM when port `0xA0` bit 2 is
+//!    clear. `single-source (Mesen2)`. Instruction fetches follow the same
+//!    rules.
 //! 5. **Picture.** A line is composed at clock 224 from registers latched
 //!    when it started, and shown dot by dot during the next line;
 //!    `top_wswan::video::beam` has the schedule. The picture and the sprite
@@ -90,6 +92,8 @@
 //!     bus. The clock and the flash follow the processor step by step; the
 //!     cartridge interrupt changes at the end of a step. The footer cannot
 //!     name the flash, so [`Cartridge::fit_flash`] asks for it.
+//! 11. **Start.** With a boot ROM image the processor starts in it. Without
+//!     one the machine is in the state the boot ROM leaves ([`boot`]).
 //!
 //! ## Known unknowns
 //!
@@ -102,6 +106,7 @@
 //! - U-4380: cartridge pins at power-on.
 //! - U-4381: divider and interrupt details of the clock.
 //! - U-4382: details of the flash.
+//! - U-4383: the rest of the state the boot ROM leaves.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -113,6 +118,7 @@
 extern crate alloc;
 
 pub mod board;
+pub mod boot;
 pub mod cartridge;
 mod machine;
 

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0047 — Magnavox Odyssey (1972) family
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation; §9 added 2026-12-24
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/odyssey/plan.md), [hardware inventory](../research/odyssey/README.md), [card behaviour](../research/odyssey/cards.md), the specifications in `crates/top-odyssey`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0005](0005-presentation-enhancement-integrity.md) §2.1, [ADR-0031](0031-wide-timebase-and-video-spans.md), [ADR-0045](0045-colecovision-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md) §§6–7, #3092, epic #2854
@@ -179,6 +179,57 @@ A board run without a characterised table is refused.
 - a sound output: the console has none
 - a Play profile, unless the speed census asks for one
 
+### 9. The session and its controls (added 2026-12-24, ticket T10)
+
+The controls are declared through [ADR-0065](0065-controls-pointers-and-vibration.md)
+and take only `Device` events. The console has no soft reset, so a session
+accepts only the power switch.
+
+| Path | Device key | Control | Kind | Hint |
+| --- | --- | --- | --- | --- |
+| `port(0)`, `port(1)` | `odyssey-control` | `reset` | action, bit 0, not latching | pad button 0 |
+| | | `horizontal` | absolute, slot 0 | stick 0, X |
+| | | `vertical` | absolute, slot 1 | stick 0, Y |
+| | | `english` | absolute, slot 2 | stick 1, Y |
+| `CONSOLE` | `odyssey-console` | `speed` | absolute, slot 0 | knob |
+| | | `center` | absolute, slot 1 | knob |
+
+- Every absolute control goes from 0 to 65,535 and stays where it is left.
+  Position 0 is the left edge, the top edge, the low end of the ENGLISH
+  voltage, the fastest ball and the leftmost wall.
+- These are the values that `ODPU` and `ODPN` already hold. A session reads back
+  exactly what the last event pushed, before and after a saved state. No chunk
+  version, epoch or lock row changes.
+- An event acts at the present cut. The line rule of §5 applies to it.
+- Power off and on keeps every knob and button where it is.
+- The rifle is not declared yet, so a session refuses a console that has it. Its
+  row in ADR-0065 §12 stays reserved for ticket T13.
+- **Picture, version 1.** The levels of §6 become black, `#404040` and white. The
+  grey is a choice (U-4250). The picture is 640 by 240 dots at 4:3. A dot is
+  13 ticks and takes the level at its centre. The first dot starts 1,360 ticks
+  into the line and the first row is line 14. That holds the whole travel of the
+  position knobs. None of this is machine state or part of the digest.
+- **Options.** `odyssey_run` (`blak-2`, `blak-1`, `bk12`) and `odyssey_vertical`
+  (`locked`, `free`), the first value being the default. Both are configuration
+  and need a new start. The card is content (ADR-0066 §3.1).
+- **Going back** (ticket T18). The history is the one that every native session
+  uses. It keeps field edges with their pictures. A state load and the power
+  switch start a new history.
+- **Movies** use the container of [ADR-0042](0042-movie-container.md) and nothing
+  of their own. The seat has one console, `odyssey`, with the profile `exact`:
+
+  | Part | Content |
+  | --- | --- |
+  | `media` | `card`, scheme 2, the digest of ADR-0066 §3.1, 64; no row for an empty slot |
+  | `boot` `card_links` | the 64 bytes of the canonical links, since no player has a file of them |
+  | `boot` `power` | the fill profile as one byte, then the seed as a big-endian `u64` |
+  | `entries` | the two options |
+
+  A movie therefore starts without any file. The power switch is in the log as a
+  `Reset` event. It puts the time back to zero, and going back does not cross it.
+- **Steps.** "Step line" evaluates one line and stops where it ends. "Step
+  field" stops at the next vertical edge.
+
 ## Consequences
 
 - One value is appended to the video `SourceId`. No `DomainId` is added.
@@ -224,11 +275,18 @@ A board run without a characterised table is refused.
    code 1 appear.
 8. The rows of `schemas/odyssey.lock` match the layouts in the code.
 9. The desktop's processor views open on this machine and say that it has none.
+   Its memory window says that the machine has no memory.
+10. The ends of each control's range and values between them read back as pushed,
+    before and after a saved state.
+11. Every kept field comes back with its state and picture. A movie with turned
+    knobs, with a step back and with a power cycle replays to the same state on
+    the console that its own manifest builds.
 
 ## Unverified and open questions
 
 - §§3–6 are in code since tickets T9 and T5 (`top-machine-odyssey`), with tests.
-  The session profile that gives a level its brightness is not.
+  §9 is in `top_session::odyssey`, and the row of a movie in
+  `top_runtime::launch::odyssey`.
 - Nothing in the model has been compared with a real console.
 - Hardware questions: [U-4241](../unknowns/U-4241-odyssey-sync-pulse-shape.md),
   [U-4243](../unknowns/U-4243-odyssey-vertical-lock.md),

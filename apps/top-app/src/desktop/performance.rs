@@ -27,6 +27,8 @@ enum System {
     Atari8Bit,
     Gamecom,
     Intellivision,
+    VirtualBoy,
+    Channelf,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -41,9 +43,48 @@ enum System {
     Odyssey2,
 }
 
+/// The `system` of a performance recording. Tools read it from saved files.
+pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
+    match (family, disc) {
+        (Family::MegaDrive, true) => "mcd",
+        (Family::S32x, _) => "32x",
+        (Family::MegaDrive, false) => "md",
+        (Family::MasterSystem, _) => "sms",
+        (Family::GameGear, _) => "gg",
+        (Family::Sg1000, _) => "sg1000",
+        (Family::Sc3000, _) => "sc3000",
+        (Family::Atari2600, _) => "a26",
+        (Family::NeoGeoCd, _) => "ngcd",
+        (Family::NeoGeoPocket, _) => "ngp",
+        (Family::NeoGeoPocketColor, _) => "ngpc",
+        (Family::NeoGeo, _) => "neogeo",
+        (Family::GameBoy, _) => "gb",
+        (Family::GameBoyColor, _) => "gbc",
+        (Family::GameBoyAdvance, _) => "gba",
+        (Family::Atari7800, _) => "a78",
+        (Family::Snes, _) => "snes",
+        (Family::Nes, _) => "nes",
+        (Family::Fds, _) => "fds",
+        (Family::Lynx, _) => "lynx",
+        (Family::Odyssey2, _) => "odyssey2",
+        (Family::PcEngine, _) => "pce",
+        (Family::SuperGrafx, _) => "sgx",
+        (Family::Atari5200, _) => "a52",
+        (Family::Atari8Bit, _) => "a8",
+        (Family::Gamecom, _) => "gamecom",
+        (Family::Intellivision, _) => "intv",
+        (Family::VirtualBoy, _) => "vb",
+        (Family::Channelf, _) => "channelf",
+        (Family::Jaguar, _) => "jag",
+    }
+}
+
 impl System {
     fn for_game(game: &super::Running, status: &Status) -> Self {
-        if status.cut.domain == top_host_api::Time::pcfx(0).domain {
+        // The Virtual Boy counts in the time domain of the PC-FX (ADR-0046).
+        if game.family == Family::VirtualBoy {
+            Self::VirtualBoy
+        } else if status.cut.domain == top_host_api::Time::pcfx(0).domain {
             Self::Pcfx
         } else if crate::launch::tdo::game_key(&game.key) {
             Self::Tdo
@@ -67,6 +108,8 @@ impl System {
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Gamecom => Self::Gamecom,
                 Family::Intellivision => Self::Intellivision,
+                Family::VirtualBoy => Self::VirtualBoy,
+                Family::Channelf => Self::Channelf,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -123,6 +166,8 @@ impl System {
                 | Self::Gamecom
                 | Self::Odyssey2
                 | Self::Intellivision
+                | Self::VirtualBoy
+                | Self::Channelf
         ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
@@ -644,36 +689,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         } else if matches!(system, System::Tdo) {
             "tdo"
         } else {
-            match (game.family, game.cd.is_some()) {
-                (Family::MegaDrive, true) => "mcd",
-                (Family::S32x, _) => "32x",
-                (Family::MegaDrive, false) => "md",
-                (Family::MasterSystem, _) => "sms",
-                (Family::GameGear, _) => "gg",
-                (Family::Sg1000, _) => "sg1000",
-                (Family::Sc3000, _) => "sc3000",
-                (Family::Atari2600, _) => "a26",
-                (Family::NeoGeoCd, _) => "ngcd",
-                (Family::NeoGeoPocket, _) => "ngp",
-                (Family::NeoGeoPocketColor, _) => "ngpc",
-                (Family::NeoGeo, _) => "neogeo",
-                (Family::GameBoy, _) => "gb",
-                (Family::GameBoyColor, _) => "gbc",
-                (Family::GameBoyAdvance, _) => "gba",
-                (Family::Atari7800, _) => "a78",
-                (Family::Snes, _) => "snes",
-                (Family::Nes, _) => "nes",
-                (Family::Fds, _) => "fds",
-                (Family::Lynx, _) => "lynx",
-                (Family::Odyssey2, _) => "odyssey2",
-                (Family::PcEngine, _) => "pce",
-                (Family::SuperGrafx, _) => "sgx",
-                (Family::Atari5200, _) => "a52",
-                (Family::Atari8Bit, _) => "a8",
-                (Family::Gamecom, _) => "gamecom",
-                (Family::Intellivision, _) => "intv",
-                (Family::Jaguar, _) => "jag",
-            }
+            recording_id(game.family, game.cd.is_some())
         };
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

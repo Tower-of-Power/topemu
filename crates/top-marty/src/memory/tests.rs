@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 
-use core::num::NonZeroU64;
-
-use top_state::{
-    Form, MachineIdentity, Scratch, Synced, decode as load, encode as save, size_bound,
-};
+use top_state::file::FillProfile;
 
 use super::*;
 
@@ -41,7 +37,11 @@ pub(crate) fn memory() -> Memory {
     let Ok(roms) = Roms::new(|part| images.get(part as usize).map(Vec::as_slice)) else {
         panic!("every part is present");
     };
-    Memory::new(roms)
+    let power = PowerOn {
+        seed: 0,
+        profile: FillProfile::Zeros,
+    };
+    Memory::new(roms, power)
 }
 
 /// The font port at a row of a character.
@@ -452,68 +452,33 @@ fn state_refuses_latch_bits_that_do_not_exist() {
     let mut latches = Latches::POWER_ON;
     latches.switches.dictionary_bank = 0x0f;
     latches.switches.backup_protect = 0x0e;
-    assert!(Memory::validate(&latches, &()).is_ok());
+    assert!(latches.validate().is_ok());
     latches.switches.dictionary_bank = 0x10;
-    assert!(Memory::validate(&latches, &()).is_err());
+    assert!(latches.validate().is_err());
     latches.switches.dictionary_bank = 0;
     latches.switches.backup_protect = 1;
-    assert!(Memory::validate(&latches, &()).is_err());
+    assert!(latches.validate().is_err());
 }
 
 #[test]
-fn state_round_trip_keeps_every_memory_and_latch() {
-    let identity = MachineIdentity {
-        fingerprint: [7; 16],
-        behaviour_epoch: 1,
-        tables: 0,
-        continuations: &[],
-        host_event_capacity: 0,
+fn memories_start_with_the_fill_of_power_on() {
+    let zeros = vec![0; 0x20_0000];
+    let Ok(roms) = Roms::new(|part| Some(&zeros[..part.size()])) else {
+        panic!("every part is present");
     };
-    let bind = |memory, instance| {
-        let Some(instance) = NonZeroU64::new(instance) else {
-            panic!("instances start at one");
-        };
-        let Ok(machine) = Synced::new(memory, instance, &identity) else {
-            panic!("the layout is valid");
-        };
-        machine
-    };
-    let ends = [0x1f_ffff, 0xc1_ffff, 0xf4_1fff, 0xf4_7fff];
-    let latches = Latches {
-        switches: Switches {
-            main_ram: true,
-            boot_ram: true,
-            dictionary: true,
-            dictionary_bank: 9,
-            backup_protect: 4,
-        },
-        protect_vector: true,
-        font_window: true,
-        text_written: true,
-        glyph: glyph(0x3441, 5),
-    };
-    let mut source = memory();
-    for (i, address) in ends.into_iter().enumerate() {
-        write(&mut source, address, i as u8 + 1);
+    let power = PowerOn::default();
+    let memory = Memory::new(roms, power);
+    let byte = |path, key, offset| power.byte(path, 1, key, offset);
+    let battery = [13, 0, 0, 0];
+    // The first 64 bytes of each page of main memory are those of the plain
+    // fill, and go on through the page.
+    for (address, expected) in [
+        (0x1f_f03f, byte([0; 4], 1, 0x1f_f03f)),
+        (0x1f_ffff, byte([0; 4], 1, 0x1f_f03f)),
+        (0xc1_ffff, byte([0; 4], 2, 0x1_ffff)),
+        (0xf4_1fff, byte(battery, 1, 0x1fff)),
+        (0xf4_7fff, byte(battery, 2, 0x5fff)),
+    ] {
+        assert_eq!(read(&memory, address), expected, "{address:06x}");
     }
-    source.latches = latches;
-    let mut source = bind(source, 1);
-    let mut image = vec![0; size_bound(&source)];
-    let mut scratch = Scratch::new(Latches::POWER_ON);
-    assert!(save(&source, Form::Positional, &mut image, &mut scratch).is_ok());
-
-    let mut target = bind(memory(), 2);
-    assert!(load(&mut target, Form::Positional, &image, &mut scratch).is_ok());
-    assert_eq!(target.sys.latches, latches);
-    for (i, address) in ends.into_iter().enumerate() {
-        assert_eq!(read(&target.sys, address), i as u8 + 1, "{address:06x}");
-    }
-
-    // A refused state changes nothing.
-    source.sys.latches.switches.dictionary_bank = 0x10;
-    write(&mut source.sys, 0x1f_ffff, 0x99);
-    assert!(save(&source, Form::Positional, &mut image, &mut scratch).is_ok());
-    assert!(load(&mut target, Form::Positional, &image, &mut scratch).is_err());
-    assert_eq!(target.sys.latches, latches);
-    assert_eq!(read(&target.sys, 0x1f_ffff), 1);
 }

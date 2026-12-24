@@ -57,6 +57,8 @@ impl Player {
         let (runtime, frames) = Runtime::spawn_with(clock.clone(), None, options, move |_| {
             Ok(ScriptedPattern {
                 fps,
+                fps_divisor: std::num::NonZeroU64::MIN,
+                samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio: false,
                 pad_events,
@@ -397,6 +399,29 @@ fn a_seat_loads_its_own_state_and_keeps_its_place() {
     // Frame advance of a debugger keeps the machines side by side.
     rig.players[1].command(Command::RunField).unwrap();
     assert_eq!(rig.fields(), [4, 11]);
+}
+
+#[test]
+fn a_seat_answers_a_save_that_can_be_listed_and_loads_it() {
+    let rig = Rig::even();
+    for _ in 0..4 {
+        rig.run(BenchCommand::Step);
+    }
+    let saved = rig.fields();
+    let player = &rig.players[1];
+    let label = "Level 2".into();
+    let Ok(Reply::State(slot)) = player.command(Command::Save { label }) else {
+        panic!("no save of a seat")
+    };
+    let mut directory = top_session::Directory::new(128);
+    let info = top_session::inspect_slot(&slot, &mut directory).unwrap();
+    assert_eq!((info.label, info.field), ("Level 2", saved[1] - 1));
+    for _ in 0..4 {
+        rig.run(BenchCommand::Step);
+    }
+    assert_ne!(rig.fields()[1], saved[1]);
+    player.command(Command::Load(slot)).unwrap();
+    assert_eq!(rig.fields()[1], saved[1]);
 }
 
 /// Keep the bench inside a read of this seat until the sender is used.

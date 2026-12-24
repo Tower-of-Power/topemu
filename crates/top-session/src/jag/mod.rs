@@ -36,6 +36,7 @@ mod debug;
 mod device_debug;
 mod faults;
 mod input;
+mod keys;
 mod metrics;
 mod movie;
 mod options;
@@ -64,6 +65,7 @@ pub const STATE_SAVES: &str = "Jaguar initial save images";
 /// Host presentation option. Use 0, 1 or 2 predicted fields.
 pub const RUN_AHEAD_KEY: &str = "jag_run_ahead";
 
+pub use keys::KEYPAD;
 pub use movie::JagMovie;
 pub use state::JagCheckpoint;
 

@@ -72,3 +72,13 @@
 41593338 1 9f7117b0c6b30549
 # PowerPC 603 with an instruction open between two accesses (ADR-0058 §4).
 50363033 2 3f68fadcb2f905e0
+# SCC68070 profile of top-m68000 (docs/research/cdi/m68000-68070-profile.md).
+53433730 1 686ee6c06b079e5d
+# 80386 with its prefetch queue and translation cache (ADR-0055 §3).
+49333836 1 95a4952b8a287bd2
+# MB87078 electronic volume (ADR-0055 §3).
+4d383738 1 fc94ed2cd2afa5a1
+# OpenGL ES 1.x context, client state and EGL (ADR-0062, M-ZEEBO).
+474c5331 1 5a36611f008cb704
+# SP0256 speech processor (ADR-0048 section 2): The Voice, and the Intellivision's Intellivoice later.
+53323536 1 fa1cc6522f4a09ce

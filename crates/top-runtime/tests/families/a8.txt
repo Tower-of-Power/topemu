@@ -1,0 +1,60 @@
+family a8 "Atari XEGS" frame-cut=1
+firmware a8-basic 8192
+firmware a8-os-16k 16384
+firmware a8-xegs-combined 32768
+firmware a8-xegs-game 8192
+picker a8 "Atari XEGS"
+layout a8_bindings game_a8_bindings ports=2
+default a8_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default a8_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default a8_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default a8_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default a8_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default a8_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default a8_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default a8_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default a8_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default a8_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default a8_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default a8_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default a8_bindings 12 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default a8_bindings 13 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default a8_bindings 14 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default a8_bindings 15 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default a8_bindings 16 {"control":{"Key":12},"port":"Two","button":"Up"}
+default a8_bindings 17 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default a8_bindings 18 {"control":{"Key":14},"port":"Two","button":"Down"}
+default a8_bindings 19 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default a8_bindings 20 {"control":{"Key":13},"port":"Two","button":"Left"}
+default a8_bindings 21 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default a8_bindings 22 {"control":{"Key":15},"port":"Two","button":"Right"}
+default a8_bindings 23 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default a8_bindings 24 {"control":{"Key":17},"port":"Two","button":"B"}
+default a8_bindings 25 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default a8_bindings 26 {"control":{"Key":16},"port":"Two","button":"A"}
+default a8_bindings 27 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default a8_bindings 28 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default a8_bindings 29 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default a8_bindings 30 {"control":{"Key":40},"port":"One","button":"Start"}
+default a8_bindings 31 {"control":{"Key":21},"port":"One","button":"Select"}
+default a8_bindings 32 {"control":{"Key":18},"port":"One","button":"X"}
+mark cart-a8 8208 0:4341525400000001
+detect game.bin auto a8 | plain varied small vectors tmr gba jag jag-program zip | a8 Declaration
+detect game.bin auto a8 | md 32x | refused Ambiguous { first: Atari8Bit, second: MegaDrive }
+detect game.bin auto a8 | sms | refused Ambiguous { first: Atari8Bit, second: MasterSystem }
+detect game.bin auto a8 | gg | refused Ambiguous { first: Atari8Bit, second: GameGear }
+detect game.bin auto a8 | gb | refused Ambiguous { first: Atari8Bit, second: GameBoy }
+detect game.bin auto a8 | gbc | refused Ambiguous { first: Atari8Bit, second: GameBoyColor }
+detect game.bin auto a8 | nes unif | refused Ambiguous { first: Atari8Bit, second: Nes }
+detect game.bin auto a8 | fds quick-disk | refused Ambiguous { first: Atari8Bit, second: Fds }
+detect game.bin auto a8 | lynx bll | refused Ambiguous { first: Atari8Bit, second: Lynx }
+detect game.bin auto a8 | a78 | refused Ambiguous { first: Atari8Bit, second: Atari7800 }
+detect game.bin auto a8 | cart-a52 | refused Ambiguous { first: Atari5200, second: Atari8Bit }
+detect game.bin auto a8 | cart-a8 | a8 Header
+detect game.bin auto a8 | ngp | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocket }
+detect game.bin auto a8 | ngpc | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocketColor }
+detect game.bin auto a8 | gamecom | refused Ambiguous { first: Atari8Bit, second: Gamecom }
+detect game.bin a8 - | plain varied small vectors tmr cart-a8 gba jag jag-program zip | a8 Explicit
+detect game.bin a8 - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 ngp ngpc gamecom | a8 Explicit conflict
+detect game.bin a8 a8 | plain varied small vectors tmr cart-a8 gba jag jag-program zip | a8 Explicit
+detect game.bin a8 a8 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 ngp ngpc gamecom | a8 Explicit conflict

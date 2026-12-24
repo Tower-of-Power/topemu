@@ -16,9 +16,9 @@
 //!
 //! This crate holds the command table with its lengths, the device
 //! identifiers, the frame parser and runner, the two checks of the pak
-//! commands, and the standard controller, the mouse and the cartridge EEPROM
-//! as devices. Paks, the clock and the other devices are plan group JOY
-//! (`docs/research/n64/plan.md`).
+//! commands, and the standard controller, the mouse, the Controller Pak, the
+//! Rumble Pak and the cartridge EEPROM as devices. The clock and the other
+//! devices are plan group JOY (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
 //! 2026-12-24.
@@ -60,8 +60,10 @@
 //!    receive length are error flags the PIF writes: `0x80` for no device,
 //!    `0x40` for a timeout (`doc-verified` \[2]). See [`marker`].
 //! 4. A transfer that does not fit in the RAM is dropped, and parsing ends
-//!    there (`doc-verified` \[2]). Where exactly the space ends, and a length
-//!    byte with only a flag in it, are U-5168.
+//!    there (`doc-verified` \[2]). The command byte at the end is no room for
+//!    a transfer, and a transmit length with only a flag in it is no marker:
+//!    it skips or resets the channel as quirk 3 says (`doc-verified` \[4],
+//!    `joybusCommandParse`).
 //! 5. Commands `0x09` to `0x0D` belong to the voice unit and are not
 //!    documented (U-5181).
 //! 6. The PIF parses a frame when the command byte asks for it, and runs it
@@ -83,7 +85,6 @@
 //! # Known unknowns
 //!
 //! - U-5166: duration of a frame and of each transfer.
-//! - U-5168: edge cases of frame parsing.
 //! - U-5181: voice unit commands.
 //!
 //! # References
@@ -97,6 +98,14 @@
 //!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`:
 //!    `src/joybus/joybus_accessory.c:38-57` (pak check),
 //!    `include/joypad.h:160-230` (button bits).
+//! 4. A disassembly of the PIF firmware with a C model,
+//!    <https://github.com/GenericHeroGuy/pif-sm5-rom>, commit
+//!    `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c`, linked by
+//!    \[2]. Read for behaviour; no code was taken.
+//! 5. N64brew wiki, *Controller Pak*,
+//!    <https://n64brew.dev/wiki/Controller_Pak>. Read 2026-12-24.
+//! 6. N64brew wiki, *Rumble Pak*, <https://n64brew.dev/wiki/Rumble_Pak>. Read
+//!    2026-12-24.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -112,16 +121,18 @@ mod controller;
 mod eeprom;
 mod frame;
 mod mouse;
+mod pak;
 
 pub use check::{NO_PAK_CRC, address_check, address_valid, address_word, data_crc};
 pub use command::{Command, EEPROM_BUSY, clock_status, controller_status, identifier};
 pub use controller::{Controller, Pak, button};
 pub use eeprom::Eeprom;
 pub use frame::{
-    Answer, CHANNELS, FRAME_BYTES, Frame, PIF_RAM_BYTES, Reply, Request, Transfer, marker, parse,
-    run,
+    Answer, CHANNELS, FRAME_BYTES, Frame, NO_TRANSFER, PIF_RAM_BYTES, Reply, Request, marker,
+    parse, run,
 };
 pub use mouse::Mouse;
+pub use pak::{Connector, RumblePak};
 
 /// Bytes in one pak block.
 pub const PAK_BLOCK_BYTES: usize = 32;

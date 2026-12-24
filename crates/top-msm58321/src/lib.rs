@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Fujitsu FM Towns Marty. Not wired into a machine yet.
+//! Fujitsu FM Towns Marty (`top-marty`, module `rtc`).
 //!
 //! ## Overview
 //!
@@ -14,7 +14,8 @@
 //! WRITE. The `BUSY` output pulses low once per second around the moment the
 //! digits count. \[1] p. 7.
 //!
-//! Time arrives only through [`Msm58321::clock`], in crystal cycles. The
+//! Time arrives through [`Msm58321::clock`], in crystal cycles, and through
+//! [`Msm58321::advance`], in seconds for which the console was off. The
 //! session gives the starting date with [`Msm58321::set_time`].
 //!
 //! The chip has no offset adjustment such as a 30-second rounding input; the
@@ -125,7 +126,10 @@
 //!     31 days. `inferred`.
 //! 12. **TEST.** A factory input that counts single digits by pulses. \[1]
 //!     p. 16. The level is recorded and has no effect.
-//! 13. **Not modelled.** Bus setup, hold and access times, and the delays
+//! 13. **Battery.** With the console off the clock goes on, as after a chip
+//!     select goes low: STOP, WRITE and a divider reset end. \[1] pp. 13, 15.
+//!     That the pins are low then is `inferred`; the board decides it.
+//! 14. **Not modelled.** Bus setup, hold and access times, and the delays
 //!     the sheet asks between STOP rising and each write. \[1] pp. 10–12, 19.
 //!
 //! ## Known unknowns
@@ -161,6 +165,7 @@
 mod tests;
 
 use top_state::pod_struct;
+use top_time::civil::Civil;
 
 /// Crystal cycles in one second.
 pub const CYCLES_PER_SECOND: u16 = 0x8000;
@@ -173,6 +178,9 @@ const COUNT: u16 = BUSY_START + 8;
 const PULSE_END: u16 = COUNT + 4;
 /// Divider value at which `BUSY` rises.
 const BUSY_END: u16 = PULSE_END + 2;
+/// Cycles of a new chip until its first count. A date set then stays for a
+/// whole second.
+pub const FIRST_COUNT: u16 = COUNT;
 /// The divider stages a reset leaves running (quirk 7).
 const FREE_STAGES: u16 = 0x3ff;
 /// The divider stage that gives 1024 Hz.
@@ -199,7 +207,14 @@ const CARRY_MINUTE: u8 = 1;
 const CARRY_HOUR: u8 = 2;
 
 /// Number of digit registers, addresses 0 to C.
-const DIGITS: usize = 13;
+pub const DIGITS: usize = 13;
+
+const DAY: u64 = 86_400;
+/// Two-digit years, leap years and days of the week repeat after 700 years.
+/// All four leap selections give 25 leap years in a century.
+const CALENDAR: u64 = 7 * 36_525 * DAY;
+/// Any digits are a date long before this many seconds (quirk 11).
+const SETTLED: u64 = 1000 * DAY;
 
 /// What a latched address selects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -267,6 +282,16 @@ impl Register {
         }
     }
 
+    /// What the register keeps of a value. The 24-hour bit clears PM.
+    const fn stored(self, value: u8) -> u8 {
+        let value = value & self.stored_mask();
+        if matches!(self, Self::Hour10) && value & HOUR10_24H != 0 {
+            value & !HOUR10_PM
+        } else {
+            value
+        }
+    }
+
     /// The bits that belong to the counted digit, without the selectors.
     const fn digit_mask(self) -> u8 {
         match self {
@@ -324,7 +349,7 @@ impl LeapSelect {
 }
 
 /// Levels of the control pins; `true` is high.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "one independent level per pin"
@@ -348,6 +373,16 @@ pod_struct!(Control {
 });
 
 impl Control {
+    /// Every pin is low.
+    pub const LOW: Self = Self {
+        cs1: false,
+        cs2: false,
+        address_write: false,
+        write: false,
+        read: false,
+        stop: false,
+    };
+
     /// True when both chip selects are high (quirk 1).
     #[must_use]
     pub const fn selected(self) -> bool {
@@ -370,6 +405,21 @@ pub struct Time {
     pub year: u8,
 }
 
+impl From<Civil> for Time {
+    /// Of the year, the chip has the last two digits.
+    fn from(date: Civil) -> Self {
+        Self {
+            second: date.second,
+            minute: date.minute,
+            hour: date.hour,
+            weekday: date.weekday,
+            day: date.day,
+            month: date.month,
+            year: (date.year % 100).to_le_bytes()[0],
+        }
+    }
+}
+
 /// The chip: its digits, latch, pins and divider.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Msm58321 {
@@ -386,6 +436,8 @@ pub struct Msm58321 {
     /// False from a divider reset until the divider next wraps (quirk 7).
     armed: bool,
     carries: u8,
+    /// Writes of the guest that loaded a digit.
+    date_writes: u64,
 }
 
 pod_struct!(Msm58321 {
@@ -397,6 +449,7 @@ pod_struct!(Msm58321 {
     6 => divider: u16 => 0..0x8000,
     7 => armed: bool,
     8 => carries: u8 => 0..4,
+    9 => date_writes: u64,
 });
 
 impl Default for Msm58321 {
@@ -430,28 +483,33 @@ impl Msm58321 {
             divider: 0,
             armed: true,
             carries: 0,
+            date_writes: 0,
         }
     }
 
     /// Applies new levels to the control pins.
     pub fn set_control(&mut self, control: Control) {
         let was_stopped = self.stopped();
+        let changed = control != self.control;
         self.control = control;
-        self.settle();
+        self.settle(changed);
         // Releasing STOP inside the pulse is a rising edge (quirk 6).
         if was_stopped && !self.stopped() && self.pulse() {
             self.carries = self.count();
         }
     }
 
+    /// The levels of the control pins.
+    #[must_use]
+    pub const fn control(&self) -> Control {
+        self.control
+    }
+
     /// True when the fields are a state that running code can reach, for the
     /// owning machine to check when it loads one.
     #[must_use]
     pub fn valid(&self) -> bool {
-        let digits_fit = (0u8..)
-            .zip(self.digits)
-            .all(|(address, value)| value & !Register::at(address).stored_mask() == 0);
-        let form = HOUR10_24H | HOUR10_PM;
+        let digits_fit = self.digits == stored(self.digits);
         let latch_follows =
             !(self.control.selected() && self.control.address_write) || self.address == self.bus;
         let reset_held = !self.resetting() || (!self.armed && self.divider <= FREE_STAGES);
@@ -461,7 +519,6 @@ impl Msm58321 {
             both => self.armed && both == CARRY_MINUTE | CARRY_HOUR,
         };
         digits_fit
-            && self.digit(Register::Hour10) & form != form
             && self.address < 16
             && self.bus <= BUS_RELEASED
             && self.divider < CYCLES_PER_SECOND
@@ -472,8 +529,10 @@ impl Msm58321 {
 
     /// Applies the levels the board puts on D0 to D3. A released line is 1.
     pub fn set_data(&mut self, nibble: u8) {
-        self.bus = nibble & BUS_RELEASED;
-        self.settle();
+        let bus = nibble & BUS_RELEASED;
+        let changed = bus != self.bus;
+        self.bus = bus;
+        self.settle(changed);
     }
 
     /// Records the level of the TEST pin (quirk 12).
@@ -487,11 +546,17 @@ impl Msm58321 {
         self.test
     }
 
+    /// True while the chip drives D0 to D3: selected, with READ high.
+    #[must_use]
+    pub const fn drives_data(&self) -> bool {
+        self.control.selected() && self.control.read
+    }
+
     /// What the chip puts on D0 to D3: a 0 bit pulls the line low, and
     /// [`BUS_RELEASED`] means it drives nothing (quirk 3).
     #[must_use]
     pub const fn data(&self) -> u8 {
-        if !(self.control.selected() && self.control.read) {
+        if !self.drives_data() {
             return BUS_RELEASED;
         }
         match self.latched() {
@@ -581,7 +646,7 @@ impl Msm58321 {
                 self.carries = if self.stopped() { 0 } else { self.count() };
             } else if self.armed {
                 // A WRITE held through the inhibit takes effect (quirk 5).
-                self.load();
+                self.load(true);
             }
         }
     }
@@ -611,17 +676,99 @@ impl Msm58321 {
     pub fn set_time(&mut self, time: Time) {
         self.put_pair(Register::Second1, Register::Second10, time.second % 60);
         self.put_pair(Register::Minute1, Register::Minute10, time.minute % 60);
-        let mut hour = time.hour % 24;
-        if self.digit(Register::Hour10) & HOUR10_24H == 0 {
-            let pm = if hour >= 12 { HOUR10_PM } else { 0 };
-            self.digits[Register::Hour10 as usize] = pm;
-            hour %= 12;
-        }
-        self.put_pair(Register::Hour1, Register::Hour10, hour);
+        self.put_hour(time.hour % 24);
         self.digits[Register::Weekday as usize] = time.weekday % 7;
         self.put_pair(Register::Day1, Register::Day10, time.day % 40);
         self.put_pair(Register::Month1, Register::Month10, time.month % 20);
         self.put_pair(Register::Year1, Register::Year10, time.year % 100);
+    }
+
+    /// Lets seconds pass with the console off (quirk 13). It ends as if
+    /// [`Self::clock`] had counted each of them with all pins low, but takes at
+    /// most one step for each day, and a bounded number for any time.
+    pub fn advance(&mut self, seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
+        let (control, writes) = (self.control, self.date_writes);
+        self.set_control(Control::LOW);
+        // The first second can still wait for the divider, and the last one
+        // leaves the carries.
+        self.clock(CYCLES_PER_SECOND.into());
+        if let Some(between) = seconds.checked_sub(2) {
+            self.count_seconds(if between > SETTLED {
+                SETTLED + (between - SETTLED) % CALENDAR
+            } else {
+                between
+            });
+            self.clock(CYCLES_PER_SECOND.into());
+        }
+        // The pins come back. That is no write of the guest.
+        self.set_control(control);
+        self.date_writes = writes;
+    }
+
+    /// Counts seconds. A step goes to the end of the longest unit of time
+    /// whose digits and those below it are in range.
+    fn count_seconds(&mut self, mut seconds: u64) {
+        while seconds != 0 {
+            let Time {
+                second,
+                minute,
+                hour,
+                ..
+            } = self.time();
+            let form = self.digit(Register::Hour10) & HOUR10_24H != 0;
+            let last_hour = if form { 23 } else { 11 };
+            let good = |units, tens, last| self.digit(units) <= 9 && self.pair(units, tens) <= last;
+            let mut length = 1;
+            let mut place = 0;
+            if good(Register::Second1, Register::Second10, 59) {
+                (length, place) = (60, u64::from(second));
+                if good(Register::Minute1, Register::Minute10, 59) {
+                    (length, place) = (3600, place + 60 * u64::from(minute));
+                    if good(Register::Hour1, Register::Hour10, last_hour) {
+                        (length, place) = (DAY, place + 3600 * u64::from(hour));
+                    }
+                }
+            }
+            let quiet = (length - 1 - place).min(seconds);
+            if quiet != 0 {
+                let [second, minute, hour] =
+                    [1, 60, 3600].map(|unit| low16((place + quiet) / unit % 60).to_le_bytes()[0]);
+                self.put_pair(Register::Second1, Register::Second10, second);
+                if length > 60 {
+                    self.put_pair(Register::Minute1, Register::Minute10, minute);
+                }
+                if length == DAY {
+                    self.put_hour(hour);
+                }
+            }
+            seconds -= quiet;
+            if seconds != 0 {
+                self.count();
+                seconds -= 1;
+            }
+        }
+    }
+
+    /// The registers that the battery keeps, 0 to C.
+    #[must_use]
+    pub const fn registers(&self) -> [u8; DIGITS] {
+        self.digits
+    }
+
+    /// Puts back what the battery kept. Bits that do not exist are dropped.
+    pub fn set_registers(&mut self, registers: [u8; DIGITS]) {
+        self.digits = stored(registers);
+    }
+
+    /// How many times the guest loaded a time or date digit. A digit that
+    /// follows the bus while WRITE is high counts at each change of the levels.
+    /// The session compares the number with an earlier one (ADR-0069 K3).
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
     }
 
     /// STOP as the chip sees it (quirks 1 and 6).
@@ -647,7 +794,7 @@ impl Msm58321 {
     }
 
     /// Acts on the levels now present (quirks 2 and 7).
-    fn settle(&mut self) {
+    fn settle(&mut self, changed: bool) {
         if self.control.selected() && self.control.address_write {
             self.address = self.bus;
         }
@@ -656,28 +803,24 @@ impl Msm58321 {
             self.armed = false;
             self.carries = 0;
         } else {
-            self.load();
+            self.load(changed);
         }
     }
 
-    /// Moves the bus into the addressed digit while WRITE allows it.
-    fn load(&mut self) {
+    /// Moves the bus into the addressed digit while WRITE allows it. The same
+    /// levels again are a new write only if they change the digit.
+    fn load(&mut self, changed: bool) {
         if !(self.control.selected() && self.control.write) || self.inhibited() {
             return;
         }
         let register = self.latched();
-        let mut value = self.bus & register.stored_mask();
         match register {
-            Register::Hour10 => {
-                if value & HOUR10_24H != 0 {
-                    value &= !HOUR10_PM;
-                }
-            }
             Register::Second1
             | Register::Second10
             | Register::Minute1
             | Register::Minute10
             | Register::Hour1
+            | Register::Hour10
             | Register::Weekday
             | Register::Day1
             | Register::Day10
@@ -687,7 +830,12 @@ impl Msm58321 {
             | Register::Year10 => {}
             Register::DividerReset | Register::Reference => return,
         }
-        self.digits[(self.address & 0xf) as usize] = value;
+        let value = register.stored(self.bus);
+        let digit = &mut self.digits[(self.address & 0xf) as usize];
+        if changed || *digit != value {
+            self.date_writes = self.date_writes.wrapping_add(1);
+        }
+        *digit = value;
     }
 
     /// Levels of the reference outputs (quirk 10).
@@ -763,6 +911,16 @@ impl Msm58321 {
         value >= last
     }
 
+    /// Stores an hour from 0 to 23 in the form of the chip.
+    fn put_hour(&mut self, mut hour: u8) {
+        if self.digit(Register::Hour10) & HOUR10_24H == 0 {
+            let pm = if hour >= 12 { HOUR10_PM } else { 0 };
+            self.digits[Register::Hour10 as usize] = pm;
+            hour %= 12;
+        }
+        self.put_pair(Register::Hour1, Register::Hour10, hour);
+    }
+
     const fn digit(&self, register: Register) -> u8 {
         self.digits[register as usize]
     }
@@ -777,6 +935,15 @@ impl Msm58321 {
         let mask = tens.digit_mask();
         self.digits[tens as usize] = (self.digit(tens) & !mask) | ((value / 10) & mask);
     }
+}
+
+/// The digits as their registers keep them.
+fn stored(digits: [u8; DIGITS]) -> [u8; DIGITS] {
+    let mut address = 0;
+    digits.map(|value| {
+        address += 1;
+        Register::at(address - 1).stored(value)
+    })
 }
 
 /// The low sixteen bits, for values already known to fit.

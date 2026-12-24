@@ -61,6 +61,12 @@ pub trait VectorMaster: Master + Stateful
 where
     Self::Config: Clone,
 {
+    /// The vectors are of a related processor: compare the registers and the
+    /// memory at the end, and not the bus trace and the clocks.
+    const RESULTS_ONLY: bool = false;
+    /// Address bits that reach the memory.
+    const ADDRESS_MASK: u32 = u32::MAX;
+
     /// Builds a fresh master and gives the rig a scalar codec seed.
     ///
     /// # Errors
@@ -197,7 +203,8 @@ where
     M::Config: Clone,
 {
     let (core, seed) = M::from_vector(vector).map_err(|reason| difference(0, None, reason))?;
-    let bus = TestBus::with_cost_ratio(vector, plan, cost_ratio);
+    let mut bus = TestBus::with_cost_ratio(vector, plan, cost_ratio);
+    bus.cut_addresses(M::ADDRESS_MASK);
     let scratch = Scratch::new(RigScalars {
         core: seed,
         bus: bus.state,
@@ -242,7 +249,13 @@ where
 {
     let (mut machine, mut scratch) = build::<M>(vector, plan, NonZeroU64::MIN, cost_ratio)?;
     let mut bytes = vec![0; size_bound(&machine)];
-    let hard_limit = vector.clocks.saturating_add(1);
+    let hard_limit = if M::RESULTS_ONLY {
+        // An overflowing divide ends early on the MC68000 and never on the
+        // SCC68070, which takes up to 169 clocks and the operand time.
+        vector.clocks.saturating_mul(4).saturating_add(256)
+    } else {
+        vector.clocks.saturating_add(1)
+    };
     let mut cursor = RunCursor {
         settled: 0,
         stop: Stop::Bound,
@@ -254,7 +267,11 @@ where
         if now >= hard_limit || turns >= hard_limit.saturating_mul(32).saturating_add(64) {
             let rig = &machine.sys;
             let seen = now.min(vector.clocks);
-            let trace = compare_trace(vector, &rig.bus.log.effects, &rig.bus.log.probes, seen);
+            let trace = if M::RESULTS_ONLY {
+                Ok(())
+            } else {
+                compare_trace(vector, &rig.bus.log.effects, &rig.bus.log.probes, seen)
+            };
             let limit = "instruction did not reach a terminal probe within the vector limit";
             return Err(earliest(trace.err(), bus_failure(&rig.bus)).map_or_else(
                 || difference(now, None, limit),
@@ -454,6 +471,9 @@ fn validate_end<M: VectorMaster>(vector: &Vector, rig: &Rig<M>, edge: u64) -> Re
 where
     M::Config: Clone,
 {
+    if M::RESULTS_ONLY {
+        return bus_failure(&rig.bus).map_or_else(|| compare_result(vector, rig, edge), Err);
+    }
     let trace_error = compare_trace(vector, &rig.bus.log.effects, &rig.bus.log.probes, edge).err();
     if let Some(error) = earliest(trace_error, bus_failure(&rig.bus)) {
         return Err(error);

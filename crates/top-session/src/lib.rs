@@ -10,12 +10,15 @@ mod a2600;
 mod a2600_input;
 mod a5200;
 pub use a5200::{
-    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_PALETTE_KEY,
-    A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
-    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_KEYPAD,
+    A5200_PALETTE_KEY, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
+    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
-pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
+pub use a8::{
+    A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Crop, A8NtscPicture, A8PalPicture, A8Session,
+    a8_pal_colour,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -84,6 +87,8 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+mod float_mode;
+pub use float_mode::{FloatMode, WrongFloatMode};
 pub mod gamecom;
 pub use gamecom::{
     GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
@@ -98,6 +103,8 @@ pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
+pub mod channelf;
+pub use channelf::ChannelFSession;
 pub mod coleco;
 pub use coleco::ColecoSession;
 pub mod intv;
@@ -105,6 +112,10 @@ pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod psx;
+pub use psx::PsxSession;
+pub mod vb;
+pub use vb::VbSession;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
@@ -154,6 +165,7 @@ pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
 pub mod odyssey;
+pub use odyssey::OdysseySession;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
@@ -274,6 +286,7 @@ pub use pce::{
 mod picture_codec;
 mod rewind;
 mod save_notice;
+pub mod save_set;
 mod sms;
 mod snes;
 mod state;
@@ -302,7 +315,7 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
+pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};
