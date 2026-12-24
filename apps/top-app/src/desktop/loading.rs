@@ -54,7 +54,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Load {
-    source: Source,
+    locator: Locator,
     settings: Arc<top_runtime::config::Config>,
     trace: crate::load_trace::Trace,
     /// The result, with the time it waits for the application thread.
@@ -72,14 +72,14 @@ struct Reopen {
 
 impl Load {
     fn start(
-        source: Source,
+        locator: Locator,
         settings: Arc<top_runtime::config::Config>,
         trace: crate::load_trace::Trace,
         pending: Pending,
         prepare: impl FnOnce() -> WorkResult + Send + 'static,
     ) -> io::Result<Self> {
         let (send, receive) = mpsc::channel();
-        let failed = source.clone();
+        let failed = locator.clone();
         let worker = trace.clone();
         thread::Builder::new()
             .name("cartridge load".into())
@@ -89,7 +89,7 @@ impl Load {
                 let result =
                     panic::catch_unwind(AssertUnwindSafe(prepare)).unwrap_or_else(|payload| {
                         Err(launch::Refusal {
-                            source: Box::new(failed),
+                            locator: Box::new(failed),
                             key: None,
                             choose_system: false,
                             disc_choice: None,
@@ -108,7 +108,7 @@ impl Load {
                 let _ = send.send((result, worker.step("prepared_result_wait")));
             })?;
         Ok(Self {
-            source,
+            locator,
             settings,
             trace,
             receive,
@@ -122,7 +122,7 @@ impl Load {
             Ok((result, _wait)) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(launch::Refusal {
-                source: Box::new(self.source.clone()),
+                locator: Box::new(self.locator.clone()),
                 key: None,
                 choose_system: false,
                 disc_choice: None,
@@ -137,8 +137,8 @@ impl Load {
         }
     }
 
-    pub(super) fn source(&self) -> &Source {
-        &self.source
+    pub(super) fn locator(&self) -> &Locator {
+        &self.locator
     }
 
     /// Leave a completed result queued. Tests can discard publication without
@@ -174,7 +174,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             load.trace.finish(reason);
             self.log_launch(format_args!(
                 "Launch abandoned ({reason}): {}",
-                load.source.path.display()
+                load.locator
             ));
         }
     }
@@ -197,17 +197,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return;
         };
         load.trace.finish(reason);
-        let path = load.source.path.display().to_string();
+        let path = load.locator.to_string();
         if let Some(Reopen { xband_game }) = load.reopen.take() {
             self.log_launch(format_args!("Launch restarted ({reason}): {path}"));
-            self.request_open_source_traced(&load.source, xband_game, Trace::start());
+            self.request_open_source_traced(&load.locator, xband_game, Trace::start());
             if let Some(restarted) = &mut self.loading {
                 restarted.pending = load.pending;
             }
         } else {
             self.log_launch(format_args!("Launch abandoned ({reason}): {path}"));
             self.refused(launch::Refusal {
-                source: Box::new(load.source),
+                locator: Box::new(load.locator),
                 key: None,
                 choose_system: false,
                 disc_choice: None,
@@ -264,54 +264,30 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    pub(super) fn pending(&self, source: &Source) -> Pending {
+    pub(super) fn pending(&self, locator: &Locator) -> Pending {
         Pending {
-            title: source.title(),
+            title: self.title_of(locator),
             game: None,
             started: self.clock.now(),
         }
     }
 
-    /// Queue a library entry. The same file already loading keeps its load.
+    /// Queue a library entry. The same title already loading keeps its load.
     pub(super) fn request_library(&mut self, id: GameId, locator: &Locator) {
-        let source = match locator {
-            Locator::File(source) => source,
-            // No family starts one yet: ADR-0066 step 5 adds the start with
-            // the first family that declares an entry.
-            Locator::BuiltIn(entry) => {
-                self.begin_launch();
-                let problem = Problem::new("This title cannot start yet.", entry.as_str());
-                self.log_launch(format_args!(
-                    "Launch failed: {} kind={} stage=library: {}",
-                    entry.as_str(),
-                    problem.log_kind(),
-                    problem.summary
-                ));
-                self.dialog = Some(super::Dialog::launch_failure(super::LaunchFailure {
-                    game: None,
-                    problem,
-                    mega_cd_note: false,
-                }));
-                return;
-            }
-        };
         if let Some(load) = &mut self.loading
-            && load.source == *source
+            && load.locator == *locator
         {
             load.pending.game = Some(id);
-            self.log_launch(format_args!(
-                "Launch already in progress: {}",
-                source.path.display()
-            ));
+            self.log_launch(format_args!("Launch already in progress: {locator}"));
             return;
         }
         if let Some(starting) = &mut self.starting
-            && starting.source == *source
+            && starting.locator == *locator
         {
             starting.pending.game = Some(id);
             return;
         }
-        self.request_open_source(source);
+        self.request_open_source(locator);
         if let Some(load) = &mut self.loading {
             load.pending.game = Some(id);
         }
@@ -366,7 +342,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(missing) = relink {
                     self.remove_missing_file(&missing);
                 }
-                self.request_open_source_traced(&Source::file(path), None, trace);
+                self.request_open_source_traced(Source::file(path), None, trace);
                 Ok(())
             }
             Ok(None) => {
@@ -383,11 +359,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Queue a file. Nothing here fails silently: a refusal to even queue
     /// it is the same dialog as a refusal of its contents.
     pub(super) fn request_open(&mut self, rom: &Path) {
-        self.request_open_source(&Source::file(rom));
+        self.request_open_source(Source::file(rom));
     }
 
-    pub(super) fn request_open_source(&mut self, source: &Source) {
-        self.request_open_source_traced(source, None, crate::load_trace::Trace::start());
+    pub(super) fn request_open_source(&mut self, game: impl Into<Locator>) {
+        self.request_open_source_traced(game, None, crate::load_trace::Trace::start());
     }
 
     pub(super) fn request_xband(&mut self, modem: &Source, game: Source) {
@@ -396,12 +372,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     fn request_open_source_traced(
         &mut self,
-        source: &Source,
+        game: impl Into<Locator>,
         xband_game: Option<Source>,
         trace: crate::load_trace::Trace,
     ) {
+        let locator = game.into();
         self.begin_launch();
-        self.opened_whole = source.member.is_none().then(|| source.path.clone());
+        self.opened_whole = super::game_switch::whole_file(&locator);
         trace.requested();
         self.load_trace = trace;
         let trace = self.load_trace.clone();
@@ -412,21 +389,28 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .filter(|game| game.files.notice.is_some())
             .map(|game| (game.key.clone(), game.files.clone()));
-        let owned = source.clone();
+        let owned = locator.clone();
+        let entry = self.library.declared(&locator).cloned();
         let reopen = xband_game.clone();
         let queued = trace.step("prepare_queue_wait");
-        self.log_launch(format_args!("Launch requested: {}", source.path.display()));
+        self.log_launch(format_args!("Launch requested: {locator}"));
         let started = Load::start(
-            source.clone(),
+            locator.clone(),
             config.clone(),
             trace.clone(),
-            self.pending(source),
+            self.pending(&locator),
             move || {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let mut staged =
-                    launch::stage_game_traced(&config, &folders, &owned, fallback, &trace)?;
+                let mut staged = launch::stage_located(
+                    &config,
+                    &folders,
+                    &owned,
+                    entry.as_ref(),
+                    fallback,
+                    &trace,
+                )?;
                 if let Some(game) = xband_game {
                     staged.insert_xband(&config, &folders, &game)?;
                     return Ok(Prepared::Game(Box::new(staged)));
@@ -441,7 +425,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 load.reopen = Some(Reopen { xband_game: reopen });
                 self.loading = Some(load);
             }
-            Err(error) => self.refuse(source, None, Problem::queue_failed(&error)),
+            Err(error) => self.refuse(locator, None, Problem::queue_failed(&error)),
         }
     }
 
@@ -597,13 +581,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let folders = self.folders.clone();
         let owned = source.clone();
         self.log_launch(format_args!("Launch requested: {}", source.path.display()));
-        let pending = self.pending(&source);
-        let failed = source.clone();
-        match Load::start(source, config.clone(), trace.clone(), pending, move || {
+        let locator = Locator::File(source);
+        let pending = self.pending(&locator);
+        let failed = locator.clone();
+        match Load::start(locator, config.clone(), trace.clone(), pending, move || {
             prepare(&config, &folders, &owned, &trace)
         }) {
             Ok(load) => self.loading = Some(load),
-            Err(error) => self.refuse(&failed, None, Problem::queue_failed(&error)),
+            Err(error) => self.refuse(failed, None, Problem::queue_failed(&error)),
         }
     }
 
@@ -627,7 +612,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Ok(Prepared::Game(staged)) => {
                 self.log_launch(format_args!(
                     "Launch prepared: {} ({:.1} s)",
-                    load.source.path.display(),
+                    load.locator,
                     (self.clock.now().saturating_sub(load.pending.started)).as_secs_f64()
                 ));
                 let opened = self.finish_open(Ok(*staged));
@@ -644,7 +629,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     Err(error) => {
                         self.load_trace.finish("pairing_failed");
                         let problem = Problem::launch_setup(SetupStep::MegaCdPairing, &error);
-                        self.refuse(&load.source, None, problem);
+                        self.refuse(&load.locator, None, problem);
                     }
                 }
                 Ok(())
@@ -669,7 +654,7 @@ mod tests {
         let (finished, done) = mpsc::channel();
         let source = Source::file("blocked.md");
         let load = Load::start(
-            source.clone(),
+            source.clone().into(),
             Arc::new(top_runtime::config::Config::default()),
             crate::load_trace::Trace::default(),
             Pending {
@@ -684,7 +669,7 @@ mod tests {
                     .unwrap();
                 finished.send(()).unwrap();
                 Err(launch::Refusal {
-                    source: Box::new(source),
+                    locator: Box::new(source.into()),
                     key: None,
                     choose_system: false,
                     disc_choice: None,
@@ -721,7 +706,7 @@ mod panic_tests {
         // Before: the panic dropped the sender, and the dialog could only
         // say that the worker stopped.
         let load = Load::start(
-            Source::file("panics.md"),
+            Source::file("panics.md").into(),
             Arc::new(top_runtime::config::Config::default()),
             crate::load_trace::Trace::default(),
             Pending {
@@ -752,7 +737,7 @@ mod panic_tests {
             refusal.problem
         );
         assert!(refusal.problem.summary.contains("internal error"));
-        assert_eq!(refusal.source.path, Path::new("panics.md"));
+        assert_eq!(refusal.locator.file(), Some(&Source::file("panics.md")));
     }
 }
 
@@ -857,7 +842,7 @@ mod desktop_tests {
         let rom = scratch.0.join("game.md");
         std::fs::write(&rom, synthetic_cartridge()).unwrap();
         let queued = crate::load_trace::Trace::for_test();
-        app.request_open_source_traced(&Source::file(&rom), None, queued.clone());
+        app.request_open_source_traced(Source::file(&rom), None, queued.clone());
         app.loading.as_mut().unwrap().wait_until_prepared();
 
         app.begin_game_picker();
@@ -877,7 +862,7 @@ mod desktop_tests {
         assert!(queued.step("still_queued_after_picker_failure").is_some());
 
         // A genuine new launch drops the queued result, even if it refuses.
-        app.open_source(&Source::file(scratch.0.join("missing.md")))
+        app.open_source(Source::file(scratch.0.join("missing.md")))
             .unwrap();
         assert!(app.loading.is_none());
         assert!(queued.step("superseded_queue").is_none());
@@ -886,7 +871,7 @@ mod desktop_tests {
         // than a later launch's synchronous refusal.
         let presenting = crate::load_trace::Trace::for_test();
         app.load_trace = presenting.clone();
-        app.open_source(&Source::file(scratch.0.join("missing-again.md")))
+        app.open_source(Source::file(scratch.0.join("missing-again.md")))
             .unwrap();
         assert!(presenting.step("unrelated_first_frame").is_some());
     }
@@ -1099,7 +1084,7 @@ mod desktop_tests {
             let trace = Trace::with_clock(move || {
                 start + Duration::from_millis(now.fetch_add(tick, Ordering::Relaxed))
             });
-            app.request_open_source_traced(&Source::file(&rom), None, trace);
+            app.request_open_source_traced(Source::file(&rom), None, trace);
             finish(&mut app);
             assert!(app.game.is_some());
             let log = launch_log(&app);

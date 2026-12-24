@@ -276,7 +276,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         let game = self.game.as_ref().filter(|game| !game.no_disc)?;
         let target = Target {
-            source: game.source.clone(),
+            source: game.locator.file()?.clone(),
             memory: game.patched.clone(),
             running: Some((game.key.clone(), game.family)),
         };

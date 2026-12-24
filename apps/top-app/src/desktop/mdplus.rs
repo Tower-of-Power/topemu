@@ -136,6 +136,9 @@ pub(super) fn option<'a>(
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn start_mdplus_pairing(&mut self, staged: Staged) -> io::Result<()> {
         self.mdplus_failure = None;
+        let Some(source) = staged.locator.file().cloned() else {
+            return self.switch(staged, None, None);
+        };
         if staged.sega_cd().is_some() || staged.ngcd_titles().is_some() || staged.mld().is_some() {
             return self.switch(staged, None, None);
         }
@@ -150,8 +153,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return self.start_pairing(staged);
         }
         if let Some(path) = saved {
-            let cue = staged
-                .source
+            let cue = source
                 .path
                 .parent()
                 .unwrap_or(std::path::Path::new("."))
@@ -159,11 +161,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.import_mdplus(staged, cue);
             return Ok(());
         }
-        if staged.source.member.is_some() {
+        if source.member.is_some() {
             return self.switch(staged, None, None);
         }
         let candidate = staged.discovery.as_ref().map_or_else(
-            || top_runtime::megasd::companion_cue(&staged.source.path),
+            || top_runtime::megasd::companion_cue(&source.path),
             |discovery| Ok(discovery.mdplus.clone()),
         );
         match candidate {
@@ -196,8 +198,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             MdPlusAnswer::Cancel => Ok(()),
             MdPlusAnswer::Choose => {
-                self.mdplus_browse = Some(Pick {
-                    source: prompt.staged.source,
+                self.mdplus_browse = prompt.staged.locator.file().map(|source| Pick {
+                    source: source.clone(),
                     launch: true,
                 });
                 Ok(())
@@ -254,7 +256,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => {
                     let problem =
                         Problem::launch_setup(crate::load_error::SetupStep::MegaSdFirmware, &error);
-                    self.refuse(&staged.source, None, problem);
+                    self.refuse(&staged.locator, None, problem);
                     return;
                 }
             };
@@ -274,7 +276,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let _ = sender.send(result);
             });
         if let Err(error) = spawned {
-            self.refuse(&staged.source, None, Problem::queue_failed(&error));
+            self.refuse(&staged.locator, None, Problem::queue_failed(&error));
             return;
         }
         self.mdplus_import = Some(Import {
@@ -288,10 +290,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn failed_mdplus(&mut self, staged: Staged, sentence: String, detail: String) {
         self.log_launch(format_args!(
             "Launch failed: {} kind=mdplus: {sentence} ({detail})",
-            staged.source.path.display()
+            staged.locator
         ));
         self.mdplus_failure = Some(Failure {
-            title: top_i18n::t!("error-launch-title", game = staged.source.title()),
+            title: top_i18n::t!("error-launch-title", game = self.title_of(&staged.locator)),
             staged,
             lines: vec![sentence],
             detail,
@@ -308,8 +310,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.switch(failure.staged, None, None)
             }
             MdPlusAnswer::Choose => {
-                self.mdplus_browse = Some(Pick {
-                    source: failure.staged.source,
+                self.mdplus_browse = failure.staged.locator.file().map(|source| Pick {
+                    source: source.clone(),
                     launch: true,
                 });
                 Ok(())
@@ -380,10 +382,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.failed_mdplus(staged, sentence, error.to_string());
             }
             Ok(media) => {
-                if let Err(error) = self.save_mdplus_path(&staged.source, &staged.key, &cue) {
+                if let Some(source) = staged.locator.file()
+                    && let Err(error) = self.save_mdplus_path(source, &staged.key, &cue)
+                {
                     let problem =
                         Problem::launch_setup(crate::load_error::SetupStep::MdPlusPack, &error);
-                    self.refuse(&staged.source, None, problem);
+                    self.refuse(&staged.locator, None, problem);
                     return true;
                 }
                 staged.mdplus = Some((Arc::new(media), firmware));

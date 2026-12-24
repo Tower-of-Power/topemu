@@ -2787,7 +2787,7 @@ pub(crate) mod tests {
             assert_eq!(opened.key, crate::game_key(&loose));
         }
         let opened = crate::launch::stage(&config, &root, &path).unwrap();
-        assert_eq!(opened.source, members[0].source);
+        assert_eq!(opened.locator.file(), Some(&members[0].source));
     }
 
     #[test]

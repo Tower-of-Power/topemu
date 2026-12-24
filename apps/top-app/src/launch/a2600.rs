@@ -429,7 +429,7 @@ pub(super) fn stage(
     resolution: top_content::FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |choose_system, problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system,
         disc_choice: None,
@@ -488,7 +488,7 @@ pub(crate) fn stage_tape(
     source: &Source,
 ) -> Result<Staged, Refusal> {
     let refuse = |key: Option<String>, problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key,
         choose_system: false,
         disc_choice: None,
@@ -568,7 +568,7 @@ fn finish(
     board: BoardStatus,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -617,7 +617,7 @@ fn finish(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,

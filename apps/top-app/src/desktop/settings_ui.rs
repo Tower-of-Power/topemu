@@ -802,11 +802,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = self.game.as_ref().filter(|game| game.key == key) else {
             return false;
         };
-        let Some(pair) = &game.xband else {
+        let Some((pair, modem)) = game.xband.as_ref().zip(game.locator.file()) else {
             return false;
         };
         let page = CartridgePage {
-            xband: Some((game.source.title(), pair.game.title())),
+            xband: Some((modem.title(), pair.game.title())),
             ..CartridgePage::default()
         };
         self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(game.family)));
@@ -1372,7 +1372,11 @@ pub(super) fn running_system(game: &Running) -> System {
 pub(super) fn listed_system(game: &Running) -> Option<System> {
     if game.hosted.is_some() || game.no_disc {
         None
-    } else if crate::library::disc_scan_path(&game.source.path) {
+    } else if game
+        .locator
+        .file()
+        .is_some_and(|file| crate::library::disc_scan_path(&file.path))
+    {
         Some(running_system(game))
     } else if game.is_pbc() {
         Some(System::MasterSystem)
