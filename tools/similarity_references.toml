@@ -491,6 +491,14 @@ scope = "Pippin"
 note = "The driver and the chips it uses on this board."
 
 [[reference]]
+name = "classicmac"
+url = "https://github.com/amcchord/ClassicMac"
+commit = "980eb68d488446e0c9ca05b80b48367bf3e62626"
+paths = ["pippin/*"]
+scope = "Pippin comparison"
+note = "A QEMU machine, largely derived from DingusPPC."
+
+[[reference]]
 name = "qemu"
 url = "https://gitlab.com/qemu-project/qemu"
 commit = "096b0687e608d8b29fb16768af27c46bb4a44da1"

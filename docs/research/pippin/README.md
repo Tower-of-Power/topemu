@@ -224,10 +224,11 @@ commit `82aa59be4a51fd1c891925433d8afe2f6477fb49`, is the comparison.
 |---|---|---|---|
 | MAME | BSD-3-Clause for these files | The driver has carried no "not working" flag since 2026-09-02. Of 88 entries in its software list, 63 are marked working and 3 partly \[R8] | Reference for the board |
 | DingusPPC | GPL-3.0 | "Early implementations" of the Pippin (user manual). An open report says that one game stops it (issue 138) | Comparison; first source for what MAME does not name |
+| ClassicMac, folder `pippin/` (a QEMU machine), at `980eb68d488446e0c9ca05b80b48367bf3e62626` | GPL-2.0-or-later in the file headers, MIT for the repository | Its reports say that several games run | Comparison; the only one that raises a vertical-blank interrupt \[R9] |
 | QEMU (`target/ppc`) | GPL-2.0 | No Pippin board | Comparison for the processor |
 | SheepShaver, PearPC | GPL-2.0 | Not hardware-level for this generation | Not used |
 
-Nobody ran either emulator for this choice. It rests on their documents and
+Nobody ran any of the emulators for this choice. It rests on their documents and
 sources.
 
 Trusted for: the address map, the position and wiring of each device, the
@@ -241,6 +242,14 @@ Not trusted for:
 - **The processor.** The manuals \[R2] \[R3] come first.
 - **Independent proof.** MAME's driver thanks the DingusPPC team, so agreement
   between the two is one source, not two.
+- **ClassicMac as a third witness.** Its text does not name its sources for this
+  board, but its files show them. The identification value of the clock
+  generator (which DingusPPC marks as guessed), the power-up values of its
+  registers (which DingusPPC calls not prescribed), the memory pages that
+  repeat, the blanking formulas and several names are those of DingusPPC. The
+  two count as one source there. Its disc controller and flash agree with MAME,
+  which had them first; whether they come from it is not known. The vertical
+  blank interrupt and the behaviour of the controllers are in neither.
 
 Where they differ:
 
@@ -250,6 +259,7 @@ Where they differ:
 | Flash storage | 128 KB at `0x40000000` | None | MAME (U-5080) |
 | Scale of the frame-buffer address | Bits 31 to 24, in units of 2 bytes | Bits 31 to 20, in bytes | MAME (U-5043) |
 | Vertical sync pin of the video controller | 0 during vertical blank | 1 during vertical blank; its comment says active low | MAME (U-5023) |
+| Vertical-blank interrupt | None | None; ClassicMac raises input `0x1C` | MAME, with `0x1C` as the candidate (U-5023) |
 
 Anyone may read these sources to learn, implementers included, and no code is
 copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
@@ -297,8 +307,11 @@ copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 - \[R1] "Apple Pippin", Wikipedia, <https://en.wikipedia.org/wiki/Apple_Pippin>, read 2026-12-23 (partially: the first part verbatim, the rest through a summary).
 - \[R2] Motorola / IBM, *PowerPC 603 RISC Microprocessor User's Manual* (MPC603UM/AD), and its successor *MPC603e & EC603e RISC Microprocessors User's Manual*: ch. 2 (registers, instruction set), ch. 3 (caches), ch. 4 (exceptions), ch. 5 (memory management). Read: the 603e manuals of 1995 and 1997, whose appendix C lists the differences of the 603. The manual of the plain 603 was not found.
 - \[R3] Motorola / IBM, *PowerPC Microprocessor Family: The Programming Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2 (register set), ch. 3 (operand conventions), ch. 6 (exceptions), ch. 7 (memory management), ch. 8 (instruction set), appendix A (opcode tables). Read: revisions 1 (1997) and 2 (2001).
-- \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). Not fetched in this session.
+- \[R4] Apple Computer, Pippin developer documentation ("Pippin Technical Notes", the Pippin SDK documents, "The 66 Most Asked Questions Regarding Pippin", March 1995). The originals were not fetched; \[R10] reproduces the technical notes.
 - \[R5] Apple Computer, *Developer Note* series for the PCI Power Macintosh boards and *Macintosh Technology in the Common Hardware Reference Platform* (I/O controller, DMA, Cuda, SCC, SCSI, audio). Not fetched in this session.
 - \[R6] Pippin community wiki (<https://pippin.fandom.com/>): ROM revisions, memory modules, logic board. Search extracts only; the pages refused automated fetches.
 - \[R7] DingusPPC, commit `82aa59be4a51fd1c891925433d8afe2f6477fb49` (GPL-3.0), read as evidence of behaviour: the files and lines are in the header of `crates/top-pippin/src/lib.rs`.
 - \[R8] MAME, commit `43299ee947b34307404b8c726a19cefd1357d1ad` (BSD-3-Clause for the files used): `src/mame/apple/pippin.cpp`, `taos.cpp`, `heathrow.cpp`, `bandit.cpp`, `athensprime.cpp`, `hash/pippin.xml`; commit `81c45c5bdf00` for the change of status.
+- \[R9] ClassicMac, commit `980eb68d488446e0c9ca05b80b48367bf3e62626`, folder `pippin/` (<https://github.com/amcchord/ClassicMac>): machine, video, I/O controller, SCSI and controller files, patches and hardware test; commit `a0526b1a57` for the interrupt. Read 2026-12-24.
+- \[R10] "Apple Pippin", Higher Intellect Vintage Wiki, <https://wiki.preterhuman.net/Apple_Pippin>, read 2026-12-24. It reproduces Apple's specifications and "Pippin Technical Notes": startup, storage, disc authentication, controller driver, `PippinVideo.h`. A copy, not the original.
+- \[R11] Pippin questions and answers, MacGeek museum, <https://www.macgeek.org/museum/pippin/faq.html>, read 2026-12-24.
