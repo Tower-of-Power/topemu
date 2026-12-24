@@ -24,7 +24,7 @@
 //! | Player unit 1 and 2 | Three knobs and RESET each | [`OdysseyExt::odyssey_set_knob`], [`OdysseyExt::odyssey_set_reset`] |
 //! | Console panel | SPEED and CENTER | [`OdysseyExt::odyssey_set_speed`], [`OdysseyExt::odyssey_set_center`] |
 //! | Accessory jack | The rifle | [`Config::rifle`], [`OdysseyExt::odyssey_rifle_trigger`], [`OdysseyExt::odyssey_rifle_pump`] |
-//! | Antenna output | Composite video, three levels | [`Machine::line`] |
+//! | Antenna output | Composite video, three levels | [`OdysseyExt::run_odyssey_with_output`] |
 //!
 //! ## Behavior and quirks
 //!
@@ -53,10 +53,15 @@
 //!    with the layouts registered in `schemas/odyssey.lock`. The card and
 //!    the rifle belong to the launch identity: a state loads only on a
 //!    console with the same ones.
+//! 8. **Picture.** One span per stretch of constant level, as amounts of
+//!    light tagged `SourceId::OdysseySummer`: blank for sync, 1 for the
+//!    background and 2 for a spot (ADR-0047 §6). Every row starts at its
+//!    horizontal sync. In the free profile a field edge cuts a line, which
+//!    then ends one field and opens the next. The host chooses how bright a
+//!    level is (U-4250).
 //!
 //! ## Not yet in this crate
 //!
-//! - The picture on the shared frame sink (ADR-0047 §6, plan ticket T5).
 //! - The card as a library entry, analogue inputs in recorded sessions, and
 //!   the picture's light as the rifle's input. Each waits for the shared
 //!   architecture (plan section 5: K1, K3, K6).
@@ -81,6 +86,9 @@
 
 mod input;
 mod machine;
+mod output;
+#[cfg(test)]
+mod output_tests;
 mod run;
 #[cfg(test)]
 mod run_tests;
@@ -88,6 +96,7 @@ mod state;
 
 pub use input::{Control, Player};
 pub use machine::{Config, LaunchError, Machine, OdysseyExt};
+pub use output::{FieldTarget, MAX_ROWS, MAX_SPANS};
 pub use run::{LINE_STEPPER, Odyssey, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_odyssey::{

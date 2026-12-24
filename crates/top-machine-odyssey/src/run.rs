@@ -8,13 +8,20 @@
 
 use core::num::NonZeroU64;
 
+use top_bus::{Observer, av::FrameSink};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
+    System, TableKind,
 };
-use top_state::{StateError, Synced, xxh64};
+use top_state::{Slot, StateError, Synced, xxh64};
 use top_time::{DomainId, Time};
 
-use crate::{Config, LaunchError, machine::Machine, state::Scalars};
+use crate::{
+    Config, LaunchError,
+    machine::Machine,
+    output::{Interval, deliver},
+    state::Scalars,
+};
 
 /// The nominal master: one step is one scan line.
 pub const LINE_STEPPER: u8 = 0;
@@ -79,20 +86,72 @@ impl Composition for Odyssey {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        // The target is exclusive: a line that starts there belongs to the
-        // next pass, after the host's changes at that tick.
+        machine.advance(exec, |_| {});
+    }
+}
+
+impl Machine {
+    /// Evaluate every line that starts before the target. The target is
+    /// exclusive: a line that starts there belongs to the next pass, after
+    /// the host's changes at that tick.
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, mut line: impl FnMut(&Self)) {
         loop {
-            let start = machine.board.beam.line_start;
+            let start = self.board.beam.line_start;
             if start >= exec.target() {
                 break;
             }
-            machine.step_line();
+            self.step_line();
+            line(self);
             exec.note_commit(LINE_STEPPER, start);
             exec.count(|counters| {
                 counters.masters[usize::from(LINE_STEPPER)].steps += 1;
             });
         }
     }
+}
+
+/// Run to an exclusive target and deliver the picture of the interval.
+pub(crate) fn run_with_output<X: Exec>(
+    system: &mut System<Odyssey>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    sink: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    if Odyssey::reference_bounds(system.machine(), from, target).is_none() {
+        return RunOutcome::InvalidTarget;
+    }
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let interval = Interval {
+        from: from.edge,
+        target: target.edge,
+    };
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    // The rest of the line that the last run stopped in.
+    deliver(pass.machine_mut(), interval, sink);
+    pass.machine_mut()
+        .advance(&mut run, |machine| deliver(machine, interval, sink));
+    let cut = Time::md(run.stop_at());
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
 }
 
 pub(crate) mod owner {
