@@ -58,10 +58,12 @@
 //!    input clocks, so 1.5 bits at x1 last one clock; the invalid stop code
 //!    acts as one bit. Inferred.
 //! 4. **Transmit gate.** Data is sent only with `TxEN` set and `CTS` active.
-//!    When either goes away, the characters already written are still sent;
-//!    a character written afterwards waits. Official \[1] "CTS". Writing
-//!    over a waiting older character makes the buffer a new one, which
-//!    waits. Inferred.
+//!    When either goes away while the transmitter is in operation, the
+//!    characters already written are still sent; a character written
+//!    afterwards waits. Official \[1] "CTS". The same is done for a character
+//!    written but not yet started by an idle transmitter. Writing over a
+//!    waiting older character makes the buffer a new one, which waits.
+//!    Inferred.
 //! 5. **Transmit start.** A buffered character moves to the shifter on a
 //!    `TxC` period, either an idle one or the one that ends the previous stop
 //!    time. Inferred.
@@ -83,12 +85,17 @@
 //! 11. **Errors.** Wrong parity sets PE, a low stop bit sets FE, and a
 //!     character arriving while `RxRDY` is set replaces the unread one and
 //!     sets OE. The character is delivered in all three cases, the flags
-//!     stay until error reset, and reception goes on. Official \[1].
+//!     stay until error reset, and reception goes on. Official \[1]. PE is
+//!     set at the parity sample, before the stop bit, the other two at the
+//!     stop sample. The exact moment is inferred.
 //! 12. **Receive enable.** With `RxE` clear, `RxRDY` is held clear. A
 //!     character is delivered only if `RxE` was set when its start bit was
 //!     seen. Official \[1] "`RxRDY`". The receiver follows the line all the
 //!     time (official for the 8251, \[2] signal descriptions); an undelivered
-//!     character changes neither the buffer nor the flags. Inferred.
+//!     character changes neither the buffer nor the flags. For PE, `RxE` is
+//!     looked at when the parity bit is sampled: a later disable leaves PE
+//!     set, and a character disabled only across that sample arrives without
+//!     it. Inferred.
 //! 13. **Break detect.** Set when the line stays low through two whole
 //!     characters, up to the second stop bit; cleared by reset or by the line
 //!     returning high. Official \[1] "BREAK". The count starts at a falling
@@ -105,6 +112,8 @@
 //!
 //! - State cleared by a reset, and the other bits of a reset command.
 //! - 1.5 stop bits at x1, and stop code 00.
+//! - A character written but not yet started when the gate closes.
+//! - The moment PE is set, and `RxE` changes in the middle of a character.
 //! - A character overwritten in the buffer while the gate is closed.
 //! - The clock period at which a character starts and is delivered.
 //! - Break send over a character in progress.
@@ -241,9 +250,12 @@ impl StopBits {
         }
     }
 
-    /// Stop time in input clocks (quirk 3).
+    /// Stop time in input clocks (quirk 3); none in synchronous mode.
     #[must_use]
-    pub const fn clocks(self, divider: u32) -> u32 {
+    pub const fn clocks(self, rate: Rate) -> u32 {
+        let Some(divider) = rate.divider() else {
+            return 0;
+        };
         match self {
             Self::Invalid | Self::One => divider,
             Self::OneAndHalf => divider * 3 / 2,
@@ -300,7 +312,7 @@ struct Format {
     divider: u32,
     bits: u8,
     parity: Parity,
-    stop: StopBits,
+    stop_clocks: u32,
 }
 
 impl Format {
@@ -310,11 +322,22 @@ impl Format {
     }
 
     fn frame_clocks(self) -> u32 {
-        self.cells() * self.divider + self.stop.clocks(self.divider)
+        self.cells() * self.divider + self.stop_clocks
     }
 
     fn mask(self) -> u8 {
         0xff >> (8 - self.bits)
+    }
+
+    /// The bits sent before the stop time for `data`, the first in bit 0.
+    fn frame(self, data: u8) -> u16 {
+        let data = data & self.mask();
+        // Bit 0 stays low: the start bit.
+        let mut frame = u16::from(data) << 1;
+        if let Some(parity) = self.parity.bit(data) {
+            frame |= u16::from(parity) << (self.bits + 1);
+        }
+        frame
     }
 
     /// Clocks from a falling edge to the middle of the start bit.
@@ -466,6 +489,83 @@ impl I8251 {
             rxd: self.rxd,
             ..Self::new()
         };
+    }
+
+    /// True when running code could have produced this state. The machine
+    /// that owns the chip calls it after loading a save state.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let phase = match self.phase {
+            Phase::Mode => self.mode == 0,
+            Phase::Sync1 => Rate::from_mode(self.mode) == Rate::Sync,
+            Phase::Sync2 => {
+                Rate::from_mode(self.mode) == Rate::Sync && self.mode & MODE_SINGLE_SYNC == 0
+            }
+            Phase::Command => true,
+        };
+        let commanded = self.phase == Phase::Command;
+        let never_stored = COMMAND_ERROR_RESET | COMMAND_RESET | COMMAND_HUNT;
+        let command = self.command & never_stored == 0 && (commanded || self.command == 0);
+        // Only a closing gate commits, and only a command can open it.
+        let committed = !self.tx.committed || (self.tx.full && commanded);
+        let parts = match self.format() {
+            Some(format) => self.tx_valid(format) && self.rx_valid(format),
+            None => self.unformatted_valid(),
+        };
+        phase && command && committed && parts
+    }
+
+    /// Without a character format only the transmit buffer is in use.
+    fn unformatted_valid(&self) -> bool {
+        let idle = Transmitter {
+            buffer: self.tx.buffer,
+            full: self.tx.full,
+            committed: self.tx.committed,
+            ..Transmitter::default()
+        };
+        self.tx == idle && self.rx == Receiver::default() && self.errors == 0
+    }
+
+    fn tx_valid(&self, format: Format) -> bool {
+        let tx = &self.tx;
+        let [low, _] = (tx.frame >> 1).to_le_bytes();
+        let framed = tx.frame == format.frame(low);
+        if tx.active {
+            framed && tx.position < format.frame_clocks()
+        } else {
+            // The last frame sent stays, or nothing was sent yet.
+            (framed || tx.frame == 0) && tx.position == 0
+        }
+    }
+
+    fn rx_valid(&self, format: Format) -> bool {
+        let rx = &self.rx;
+        let mut errors = STATUS_OVERRUN | STATUS_FRAMING;
+        if format.parity != Parity::None {
+            errors |= STATUS_PARITY;
+        }
+        let limit = format.break_samples();
+        let line = rx.low_run <= limit
+            && rx.broken == (rx.low_run == limit)
+            && (!rx.was_high || rx.low_run == 0);
+        let character = if rx.assembling {
+            let index = u32::from(rx.index);
+            let (first, longest) = if index == 0 {
+                (format.half_bit() != 0, format.half_bit())
+            } else {
+                (true, format.divider)
+            };
+            first
+                && index <= format.cells()
+                && (1..=longest).contains(&rx.countdown)
+                && u32::from(rx.shift) >> index.saturating_sub(1) == 0
+        } else {
+            rx.index == 0 && rx.countdown == 0 && rx.shift == 0 && !rx.wanted
+        };
+        line && character
+            && self.errors & !errors == 0
+            && rx.buffer <= format.mask()
+            && (!rx.ready || self.command & COMMAND_RX_ENABLE != 0)
     }
 
     /// What the next control write is.
@@ -622,13 +722,15 @@ impl I8251 {
         let mut next = end;
         if self.command & COMMAND_BREAK == 0 {
             let level = self.level_at(format, position);
-            let mut edge = (position / format.divider + 1) * format.divider;
+            let mut edge = (position / format.divider)
+                .saturating_add(1)
+                .saturating_mul(format.divider);
             while edge < end {
                 if self.level_at(format, edge) != level {
                     next = edge;
                     break;
                 }
-                edge += format.divider;
+                edge = edge.saturating_add(format.divider);
             }
         }
         Some(next.saturating_sub(position).max(1))
@@ -643,13 +745,13 @@ impl I8251 {
         }
         match self.next_event_tx() {
             Some(distance) if distance <= clocks => {
-                self.tx.position += distance - 1;
+                self.tx.position = self.tx.position.saturating_add(distance - 1);
                 self.tx_period();
                 distance
             }
             Some(_) => {
                 if self.tx.active {
-                    self.tx.position += clocks;
+                    self.tx.position = self.tx.position.saturating_add(clocks);
                 }
                 clocks
             }
@@ -666,7 +768,7 @@ impl I8251 {
         let mut total = 0;
         loop {
             let distance = probe.rx_distance(format)?;
-            total += distance;
+            total = u32::saturating_add(total, distance);
             if probe.rx_advance(format, distance) {
                 return Some(total);
             }
@@ -697,11 +799,12 @@ impl I8251 {
         if self.phase != Phase::Command {
             return None;
         }
+        let rate = Rate::from_mode(self.mode);
         Some(Format {
-            divider: Rate::from_mode(self.mode).divider()?,
+            divider: rate.divider()?,
             bits: data_bits(self.mode),
             parity: Parity::from_mode(self.mode),
-            stop: StopBits::from_mode(self.mode),
+            stop_clocks: StopBits::from_mode(self.mode).clocks(rate),
         })
     }
 
@@ -746,7 +849,7 @@ impl I8251 {
             return;
         };
         if self.tx.active {
-            self.tx.position += 1;
+            self.tx.position = self.tx.position.saturating_add(1);
             if self.tx.position < format.frame_clocks() {
                 return;
             }
@@ -756,13 +859,7 @@ impl I8251 {
         if !self.can_load() {
             return;
         }
-        let data = self.tx.buffer & format.mask();
-        // Bit 0 stays low: the start bit.
-        let mut frame = u16::from(data) << 1;
-        if let Some(parity) = format.parity.bit(data) {
-            frame |= u16::from(parity) << (format.bits + 1);
-        }
-        self.tx.frame = frame;
+        self.tx.frame = format.frame(self.tx.buffer);
         self.tx.position = 0;
         self.tx.active = true;
         self.tx.full = false;
@@ -823,34 +920,69 @@ impl I8251 {
         changed
     }
 
-    /// Samples one bit. True when a character is delivered.
+    /// Samples one bit. True when a character or a new parity error shows.
     fn rx_sample(&mut self, format: Format) -> bool {
         let index = u32::from(self.rx.index);
         // The stop bit is the cell after the last one of `cells`.
         if index >= format.cells() {
-            self.rx.assembling = false;
-            return self.deliver(format);
+            let delivered = self.deliver(format);
+            self.end_character();
+            return delivered;
         }
+        let mut changed = false;
         if index == 0 {
-            self.rx.assembling = !self.rxd;
+            if self.rxd {
+                self.end_character();
+                return false;
+            }
         } else {
             self.rx.shift |= u16::from(self.rxd) << (index - 1);
+            // The parity bit is the one after the data (quirk 11).
+            if index > u32::from(format.bits) {
+                changed = self.check_parity(format);
+            }
         }
         self.rx.index = self.rx.index.saturating_add(1);
         self.rx.countdown = format.divider;
-        false
+        changed
+    }
+
+    fn end_character(&mut self) {
+        self.rx.assembling = false;
+        self.rx.index = 0;
+        self.rx.shift = 0;
+        self.rx.countdown = 0;
+        self.rx.wanted = false;
+    }
+
+    /// The character is one that will be delivered if `RxE` stays set.
+    fn accepting(&self) -> bool {
+        self.rx.wanted && self.command & COMMAND_RX_ENABLE != 0
+    }
+
+    fn received_data(&self, format: Format) -> u8 {
+        let [low, _] = self.rx.shift.to_le_bytes();
+        low & format.mask()
+    }
+
+    /// Sets PE for a wrong parity bit. True when the flag was clear.
+    fn check_parity(&mut self, format: Format) -> bool {
+        let received = (self.rx.shift >> format.bits) & 1 != 0;
+        let wrong = format
+            .parity
+            .bit(self.received_data(format))
+            .is_some_and(|expected| expected != received);
+        let new = wrong && self.accepting() && self.errors & STATUS_PARITY == 0;
+        if new {
+            self.errors |= STATUS_PARITY;
+        }
+        new
     }
 
     /// Ends a character at its stop sample (quirks 10 to 12).
     fn deliver(&mut self, format: Format) -> bool {
-        if !self.rx.wanted || self.command & COMMAND_RX_ENABLE == 0 {
+        if !self.accepting() {
             return false;
-        }
-        let [low, _] = self.rx.shift.to_le_bytes();
-        let data = low & format.mask();
-        let received = (self.rx.shift >> format.bits) & 1 != 0;
-        if format.parity.bit(data).is_some_and(|p| p != received) {
-            self.errors |= STATUS_PARITY;
         }
         if !self.rxd {
             self.errors |= STATUS_FRAMING;
@@ -858,7 +990,7 @@ impl I8251 {
         if self.rx.ready {
             self.errors |= STATUS_OVERRUN;
         }
-        self.rx.buffer = data;
+        self.rx.buffer = self.received_data(format);
         self.rx.ready = true;
         true
     }

@@ -477,3 +477,250 @@ fn loop_back_of_all_bytes() {
     }
     loop_back(X16 | LEN8 | STOP15, false);
 }
+
+#[test]
+fn parity_error_shows_at_the_parity_sample() {
+    let mut chip = chip(X16 | LEN8 | EVEN | STOP1);
+    hold(&mut chip, true, 16);
+    // Start and 0x01; its even parity bit is 1, so send 0.
+    cells(&mut chip, 0x01 << 1, 9);
+    chip.set_rxd(false);
+    assert_eq!(chip.next_event_rx(), Some(9));
+    assert_eq!(chip.clock_rx(8), 8);
+    assert_eq!(chip.read_status() & STATUS_PARITY, 0);
+    assert_eq!(chip.clock_rx(100), 1);
+    assert_eq!(chip.read_status() & 0x3a, STATUS_PARITY);
+    chip.write_control(RUN | COMMAND_ERROR_RESET);
+    hold(&mut chip, false, 7);
+    hold(&mut chip, true, 16);
+    assert_eq!(chip.read_status() & 0x3a, STATUS_RX_READY);
+}
+
+/// One byte shifting, one waiting, a received one pending with a parity error.
+fn busy() -> I8251 {
+    let mut chip = chip(X16 | LEN8 | EVEN | STOP1);
+    hold(&mut chip, true, 16);
+    cells(&mut chip, (0x01 << 1) | (1 << 10), 11);
+    chip.write_data(0x00);
+    run_tx(&mut chip, 20);
+    chip.write_data(0x00);
+    assert!(!chip.txd() && chip.rx_ready() && !chip.tx_ready());
+    assert_ne!(chip.read_status() & STATUS_PARITY, 0);
+    chip
+}
+
+#[test]
+fn both_resets_drop_everything_in_flight() {
+    for pin in [true, false] {
+        let mut chip = busy();
+        if pin {
+            chip.reset();
+        } else {
+            chip.write_control(COMMAND_RESET);
+        }
+        assert!(chip.txd() && chip.tx_empty() && !chip.rx_ready());
+        assert_eq!(chip.read_status(), STATUS_TX_READY | STATUS_TX_EMPTY);
+        assert_eq!(chip.peek_data(), 0);
+        // The same format again: nothing of the old frames comes back.
+        chip.write_control(X16 | LEN8 | EVEN | STOP1);
+        chip.write_control(RUN);
+        assert_eq!(chip.next_event_tx(), None);
+        for _ in 0..400 {
+            chip.clock_tx(1);
+            assert!(chip.txd());
+        }
+        assert!(chip.valid());
+    }
+}
+
+struct Bytes {
+    data: [u8; 256],
+    used: usize,
+}
+
+impl top_state::Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.data[self.used..self.used + bytes.len()].copy_from_slice(bytes);
+        self.used += bytes.len();
+    }
+}
+
+#[test]
+fn round_trip_in_the_middle_of_both_characters() {
+    use top_state::Pod;
+    let mut chip = chip(X16 | LEN8 | ODD | STOP2);
+    hold(&mut chip, true, 16);
+    cells(&mut chip, 0x5a << 1, 5);
+    chip.write_data(0xc3);
+    run_tx(&mut chip, 40);
+    assert!(chip.tx.active && chip.rx.assembling && chip.valid());
+    let mut saved = Bytes {
+        data: [0; 256],
+        used: 0,
+    };
+    chip.put(&mut saved);
+    let mut loaded = I8251::new();
+    let mut source = &saved.data[..saved.used];
+    loaded.get(&mut source).expect("loads");
+    assert_eq!(loaded, chip);
+    assert!(source.is_empty() && loaded.valid());
+    for _ in 0..200 {
+        assert_eq!(loaded.clock_tx(1), chip.clock_tx(1));
+        assert_eq!(loaded.clock_rx(1), chip.clock_rx(1));
+        assert_eq!(loaded, chip);
+    }
+}
+
+/// Each change must make a valid state invalid.
+fn refused(base: I8251, damage: &[fn(&mut I8251)]) {
+    assert!(base.valid());
+    for (number, change) in damage.iter().enumerate() {
+        let mut chip = base;
+        change(&mut chip);
+        assert!(!chip.valid(), "damage {number}");
+        // Refused or not, running it must not overflow or hang.
+        for level in [false, true] {
+            chip.set_rxd(level);
+            let _ = (chip.next_event_tx(), chip.next_event_rx());
+            chip.clock_tx(u32::MAX);
+            chip.clock_rx(u32::MAX);
+            chip.clock_tx(1);
+            chip.clock_rx(1);
+        }
+    }
+}
+
+#[test]
+fn damaged_states_without_a_format_are_refused() {
+    let fresh = I8251::new();
+    refused(
+        fresh,
+        &[
+            |c| c.mode = 1,
+            |c| c.command = 1,
+            |c| c.errors = STATUS_OVERRUN,
+            |c| c.tx.committed = true,
+            |c| c.tx.active = true,
+            |c| c.tx.frame = 2,
+            |c| c.tx.position = 1,
+            |c| c.rx.was_high = true,
+            |c| {
+                c.phase = Phase::Sync1;
+                c.mode = X16;
+            },
+            |c| {
+                c.phase = Phase::Sync2;
+                c.mode = X16;
+            },
+            |c| {
+                c.phase = Phase::Sync2;
+                c.mode = MODE_SINGLE_SYNC;
+            },
+        ],
+    );
+}
+
+#[test]
+fn damaged_states_in_mid_character_are_refused() {
+    // 8E1 at x16, in the middle of both characters.
+    let mut running = chip(X16 | LEN8 | EVEN | STOP1);
+    hold(&mut running, true, 16);
+    cells(&mut running, 0x5a << 1, 5);
+    running.write_data(0x0f);
+    run_tx(&mut running, 20);
+    refused(
+        running,
+        &[
+            |c| c.command |= COMMAND_ERROR_RESET,
+            |c| c.command |= COMMAND_RESET,
+            |c| c.command |= COMMAND_HUNT,
+            |c| c.errors = 0x01,
+            |c| c.tx.committed = true,
+            |c| c.tx.position = 176,
+            |c| c.tx.position = u32::MAX,
+            |c| c.tx.frame |= 1,
+            |c| c.tx.frame ^= 1 << 9,
+            |c| c.tx.frame |= 1 << 10,
+            |c| c.tx.frame = u16::MAX,
+            |c| c.tx.active = false,
+            |c| c.rx.index = 11,
+            |c| c.rx.index = u8::MAX,
+            |c| c.rx.countdown = 0,
+            |c| c.rx.countdown = 17,
+            |c| c.rx.countdown = u32::MAX,
+            |c| c.rx.shift = 1 << 9,
+            |c| c.rx.shift = u16::MAX,
+            |c| c.rx.low_run = u32::MAX,
+            |c| c.rx.broken = true,
+            |c| {
+                c.rx.was_high = true;
+                c.rx.low_run = 1;
+            },
+            |c| {
+                c.rx.index = 0;
+                c.rx.shift = 0;
+                c.rx.countdown = 9;
+            },
+            |c| c.rx.assembling = false,
+        ],
+    );
+}
+
+#[test]
+fn damaged_idle_states_are_refused() {
+    // 5N1 at x1, idle.
+    let idle = chip(X1 | LEN5 | STOP1);
+    refused(
+        idle,
+        &[
+            |c| c.errors = STATUS_PARITY,
+            |c| c.rx.buffer = 0x20,
+            |c| c.rx.index = 1,
+            |c| c.rx.countdown = 1,
+            |c| c.rx.shift = 1,
+            |c| c.rx.wanted = true,
+            |c| {
+                c.rx.assembling = true;
+                c.rx.countdown = 1;
+            },
+            |c| {
+                c.rx.ready = true;
+                c.command = 0;
+            },
+            |c| c.phase = Phase::Mode,
+        ],
+    );
+}
+
+#[test]
+fn a_long_mixed_run_stays_valid() {
+    // A fixed linear congruential sequence: the same run every time.
+    let mut seed = 1_u32;
+    let mut draw = move |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % below
+    };
+    let mut chip = I8251::new();
+    for step in 0..200_000_u32 {
+        let value = draw(256).to_le_bytes()[0];
+        match draw(16) {
+            0 => chip.write_data(value),
+            // Resets are rare, so that characters get through.
+            1 if draw(20) == 0 => chip.write_control(COMMAND_RESET),
+            1 if draw(20) == 0 => chip.reset(),
+            1 => chip.write_control(value & !COMMAND_RESET),
+            2 => chip.set_cts(draw(4) != 0),
+            3 => chip.set_rxd(value & 1 != 0),
+            4 => {
+                chip.read_data();
+            }
+            5..=9 => {
+                chip.clock_tx(draw(200));
+            }
+            _ => {
+                chip.clock_rx(draw(200));
+            }
+        }
+        assert!(chip.valid(), "step {step}: {chip:?}");
+    }
+}
