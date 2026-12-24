@@ -96,9 +96,14 @@ impl Firmware {
     }
 
     /// A program of this project in place of the firmware, padded with
-    /// no-operations.
-    #[cfg(test)]
-    pub(crate) fn authored(program: &[u8]) -> Self {
+    /// no-operations. For tests: a launch from files goes through
+    /// [`Firmware::new`]. A state names the contents, so it fits no launch
+    /// with the real chips.
+    ///
+    /// # Panics
+    /// If the program is longer than the two chips.
+    #[must_use]
+    pub fn authored(program: &[u8]) -> Self {
         let mut image = [0x2b; 2 * ROM_LEN];
         image[..program.len()].copy_from_slice(program);
         let (first, second) = image.split_at(ROM_LEN);

@@ -54,6 +54,7 @@ fn a_state_file_holds_the_chips_the_cartridge_has() {
         ([2, 2, 0, 0], *b"CHPS"),
         ([3, 0, 0, 0], *b"CHVD"),
         ([4, 0, 0, 0], *b"CHTN"),
+        ([4, 0, 0, 0], *b"CHAU"),
         ([5, 0, 0, 0], *b"CHSL"),
     ];
     let after = [
@@ -132,7 +133,7 @@ fn refused(machine: &Machine, change: impl FnOnce(&mut Scalars)) {
 fn an_impossible_state_is_refused() {
     let mut machine = launch(Some(image(CartridgeBoard::Standard)));
     refused(&machine, |s| s.board.cycle_phi = 1);
-    machine.run_until(1_001 * TICKS_PER_PHI);
+    machine.run_until(1_001 * TICKS_PER_PHI, &mut ());
     refused(&machine, |s| s.board.phi += 1);
     refused(&machine, |s| s.board.cycle_phi = 0);
     refused(&machine, |s| s.board.cycle_phi = 7);
@@ -149,7 +150,8 @@ fn an_impossible_state_is_refused() {
     refused(&machine, |s| s.smi.vector = 1);
     refused(&machine, |s| s.slot.light = true);
     refused(&machine, |s| s.slot.bank = 1);
-    refused(&machine, |s| s.buttons.closed = 0x10);
+    refused(&machine, |s| s.buttons.closed = 0x20);
+    refused(&machine, |s| s.audio = PsgMixer::SILENT);
 
     let lit = launch(Some(image(WITH_RAM)));
     refused(&lit, |s| s.slot.bank = 1);

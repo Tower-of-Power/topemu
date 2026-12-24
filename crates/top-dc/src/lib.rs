@@ -4,7 +4,8 @@
 //! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The address
 //! decode, the clocks, the flash ROM, the connection between the graphics
 //! chip and the renderer ([`graphics`]), and the sound chip with its processor
-//! ([`sound`]) exist. There is no machine yet.
+//! ([`sound`]) exist. [`board`] joins them with the drive and the DMA channels
+//! and answers the processor's bus. `top-machine-dc` runs it.
 //!
 //! ## Overview
 //!
@@ -81,6 +82,7 @@
 //! - U-5285: the general port pins without a description.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
+//! - U-5286: accesses of a size that the target does not support.
 //!
 //! ## References
 //!
@@ -100,6 +102,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod flash;
 pub mod flash_image;
 pub mod graphics;
@@ -108,6 +111,7 @@ pub mod profile;
 pub mod sound;
 pub mod timing;
 
+pub use board::{Board, Memories};
 pub use map::{Target, decode};
 pub use profile::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
 pub use sound::Sound;

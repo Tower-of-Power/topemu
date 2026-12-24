@@ -102,6 +102,7 @@ fn size(s: &str) -> Result<&'static str> {
 #[derive(Default)]
 struct Tables {
     ops: Vec<String>,
+    clocks: Vec<u8>,
     node_edges: Vec<String>,
     edges: Vec<String>,
     loops: Vec<String>,
@@ -131,6 +132,7 @@ impl Tables {
                 "Uop {{ kind: Kind::{:?}, flags: UopFlags({}), act: Act::{} }}",
                 node.op.kind, node.op.flags, node.action
             ));
+            self.clocks.push(node.clocks);
             let edges = self.edges(&node.edges, base)?;
             self.node_edges.push(format!(
                 "NodeEdges {{ success: {edges}, fault: Fault::{:?} }}",
@@ -401,12 +403,28 @@ pub fn scc68070(program: &Program, base: &Map<BTreeSet<String>>) -> Result<(Gene
         .form_items(|out| forms(out, program, &mut tables, &counters(program), "Entry<Act>"))?;
     generated.form_items(|out| {
         array(out, "MICRO_OPS", "Uop<Act>", &tables.ops);
+        clocks(out, &tables.clocks);
         array(out, "NODE_EDGES", "NodeEdges", &tables.node_edges);
         array(out, "EDGE_LIST", "Edge<Cond>", &tables.edges);
         Ok(())
     })?;
     generated.try_behaviour_item(|out| exceptions(out, program))?;
     Ok((generated, tables.ops.len()))
+}
+
+/// One value for each micro-operation, 32 to a line.
+fn clocks(out: &mut String, values: &[u8]) {
+    writeln!(
+        out,
+        "/// Length of an idle, or the clocks a bus cycle has on top of its own.\n#[rustfmt::skip]\npub static CLOCKS: [u8; {}] = [",
+        values.len()
+    )
+    .expect("write to String");
+    for line in values.chunks(32) {
+        let line: Vec<_> = line.iter().map(u8::to_string).collect();
+        writeln!(out, "    {},", line.join(", ")).expect("write to String");
+    }
+    out.push_str("];\n\n");
 }
 
 fn own_actions(out: &mut String, actions: &Map<BTreeSet<String>>, base: &Map<BTreeSet<String>>) {

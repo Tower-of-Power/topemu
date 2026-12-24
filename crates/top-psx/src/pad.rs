@@ -108,6 +108,12 @@ impl DigitalPad {
         self.buttons = pressed & button::ALL;
     }
 
+    /// The pressed buttons, as [`button`] bits.
+    #[must_use]
+    pub const fn buttons(&self) -> u16 {
+        self.buttons
+    }
+
     /// The port was selected: the next byte is an address.
     pub const fn select(&mut self) {
         self.phase = 0;

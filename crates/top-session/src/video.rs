@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod channelf;
 #[cfg_attr(
     not(test),
     expect(
@@ -12,6 +13,7 @@ mod odyssey2;
 pub(crate) mod stereo;
 mod stic;
 mod ti;
+pub(crate) use channelf::CHANNELF_COLOURS;
 pub(crate) use mars::MarsPicture;
 pub(crate) use odyssey2::ODYSSEY2_RGBI;
 pub(crate) use stic::STIC_NTSC;
