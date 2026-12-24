@@ -159,6 +159,7 @@ members = [
     "crates/top-sh2-lockstep",
     "crates/top-mcp",
     "crates/top-vr4300",
+    "crates/top-rsp",
     "crates/top-joybus",
     "crates/top-rdp",
     "apps/top-app",
