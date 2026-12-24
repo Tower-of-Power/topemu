@@ -66,10 +66,10 @@ pub use top_huc6271::Pixel as PcfxRainbowPixel;
 pub use top_huc6272::{
     BgPixel as PcfxKingPixel, FIRST_ACTIVE_RASTER as KING_FIRST_RASTER,
     LAST_ACTIVE_RASTER as KING_LAST_RASTER, LINE_PIXELS as KING_LINE_PIXELS,
-    bus::ScsiPhase,
     scsi::{DriveView, Playback},
 };
 pub use top_huc6273::DebugPlane as AuroraDebugPlane;
+pub use top_scsi::bus::ScsiPhase;
 pub use top_v810::{
     BusState as PcfxBusState, Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth,
 };
