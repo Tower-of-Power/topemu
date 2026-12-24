@@ -9,7 +9,7 @@ use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
     SampleAt, Size,
 };
-use top_m68000::{Config, Cpu, Inputs, RESET_PIN, Registers, Scc68070, Scc68070Scalars};
+use top_m68000::{Config, Cpu, Inputs, RESET_PIN, Registers, Scalars, Scc68070, Scc68070Scalars};
 use top_state::{Form, Scratch, Stateful, Synced, decode, encode, size_bound};
 use top_time::{ClockDef, DomainId, Ratio};
 
@@ -541,7 +541,9 @@ fn a_second_fault_in_the_long_frame_halts() {
             Some(STACK - 34 + offset),
             "nothing follows the second fault"
         );
-        assert!(!cpu.is_running());
+        let mut saved: Scc68070Scalars = Cpu::<Scc68070>::scalar_seed(regs, 0).into();
+        cpu.save_scalars(&mut saved);
+        assert!(!Scalars::from(saved).is_running());
     }
 }
 
