@@ -20,8 +20,8 @@
 //!    are sampled after two states, `MOVX` acts at the end of its strobe,
 //!    and port changes come at their state. A state is 12 ticks on NTSC and
 //!    18 on PAL. A `MOVX` strobe that ends on the tick of the sample comes
-//!    first, so the sample sees its effect. A half dot that starts on the tick of an access is drawn
-//!    before the access (U-4191).
+//!    first, so the sample sees its effect. A half dot that starts on the
+//!    tick of an access is drawn before the access (U-4191).
 //! 2. **Undriven lines.** T0 is low without The Voice (reference, see
 //!    `top-odyssey2`). An external read that nothing answers gives `$FF`.
 //! 3. **Luminance.** Port 1 b7 low makes every colour bright, from the
@@ -39,16 +39,32 @@
 //!    `schemas/shared.lock`. The port levels on the board, the position of
 //!    the video chip in time and the last output levels follow from the
 //!    chips and are not saved.
+//! 7. **Picture.** One native code per half dot, blanking included: the tag
+//!    of `SourceId::I8244` and either the colour index (b0 red, b1 green, b2
+//!    blue, b3 bright) or `PixelCode::SOURCE_BLANK`. The unit is a half dot
+//!    because a sprite can be shifted by half a dot and an NTSC line has an
+//!    odd number of them. A line has 455 codes with an 8244 and 456 with an
+//!    8245. The index is what reaches the colour encoder, with the
+//!    luminance line of note 3; it is not a host colour. A field runs from
+//!    the line after the last picture line to the same line of the next one.
+//!    That boundary is inside vertical blank, so rounding it up to a machine
+//!    cycle never divides a picture. Up to 19 blank codes of that line then
+//!    close a field instead of opening the next.
+//! 8. **Sound.** The chip's level is held and averaged over each interval of
+//!    the 48 kHz grid that starts at power-on, by the mixer of
+//!    [`top_audio::a2600`]. A volume step is 1,024 (U-4204). The stream is
+//!    unipolar and the host removes the offset. The open interval is saved.
 //!
 //! ## Not here yet
 //!
-//! Picture and sound on the kernel (a kernel run drops both), timestamped
-//! input, debugger events and stops, and the launch from the front end.
+//! The table from colour index to RGB, timestamped input, debugger events and
+//! stops, and the launch from the front end.
 //!
 //! ## Known unknowns
 //!
 //! - U-4191 — latency of a video register write.
 //! - U-4203 — sample point of T1 and length of interrupt entry.
+//! - U-4204 — level and coupling of the sound output.
 //!
 //! ## References
 //!
@@ -61,6 +77,7 @@
 extern crate alloc;
 
 mod machine;
+mod output;
 mod run;
 mod state;
 
@@ -70,6 +87,7 @@ mod run_tests;
 mod tests;
 
 pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
+pub use output::FieldTarget;
 pub use run::{Odyssey2, Odyssey2Ext};
 pub use state::{Parameters, Scalars};
 pub use top_i8244::CharacterRom;
