@@ -175,8 +175,7 @@ impl EffectSink for NoEffects {
 /// The first eight bytes of a digest.
 #[must_use]
 pub fn short(digest: &[u8; 32]) -> u64 {
-    let [a, b, c, d, e, f, g, h, ..] = *digest;
-    u64::from_be_bytes([a, b, c, d, e, f, g, h])
+    u64::from_be_bytes(std::array::from_fn(|place| digest[place]))
 }
 
 #[cfg(test)]
