@@ -219,7 +219,7 @@ impl Object {
         doomed: false,
     };
 
-    fn is(&self, name: u32) -> bool {
+    fn is(self, name: u32) -> bool {
         name != NONE && self.name == name
     }
 
@@ -499,19 +499,18 @@ impl State {
         name: u32,
         value: &mut u32,
     ) -> bool {
-        let outcome = self
-            .check_surface(display, surface)
-            .and_then(|()| match name {
-                attribute::WIDTH => Ok(self.surface.width),
-                attribute::HEIGHT => Ok(self.surface.height),
-                attribute::CONFIG_ID => Ok(CONFIG),
-                attribute::LARGEST_PBUFFER
-                | attribute::TEXTURE_FORMAT
-                | attribute::TEXTURE_TARGET
-                | attribute::MIPMAP_TEXTURE
-                | attribute::MIPMAP_LEVEL => Ok(*value),
-                _ => Err(error::BAD_ATTRIBUTE),
-            });
+        let found = match name {
+            attribute::WIDTH => Ok(self.surface.width),
+            attribute::HEIGHT => Ok(self.surface.height),
+            attribute::CONFIG_ID => Ok(CONFIG),
+            attribute::LARGEST_PBUFFER
+            | attribute::TEXTURE_FORMAT
+            | attribute::TEXTURE_TARGET
+            | attribute::MIPMAP_TEXTURE
+            | attribute::MIPMAP_LEVEL => Ok(*value),
+            _ => Err(error::BAD_ATTRIBUTE),
+        };
+        let outcome = self.check_surface(display, surface).and(found);
         let answer = self.finish(outcome);
         *value = answer.unwrap_or(*value);
         answer.is_some()
@@ -519,13 +518,12 @@ impl State {
 
     /// `eglSurfaceAttrib`. The one attribute it knows has no effect on a window.
     pub fn surface_attribute(&mut self, display: u32, surface: u32, name: u32) -> bool {
-        let outcome = self.check_surface(display, surface).and_then(|()| {
-            if name == attribute::MIPMAP_LEVEL {
-                Ok(())
-            } else {
-                Err(error::BAD_ATTRIBUTE)
-            }
-        });
+        let found = if name == attribute::MIPMAP_LEVEL {
+            Ok(())
+        } else {
+            Err(error::BAD_ATTRIBUTE)
+        };
+        let outcome = self.check_surface(display, surface).and(found);
         self.finish(outcome).is_some()
     }
 
@@ -613,13 +611,12 @@ impl State {
 
     /// `eglQueryContext`: the only attribute is `CONFIG_ID`.
     pub fn query_context(&mut self, display: u32, context: u32, name: u32) -> Option<u32> {
-        let outcome = self.check_context(display, context).and_then(|()| {
-            if name == attribute::CONFIG_ID {
-                Ok(CONFIG)
-            } else {
-                Err(error::BAD_ATTRIBUTE)
-            }
-        });
+        let found = if name == attribute::CONFIG_ID {
+            Ok(CONFIG)
+        } else {
+            Err(error::BAD_ATTRIBUTE)
+        };
+        let outcome = self.check_context(display, context).and(found);
         self.finish(outcome)
     }
 
@@ -735,13 +732,12 @@ impl State {
 
     /// `eglSwapInterval` (rule 6).
     pub fn swap_interval(&mut self, display: u32, interval: i32) -> bool {
-        let outcome = self.check_display(display).and_then(|()| {
-            if self.current {
-                Ok(())
-            } else {
-                Err(error::BAD_CONTEXT)
-            }
-        });
+        let found = if self.current {
+            Ok(())
+        } else {
+            Err(error::BAD_CONTEXT)
+        };
+        let outcome = self.check_display(display).and(found);
         if outcome.is_ok() {
             self.swap_interval = u32::from(interval > 0);
         }
