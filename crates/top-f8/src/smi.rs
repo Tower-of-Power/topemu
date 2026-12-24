@@ -54,7 +54,7 @@
 //!    §5.1.3 (ports `0C` to `0F`), §3.5 and §3.6 (timer and interrupt logic
 //!    shared with the 3851).
 
-use top_state::Pod;
+use top_state::{Pod, StateError};
 
 use crate::{
     backplane::{AddressRegisters, BusUse},
@@ -93,6 +93,25 @@ pub struct SmiState {
     pub interrupt: InterruptLogic,
 }
 
+impl SmiState {
+    /// The state used at power-on (U-4064, U-4065).
+    pub const POWER_ON: Self = Self {
+        address: AddressRegisters::new(true),
+        vector: 0,
+        bus_latch: 0,
+        interrupt: InterruptLogic::POWER_ON,
+    };
+
+    /// # Errors
+    /// Rejects contents a 3853 cannot hold.
+    pub const fn validate(&self) -> Result<(), StateError> {
+        if !self.address.has_dc1 {
+            return Err(StateError::InvalidScalar);
+        }
+        self.interrupt.validate()
+    }
+}
+
 /// One 3853.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Smi3853 {
@@ -106,16 +125,11 @@ impl Default for Smi3853 {
 }
 
 impl Smi3853 {
-    /// A device at power-on (U-4064, U-4065).
+    /// A device at power-on.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: SmiState {
-                address: AddressRegisters::new(true),
-                vector: 0,
-                bus_latch: 0,
-                interrupt: InterruptLogic::POWER_ON,
-            },
+            state: SmiState::POWER_ON,
         }
     }
 

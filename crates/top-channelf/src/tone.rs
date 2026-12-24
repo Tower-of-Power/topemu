@@ -3,7 +3,7 @@
 //! counter, chosen by port 5 bits 7 and 6, and the decay of the sound after a tone is
 //! selected (crate header quirk 6).
 
-use top_state::Pod;
+use top_state::{Pod, StateError};
 
 use crate::ports::PORT5_TONE;
 
@@ -57,6 +57,18 @@ impl Envelope {
             self.select = select;
             self.charge = if select == 0 { 0 } else { FULL };
         }
+    }
+
+    /// # Errors
+    /// Rejects a selection or a charge this stage cannot hold.
+    pub const fn validate(&self) -> Result<(), StateError> {
+        if self.select & !PORT5_TONE != 0
+            || self.charge > FULL
+            || (self.select == 0 && self.charge != 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
     }
 
     /// One scanline of decay.

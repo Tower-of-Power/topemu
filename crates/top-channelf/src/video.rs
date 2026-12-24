@@ -113,15 +113,18 @@ pub struct Video {
 }
 
 impl Video {
-    /// A video circuit with an all-zero frame buffer. The contents of the
-    /// dynamic RAMs after power-on are not specified; the firmware clears
-    /// the screen.
+    /// A video circuit with every cell on the background colour. The
+    /// contents of the dynamic RAMs after power-on are not specified
+    /// (U-4103); the firmware clears the screen.
     #[must_use]
     pub fn new(timing: Timing, cells: MemId) -> Self {
+        let mut cells = MemBlock::new(cells, MemClass::Volatile, CELLS);
+        let filled = cells.fill(0, CELLS, cell::BACKGROUND);
+        debug_assert!(filled, "the block has this length");
         Self {
             timing,
             state: VideoState::default(),
-            cells: MemBlock::new(cells, MemClass::Volatile, CELLS),
+            cells,
         }
     }
 
