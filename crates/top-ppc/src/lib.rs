@@ -12,7 +12,7 @@
 //! register numbers and the `MSR` bits are also checked against public
 //! tools \[4] \[5]. What the executor does not implement it reports as
 //! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
-//! mnemonics.
+//! and simplified mnemonics (\[2] appendix F).
 //!
 //! ## Used in
 //!
@@ -165,7 +165,7 @@
 //!   ch. 3 also in Rev. 1, 1997): `FPSCR` ch. 2 and 3 (non-IEEE mode
 //!   p. 3-31), ISI p. 6-23, alignment `DSISR` p. 6-28, program p. 6-30,
 //!   decrementer p. 6-32, translation ch. 7, instructions ch. 8, opcode
-//!   tables app. A, conversions p. D-9 to D-16.
+//!   tables app. A, conversions p. D-9 to D-16, simplified mnemonics app. F.
 //! - \[3] Motorola, *`MPC603e` & `EC603e` RISC Microprocessors User's Manual*
 //!   (Rev. 1, 1997): differences of the 603, direct-store segments p. C-16
 //!   to C-19, bus errors p. C-21.
@@ -212,7 +212,7 @@ pub mod timing;
 
 pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
-pub use disasm::disassemble;
+pub use disasm::{disassemble, disassemble_base};
 pub use exception::{Exception, Fault, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step, Transfer};
 pub use mmu::{Tlb, TlbEntry};

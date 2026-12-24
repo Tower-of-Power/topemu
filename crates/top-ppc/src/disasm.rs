@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Disassembler for the instructions `decode` knows (plan ticket C-25).
 //!
-//! Output uses the base mnemonics of \[2] ch. 8 with operands in the
-//! manuals' order. Simplified mnemonics (`li`, `mr`, `blr`, `bne` and the
-//! like) are not produced yet. The output is checked against the source
-//! text of an independent assembler for every mnemonic
-//! (`tests/encodings.txt`).
-
+//! The base forms follow \[2] ch. 8 and are pinned by independently
+//! assembled words in `tests/encodings.txt`. The simplified forms follow
+//! \[2] appendix F. See `simplified` for their selection rules.
+//!
 use core::fmt::{self, Write};
 
 use crate::decode::{Insn, Op, decode};
+
+mod simplified;
 
 impl Op {
     /// Base mnemonic, without the record, overflow, link or absolute
@@ -469,13 +469,33 @@ const fn float_operand(op: Op) -> bool {
     )
 }
 
-/// Write the disassembly of `word`, fetched at address `pc`, to `out`.
+/// Write the disassembly of `word` at address `pc`, preferring a simplified mnemonic.
 ///
 /// # Errors
 /// Whatever `out` returns.
 pub fn disassemble<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
     let i = Insn(word);
     let op = decode(word);
+    simplified::write(out, op, i, pc).unwrap_or_else(|| write_base(out, op, i, pc))
+}
+
+/// Write the base mnemonic and operands of `word` at address `pc`.
+///
+/// # Errors
+/// Whatever `out` returns.
+pub fn disassemble_base<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
+    write_base(out, decode(word), Insn(word), pc)
+}
+
+const fn branch_target(pc: u32, displacement: u32, absolute: bool) -> u32 {
+    if absolute {
+        displacement
+    } else {
+        pc.wrapping_add(displacement)
+    }
+}
+
+fn write_base<W: Write>(out: &mut W, op: Op, i: Insn, pc: u32) -> fmt::Result {
     let name = op.mnemonic();
     let (d, a, b) = (i.d(), i.a(), i.b());
     let record = if i.rc() { "." } else { "" };
@@ -506,19 +526,11 @@ pub fn disassemble<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
         Form::XMemory => write!(out, "{name} {bank}{d},r{a},r{b}"),
         Form::Cache => write!(out, "{name} r{a},r{b}"),
         Form::Branch => {
-            let target = if i.aa() {
-                i.li()
-            } else {
-                pc.wrapping_add(i.li())
-            };
+            let target = branch_target(pc, i.li(), i.aa());
             write!(out, "{name}{link}{absolute} 0x{target:08x}")
         }
         Form::BranchConditional => {
-            let target = if i.aa() {
-                i.bd()
-            } else {
-                pc.wrapping_add(i.bd())
-            };
+            let target = branch_target(pc, i.bd(), i.aa());
             write!(out, "{name}{link}{absolute} {d},{a},0x{target:08x}")
         }
         Form::BranchRegister => write!(out, "{name}{link} {d},{a}"),
@@ -547,6 +559,6 @@ pub fn disassemble<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
             write!(out, "{name}{record} {},{}", i.crfd(), i.b() >> 1)
         }
         Form::StatusBit => write!(out, "{name}{record} {d}"),
-        Form::Word => write!(out, ".long 0x{word:08x}"),
+        Form::Word => write!(out, ".long 0x{:08x}", i.0),
     }
 }
