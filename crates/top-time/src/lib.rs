@@ -97,7 +97,8 @@ pub enum DomainId {
     Gamecom = 19,
     /// `PlayStation` grid with a rate selected by model (ADR-0053).
     Psx = 20,
-    // 21 is the CD-i family (ADR-0054).
+    /// Philips CD-i board grid (ADR-0054): 423,360,000,000 Hz ticks.
+    Cdi = 21,
     /// Sega Saturn grid with a rate selected by video standard (ADR-0056).
     Saturn = 22,
     /// Sega Dreamcast grid (ADR-0060).
@@ -120,6 +121,7 @@ pub struct Time {
 
 mod a7800;
 mod cd32;
+mod cdi;
 mod dc;
 pub mod gba;
 mod jag;
@@ -134,6 +136,7 @@ mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use cd32::{Cd32Standard, Cd32Timebase};
+pub use cdi::{CdiStandard, CdiTimebase};
 pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
@@ -160,6 +163,14 @@ impl Time {
     pub const fn psx(edge: u64) -> Self {
         Self {
             domain: DomainId::Psx,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn cdi(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Cdi,
             edge,
         }
     }
@@ -2152,6 +2163,7 @@ mod ngcd_tests {
             DomainId::Odyssey2,
             DomainId::Gamecom,
             DomainId::Psx,
+            DomainId::Cdi,
             DomainId::Saturn,
             DomainId::Dc,
             DomainId::Cd32,

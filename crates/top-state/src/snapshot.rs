@@ -462,6 +462,7 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [18] => DomainId::Odyssey2,
         [19] => DomainId::Gamecom,
         [20] => DomainId::Psx,
+        [21] => DomainId::Cdi,
         [22] => DomainId::Saturn,
         [23] => DomainId::Dc,
         [24] => DomainId::Cd32,
@@ -857,6 +858,7 @@ mod tests {
         .enumerate()
         .chain([
             (20, DomainId::Psx),
+            (21, DomainId::Cdi),
             (22, DomainId::Saturn),
             (23, DomainId::Dc),
             (24, DomainId::Cd32),
@@ -875,7 +877,7 @@ mod tests {
         put_cut(cut, &mut SliceWriter(&mut wire));
         assert_eq!(wire, [19, 0, 0, 0, 0, 0, 0, 0, 142]);
         assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
-        for tag in [21, 25].into_iter().chain(28..=255) {
+        for tag in core::iter::once(25).chain(28..=255) {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(
