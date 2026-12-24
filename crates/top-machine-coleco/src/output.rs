@@ -10,14 +10,12 @@ use top_coleco::timing::{ACTIVE_LINES, DOT_TICKS, LINE_TICKS};
 use top_core::System;
 use top_time::Time;
 use top_vdp::{
-    sms::{VideoSample, VideoSignal},
-    ti::{PICTURE_DOTS, TiOutput},
+    sms::{VideoSample, pixel_code},
+    ti::PICTURE_DOTS,
 };
 
 use crate::{Coleco, VideoStandard, run::valid_cut};
 
-/// Border flag of the discrete TI source, as the SG-1000 board sets it.
-const BORDER: u32 = 1 << 19;
 const SOURCE: SourceId = SourceId::DiscreteTiVdp;
 const DOT: u64 = DOT_TICKS as u64;
 const LINE: u64 = LINE_TICKS as u64;
@@ -32,29 +30,6 @@ pub trait BoardSink {
 }
 
 impl BoardSink for () {}
-
-/// Native code of one dot: the resolved palette index, the output part and
-/// the border flag.
-fn pixel(signal: VideoSignal) -> PixelCode {
-    let ti = |output, index| {
-        let part = match output {
-            TiOutput::Composite => PixelCode::TI_COMPOSITE,
-            TiOutput::Component => PixelCode::TI_COMPONENT,
-        };
-        part | u32::from(index)
-    };
-    PixelCode(match signal {
-        VideoSignal::ActiveTi(output, index) => ti(output, index),
-        VideoSignal::BorderTi(output, index) => BORDER | ti(output, index),
-        // The discrete chip has no other signal.
-        VideoSignal::Active(_)
-        | VideoSignal::Border(_)
-        | VideoSignal::ActiveRgb444(_)
-        | VideoSignal::BorderRgb444(_)
-        | VideoSignal::Blank
-        | VideoSignal::Sync => PixelCode::SOURCE_BLANK,
-    })
-}
 
 /// Joins the dots and frames of one run into batches. It is not machine
 /// state: a run delivers everything before it returns.
@@ -128,7 +103,7 @@ impl<S: FrameSink> BoardSink for Batches<'_, S> {
         if self.dots == 0 {
             (self.line, self.x, self.tick) = (sample.line, sample.x, sample.tick);
         }
-        self.codes[usize::from(self.dots)] = pixel(sample.signal);
+        self.codes[usize::from(self.dots)] = pixel_code(sample.signal);
         self.dots += 1;
         // The chip emits the dots of a line in order and without gaps.
         if sample.x + 1 == PICTURE_DOTS {
