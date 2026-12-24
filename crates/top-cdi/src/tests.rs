@@ -141,9 +141,9 @@ fn sector_forms_fill_the_sector() {
     assert_eq!(sector::FORM1_ECC_OFFSET + sector::ECC_BYTES, SECTOR_BYTES);
     assert_eq!(
         sector::DATA_OFFSET + sector::FORM2_DATA_BYTES,
-        sector::FORM2_RESERVED_OFFSET
+        sector::FORM2_EDC_OFFSET
     );
-    assert_eq!(sector::FORM2_RESERVED_OFFSET + 4, SECTOR_BYTES);
+    assert_eq!(sector::FORM2_EDC_OFFSET + 4, SECTOR_BYTES);
 }
 
 /// The constant equals the product of the two published factors.
@@ -177,7 +177,7 @@ fn header_and_both_subheader_copies() {
     bytes[12..24].copy_from_slice(&[0x00, 0x02, 0x16, 2, 1, 5, 0x64, 0x01, 1, 6, 0x64, 0x01]);
     let header = Header::of(&bytes);
     assert_eq!(
-        (header.seconds, header.sectors, header.mode),
+        (header.seconds, header.frames, header.mode),
         (2, 0x16, sector::MODE)
     );
     let [first, second] = Subheader::copies(&bytes);

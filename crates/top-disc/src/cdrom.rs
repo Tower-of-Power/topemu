@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mode 1 ECMA-130 product code over the raw sector and NGCD sector evidence
-//! view (ADR-0016). P and Q have two check symbols per word. XA correction is
-//! tracked by U-0210.
+//! view (ADR-0016). P and Q have two check symbols per word. Mode 2 Form 1 uses
+//! the same code over a zeroed header: see [`crate::mode2`].
 use crate::MediaFault;
 use sha2::{Digest, Sha256};
 
