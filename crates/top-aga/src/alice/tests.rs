@@ -29,13 +29,14 @@ fn the_window_opens_and_closes_between_its_lines() {
     alice.write(Reg::DIWSTRT, 0x2C81);
     alice.write(Reg::DIWSTOP, 0x2CC1);
     assert_eq!(alice.window.lines(), (0x2C, 0x12C));
-    go(&mut alice, 0x2C, 1);
+    // The line number changes at clock 2.
+    go(&mut alice, 0x2B, 1);
     assert!(!alice.window.open);
     alice.begin();
-    assert!(!alice.window.open);
-    go(&mut alice, 0x2C, 3);
     assert!(alice.window.open);
-    go(&mut alice, 0x12C, 3);
+    go(&mut alice, 0x12B, 1);
+    assert!(alice.window.open);
+    alice.begin();
     assert!(!alice.window.open);
 
     alice.write(Reg::DIWHIGH, 0x0201);
@@ -65,7 +66,8 @@ fn writes_reach_the_sequencer_and_the_counters_late() {
         )
     });
     assert_eq!(seen, [(0, 0, false), (0, 0x38, true), (0x1000, 0x38, true)]);
-    assert_eq!(alice.counter.line, 0x100);
+    // The line has changed in the clock of the write.
+    assert_eq!(alice.counter.line, 0x101);
 }
 
 #[test]
@@ -131,6 +133,7 @@ fn a_line_has_the_owners_of_its_channels() {
         (Reg::BPLCON0, 0x1000),
         (Reg::bitplane_pointer_low(0), 0x4000),
         (Reg::DMACON, 0x8000 | DMAEN | BPLEN | COPEN | SPREN | BLTEN),
+        (Reg::COPJMP1, 0),
     ] {
         alice.write(reg, value);
     }
@@ -150,7 +153,7 @@ fn a_line_has_the_owners_of_its_channels() {
             Owner::Copper => copper += 1,
             _ => {}
         }
-        // Every word is the first half of a wait for the end.
+        // Every instruction is a SKIP.
         let (end, _) = Instruction::END;
         assert_eq!(alice.copper(decision.copper, |_| end), None);
     }

@@ -329,9 +329,9 @@ impl Stateful for Machine {
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let clock = params.time().colour_clock();
         let steps = s.board.next / clock;
-        if s.board.next.is_multiple_of(clock)
+        if s.board.next % clock == 0
             && steps % u64::from(E_CLOCK) == u64::from(s.board.e_phase)
-            && s.board.fire & 0x3F == 0
+            && s.board.fire | 0xC0 == 0xC0
             && s.alice.ntsc == (params.standard() == Standard::Ntsc)
             && s.save_chip.chip.writing() == (s.save_chip.left > 0)
             && s.save_chip.left <= write_steps(params.time())

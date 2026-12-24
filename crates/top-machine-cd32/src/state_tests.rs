@@ -80,7 +80,7 @@ fn the_launch_is_part_of_the_identity() {
 #[test]
 fn a_rom_of_another_size_does_not_start() {
     let mut launch = launch(Standard::Pal);
-    launch.extended = [0; 0x4_0000].into();
+    launch.extended = alloc::vec![0; 0x4_0000].into();
     assert_eq!(
         Machine::new(launch).err(),
         Some(LaunchError::RomSize(0x4_0000))

@@ -6,9 +6,10 @@ use alloc::{boxed::Box, vec};
 
 use top_aga::regs::Reg;
 use top_cd32::firmware::ROM_BYTES;
-use top_m68020::bus::{BusUnit, FC_SUPERVISOR_DATA, PURPOSE_PREFETCH};
+use top_m68020::bus::{BusUnit, FC_SUPERVISOR_DATA, PURPOSE_PREFETCH, Transfer};
 use top_m68020::ea::Size;
 
+use crate::machine::E_CLOCK;
 use crate::slot;
 use crate::{Launch, Machine, Standard};
 
@@ -67,11 +68,20 @@ pub(crate) fn finish(machine: &mut Machine) -> u32 {
     panic!("the transfer does not end");
 }
 
+/// Opens a transfer between two steps, as one that opens at the end of the step
+/// before.
+fn opened(machine: &mut Machine, request: Transfer) {
+    machine.cpu.bus.open(request);
+    let next = machine.board.e_phase;
+    machine.board.e_phase = (next + E_CLOCK - 1) % E_CLOCK;
+    machine.follow(4);
+    machine.board.e_phase = next;
+}
+
 pub(crate) fn open_write(machine: &mut Machine, address: u32, size: Size, value: u32) {
     assert!(machine.cpu.bus.transfer.is_none());
     let request = BusUnit::write_request(address, size, FC_SUPERVISOR_DATA, value);
-    machine.cpu.bus.open(request);
-    machine.follow(0);
+    opened(machine, request);
 }
 
 pub(crate) fn open_read(machine: &mut Machine, address: u32, size: Size) {
@@ -79,8 +89,7 @@ pub(crate) fn open_read(machine: &mut Machine, address: u32, size: Size) {
     let mut request = BusUnit::read_request(address, size, FC_SUPERVISOR_DATA);
     // The data of a prefetch stays in the holding register.
     request.purpose = PURPOSE_PREFETCH;
-    machine.cpu.bus.open(request);
-    machine.follow(0);
+    opened(machine, request);
 }
 
 /// Writes as the processor and returns the steps it takes.

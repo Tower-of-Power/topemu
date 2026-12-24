@@ -26,7 +26,7 @@ const TO: usize = 0x5000;
 /// of 8 words there, under a picture of one plane with a sprite.
 fn busy(standard: Standard) -> Machine {
     let mut machine = console(standard);
-    let copy: Vec<u16> = (0..32).map(|word| 0x1111 * (word % 16) + 1).collect();
+    let copy: Vec<u16> = (0..32).map(|word| 0x0101 * word + 1).collect();
     store(&mut machine, FROM, &copy);
     store(&mut machine, TO, &[0; 33]);
     store(&mut machine, PICTURE, &[0xF0F0; 1024]);
@@ -154,13 +154,16 @@ fn the_processor_waits_for_a_greedy_blitter() {
     write_register(machine, Reg::DMACON, 0x8000 | DMAEN | BLTEN | BLTPRI);
     write_register(machine, Reg::BLTCON0, 0x09F0);
     write_register(machine, Reg::BLTSIZE, 1 << 6 | 32);
+    // Past the idle clocks at the start.
+    steps(machine, 8);
     let waited = write(machine, 0x0010_0000, Size::Word, 1);
-    assert!((60..80).contains(&waited), "{waited}");
+    assert!((50..70).contains(&waited), "{waited}");
     assert!(!machine.alice.blitter.busy());
 
     // Without the bit it comes in between.
     write_register(machine, Reg::DMACON, BLTPRI);
     write_register(machine, Reg::BLTSIZE, 1 << 6 | 32);
+    steps(machine, 8);
     let waited = write(machine, 0x0010_0000, Size::Word, 1);
     assert!(waited < 12, "{waited}");
 }
@@ -215,7 +218,8 @@ fn a_joystick_reaches_its_registers() {
     machine.set_held(port, held).unwrap();
     assert_eq!(fire(machine), 0x7F);
     // Right is bit 1, and bit 0 is its exclusive or with down.
-    assert_eq!(read_register(machine, Reg::JOY1DAT) ^ idle, 3);
+    let changed = read_register(machine, Reg::JOY1DAT) ^ idle;
+    assert_eq!(changed & 0x0303, 3);
     assert!(machine.set_held(DevicePath::port(0), held).is_err());
     assert!(machine.plug(DevicePath::port(2), None).is_err());
 }

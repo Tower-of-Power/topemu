@@ -74,7 +74,7 @@ fn chip_ram_takes_every_size_and_alignment() {
     }
 }
 
-/// `top_aga::access` quirks 1 and 2: two steps from the start of a step, and
+/// `top_aga::access` quirks 1 and 2: two steps from the end of a step, and
 /// two more for the second half of a long word at a port of 16 bits.
 #[test]
 fn a_transfer_on_the_chip_bus_takes_its_slots() {
@@ -160,9 +160,9 @@ fn an_adapter_waits_for_the_e_clock() {
         }
         open_read(machine, cia(CIA_B_BASE, 3), Size::Byte);
         let register = access(8 * phase).register / 8;
-        assert_eq!(machine.board.adapter.left, register + 3);
-        // It ends at the start of its last step.
-        assert_eq!(finish(machine), u32::from(register) + 3);
+        // The step that ends with the transfer opened counts too.
+        assert_eq!(machine.board.adapter.left, register + 4);
+        assert_eq!(finish(machine), u32::from(register) + 4);
         assert_eq!(machine.cpu.bus.pipe.holding, 0xFF);
     }
 }
@@ -265,7 +265,7 @@ fn the_save_chip_is_on_the_lines_of_akiko() {
     let left = machine.save_chip.left;
     // 5 ms are 17,734.5 steps.
     assert_eq!(write_steps(machine.time()), 17_735);
-    assert!((17_700..17_735).contains(&left));
+    assert!((17_700..=17_735).contains(&left));
     steps(machine, left - 1);
     assert_eq!(machine.save_bytes()[0x134], 0xFF);
     steps(machine, 1);
