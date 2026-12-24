@@ -156,7 +156,9 @@ pub fn os_variable(address: u16) -> Option<&'static str> {
         0x02fd => "FILDAT",
         0x0300 => "DCB",
         0x031a => "HATABS",
-        0x0340..=0x03b0 if address & 0x0f == 0 => IOCB[usize::from((address - 0x0340) >> 4)],
+        0x0340..=0x03b0 if address.trailing_zeros() >= 4 => {
+            IOCB[usize::from((address - 0x0340) >> 4)]
+        }
         _ => return None,
     })
 }
