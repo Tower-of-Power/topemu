@@ -91,6 +91,7 @@
 //! - U-5234: tile lists with several user clip modes.
 //! - U-5235: sort DMA with malformed blocks.
 //! - U-5236: details of the YUV converter.
+//! - U-5244: time and edge cases of the G1, G2 and graphics DMA.
 //! - U-5228: how long a render takes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
@@ -110,6 +111,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod bus_dma;
 pub mod core_regs;
 pub mod maple;
 pub mod render;
