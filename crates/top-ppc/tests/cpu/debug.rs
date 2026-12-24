@@ -170,7 +170,7 @@ fn an_observer_sees_every_step_and_changes_nothing() {
             plain.cpu.reg.set_msr(msr::ME | msr::EE);
             seen.cpu.reg.set_msr(msr::ME | msr::EE);
         }
-        let expected = plain.cpu.step(&mut plain.ram);
+        let expected = plain.cpu.run_instruction(&mut plain.ram);
         let step = seen.cpu.step_observed(&mut seen.ram, &mut log);
         assert_eq!((step, &seen.cpu), (expected, &plain.cpu));
     }

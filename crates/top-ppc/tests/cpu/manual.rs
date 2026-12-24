@@ -9,7 +9,7 @@ use top_ppc::{Exception, Step};
 
 use super::{CODE, END, Machine, d, x};
 
-const EA: u32 = 0x2000_5010;
+pub(super) const EA: u32 = 0x2000_5010;
 const VSID: u32 = 0x123;
 const DATA: u32 = 0x1000;
 
@@ -38,7 +38,7 @@ fn paged() -> Machine {
     m
 }
 
-fn mapped(flags: u32) -> Machine {
+pub(super) fn mapped(flags: u32) -> Machine {
     let mut m = paged();
     let entry = DATA | PTE_R | PTE_C | flags;
     m.cpu.dtlb.load(EA, false, compare_word(VSID, EA), entry);
@@ -149,7 +149,7 @@ fn bus_errors() {
     // A fetch is repeated at once, so the second error stops the processor.
     let mut m = Machine::new();
     m.cpu.reg.pc = END;
-    assert_eq!(m.cpu.step(&mut m.ram), Step::Checkstop);
+    assert_eq!(m.cpu.run_instruction(&mut m.ram), Step::Checkstop);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn guarded_memory_cannot_be_executed() {
     m.cpu
         .itlb
         .load(EA, false, compare, DATA | PTE_R | PTE_G | 2);
-    assert_eq!(m.cpu.step(&mut m.ram), expected);
+    assert_eq!(m.cpu.run_instruction(&mut m.ram), expected);
     assert_eq!(m.cpu.reg.srr0, EA);
     // The same through a block. A data access to it is allowed.
     let mut m = paged();
@@ -202,7 +202,7 @@ fn guarded_memory_cannot_be_executed() {
     m.run(d(32, 3, 4, 0));
     m.cpu.reg.set_msr(msr::ME | msr::IR);
     m.cpu.reg.pc = 0x2000_1000;
-    assert_eq!(m.cpu.step(&mut m.ram), expected);
+    assert_eq!(m.cpu.run_instruction(&mut m.ram), expected);
 }
 
 #[test]

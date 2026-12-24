@@ -76,7 +76,7 @@ impl Machine {
         self.ram
             .write(pc, Size::Word, u64::from(word))
             .expect("RAM");
-        self.cpu.step(&mut self.ram)
+        self.cpu.run_instruction(&mut self.ram)
     }
 
     fn run(&mut self, word: u32) {

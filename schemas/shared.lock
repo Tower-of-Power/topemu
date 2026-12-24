@@ -70,3 +70,5 @@
 50363033 1 2c24d9e19b65c2f6
 # AY-3-8914 sound chip (ADR-0050 §3).
 41593338 1 9f7117b0c6b30549
+# PowerPC 603 with an instruction open between two accesses (ADR-0058 §4).
+50363033 2 3f68fadcb2f905e0
