@@ -154,7 +154,7 @@ mod disasm;
 mod state;
 
 pub use bus::{Bus, Lines, Phase};
-pub use cpu::{Cpu, Event};
+pub use cpu::{Cpu, Event, Flow};
 pub use decode::{Alu, DECLE_MASK, Mode, Op, ShiftKind, Unary, decode};
 pub use disasm::disassemble;
 pub use state::{Activity, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Micro, PC, Registers, SP, Snapshot};

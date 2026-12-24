@@ -9,14 +9,17 @@ use top_core::{
     RunFault, RunOutcome, System, TableKind, run::RunMark,
 };
 use top_cuda::Kept;
+use top_disc::{Lid, LidAction};
 use top_state::{
-    Scratch, Slot, StateError, Synced,
+    MemBlock, Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
 use top_time::{DomainId, PippinTimebase, Time};
 
 use crate::{
+    applejack::{Input, Unit},
+    disc::TrayError,
     machine::{BuildError, Launch, Machine, Stop},
     output,
     reach::Refused,
@@ -79,9 +82,17 @@ fn execute<X: Exec>(
     let target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
+    // Start of the last part that has run, up to which every device has come:
+    // a later part starts with the events since then. The first part has none.
+    let mut start = Time::pippin(0);
     while machine.now().edge < target {
+        let now = machine.now();
         match machine.advance() {
-            Ok(()) => {}
+            Ok(()) => start = now,
+            Err(Stop::Disc(fault)) => {
+                result = Err((start, RunFault::Media(fault)));
+                break;
+            }
             Err(Stop::Refused(refused)) => {
                 let evidence = refused.refusal.evidence();
                 result = Err((machine.now(), RunFault::UnknownHardware(evidence)));
@@ -92,12 +103,18 @@ fn execute<X: Exec>(
         exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
         exec.note_commit(CPU, machine.now().edge);
         machine.board.picture.deliver(sink);
+        machine.board.sound.deliver(sink, false);
     }
     if result.is_ok() {
-        // The edges since the start of the last part.
-        machine.board.settle(target);
+        if let Err(fault) = machine.settle(target) {
+            machine.board.picture.drop_lines();
+            result = Err((start, RunFault::Media(fault)));
+        }
     }
+    let end = result.as_ref().map_or_else(|(at, _)| at.edge, |()| target);
+    machine.board.sound.finish(end);
     machine.board.picture.deliver(sink);
+    machine.board.sound.deliver(sink, true);
     machine.board.picture.wanted = false;
     result
 }
@@ -172,8 +189,8 @@ pub trait PippinExt {
     fn pippin_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
 
     /// Runs to the exclusive target, rounded up to a core clock, and gives
-    /// the picture to `output` (crate notes 12 to 14). After a refusal it has
-    /// the lines before the refused part.
+    /// the picture and the sound to `output` (crate notes 12 to 14 and 27 to
+    /// 29). After a refusal it has what came before the refused part.
     fn run_pippin_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -204,8 +221,38 @@ pub trait PippinExt {
     /// What the battery keeps now.
     fn pippin_kept(&self) -> Kept;
 
+    /// The flash storage in the order of the chip, as [`Launch::flash`] takes
+    /// it.
+    fn pippin_flash(&self) -> &MemBlock;
+
     /// Times that the program set the clock (ADR-0069 K3).
     fn pippin_date_writes(&self) -> u64;
+
+    /// Plugs a unit into a controller port, by index from 0, or takes it out
+    /// (crate note 20). A unit of the same kind stays as it is. Returns
+    /// `false` for a port that does not exist.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_plug(&mut self, port: usize, unit: Unit) -> Result<bool, StateError>;
+
+    /// Gives the unit in a port the switches that are held from now on, and
+    /// the motion since the last call. Returns `false` for a port without a
+    /// unit.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError>;
+
+    /// The tray of the drive and the disc on it.
+    fn pippin_tray(&self) -> Lid;
+
+    /// Does one thing to the tray or the disc on it (crate note 26).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine. The inner error is a refusal of the
+    /// tray, which leaves the machine as it is.
+    fn pippin_move_tray(&mut self, action: LidAction) -> Result<Result<(), TrayError>, StateError>;
 
     /// The unit, the address and the program behind a run that ended with
     /// `UnknownHardware` at this cut.
@@ -326,8 +373,31 @@ impl PippinExt for System<Pippin> {
         self.machine().board.desktop.cuda().kept()
     }
 
+    fn pippin_flash(&self) -> &MemBlock {
+        self.machine().board.flash.chip().array()
+    }
+
     fn pippin_date_writes(&self) -> u64 {
         self.machine().board.desktop.cuda().date_writes()
+    }
+
+    fn pippin_plug(&mut self, port: usize, unit: Unit) -> Result<bool, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.desktop.ports.plug(port, unit)))
+    }
+
+    fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.desktop.ports.input(port, input)))
+    }
+
+    fn pippin_tray(&self) -> Lid {
+        self.machine().board.disc.tray()
+    }
+
+    fn pippin_move_tray(&mut self, action: LidAction) -> Result<Result<(), TrayError>, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.move_tray(action)))
     }
 
     fn pippin_refused(&self) -> Option<Refused> {

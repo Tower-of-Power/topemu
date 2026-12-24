@@ -30,6 +30,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         pcm,
         cd,
         floppy,
+        disk,
         pads,
         keyboard,
         card,
@@ -50,8 +51,8 @@ pub fn snapshot(board: &Board) -> Snapshot {
     );
     let slow = format!("{floppy:?} {pads:?} {keyboard:?} {card:?} {rtc:?}");
     let picture = format!(
-        "{:?} {:?} {:?} {:?} {:?} {:?}",
-        video.crtc, video.output, video.planes, video.mask, video.sprites, video.drawn
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        video.crtc, video.output, video.planes, video.mask, video.sprites, video.drawn, video.given
     );
     // The part of main memory that the programs use.
     let main = (0..0x8000)
@@ -63,6 +64,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         memory.sprite_ram().to_vec(),
         video.vram.bytes().to_vec(),
         pcm.wave().bytes().to_vec(),
+        disk.writes().unwrap_or_default(),
     ];
     (core + &sound + &slow + &picture, blocks.into())
 }

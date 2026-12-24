@@ -54,6 +54,8 @@ enum Navigation {
     Field,
 }
 
+/// Navigation of a V810 by its retired instructions. The Virtual Boy uses it
+/// too.
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
     pub id: RuleId,
@@ -83,7 +85,8 @@ impl Step {
         }
     }
 
-    fn retirement(&mut self, retired: PcfxRetirement) -> bool {
+    /// Whether the step ends with this instruction.
+    pub(crate) fn retirement(&mut self, retired: PcfxRetirement) -> bool {
         let flow = control_flow(retired.first, retired.extension);
         match &mut self.navigation {
             Navigation::Into => true,
@@ -123,7 +126,8 @@ impl Step {
         }
     }
 
-    fn exception(&mut self) {
+    /// An exception entered its handler.
+    pub(crate) fn exception(&mut self) {
         if let Navigation::Out { exceptions, .. } = &mut self.navigation {
             *exceptions = exceptions.saturating_add(1);
         }

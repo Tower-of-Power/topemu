@@ -11,8 +11,11 @@ description = "Sega Saturn machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-cdblock = { path = "../top-cdblock" }
+top-core = { path = "../top-core", default-features = false }
+top-m68000 = { path = "../top-m68000" }
 top-saturn = { path = "../top-saturn" }
 top-scsp = { path = "../top-scsp" }
 top-scu = { path = "../top-scu" }
@@ -25,4 +28,4 @@ top-vdp2 = { path = "../top-vdp2" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-bus", "top-cdblock", "top-saturn", "top-scsp", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]
+deps = ["top-bus", "top-cdblock", "top-core", "top-m68000", "top-saturn", "top-scsp", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]

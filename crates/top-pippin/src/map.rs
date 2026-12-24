@@ -56,6 +56,8 @@ pub enum Unit {
     ChipSelect(u8),
     /// Registers of the memory controller.
     MemoryController,
+    /// Flash storage, one byte in the top lane of each word.
+    Flash,
 }
 
 /// What a physical address selects.
@@ -77,7 +79,8 @@ pub enum Region {
 }
 
 /// Device blocks outside the I/O controller: first address, size, unit.
-const BLOCKS: [(u32, u32, Unit); 7] = [
+const BLOCKS: [(u32, u32, Unit); 8] = [
+    (0x4000_0000, 0x8_0000, Unit::Flash),
     (0xF080_0000, 0x800, Unit::Video),
     (0xF100_0000, 0x400, Unit::ColourTable),
     (0xF200_0000, 0x0080_0000, Unit::PciIo),
@@ -199,6 +202,8 @@ pub enum Interrupt {
     Floppy = 0x13,
     /// First of the external inputs; the others follow in order.
     External0 = 0x14,
+    /// Video controller (U-5023).
+    Video = 0x1C,
     /// Expansion bus device 15.
     ExpansionF = 0x1D,
     /// Expansion bus device 14.
@@ -208,9 +213,8 @@ pub enum Interrupt {
 /// The SCSI controller that has the CD-ROM drive (U-5055).
 pub const DISC_SCSI: Unit = Unit::ScsiFast;
 
-/// The input that the video controller drives. The reference raises none
-/// (U-5023).
-pub const VIDEO_INTERRUPT: Option<Interrupt> = None;
+/// The input that the video controller drives (U-5023).
+pub const VIDEO_INTERRUPT: Interrupt = Interrupt::Video;
 
 impl Interrupt {
     /// The source as a bit of the registers.

@@ -105,6 +105,7 @@ starts:
 | Jaguar CD; command-line Jaguar starts | `jag-disc-<fingerprint>`; `jag-direct-…` |
 | PC Engine CD; PC Engine LD-ROM² | `pcecd-<SHA-1>`; `pceld-<manifest SHA-256>` |
 | PC-FX | `pcfx-disc-<…>`, `pcfx-exe-<SHA-256>`, `pcfx-empty` |
+| XEGS with no cartridge | `a8-empty` (built-in game), `a8-basic` (BASIC) |
 | Mega LD | `mega-ld-<package digest>`; `mega-ld-player-<…>` |
 | Mega CD | `mega-cd-<machine fingerprint>` (`launch.rs:341`), and beside it `mega-cd-disc-<…>` over the ordered discs (`:147`); `mega-cd-<region>` with an empty tray |
 | 32X CD | `32x-cd-<…>` over the ordered discs (`launch.rs:1331`) |
@@ -171,6 +172,8 @@ pub enum Locator {
   released: it can be retired, never reused.
 - L4. Two locators may have the same content identity. They are two rows with
   the same settings, saves and states, as two copies of one file are today.
+  Starts with no medium are the exception: their identity is the same empty
+  list, and the word of K5 keeps them apart.
 - L5. **Presentation data belongs to the built-in locator**, not to the
   identity: its name message now, and later things such as a default screen
   overlay (#3316). Two game rows that share one card differ only there. A
@@ -265,7 +268,9 @@ The key is the string that settings and file stems use. It is derived from the
   digits, like the others. Settings files, save names and the hash index
   already handle that form.
 - K5. An entry with no medium that a family starts today keeps its word
-  (`tdo-empty`). A new one is `<slug>-empty`.
+  (`tdo-empty`). A new one is `<slug>-empty`. A family with a second start that
+  has no medium names it by the title's own word, `<slug>-<word>` (XEGS:
+  `a8-basic`).
 
 ### 2.5 Why every existing identity stays
 
@@ -296,7 +301,7 @@ Family by family:
 | Mega Drive, 32X | `cartridge`, scheme 1 | bare | the recorded save name | nothing |
 | Master System, Game Gear, SG-1000, SC-3000 | `cartridge`, scheme 1 | bare | family stem and key | nothing |
 | Atari 2600, 5200, 7800, Lynx | `cartridge`, scheme 1 | bare | `<family>-<key>` (`a26`, `a5200`, `a7800`, `lynx`) | nothing |
-| XEGS | `cartridge`, scheme 1 | bare | none: the desktop lists it and refuses to start it (`launch.rs:1839`) | nothing |
+| XEGS | `cartridge`, scheme 1 | bare | `a8-<key>` | nothing: added when the desktop began to start it (#1832) |
 | Game Boy, Color, Advance | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing |
 | NES; Famicom Disk System | `cartridge` or `disk`, scheme 1 | bare | `<family>-<key>` | nothing |
 | SNES | `cartridge`, scheme 1 | bare | `snes-<key>` | nothing; MSU-1 stays a companion of the cartridge |
@@ -404,6 +409,8 @@ a hash for that combination. ADR-0022 decides that, not this list.
   entry has no path, no size, no "show in folder" and no file hash. Those
   commands are absent, not disabled with a fake value. The fake
   `Source::file("Mega CD")` of the empty tray is not copied.
+  An entry may name a message with what its original package held. The game's
+  details show it (2026-12-24).
 - B3. Their recent, favourite and date go to a separate table `builtin` in
   `library-meta.toml`, with the id as key. The table `games` is unchanged. An
   older version of the program ignores `builtin` when it reads the file and
@@ -435,6 +442,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   file.
 - B8. Starting a console with nothing in it stays a menu command
   (`ConsoleBoot`). It has an identity (I4), not a library row.
+  A start that runs a title inside the console, such as the XEGS's built-in
+  game or BASIC, may be a built-in entry. The menu command then starts that
+  entry.
 
 ### 2.9 States
 

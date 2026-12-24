@@ -134,6 +134,56 @@ impl Cartridge {
         }
     }
 
+    /// Position in the image of the word that answers at `address` now. `None`
+    /// for the RAM of a map and where the cartridge does not answer. A word of
+    /// an Intellicart keeps its position when the program can overwrite it.
+    #[must_use]
+    pub fn image_offset(&self, address: u16) -> Option<usize> {
+        match &self.kind {
+            Kind::Mapped { map, .. } => {
+                if ram_slot(map, address).is_some() {
+                    return None;
+                }
+                Some(self.rom_word(map, address)?.0)
+            }
+            Kind::Intellicart(memory) => {
+                Some(usize::from(memory.read_slot(&self.latches.banks, address)?))
+            }
+        }
+    }
+
+    /// Image position and width mask of a mapped ROM word. The later run
+    /// wins.
+    fn rom_word(&self, map: &MapDescription, address: u16) -> Option<(usize, u16)> {
+        let segment = map
+            .rom
+            .iter()
+            .rev()
+            .find(|segment| self.latches.opens(segment, address))?;
+        let offset = usize::try_from(segment.image_offset).ok()?;
+        let offset = offset + usize::from(address - segment.start);
+        Some((offset, segment.width.mask()))
+    }
+
+    /// Index of the RAM word a write at `address` changes and the bits it
+    /// keeps.
+    pub(crate) fn ram_target(&self, address: u16) -> Option<(usize, u16)> {
+        match &self.kind {
+            Kind::Mapped { map, .. } => ram_slot(map, address),
+            Kind::Intellicart(memory) => memory
+                .write_slot(&self.latches.banks, address)
+                .map(|(slot, mask)| (usize::from(slot), mask)),
+        }
+    }
+
+    /// Stores a word in RAM. Pages and banks stay as they are.
+    pub(crate) fn store(&mut self, address: u16, data: u16) {
+        if let (Some((index, mask)), Some(ram)) = (self.ram_target(address), &mut self.ram) {
+            let stored = ram.set16w(index, data & mask);
+            debug_assert!(stored, "the block covers every slot");
+        }
+    }
+
     /// The value the cartridge drives at `address`, if it answers.
     #[must_use]
     pub fn read(&self, address: u16) -> Option<u16> {
@@ -142,14 +192,8 @@ impl Cartridge {
                 if let Some((index, _)) = ram_slot(map, address) {
                     return word(self.ram.as_ref()?, index);
                 }
-                let segment = map
-                    .rom
-                    .iter()
-                    .rev()
-                    .find(|segment| self.latches.opens(segment, address))?;
-                let offset = usize::try_from(segment.image_offset).ok()?;
-                let word = image.get(offset + usize::from(address - segment.start))?;
-                Some(word & segment.width.mask())
+                let (offset, mask) = self.rom_word(map, address)?;
+                Some(image.get(offset)? & mask)
             }
             Kind::Intellicart(memory) => {
                 let slot = usize::from(memory.read_slot(&self.latches.banks, address)?);
@@ -163,25 +207,16 @@ impl Cartridge {
 
     /// A processor write: RAM or a page or bank select.
     pub fn write(&mut self, address: u16, data: u16) {
-        let slot = match &self.kind {
-            Kind::Mapped { map, .. } => {
+        match &self.kind {
+            Kind::Mapped { .. } => {
                 if address & 0x0fff == 0x0fff && data & 0xfff0 == address & 0xf000 | 0x0a50 {
                     let [low, _] = data.to_le_bytes();
                     self.latches.pages[segment_of(address)] = low & 0x0f;
                 }
-                ram_slot(map, address)
             }
-            Kind::Intellicart(memory) => {
-                select_bank(&mut self.latches.banks, address, data);
-                memory
-                    .write_slot(&self.latches.banks, address)
-                    .map(|(slot, mask)| (usize::from(slot), mask))
-            }
-        };
-        if let (Some((index, mask)), Some(ram)) = (slot, &mut self.ram) {
-            let stored = ram.set16w(index, data & mask);
-            debug_assert!(stored, "the block covers every slot");
+            Kind::Intellicart(_) => select_bank(&mut self.latches.banks, address, data),
         }
+        self.store(address, data);
     }
 
     pub(crate) const fn latches(&self) -> Latches {

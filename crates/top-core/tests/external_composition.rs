@@ -3,7 +3,10 @@
 
 use core::{cmp::Ordering, num::NonZeroU64};
 
-use top_bus::DeviceError;
+use top_bus::{
+    DeviceError,
+    work::{Job, Serial, Shuffled, Workers},
+};
 use top_core::run::{
     Hit, JointReceipts, JointReport, MAX_MASTERS, MAX_SECOND_MASTERS, Pass, Receipt, ReceiptUpdate,
     Receipts, RunMark, StopPlan, StopWorkspace, flatten, run_stoppable, site_order, take_ties,
@@ -12,7 +15,7 @@ use top_core::run::{
 use top_core::{
     Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, Play, ProbeEvent,
     Resource, ResourceTable, Rewind, RuleMatch, RunFault, RunOutcome, Silent, SourceId, StateError,
-    StopRequest, StopSite, SubmitError, System, TableKind, Time,
+    StopRequest, StopSite, SubmitError, System, TableKind, Time, UNDECLARED_FAULT, WithWorkers,
 };
 use top_state::{
     Cursor, DeltaSink, Form, MachineIdentity, MemBlock, MemClass, MemId, PAGE, PageImportError,
@@ -1693,4 +1696,223 @@ fn a_slot_outside_the_second_history_is_refused() {
         time(1)
     ));
     assert_eq!(instants(&receipts), [second(9)]);
+}
+
+/// Changes the machine and then fails, in every run.
+struct Unreadable<const DECLARED: bool>;
+
+impl<const DECLARED: bool> Composition for Unreadable<DECLARED> {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        DECLARED
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        _: &mut Execution<'_, X>,
+        from: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        machine.scalars.value += 1;
+        Err((time(from), RunFault::UnknownHardware("fixture")))
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {}
+}
+
+fn unreadable_system<const DECLARED: bool>() -> System<Unreadable<DECLARED>> {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Synthetic::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    System::from_synced(synced)
+}
+
+#[test]
+fn an_undeclared_fault_leaves_the_machine_inside_the_run() {
+    let mut system = unreadable_system::<false>();
+    let mut slot = system.slot();
+    let mut start = system.slot();
+    system.save(&mut start).unwrap();
+    let undeclared = StateError::IncompatibleOption(UNDECLARED_FAULT);
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(undeclared)
+    );
+    assert_eq!(system.cut(), time(0));
+    assert_eq!(system.save(&mut slot), Err(StateError::Provisional));
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(StateError::Provisional)
+    );
+    // The refused run did not execute.
+    assert_eq!(system.machine().scalars.value, 1);
+
+    system.load(&mut start).unwrap();
+    assert_eq!(system.machine().scalars.value, 0);
+    system.save(&mut slot).unwrap();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::StateError(undeclared)
+    );
+}
+
+#[test]
+fn a_declared_fault_stops_where_the_run_began() {
+    let mut system = unreadable_system::<true>();
+    let mut slot = system.slot();
+    assert_eq!(
+        system.run_until(&mut Play, time(10), &mut slot),
+        RunOutcome::UnknownHardware {
+            cut: time(0),
+            evidence: "fixture",
+        }
+    );
+    assert_eq!(system.cut(), time(0));
+    assert_eq!(system.machine().scalars.value, 0);
+    system.save(&mut slot).unwrap();
+}
+
+/// A board that draws in jobs: each job fills one band of the block from the
+/// edge it draws at.
+struct Banded;
+
+impl Composition for Banded {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = Synthetic::REFERENCE_DOMAIN;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        let target = run.target();
+        if from >= target {
+            return;
+        }
+        let workers = run.policy().workers();
+        let shade = target.to_le_bytes()[0];
+        let mut picture = [0; 64];
+        let band = picture.len().div_ceil(workers.width());
+        let mut jobs: Vec<_> = picture
+            .chunks_mut(band)
+            .enumerate()
+            .map(|(number, out)| {
+                move || {
+                    for (x, pixel) in out.iter_mut().enumerate() {
+                        let at = u8::try_from(number * band + x).unwrap();
+                        *pixel = at.wrapping_mul(7) ^ shade;
+                    }
+                }
+            })
+            .collect();
+        let mut batch: Vec<&mut Job<'_>> = jobs.iter_mut().map(|job| job as _).collect();
+        workers.run(&mut batch);
+        assert!(machine.bytes.write(0, &picture));
+        run.note_commit(declaration::Master::Cpu as u8, from);
+        run.check_frontier(target);
+    }
+}
+
+/// Counts the batches that reach the executor.
+struct Counted<W> {
+    inner: W,
+    batches: core::sync::atomic::AtomicUsize,
+}
+
+impl<W: Workers> Counted<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            batches: core::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn batches(&self) -> usize {
+        self.batches.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl<W: Workers> Workers for Counted<W> {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn run(&self, jobs: &mut [&mut Job<'_>]) {
+        self.batches
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        self.inner.run(jobs);
+    }
+}
+
+fn banded_picture<X: Exec<Obs = Silent>>(exec: &mut X) -> Vec<u8> {
+    let machine = Machine {
+        scalars: Scalars {
+            value: 0,
+            events: 0,
+        },
+        bytes: MemBlock::new(BLOCK, MemClass::Volatile, 64),
+        auxiliary: false,
+        state_blocked: false,
+    };
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Banded::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(1).unwrap(), &identity).unwrap();
+    let mut system = System::<Banded>::from_synced(synced);
+    assert_eq!(
+        system.run_until(exec, time(9), &mut system.slot()),
+        RunOutcome::Reached(time(9))
+    );
+    system.machine().bytes.bytes().to_vec()
+}
+
+#[test]
+fn the_caller_of_a_run_chooses_who_draws_and_no_byte_follows_it() {
+    let expected = banded_picture(&mut Play);
+    assert!(expected.iter().any(|&pixel| pixel != 0));
+    for width in [1, 2, 16] {
+        let workers = Counted::new(Shuffled { seed: 5, width });
+        let mut exec = WithWorkers {
+            exec: Play,
+            workers: &workers,
+        };
+        assert_eq!(banded_picture(&mut exec), expected, "width {width}");
+        assert!(workers.batches() > 0, "the machine must use the executor");
+    }
+}
+
+#[test]
+fn an_exact_run_draws_in_place() {
+    let expected = banded_picture(&mut Play);
+    let workers = Counted::new(Serial);
+    let mut exec = WithWorkers {
+        exec: Inspect::trace(Silent, TableKind::Exact),
+        workers: &workers,
+    };
+    assert_eq!(banded_picture(&mut exec), expected);
+    assert_eq!(workers.batches(), 0);
 }

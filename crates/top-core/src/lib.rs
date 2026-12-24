@@ -74,7 +74,7 @@ pub use exec::{
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
     ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
     RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
-    TableKind, Tapped,
+    TableKind, Tapped, UNDECLARED_FAULT, WithWorkers,
 };
 pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]
@@ -111,7 +111,7 @@ pub use top_opnb::FmEnvelopeStage as OpnbFmEnvelopeStage;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
-    StateHash, ack,
+    StateHash, UndoRecord, ack,
 };
 pub use top_time::Time;
 pub use top_vdp::{CommitPreview, DmaPhase, FifoEntryView, FifoView};

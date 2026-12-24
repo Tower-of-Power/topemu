@@ -111,6 +111,14 @@ fn put_text(sha: &mut Sha256, text: &str) {
 mod tests {
     use super::*;
 
+    /// SHA-256 of `topemu/odyssey-card/v1`, a zero byte and the 64 link bytes
+    /// of the card, computed by the same separate program.
+    const ODYSSEY_CARD_1: [u8; 32] = [
+        0xc5, 0x79, 0x99, 0x62, 0xf3, 0x87, 0x0d, 0xe9, 0x0a, 0x8e, 0x03, 0xd0, 0x92, 0xc6, 0x55,
+        0x94, 0xdc, 0x24, 0x9d, 0x51, 0x0f, 0xa8, 0x11, 0x42, 0x9c, 0x4e, 0xd8, 0x94, 0x22, 0x6b,
+        0x01, 0xa9,
+    ];
+
     fn medium(role: &str, image: &[u8]) -> MediumId {
         MediumId {
             role: role.into(),
@@ -168,6 +176,17 @@ mod tests {
                 "sega.mcd",
                 vec![first(), disc],
                 "0c89f721bb3fb3ded473a64e38a5f3b657a459c3b43f6231484c05776d333fbd",
+            ),
+            // Card 1 of the Odyssey: its links are the medium.
+            (
+                "magnavox.odyssey",
+                vec![MediumId {
+                    role: "card".into(),
+                    scheme: MediumScheme::Fingerprint,
+                    digest: ODYSSEY_CARD_1,
+                    size: 64,
+                }],
+                "69884cb8d05833965cfd5b07779872a23906b2304f523c341c9f68761318a408",
             ),
             (
                 "sega.mcd",

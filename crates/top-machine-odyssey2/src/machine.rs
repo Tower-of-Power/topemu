@@ -16,12 +16,14 @@ use top_odyssey2::{
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{Clock, Model, VideoStandard},
 };
+use top_sp0256::Sp0256;
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
 
 use crate::{
     debug::{Access, Space},
-    output::Sound,
+    output::{Sound, volume},
     state::Parameters,
+    voice::{CartridgePort, NEVER, Voice, sample_due},
 };
 
 /// States per machine cycle.
@@ -142,6 +144,10 @@ pub(crate) struct Console {
     clock: Clock,
     firmware: Box<Firmware>,
     cartridge: Option<Cartridge>,
+    /// The Voice, between the console and the cartridge.
+    pub(crate) voice: Option<Voice>,
+    /// Tick of the module's next sample.
+    pub(crate) next_sample: u64,
     pub(crate) video: I8244,
     pub(crate) ram: ExternalRam,
     pub(crate) keyboard: Keyboard,
@@ -166,6 +172,7 @@ impl Console {
     fn run_video(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
         while self.next_half_dot <= tick {
             let at = self.next_half_dot;
+            self.run_voice(at, sink);
             self.next_half_dot += u64::from(self.clock.half_dot);
             let bright = if self.port1 & p1::LUMINANCE == 0 {
                 BRIGHT
@@ -178,16 +185,36 @@ impl Console {
             let signals = self.video.signals();
             if signals.sound != self.sound {
                 self.sound = signals.sound;
-                self.sound_output().set(at, signals.sound, sink);
+                self.set_sound(at, sink);
             }
             if signals.vblank && !self.vblank {
                 sink.field(at);
             }
             self.vblank = signals.vblank;
         }
+        self.run_voice(tick, sink);
     }
 
-    /// The sound path from the chip to the 48 kHz grid.
+    /// Runs The Voice through every sample up to and including `tick`.
+    fn run_voice(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
+        while self.next_sample <= tick {
+            let Some(voice) = &mut self.voice else {
+                return;
+            };
+            let at = self.next_sample;
+            voice.sample();
+            self.next_sample = sample_due(self.grid, at + 1);
+            self.set_sound(at, sink);
+        }
+    }
+
+    /// The output has the levels of the chip and The Voice from `tick` on.
+    fn set_sound(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
+        let level = volume(self.sound, self.voice.as_ref().map(|voice| &voice.scalars));
+        self.sound_output().set(tick, level, sink);
+    }
+
+    /// The sound path to the 48 kHz grid.
     const fn sound_output(&mut self) -> Sound<'_> {
         Sound {
             mixer: &mut self.mixer,
@@ -245,7 +272,7 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         self.console.run_states(SAMPLE_STATES, self.sink);
         let signals = self.console.video.signals();
         Inputs {
-            t0: false,
+            t0: self.console.voice.as_ref().is_some_and(Voice::t0),
             t1: signals.t1,
             int_low: signals.int_low,
         }
@@ -264,7 +291,9 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         let console = &mut *self.console;
         // Whatever answers pulls lines low (`top-odyssey2` notes 4 and 9).
         let mut data = 0xff;
-        if let Some(cartridge) = &console.cartridge {
+        // The Voice does not pass data accesses on (note 9).
+        let cartridge = console.cartridge.as_ref();
+        if let Some(cartridge) = cartridge.filter(|_| console.voice.is_none()) {
             let offset = cartridge
                 .board
                 .data_offset(console.port1, console.port2, address);
@@ -298,7 +327,9 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         if to_video {
             console.video.write(address, data);
         }
-        if let Some(cartridge) = &console.cartridge {
+        if let Some(voice) = &mut console.voice {
+            voice.write(console.port1, address, data);
+        } else if let Some(cartridge) = &console.cartridge {
             if cartridge.board.loads_latch(console.port1, address) {
                 console.bank_latch = data;
             }
@@ -375,23 +406,31 @@ pub(crate) const fn video_model(model: Model) -> top_i8244::Model {
 }
 
 impl Machine {
-    /// Assembles a console and switches it on.
+    /// Assembles a console and switches it on. A cartridge goes into the
+    /// slot as it is; [`CartridgePort`] puts The Voice between the two.
     #[must_use]
     pub fn new(
         model: Model,
         firmware: Box<Firmware>,
         characters: CharacterRom,
-        cartridge: Option<Cartridge>,
+        port: impl Into<CartridgePort>,
     ) -> Self {
-        let params = Parameters::new(model, &firmware, &characters, cartridge.as_ref());
+        let port = port.into();
+        let params = Parameters::new(model, &firmware, &characters, &port);
         let video = I8244::new(video_model(model), characters);
+        let grid = timebase(model);
+        let voice = port.voice.map(Voice::new);
+        let mut mixer = TiaMixer::SILENT;
+        mixer.set_level(volume(0, voice.as_ref().map(|voice| &voice.scalars)));
         Self {
             params,
             cpu: Mcs48::new(top_mcs48::Model::I8048),
             console: Console {
                 clock: model.clock(),
                 firmware,
-                cartridge,
+                cartridge: port.cartridge,
+                next_sample: voice.as_ref().map_or(NEVER, |_| sample_due(grid, 0)),
+                voice,
                 vblank: video.signals().vblank,
                 video,
                 ram: ExternalRam::new(),
@@ -403,8 +442,8 @@ impl Machine {
                 cycle: 0,
                 next_half_dot: 0,
                 sound: 0,
-                grid: timebase(model),
-                mixer: TiaMixer::SILENT,
+                grid,
+                mixer,
             },
         }
     }
@@ -414,6 +453,30 @@ impl Machine {
             Some(cartridge) => cartridge.replace_patches(writes),
             None => writes.is_empty(),
         }
+    }
+
+    /// The cartridge's board and what it reads, ROM patches included.
+    #[must_use]
+    pub fn cartridge(&self) -> Option<(Board, &[u8])> {
+        let cartridge = self.console.cartridge.as_ref()?;
+        Some((cartridge.board, &cartridge.dump))
+    }
+
+    /// The bank of the cartridge that the program sees. Zero without one.
+    #[must_use]
+    pub fn cartridge_bank(&self) -> u8 {
+        let console = &self.console;
+        self.cartridge().map_or(0, |(board, dump)| {
+            let bank = board.bank(dump.len(), console.port1, console.bank_latch);
+            bank.to_le_bytes()[0]
+        })
+    }
+
+    /// The levels on the port 2 pins, where the keyboard answers.
+    #[must_use]
+    pub fn port2_pins(&self) -> u8 {
+        let console = &self.console;
+        console.port2 & console.keyboard.port2_pins(console.port1, console.port2)
     }
 
     /// Reads both RAMs as one block: the RAM inside the processor, then the
@@ -460,6 +523,13 @@ impl Machine {
     #[must_use]
     pub const fn video(&self) -> &I8244 {
         &self.console.video
+    }
+
+    /// The speech processor of The Voice, if the module is plugged in.
+    #[must_use]
+    pub fn speech(&self) -> Option<&Sp0256> {
+        let voice = self.console.voice.as_ref()?;
+        Some(&voice.scalars.speech)
     }
 
     /// The external RAM.

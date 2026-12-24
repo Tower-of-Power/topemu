@@ -247,7 +247,10 @@ impl Kind {
             "wPCl" => Self::FramePcLow,
             "wSR" => Self::FrameSr,
             "wPCh" => Self::FramePcHigh,
-            "wIR" => Self::FrameIr,
+            // The word at offset 6: the MC68000 group 0 frame holds IR there, and
+            // the SCC68070 frames their format and vector. Other words of its long
+            // frame have no kind of their own and use this one.
+            "wIR" | "wFV" => Self::FrameIr,
             "wAL" => Self::FrameAddrLow,
             "wSSW" => Self::FrameSsw,
             "wAH" => Self::FrameAddrHigh,

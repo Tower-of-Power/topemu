@@ -646,6 +646,29 @@ class FrontendRulesTests(FixtureCase):
                 expected = [] if permitted else [f"'top-probe' resolves '{name}' with the std feature"]
                 self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
 
+    def test_history_codec_is_for_the_session_and_its_reviewed_build(self) -> None:
+        self.workspace(["crates/top-session", "crates/top-probe"], ["external"])
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        for user, name, version, permitted in [
+            ("top-session", "lz4_flex", "0.14.2", True),
+            ("top-session", "twox-hash", "2.1.5", True),
+            ("top-session", "lz4_flex", "0.14.3", False),
+            ("top-probe", "lz4_flex", "0.14.2", False),
+            ("top-probe", "twox-hash", "2.1.5", False),
+        ]:
+            with self.subTest(user=user, name=name, version=version):
+                for crate in ("top-session", "top-probe"):
+                    self.add_crate(crate, f'[dependencies]\n{name} = {{ path = "../../external" }}'
+                                   if crate == user else "")
+                cargo = manifest(name, '[features]\ndefault = ["std"]\nstd = []')
+                write(self.root, "external/Cargo.toml",
+                      cargo.replace('version = "0.1.0"', f'version = "{version}"'))
+                self.lock()
+                expected = [] if permitted else [
+                    f"'{user}' resolves '{name}' with the std feature",
+                    f"'{user}' may not resolve external dependency '{name}'"]
+                self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
+
     def test_pure_closure_stops_at_host_only_edges(self) -> None:
         self.workspace(["crates/top-host-api"], ["external", "derive"])
         write(self.root, "external/Cargo.toml",
@@ -1946,6 +1969,72 @@ class SelectorTests(FixtureCase):
                 errors = self.lint_two(body)
                 self.assertTrue(any(reason in error for error in errors), errors)
 
+    def test_import_of_another_processors_selector_has_its_line(self):
+        errors = self.lint_two("mod tables;\n\nuse crate::Act;")
+        self.assertTrue(any("scc68070/mod.rs:3" in error for error in errors), errors)
+
+    def test_own_actions_follow_the_action_rules(self):
+        def lint(body):
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "tables.rs": "enum Act { Next }",
+                "scc68070/tables.rs": "enum Act { Next, Own } enum OwnAct { Own, Other }",
+                "scc68070/actions.rs": body,
+            })
+            return self.errors_of(arch_lint.check_action_matches)
+
+        self.assertEqual(lint("match act { OwnAct::Own => a(), OwnAct::Other => b() }"), [])
+        for body, reason in (
+            ("match act { OwnAct::Own => a(), _ => b() }", "wildcard"),
+            ("match act { OwnAct::Own => a() }", "omits Other"),
+            ("match act { OwnAct::Own => a(2), OwnAct::Other => b() }", "numeric literal"),
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(any(reason in error for error in lint(body)))
+
+    def test_only_the_crate_root_names_a_left_out_directory(self):
+        def lint(body, listed="m68000 top-m68000 src/scc68070",
+                 root="pub use scc68070::{Chip, State as Saved};"):
+            write(self.root, arch_lint.LEFT_OUT, f"# section crate directory\n{listed}\n")
+            self.add_crate("top-m68000", top_arch("chip"), files={
+                "lib.rs": f"mod engine;\nmod scc68070;\n{root}\n",
+                "scc68070/mod.rs": "mod tables; use crate::scc68070::tables::Act;",
+                "scc68070/tables.rs": "pub enum Act { Own }",
+                "engine.rs": body,
+            })
+            return self.errors_of(arch_lint.check_left_out_directories)
+
+        for body in ("fn f() {}", "// scc68070\nfn f() { g(\"scc68070\") }", "use crate::State;",
+                     "#[cfg(test)] mod tests { use crate::Chip; }"):
+            with self.subTest(body=body):
+                self.assertEqual(lint(body), [])
+        for body in ("fn f() {}\nuse crate::scc68070::tables::Act;", "\nuse super::scc68070;",
+                     "\nfn f(act: crate::scc68070::tables::Act) {}", "\nfn f(_: crate::Chip) {}",
+                     "\nuse crate::Saved;"):
+            with self.subTest(body=body):
+                errors = lint(body)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("engine.rs:2", errors[0])
+        # A row that names nothing would leave the rule without effect.
+        self.assertTrue(lint("fn f() {}", "m68000 top-m68000 src/gone"))
+        # A glob would give every item a second name that the rule cannot see.
+        self.assertEqual(lint("fn f() {}", root="pub use engine::*;"), [])
+        for glob in ("pub use scc68070::*;", "pub use crate::scc68070::{tables::*, Chip};",
+                     "use scc68070 as other; pub use other::*;"):
+            with self.subTest(glob=glob):
+                errors = lint("fn f() {}", root=glob)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("lib.rs:3", errors[0])
+                self.assertIn("glob import", errors[0])
+        good = "m68000 top-m68000 src/scc68070"
+        for bad in ("m68000 top-m68000", f"{good} more", "m68000 top-m68000 scc68070",
+                    "m68000 top-m68000 tests/scc68070", "m68000 top-m68000 src"):
+            with self.subTest(row=bad):
+                errors = lint("\nuse crate::Chip;", f"{bad}\n{good}")
+                # The row after it still counts.
+                self.assertEqual(len(errors), 2, errors)
+                self.assertIn("left-out.txt: line 2:", errors[0])
+                self.assertIn("engine.rs:2", errors[1])
+
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
                      "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
@@ -2023,6 +2112,42 @@ class InspectMuxTests(FixtureCase):
         write(self.root, "crates/top-core-tests/Cargo.toml", manifest("top-core-tests"))
         write(self.root, "crates/top-core-tests/src/lib.rs", "fn f(s: &mut System<Inspect<Tracer>>) {}\n")
         self.assertEqual(self.errors_of(arch_lint.check_inspect_mux), [])
+
+
+class RenderJobsTests(FixtureCase):
+    ROWS = {"crates/top-core/src/exec.rs": "defines it"}
+
+    def findings(self, rows=ROWS) -> list[str]:
+        with mock.patch.object(arch_lint, "RENDER_JOBS", rows):
+            return self.errors_of(arch_lint.check_render_jobs)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_crate("top-core", files={"exec.rs": "fn workers(&self) -> &dyn Workers { &Serial }\n"})
+
+    def test_a_family_without_a_row_is_refused(self) -> None:
+        self.assertEqual(self.findings(), [])
+        for line in ("fn f(run: &R) { run.policy().workers().run(jobs); }\n",
+                     "fn f(run: &R) { Exec::workers (run); }\n",
+                     "fn f(run: &R) { run.policy().workers\n().run(jobs); }\n",
+                     "impl Workers for Pool {}\n",
+                     "use top_bus::work::Workers as Hands;\n",
+                     "fn f(hands: &dyn Workers) {}\n",
+                     "type Shipped<'a> = WithWorkers<'a, Play>;\n"):
+            self.add_crate("top-machine-psx", files={"run.rs": line})
+            errors = self.findings()
+            self.assertEqual(len(errors), 1, line)
+            self.assertIn("crates/top-machine-psx/src/run.rs:1", errors[0])
+        rows = self.ROWS | {"crates/top-machine-psx/src/run.rs": "bands"}
+        self.assertEqual(self.findings(rows), [])
+
+    def test_a_row_without_a_use_is_refused(self) -> None:
+        errors = self.findings(self.ROWS | {"crates/top-core/src/gone.rs": "why"})
+        self.assertEqual(errors, ["crates/top-core/src/gone.rs: RENDER_JOBS entry is unused; remove it"])
+
+    def test_other_workers_are_free(self) -> None:
+        self.add_crate("top-runtime", files={"pool.rs": "fn f() { let workers = 3; stop(workers); }\n"})
+        self.assertEqual(self.findings(), [])
 
 
 if __name__ == "__main__":

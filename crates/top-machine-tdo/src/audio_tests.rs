@@ -136,7 +136,7 @@ impl PcmCollector {
 }
 
 #[derive(Default)]
-struct AudioDmaTrace {
+pub(super) struct AudioDmaTrace {
     reads: usize,
     writes: usize,
     probe_writes: Vec<(u32, u32)>,

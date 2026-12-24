@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a5200;
+mod a8;
 mod achievements;
 mod audio;
 mod bram;
@@ -59,6 +60,7 @@ mod playback;
 mod presentation;
 mod recent_saves;
 mod redraw;
+mod screen_overlay;
 mod screenshots;
 mod seat_window;
 mod session_flow;
@@ -566,6 +568,7 @@ fn event_loop(
         let mut choice_dirty = app.poll_choices();
         choice_dirty |= app.gb_pair.pump(window);
         choice_dirty |= app.pump_a5200(window);
+        choice_dirty |= app.pump_screen_overlay(window);
         choice_dirty |= app.lynx_link.pump(
             window,
             &batch.closed_windows,
@@ -914,12 +917,18 @@ struct Desktop<I = SdlInput> {
     known_pads: std::collections::BTreeMap<u8, top_ui::settings::AssignedPad>,
     /// Controls test mode: the controls of the last press.
     controls_lit: Vec<input::Control>,
+    /// The same for the sticks and triggers of a declared page.
+    controls_moved: Vec<input::edit::HostMove>,
     /// The last capture moved a control away from another row.
     controls_conflict: Option<controls::PendingConflict>,
     /// The Controls page of a system that declares its ports: the peripheral
     /// in place of a port's own device, and the sticks while a row waits.
     declared_choice: Option<declared_controls::Choice>,
     move_watch: Option<input::edit::MoveWatch>,
+    /// The open adjustments of a declared control.
+    declared_adjust: Option<declared_controls::Adjusting>,
+    /// The switches and knobs of the running machine.
+    console_panel: top_ui::console_panel::ConsolePanel,
     /// The families that declare their ports.
     families: &'static [(
         top_content::Family,
@@ -1023,11 +1032,20 @@ struct Desktop<I = SdlInput> {
     )>,
     /// The Atari 5200 keypad and calibration screens.
     a5200: a5200::A5200Desk,
+    screen_overlay: screen_overlay::ScreenOverlayDesk,
     a5200_scheme_prompt: Option<(
         top_content::Source,
         launch::a5200::SchemeChoice,
         crate::load_error::Problem,
     )>,
+    /// An Atari XEGS cartridge waiting for its type.
+    a8_type_prompt: Option<(
+        top_content::Source,
+        launch::a8::TypeChoice,
+        crate::load_error::Problem,
+    )>,
+    /// The Atari XEGS on-screen keyboard.
+    a8: a8::A8Desk,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -1236,9 +1254,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             input_profile_port: 0,
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
+            controls_moved: Vec::new(),
             controls_conflict: None,
             declared_choice: None,
             move_watch: None,
+            declared_adjust: None,
+            console_panel: top_ui::console_panel::ConsolePanel::default(),
             families: top_runtime::family::FAMILIES,
             options,
             shader: None,
@@ -1298,7 +1319,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             disc_prompt: None,
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,
+            a8_type_prompt: None,
+            a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
+            screen_overlay: screen_overlay::ScreenOverlayDesk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
             a7800_board_prompt: None,
@@ -2016,6 +2040,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
             ShellCommand::OpenPcfx => self.request_pcfx(),
+            ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
+            ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
+            ShellCommand::ShowXegsKeyboard => self.a8.keyboard.open(false),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();
@@ -2082,6 +2109,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
+            ShellCommand::ToggleScreenOverlay => self.toggle_screen_overlay(),
             ShellCommand::About => self.about(),
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,

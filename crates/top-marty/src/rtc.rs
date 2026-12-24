@@ -3,7 +3,7 @@
 //! `top-msm58321`.
 
 use top_msm58321::{Control, FIRST_COUNT, Msm58321};
-pub use top_msm58321::{DIGITS, Time};
+pub use top_msm58321::{DIGITS, Kept, Time};
 use top_state::{Pod, StateError};
 use top_time::civil::CivilTime;
 
@@ -23,9 +23,65 @@ const ADDRESS_WRITE: u8 = 0x01;
 pub enum Start {
     /// This date. Nothing was kept, or the player wants another date.
     Date(CivilTime),
-    /// What [`Rtc::registers`] gave when the console was last on, and the
-    /// seconds since then.
-    Kept { registers: [u8; DIGITS], away: u64 },
+    /// What [`Rtc::kept`] gave when the console was last on, and the seconds
+    /// since then.
+    Kept { chip: Kept, away: u64 },
+}
+
+/// The clock's part of the player's files: what the battery kept, and when.
+///
+/// The bytes are the version; the digits in the order of
+/// [`top_msm58321::Register`], one a byte; the divider, two bytes, with the top
+/// bit set while the chip is not armed; and the stamp, eight bytes. Numbers are
+/// big endian.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptClock {
+    /// [`Rtc::kept`]. It has the running second too: without it a clock would
+    /// lose half a second, on average, each time the console is switched off.
+    pub chip: Kept,
+    /// The stamp of ADR-0069, K2: seconds of UTC since 1970. The machine never
+    /// gets it.
+    pub stamp: u64,
+}
+
+impl KeptClock {
+    /// Length of the part.
+    pub const SIZE: usize = 1 + DIGITS + 2 + 8;
+    const VERSION: u8 = 1;
+    const NOT_ARMED: u16 = 0x8000;
+
+    /// The part as bytes.
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let Kept {
+            digits,
+            divider,
+            armed,
+        } = self.chip;
+        let phase = divider | if armed { 0 } else { Self::NOT_ARMED };
+        let mut bytes = [Self::VERSION; Self::SIZE];
+        bytes[1..=DIGITS].copy_from_slice(&digits);
+        bytes[1 + DIGITS..][..2].copy_from_slice(&phase.to_be_bytes());
+        bytes[3 + DIGITS..].copy_from_slice(&self.stamp.to_be_bytes());
+        bytes
+    }
+
+    /// Read what [`Self::encode`] gave. None if the bytes are something else, or
+    /// nothing that the chip can hold.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (&version, rest) = bytes.split_first()?;
+        let (&digits, rest) = rest.split_first_chunk::<DIGITS>()?;
+        let (&phase, stamp) = rest.split_first_chunk::<2>()?;
+        let phase = u16::from_be_bytes(phase);
+        let chip = Kept {
+            digits,
+            divider: phase & !Self::NOT_ARMED,
+            armed: phase & Self::NOT_ARMED == 0,
+        };
+        let stamp = u64::from_be_bytes(stamp.try_into().ok()?);
+        (version == Self::VERSION && chip.valid()).then_some(Self { chip, stamp })
+    }
 }
 
 /// The clock chip and the two latches that drive its pins.
@@ -47,12 +103,14 @@ impl Rtc {
     #[must_use]
     pub fn new(start: Start) -> Self {
         let mut chip = Msm58321::new();
-        // Tick 0 is the beginning of a second.
-        chip.clock(FIRST_COUNT.into());
         match start {
-            Start::Date(date) => chip.set_time(date.civil().into()),
-            Start::Kept { registers, away } => {
-                chip.set_registers(registers);
+            Start::Date(date) => {
+                // Tick 0 is the beginning of a second.
+                chip.clock(FIRST_COUNT.into());
+                chip.set_time(date.civil().into());
+            }
+            Start::Kept { chip: kept, away } => {
+                chip.put_back(kept);
                 chip.advance(away);
             }
         }
@@ -80,7 +138,13 @@ impl Rtc {
         self.chip.time()
     }
 
-    /// What the battery keeps.
+    /// What the battery keeps from here on.
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        self.chip.kept()
+    }
+
+    /// The digits of the chip.
     #[must_use]
     pub const fn registers(&self) -> [u8; DIGITS] {
         self.chip.registers()

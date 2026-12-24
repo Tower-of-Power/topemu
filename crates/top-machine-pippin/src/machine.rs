@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use top_cuda::{Kept, Power};
+use top_disc::{DiscSet, MediaFault};
 use top_pippin::{
     memory::{Memory, MemoryError, MemoryIds},
     model::Model,
@@ -44,8 +45,13 @@ pub struct Launch<'a> {
     /// Mebibytes of the memory module, 0 for none.
     pub module_mib: usize,
     pub rom: Box<[u8]>,
+    /// The discs of the title. The first is in the drive at the start.
+    pub discs: DiscSet,
     /// What the battery kept. A new console has an empty parameter memory.
     pub kept: Option<&'a Kept>,
+    /// What the flash storage holds, 128 KiB in the order of the chip. A new
+    /// console has an erased one (crate note 30).
+    pub flash: Option<&'a [u8]>,
     /// Date and time at tick zero, for a clock that does not go on from
     /// `kept` (ADR-0069 §3).
     pub now: CivilTime,
@@ -57,12 +63,14 @@ pub struct Launch<'a> {
 impl Launch<'_> {
     /// A new console without a memory module.
     #[must_use]
-    pub const fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
+    pub fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
         Self {
             model,
             module_mib: 0,
             rom,
+            discs: DiscSet::default(),
             kept: None,
+            flash: None,
             now,
             away: None,
         }
@@ -77,6 +85,10 @@ pub enum BuildError {
     Memory { model: Model, module_mib: usize },
     /// The ROM image does not have 4 MiB.
     RomSize,
+    /// The image of the flash storage does not have 128 KiB.
+    FlashSize,
+    /// A disc of the set has no tracks.
+    EmptyDisc,
 }
 
 impl fmt::Display for BuildError {
@@ -87,6 +99,8 @@ impl fmt::Display for BuildError {
                 "the memory of the {model:?} with a module of {module_mib} MiB is not known"
             ),
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
+            Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
+            Self::EmptyDisc => f.write_str("a disc of the set has no tracks"),
         }
     }
 }
@@ -94,10 +108,13 @@ impl fmt::Display for BuildError {
 impl core::error::Error for BuildError {}
 
 /// Why a machine did not go on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Stop {
     /// Something that is not modelled (crate note 6).
     Refused(Refused),
+    /// The host could not read the disc. The processor did not go on, but the
+    /// devices may have. The machine gives this error until a state is loaded.
+    Disc(MediaFault),
     /// Emulated time has reached its end (ADR-0058 §2). The machine did not
     /// change.
     Horizon,
@@ -107,6 +124,7 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refused) => refused.fmt(f),
+            Self::Disc(fault) => write!(f, "the disc cannot be read: {}", fault.reason),
             Self::Horizon => f.write_str("the emulated clock has reached its end"),
         }
     }
@@ -152,20 +170,28 @@ impl Machine {
             model,
             module_mib,
             rom,
+            discs,
             kept,
+            flash,
             now,
             away,
         } = launch;
+        if discs.discs().iter().any(|disc| disc.tracks().is_empty()) {
+            return Err(BuildError::EmptyDisc);
+        }
         let unknown = BuildError::Memory { model, module_mib };
         let banks = model.banks(module_mib).ok_or(unknown)?;
-        let params = Parameters::new(model, banks, &rom);
+        let params = Parameters::new(model, banks, &rom, discs.discs());
         let mut memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
             MemoryError::RomSize => BuildError::RomSize,
             MemoryError::RamSize => unknown,
         })?;
         power_on(memory.ram_mut());
         power_on(memory.frame_buffer_mut());
-        let mut board = Board::new(memory);
+        let mut board = Board::new(memory, discs);
+        if flash.is_some_and(|image| !board.flash.set_image(image)) {
+            return Err(BuildError::FlashSize);
+        }
         let cuda = &mut board.desktop.cuda;
         if let Some(kept) = kept {
             cuda.restore(kept);
@@ -233,12 +259,25 @@ impl Machine {
         self.broken = false;
     }
 
+    /// Brings every device to tick `now`, at a cut.
+    ///
+    /// # Errors
+    /// The host could not read the disc. The machine then gives this error
+    /// until a state is loaded.
+    pub(crate) fn settle(&mut self, now: u64) -> Result<(), MediaFault> {
+        self.board.settle(now);
+        self.board.fault.clone().map_or(Ok(()), Err)
+    }
+
     /// Runs one part of a step (crate note 1).
     ///
     /// # Errors
-    /// [`Stop`]. After a refusal the machine stands inside the part and
+    /// [`Stop`]. After a disc error or a refusal the machine stands inside the part and
     /// gives the same error until a state is loaded.
     pub fn advance(&mut self) -> Result<(), Stop> {
+        if let Some(fault) = &self.board.fault {
+            return Err(Stop::Disc(fault.clone()));
+        }
         if self.broken
             && let Some(refused) = self.refused
         {
@@ -248,7 +287,11 @@ impl Machine {
             return Err(Stop::Horizon);
         }
         let pc = self.cpu.reg.pc;
-        let clocks = self.part().map_err(|refusal| {
+        let clocks = self.part();
+        if let Some(fault) = &self.board.fault {
+            return Err(Stop::Disc(fault.clone()));
+        }
+        let clocks = clocks.map_err(|refusal| {
             let refused = Refused {
                 refusal,
                 pc,
@@ -269,7 +312,13 @@ impl Machine {
 
     /// One round of the order in crate note 1. Returns its clocks.
     fn part(&mut self) -> Result<u32, Refusal> {
-        self.board.run_devices(self.now().edge);
+        let now = self.now().edge;
+        self.board.run_devices(now);
+        if self.board.fault.is_some() {
+            // [`Self::advance`] reports it.
+            return Ok(0);
+        }
+        self.board.sound.run(now);
         if let Some(power) = self.board.desktop.cuda.take_power() {
             // Crate note 22.
             self.reset();

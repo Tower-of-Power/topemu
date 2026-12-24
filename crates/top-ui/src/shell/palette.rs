@@ -294,11 +294,26 @@ impl Shell {
             );
         }
         if model.status.keypad {
+            let xegs = model
+                .status
+                .console()
+                .is_some_and(super::ConsoleReading::is_xegs);
+            let (name, command) = if xegs {
+                (
+                    t!("a8-console-screen-keyboard"),
+                    ShellCommand::ShowXegsKeyboard,
+                )
+            } else {
+                (t!("shell-menu-keypad"), ShellCommand::ToggleKeypad)
+            };
+            list.player(Game, name, true, command);
+        }
+        if model.status.console_panel {
             list.player(
                 Game,
-                t!("shell-menu-keypad"),
+                t!("shell-menu-console-panel"),
                 true,
-                ShellCommand::ToggleKeypad,
+                ShellCommand::ToggleConsolePanel,
             );
         }
         if model.status.stick_calibration {
@@ -450,6 +465,12 @@ impl Shell {
             t!("shell-palette-integer-scaling"),
             true,
             ShellCommand::SetIntegerScaling(!model.integer_scaling),
+        );
+        list.player(
+            View,
+            t!("shell-menu-screen-overlay"),
+            game,
+            ShellCommand::ToggleScreenOverlay,
         );
         if model.status.shader_off.is_some() {
             list.player(

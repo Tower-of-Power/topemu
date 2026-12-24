@@ -30,7 +30,7 @@ use super::{
     chips::{msu1::mix_stereo, nec_dsp},
     tests::{INSTANCE, LOROM},
 };
-use crate::System;
+use crate::{Play, RunOutcome, System};
 
 fn make_pcm(loop_frame: u32, frames: &[[i16; 2]]) -> Box<[u8]> {
     let mut out = Vec::with_capacity(8 + frames.len() * 4);
@@ -741,6 +741,7 @@ fn warm_vs_cold_empty_data_and_deterministic_io_fault() {
     let fault_src = Arc::new(FaultingSource {
         inner: ResidentMsu1Source::from_raw(data.into_boxed_slice(), vec![]).unwrap(),
     });
+    let mut generic = boot_msu1(LOROM, rom.clone(), 0, fault_src.clone());
     let mut fault_sys = boot_msu1(LOROM, rom, 0, fault_src);
     match fault_sys.run_snes(end, DebugRequest::default(), &mut ()) {
         StopOutcome::MediaFault {
@@ -752,6 +753,23 @@ fn warm_vs_cold_empty_data_and_deterministic_io_fault() {
         }
         other => panic!("expected DataIoError at offset 3, got {other:?}"),
     }
+
+    // The kernel's own loop stops at the same cut with the same state.
+    let mut recovery = generic.slot();
+    let start = generic.cut();
+    match generic.run_until(&mut Play, end, &mut recovery) {
+        RunOutcome::MediaFault { cut, fault } => {
+            assert_eq!((fault.code, fault.frame), (3, 3));
+            assert_ne!(cut, start);
+            assert_eq!(cut, fault_sys.cut());
+            assert_eq!(generic.cut(), cut);
+        }
+        other => panic!("expected a media fault, got {other:?}"),
+    }
+    assert!(
+        positional(&generic) == positional(&fault_sys),
+        "the two loops left different states"
+    );
 }
 
 #[test]

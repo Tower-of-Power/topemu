@@ -15,7 +15,10 @@ pub use a5200::{
     A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
-pub use a8::{A8Crop, A8NtscPicture, A8PalPicture, A8Session, a8_pal_colour};
+pub use a8::{
+    A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Crop, A8NtscPicture, A8PalPicture, A8Session,
+    a8_pal_colour,
+};
 mod achievements;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
@@ -100,15 +103,24 @@ pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
+pub mod cdi;
+pub use cdi::CdiSession;
+pub mod channelf;
+pub use channelf::ChannelFSession;
 pub mod coleco;
 pub use coleco::ColecoSession;
+pub mod dc;
+pub use dc::DcSession;
 pub mod intv;
 pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod psx;
+pub use psx::PsxSession;
 pub mod vb;
 pub use vb::VbSession;
+mod history;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
@@ -156,6 +168,8 @@ mod mdcd;
 pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
+pub mod n64;
+pub use n64::{N64Boot, N64BootError, N64Session};
 pub mod nes;
 pub mod odyssey;
 pub use odyssey::OdysseySession;
@@ -240,7 +254,7 @@ pub use ngp::{
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
-    RtcChoice as NgpRtcChoice, cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+    cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
     open_factory as ngp_open_factory_saves,
 };
 pub use top_core::neogeo::{
@@ -308,7 +322,7 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
+pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};

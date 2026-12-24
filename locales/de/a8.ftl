@@ -90,3 +90,214 @@ debug-a8-cartridge-control = Modulsteuerung
 
 # Context: Atari XEGS memory map entry: addresses left for expansion devices. Room: ~24 characters.
 debug-a8-expansion = Erweiterung
+
+# Context: Atari XEGS cartridge type with no known board name; $number is its catalogue number. Room: ~40 characters.
+a8-type-other = Modultyp { $number }
+
+# Context: Atari XEGS cartridge type: $board is a board maker or family name, not translated; $size is in KB. Room: ~40 characters.
+a8-type-named = { $board }-Modul, { $size } KB
+
+# Context: Atari XEGS cartridge type: a plain cartridge without bank switching; $size is in KB. Room: ~40 characters.
+a8-type-standard = Standard, { $size } KB
+
+# Context: Atari XEGS cartridge type: a plain cartridge seen in the lower half of the cartridge area; $size is in KB. Room: ~40 characters.
+a8-type-low = Untere Bank, { $size } KB
+
+# Context: Atari XEGS cartridge type: a bank-switched XEGS board (XEGS is a name, not translated); $size is in KB. Room: ~40 characters.
+a8-type-banked = XEGS mit Bänken, { $size } KB
+
+# Context: Atari XEGS cartridge type: the other wiring of a bank-switched XEGS board; $size is in KB. Room: ~40 characters.
+a8-type-banked-alternate = XEGS mit Bänken, Variante, { $size } KB
+
+# Context: Atari XEGS cartridge type: a bank-switched XEGS board that the program can turn off; $size is in KB. Room: ~40 characters.
+a8-type-banked-switchable = XEGS mit Bänken, abschaltbar, { $size } KB
+
+# Context: Atari XEGS cartridge type: a file holding the chip contents in the order the chip stores them; $board is a board name, $size is in KB. Room: ~40 characters.
+a8-type-raw = { $board }-Modul, rohe Chip-Reihenfolge, { $size } KB
+
+# Context: Window and library title of a console started without a cartridge, running its built-in game.
+a8-start-game-name = Atari XEGS (eingebautes Spiel)
+
+# Context: Window and library title of a console started without a cartridge, running its built-in BASIC (a name, not translated).
+a8-start-basic-name = Atari XEGS (BASIC)
+
+# Context: Entry of the "Start console without a game" menu: the Atari XEGS with its built-in game. Room: ~40 characters.
+a8-menu-start-game = Atari XEGS (eingebautes Spiel)
+
+# Context: Entry of the "Start console without a game" menu: the Atari XEGS in its built-in BASIC. Room: ~40 characters.
+a8-menu-start-basic = Atari XEGS (BASIC)
+
+# Context: Title of the Atari XEGS cartridge type dialog; $title is the game file name. Room: one or two lines.
+a8-type-title = Modultyp für { $title } wählen
+
+# Context: Body of the Atari XEGS cartridge type dialog. Room: three lines.
+a8-type-body = Diese Datei passt zu mehr als einem Modultyp. Wenn das Spiel nicht startet oder falsch aussieht, ändere den Typ in seinen Einstellungen.
+
+# Context: Launch-failure reason: no Atari XEGS operating system ROM was found. "Settings → BIOS" is the screen. Room: a paragraph.
+a8-error-firmware-os = Die Atari XEGS-Firmware wurde nicht gefunden. Füge unter Einstellungen → BIOS das kombinierte 32-KB-ROM oder das 16-KB-Betriebssystem-ROM hinzu.
+
+# Context: Launch-failure reason: BASIC (a name, not translated) was asked for and its ROM was not found. Room: a paragraph.
+a8-error-firmware-basic = Atari BASIC wurde nicht gefunden. Füge unter Einstellungen → BIOS das 8-KB-BASIC-ROM oder das kombinierte 32-KB-ROM hinzu.
+
+# Context: Launch-failure reason: the built-in game was asked for and its ROM was not found. Room: a paragraph.
+a8-error-firmware-game = Das eingebaute Spiel wurde nicht gefunden. Füge unter Einstellungen → BIOS das 8-KB-Spiel-ROM oder das kombinierte 32-KB-ROM hinzu.
+
+# Context: Launch-failure reason: a firmware file exists but cannot be used; $slot names it and $detail is the cause. Room: a paragraph.
+a8-error-firmware-unusable = { -product-name } konnte { $slot } nicht verwenden. Prüfe die Datei unter Einstellungen → BIOS. { $detail }
+
+# Context: Launch-failure reason: an Atari XEGS cartridge file is cut short. Room: a paragraph.
+a8-error-cart-truncated = Diese Datei ist unvollständig. Besorge eine vollständige Kopie des Spiels.
+
+# Context: Launch-failure reason: the file header names a cartridge type that is not supported; $number is that type. Room: a paragraph.
+a8-error-cart-unsupported = Diese Datei ist für den Modultyp { $number }, der nicht unterstützt wird.
+
+# Context: Launch-failure reason: the cartridge type saved for this game does not fit its file. "Cartridge type" and "Auto" are settings labels. Room: a paragraph.
+a8-error-cart-wrong-choice = Der für dieses Spiel gewählte Modultyp passt nicht zur Datei. Stelle in den Einstellungen des Spiels den Modultyp auf Auto.
+
+# Context: Launch-failure reason: the file size matches no Atari XEGS cartridge; $bytes is the size. Room: a paragraph.
+a8-error-cart-size = Diese Datei ist { $bytes } Byte groß. Das ist keine Größe eines Atari XEGS-Moduls.
+
+# Context: Launch-failure reason: the file fits several Atari XEGS cartridge types. Room: a paragraph.
+a8-error-cart-ambiguous = Diese Datei passt zu mehr als einem Modultyp. Wähle den Modultyp in den Einstellungen des Spiels.
+
+# Context: Console switch name: the momentary Start key of the Atari XEGS, as printed on the console. Room: ~12 characters.
+a8-console-start = Start
+
+# Context: Console switch name: the momentary Option key of the Atari XEGS, as printed on the console. Room: ~12 characters.
+a8-console-option = Option
+
+# Context: Tooltip of the Atari XEGS Reset button. Room: one line.
+a8-console-reset-hint = Drückt die Reset-Taste der Konsole. Die Maschine wird nicht ausgeschaltet.
+
+# Context: Checkbox and menu item: whether the XEGS keyboard is plugged into the console. Room: ~16 characters.
+a8-console-keyboard = Tastatur
+
+# Context: Tooltip of the Keyboard checkbox of the Atari XEGS. Room: one line.
+a8-console-keyboard-hint = Die XEGS-Tastatur an die Konsole anschließen oder abziehen.
+
+# Context: Button and menu item that opens the on-screen keyboard. Room: ~24 characters.
+a8-console-screen-keyboard = Bildschirmtastatur
+
+# Context: Title of the Atari XEGS on-screen keyboard window. Room: ~24 characters.
+a8-keyboard-title = XEGS-Tastatur
+
+# Context: On-screen keyboard window, when the keyboard is unplugged from the console. Room: one line.
+a8-keyboard-detached = Die Tastatur ist nicht an die Konsole angeschlossen.
+
+# Context: On-screen keyboard window button that plugs the keyboard in. Room: ~16 characters.
+a8-keyboard-attach = Anschließen
+
+# Context: Help line under the on-screen keyboard. Shift and Control are key names, not translated. Room: two lines.
+a8-keyboard-hint = Shift und Control bleiben für die nächste Taste aktiv. Mit einem Controller bewegst du dich mit dem Steuerkreuz, drückst mit der Bestätigen-Taste und schließt mit der Zurück-Taste.
+
+# Context: Atari XEGS General tab: the television standard of the console. Room: ~24 characters.
+option-a8-video = TV-Norm
+    .help = NTSC-Konsolen wurden in Amerika verkauft, PAL-Konsolen in Europa.
+
+# Context: Television standard choice. Room: ~8 characters.
+option-a8-video-ntsc = NTSC
+
+# Context: Television standard choice. Room: ~8 characters.
+option-a8-video-pal = PAL
+
+# Context: Atari XEGS General tab: run-ahead, an input lag reduction. Room: ~24 characters.
+option-a8-run-ahead = Run-ahead
+    .help = Zeigt Bilder früher, um die Eingabeverzögerung zu verbergen.
+
+# Context: Run-ahead choice. Room: ~16 characters.
+option-a8-run-ahead-0 = Aus
+
+# Context: Run-ahead choice. Room: ~16 characters.
+option-a8-run-ahead-1 = Ein Bild
+
+# Context: Run-ahead choice. Room: ~16 characters.
+option-a8-run-ahead-2 = Zwei Bilder
+
+# Context: Atari XEGS Controls tab: the device plugged into port 1. Room: ~24 characters.
+option-a8-port1 = Anschluss 1
+    .help = Was an diesem Anschluss der Konsole steckt.
+
+# Context: Choice of the Atari XEGS port 1 option. Room: ~28 characters.
+option-a8-port1-joystick = Joystick
+
+# Context: Choice of the Atari XEGS port 1 option. Room: ~28 characters.
+option-a8-port1-paddles = Atari-Paddles
+
+# Context: Choice of the Atari XEGS port 1 option. Room: ~28 characters.
+option-a8-port1-lightgun = XG-1-Lichtpistole
+
+# Context: Choice of the Atari XEGS port 1 option. Room: ~28 characters.
+option-a8-port1-empty = Nichts
+
+# Context: Atari XEGS Controls tab: the device plugged into port 2. Room: ~24 characters.
+option-a8-port2 = Anschluss 2
+    .help = Was an diesem Anschluss der Konsole steckt.
+
+# Context: Choice of the Atari XEGS port 2 option. Room: ~28 characters.
+option-a8-port2-joystick = Joystick
+
+# Context: Choice of the Atari XEGS port 2 option. Room: ~28 characters.
+option-a8-port2-paddles = Atari-Paddles
+
+# Context: Choice of the Atari XEGS port 2 option. Room: ~28 characters.
+option-a8-port2-lightgun = XG-1-Lichtpistole
+
+# Context: Choice of the Atari XEGS port 2 option. Room: ~28 characters.
+option-a8-port2-empty = Nichts
+
+# Context: Atari XEGS Controls tab: whether the keyboard peripheral is plugged in. Room: ~24 characters.
+option-a8-keyboard = Tastatur
+    .help = Die XEGS-Tastatur wird an die Konsole angeschlossen. Automatisch schließt sie für BASIC an.
+
+# Context: Keyboard choice. Room: ~16 characters.
+option-a8-keyboard-auto = Automatisch
+
+# Context: Keyboard choice: plugged in. Room: ~16 characters.
+option-a8-keyboard-attached = Verbunden
+
+# Context: Keyboard choice: unplugged. Room: ~16 characters.
+option-a8-keyboard-detached = Getrennt
+
+# Context: Atari XEGS Video tab: the borders around the picture. Room: ~24 characters.
+option-a8-crop = Ränder
+    .help = Die Ränder um das Bild ausblenden oder alles zeigen.
+
+# Context: Border choice. Room: ~16 characters.
+option-a8-crop-active = Ausgeblendet
+
+# Context: Border choice. Room: ~16 characters.
+option-a8-crop-full = Sichtbar
+
+# Context: Atari XEGS Video tab: the shape of the picture. Room: ~24 characters.
+option-a8-aspect = Seitenverhältnis
+    .help = Die Form des Bildes.
+
+# Context: Aspect choice: as on a television. Room: ~24 characters.
+option-a8-aspect-television = TV
+
+# Context: Aspect choice. Room: ~24 characters.
+option-a8-aspect-square = Quadratische Pixel
+
+# Context: BIOS settings row and launch-failure text: the Atari XEGS operating system ROM. Room: ~32 characters.
+settings-bios-slot-a8-os-16k = Atari XEGS-Betriebssystem
+
+# Context: BIOS settings row and launch-failure text: the BASIC ROM. Room: ~32 characters.
+settings-bios-slot-a8-basic = Atari BASIC
+
+# Context: BIOS settings row and launch-failure text: the ROM of the built-in game. Room: ~32 characters.
+settings-bios-slot-a8-xegs-game = Eingebautes Spiel des Atari XEGS
+
+# Context: BIOS settings row and launch-failure text: one ROM holding the operating system, BASIC and the game. Room: ~32 characters.
+settings-bios-slot-a8-xegs-combined = Kombinierte Atari XEGS-Firmware
+
+# Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
+settings-bios-detail-a8-os-16k = Das 16-KB-Betriebssystem-ROM. Mit dem kombinierten 32-KB-ROM nicht nötig.
+
+# Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
+settings-bios-detail-a8-basic = Das 8-KB-BASIC-ROM, nötig, um BASIC ohne das kombinierte ROM zu starten.
+
+# Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
+settings-bios-detail-a8-xegs-game = Das 8-KB-Spiel-ROM, nötig, um das eingebaute Spiel ohne das kombinierte ROM zu starten.
+
+# Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
+settings-bios-detail-a8-xegs-combined = Ein 32-KB-ROM mit Betriebssystem, BASIC und eingebautem Spiel.
