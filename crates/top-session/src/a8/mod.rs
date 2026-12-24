@@ -48,6 +48,7 @@ pub use movie::{A8GuestEvent, A8Movie, A8MovieError, A8MoviePosition};
 pub use palette::a8_pal_colour;
 pub use present::{A8Crop, A8NtscPicture, A8PalPicture};
 pub use state::A8Checkpoint;
+pub use top_core::a8::ConsoleContact;
 
 /// The part of the raster shown: `active` or `full`. Live.
 pub const A8_CROP_KEY: &str = "a8.crop";
@@ -439,6 +440,12 @@ impl A8Session {
     #[must_use]
     pub fn keyboard_connected(&self) -> bool {
         self.system.a8_keyboard_connected()
+    }
+
+    /// Start, Select and Option at the present cut.
+    #[must_use]
+    pub fn console_contacts(&self) -> [ConsoleContact; 3] {
+        self.system.a8_console_contacts()
     }
 
     /// Apply one of the live options. `None` when the key is not one.

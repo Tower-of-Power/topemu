@@ -453,9 +453,11 @@ fn key_button(ui: &mut Ui, cap: Cap, selected: bool, latched: Option<bool>) -> R
     let size = vec2(cap.width * UNIT, KEY_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
     let enabled = ui.is_enabled();
+    let label = format!("{} {}", cap.legend, cap.second);
+    let label = label.trim_end();
     response.widget_info(|| match latched {
-        Some(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, cap.legend),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, cap.legend),
+        Some(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label),
+        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
     });
     let visuals = if latched == Some(true) {
         &ui.visuals().widgets.active

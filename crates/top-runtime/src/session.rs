@@ -500,7 +500,7 @@ pub trait RuntimeSession {
         None
     }
 
-    /// An Atari XEGS's keyboard peripheral at the present cut.
+    /// An Atari XEGS's keyboard peripheral and console keys at the present cut.
     fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         None
     }
@@ -2365,6 +2365,7 @@ impl RuntimeSession for top_session::A8Session {
     fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         Some(crate::input::A8Observed {
             keyboard: self.keyboard_connected(),
+            console: self.console_contacts(),
         })
     }
 

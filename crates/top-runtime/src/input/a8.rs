@@ -5,9 +5,11 @@
 //! the joystick, a pair of paddles or the XG-1 light gun. Start, Select and
 //! Option come from either pad's rows, a console command or, while the
 //! captured host keyboard drives the keyboard peripheral, F4, F3 and F2. They
-//! are sent only when the level the host asks for changes: the console holds
-//! Option or Select by itself at power-on to choose what starts, and a report
-//! of "released" would undo that. Reset is a press of its own.
+//! are sent only when the machine's own level differs from the one the host
+//! asks for. A power-on holds Option or Select to choose what starts, with the
+//! release already queued; until that release the host leaves a held key
+//! alone, also in a state loaded from those fields. Reset is a press of its
+//! own.
 //!
 //! While the keyboard peripheral is attached, captured host keys become its
 //! contacts by position (see [`top_host_api::a8::keyboard`]), one change per
@@ -20,6 +22,7 @@ use std::collections::BTreeSet;
 use top_host_api::{
     EventError, GunInput, HostEvent, HostEventKind, ResetKind, Time, TrackballInput, a8,
 };
+use top_session::a8::ConsoleContact;
 
 pub use top_host_api::a8::keyboard::Position;
 
@@ -63,6 +66,8 @@ const ARROWS: [u16; 4] = [0x4f, 0x50, 0x51, 0x52];
 pub struct Observed {
     /// The keyboard peripheral is attached.
     pub keyboard: bool,
+    /// Start, Select and Option.
+    pub console: [ConsoleContact; 3],
 }
 
 /// A momentary console key.
@@ -82,9 +87,6 @@ const CONSOLE: [a8::ConsoleKey; 3] = [
 #[derive(Clone, Debug)]
 pub(super) struct State {
     observed: Option<Observed>,
-    /// Start, Select and Option as last sent. `None` after a load, so that the
-    /// next sample states all three.
-    sent: Option<[bool; 3]>,
     /// Fields left for a key pressed by a command.
     taps: [u8; 3],
     /// Host keys the captured keyboard holds.
@@ -98,7 +100,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             observed: None,
-            sent: Some([false; 3]),
             taps: [0; 3],
             typed: BTreeSet::new(),
             reset: false,
@@ -110,7 +111,6 @@ impl Default for State {
 impl State {
     /// A load or rewind moved the machine.
     pub(super) fn loaded(&mut self) {
-        self.sent = None;
         self.taps = [0; 3];
         self.typed.clear();
     }
@@ -309,15 +309,16 @@ impl Input {
             held(Button::X) || typed(F2) || taps[Tap::Option as usize] > 0,
         ];
         self.a8.taps = taps.map(|left| left.saturating_sub(1));
+        let contacts = self.a8.observed.unwrap_or_default().console;
         for (index, key) in CONSOLE.into_iter().enumerate() {
-            if self.a8.sent.is_none_or(|sent| sent[index] != want[index]) {
+            let seen = contacts[index];
+            if want[index] != seen.pressed && (want[index] || !seen.releasing) {
                 event(HostEventKind::Atari8Bit(a8::Input::Console {
                     key,
                     pressed: want[index],
                 }))?;
             }
         }
-        self.a8.sent = Some(want);
 
         // The mouse turns the first pair of paddles.
         let pointer = devices
@@ -434,21 +435,71 @@ mod tests {
             ..Host::default()
         };
         let mut input = Input::for_layout(host, bindings, Layout::Atari8Bit);
-        // The boot holds Option or Select itself, so nothing released is sent.
+        let see = |input: &mut Input, console| {
+            input.observe_a8(Some(Observed {
+                console,
+                ..Observed::default()
+            }));
+        };
+        let open = ConsoleContact::default();
+        let closed = ConsoleContact {
+            pressed: true,
+            releasing: false,
+        };
         assert_eq!(
             sample(&mut input, 1, [None; 2]),
             [console(a8::ConsoleKey::Start, true)]
         );
+        see(&mut input, [closed, open, open]);
         assert!(sample(&mut input, 2, [None; 2]).is_empty());
-        // After a load the host states all three again.
+        // A loaded state may hold a key that nobody holds now, and may lack
+        // the one that is held.
         input.loaded();
+        see(&mut input, [open, open, closed]);
         assert_eq!(
             sample(&mut input, 3, [None; 2]),
             [
                 console(a8::ConsoleKey::Start, true),
-                console(a8::ConsoleKey::Select, false),
                 console(a8::ConsoleKey::Option, false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_power_on_releases_its_own_key_and_a_player_can_keep_it() {
+        let booting = [
+            ConsoleContact::default(),
+            ConsoleContact::default(),
+            ConsoleContact {
+                pressed: true,
+                releasing: true,
+            },
+        ];
+        let observed = |console| {
+            Some(Observed {
+                console,
+                ..Observed::default()
+            })
+        };
+        // Nobody holds Option: the queued release stands, after a load too.
+        let mut idle = Input::for_layout(Host::default(), Vec::new(), Layout::Atari8Bit);
+        idle.observe_a8(observed(booting));
+        assert!(sample(&mut idle, 1, [None; 2]).is_empty());
+        idle.loaded();
+        assert!(sample(&mut idle, 2, [None; 2]).is_empty());
+        // The player holds it: it goes down again after that release.
+        let host = Host {
+            held: vec![0x1b],
+            ..Host::default()
+        };
+        let bindings = vec![Binding::new(Control::Key(0x1b), Port::One, Button::X)];
+        let mut held = Input::for_layout(host, bindings, Layout::Atari8Bit);
+        held.observe_a8(observed(booting));
+        assert!(sample(&mut held, 1, [None; 2]).is_empty());
+        held.observe_a8(observed([ConsoleContact::default(); 3]));
+        assert_eq!(
+            sample(&mut held, 2, [None; 2]),
+            [console(a8::ConsoleKey::Option, true)]
         );
     }
 
@@ -460,7 +511,10 @@ mod tests {
         };
         let mut input = Input::for_layout(host(), Vec::new(), Layout::Atari8Bit);
         assert!(sample(&mut input, 1, [None; 2]).is_empty());
-        input.observe_a8(Some(Observed { keyboard: true }));
+        input.observe_a8(Some(Observed {
+            keyboard: true,
+            ..Observed::default()
+        }));
         assert_eq!(
             sample(&mut input, 2, [None; 2]),
             [contact(Position::HomeRow(0), true)]

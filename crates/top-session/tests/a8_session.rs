@@ -19,7 +19,7 @@ use top_session::{
     a8::{
         A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Boot, A8Crop, A8EventError,
         A8FirmwareOrigin, A8MovieError, A8Operation, A8Refusal, A8RefusalReason, A8Seed, A8Session,
-        a8_pal_colour,
+        ConsoleContact, a8_pal_colour,
     },
 };
 
@@ -359,6 +359,41 @@ fn a_sally_stop_remains_armed_for_the_next_execution() {
         previous = next;
     }
     assert_eq!(kinds, [true; 2], "both cut kinds must be exercised");
+}
+
+/// The desktop asks for this to leave a key alone that the power-on holds.
+#[test]
+fn a_queued_console_release_is_reported_and_survives_a_state() {
+    let mut machine = session(VideoStandard::Ntsc);
+    let option = |tick, pressed| {
+        event(
+            tick,
+            a8::Input::Console {
+                key: a8::ConsoleKey::Option,
+                pressed,
+            },
+        )
+    };
+    let contact = |machine: &A8Session| {
+        let [start, select, option] = machine.console_contacts();
+        assert_eq!([start, select], [ConsoleContact::default(); 2]);
+        (option.pressed, option.releasing)
+    };
+    assert_eq!(contact(&machine), (false, false));
+    // Two fields of 262 lines from the power-on, and a tick inside the third.
+    machine
+        .push_events(&[option(0, true), option(5_000_000, false)])
+        .unwrap();
+    frame(&mut machine);
+    assert_eq!(contact(&machine), (true, true));
+    let state = machine.save_bytes(FILE).unwrap();
+    while machine.cut().edge < 5_000_000 {
+        frame(&mut machine);
+    }
+    frame(&mut machine);
+    assert_eq!(contact(&machine), (false, false));
+    machine.load_bytes(FILE, &state).unwrap();
+    assert_eq!(contact(&machine), (true, true));
 }
 
 #[test]
