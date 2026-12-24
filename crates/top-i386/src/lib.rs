@@ -21,6 +21,7 @@
 //! | Module | Content |
 //! |---|---|
 //! | [`regs`] | registers, hidden segment parts, flags, reset state |
+//! | [`access`] | segment checks, linear addresses, operands on the bus |
 //! | [`descriptor`] | selectors, descriptors, gates, limit check |
 //! | [`paging`] | table addresses, permissions, page fault codes |
 //! | [`exception`] | vectors, error codes, double-fault rule |
@@ -458,6 +459,8 @@
 //! 4. Geartowns, commit `c2fcd462`, reset value of EDX (prior crate reference).
 //! 5. Intel, *80386 Hardware Reference Manual*, 1986, order 231732-001.
 //!    [DOS Days scan](https://www.dosdays.co.uk/media/intel/1986_80386_Hardware_Reference_Manual.pdf).
+//! 6. Intel, *Returning to real mode on the 80386*, memo, 8 January 1986.
+//!    [PCjs scan](https://docs.pcjs.org/manuals/intel/80386/80386_Returning_To_Real_Mode-1986-01-08.pdf).
 //!
 //! See `docs/research/marty/README.md` for system context.
 
@@ -475,6 +478,7 @@
     reason = "register and descriptor fields are fixed bit patterns, and the decoder is one pass"
 )]
 
+pub mod access;
 mod bus;
 pub mod decode;
 pub mod descriptor;
@@ -484,6 +488,7 @@ pub mod regs;
 pub mod table;
 pub mod timing;
 
+pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use exception::Exception;

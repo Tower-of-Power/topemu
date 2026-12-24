@@ -34,6 +34,12 @@ pub trait Bus {
     /// Write a byte or a word to the I/O space. Returns the wait clocks.
     fn port_out(&mut self, port: u16, value: u16, word: bool, clock: u32) -> u32;
 
+    /// Whether the processor answers a bus hold from now on. It refuses one
+    /// between the cycles of an operand and inside a locked sequence. A board
+    /// whose DMA shares the bus must not run it while this is false. The state
+    /// at the start of an instruction is `true`.
+    fn hold_allowed(&mut self, allowed: bool, clock: u32);
+
     /// One of the two acknowledge cycles of a maskable interrupt, with four
     /// idle clocks between them \[2, figure 5.13]. The processor ignores the
     /// data of the first (`second` clear) and takes the vector from the low
