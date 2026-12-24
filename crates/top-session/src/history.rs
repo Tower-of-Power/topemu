@@ -290,7 +290,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         let place = self.dropped + end;
         let span = LEAPS
             .into_iter()
-            .find(|span| place.is_multiple_of(*span) && *span <= end)?;
+            .find(|span| place % *span == 0 && *span <= end)?;
         let mut ways = Vec::new();
         let mut left = span;
         while left > 0 {

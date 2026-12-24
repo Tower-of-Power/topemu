@@ -209,10 +209,8 @@ pub(crate) enum Payload {
 
 impl Payload {
     pub(crate) fn len(&self) -> usize {
-        match self {
-            Self::Raw(bytes) => bytes.len(),
-            Self::Packed(bytes, _) => bytes.len(),
-        }
+        let (Self::Raw(bytes) | Self::Packed(bytes, _)) = self;
+        bytes.len()
     }
 
     pub(crate) fn unpack(&self) -> Result<Cow<'_, [u8]>, StateError> {
