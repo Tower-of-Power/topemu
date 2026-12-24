@@ -478,8 +478,8 @@ fn edit_every_binding(app: &mut Desktop) {
     app.binding_edit(BindingEdit::Reset(1));
 }
 
-/// The `ColecoVision` borrows a layout until the pages of declared controls
-/// exist. None of that layout's bindings is shown, read or written for it.
+/// The `ColecoVision` declares its ports and borrows a layout until ADR-0064
+/// step 5. Its page and its edits never reach the bindings of that layout.
 #[test]
 fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     use top_ui::game_list::System;
@@ -503,7 +503,26 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
         );
         frame.textures.clear();
     };
-    let before = app.config.settings.clone();
+    let rows = |app: &Desktop| {
+        let settings = &app.config.settings;
+        let layout = Layout::MegaDrive;
+        (
+            settings.bindings(layout).to_vec(),
+            settings.game_bindings(layout).clone(),
+        )
+    };
+    let declared = |app: &Desktop| {
+        let settings = &app.config.settings;
+        let own = settings.game_options.values().flatten();
+        settings
+            .options
+            .iter()
+            .chain(own)
+            .filter(|(key, _)| key.starts_with("input.coleco-hand."))
+            .count()
+    };
+    let before = rows(&app);
+    assert_eq!(declared(&app), 0);
 
     let game = app.game.as_mut().unwrap();
     game.family = top_content::Family::ColecoVision;
@@ -511,12 +530,14 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     open(&mut app, System::ColecoVision);
     assert_eq!(app.selected_settings_system(), Some(System::ColecoVision));
     let page = app.controls_page();
-    assert!(page.ports.is_empty() && page.options.is_empty() && page.players.is_empty());
-    assert!(page.catalog.choices.is_empty());
-    assert!(app.living_room_players().is_empty());
+    assert_eq!(page.ports.len(), 2);
+    assert!(page.ports.iter().all(|port| port.rows.len() == 6));
     assert!(app.live_bindings().is_empty());
+    app.assign_pad(0, second_pad().slot);
+    app.capture(BindingTarget { port: 0, row: 0 }, Control::Key(0x04));
+    assert!(declared(&app) > 0);
     edit_every_binding(&mut app);
-    assert!(app.config.settings == before);
+    assert!(rows(&app) == before);
 
     // The same edits do write for a console that has the layout.
     let game = app.game.as_mut().unwrap();
@@ -525,6 +546,6 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     open(&mut app, System::MegaDrive);
     assert_eq!(app.living_room_players().len(), 2);
     edit_every_binding(&mut app);
-    assert!(app.config.settings != before);
+    assert!(rows(&app) != before);
     app.close().unwrap();
 }

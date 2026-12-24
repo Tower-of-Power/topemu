@@ -1066,7 +1066,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board: board_status(&name, &full, machine_options.execution),
@@ -1450,7 +1450,7 @@ impl Args {
             mdplus: None,
             patch_title: None,
             content: Vec::new(),
-            source,
+            locator: source.into(),
             key,
             files,
             board: board_status(

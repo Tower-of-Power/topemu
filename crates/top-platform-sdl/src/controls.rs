@@ -50,6 +50,8 @@ struct Levels {
     /// The sticks even while the UI has the pads, for calibration.
     raw_sticks: Sticks,
     triggers: Triggers,
+    /// The same for the triggers, for a mapping row that waits.
+    raw_triggers: Triggers,
     /// Numbers this publication, for latency measurement only.
     stamp: InputStamp,
 }
@@ -223,6 +225,13 @@ impl InputProvider for SdlInput {
             .raw_sticks
     }
 
+    fn raw_triggers(&mut self) -> Triggers {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .raw_triggers
+    }
+
     fn gun(&mut self) -> Option<top_runtime::input::GunInput> {
         self.gun
             .lock()
@@ -393,6 +402,7 @@ impl Controls {
             (self.sticks, self.triggers)
         };
         levels.raw_sticks = self.sticks;
+        levels.raw_triggers = self.triggers;
         levels.sc_capture = self.sc_capture();
         if levels.suspended {
             self.pad_presses.clear();

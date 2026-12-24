@@ -7,6 +7,10 @@ use crate::clock::{GRID_HZ, MICROSECOND};
 
 const SECOND: u64 = GRID_HZ;
 
+fn at_power_on() -> Rtc {
+    Rtc::new(Start::Date(CivilTime::Y2000))
+}
+
 fn read_digit(rtc: &mut Rtc, address: u8) -> u8 {
     rtc.write(0x80, 0x80);
     rtc.write(0x70, address);
@@ -30,7 +34,7 @@ fn write_digit(rtc: &mut Rtc, address: u8, value: u8) {
 
 /// A clock past the count of its first second, with `READY` high.
 fn running() -> Rtc {
-    let mut rtc = Rtc::new();
+    let mut rtc = at_power_on();
     rtc.advance(SECOND / 2);
     rtc
 }
@@ -72,9 +76,31 @@ fn a_date_goes_in_and_comes_back() {
         year: 95,
     };
     assert_eq!(rtc.time(), time);
-    let mut other = running();
-    other.set_time(time);
-    assert_eq!(other.time(), time);
+    // Software loaded each digit once.
+    assert_eq!(rtc.date_writes(), 13);
+}
+
+#[test]
+fn the_clock_starts_at_a_date_or_goes_on() {
+    let date = CivilTime::new(CivilTime::Y2000.seconds() + 26 * 366 * 86_400 + 12_345).unwrap();
+    let mut rtc = Rtc::new(Start::Date(date));
+    let registers = rtc.registers();
+    for start in [Start::Date(date), Start::Kept { registers, away: 0 }] {
+        let mut rtc = Rtc::new(start);
+        rtc.advance(SECOND - 1);
+        assert_eq!(rtc.time(), date.civil().into());
+        rtc.advance(SECOND);
+        let next = CivilTime::new(date.seconds() + 1).unwrap();
+        assert_eq!(rtc.time(), next.civil().into());
+    }
+    rtc.advance(SECOND * 7 / 2);
+    let registers = rtc.registers();
+    let away = 40 * 86_400 + 3;
+    let kept = Rtc::new(Start::Kept { registers, away });
+    let expected = CivilTime::new(date.seconds() + 3 + away).unwrap();
+    assert_eq!(kept.time(), expected.civil().into());
+    assert_eq!(kept.validate(0), Ok(()));
+    assert_eq!((rtc.date_writes(), kept.date_writes()), (0, 0));
 }
 
 #[test]
@@ -88,9 +114,9 @@ fn seconds_count_at_the_rate_of_the_crystal() {
 #[test]
 fn any_split_of_the_time_gives_the_same_clock() {
     let end = 3 * SECOND + 12_345;
-    let mut once = Rtc::new();
+    let mut once = at_power_on();
     once.advance(end);
-    let mut split = Rtc::new();
+    let mut split = at_power_on();
     let mut time = 0;
     while time < end {
         time = (time + 7_654_321).min(end);
@@ -204,11 +230,11 @@ fn a_loaded_state_must_have_pins_that_the_board_can_drive() {
         },
     ];
     for level in levels {
-        let mut rtc = Rtc::new();
+        let mut rtc = at_power_on();
         rtc.chip.set_control(level);
         assert!(rtc.validate(0).is_err(), "{level:?}");
     }
-    let mut rtc = Rtc::new();
+    let mut rtc = at_power_on();
     rtc.chip.set_test(true);
     assert!(rtc.validate(0).is_err());
 }

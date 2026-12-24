@@ -99,7 +99,7 @@ reach the machine through `top-systems`).
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
-| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons and keys play with their default bindings (ADR-0065, ADR-0067), and the pages, the panel and the overlays come with later steps of those ADRs. The expansion picker waits for SGM1. |
+| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons, keys, mapping page and keypad panel come from the declarations (ADR-0065, ADR-0067). The page of the keys and the overlays come with later steps of those ADRs. The expansion picker waits for SGM1. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
 | T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |

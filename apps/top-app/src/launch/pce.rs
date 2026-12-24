@@ -677,7 +677,7 @@ pub(crate) fn stage(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,

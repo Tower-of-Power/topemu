@@ -85,9 +85,11 @@
 //! | Profile | Processor | Status |
 //! |---|---|---|
 //! | [`Mc68000`] | MC68000, MC68HC000 | complete |
+//! | [`Scc68070`] | Philips SCC68070, processor half | runs as an MC68000: the differences are not in yet |
 //!
-//! The Philips SCC68070 follows as a second profile with tables of its own.
-//! Its design and its differences are in
+//! `Cpu<Scc68070>` (`scc68070/`) has generated tables, lock sections and a
+//! saved chunk (`SC70`) of its own, and shares the engine and the bodies of the
+//! actions. Its design and its differences are in
 //! `docs/research/cdi/m68000-68070-profile.md`.
 //!
 //! # Register / port map
@@ -398,6 +400,7 @@
 mod file;
 mod group0;
 mod profile;
+mod scc68070;
 mod selectors;
 mod tables;
 pub use group0::{FaultDivergence, address_error_divergence};
@@ -781,6 +784,7 @@ mod state;
 pub use engine::CompletionCoverage;
 pub use engine::{Cpu, DebugPokeError, DebugRegister, M68000};
 pub use profile::{Mc68000, Profile};
+pub use scc68070::{Scc68070, Scc68070Scalars};
 pub use state::{Config, Inputs, Registers, Scalars};
 mod execute;
 

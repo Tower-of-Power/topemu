@@ -24,9 +24,8 @@ below, and nobody has listened to the sound.
 - **Reset.** **Reset** presses the console's button: the processor restarts,
   and the video chip and the sound chip keep their state.
 - **Saved states.**
-- **Controls.** They cannot be changed in the settings yet: the pages come with
-  a later step of
-  [ADR-0065](../adr/0065-controls-pointers-and-vibration.md).
+- **Controls.** These are the defaults. The Controls page of the console and of
+  each game changes them.
 
   | Hand Controller | Controller | Keys, player 1 | Keys, player 2 |
   | --- | --- | --- | --- |
@@ -34,8 +33,8 @@ below, and nobody has listened to the sound.
   | Left button | bottom face button | S | M |
   | Right button | right face button | D | full stop |
 
-- **Keypad.** Keyboard keys only. The keypad on the screen, keys on a controller
-  and a page to change them come with later steps of
+- **Keypad.** The keypad on the screen and these keyboard keys. A page to change
+  them comes with a later step of
   [ADR-0067](../adr/0067-keypads-and-keyboards.md).
 
   | Keypad | Player 1 | Player 2 |
@@ -61,7 +60,7 @@ without it is refused and names the missing image.
 ## Known limits
 
 - Both ports hold a Hand Controller. The other controllers cannot be chosen from
-  the desktop, and there is no keypad on the screen.
+  the desktop. The Controls page shows their bindings.
 - The European 50 Hz console, the Super Game Module and the memory chip that
   some cartridges save to are not available from the desktop.
 - There is no debugger or cheat engine for this console.

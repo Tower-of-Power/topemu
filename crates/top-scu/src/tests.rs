@@ -467,6 +467,9 @@ fn an_a_bus_interrupt_waits_for_the_acknowledge_register() {
         if let Some(request) = request {
             scu.accept(request);
         }
+        // Everything is masked until the handler writes the register.
+        assert_eq!(scu.state().mask, IMS_MASK);
+        scu.write(reg::IMS, 0);
         assert_eq!(scu.read(reg::AIACK), Some(0));
         // The next one stays pending; an internal source is not held back.
         scu.raise_external(15);

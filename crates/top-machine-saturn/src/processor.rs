@@ -52,8 +52,8 @@
 //!    count and drops the mark. `docs/process/HACKS.md` has the debt, and the
 //!    test `time_labels` keeps the mark out of every other Saturn module.
 //! 4. **Overflow.** Conversions saturate at `u64::MAX`, the sentinel of
-//!    ADR-0056 §2. This module does not check the horizon: the step loop, which
-//!    is not written yet, must refuse a deadline beyond it.
+//!    ADR-0056 §2. This module does not check the horizon:
+//!    [`crate::machine::Machine::step`] refuses a step that could cross it.
 //! 5. **DMA.** The controller inside a processor has its own time, which lags
 //!    while it is idle. The caller of `Sh7604::run_dma_at` passes the clock
 //!    that the processor has reached as the lower bound of a new transfer.
@@ -147,6 +147,12 @@ impl ClockOrigin {
         }
     }
 
+    /// The clock at which the present length began.
+    #[must_use]
+    pub const fn clock(&self) -> LocalTime {
+        self.clock
+    }
+
     #[must_use]
     pub const fn ticks_per_clock(&self) -> u64 {
         self.ticks_per_clock
@@ -179,20 +185,21 @@ impl ClockOrigin {
         }
     }
 
-    /// Change the length of a clock from the edge that the processor ahead has
-    /// reached, and return that edge. `None`: a processor has yet to pass the
-    /// edge of the change before, and nothing is changed.
+    /// Change the length of a clock from the edge that the processor ahead or
+    /// the devices have reached, and return that edge. `None`: a processor has
+    /// yet to pass the edge of the change before, and nothing is changed.
     #[must_use = "a refused change has to be made later"]
     pub(crate) fn change(
         &mut self,
         time: SaturnTimebase,
         setting: SaturnClock,
         reached: [LocalTime; 2],
+        devices: LocalTime,
     ) -> Option<LocalTime> {
         if reached.iter().any(|&at| at < self.clock) {
             return None;
         }
-        let edge = reached[0].max(reached[1]);
+        let edge = reached[0].max(reached[1]).max(devices);
         *self = Self {
             tick: self.time_of(edge).edge,
             clock: edge,
@@ -264,12 +271,15 @@ impl SystemClock {
 
     /// Between two steps: make the change that waits, if both processors have
     /// passed the edge of the one before. Returns the edge of a change made. A
-    /// slave that is off does not run and holds nothing up.
+    /// slave that is off does not run and holds nothing up. `devices` is the
+    /// instant that the devices have reached: they keep the ticks of the past,
+    /// so the change lies at or after it.
     pub fn settle(
         &mut self,
         time: SaturnTimebase,
         [master, slave]: [LocalTime; 2],
         slave_on: bool,
+        devices: LocalTime,
     ) -> Option<LocalTime> {
         let setting = match self.waiting {
             0 => return None,
@@ -281,7 +291,9 @@ impl SystemClock {
         } else {
             slave.max(self.origin.clock)
         };
-        let edge = self.origin.change(time, setting, [master, slave])?;
+        let edge = self
+            .origin
+            .change(time, setting, [master, slave], devices)?;
         self.waiting = 0;
         Some(edge)
     }
@@ -289,6 +301,14 @@ impl SystemClock {
     #[must_use]
     pub fn is_valid(&self, time: SaturnTimebase) -> bool {
         self.origin.is_valid(time) && self.waiting <= 2
+    }
+
+    /// Move the origin to `at` and so late that `left` ticks remain from there
+    /// to the horizon.
+    #[cfg(test)]
+    pub(crate) fn put_off(&mut self, at: LocalTime, left: u64, time: SaturnTimebase) {
+        self.origin.clock = at;
+        self.origin.tick = time.horizon() - left;
     }
 }
 
@@ -322,26 +342,79 @@ pub struct Answer {
 /// The board as a processor sees it.
 pub trait Board {
     /// Bring the devices to the position of the access and carry it out.
-    fn access(&mut self, request: &Request) -> Answer;
+    /// `None`: another owner has the bus first, or something has to happen
+    /// between two steps. Then nothing was accessed, and the processor asks
+    /// again when it runs next.
+    fn access(&mut self, request: &Request) -> Option<Answer>;
 
     /// A reset of a processor at `at`. Returns when its last access is over.
     fn reset(&mut self, master: u8, at: LocalTime) -> LocalTime;
 }
 
-/// An input pin group with the instant of its last change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// An input pin group with the instant of its last change. Saved, so that a restored processor sees the same change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Line {
+    #[id(1)]
     pub level: u8,
+    #[id(2)]
     pub since: LocalTime,
     /// Counts the changes.
+    #[id(3)]
     pub edge_id: u64,
 }
 
-/// The reset input: [`Line`] and the instant of its release.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl Line {
+    /// Put a level on the pins. The same level is no change.
+    pub fn set(&mut self, level: u8, at: LocalTime) {
+        if self.level != level {
+            *self = Self {
+                level,
+                since: at,
+                edge_id: self.edge_id.wrapping_add(1),
+            };
+        }
+    }
+}
+
+/// The reset input: [`Line`] and the instant of its release. Saved. The
+/// processor takes a reset when `edge_id` is new, so the release is no edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct ResetLine {
+    #[id(1)]
     pub line: Line,
+    #[id(2)]
     pub released: Option<LocalTime>,
+}
+
+impl ResetLine {
+    /// Hold the processor in reset from `at` on.
+    pub const fn hold(&mut self, at: LocalTime) {
+        self.line.level = 1;
+        self.line.since = at;
+        self.line.edge_id = self.line.edge_id.wrapping_add(1);
+        self.released = None;
+    }
+
+    /// Let the processor start at `at`.
+    pub const fn release(&mut self, at: LocalTime) {
+        self.line.level = 0;
+        self.released = Some(at);
+    }
+
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        self.line.level != 0
+    }
+
+    /// Whether a saved line is one that this type can hold.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        match self.line.level {
+            0 => self.released.is_some() == (self.line.edge_id != 0),
+            1 => self.released.is_none() && self.line.edge_id != 0,
+            _ => false,
+        }
+    }
 }
 
 /// How long the SMPC holds NMI low, in system clocks: the shortest pulse that
@@ -469,6 +542,84 @@ pub fn run<B: Board>(
     cpu.run(&mut bus, &pins.inputs(), limit)
 }
 
+/// The DMA controller inside a processor does one bus access. A new transfer
+/// starts at `not_before` or later (rule 5). `master` is its number on the bus.
+pub fn run_transfer<B: Board>(
+    cpu: &mut Sh7604,
+    board: &mut B,
+    origin: &ClockOrigin,
+    master: u8,
+    until: LocalTime,
+    not_before: LocalTime,
+) -> Stop {
+    let limit = Limit {
+        until: until.units(),
+        steps: 1,
+    };
+    let mut bus = ProcessorBus {
+        board,
+        origin,
+        until,
+    };
+    cpu.run_dma_at(&mut bus, master, limit, not_before.units())
+}
+
+/// When the DMA controller inside a processor can start its next transfer.
+#[must_use]
+pub fn next_transfer(cpu: &Sh7604, not_before: LocalTime) -> Option<LocalTime> {
+    cpu.next_dma_start(not_before.units())
+        .map(LocalTime::from_units)
+}
+
+/// An access that [`Board::access`] refused so far.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Waiting {
+    pub address: u32,
+    pub clock: LocalTime,
+}
+
+/// The waiting access of a processor and of its DMA controller.
+#[must_use]
+pub fn waiting(cpu: &Sh7604) -> [Option<Waiting>; 2] {
+    cpu.state().pending_transfers().map(|pending| {
+        pending.map(|pending| Waiting {
+            address: pending.req.addr,
+            clock: LocalTime::from_units(pending.req.request.edge),
+        })
+    })
+}
+
+/// A pulse on the input capture pin: both edges at one instant, of which the
+/// processor takes the one that it has selected.
+pub fn pulse_capture(cpu: &mut Sh7604, at: LocalTime) {
+    cpu.frt_capture(true, at.units());
+    cpu.frt_capture(false, at.units());
+}
+
+/// The first instant at which a sleeping processor can wake by itself or by
+/// an interrupt level that is on its pins already.
+#[must_use]
+pub fn wakes_at(cpu: &Sh7604, pins: &Pins) -> LocalTime {
+    /// Clocks after which the comparator of the level pins has settled.
+    const SETTLED: u64 = 5;
+    let now = reached(cpu);
+    let own = LocalTime::from_units(cpu.dormant_deadline());
+    let since = pins.irl.since;
+    if now < since {
+        own.min(since)
+    } else if now < since.after(SETTLED) {
+        own.min(now.after(1))
+    } else {
+        own
+    }
+}
+
+/// Let a sleeping processor pass the time until `at`, or until its own next
+/// event if that is earlier.
+pub fn sleep(cpu: &mut Sh7604, at: LocalTime) {
+    cpu.skip_to(at.units());
+}
+
 /// Move the NMI line of a processor and show it the edge (rule 6). The caller
 /// does this for the fall and for the rise, before the processor runs on.
 pub fn drive_nmi(
@@ -499,7 +650,7 @@ impl<B: Board> ProcessorBus<'_, B> {
     fn access(&mut self, request: &CycleReq, line_beat: Option<u8>) -> Access {
         debug_assert!(request.request.edge % UNITS == 0, "a request off a clock");
         let clock = LocalTime::from_units(request.request.edge);
-        let answer = self.board.access(&Request {
+        let Some(answer) = self.board.access(&Request {
             master: request.master,
             kind: request.kind,
             address: request.addr,
@@ -508,7 +659,9 @@ impl<B: Board> ProcessorBus<'_, B> {
             line_beat,
             clock,
             at: self.origin.time_of(clock),
-        });
+        }) else {
+            return Access::Posted;
+        };
         Access::Done(Cycle {
             grant: answer.grant.units(),
             sample: SampleAt::None,
@@ -520,7 +673,8 @@ impl<B: Board> ProcessorBus<'_, B> {
     }
 }
 
-/// Every access is complete when it returns, so nothing is ever pending here.
+/// Every access is complete or refused when it returns, so nothing is ever
+/// granted and open here.
 impl<B: Board> Bus for ProcessorBus<'_, B> {
     fn cycle(&mut self, request: &CycleReq) -> Access {
         self.access(request, None)

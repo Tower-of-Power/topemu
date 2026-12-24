@@ -22,8 +22,13 @@ const CONSTANT_COLOR: [f32; 4] = [1.0, 0.0, 0.5, 0.25];
 fn sample(format: u32, color: [f32; 4]) -> Sample {
     Sample {
         format,
-        color: color.map(f),
+        color: color.map(part),
     }
+}
+
+/// A component in the format of a fragment; eighths are exact.
+fn part(x: f32) -> i64 {
+    crate::fixed::unit(f(x))
 }
 
 /// `values` for a name, on the active unit.
@@ -42,8 +47,14 @@ fn context() -> Context {
 
 /// Unit 0 alone, on [`PREVIOUS_COLOR`].
 fn result(c: &Context, sample: Sample) -> [f32; 4] {
-    c.texture_color(PREVIOUS_COLOR.map(f), &[Some(sample), None])
-        .map(f32::from_bits)
+    let color = PREVIOUS_COLOR.map(part);
+    run(c, color, [Some(sample), None])
+}
+
+fn run(c: &Context, color: [i64; 4], samples: [Option<Sample>; 2]) -> [f32; 4] {
+    c.combiners()
+        .color(color, &samples)
+        .map(|x| f32::from(u16::try_from(x / 2).unwrap()) / 32_768.0)
 }
 
 #[test]
@@ -211,13 +222,13 @@ fn two_units_in_a_row() {
     let mut c = context();
     let first = sample(format::RGBA, [0.5, 1.0, 0.5, 1.0]);
     let second = sample(format::RGBA, [0.5, 0.5, 0.25, 0.5]);
-    let color = PREVIOUS_COLOR.map(f);
-    let run = |c: &Context, samples| c.texture_color(color, &samples);
+    let color = PREVIOUS_COLOR.map(part);
+    let run = |c: &Context, samples| run(c, color, samples).map(f);
     // Modulate twice.
     let want = [0.125, 0.125, 0.125, 0.375].map(f);
     assert_eq!(run(&c, [Some(first), Some(second)]), want);
     // A unit without a texture is not there.
-    assert_eq!(run(&c, [None, None]), color);
+    assert_eq!(run(&c, [None, None]), PREVIOUS_COLOR.map(f));
     let want = [0.25, 0.125, 0.25, 0.375].map(f);
     assert_eq!(run(&c, [None, Some(second)]), want);
     // The second unit still sees the colour that came in, and through the crossbar the
@@ -231,7 +242,7 @@ fn two_units_in_a_row() {
     let want = [0.5, 0.25, 1.0, 1.0].map(f);
     assert_eq!(run(&c, [Some(first), Some(second)]), want);
     // When that one has none, the unit passes the colour through.
-    assert_eq!(run(&c, [None, Some(second)]), color);
+    assert_eq!(run(&c, [None, Some(second)]), PREVIOUS_COLOR.map(f));
     // An argument that the function does not use does not matter.
     set(&mut c, name::SRC0_ALPHA, TEXTURE);
     set(&mut c, name::SRC0_ALPHA + 1, TEXTURE0);

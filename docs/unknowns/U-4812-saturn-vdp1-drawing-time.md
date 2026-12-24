@@ -13,4 +13,4 @@ filed_from: "[VDP1](../../crates/top-vdp1/src/lib.rs)"
 - **Why it matters** — Software waits for the draw-end interrupt or polls the status register before it changes the frame buffer. Wrong timing gives flicker, missing objects or a wrong frame rate.
 - **What the references say** — The VDP1 User's Manual states that drawing takes time, gives the status bits and the change modes, and gives no cost figures (unknown).
 - **How it could be settled** — Plan ticket R-05 for the reference emulator's cost model; then a console program that times lists of known size against the SCU timers.
-- **Current implementation choice** — The crate holds the status registers and the list position; a board-supplied cost table is planned (ticket V1-12). Nothing is drawn or timed yet.
+- **Current implementation choice** — The crate holds the status registers and the list position; a board-supplied cost table is planned (ticket V1-12). Until then the machine reads a table every 16 clocks, a reading of the reference emulator, and the drawing itself takes no time.

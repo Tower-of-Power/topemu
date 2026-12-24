@@ -171,6 +171,18 @@ impl Default for PowerOn {
     }
 }
 impl PowerOn {
+    /// Fill of a block of hardware RAM of 1 MiB or more in a new family
+    /// (ADR-0071 §2.2): the first 64 bytes of [`Self::byte`] in each 4 KiB
+    /// page, repeated through the page. Unwritten pages still differ from each
+    /// other, and a compressed file of them is small.
+    ///
+    /// Frozen, like [`Self::byte`]. A family that has an identity keeps the
+    /// fill it was made with.
+    #[must_use]
+    pub fn page_byte(self, path: [u8; 4], kind: u8, key: u16, offset: u64) -> u8 {
+        self.byte(path, kind, key, offset & !0xfc0)
+    }
+
     #[must_use]
     pub fn byte(self, path: [u8; 4], kind: u8, key: u16, offset: u64) -> u8 {
         fn mix(x: u64) -> u64 {

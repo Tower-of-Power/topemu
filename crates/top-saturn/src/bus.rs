@@ -21,8 +21,10 @@
 //! All of it and every number in [`cost`] is a reading of reference 5 of the
 //! crate header; the A-bus fields are official (SCU manual, A-bus set
 //! register). Costs are in cycles of the system clock and are what an access
-//! of a processor takes, not of a DMA (U-4831). A change of the processor on
-//! the bus is U-4803.
+//! of a processor takes. A change of the processor on the bus is U-4803.
+//!
+//! 6. **DMA.** What the SCU waits for in a DMA is [`dma_cost`]. The two sides
+//!    of a unit overlap, so the longer one counts (U-4831).
 
 use crate::map::Region;
 
@@ -101,6 +103,11 @@ pub mod cost {
     pub const VDP1_REGISTER_BUSY: [u32; 2] = [9, 0];
     pub const VDP2_BUSY: [u32; 2] = [3, 1];
     pub const SCSP_BUSY: [u32; 2] = [17, 13];
+    /// Each half of a DMA access to VDP1 or VDP2, to the SCSP and to the
+    /// unused A-bus area.
+    pub const DMA_B_BUS: u32 = 1;
+    pub const DMA_SCSP: u32 = 13;
+    pub const DMA_DUMMY: u32 = 16;
 }
 
 /// How a region is attached.
@@ -236,6 +243,33 @@ impl BusTiming {
         self.b_bus_busy += b_bus_busy;
         self.ram_busy += ram_busy;
         cycles
+    }
+}
+
+/// The cycles that one side of an SCU DMA takes for an access. The work RAM
+/// adds none, because the other side is always slower.
+#[must_use]
+pub const fn dma_cost(region: Region, access: Access, a_bus_set: u32) -> u32 {
+    let parts = if halves(region, access).1.is_some() {
+        2
+    } else {
+        1
+    };
+    match region {
+        // Without the prefetch, which serves the processors.
+        Region::AbusCs0(_) => a_bus(a_bus_set >> 16 & 0x7FFF, access.write, parts),
+        Region::AbusCs1(_) => a_bus(a_bus_set & 0x7FFF, access.write, parts),
+        Region::AbusDummy(_) => parts * cost::DMA_DUMMY,
+        Region::CdBlock(_) => parts * cost::CD_BLOCK,
+        Region::SoundRam(_) | Region::ScspRegisters(_) => parts * cost::DMA_SCSP,
+        Region::Vdp1Vram(_)
+        | Region::Vdp1FrameBuffer(_)
+        | Region::Vdp1Registers(_)
+        | Region::Vdp2Vram(_)
+        | Region::Vdp2ColourRam(_)
+        | Region::Vdp2Registers(_)
+        | Region::Gap => parts * cost::DMA_B_BUS,
+        _ => 0,
     }
 }
 

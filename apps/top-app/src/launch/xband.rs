@@ -54,16 +54,17 @@ impl Staged {
         folders: &crate::folders::Folders,
         source: &Source,
     ) -> Result<(), Refusal> {
-        if !self.is_xband() {
+        let modem = self.locator.file().filter(|_| self.is_xband()).cloned();
+        let Some(modem_source) = modem else {
             return Err(self.refusal(&io::Error::other(
                 "The modem image must be XBAND (Mega Drive USA or SNES USA v1.0.1 / Japan).",
             )));
-        }
+        };
         if let Launch::Snes(snes) = &mut self.launch {
             let board = snes.insert_xband(
                 config,
                 folders,
-                &self.source,
+                &modem_source,
                 &self.key,
                 &self.files.save,
                 source,
