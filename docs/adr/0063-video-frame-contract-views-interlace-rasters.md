@@ -237,7 +237,7 @@ kilobytes); always the finest grid (2,560 dots per line for psx); a windowed
 | --- | --- | --- | --- |
 | `Native` (every source of today except the two below) | the source's own code and flags; colour in 0–14 | bit 18 or source flag | 12-bit (ngage) in 0–11; 15-bit in 0–14 |
 | `Rgb888` (`TdoClio`, `JagTom`) | R, G, B | bit 31 | 24-bit sources, and any source that can switch to 24 bits |
-| `Light` (new) | amount of light, 0 is dark | bit 31, only in a source that has blanking | one-colour sources |
+| `Light` (new) | amount of light, 0 is dark | bit 31 | one-colour sources |
 
 Bits 24–30 stay the source tag.
 
@@ -248,19 +248,19 @@ Bits 24–30 stay the source tag.
    beside the legacy flags. It takes a sample-only tag with its own decoder, as
    `JagTomNative` does.
 3. **`Light` is a number in the source's unit.** The family ADR fixes the unit
-   and the largest value. Turning it into brightness is a versioned profile in
-   the session, either linear or a table, so a new measurement changes no digest.
-4. **Blank and dark are two facts in `Light`.** Blank (bit 31, with bits 0 to 23
-   zero) means that the source drove no picture level at all, such as sync. Dark
-   is the value 0 in a sample that the source did drive. Both are shown as the
-   darkest output of the profile. A source that is never blanked, such as the
-   Virtual Boy, always leaves bit 31 zero: ADR-0046 §4.1 says the same. For
-   that source a code with bit 31 set is a defect of the producer, and a frame
-   in which the display is off is made of dark samples.
+   and the largest code. The largest code and the code that means full
+   brightness are two different numbers, and the second belongs to the profile.
+   Turning light into brightness is a versioned profile in the session, a line
+   that saturates or a table, so a new measurement changes no digest.
+4. **Bit 31 is the blank flag of `Light`.** A blank sample has bits 0 to 23 zero
+   and means that the source drove no picture level at all, such as sync. It is
+   shown as dark. A source with no blanking inside its delivered rows never sets
+   the flag. For the Virtual Boy, dark is light 0 with bit 31 clear: an unlit
+   pixel, a display that is off and a frame that is not shown are all code 0.
 
 | Source | Unit | Values |
 | --- | --- | --- |
-| Virtual Boy | 5 ns lit in this frame | 0 to 10,240, linear (ADR-0046 §4.1) |
+| Virtual Boy | 5 ns lit in this frame | codes 0 to 10,240, proportional to time (ADR-0046 §4.1). The brightness profile saturates: v1 is `min(code, 128) / 128`, linear light, before the display transfer. The 128 is documented as approximate and the curve below it is unmeasured ([U-4126](../unknowns/U-4126-vb-brightness-to-light.md)) |
 | Odyssey | level number, table | blank bit: sync; 1: background grey; 2: spot. The grey is unmeasured ([U-4250](../unknowns/U-4250-odyssey-video-levels.md)) |
 
 *Rejected:* light written as grey RGB888 (10,240 steps do not fit in 8 bits); a
@@ -361,7 +361,8 @@ The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
 3. A run stopped and resumed between and inside the two eyes gives the same
    `VMV1` as a straight run.
 4. SMS and NES stereo pictures are byte-equal before and after step 3. Red/cyan
-   of a light-only pair has light in both eyes with either tint.
+   of a light-only pair has light in both eyes with either tint. In the Virtual
+   Boy profile codes 128 and 10,240 give full light, 64 gives half and 0 none.
 5. The deinterlacer tests of `top-libretro` pass from `top-gfx` unedited. The
    sequence 240p, 480i, 240p never shows a row of the earlier mode.
 6. Desktop pictures of a Mega Drive interlaced field are byte-equal for `bob`
