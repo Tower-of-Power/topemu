@@ -610,7 +610,7 @@ Each step is one or more small pull requests and leaves main green.
 | 11 | Dreamcast: overlap (§3.3) | equal bytes with delays in the job and in the processor; the cost of the snapshot |
 | 12 | First pull request: the lint learns the layer `render` with the rules of G3, before any crate of that layer exists. Then `top-gpu`, `top-gpu-metal`, `top-render-n64` in shadow mode | the lint refuses each forbidden edge of G3 in a fixture tree; A1 for one family, on an Apple device |
 | 13 | Above-native resolution for the Nintendo 64 | ADR-0044 acceptance 1, 2 and 4 for this producer |
-| 14 | Authority for one family, off by default | A2 to A8, and a measurement with the read-back |
+| 14 | Authority for one family, off by default. After step 9 of ADR-0071, which builds the anchors | A2 to A8, and a measurement with the read-back |
 
 Steps 5z, 7, 8 and 9 do not depend on each other. Steps 7 to 9 need step 3. Steps
 12 to 14 need step 10. Step 14 does not start before 12 has run for a stated time
