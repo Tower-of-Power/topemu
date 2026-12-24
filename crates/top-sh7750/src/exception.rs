@@ -71,7 +71,8 @@
 //!    disable have their own codes.
 //! 4. **TRAPA.** TRA ← imm8 × 4; code 160; saved PC is the next instruction.
 //! 5. **BL = 1.** Interrupts are held pending while BL is set; NMI is held
-//!    too unless `ICR.NMIB` selects otherwise. A general exception raised
+//!    too unless `ICR.NMIB` selects otherwise. A sleeping core ignores BL
+//!    for both (**Official · \[5] §6.6.1; high**). A general exception raised
 //!    while BL is set does not enter its handler: the processor goes to the
 //!    reset target. What EXPEVT and the other registers hold afterwards is
 //!    U-5200; [`enter`] reports the case as [`Outcome::BlockedReset`] and
@@ -83,8 +84,8 @@
 //!    priority 15 − v with code `0x200 + 0x20·v`; v = 15 is no request. With
 //!    `ICR.IRLM` set the four pins are independent requests instead (**\[2]
 //!    INTC chapter; medium**, the board crate decides which mode the console
-//!    uses). On-chip sources take their level from IPRA–IPRC; equal levels
-//!    resolve in the order of the table above.
+//!    uses). On-chip sources take their level from IPRA–IPRC; [`crate::intc`]
+//!    has the order among equal levels, which is not the order of the codes.
 //! 7. **Interrupt points.** Interrupts are not accepted between a delayed
 //!    branch and its slot (**high**). Whether any instruction defers
 //!    acceptance to the following boundary, as LDC/STC do on the SH-2, is not
@@ -389,9 +390,16 @@ pub fn enter_interrupt(regs: &mut Registers, code: u32, next_pc: u32) -> Outcome
     if regs.sr & sr::BL != 0 {
         return Outcome::BlockedReset { code };
     }
+    accept_interrupt(regs, next_pc);
+    Outcome::Entered { code }
+}
+
+/// The entry itself, whatever SR.BL says: a sleeping core accepts requests
+/// with BL set, and so does `ICR.NMIB` for the NMI. The previous SSR, SPC and
+/// SGR are lost then.
+pub fn accept_interrupt(regs: &mut Registers, next_pc: u32) {
     save_and_block(regs, next_pc);
     regs.pc = Vector::Interrupt.address(regs.vbr);
-    Outcome::Entered { code }
 }
 
 fn save_and_block(regs: &mut Registers, saved_pc: u32) {

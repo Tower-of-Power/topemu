@@ -2,7 +2,7 @@
 //! The pipeline's arithmetic (crate header, rule 10): binary32 state, computed by
 //! `top-softfloat`, so every host gets the same bits.
 
-use top_softfloat::{Env, F32, F64};
+use top_softfloat::{Env, F32, F64, ToInt};
 
 use crate::state::F;
 
@@ -16,6 +16,29 @@ pub fn add(a: F, b: F) -> F {
 /// `a * b`.
 pub fn mul(a: F, b: F) -> F {
     ENV.mul::<F32, F32>(F32(a), F32(b)).0.0
+}
+
+/// `a / b`.
+fn div(a: F, b: F) -> F {
+    ENV.div::<F32, F32>(F32(a), F32(b)).0.0
+}
+
+/// The nearest binary32 to an integer.
+pub fn from_int(value: i32) -> F {
+    ENV.from_signed::<F32>(i64::from(value)).0.0
+}
+
+/// `numerator / denominator`, rounded once. Both must be below 2^24 in magnitude.
+pub fn ratio(numerator: i32, denominator: i32) -> F {
+    div(from_int(numerator), from_int(denominator))
+}
+
+/// The integer nearest to `x`, or `None` when an `i32` cannot hold it.
+pub fn to_int(x: F) -> Option<i32> {
+    match ENV.to_signed(F32(x), 32).0 {
+        ToInt::Value(value) => i32::try_from(value).ok(),
+        _ => None,
+    }
 }
 
 /// A binary64 value for the intermediate steps of a command that computes one matrix.

@@ -13,8 +13,9 @@
 //! [`atitc`] decodes the vendor's compressed texture blocks.
 //! [`client`] holds the vertex array state and [`egl`] the surface and context state.
 //! [`set`] holds the setters that only check and store, and the error flag; [`matrix`] the
-//! matrix stacks and commands. The other entry points, the transform and the rasteriser do
-//! not exist yet (phase G of the plan).
+//! matrix stacks and commands; [`parameter`] converts the argument types of the two forms of a
+//! command; [`array`] holds the vertex array commands and reads vertices. The other entry
+//! points, the transform and the rasteriser do not exist yet (phase G of the plan).
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
 //!
@@ -46,6 +47,9 @@
 //!     rounds each element once. Angles are reduced exactly, so quarter turns are exact.
 //! 11. A rotation about an axis of zero length changes nothing. The specification divides by
 //!     that length and does not say what follows.
+//! 12. A draw with a negative first element is `INVALID_VALUE`, as §2.8 recommends.
+//! 13. Array data needs no alignment. The specification puts that duty on the program and does
+//!     not say what follows when it fails.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -114,12 +118,14 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod array;
 pub mod atitc;
 pub mod client;
 pub mod consts;
 pub mod egl;
 pub mod limits;
 pub mod matrix;
+pub mod parameter;
 mod real;
 pub mod set;
 pub mod state;

@@ -1096,6 +1096,7 @@ impl Stateful for Machine {
 
 impl md::Shape for (S32xUnit, MegaCdUnit) {
     type Machine = Machine;
+    const SECOND_DOMAIN: Option<top_time::DomainId> = Some(top_time::DomainId::Cd);
 
     fn console(machine: &Machine) -> &crate::MdMachine {
         &machine.md
@@ -1162,6 +1163,9 @@ impl md::Shape for (S32xUnit, MegaCdUnit) {
 
     fn reference_bounds(m: &Machine, from: crate::Time, target: crate::Time) -> Option<(u64, u64)> {
         m.config.cd.reference_bounds(from, target)
+    }
+    fn joint_order(m: &Machine, a: crate::Time, b: crate::Time) -> Option<core::cmp::Ordering> {
+        m.config.cd.joint_order(a, b)
     }
     fn cd_observation_clock(m: &Machine) -> Option<(top_time::DomainTimebase, bool)> {
         Some((m.config.cd.timebase(), m.md.reverse_rank()))

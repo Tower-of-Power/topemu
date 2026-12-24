@@ -50,6 +50,11 @@ pub const CR0_PG: u32 = 1 << 31;
 
 /// Single step, in `DR6`.
 pub const DR6_BS: u32 = 1 << 14;
+/// Arrival in a task whose T bit is set, in `DR6`.
+pub const DR6_BT: u32 = 1 << 15;
+
+/// Enables in `DR7` that a task switch clears: `L0` to `L3` and `LE`.
+pub const DR7_LOCAL: u32 = 0x0155;
 
 /// Mask of a physical address on the SX: 24 bits \[2].
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;

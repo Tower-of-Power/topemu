@@ -3,6 +3,7 @@
 
 - Status: Accepted, 2026-12-24
 - Section 4 revised before merge on 2026-12-24 after reading the MCS-48 timing figures; accepted by the guardian.
+- Section 3 extended on 2026-12-24 with picture and sound output; accepted by the guardian.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/odyssey2/plan.md), [research note](../research/odyssey2/README.md), the specifications in `crates/top-mcs48/src/lib.rs`, `crates/top-i8244/src/lib.rs` and `crates/top-odyssey2/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0038](0038-atari-7800-family.md), [ADR-0045](0045-colecovision-family.md), epic #2882
@@ -87,6 +88,50 @@ A cut falls on the start of a machine cycle: the processor runs whole cycles,
 so the machine rounds a host target up to the next one. Both cycles of an
 instruction can be cut apart. (Wording of this paragraph and of the board row
 corrected on 2026-12-24, with the first saved layout.)
+
+#### Picture and sound output (added 2026-12-24)
+
+**Source.** One value, `SourceId::I8244 = 26`, stands for the 8244 and the
+8245.
+
+**Pixel word.** The source tag is in bits 24 to 30. Bits 0 to 3 are the colour
+index: red, green, blue, bright. `SOURCE_BLANK` replaces the index during
+blanking.
+
+- There is one code per half dot. A sprite can be shifted right by half a dot
+  (attribute bits 0 and 1), so whole dots cannot carry the picture. An NTSC
+  line is also 227.5 dots long.
+- The chip picks the length of a line: 455 codes with an 8244, which is the
+  NTSC ratio of colour clocks to a line, and 456 with an 8245. A line is never
+  padded to the other length.
+- The code is what the console drives into its colour encoder. The bright bit
+  includes the board's luminance line (port 1 bit 7). Aspect, cropping and
+  colour values do not enter it.
+- The table from index to RGB is a versioned presentation profile in the host.
+  Its first version is `odyssey2-rgbi-v1`. A better measurement of the colours
+  (U-4185) adds a version and changes no digest.
+
+**Field.** A field starts at the line after the last picture line and is
+delivered between two cuts. An NTSC field is not a whole number of machine
+cycles, so the cut is the first cycle start at or after that point. It is inside
+vertical blank: no picture line is ever divided, and at most 19 blank codes fall
+on the other side of the boundary. The field that starts at power-on is marked
+incomplete.
+
+**Sound.** The chip's 4-bit level is held and averaged over each interval of the
+48 kHz grid that starts at power-on (ADR-0005 §4), by the mixer that the Atari
+2600 uses. The NTSC rate is a fraction, so the mixer counts forty-fourths of a
+tick and no sample edge drifts. The stream is unipolar, and the host removes the
+offset. A volume step is 1,024 (U-4204). No sound source tag is added.
+
+**State.** `[5, 0, 0, 0]` saves the held level, the index of the open frame and
+its partial area as chunk `O2AU`, so a cut inside a sample continues exactly.
+The revision of the sound projection is part of the machine identity.
+
+The behaviour epoch stays 1. No shipped build and no desktop path could write a
+state file between the first saved layout and this change. From the first build
+that lets a user start this machine, a new instance or layout is a chunk version
+or an epoch.
 
 ### 4. Order inside a machine cycle
 
@@ -180,9 +225,14 @@ board is documented (U-4180).
 - Save, restore and run gives the same state as an uninterrupted run, with the
   cut between the two cycles of a `MOVX` and inside an interrupt entry.
 - The rows of `schemas/odyssey2.lock` match the layouts in the code.
+- Consecutive fields lose and double no half dot, and every one after the first
+  is complete.
+- The picture codes, the sound and the final state do not depend on where a run
+  is cut, a cut inside a sound sample included.
 
 ## Unverified and open questions
 
-- The machine is not written, so nothing in §§3–5 has been built or run.
+- The machine runs programs written for this project. Its picture and sound as a
+  whole have not been compared with the reference emulator.
 - No original firmware has been run on this board.
-- Hardware questions: [U-4180](../unknowns/U-4180-odyssey2-brazilian-board.md), [U-4181](../unknowns/U-4181-odyssey2-ntsc-cpu-clock.md), [U-4182](../unknowns/U-4182-i8244-lines-per-frame.md), [U-4191](../unknowns/U-4191-i8244-write-latency.md) and [U-4203](../unknowns/U-4203-mcs48-cycle-strobe-positions.md).
+- Hardware questions: [U-4180](../unknowns/U-4180-odyssey2-brazilian-board.md), [U-4181](../unknowns/U-4181-odyssey2-ntsc-cpu-clock.md), [U-4182](../unknowns/U-4182-i8244-lines-per-frame.md), [U-4185](../unknowns/U-4185-i8244-palette-values.md), [U-4191](../unknowns/U-4191-i8244-write-latency.md), [U-4203](../unknowns/U-4203-mcs48-cycle-strobe-positions.md) and [U-4204](../unknowns/U-4204-odyssey2-sound-output-level.md).

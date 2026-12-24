@@ -11,7 +11,8 @@
 //!    three doublewords \[1, `IRET`]. All three are checked before the first
 //!    read, and the target before any register changes (`inferred`). The flags
 //!    follow `POPF`, and the 32-bit form also loads `RF` \[1, 12.3]. In
-//!    protected mode it is a far return, in `far.rs`.
+//!    protected mode it is a far return, in `far.rs`, or
+//!    with `NT` set the return to another task, in `task.rs`.
 //! 4. `HLT` needs level 0. `CLI` and `STI` need a level at least as privileged
 //!    as `IOPL`, in virtual 8086 mode too \[1, 8.3 and 15.4].
 //! 5. In virtual 8086 mode `INT n` and `IRET` need `IOPL` 3, before anything
@@ -24,7 +25,6 @@ use top_x86::OF;
 use super::{Checked, Effect, Execution, Exit, UNKNOWN, require};
 use crate::access::Fault;
 use crate::bus::Bus;
-use crate::census::Feature;
 use crate::exception::Exception;
 use crate::regs::{IF, Mode, NT, RF, Seg, merge_flags, popf_writable};
 
@@ -84,9 +84,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         self.effect = Effect::EndNmi;
         match self.registers.mode() {
             Mode::Real => self.real_return()?,
-            // The return to another task is part of the task switch.
-            Mode::Protected if !self.registers.flag(NT) => self.far_return(true)?,
-            Mode::Protected => return Err(Exit::Missing(Feature::TaskSwitch)),
+            Mode::Protected if self.registers.flag(NT) => self.task_return()?,
+            Mode::Protected => self.far_return(true)?,
             Mode::Virtual8086 => {
                 self.check_virtual()?;
                 self.real_return()?;

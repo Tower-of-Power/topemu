@@ -53,8 +53,8 @@
 //!    such a selector does not have. An `EIP` above `FFFFh` raises exception 13
 //!    with code 0. At another level `VM` in the image has no effect.
 //!
-//! Task gates and task state segments belong to the task switch, which has its
-//! own ticket. They report [`super::Step::Missing`].
+//! Task gates and task state segments as targets go on in `task.rs`, behind the
+//! check of their level.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
@@ -62,10 +62,10 @@
 use top_x86::Width;
 
 use super::segment::{ACCESSED, names};
+use super::task::{Cause, Switch};
 use super::{Checked, Execution, Exit, Target, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
-use crate::census::Feature;
 #[cfg(feature = "census")]
 use crate::census::{Far, Note};
 use crate::descriptor::{Descriptor, Kind, Selector};
@@ -176,9 +176,31 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.port.note(|| Note::Far(Far::CallGate, inner));
                 Ok(())
             }
-            Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing(Feature::TaskSwitch)),
+            Kind::TaskGate => {
+                let switch = self.task_transfer(selector, descriptor, call)?;
+                check(descriptor.present(), Exception::NotPresent, selector)?;
+                self.switch_task(descriptor.gate().selector, &switch)
+            }
+            Kind::Tss { .. } => {
+                let switch = self.task_transfer(selector, descriptor, call)?;
+                let task = (!selector.local()).then_some((entry.address, descriptor));
+                self.switch_to(task, selector, &switch)
+            }
             _ => Err(names(Exception::GeneralProtection, selector)),
         }
+    }
+
+    /// Check the level of a task gate or a task state segment.
+    fn task_transfer(
+        &self,
+        selector: Selector,
+        descriptor: Descriptor,
+        call: bool,
+    ) -> Checked<Switch> {
+        let cause = if call { Cause::Call } else { Cause::Jump };
+        let visible = self.visible(selector, descriptor);
+        check(visible, cause.refusal(), selector)?;
+        Ok(Switch::new(cause, self.following()))
     }
 
     /// Table entry of a selector that must not be null.

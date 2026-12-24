@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exercises composition using only public kernel and foundation APIs.
 
-use core::num::NonZeroU64;
+use core::{cmp::Ordering, num::NonZeroU64};
 
 use top_bus::DeviceError;
 use top_core::run::{
-    Hit, MAX_MASTERS, Pass, ReceiptUpdate, Receipts, RunMark, StopPlan, StopWorkspace, flatten,
-    run_stoppable, site_order, take_ties, take_ties_by,
+    Hit, JointReceipts, JointReport, MAX_MASTERS, MAX_SECOND_MASTERS, Pass, Receipt, ReceiptUpdate,
+    Receipts, RunMark, StopPlan, StopWorkspace, flatten, run_stoppable, site_order, take_ties,
+    take_ties_by,
 };
 use top_core::{
     Composition, Event, Exec, Execution, Flow, Inspect, MachineOwner, Observer, Play, ProbeEvent,
@@ -1296,4 +1297,310 @@ fn a_fault_prefix_after_an_edit_replaces_the_older_receipts() {
     let receipts = system.receipts();
     assert!(receipts.instruction_end_announced(0));
     assert!(!receipts.instruction_end_announced(1));
+}
+
+/// Two crystals. Two ticks of the reference domain last as long as five of the
+/// second one.
+struct Twin;
+
+/// The timebase ends at this edge of either domain.
+const HORIZON: u64 = 1_000;
+
+impl Composition for Twin {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+    const SECOND_DOMAIN: Option<top_time::DomainId> = Some(top_time::DomainId::Cd);
+
+    fn joint_order(_: &Machine, a: Time, b: Time) -> Option<Ordering> {
+        let scaled = |at: Time| match at.domain {
+            _ if at.edge > HORIZON => None,
+            top_time::DomainId::Md => Some(at.edge * 5),
+            top_time::DomainId::Cd => Some(at.edge * 2),
+            _ => None,
+        };
+        Some(scaled(a)?.cmp(&scaled(b)?))
+    }
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {}
+}
+
+impl MachineOwner for Twin {
+    type Key = owner::Key;
+}
+
+/// Local slot and observer ID of the only master on the second crystal.
+const SECOND_SLOT: u8 = 0;
+const SECOND_MASTER: u8 = 7;
+
+fn second(edge: u64) -> Time {
+    Time {
+        domain: top_time::DomainId::Cd,
+        edge,
+    }
+}
+
+fn twin_system() -> System<Twin> {
+    let machine = system(4).into_machine(&KEY).unwrap();
+    let identity = MachineIdentity {
+        fingerprint: FINGERPRINT,
+        behaviour_epoch: 7,
+        tables: Twin::table(TableKind::Exact).fingerprint(),
+        continuations: &[],
+        host_event_capacity: 1,
+    };
+    let synced = Synced::new(machine, NonZeroU64::new(4).unwrap(), &identity).unwrap();
+    System::from_synced(synced)
+}
+
+/// Finish a pass that starts from `receipts`, without touching a machine.
+fn joint_pass<C: Composition>(
+    receipts: &JointReceipts,
+    commit: impl FnOnce(&mut Execution<'_, Inspect<Journal>>),
+) -> JointReport<Vec<RuleMatch<()>>> {
+    let mut inspect = Inspect::trace(Journal::default(), TableKind::Fast);
+    let mut run = Execution::new_reference(&mut inspect, time(4), C::table(TableKind::Fast))
+        .with_joint_matches::<C, _>(0, Pass::Retain, receipts);
+    commit(&mut run);
+    run.finish_joint()
+}
+
+/// Run a pass from the published cut to `cut` and publish it.
+fn joint_step(
+    system: &mut System<Twin>,
+    cut: Time,
+    commit: impl FnOnce(&mut Execution<'_, Inspect<Journal>>),
+) {
+    let mut receipts = system.joint_receipts();
+    let report = joint_pass::<Twin>(&receipts, commit);
+    assert!(receipts.accept::<Twin>(system.machine(), &report.pass.receipts, &report.second, cut));
+    let mut access = system.access(&KEY);
+    access.begin_pass().commit(cut);
+    assert!(access.accept_joint_receipts(&receipts));
+}
+
+fn instants(receipts: &JointReceipts) -> Vec<Time> {
+    receipts.announcements().map(Receipt::at).collect()
+}
+
+#[test]
+fn a_second_domain_boundary_is_matched_once_at_its_own_instant() {
+    let mut system = twin_system();
+    assert_eq!(system.joint_receipts().announcements().count(), 0);
+
+    // The cut is between the reference edges 1 and 2.
+    joint_step(&mut system, second(3), |run| {
+        run.announce_boundary(0, 4, None);
+        assert!(run.set_second_interrupt_acceptance(SECOND_SLOT, Some(6)));
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 8, None));
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 9, Some(0x40)));
+    });
+    let receipts = system.joint_receipts();
+    assert!(receipts.reference().instruction_end_announced(0));
+    assert!(receipts.second_instruction_end_announced(SECOND_SLOT));
+    assert!(!receipts.second_instruction_end_announced(SECOND_SLOT + 1));
+    assert!(!receipts.second_instruction_end_announced(u8::MAX));
+    // The reference domain comes first, although its boundary is the last one.
+    assert_eq!(instants(&receipts), [time(4), second(8), second(9)]);
+
+    let earliest = receipts
+        .announcements()
+        .min_by(|a, b| Twin::joint_order(system.machine(), a.at(), b.at()).unwrap())
+        .unwrap();
+    let hit = earliest.hit(matches());
+    assert_eq!((hit.at, hit.cut), (second(8), second(8)));
+    assert_eq!(hit.source, SourceId::Master(SECOND_MASTER));
+    assert_eq!(
+        hit.site,
+        StopSite::Probe(ProbeEvent::InsnEnd {
+            master: SECOND_MASTER,
+            at: 8,
+        })
+    );
+    assert!(!hit.pending);
+    assert!(earliest.handler_fact().is_none());
+
+    // A stop there consumes the instruction end and keeps the rest.
+    joint_step(&mut system, hit.cut, |_| {});
+    let receipts = system.joint_receipts();
+    assert!(!receipts.second_instruction_end_announced(SECOND_SLOT));
+    assert_eq!(instants(&receipts), [time(4), second(9)]);
+    let entry = receipts.announcements().last().unwrap();
+    assert_eq!(entry.accepted_at(), Some(second(6)));
+    assert!(entry.hit(matches()).pending);
+
+    joint_step(&mut system, time(4), |_| {});
+    assert_eq!(system.joint_receipts().announcements().count(), 0);
+}
+
+#[test]
+fn interrupt_acceptance_of_the_second_domain_reaches_a_later_pass() {
+    let mut system = twin_system();
+    joint_step(&mut system, second(3), |run| {
+        assert!(run.set_second_interrupt_acceptance(SECOND_SLOT, Some(2)));
+    });
+    joint_step(&mut system, second(5), |run| {
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 6, Some(0x40)));
+        assert!(run.set_second_interrupt_acceptance(SECOND_SLOT, None));
+    });
+    let receipts = system.joint_receipts();
+    let entry = receipts.announcements().next().unwrap();
+    assert_eq!(entry.accepted_at(), Some(second(2)));
+
+    joint_step(&mut system, second(6), |run| {
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 7, Some(0x40)));
+    });
+    let receipts = system.joint_receipts();
+    let entry = receipts.announcements().next().unwrap();
+    assert_eq!((entry.at(), entry.accepted_at()), (second(7), None));
+}
+
+#[test]
+fn a_joint_cut_compares_both_domains_exactly() {
+    // Each cut with the announcements that stay. Reference edge 3 is at 7.5 and
+    // edge 4 at 10 on the second grid. The handler entries are at 4 and 8.
+    for (cut, kept) in [
+        (second(7), vec![time(3), time(4), second(8), second(8)]),
+        // At the cut the handler entry stays and the instruction end goes.
+        (second(8), vec![time(4), second(8)]),
+        (second(9), vec![time(4)]),
+        (time(3), vec![time(4), second(8), second(8)]),
+        (time(4), vec![time(4)]),
+        (second(11), vec![]),
+    ] {
+        let mut system = twin_system();
+        joint_step(&mut system, cut, |run| {
+            run.announce_boundary(0, 3, None);
+            run.announce_boundary(0, 4, Some(0x40));
+            assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 8, None));
+            assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 8, Some(0x40)));
+        });
+        assert_eq!(instants(&system.joint_receipts()), kept, "{cut:?}");
+    }
+}
+
+#[test]
+fn a_refused_joint_update_changes_nothing() {
+    let mut system = twin_system();
+    joint_step(&mut system, time(1), |run| {
+        run.announce_boundary(0, 9, None);
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 9, None));
+    });
+    let mut receipts = system.joint_receipts();
+    let before = instants(&receipts);
+    let machine = system.machine();
+
+    let report = joint_pass::<Twin>(&receipts, |run| {
+        run.announce_boundary(0, 12, None);
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 12, None));
+    });
+    let update = &report.pass.receipts;
+    for cut in [Time::pcfx(2), time(HORIZON + 1), second(HORIZON + 1)] {
+        assert!(!receipts.accept::<Twin>(machine, update, &report.second, cut));
+        assert_eq!(instants(&receipts), before, "{cut:?}");
+    }
+
+    // An announcement outside the timebase refuses the whole update.
+    for (reference, other) in [(HORIZON + 1, 12), (12, HORIZON + 1)] {
+        let far = joint_pass::<Twin>(&receipts, |run| {
+            run.announce_boundary(0, reference, None);
+            assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, other, None));
+        });
+        assert!(!receipts.accept::<Twin>(machine, &far.pass.receipts, &far.second, time(2)));
+        assert_eq!(instants(&receipts), before);
+    }
+
+    // A pass without the second domain has no update for it.
+    let single = joint_pass::<Synthetic>(&receipts, |run| {
+        assert!(!run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 12, None));
+        assert!(!run.set_second_interrupt_acceptance(SECOND_SLOT, Some(12)));
+    });
+    assert!(!receipts.accept::<Twin>(machine, &single.pass.receipts, &single.second, time(2)));
+    assert!(!receipts.accept::<Synthetic>(machine, update, &report.second, time(2)));
+    assert_eq!(instants(&receipts), before);
+
+    assert!(receipts.accept::<Twin>(machine, update, &report.second, time(2)));
+    assert_eq!(instants(&receipts), [time(12), second(12)]);
+}
+
+#[test]
+fn joint_receipts_are_published_only_at_their_cut_and_epoch() {
+    let mut system = twin_system();
+    let mut receipts = system.joint_receipts();
+    let report = joint_pass::<Twin>(&receipts, |run| {
+        assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 30, None));
+    });
+    assert!(receipts.accept::<Twin>(
+        system.machine(),
+        &report.pass.receipts,
+        &report.second,
+        time(4)
+    ));
+
+    // Dropping the guard leaves the machine provisional.
+    let _ = system.access(&KEY).begin_pass();
+    assert!(!system.access(&KEY).accept_joint_receipts(&receipts));
+    for cut in [second(9), second(11), Time::pcfx(4)] {
+        system.access(&KEY).begin_pass().commit(cut);
+        assert!(!system.access(&KEY).accept_joint_receipts(&receipts));
+    }
+    assert_eq!(system.joint_receipts().announcements().count(), 0);
+
+    // The same instant on the other grid is the same cut.
+    system.access(&KEY).begin_pass().commit(second(10));
+    assert!(system.access(&KEY).accept_joint_receipts(&receipts));
+    assert_eq!(instants(&system.joint_receipts()), [second(30)]);
+    // The door of a single domain would leave the second history behind.
+    assert!(!system.access(&KEY).accept_receipts(&report.pass.receipts));
+
+    system
+        .access(&KEY)
+        .edit::<_, StateError>(|machine| {
+            machine.scalars.value = 1;
+            Ok(((), true))
+        })
+        .unwrap();
+    assert_eq!(system.joint_receipts().announcements().count(), 0);
+    assert!(!system.access(&KEY).accept_joint_receipts(&receipts));
+    assert_eq!(system.joint_receipts().announcements().count(), 0);
+}
+
+#[test]
+fn a_single_domain_composition_has_no_joint_receipts_to_publish() {
+    let mut system = system(4);
+    let update = announce(&mut system, time(4), |run| {
+        run.announce_boundary(0, 9, None);
+    });
+    assert!(system.access(&KEY).accept_receipts(&update));
+    let receipts = system.joint_receipts();
+    assert_eq!(instants(&receipts), [time(9)]);
+    assert!(!system.access(&KEY).accept_joint_receipts(&receipts));
+}
+
+#[test]
+fn a_slot_outside_the_second_history_is_refused() {
+    let system = twin_system();
+    let outside = u8::try_from(MAX_SECOND_MASTERS).unwrap();
+    let mut receipts = system.joint_receipts();
+    let report = joint_pass::<Twin>(&receipts, |run| {
+        for slot in [outside, u8::MAX] {
+            assert!(!run.announce_second_boundary(slot, SECOND_MASTER, 9, None));
+            assert!(!run.set_second_interrupt_acceptance(slot, Some(9)));
+        }
+        assert!(run.announce_second_boundary(outside - 1, SECOND_MASTER, 9, None));
+    });
+    assert!(receipts.accept::<Twin>(
+        system.machine(),
+        &report.pass.receipts,
+        &report.second,
+        time(1)
+    ));
+    assert_eq!(instants(&receipts), [second(9)]);
 }

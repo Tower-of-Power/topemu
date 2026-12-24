@@ -447,9 +447,11 @@ pub enum SourceId {
     /// `PlayStation` graphics chip, 15-bit or 24-bit display output as RGB888
     /// (ADR-0053).
     PsxGpu = 25,
+    /// Intel 8244 or 8245, one 4-bit colour index per half dot (ADR-0048 §3).
+    I8244 = 26,
 }
 
-const _: () = assert!(SourceId::PsxGpu as u8 <= 0x7f);
+const _: () = assert!(SourceId::I8244 as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
@@ -487,7 +489,8 @@ impl SourceId {
             | Self::PcfxMixer
             | Self::Maria
             | Self::A8Gtia
-            | Self::GamecomLcd => false,
+            | Self::GamecomLcd
+            | Self::I8244 => false,
         }
     }
 }
@@ -1378,7 +1381,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 26] = [
+        const SOURCES: [SourceId; 27] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1405,6 +1408,7 @@ mod tests {
             SourceId::A8Gtia,
             SourceId::GamecomLcd,
             SourceId::PsxGpu,
+            SourceId::I8244,
         ];
         const {
             let mut i = 0;
@@ -1417,7 +1421,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25
+                23, 24, 25, 26
             ]
         );
     }
