@@ -58,35 +58,156 @@ pub enum FirmwareRole {
     SpeechRom,
 }
 
-/// A known firmware image.
+/// How sure an identity is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Confidence {
+    /// Two independent sources publish the value.
+    Consensus,
+    /// One source publishes the value.
+    Single,
+}
+
+/// Order of the two bytes of a word in an image file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ByteOrder {
+    HighFirst,
+    LowFirst,
+}
+
+impl ByteOrder {
+    /// The word two file bytes hold.
+    #[must_use]
+    pub const fn word(self, pair: [u8; 2]) -> u16 {
+        match self {
+            Self::HighFirst => u16::from_be_bytes(pair),
+            Self::LowFirst => u16::from_le_bytes(pair),
+        }
+    }
+}
+
+/// A known firmware image file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FirmwareIdentity {
     pub role: FirmwareRole,
-    pub model: Model,
-    /// SHA-1 of the image file, lower-case hexadecimal. Word images are
-    /// hashed as big-endian 16-bit words.
+    /// The model the image belongs to; `None` when every model uses it.
+    pub model: Option<Model>,
+    /// SHA-1 of the image file, lower-case hexadecimal.
     pub sha1: &'static str,
-    /// The value comes from one published source and has not been checked
-    /// against an image (U-4304).
-    pub provisional: bool,
+    /// Size of the file.
+    pub bytes: usize,
+    /// Byte order of the words, for images that hold words.
+    pub order: ByteOrder,
+    /// Where the image answers on the bus, or 0 inside the speech chip.
+    pub address: u16,
+    pub confidence: Confidence,
 }
 
-/// Identities known so far. The Sears and Intellivision II Executives, the
-/// ECS ROM and the speech ROM are missing (U-4304).
-pub const FIRMWARE: [FirmwareIdentity; 2] = [
+const fn identity(
+    role: FirmwareRole,
+    model: Option<Model>,
+    sha1: &'static str,
+    bytes: usize,
+    address: u16,
+) -> FirmwareIdentity {
     FirmwareIdentity {
-        role: FirmwareRole::Executive,
-        model: Model::MasterComponent,
-        sha1: "5a65b922b562cb1f57dab51b73151283f0e20c7a",
-        provisional: true,
+        role,
+        model,
+        sha1,
+        bytes,
+        order: ByteOrder::HighFirst,
+        address,
+        confidence: Confidence::Single,
+    }
+}
+
+/// The published identities. None was checked against an image of ours
+/// (U-4304). The Executive and the GROM are in both \[1] and \[2]; the others
+/// only in \[2].
+///
+/// The Intellivision II image is one mask ROM: the 256 words of the
+/// extension, then the 4096 words of the Executive, low byte first. It is
+/// listed under the Executive and serves both roles. The ECS ROM is three
+/// images, one for each paged segment.
+///
+/// - \[1] libretro documentation, "`FreeIntv`" page. <https://docs.libretro.com/library/freeintv/>
+/// - \[2] MAME, `src/mame/mattel/intv.cpp` lines 549-574, `src/mame/mattel/stic.cpp` line 498, `src/devices/bus/intv/ecs.cpp` lines 112-116, `src/devices/bus/intv/voice.cpp` line 87. The byte orders follow from how `src/emu/romload.cpp` loads them.
+pub const FIRMWARE: [FirmwareIdentity; 8] = [
+    FirmwareIdentity {
+        confidence: Confidence::Consensus,
+        ..identity(
+            FirmwareRole::Executive,
+            Some(Model::MasterComponent),
+            "5a65b922b562cb1f57dab51b73151283f0e20c7a",
+            0x2000,
+            0x1000,
+        )
+    },
+    identity(
+        FirmwareRole::Executive,
+        Some(Model::Sears),
+        "834339de056d42a35571cae7fd5b04d1344001e9",
+        0x2000,
+        0x1000,
+    ),
+    FirmwareIdentity {
+        order: ByteOrder::LowFirst,
+        ..identity(
+            FirmwareRole::Executive,
+            Some(Model::IntellivisionII),
+            "fb821a643b7714ed4c812553cd3f668766fd44ab",
+            0x2200,
+            0x0400,
+        )
     },
     FirmwareIdentity {
-        role: FirmwareRole::Grom,
-        model: Model::MasterComponent,
-        sha1: "f9608bb4ad1cfe3640d02844c7ad8e0bcd974917",
-        provisional: true,
+        confidence: Confidence::Consensus,
+        ..identity(
+            FirmwareRole::Grom,
+            None,
+            "f9608bb4ad1cfe3640d02844c7ad8e0bcd974917",
+            0x0800,
+            0x3000,
+        )
     },
+    identity(
+        FirmwareRole::EcsRom,
+        None,
+        "083a3e7405b8f8b4b8a5003ca9c31b8d824b535c",
+        0x2000,
+        0x2000,
+    ),
+    identity(
+        FirmwareRole::EcsRom,
+        None,
+        "eda44a8476fdada1ae90fba0d0287611e2efa074",
+        0x2000,
+        0x7000,
+    ),
+    identity(
+        FirmwareRole::EcsRom,
+        None,
+        "b3c14955f56c57e6f0d8fbb695771946cfcf6582",
+        0x2000,
+        0xe000,
+    ),
+    identity(
+        FirmwareRole::SpeechRom,
+        None,
+        "618563e512ff5665183664f52270fa9606c9d289",
+        0x0800,
+        0,
+    ),
 ];
+
+/// The identities `model` needs for `role`.
+pub fn identities(
+    model: Model,
+    role: FirmwareRole,
+) -> impl Iterator<Item = &'static FirmwareIdentity> {
+    FIRMWARE
+        .iter()
+        .filter(move |known| known.role == role && known.model.is_none_or(|owner| owner == model))
+}
 
 /// Why a launch cannot start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

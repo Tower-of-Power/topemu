@@ -11,6 +11,12 @@ filed_from: "[hardware research](../research/intv/hardware.md)"
 
 - **Question** — What are the exact machine-cycle counts of the STIC frame sequence: the two access windows after the interrupt, the bus request before each card row, and the extra row under vertical delay?
 - **Why it matters** — Raster effects, skipped rows, every timing-sensitive title.
-- **What the references say** — The Intellivision Wiki gives an interrupt period of 14 934 cycles, the interrupt line held for 3 791, a register window of about 2 900 cycles, a graphics-memory window of about 3 796 and a bus request of 114 cycles per row that the CPU must honour within about 57 (single-source each). The prose STIC documentation of the SDK-1600 describes the same structure. None gives a cycle-exact schedule with the position of each request inside its scan line.
-- **How it could be settled** — Run a probe program on a console that counts cycles between the interrupt and the first refused register write, and that measures stolen time per row with and without vertical delay; compare against the reference emulator's documented schedule.
-- **Current implementation choice** — Use the reference emulator's schedule as the contract (D2 of the plan). The constants live in one table in the video chip crate and carry this number.
+- **What the references say** — Settled since filing: the frame length, the end of the graphics window, the extra request that happens only with a vertical delay of zero, and the open windows of a frame without a picture. The SDK-1600 notes measured 1 416 stolen cycles without a vertical delay and 1 362 with one. The reference emulator's schedule gives 1 402 and 1 364, MAME's 1 472 and 1 362. Still open:
+  1. The length of the extra request: 38 cycles (reference), a full 110 (MAME); the measurement implies 54.
+  2. The first row request: cycle 3 916 (reference) or about 3 891 (MAME, marked approximate).
+  3. The grant deadline: 68 cycles (reference) or about 57 (Intellivision Wiki).
+  4. Which row repeats after a late grant. The reference shows the row whose request was late and repeats it next. The wiki's wording (the old buffer is drawn again) puts the repeat on the late row itself.
+  5. When inside the request the twenty words are read.
+  6. The effect of the horizontal delay. The reference adds one machine cycle per unit; a unit is one pixel, a quarter of a cycle.
+- **How it could be settled** — On a console, count cycles in a loop during the picture with every value of both delay registers, and delay the grant by a known number of cycles while the rows of the background table hold different cards.
+- **Current implementation choice** — The reference emulator's schedule (D2 of the plan). The words are read at the start of the request. The constants live in `Timing` and the rules in the sequencer of `top-stic`.
