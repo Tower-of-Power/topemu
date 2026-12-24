@@ -3189,6 +3189,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-adb"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-aga"
 version = "0.1.0"
 dependencies = [
@@ -4352,6 +4359,7 @@ dependencies = [
 name = "top-n64"
 version = "0.1.0"
 dependencies = [
+ "top-rdp",
  "top-state",
 ]
 
@@ -4568,6 +4576,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pvr2"
+version = "0.1.0"
+dependencies = [
+ "top-pvr2-format",
+ "top-softfloat",
+]
+
+[[package]]
 name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
@@ -4678,6 +4694,13 @@ dependencies = [
 
 [[package]]
 name = "top-scc68070"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-scc8530"
 version = "0.1.0"
 dependencies = [
  "top-state",

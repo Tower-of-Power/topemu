@@ -14,6 +14,7 @@ mod debug;
 mod entries;
 pub mod guest;
 pub mod keyboard;
+pub mod keys;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
@@ -27,6 +28,7 @@ pub use entries::{
     IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
     refused_class,
 };
+pub use keys::{DeviceKeys, KeySet};
 pub use top_bus::{
     DevicePath,
     av::{Level, RumbleMotor},
@@ -345,6 +347,14 @@ pub enum HostEventKind {
     Device {
         path: DevicePath,
         input: DeviceInput,
+    },
+    /// Every key that is down on one device that declares its keys
+    /// ([`PortSet::keys`], ADR-0067 §2). The same set twice changes nothing.
+    /// The session checks it with [`keys::admit_keys`] before anything
+    /// changes.
+    Keys {
+        path: DevicePath,
+        down: KeySet,
     },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
@@ -693,6 +703,17 @@ pub trait PortSet {
     /// The devices that the socket at `path` accepts.
     fn socket_devices(&self, _path: DevicePath) -> &[PortDevice] {
         &[]
+    }
+
+    /// The keys of the device now at `path`. `None` means that there is no
+    /// device, or one that has no keys or takes them from the older events.
+    fn keys(&self, _path: DevicePath) -> Option<&'static DeviceKeys> {
+        None
+    }
+
+    /// The keys the machine holds down now for that device.
+    fn key_state(&self, _path: DevicePath) -> Option<KeySet> {
+        None
     }
 }
 

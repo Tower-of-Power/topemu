@@ -315,7 +315,8 @@
 //! 57. **Sprite time.** A transfer clears the half in 59 µs and then takes
 //!     68.53 µs for each entry from the first to number 1023, whatever they
 //!     hold. The console was measured at 55 to 65 and 68.4 to 68.9 µs,
-//!     `single-source (FMT)`. So 242 entries fit in a field.
+//!     `single-source (FMT)`. So 242 entries fit in a field, without the
+//!     slow-down of quirk 66.
 //! 58. **Sprite registers.** Register 6 takes its bit in bit 7 and gives it in
 //!     bit 4, `single-source (FMT)`; its bit 3 is U-4742. The first entry and
 //!     the enable count from the next transfer on, `consensus` \[3]\[4]. The
@@ -366,7 +367,10 @@
 //!     holds a transfer back, a write longer than a read. A console lost 0.6 to
 //!     1.1 ms to a loop of reads and 2.3 to 3.0 ms to one of writes in 26 ms,
 //!     `single-source (FMT)`. The time of a cycle is fitted to that,
-//!     `single-source (Geartowns)`. Other users of the memory are U-4749.
+//!     `single-source (Geartowns)`. So is the time of a byte that the layers
+//!     fetch, taken at the end of each line: 190/65536 of a clock at 15 kHz and
+//!     1000/65536 at 24 and 31 kHz, also for a layer that port `FDA0h` hides.
+//!     Other users of the memory are U-4749.
 //! 67. **CD play.** Command `04h` plays from its first position to the frame
 //!     before its second one. A seventh parameter of 1 repeats that. The
 //!     command empties the queue and answers with the state that it found. A
@@ -433,6 +437,12 @@
 //!     apart after a gap of two; the time of each, that silent data in a play
 //!     gives them too, and that a pause holds them while a stop or a reset keeps
 //!     the last one, is a `choice`, U-4750.
+//! 74. **Register readback.** Bit 0 of port `FDA4h` lets registers that only
+//!     take writes be read: `FDA2h` gives bits 3-0 of `FDA0h`, `CFF88h` gives
+//!     `CFF82h` with bit 6 set, `CFF99h` its bit 0, `CFF9Ch` and `CFF9Dh` the
+//!     JIS code, and `CFF9Eh` the row, which a write there also sets. With the
+//!     switch off they read `FFh`. `FDA4h` itself always reads its bit. All of
+//!     it is `single-source (Geartowns)`, U-4751.
 //!
 //! # Known unknowns
 //!
@@ -464,6 +474,7 @@
 //! - U-4748: the low two bits of the number of a direct colour pattern.
 //! - U-4749: which other accesses hold the sprite engine back.
 //! - U-4750: when the CD drive gives subcode, and how its flags clear.
+//! - U-4751: the readback of video registers through port `FDA4h`.
 //!
 //! # References
 //!
@@ -473,6 +484,7 @@
 //!    `disc5-pass-fail/c313_irq.c`,
 //!    `disc2-video/t21_sync.c`, `disc2-video/t24_crtc.c`,
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc1-cpu-board/t11_census.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
 //!    `disc5-pass-fail/c310_errors.c`, `disc5-pass-fail/c312_play.c`,

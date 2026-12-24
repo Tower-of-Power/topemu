@@ -609,3 +609,60 @@ fn a_window_that_moves_down_takes_fetch_starts_again() {
     crtc.write(0x0442, 6, late);
     assert_eq!(first_pixel(&crtc, 0, u32::from(top) + 40, false), 12);
 }
+
+/// Each end of a line is where the beam goes to the next line of the picture.
+#[test]
+fn a_fetch_ends_with_its_line() {
+    for (mode, bytes) in [
+        (VGA_31, 640 / 2 + 640 * 2),
+        (TEXT_24, 640 / 2 + 640 * 2),
+        (WIDE_15, 1440 / 2 + 1440 * 2),
+        (GAME_15, 1280 / 2 + 1280 * 2),
+    ] {
+        let mut crtc = running(mode);
+        let formats = [Some(Format::Four), Some(Format::Sixteen)];
+        for field in 4..6 {
+            let (start, end) = (field * FIELD, (field + 1) * FIELD);
+            let (mut time, mut lines) = (start, 0);
+            while let Some(fetch) = crtc.next_fetch(time, formats) {
+                assert!(time < fetch.time && fetch.time < end);
+                let line = crtc.scan(fetch.time - 1).map(|scan| scan.line);
+                let next = crtc.scan(fetch.time).map(|scan| scan.line);
+                assert_eq!(next, line.map(|line| line + 1));
+                // The answer is the same from every place in the line.
+                let middle = time.midpoint(fetch.time);
+                assert_eq!(crtc.next_fetch(middle, formats), Some(fetch));
+                assert_eq!(crtc.next_fetch(fetch.time - 1, formats), Some(fetch));
+                // It reads what the row of the line shows.
+                let shown = crtc.shown(line.expect("a line"), field % 2 == 1);
+                let Shown { half_line, .. } = shown.expect("a running controller");
+                let source = (View::Page(0), Format::Four);
+                let shown = crtc.row(0, source, half_line, false).is_some();
+                assert_eq!(fetch.bytes, if shown { bytes } else { 0 });
+                assert_eq!(fetch.high_rate, mode[8] > 1);
+                lines += u32::from(shown);
+                time = fetch.time;
+            }
+            // The last line of the field has no end.
+            assert_eq!(crtc.next_fetch(end - 1, formats), None);
+            assert!(lines >= 200, "{lines}");
+        }
+        // The zoom factor of each layer, a layer that is off, and a window that
+        // goes past the end of the line.
+        let time = 4 * FIELD + FIELD / 2;
+        let count = |crtc: &Crtc, formats| crtc.next_fetch(time, formats).map(|f| f.bytes);
+        let width = u32::from(mode[5] - mode[4]);
+        set(&mut crtc, ZOOM, 0x0301);
+        assert_eq!(count(&crtc, formats), Some(width / 2 / 2 + width / 4 * 2));
+        assert_eq!(count(&crtc, [Some(Format::Eight), None]), Some(width / 2));
+        assert_eq!(count(&crtc, [None; 2]), Some(0));
+        set(&mut crtc, ZOOM, 0);
+        set(&mut crtc, HDS0 + 1, 0xffff);
+        let rest = u32::from(mode[1] + 1 - mode[4]);
+        assert_eq!(count(&crtc, [Some(Format::Eight), None]), Some(rest));
+        // A stop changes nothing.
+        set(&mut crtc, CR0, 0);
+        assert_eq!(count(&crtc, [Some(Format::Eight), None]), Some(rest));
+    }
+    assert_eq!(Crtc::default().next_fetch(0, [None; 2]), None);
+}

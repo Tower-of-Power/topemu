@@ -103,15 +103,48 @@ fn both_places_of_a_register_have_one_offset() {
     for (offset, expected) in (0..).zip([0xff, 0xc5, 0xff, 0x10, 0x00, 0xff, 0x90, 0xff]) {
         view.write_register(offset, 0xd5);
         view.write_register(1, 0xc5);
-        assert_eq!(view.read_register(offset, time), expected, "{offset}");
+        assert_eq!(
+            view.read_register(offset, time, false),
+            expected,
+            "{offset}"
+        );
     }
     assert_eq!((view.shown, view.shown_half), (0x05, true));
+}
+
+// `single-source (Geartowns)`, U-4751.
+#[test]
+fn the_display_register_reads_back() {
+    let mut view = Planes::default();
+    for (value, back) in [
+        (0x00, 0x40),
+        (0x01, 0x41),
+        (0x02, 0x42),
+        (0x04, 0x44),
+        (0x20, 0x60),
+        (0x10, 0x50),
+        // The other bits are not kept.
+        (0xc8, 0x40),
+        (0xff, 0x77),
+    ] {
+        view.write_register(2, value);
+        assert_eq!(view.read_register(8, 0, true), back, "{value:02x}");
+        assert_eq!(view.read_register(8, 0, false), 0xff);
+    }
+    // The switch changes no other register, and `CFF88h` takes no write.
+    let before = view;
+    view.write_register(8, 0);
+    assert_eq!(view, before);
+    for offset in (0..0x80).filter(|&offset| offset != 8) {
+        let read = |readback| view.read_register(offset, 0, readback);
+        assert_eq!(read(true), read(false), "{offset:x}");
+    }
 }
 
 #[test]
 fn the_status_follows_the_television_field() {
     let view = Planes::default();
-    let status = |time| view.read_register(6, time);
+    let status = |time| view.read_register(6, time, false);
     // Vertical sync takes three lines, and each line begins with its sync.
     assert_eq!(status(4 * FIELD), 0x14);
     assert_eq!(status(4 * FIELD + 10 * MICROSECOND), 0x94);

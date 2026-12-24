@@ -105,7 +105,7 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
         let expected = coding::subcode(
             &[BuiltTrack {
                 number: 1,
-                control: 1,
+                control: 0b1011,
                 data: false,
                 start: 0,
                 index_one: 150,
@@ -148,10 +148,12 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
         let mut out = Frame::default();
         FrameSource::read(disc.toc(), 150, &mut out).unwrap();
         assert_eq!(out.raw[..4], [0x34, 0x12, 0xcd, 0xab]);
+        let control = disc.manifest().tracks[0].control;
+        assert_eq!(disc.toc().control(0), Some(control));
         if sub == Sub::None {
             assert_eq!(disc.manifest().tracks[0].control, 0);
         } else {
-            assert_eq!(disc.manifest().tracks[0].control, 1);
+            assert_eq!(disc.manifest().tracks[0].control, 0b1011);
             assert_eq!(out.subcode, expected);
         }
     }
