@@ -4068,6 +4068,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-saturn"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-sh7604",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-tdo"
 version = "0.1.0"
 dependencies = [

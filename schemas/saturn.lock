@@ -1,0 +1,5 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Sega Saturn (ADR-0056 §3): the board, with the relation of the processors'
+# clocks to its time and the NMI line. The SH7604 and the 68000 are shared chips
+# (schemas/shared.lock).
+53414244 1 4ede5d02ffcafd68
