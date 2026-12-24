@@ -85,6 +85,9 @@
 
 use top_state::pod_struct;
 
+#[cfg(test)]
+mod tests;
+
 /// Bit 15 of a set / clear register write (quirk 1).
 pub const SET_CLR: u16 = 0x8000;
 

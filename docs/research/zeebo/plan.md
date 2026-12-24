@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `zeebo`. Unknown range: U-5400..U-5499.
 - **Input:** [the research note](README.md). Section numbers below (§) refer to it.
-- **Status:** proposal. No GitHub issue exists yet; the architecture guardian creates the epic and the issues from §4.
+- **Status:** the epic is #2817. Issues exist for milestone 1 only (§4, last table): the parts that serve other systems too or wait for no answer. The skeleton crates are `top-arm-v6`, `top-gles1`, `top-brew` and `top-zeebo`. Q-A, Q-B and Q-C are with the owner, and Q-A gates checkpoint C0.
 
 **Read this first.** This is the hardest system on the list, and most of it is not hardware emulation. The console is a phone chipset running a closed operating environment; its games are native ARM programs that call that environment and OpenGL ES through tables of function pointers (§3). Nothing below the application interface is publicly documented (§5), no open reference emulator exists (§8), no test suite exists (§9), and the library has no public, verifiable inventory (§11). The plan is therefore ordered as research gates with go / no-go checkpoints, and for a long time the deliverables are specifications, tables and test applets, not a playable machine.
 
@@ -84,7 +84,7 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 | R-19 | Frame post and pacing model v1 (U-5430, U-5460, U-5461) | M | — |
 | R-20 | HID report of the gamepad and the default key mapping | S | R-02 |
 | R-21 | Preservation survey: inventory by hash with preservation groups (U-5450); no media in the repository | L | R-01 |
-| R-22 | Which interfaces real titles import: a structure survey by a research agent who does not implement | L | R-21 |
+| R-22 | Which interfaces real titles import: a structure survey of module headers and import tables, published as a table of interface names and counts | L | R-21 |
 | R-23 | Free toolchain route for our own test applets, with our own headers | M | R-03 |
 | R-24 | Black-box observation notes of the existing emulator's published compatibility information | S | — |
 | R-25 | Model 1 feasibility record: what documentation would reopen it | S | — |
@@ -115,7 +115,7 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 | A-33 | Hand-written tests per family; vectors if R-14 finds a set | L | A-03..A-27 |
 | A-34 | Abort delivery to the runtime (shared with the N-Gage, U-1462) | M | A-01 |
 
-### Phase L and B: loader and BREW core (30 tickets)
+### Phase L and B: loader and BREW core (26 tickets)
 
 | Ticket | Title | Size | Depends |
 |---|---|---|---|
@@ -174,7 +174,21 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 
 `P-01..P-06`: instruction census of real workloads; block engine for the ARMv6 level (KG1); parity harness at gates and frame posts; rasteriser speed; Play profile gate; small-host target. `T-01..T-10`: our own test applets (processor, timers, files, 2D, each OpenGL ES stage, audio), a volunteer protocol for running them on a console, capture comparison tooling, and the compatibility report per imported title (by hash, no names in the repository).
 
-**Total: about 245 tickets** (R 26, A 34, L+B 30, BI 45, G 46, S 18, Z 32, P+T 16; rounded because BI depends on R-22).
+**Total: about 245 tickets** (W 2, R 26, A 34, L+B 26, BI 45, G 46, S 18, Z 32, P+T 16; rounded because BI depends on R-22).
+
+### Milestone 1: what needs no answer from the owner
+
+Two tickets are new, both size S: **W-01** brings `top-arm-v6` into the workspace and **W-02** does the same for `top-gles1`. `top-brew` and `top-zeebo` follow as plain pull requests. The phase G rows of this milestone are the state machine and the software rasteriser as `top-gles1` defines them; no ticket here touches a runtime interface, a title or the kernel.
+
+| Phase | Tickets and issues |
+|---|---|
+| Workspace | W-01 #2823, W-02 #2827 |
+| Research and specification | R-13 #2835, R-14 #2844, R-15 #2853, R-17 #2866, R-18 #2877 |
+| Processor | A-10 #2905, A-11 #2916, A-21 #2927, A-31 #2939, A-33 #2950 |
+| Graphics | G-01 #2961, G-02 #2976, G-03 #2990, G-04 #3003, G-05 #3011, G-06 #3022, G-07 #3031, G-08 #3041, G-09 #3050, G-10 #3061, G-11 #3077, G-14 #3087, G-17 #3098, G-22 #3108, G-19 #3118, G-20 #3128, G-23 #3139, G-25 #3148, G-27 #3156, G-33 #3164 |
+| Audio | S-01 #3172, S-02 #3179, S-10 #3183 |
+
+The additions of D3 were written first as the separate crate `top-arm-v6`, which holds only what ARMv5TE and ARMv6 add (decode rows and pure functions), so that `top-arm` stays untouched until ticket A-01 connects the two.
 
 ## 5. Execution profiles
 
