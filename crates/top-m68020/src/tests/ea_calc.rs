@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Effective-address calculation of the 68000 modes and the brief
-//! extension word, run through the continuation contract.
+//! Effective-address calculation of the 68000 modes, the brief
+//! extension word and the full extension word, run through the
+//! continuation contract.
 
 use crate::cpu::Cpu;
 use crate::ea::{Effective, Mode, Size, scaled_index, sign_extend_word, step_bytes};
@@ -316,7 +317,7 @@ fn full_word(base_suppressed: bool, index_suppressed: bool, bd: u16, iis: u16) -
 #[test]
 fn full_base_displacement_adds_the_scaled_index() {
     let mut memory = Memory::new();
-    // Full, D0.L, BD word, no indirect: 0000 000 1 00 0 0 10 0 000 = 0x0120
+    // Full, D0.W, BD word, no indirect: 0000 000 1 00 0 0 10 0 000 = 0x0120
     memory.write_word(0x1000, full_word(false, false, 2, 0));
     memory.write_word(0x1002, 0x0010);
     let mut cpu = Cpu::new(0x1000);
@@ -352,10 +353,24 @@ fn memory_indirect_preindex_reads_the_pointer_then_adds_the_outer_displacement()
     let mut cpu = Cpu::new(0x1000);
     cpu.registers.a[2] = 0x2000;
     cpu.registers.d[0] = 4;
-    assert_eq!(
-        resolve(&mut cpu, &memory, Mode::Indexed(2), Size::Long),
-        Effective::Memory(0x3008)
-    );
+    cpu.start_effective_address(Mode::Indexed(2), Size::Long);
+    let mut saw_data_read = false;
+    for _ in 0..256 {
+        if cpu.effective_ready() {
+            break;
+        }
+        if let Some(transfer) = cpu.waiting_transfer() {
+            if transfer.purpose == crate::bus::PURPOSE_DATA {
+                assert_eq!(transfer.function_code, crate::bus::FC_SUPERVISOR_DATA);
+                saw_data_read = true;
+            }
+            grant(&mut cpu, &memory);
+            continue;
+        }
+        let _ = cpu.run(8);
+    }
+    assert!(saw_data_read);
+    assert_eq!(cpu.effective(), Some(Effective::Memory(0x3008)));
 }
 
 #[test]
@@ -556,4 +571,45 @@ fn a_cut_during_the_indirect_read_resumes_the_same_address() {
         }
     }
     assert_eq!(resumed.effective(), Some(Effective::Memory(0x3000)));
+}
+
+#[test]
+fn a_displacement_address_resolves_while_a_prefetch_waits() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1000, 0x0010);
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[5] = 0x2200;
+    cpu.start_effective_address(Mode::Displacement(5), Size::Word);
+    for _ in 0..64 {
+        if cpu.waiting_transfer().is_some() {
+            grant(&mut cpu, &memory);
+            break;
+        }
+        let _ = cpu.run(8);
+    }
+    for _ in 0..64 {
+        if cpu.effective_ready() {
+            break;
+        }
+        let _ = cpu.run(8);
+    }
+    assert!(cpu.effective_ready());
+    assert_eq!(cpu.effective(), Some(Effective::Memory(0x2210)));
+    let waiting = cpu
+        .waiting_transfer()
+        .expect("second prefetch still waiting");
+    assert_eq!(waiting.purpose, crate::bus::PURPOSE_PREFETCH);
+}
+
+#[test]
+fn a_negative_base_displacement_sign_extends() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1000, full_word(false, true, 2, 0));
+    memory.write_word(0x1002, 0xFFF0);
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[1] = 0x2000;
+    assert_eq!(
+        resolve(&mut cpu, &memory, Mode::Indexed(1), Size::Word),
+        Effective::Memory(0x1FF0)
+    );
 }

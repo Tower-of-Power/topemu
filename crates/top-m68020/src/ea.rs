@@ -252,20 +252,13 @@ pub const fn full_extra_words(
     base: crate::ext::Displacement,
     indirect: crate::ext::Indirect,
 ) -> u8 {
-    let outer = match indirect {
-        crate::ext::Indirect::None => crate::ext::Displacement::Null,
-        crate::ext::Indirect::PreIndexed(size)
-        | crate::ext::Indirect::PostIndexed(size)
-        | crate::ext::Indirect::Unindexed(size) => size,
-    };
-    displacement_words(base) + displacement_words(outer)
-}
-
-const fn displacement_words(size: crate::ext::Displacement) -> u8 {
-    match size {
-        crate::ext::Displacement::Null => 0,
-        crate::ext::Displacement::Word => 1,
-        crate::ext::Displacement::Long => 2,
+    let words = base.words() + outer_displacement(indirect).words();
+    match words {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        _ => 4,
     }
 }
 

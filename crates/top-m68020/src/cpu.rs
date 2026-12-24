@@ -684,8 +684,15 @@ impl Cpu {
     }
 
     /// False when the sequencer must wait for a word or a transfer.
+    /// A prefetch may stay open: taking a word and computing an address
+    /// do not need the bus. A pointer read does, so that step waits.
     fn step_resolve(&mut self) -> bool {
-        if self.bus.transfer.is_some() {
+        if self
+            .bus
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.purpose == crate::bus::PURPOSE_DATA)
+        {
             return false;
         }
         if usize::from(self.sequencer.word_count) < usize::from(self.sequencer.words_needed) {
@@ -826,11 +833,11 @@ impl Cpu {
                         true
                     }
                     crate::ext::Indirect::PreIndexed(_) => {
-                        self.open_indirect(start.wrapping_add(index), program);
+                        let _ = self.open_indirect(start.wrapping_add(index), program);
                         false
                     }
                     crate::ext::Indirect::PostIndexed(_) | crate::ext::Indirect::Unindexed(_) => {
-                        self.open_indirect(start, program);
+                        let _ = self.open_indirect(start, program);
                         false
                     }
                 }
@@ -842,9 +849,14 @@ impl Cpu {
         }
     }
 
-    /// Opens the long pointer read of a memory-indirect mode.
-    fn open_indirect(&mut self, address: u32, program: bool) {
+    /// Opens the long pointer read of a memory-indirect mode. False
+    /// when a prefetch still holds the bus; the address stays ready
+    /// and the read opens on a later step.
+    fn open_indirect(&mut self, address: u32, program: bool) -> bool {
         self.sequencer.address = address;
+        if self.bus.transfer.is_some() {
+            return false;
+        }
         let space = if program {
             BusUnit::program_space(&self.registers)
         } else {
@@ -852,6 +864,7 @@ impl Cpu {
         };
         self.bus
             .open(BusUnit::read_request(address, Size::Long, space));
+        true
     }
 
     /// Adds the fetched pointer, the index of a postindexed mode and
