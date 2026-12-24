@@ -35,6 +35,7 @@ impl Profile {
         Self("atari.jaguarcd"),
         Self("atari.lynx"),
         Self("magnavox.odyssey2"),
+        Self("mattel.intv"),
         Self("nec.pce"),
         Self("nec.pcecd"),
         Self("nec.pceld"),

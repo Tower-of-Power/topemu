@@ -95,7 +95,7 @@ starts:
 
 | Content | Key |
 | --- | --- |
-| One cartridge or disk image of Mega Drive, 32X, Master System, Game Gear, SG-1000, SC-3000, Atari 2600, 5200 and 7800, XEGS, Lynx, Game Boy, Game Boy Color, Game Boy Advance, NES, Famicom Disk System, SNES, PC Engine, SuperGrafx, Jaguar, Neo Geo Pocket, Game.com, Odyssey² | 64 hex digits of SHA-256, no prefix |
+| One cartridge or disk image of Mega Drive, 32X, Master System, Game Gear, SG-1000, SC-3000, Atari 2600, 5200 and 7800, XEGS, Lynx, Game Boy, Game Boy Color, Game Boy Advance, NES, Famicom Disk System, SNES, PC Engine, SuperGrafx, Jaguar, Neo Geo Pocket, Game.com, Odyssey², Intellivision | 64 hex digits of SHA-256, no prefix |
 | Neo Geo set | `neogeo-<set name>`: the name, not the bytes (`launch/neogeo.rs:894`) |
 | Neo Geo cabinet built by the player, up to six slots | `cabinet-<16-byte id>` (`launch/neogeo.rs:1327`) |
 | Neo Geo CD | `ngcd-disc-<fingerprint>`; `ngcd-player` with no disc |
@@ -299,7 +299,7 @@ Family by family:
 | NES; Famicom Disk System | `cartridge` or `disk`, scheme 1 | bare | `<family>-<key>` | nothing |
 | SNES | `cartridge`, scheme 1 | bare | `snes-<key>` | nothing; MSU-1 stays a companion of the cartridge |
 | PC Engine, SuperGrafx | `cartridge`, scheme 1 | bare | `pce-<key>` | nothing |
-| Neo Geo Pocket, Game.com, Odyssey² | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing with one cartridge |
+| Neo Geo Pocket, Game.com, Odyssey², Intellivision | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing with one cartridge |
 | Neo Geo set | `cartridge`, scheme 2 | `neogeo-<name>` | `neogeo-neogeo-<name>`: the prefix is there twice | nothing: the key stays the **name**, not the digest |
 | Neo Geo cabinet | `cartridge.1` to `cartridge.6` | `cabinet-<id>` | `neogeo-cabinet-<id>` | nothing: the id names an object the player made, with its own backup memory |
 | Neo Geo CD, 3DO, PC-FX disc, Jaguar CD | `disc`, scheme 2 | as §1.4 | as today, over the machine where it is so | nothing |

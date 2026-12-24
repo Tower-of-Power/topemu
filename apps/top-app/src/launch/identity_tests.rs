@@ -227,12 +227,18 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, Vec<u8>, Files, &str); 4] = [
+    let rows: [(&str, Vec<u8>, Files, &str); 5] = [
         (
             "one.a52",
             vec![0xea; 0x4000],
             a5200::save_files,
             "a5200-@.slot1.state",
+        ),
+        (
+            "five.int",
+            vec![0; 0x2000],
+            intv::save_files,
+            "intv-@.slot1.state",
         ),
         (
             "four.a78",
