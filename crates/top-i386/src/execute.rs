@@ -30,6 +30,7 @@ mod bits;
 mod coprocessor;
 mod data;
 mod events;
+mod far;
 mod flow;
 mod multiply;
 mod segment;

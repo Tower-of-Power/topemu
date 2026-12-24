@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::execute::Step;
 use crate::execute::bench::{Bench, DATA, GLOBAL, TABLE_LIMIT};
 use crate::regs::gpr;
 
@@ -216,14 +215,4 @@ fn an_expand_down_stack_ends_above_its_limit() {
     assert_eq!(b.r.gpr[gpr::ESP], 0x1000);
     b.code(&[0x50]);
     b.faults(Exception::Stack);
-}
-
-#[test]
-fn code_segment_loads_are_still_missing() {
-    // JMP 20h:0
-    let mut b = Bench::protected(&[0xea, 0, 0, 0x20, 0], 0);
-    b.describe(0x20, 0x9a);
-    let before = b.r;
-    assert_eq!(b.step(), Step::Missing);
-    assert_eq!((b.r, b.ram.accesses), (before, 0));
 }
