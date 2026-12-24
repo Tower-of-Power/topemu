@@ -43,9 +43,9 @@ fn run(
     let mut last = Frame::default();
     for index in 0..frames {
         last = tool::run_frame(session.as_mut(), &last)?;
-        let picture = last.picture.as_ref().map_or("none".into(), short);
+        let picture = last.picture.as_ref().map_or(0, short);
         println!(
-            "{} frame={index} size={}x{} picture={picture} sound={}",
+            "{} frame={index} size={}x{} picture={picture:016x} sound={:016x}",
             family.key(),
             last.width,
             last.height,

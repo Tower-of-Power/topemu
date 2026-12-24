@@ -172,13 +172,11 @@ impl EffectSink for NoEffects {
     fn stage(&mut self, _: Effect) {}
 }
 
-/// The first eight bytes of a digest, for a line of text.
+/// The first eight bytes of a digest.
 #[must_use]
-pub fn short(digest: &[u8; 32]) -> String {
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+pub fn short(digest: &[u8; 32]) -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = *digest;
+    u64::from_be_bytes([a, b, c, d, e, f, g, h])
 }
 
 #[cfg(test)]

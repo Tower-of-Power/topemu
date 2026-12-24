@@ -78,7 +78,7 @@ pub(super) fn run(family: Family, opts: &Options, cpu: Option<usize>) -> Result<
         hz,
         width: info.width,
         vdp_columns: 0,
-        state: u64::from_be_bytes(state[..8].try_into().expect("eight bytes")),
+        state: tool::short(&state),
         plain_instructions_per_second: ips,
         plain_ms_per_field: per_field,
         profiled_ms_per_field: None,
