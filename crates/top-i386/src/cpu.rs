@@ -61,8 +61,7 @@
 //!
 //! # Not here yet
 //!
-//! Delivery through a task gate and in virtual 8086 mode, breakpoints, the
-//! clocks of an entry other than its bus cycles, and the bus cycles that tell
+//! Delivery through a task gate, breakpoints, the clocks of an entry other than its bus cycles, and the bus cycles that tell
 //! the board of a halt or a shutdown \[2, 5.4]: [`Event::Halted`] and
 //! [`Event::Shutdown`] tell it for now.
 
@@ -189,9 +188,6 @@ impl Cpu {
             return self.non_maskable(port);
         }
         if interrupt && self.hold == Hold::None && self.registers.flag(IF) {
-            if self.registers.mode() == Mode::Virtual8086 {
-                return Event::Missing(Feature::Virtual8086);
-            }
             let vector = port.acknowledge();
             return self.deliver(port, self.external(vector));
         }
@@ -281,8 +277,7 @@ impl Cpu {
     fn deliver<B: Bus>(&mut self, port: &mut Port<'_, B>, call: Call) -> Event {
         let event = match self.registers.mode() {
             Mode::Real => self.deliver_real(port, &call),
-            Mode::Protected => self.deliver_protected(port, call),
-            Mode::Virtual8086 => Event::Missing(Feature::Virtual8086),
+            Mode::Protected | Mode::Virtual8086 => self.deliver_protected(port, call),
         };
         match event {
             Event::Interrupt(_) => self.activity = Activity::Running,

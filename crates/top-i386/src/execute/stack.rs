@@ -40,11 +40,11 @@
 use top_x86::Width;
 
 use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
-use crate::access::{Fault, Intent};
+use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
 use crate::exception::Exception;
-use crate::regs::{CR0_PG, Mode, RF, Seg, VM, gpr, merge_flags, popf_writable};
+use crate::regs::{CR0_PG, RF, Seg, VM, gpr, merge_flags, popf_writable};
 use crate::table::Map;
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -220,10 +220,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn check_flags_stack(&self) -> Checked<()> {
-        if self.registers.mode() == Mode::Virtual8086 && self.registers.iopl() < 3 {
-            return Err(Fault::new(Exception::GeneralProtection).into());
-        }
-        Ok(())
+        self.check_virtual()
     }
 
     fn pop_flags(&mut self) -> Checked<()> {

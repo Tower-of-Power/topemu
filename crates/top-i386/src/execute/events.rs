@@ -14,6 +14,10 @@
 //!    protected mode it is a far return, in `far.rs`.
 //! 4. `HLT` needs level 0. `CLI` and `STI` need a level at least as privileged
 //!    as `IOPL`, in virtual 8086 mode too \[1, 8.3 and 15.4].
+//! 5. In virtual 8086 mode `INT n` and `IRET` need `IOPL` 3, before anything
+//!    else; `INT 3`, `INTO` and `BOUND` do not \[1, 15.4]\[2, 4.5]. That `F1h`
+//!    does not either is `inferred`. `IRET` then works as in real mode and
+//!    changes neither `VM` nor `IOPL` \[1, `IRET`].
 
 use top_x86::OF;
 
@@ -29,7 +33,10 @@ impl<B: Bus> Execution<'_, '_, B> {
         match self.instruction.opcode {
             0x62 => self.bound()?,
             0xcc => return self.interrupt(Exception::Breakpoint.vector()),
-            0xcd => return self.interrupt(self.instruction.immediate as u8),
+            0xcd => {
+                self.check_virtual()?;
+                return self.interrupt(self.instruction.immediate as u8);
+            }
             0xce if self.registers.flag(OF) => {
                 return self.interrupt(Exception::Overflow.vector());
             }
@@ -80,9 +87,19 @@ impl<B: Bus> Execution<'_, '_, B> {
             // The return to another task is part of the task switch.
             Mode::Protected if !self.registers.flag(NT) => self.far_return(true)?,
             Mode::Protected => return Err(Exit::Missing(Feature::TaskSwitch)),
-            Mode::Virtual8086 => return Err(Exit::Missing(Feature::Virtual8086)),
+            Mode::Virtual8086 => {
+                self.check_virtual()?;
+                self.real_return()?;
+            }
         }
         Ok(())
+    }
+
+    /// The check of the instructions that need `IOPL` 3 in virtual 8086 mode
+    /// only.
+    pub(super) fn check_virtual(&self) -> Checked<()> {
+        let r = &self.registers;
+        require(r.mode() != Mode::Virtual8086 || r.iopl() == 3)
     }
 
     /// The flags after `IRET` has popped an image of them.

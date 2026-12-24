@@ -6,12 +6,8 @@ use core::fmt;
 /// A feature that this crate does not execute yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
-    /// Virtual 8086 mode.
-    Virtual8086,
     /// A task gate, a task state segment as a target, or `IRET` with `NT`.
     TaskSwitch,
-    /// A port that the bitmap of the task decides about.
-    PortBitmap,
     /// `MOV` with a debug register.
     DebugRegisters,
     /// `MOV` with a test register.
@@ -26,9 +22,7 @@ impl Feature {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Virtual8086 => "virtual 8086 mode",
             Self::TaskSwitch => "task switch",
-            Self::PortBitmap => "port permission bitmap",
             Self::DebugRegisters => "debug registers",
             Self::TestRegisters => "test registers",
             Self::Instruction => "unknown instruction",

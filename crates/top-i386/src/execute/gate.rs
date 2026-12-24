@@ -22,10 +22,17 @@
 //!    selector, and of the code for a null selector. The codes of a full stack
 //!    and of an offset past the limit are 0, as in the listing.
 //!
-//! Task gates belong to the task switch, and an entry from virtual 8086 mode
-//! has its own ticket: both report [`super::Step::Missing`].
+//! 6. **From virtual 8086 mode** \[1, 15.3]\[2, 4.5]: the target must be
+//!    nonconforming code of level 0, else exception 13 with its selector.
+//!    `GS`, `FS`, `DS` and `ES` go on the new stack before the old stack
+//!    pointer and are null in the handler. `VM` is set in the image of the
+//!    flags and clear in the handler. A 16-bit gate pushes the same values in
+//!    16-bit slots, without `VM` (`inferred`, U-4734).
+//!
+//! Task gates belong to the task switch and report [`super::Step::Missing`].
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
+//! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
 
 use top_x86::Width;
 
@@ -37,7 +44,7 @@ use crate::census::Feature;
 use crate::decode::Instruction;
 use crate::descriptor::{Descriptor, Kind};
 use crate::exception::{Exception, gate_error};
-use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, gpr};
+use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, VM, gpr};
 use crate::translate::Tlb;
 
 /// An event that calls an interrupt procedure.
@@ -80,10 +87,8 @@ pub(crate) fn call<B: Bus>(
 
 impl<B: Bus> Execution<'_, '_, B> {
     fn gate(&mut self, call: &Call) -> Checked<()> {
-        if self.registers.mode() != Mode::Protected {
-            return Err(Exit::Missing(Feature::Virtual8086));
-        }
         let level = self.registers.cpl();
+        let from_virtual = self.registers.mode() == Mode::Virtual8086;
         let descriptor = self.gate_entry(call)?;
         let (wide, cleared) = match descriptor.kind() {
             Kind::InterruptGate { wide } => (wide, IF | TF | NT),
@@ -110,7 +115,12 @@ impl<B: Bus> Execution<'_, '_, B> {
             return refuse(false, Exception::GeneralProtection);
         };
         refuse(target.present(), Exception::NotPresent)?;
-        refuse(target.dpl() <= level, Exception::GeneralProtection)?;
+        let allowed = if from_virtual {
+            target.dpl() == 0 && !conforming
+        } else {
+            target.dpl() <= level
+        };
+        refuse(allowed, Exception::GeneralProtection)?;
 
         let old = *self.registers;
         let inner = target.dpl() < level && !conforming;
@@ -132,17 +142,26 @@ impl<B: Bus> Execution<'_, '_, B> {
         };
         let error = call.fault.filter(|fault| fault.exception.has_error_code());
         // In the order of the pushes.
+        let selector = |seg: Seg| u32::from(old.seg[seg as usize].selector);
         let values = [
-            old.seg[Seg::Ss as usize].selector.into(),
+            selector(Seg::Gs),
+            selector(Seg::Fs),
+            selector(Seg::Ds),
+            selector(Seg::Es),
+            selector(Seg::Ss),
             old.gpr[gpr::ESP],
             old.eflags | restart,
-            old.seg[Seg::Cs as usize].selector.into(),
+            selector(Seg::Cs),
             call.next,
             error.map_or(0, |fault| fault.code.into()),
         ];
-        let first = if inner { 0 } else { 2 };
-        let last = if error.is_some() { 6 } else { 5 };
-        let mut slots = [0; 6];
+        let first = match (from_virtual, inner) {
+            (true, _) => 0,
+            (false, true) => 4,
+            (false, false) => 6,
+        };
+        let last = if error.is_some() { 10 } else { 9 };
+        let mut slots = [0; 10];
         for slot in &mut slots[first..last] {
             *slot = stack.push_slot(size)?;
         }
@@ -155,7 +174,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         let segment = segment.unwrap_or(stack.segment);
         self.switch_level(level, code, segment, stack.pointer);
         self.registers.eip = gate.offset;
-        self.registers.eflags &= !cleared;
+        self.registers.eflags &= !(cleared | VM);
+        if from_virtual {
+            for seg in [Seg::Es, Seg::Ds, Seg::Fs, Seg::Gs] {
+                self.registers.seg[seg as usize].clear();
+            }
+        }
         Ok(())
     }
 

@@ -23,8 +23,12 @@
 //!    every check. A null selector leaves the rest of the hidden part as it
 //!    was (`inferred`); nothing can use it.
 //!
-//! Loads of `CS` belong to the far transfers and virtual 8086 mode has its own
-//! ticket.
+//! 6. **Virtual 8086 mode** \[1, 15.1]\[2, 4.5]: a load reads no table and
+//!    cannot fault. The base is the selector times 16. The limit of `FFFFh`,
+//!    the 16-bit size and the access rights of level 3 data come with every
+//!    load (`inferred`), whatever the register held before.
+//!
+//! Loads of `CS` in protected mode belong to the far transfers.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
@@ -34,10 +38,9 @@ use top_x86::Width;
 use super::{Checked, Execution, Exit, UNKNOWN};
 use crate::access::Fault;
 use crate::bus::Bus;
-use crate::census::Feature;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{Mode, Seg, Segment};
+use crate::regs::{Mode, Seg, Segment, VIRTUAL_ACCESS};
 
 /// Accessed bit of a code or data segment, in the access byte.
 pub(super) const ACCESSED: u8 = 1;
@@ -124,7 +127,7 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.tables(|this| this.protected_segment(seg, Selector(selector)))
             }
             Mode::Protected => Err(UNKNOWN),
-            Mode::Virtual8086 => Err(Exit::Missing(Feature::Virtual8086)),
+            Mode::Virtual8086 => Ok(Segment::real(selector, VIRTUAL_ACCESS)),
         }
     }
 
