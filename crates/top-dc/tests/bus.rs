@@ -8,6 +8,7 @@ use top_holly::bus_dma::Channel;
 use top_holly::maple::{Pattern, Step};
 use top_holly::render::Duration;
 use top_holly::sb::{Level, error, normal};
+use top_state::{MemBlock, MemClass, MemId};
 
 const MAIN: u32 = 0x0C00_0000;
 const TEXTURE: u32 = 0x0400_0000;
@@ -26,10 +27,10 @@ struct Rig {
     board: Board,
     media: CdMedia,
     boot: Vec<u8>,
-    flash: Vec<u8>,
-    main: Vec<u8>,
-    texture: Vec<u8>,
-    sound: Vec<u8>,
+    flash: MemBlock,
+    main: MemBlock,
+    texture: MemBlock,
+    sound: MemBlock,
 }
 
 /// Calls a method of the board that takes the memories last.
@@ -56,18 +57,27 @@ fn disc() -> CdMedia {
     .expect("disc")
 }
 
+fn block(length: u32) -> MemBlock {
+    let id = MemId {
+        path: [0; 4],
+        key: 1,
+    };
+    MemBlock::new(id, MemClass::Volatile, length as usize)
+}
+
 impl Rig {
     fn new() -> Self {
-        let size = |length: u32| vec![0; length as usize];
+        let mut flash = block(map::FLASH_LEN);
+        assert!(flash.fill(0, map::FLASH_LEN as usize, 0xFF));
         let media = disc();
         let mut rig = Self {
             board: Board::power_on(GdRom::new(Identity::BLANK, Some(&media))),
             media,
             boot: (0..=255).collect(),
-            flash: vec![0xFF; map::FLASH_LEN as usize],
-            main: size(map::MAIN_RAM_LEN),
-            texture: size(map::TEXTURE_RAM_LEN),
-            sound: size(map::SOUND_RAM_LEN),
+            flash,
+            main: block(map::MAIN_RAM_LEN),
+            texture: block(map::TEXTURE_RAM_LEN),
+            sound: block(map::SOUND_RAM_LEN),
         };
         // All of main memory is open to the DMA channels.
         rig.set(&[
@@ -445,9 +455,9 @@ fn the_sound_chip_interrupts() {
     assert_eq!(rig.get(EXTERNAL), 0);
     let mut memory = Memories {
         boot: &[],
-        flash: &mut [],
-        main: &mut [],
-        texture: &mut [],
+        flash: &mut block(0),
+        main: &mut block(0),
+        texture: &mut block(0),
         sound: &mut rig.sound,
     };
     assert_eq!(rig.board.sample([0; 2], &mut memory), [0; 2]);

@@ -20,6 +20,7 @@
 //! | `schedule` | the ticks of the parts and the durations |
 //! | `events` | what happens at a tick |
 //! | `maple` | the exchange with a controller port |
+//! | [`state`] | saved states |
 //!
 //! # Register / port map
 //!
@@ -58,6 +59,9 @@
 //! 10. **Reset.** The program's system reset puts the processor and the board
 //!     back at the end of the part that asks for it. The memories, the clock and
 //!     the controllers stay.
+//! 11. **Saved states** hold everything at a cut but the boot ROM, whose hash is
+//!     in the identity, and the sound that the host has not taken. The profile
+//!     is part of the identity too: another cable is another machine.
 //!
 //! # Known unknowns
 //!
@@ -85,9 +89,13 @@ mod events;
 pub mod machine;
 mod maple;
 mod schedule;
+pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup};
 
+/// Behaviour of the machine as saved states see it. A change that a state
+/// could notice is a new epoch.
+pub const BEHAVIOUR_EPOCH: u16 = 1;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.

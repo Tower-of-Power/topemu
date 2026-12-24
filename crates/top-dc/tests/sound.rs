@@ -32,7 +32,7 @@ impl Bench {
     }
     fn set_word(&mut self, address: u32, word: u32) {
         for (at, byte) in (address..).zip(word.to_le_bytes()) {
-            self.sound.write_memory(at, byte, &mut self.memory);
+            self.sound.write_memory(at, byte, &mut self.memory[..]);
         }
     }
     fn word(&self, address: u32) -> u32 {
@@ -40,11 +40,11 @@ impl Bench {
         u32::from_le_bytes([0, 1, 2, 3].map(byte))
     }
     fn write(&mut self, offset: u32, value: u16) {
-        self.sound.write(offset, value, &mut self.memory);
+        self.sound.write(offset, value, &mut self.memory[..]);
     }
     fn run(&mut self, samples: usize) {
         for _ in 0..samples {
-            self.sound.sample([0; 2], &mut self.memory);
+            self.sound.sample([0; 2], &mut self.memory[..]);
         }
     }
 }

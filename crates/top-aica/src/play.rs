@@ -89,8 +89,8 @@ pub struct Adpcm {
 }
 
 pod_struct!(Adpcm {
-    1 => value: i32,
-    2 => width: i32,
+    1 => value: i32 => (-0x8000)..0x8000,
+    2 => width: i32 => WIDTH_MIN..(WIDTH_MAX + 1),
 });
 
 impl Adpcm {
@@ -142,8 +142,8 @@ pub struct Playback {
 pod_struct!(Playback {
     1 => active: bool,
     2 => looped: bool,
-    3 => position: u32,
-    4 => fraction: u32,
+    3 => position: u32 => 0..0x1_0000,
+    4 => fraction: u32 => 0..(1 << 29),
     5 => current: i16,
     6 => next: i16,
     7 => decoder: Adpcm,

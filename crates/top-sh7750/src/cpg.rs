@@ -172,11 +172,11 @@ pod_struct!(Cpg {
     2 => frqcr: u32,
     3 => stbcr: u32,
     4 => stbcr2: u32,
-    5 => wtcnt: u32,
+    5 => wtcnt: u32 => 0..FULL,
     6 => wtcsr: u32,
-    7 => phase: u32,
-    8 => waits: u32,
-    9 => start: u32,
+    7 => phase: u32 => 0..PRESCALER_WRAP,
+    8 => waits: u32 => 0..3,
+    9 => start: u32 => 0..FULL,
 });
 
 impl Cpg {

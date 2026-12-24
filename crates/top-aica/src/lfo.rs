@@ -52,7 +52,7 @@ pub struct Lfo {
 }
 
 pod_struct!(Lfo {
-    1 => wait: u16,
+    1 => wait: u16 => 0..1024,
     2 => phase: u8,
 });
 
