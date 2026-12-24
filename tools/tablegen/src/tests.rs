@@ -209,8 +209,11 @@ struct LockFixture(std::path::PathBuf);
 
 impl LockFixture {
     fn new(cpu: &str) -> Self {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let path = std::env::temp_dir().join(format!("tablegen-lock-{}-{cpu}", std::process::id()));
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("tablegen-lock-{}-{cpu}-{count}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).unwrap();
         let fixture = Self(path);
         for input in [
@@ -384,4 +387,89 @@ fn inserting_a_condition_keeps_the_existing_saved_ids() {
         );
     }
     assert!(after.contains("40 => Some(Self::Earlier),"));
+}
+
+/// ADR-0007 §12.1: one crate, two processors. No source file is in neither
+/// digest, and an edit moves the digest of each processor it can reach.
+#[test]
+fn the_scc68070_section_hashes_the_whole_tree_and_the_m68000_skips_its_directory() {
+    let fixture = LockFixture::new("m68000");
+    let chip = fixture.0.join("crates/top-m68000");
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/top-m68000");
+    for input in ["scc68070.json", "scc68070.actions.txt"] {
+        std::fs::copy(repo.join(input), chip.join(input)).unwrap();
+    }
+    let own = chip.join(crate::scc68070::DIRECTORY).join("mod.rs");
+    let shared = chip.join("src/engine.rs");
+    std::fs::create_dir(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "// one\n").unwrap();
+    std::fs::write(&shared, "// one\n").unwrap();
+    let sections = || {
+        let base = fixture.generate("m68000", "", None).unwrap();
+        let own = crate::scc68070::generate(&fixture.0, &base.generated, "", "", None).unwrap();
+        (base, own)
+    };
+    let (base, scc) = sections();
+    assert_eq!(base.generated.matches("\n    AbcdPreStep1Idle,").count(), 1);
+    // Two sections, and a lock splits back into them.
+    let lock = format!("{}{}# z80 x\n", base.actions, scc.actions);
+    assert_eq!(
+        crate::locks::split_cpu_sections(&lock),
+        (base.actions.as_str(), scc.actions.as_str(), "# z80 x\n")
+    );
+    // A form has the same id and another continuation.
+    let rows = |text: &str| -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("current ")?.rsplit_once(' '))
+            .map(|(form, digest)| (form.into(), digest.into()))
+            .collect()
+    };
+    let (before, after) = (rows(&base.continuations), rows(&scc.continuations));
+    assert_eq!(before.len(), after.len());
+    assert!(
+        before
+            .iter()
+            .zip(&after)
+            .all(|(a, b)| a.0 == b.0 && a.1 != b.1)
+    );
+
+    std::fs::write(&own, "// two\n").unwrap();
+    let (base_own, scc_own) = sections();
+    assert_eq!(base.actions, base_own.actions);
+    assert_ne!(scc.actions, scc_own.actions);
+
+    std::fs::write(&shared, "// two\n").unwrap();
+    let (base_shared, scc_shared) = sections();
+    assert_ne!(base_own.actions, base_shared.actions);
+    assert_ne!(scc_own.actions, scc_shared.actions);
+}
+
+#[test]
+fn an_overlay_replaces_by_name_and_keeps_ids() {
+    let base = || inputs().0;
+    let overlay = |change: &dyn Fn(&mut crate::model::Description)| {
+        let mut over = base();
+        over.condition_ids.clear();
+        over.ea.clear();
+        over.counts.clear();
+        over.forms.truncate(1);
+        change(&mut over);
+        crate::scc68070::merge(base(), over)
+    };
+    let forms = base().forms.len();
+    let first = base().forms.remove(0);
+
+    let merged = overlay(&|over| over.forms[0].family = "Other".into()).unwrap();
+    assert_eq!(merged.forms.len(), forms);
+    assert_eq!(merged.forms[0].family, "Other");
+    let merged = overlay(&|over| over.forms[0].name = "NEW".into()).unwrap();
+    assert_eq!(merged.forms.len(), forms + 1);
+
+    assert!(overlay(&|over| over.forms[0].id = first.id + 1).is_err());
+    assert!(
+        overlay(&|over| {
+            over.condition_ids.insert("Next".into(), 200);
+        })
+        .is_err()
+    );
 }

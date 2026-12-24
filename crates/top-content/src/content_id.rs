@@ -47,6 +47,7 @@ impl Profile {
         Self("nintendo.gbc"),
         Self("nintendo.nes"),
         Self("nintendo.snes"),
+        Self("nintendo.vb"),
         Self("sega.32x"),
         Self("sega.32xcd"),
         Self("sega.gg"),
@@ -194,6 +195,11 @@ mod tests {
                     medium("cartridge.2", b"first"),
                 ],
                 "4aeec3ae9e449bdd50f8127fddf21613b3cd79a94589ad3196a62bdb5d6ce9a9",
+            ),
+            (
+                "nintendo.vb",
+                vec![first()],
+                "241df5e01ba9d698a0a742fe254fd828dd281bdb9d63f1b7f03bdfee4333af00",
             ),
             (
                 "sega.mcd",

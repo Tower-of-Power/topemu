@@ -40,6 +40,7 @@ the same file. Where a new row goes:
     [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
     [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
     [render_jobs]                   -> RENDER_JOBS        "<path>" = "reason"
+    [host_float]                    -> HOST_FLOAT         "<path>" = ["<crate>"]
 Create the file if it does not exist: the lint reads every *.toml there and
 refuses unknown keys and a row that two files declare. Rules stay here.
 
@@ -309,6 +310,9 @@ class DataTables:
     derived_power_on: dict[str, set[str]] = field(default_factory=dict)
     # Shipped `FrameSink` types that keep one view only (ADR-0063 section 2).
     single_view_sinks: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The core-layer file that may name f32 and f64, and the crates that may
+    # depend on its crate (ADR-0068 section 2.2).
+    host_float: dict[str, set[str]] = field(default_factory=dict)
 
 
 def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
@@ -359,6 +363,8 @@ def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
         "single_view_sinks": (is_reasons, "a table of type = reason",
                               tables.single_view_sinks.__setitem__),
         "render_jobs": (is_text, "a reason", tables.render_jobs.__setitem__),
+        "host_float": (is_names, "a list of crate names",
+                       lambda name, row: tables.host_float.update({name: set(row)})),
     }
     paths = sorted(directory.glob("*.toml"))
     if not paths:
@@ -447,6 +453,7 @@ DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
 RENDER_JOBS = _DATA.render_jobs
 RENDER_JOBS_RE = re.compile(r"\bWithWorkers\b|\bworkers\s*\(")
+HOST_FLOAT = _DATA.host_float
 
 
 def without_dev_dependencies(manifest: dict) -> dict:
@@ -1249,7 +1256,7 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
             sites = DYN_SITES.get(rel.as_posix(), {})
             named = set()
             for lineno, line in enumerate(lines, start=1):
-                if FLOAT_RE.search(line):
+                if FLOAT_RE.search(line) and rel.as_posix() not in HOST_FLOAT:
                     errors.append(
                         f"{rel}:{lineno}: no f32/f64 in core-layer crate "
                         f"'{package}' (ADR-0004 sections 10, 17)"
@@ -1271,6 +1278,70 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
                     )
             for trait in sorted(sites.keys() - named):
                 errors.append(f"{rel}: DYN_SITES entry '{trait}' is unused; remove it")
+
+
+# Everything a HOST_FLOAT file may reach through `.` or `::`. The operators
+# and `as` are the arithmetic; library functions (mul_add, sqrt, min, floor,
+# the algebraic_* family, ...) may differ between hosts or round twice.
+HOST_FLOAT_NAMES = {"from_bits", "to_bits", "is_nan", "partial_cmp"}
+# The conversions of ADR-0068 rule N3.
+HOST_FLOAT_CASTS = {"f32", "f64", "i32", "i64"}
+HOST_FLOAT_CAST_RE = re.compile(r"\bas\s+([^\s;,(){}]+)")
+HOST_FLOAT_REACH_RE = re.compile(r"(?:\.|(?<!\bclippy)::)\s*([A-Za-z_]\w*)")
+# What would hide a name from the rule above, or an operation from a reader.
+HOST_FLOAT_BANNED_RE = re.compile(
+    r"%|\$|\b(?:macro_rules|type|extern|asm|std|include\w*)\b|(?<!super)::\s*[{*<]|<[^<>;{}]*>\s*::")
+
+
+def check_host_float(root: Path, errors: list[str]) -> None:
+    """The closed arithmetic of ADR-0068 section 2.2."""
+    dirs = crate_dirs(root)
+    for site, users in sorted(HOST_FLOAT.items()):
+        owners = [name for name, path in dirs.items()
+                  if (root / site).is_relative_to(path)]
+        if not owners:
+            continue
+        owner = owners[0]
+        if not (root / site).is_file():
+            errors.append(f"{site}: the HOST_FLOAT file does not exist; remove its row")
+            continue
+        code = production_code(root / site)
+
+        def report(offset: int, message: str) -> None:
+            line = code.count("\n", 0, offset) + 1
+            errors.append(f"{site}:{line}: {message} (ADR-0068 section 2.2)")
+
+        for match in HOST_FLOAT_REACH_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_NAMES:
+                report(match.start(), f"'{match.group(1)}' is not in the closed list of float operations")
+        for match in HOST_FLOAT_CAST_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_CASTS:
+                report(match.start(), f"a conversion to '{match.group(1)}' is not in the closed list")
+        for match in HOST_FLOAT_BANNED_RE.finditer(code):
+            report(match.start(), f"'{match.group().strip()}' is not allowed beside host floats")
+        # Overlapping matches: a public field lies inside its struct's match.
+        for match in re.finditer(r"\b(?=((?:pub|impl)\b[^{;]*))", code):
+            item = match.group(1)
+            if re.match(r"pub\s*(?!\()", item):
+                report(match.start(), "items must be pub(super)")
+            # The private field of a wrapper is the one place for a float here;
+            # a public field is a match of its own.
+            wrapper = re.match(r"pub\s*\([^)]*\)\s*struct\b", item)
+            if FLOAT_RE.search(item) and not wrapper:
+                report(match.start(), "f32/f64 may not leave the file in a signature, field or impl")
+
+        workspace = load_toml(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
+        workspace_deps = (workspace.get("workspace") or {}).get("dependencies") or {}
+        for name, path in sorted(dirs.items()):
+            if owner in dependency_names(load_toml(path / "Cargo.toml"), workspace_deps)[0] and name not in users:
+                errors.append(f"'{name}' may not depend on '{owner}'; its users are the row "
+                              "host_float in tools/arch_lint.d (ADR-0068 section 2.1)")
+
+    settings = [root / ".cargo" / "config.toml", root / ".cargo" / "config"]
+    for path in all_manifests(root) + [path for path in settings if path.is_file()]:
+        if "llvm-args" in path.read_text(encoding="utf-8"):
+            errors.append(f"{path.relative_to(root)}: llvm-args can change the float "
+                          "arithmetic (ADR-0068 section 2.2)")
 
 
 def _body_unconditionally_returns(rust: RustText, brace: int, end: int) -> bool:
@@ -1450,7 +1521,7 @@ MARK = re.compile(r"(?m)^\s*// tablegen: (selector|data)[ \t]*$")
 COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
 COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
 COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
-GENERATED_SELECTORS = {"top-m68000": {"tables.rs"}, "top-z80": {"tables.rs"}}
+GENERATED_SELECTORS = {"top-m68000": {"tables.rs", "scc68070/tables.rs"}, "top-z80": {"tables.rs"}}
 PRIMITIVE_TYPES = {
     "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
     "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
@@ -2355,6 +2426,30 @@ def irrefutable_pattern(words):
                for word in words)
 
 
+def visible_enums(file, declared):
+    """The enum each name means in a file, when modules declare one name twice.
+
+    A declaration counts from its parent module down, and the innermost wins.
+    A name declared once is seen everywhere, wherever that is.
+    """
+    def depth(entry):
+        scope = entry[0].module[:-1]
+        return len(scope) if file.module[:len(scope)] == scope else -1
+
+    return {name: max(reversed(entries), key=depth) for name, entries in declared.items()}
+
+
+def resolved_module(file, path):
+    """The module a written path starts from, plus the segments after it."""
+    module, path = file.module, list(path)
+    if path[0] in {"crate", "$crate"}:
+        return tuple(path[1:])
+    while path and path[0] in {"self", "super"}:
+        if path.pop(0) == "super":
+            module = module[:-1]
+    return module + tuple(path)
+
+
 def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules | None = None):
     """Enforce the textual selector rules (ADR-0007 §12.2)."""
     rules = rules if rules is not None else architecture_rules(root, errors)
@@ -2366,26 +2461,36 @@ def check_action_matches(root, errors, files=None, *, rules: ArchitectureRules |
                 exported.setdefault(file.package.replace("-", "_"), set()).add(name)
     for package in sorted(rules.chip_crates):
         chip = [file for file in files if file.package == package]
-        enums = {name: (file, decl, derives, mark)
-                 for file in chip for name, (decl, derives, mark) in file.types.items()
-                 if decl["kind"] == "enum"}
-        selectors = {name: variants_in(file, decl)
-                     for name, (file, decl, _, mark) in enums.items()
-                     if file.generated or mark == "selector"}
+        declared = {}
+        for file in chip:
+            for name, (decl, derives, mark) in file.types.items():
+                if decl["kind"] == "enum":
+                    declared.setdefault(name, []).append((file, decl, derives, mark))
+        # Two processors in one crate have a selector of the same name each.
+        variants = {name: [(entry, variants_in(entry[0], entry[1])) for entry in entries
+                           if entry[0].generated or entry[3] == "selector"]
+                    for name, entries in declared.items()}
+        variants = {name: entries for name, entries in variants.items() if entries}
         constants = {name for file in chip for name in re.findall(
             r"\b(?:const|static)\s+(\w+)\s*:\s*(?:\w+::)*(?:[ui](?:8|16|32|64|128|size))\b",
             file.code)}
         selector_fields = {name for file in chip if not file.generated for name, ty in re.findall(
             rf"\b(\w+)\s*:\s*({IDENT_PATH})", file.code)
-            if path_parts(ty)[-1] in selectors}
+            if path_parts(ty)[-1] in variants}
         for file in chip:
             if file.generated:
                 continue
+            enums = visible_enums(file, declared)
+            selectors = {name: found for name, entries in variants.items()
+                         for entry, found in entries if entry is enums[name]}
+            inner = {name: enums[name][0].module[:-1] for name in selectors
+                     if len(declared[name]) > 1 and enums[name][0].module[:-1]}
             check_selectors(file, root, errors, selectors, enums, constants, selector_fields,
-                            exported)
+                            exported, inner)
 
 
-def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported):
+def check_selectors(file, root, errors, selectors, enums, constants, selector_fields, exported,
+                    inner):
     rust = file.rust
     words = rust.words
     local_typed_names = {name for name, ty in re.findall(
@@ -2418,9 +2523,25 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         # A trait implementation may bind this crate's selector under its own name.
         if not associated or foreign or decl["name"] != path[-1]:
             file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+
+    def outer(name, path):
+        """Whether a path names the outer one of two selectors called `name`."""
+        scope = inner[name]
+        return resolved_module(file, path)[:len(scope)] != scope
+
+    for path, name in imports(rust):
+        if path[-1] in inner and outer(path[-1], path):
+            file.report(errors, root, 0, f"import of another processor's selector {path[-1]} (D2)")
     for i, word in enumerate(words):
         if word not in selectors:
             continue
+        if word in inner and words[i + 1:i + 2] == ["::"] and words[i + 2:i + 3]:
+            start = i
+            while start >= 2 and words[start - 1] == "::" and re.fullmatch(r"\w+", words[start - 2]):
+                start -= 2
+            if start < i and words[i + 2][0].isupper() and outer(
+                    word, imported_name(file, "".join(words[start:i + 1]))):
+                report(i, f"variant of another processor's selector {word}")
         end = i + 1
         while words[end:end + 1] == [">"]:
             end += 1
@@ -2719,6 +2840,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_features(root, errors)
     check_locks(root, errors, rules=rules)
     check_core_source_rules(root, errors, rules=rules)
+    check_host_float(root, errors)
     check_frame_sink_views(root, errors)
     check_island_ownership(root, errors, target_dir, rules=rules)
     check_hook_guards(root, errors, rules=rules)

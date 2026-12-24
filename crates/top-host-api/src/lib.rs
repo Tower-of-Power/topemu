@@ -9,6 +9,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
 mod av;
+pub mod clock;
 pub mod controls;
 mod debug;
 mod entries;

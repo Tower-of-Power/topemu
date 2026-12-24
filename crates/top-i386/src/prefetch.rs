@@ -57,6 +57,13 @@ const SIZE: u32 = 16;
 /// queue behind it.
 const WORDS: usize = 16;
 
+/// Bytes of the longest instruction.
+const LONGEST: u32 = 15;
+
+/// More clocks than any time of the queue is ahead of the step. It leaves room
+/// for the sums of a step.
+pub(crate) const FAR: u32 = 1 << 30;
+
 /// Clocks from the arrival of a byte to the start of its decoding.
 const DECODE_DELAY: i32 = 3;
 
@@ -92,7 +99,8 @@ pub(crate) struct Queue {
     /// Clock at which the last component was decoded.
     #[id(6)]
     decoded: i32,
-    /// Clock at which the bus is free.
+    /// Clock at which the bus is free. Never before the step, because a step
+    /// does not see the difference and equal processors must have equal states.
     #[id(7)]
     free: i32,
 }
@@ -127,6 +135,22 @@ impl Queue {
             decoded: 0,
             free: 0,
         }
+    }
+
+    /// Whether a loaded queue can be: its addresses are as close together as an
+    /// instruction and the room behind it allow, and its times are near.
+    pub fn valid(&self) -> bool {
+        let first = self.head & !3;
+        let instruction = self.behind.wrapping_sub(self.head);
+        let room = self.behind.wrapping_sub(first).wrapping_add(SIZE);
+        let near = |time: &i32| time.max(&0).unsigned_abs() < FAR;
+        instruction <= LONGEST
+            && self.next % 2 == 0
+            && self.next.wrapping_sub(first) <= room
+            && self.usable.iter().all(near)
+            && near(&self.decoded)
+            && near(&self.free)
+            && self.free >= 0
     }
 
     /// Clock of the step at which the bus is free.
@@ -222,7 +246,18 @@ impl Queue {
             *time = time.saturating_sub_unsigned(clocks);
         }
         // The difference of two clocks is small in one direction only.
-        self.free = i32::try_from(i64::from(free) - i64::from(clocks)).unwrap_or(i32::MIN);
+        self.free = i32::try_from(i64::from(free) - i64::from(clocks))
+            .unwrap_or(0)
+            .max(0);
+    }
+
+    /// Let clocks pass between two steps.
+    pub fn rest(&mut self, clocks: u32) {
+        let times = self.usable.iter_mut();
+        for time in times.chain([&mut self.decoded, &mut self.free]) {
+            *time = time.saturating_sub_unsigned(clocks);
+        }
+        self.free = self.free.max(0);
     }
 }
 

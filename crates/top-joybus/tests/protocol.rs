@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Checks, commands and frame parsing against references 1 and 2 of the
+//! Checks, commands and frame parsing against references 1, 2 and 4 of the
 //! crate header.
 
 #![allow(
@@ -10,8 +10,8 @@
 )]
 
 use top_joybus::{
-    Command, Controller, NO_PAK_CRC, PIF_RAM_BYTES, address_check, address_valid, address_word,
-    button, data_crc, marker, parse,
+    Command, Controller, Frame, NO_PAK_CRC, NO_TRANSFER, PIF_RAM_BYTES, address_check,
+    address_valid, address_word, button, data_crc, marker, parse,
 };
 
 #[test]
@@ -112,14 +112,8 @@ fn a_frame_with_markers() {
     let f = parse(&frame(&[
         0xff, 0x01, 0x04, 0x01, 0, 0, 0, 0, 0x00, 0xfd, 0x01, 0x03, 0x00, 0, 0, 0, 0xfe, 0x01, 0x03,
     ]));
-    let first = f.transfers[0].unwrap();
-    assert_eq!((first.send_length_at, first.receive_length_at), (1, 2));
-    assert_eq!((first.send_at, first.send_bytes), (3, 1));
-    assert_eq!((first.receive_at, first.receive_bytes), (4, 4));
-    assert_eq!((f.transfers[1], f.transfers[2]), (None, None));
+    assert_eq!(f.starts, [1, NO_TRANSFER, NO_TRANSFER, 10, NO_TRANSFER]);
     assert_eq!(f.resets, 0b100);
-    assert_eq!(f.transfers[3].unwrap().receive_at, 13);
-    assert_eq!(f.transfers[4], None);
 }
 
 #[test]
@@ -132,27 +126,37 @@ fn length_flags_are_not_part_of_the_length() {
         0x00,
         0xfe,
     ]));
-    let transfer = f.transfers[0].unwrap();
-    assert_eq!((transfer.send_bytes, transfer.receive_bytes), (2, 1));
-    assert_eq!(f.transfers[1], None);
+    // The end marker comes right after a transfer of 2 and 1 bytes.
+    assert_eq!(
+        f.starts,
+        [0, NO_TRANSFER, NO_TRANSFER, NO_TRANSFER, NO_TRANSFER]
+    );
+    // A length with only a flag in it takes two bytes, as a transfer does.
+    let f = parse(&frame(&[
+        0x40, 0x00, 0x80, 0x00, 0x01, 0x03, 0, 0, 0, 0, 0xfe,
+    ]));
+    assert_eq!(f.starts, [0, 2, 4, NO_TRANSFER, NO_TRANSFER]);
+    assert_eq!(f.resets, 0);
 }
 
 #[test]
 fn a_transfer_that_does_not_fit_ends_the_frame() {
     let mut ram = frame(&[0x01, 0x03, 0x00, 0, 0, 0, 0x23, 0x3f]);
     let f = parse(&ram);
-    assert!(f.transfers[0].is_some());
-    assert_eq!(f.transfers[1..], [None; 4]);
+    assert_eq!(f.starts[0], 0);
+    assert_eq!(f.starts[1..], [NO_TRANSFER; 4]);
     // The largest transfer that fits.
     ram = frame(&[0x03, 0x3a]);
-    assert!(parse(&ram).transfers[0].is_some());
+    assert_eq!(parse(&ram).starts[0], 0);
     ram = frame(&[0x03, 0x3b]);
-    assert_eq!(parse(&ram).transfers[0], None);
+    assert_eq!(parse(&ram), Frame::default());
 }
 
 #[test]
 fn only_five_channels_are_parsed() {
     let f = parse(&frame(&[0, 0, 0, 0, 0x01, 0x03, 0xff, 0, 0, 0, 0x01, 0x03]));
-    assert_eq!(f.transfers[4].unwrap().send_at, 6);
-    assert_eq!(f.transfers[..4], [None; 4]);
+    assert_eq!(
+        f.starts,
+        [NO_TRANSFER, NO_TRANSFER, NO_TRANSFER, NO_TRANSFER, 4]
+    );
 }

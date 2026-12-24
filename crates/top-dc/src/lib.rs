@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Sega Dreamcast board
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, ticket
-//! BRD-01). Never compiled when it was written: the crate is not a
-//! workspace member yet and depends on no chip crate yet.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The address
+//! decode, the clocks, the flash ROM and the connection between the graphics
+//! chip and the renderer ([`graphics`]) exist. There is no machine yet.
 //!
 //! ## Overview
 //!
@@ -97,6 +97,7 @@
 #![forbid(unsafe_code)]
 
 pub mod flash;
+pub mod graphics;
 pub mod map;
 pub mod profile;
 pub mod timing;

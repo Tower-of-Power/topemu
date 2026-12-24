@@ -20,7 +20,6 @@ use std::{
 };
 
 use sha1::{Digest as _, Sha1};
-use sha2::Sha256;
 use top_content::{
     FamilyResolution, ResidentDisc, Source,
     firmware::images,
@@ -31,6 +30,7 @@ use top_i18n::t;
 use top_runtime::{
     Clock, RuntimeOptions,
     config::Config,
+    content_key,
     launch::jag::{
         Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdMedia, CdSpeed, ClockScale,
         Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
@@ -134,7 +134,7 @@ const MAX_CARTRIDGE: u64 = 6 * 1024 * 1024 + 512;
 
 /// A Jaguar CD session's key, from the library or the command line.
 pub(crate) fn cd_game_key(key: &str) -> bool {
-    key.starts_with("jag-disc-") || key.starts_with("jag-direct-cd-")
+    content_key::is_jag_cd(key)
 }
 
 fn media(bytes: &[u8], path: &Path) -> Media {
@@ -247,10 +247,7 @@ pub(crate) fn cartridge_status(
 }
 
 pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
-    format!(
-        "jag-disc-{:x}",
-        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
-    )
+    content_key::jag_disc(disc.fingerprint())
 }
 
 /// The bytes a cartridge's EEPROM keeps; `None` for one without, or for a
@@ -1069,7 +1066,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board: board_status(&name, &full, machine_options.execution),
@@ -1424,7 +1421,7 @@ impl Args {
         } else {
             "cart"
         };
-        let key = format!("jag-direct-{board_id}-{region}-{cart_id}");
+        let key = content_key::jag_direct(board_id, region, &cart_id);
         let saves = folders.path(DataFolder::Saves, config);
         let memory_track = self.memory_track.map_or("absent", MemoryTrack::save_suffix);
         let save_paths = [
@@ -1453,7 +1450,7 @@ impl Args {
             mdplus: None,
             patch_title: None,
             content: Vec::new(),
-            source,
+            locator: source.into(),
             key,
             files,
             board: board_status(
@@ -1510,7 +1507,7 @@ fn media_id(cartridge: Option<&Cartridge>, sideload: Option<&Sideload>) -> Strin
 
 /// A session started from the command line, which the library leaves out.
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("jag-direct-")
+    content_key::is_jag_direct(key)
 }
 
 fn label(board: Board) -> String {

@@ -228,7 +228,7 @@ pub(crate) fn hash_source(source: &Source) -> io::Result<String> {
 }
 
 fn valid_key(key: &str) -> bool {
-    let key = key.strip_prefix("jag-disc-").unwrap_or(key);
+    let key = top_runtime::content_key::jag_disc_digits(key).unwrap_or(key);
     key.len() == 64
         && key
             .bytes()

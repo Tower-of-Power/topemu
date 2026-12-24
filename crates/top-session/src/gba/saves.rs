@@ -24,6 +24,7 @@ use top_core::gba::{
     SeatId, Sha256,
     cart::{CartCold, FlashId, RtcSeed, SaveHardware, SaveStatus},
 };
+use top_host_api::clock::{ClockSource, ClockStart};
 
 use crate::{
     WriteAck,
@@ -117,7 +118,7 @@ pub struct RtcTrailer {
     /// Date/time bytes as the chip returns them.
     pub calendar: [u8; 7],
     pub control: u8,
-    /// Unix time of the capture.
+    /// The stamp: the host time that belongs to the calendar, in UTC seconds.
     pub unix_seconds: u64,
 }
 
@@ -129,6 +130,12 @@ impl RtcTrailer {
             control: clock.control,
             unix_seconds,
         }
+    }
+
+    /// The clock of the record. `None` if it holds no possible calendar.
+    #[must_use]
+    pub fn clock(&self) -> Option<RtcSeed> {
+        RtcSeed::from_calendar_bytes(self.calendar, self.control)
     }
 
     #[must_use]
@@ -159,35 +166,25 @@ impl RtcTrailer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GbaRtcWarning {
-    /// The host time is earlier than the capture. No time was added.
-    ClockRegression,
-    /// The record holds no possible calendar. The host time was used.
-    MalformedCalendar,
-}
+/// The role under which the clock's row stands in a start record.
+pub const CLOCK_ROLE: &str = "cartridge";
 
-/// Turn a stored clock and the host's time into the cold RTC seed. This is the
-/// only place host time enters; record the result in movies and handshakes.
+/// The cold clock of a start (ADR-0069 S3). `kept` is the clock of the stored
+/// record. It counts on by the seconds it was away, or keeps only its control
+/// register if the start names a date of its own.
 #[must_use]
-pub fn rtc_seed(
-    stored: Option<&RtcTrailer>,
-    now_unix: u64,
-    utc_offset_seconds: i64,
-) -> (RtcSeed, Option<GbaRtcWarning>) {
-    let local = now_unix.saturating_add_signed(utc_offset_seconds);
-    let Some(stored) = stored else {
-        return (RtcSeed::from_unix(local), None);
-    };
-    let Some(clock) = RtcSeed::from_calendar_bytes(stored.calendar, stored.control) else {
-        return (
-            RtcSeed::from_unix(local),
-            Some(GbaRtcWarning::MalformedCalendar),
-        );
-    };
-    let warning = (now_unix < stored.unix_seconds).then_some(GbaRtcWarning::ClockRegression);
-    let elapsed = now_unix.saturating_sub(stored.unix_seconds);
-    (clock.advanced_by(elapsed), warning)
+pub fn cold_clock(start: &ClockStart, kept: Option<RtcSeed>) -> RtcSeed {
+    let set = RtcSeed::from_civil(start.now);
+    match kept {
+        None => set,
+        Some(kept) if start.source == ClockSource::Host => {
+            kept.advanced_by(start.away(CLOCK_ROLE).unwrap_or(0))
+        }
+        Some(kept) => RtcSeed {
+            control: kept.control,
+            ..set
+        },
+    }
 }
 
 /// A validated foreign file, converted to the canonical payload.
@@ -438,6 +435,7 @@ impl GbaSaves {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_host_api::clock::{CivilTime, ClockChoice, HostInstant, resolve};
 
     const FLASH: SaveHardware = SaveHardware::Flash64K(FlashId::SST_512K);
     const REVERSED: ImportLayout = ImportLayout {
@@ -620,31 +618,69 @@ mod tests {
         assert!(saves.offer().is_none());
     }
 
-    #[test]
-    fn stored_clock_catches_up_with_host_time() {
-        let clock = RtcSeed::from_unix(1_709_211_909);
-        let stored = RtcTrailer::capture(clock, 1_000);
-        assert_eq!(
-            rtc_seed(Some(&stored), 1_060, 0),
-            (clock.advanced_by(60), None)
-        );
-        assert_eq!(
-            rtc_seed(Some(&stored), 999, 0),
-            (clock, Some(GbaRtcWarning::ClockRegression))
-        );
-        let broken = RtcTrailer {
-            calendar: [0xff; 7],
-            ..stored
+    /// The start of a host whose wall shows `utc + offset_seconds`.
+    fn host_start(utc: u64, offset_seconds: i32, stored: Option<&RtcTrailer>) -> RtcSeed {
+        let kept = stored.and_then(RtcTrailer::clock);
+        let row = stored.map(|stored| (CLOCK_ROLE, Some(stored.unix_seconds)));
+        let rows: Vec<_> = row.into_iter().filter(|_| kept.is_some()).collect();
+        let host = HostInstant {
+            utc,
+            offset_seconds,
         };
-        assert_eq!(
-            rtc_seed(Some(&broken), 1_709_211_909, -9),
-            (
-                RtcSeed::from_unix(1_709_211_900),
-                Some(GbaRtcWarning::MalformedCalendar)
-            )
-        );
+        let (start, _) = resolve(ClockChoice::Host(host), &rows).unwrap();
+        cold_clock(&start, kept)
+    }
+
+    fn date(seconds: u64) -> RtcSeed {
+        RtcSeed::from_civil(CivilTime::new(seconds).unwrap())
+    }
+
+    #[test]
+    fn stored_clock_catches_up_with_host_time_in_every_zone() {
+        let clock = date(1_709_211_909);
+        let stored = RtcTrailer::capture(clock, 1_000);
+        for zone in [-8 * 3600, 0, 9 * 3600] {
+            assert_eq!(
+                host_start(1_060, zone, Some(&stored)),
+                clock.advanced_by(60)
+            );
+            // The host's clock went back.
+            assert_eq!(host_start(999, zone, Some(&stored)), clock);
+        }
         let mut filler = stored.encode();
         filler[7] = 1;
         assert_eq!(RtcTrailer::decode(filler).control, 0x40);
+    }
+
+    #[test]
+    fn a_clock_without_a_usable_record_starts_at_the_wall() {
+        let broken = RtcTrailer {
+            calendar: [0xff; 7],
+            control: 0x40,
+            unix_seconds: 1_000,
+        };
+        for stored in [None, Some(&broken)] {
+            assert_eq!(host_start(1_709_211_909, -9, stored), date(1_709_211_900));
+        }
+    }
+
+    #[test]
+    fn a_chosen_date_replaces_the_date_and_keeps_the_control_register() {
+        let kept = RtcSeed {
+            control: 0x4a,
+            ..date(1_709_211_909)
+        };
+        let rows = [(CLOCK_ROLE, Some(5))];
+        for choice in [
+            ClockChoice::Fixed(CivilTime::Y2000),
+            ClockChoice::Entered(CivilTime::Y2000),
+        ] {
+            let (start, _) = resolve(choice, &rows).unwrap();
+            let expected = RtcSeed {
+                control: 0x4a,
+                ..RtcSeed::default()
+            };
+            assert_eq!(cold_clock(&start, Some(kept)), expected);
+        }
     }
 }

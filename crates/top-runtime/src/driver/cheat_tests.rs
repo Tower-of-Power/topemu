@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     launch::gba::{
-        GbaClockStart, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
+        GBA_FIXED_CLOCK, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
         resolve_firmware,
     },
     tests::VirtualClock,
@@ -53,7 +53,7 @@ fn advance_console() -> GbaDesktop {
     let params = GbaLaunchParams {
         bios,
         overrides: Overrides::default(),
-        clock: GbaClockStart::Fixed,
+        clock: GBA_FIXED_CLOCK,
         presentation: GbaPresentation::default(),
         log_ports: false,
     };

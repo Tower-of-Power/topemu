@@ -184,6 +184,7 @@ impl Sector {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FloppyImage {
     bytes: Vec<u8>,
+    has_header: bool,
     kind: Kind,
     rpm: u16,
     /// 40 cylinders, which are every second one of an 80-cylinder drive.
@@ -274,6 +275,7 @@ impl FloppyImage {
         let places = (0..layout.cylinders).flat_map(|cylinder| [(cylinder, 0), (cylinder, 1)]);
         Self {
             bytes: bytes.to_vec(),
+            has_header: false,
             kind: layout.kind,
             rpm: layout.rpm,
             every_second: false,
@@ -299,6 +301,7 @@ impl FloppyImage {
         let short = last.is_none_or(|last| last < TRACKS_2D);
         Ok(Self {
             bytes: disk.to_vec(),
+            has_header: true,
             kind: if high {
                 Kind::HighDensity
             } else {
@@ -316,6 +319,13 @@ impl FloppyImage {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The disk has a D88 header. If not, only the size of the file says that
+    /// it is a disk.
+    #[must_use]
+    pub const fn has_header(&self) -> bool {
+        self.has_header
     }
 
     /// Coating of the disk.

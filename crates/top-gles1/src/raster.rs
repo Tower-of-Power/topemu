@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which pixels a polygon covers (§3.5.1; crate header, rule 21).
+//!
+//! The limit of the viewport (rule 7) keeps every product here below 2^34.
 
 use core::ops::Range;
 
@@ -23,28 +25,28 @@ pub struct Fragment {
     pub y: i32,
     /// Barycentric coordinates of the pixel's centre, for the three corners in order. They are
     /// not divided by their sum, which is twice the area of the triangle.
-    pub weights: [i128; 3],
+    pub weights: [i64; 3],
 }
 
 /// The line through two corners. Its value is zero on the line and positive to its left.
 struct Edge {
-    dx: i128,
-    dy: i128,
+    dx: i64,
+    dy: i64,
     /// The value at the centre of the first pixel, less one when centres on the line are not
     /// covered.
-    start: i128,
+    start: i64,
     /// What `start` was lowered by.
-    bias: i128,
+    bias: i64,
 }
 
 impl Edge {
     fn new(a: &Window, b: &Window, center: (i64, i64)) -> Self {
-        let [dx, dy] = [b.x - a.x, b.y - a.y].map(i128::from);
+        let [dx, dy] = [b.x - a.x, b.y - a.y];
         // The inside is to the left. An edge going down has it to its right on the screen, so
         // it is a left edge; one going towards -x has it below, so it is a top edge.
         let owns_centers = dy < 0 || (dy == 0 && dx < 0);
-        let bias = i128::from(!owns_centers);
-        let value = dx * i128::from(center.1 - a.y) - dy * i128::from(center.0 - a.x);
+        let bias = i64::from(!owns_centers);
+        let value = dx * (center.1 - a.y) - dy * (center.0 - a.x);
         Self {
             dx,
             dy,
@@ -54,8 +56,8 @@ impl Edge {
     }
 
     /// The value `column` and `row` pixels away from the first, still lowered.
-    fn at(&self, column: i128, row: i128) -> i128 {
-        self.start + (self.dx * row - self.dy * column) * i128::from(PIXEL)
+    fn at(&self, column: i64, row: i64) -> i64 {
+        self.start + (self.dx * row - self.dy * column) * PIXEL
     }
 }
 
@@ -63,25 +65,51 @@ impl Edge {
 fn span(values: [i64; 3], range: &Range<i32>) -> Range<i32> {
     let low = values.iter().min().copied().unwrap_or(0);
     let high = values.iter().max().copied().unwrap_or(0);
+    // The first centre at or after `low`, and the first after `high`.
+    let first = (low - PIXEL / 2 + PIXEL - 1).div_euclid(PIXEL);
+    let end = (high - PIXEL / 2).div_euclid(PIXEL) + 1;
+    clamped(first..end, range)
+}
+
+/// The part of `pixels` that is within `range`.
+pub(crate) fn clamped(pixels: Range<i64>, range: &Range<i32>) -> Range<i32> {
     let clamp = |pixel: i64| {
         let pixel = pixel.clamp(range.start.into(), range.end.into());
         i32::try_from(pixel).unwrap_or(range.end)
     };
-    // The first centre at or after `low`, and the first after `high`.
-    let first = (low - PIXEL / 2 + PIXEL - 1).div_euclid(PIXEL);
-    let end = (high - PIXEL / 2).div_euclid(PIXEL) + 1;
-    clamp(first)..clamp(end)
+    clamp(pixels.start)..clamp(pixels.end)
+}
+
+/// The coverage of a pixel that is covered as a whole.
+pub const COVERED: u32 = 1 << (2 * SUBPIXEL_BITS);
+
+/// How much of a pixel a convex shape covers, in parts of [`COVERED`]: one for each sub-pixel
+/// square whose centre `is_inside` accepts. Its argument is in halves of a sub-pixel unit.
+pub(crate) fn coverage(x: i32, y: i32, is_inside: impl Fn([i64; 2]) -> bool) -> u32 {
+    const LAST: i64 = PIXEL - 1;
+    let place = |i: i64, j: i64| {
+        let middle = |pixel: i32, part: i64| 2 * (i64::from(pixel) * PIXEL + part) + 1;
+        [middle(x, i), middle(y, j)]
+    };
+    let corners = [(0, 0), (LAST, 0), (0, LAST), (LAST, LAST)];
+    if corners.iter().all(|&(i, j)| is_inside(place(i, j))) {
+        return COVERED;
+    }
+    (0..PIXEL)
+        .flat_map(|j| (0..PIXEL).map(move |i| place(i, j)))
+        .map(|place| u32::from(is_inside(place)))
+        .sum()
 }
 
 /// How much the weights of [`Fragment`] grow from one pixel to the next, in x and in y.
 #[must_use]
-pub fn weight_steps(corners: &[Window; 3]) -> [[i128; 3]; 2] {
+pub fn weight_steps(corners: &[Window; 3]) -> [[i64; 3]; 2] {
     let [a, b, c] = corners;
-    let sign = crate::window::doubled_area(corners).signum() * i128::from(PIXEL);
+    let sign = crate::window::doubled_area(corners).signum() * PIXEL;
     let edges = [(b, c), (c, a), (a, b)];
     [
-        edges.map(|(from, to)| i128::from(from.y - to.y) * sign),
-        edges.map(|(from, to)| i128::from(to.x - from.x) * sign),
+        edges.map(|(from, to)| (from.y - to.y) * sign),
+        edges.map(|(from, to)| (to.x - from.x) * sign),
     ]
 }
 

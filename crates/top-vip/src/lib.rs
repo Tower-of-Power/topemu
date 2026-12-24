@@ -158,6 +158,8 @@ pub const WIDTH: u16 = 384;
 pub const HEIGHT: u16 = 224;
 /// Bytes of one frame-buffer column: 256 rows of 2 bits.
 pub const COLUMN_BYTES: u32 = 64;
+/// The bytes of a column that the display shows.
+pub const COLUMN_PIXEL_BYTES: usize = HEIGHT as usize / 4;
 /// Bytes of one frame buffer.
 pub const FRAME_BUFFER_BYTES: u32 = 0x6000;
 /// Bytes of the memory the chip owns, offsets `0x0_0000..0x4_0000`.
@@ -665,8 +667,34 @@ pub struct Column {
     pub right: bool,
     /// Column of the picture, 0..384.
     pub x: u16,
+    /// The pixels as the chip read them: four rows a byte, the top row in the
+    /// low bits.
+    pub pixels: [u8; COLUMN_PIXEL_BYTES],
+    /// `BRTA`, `BRTB`, `BRTC` when the column was lit.
+    pub brightness: [u8; 3],
+    pub rest: u8,
+    pub entry: ColumnEntry,
+}
+
+impl Column {
+    /// Lit time of the four pixel values, in units of 5 ns.
+    #[must_use]
+    pub fn levels(&self) -> [u16; 4] {
+        [0, 1, 2, 3].map(|level| light(level, self.brightness, self.rest, self.entry))
+    }
+
     /// Lit time of each row, top first, in units of 5 ns.
-    pub light: [u16; HEIGHT as usize],
+    #[must_use]
+    pub fn light(&self) -> [u16; HEIGHT as usize] {
+        let levels = self.levels();
+        let mut light = [0; HEIGHT as usize];
+        for (rows, byte) in light.chunks_exact_mut(4).zip(self.pixels) {
+            for (row, shift) in rows.iter_mut().zip([0, 2, 4, 6]) {
+                *row = levels[usize::from((byte >> shift) & 3)];
+            }
+        }
+        light
+    }
 }
 
 /// Clock inside the eye's window at which column `x` is shown.
@@ -1208,24 +1236,22 @@ impl Vip {
         let right = st.phase >= FCLK_FALL;
         let x = st.column;
         let entry = self.column_entry(right, st.entry);
-        let levels = [0, 1, 2, 3].map(|level| light(level, st.brightness, st.rest, entry));
         let buffers = if right {
             RIGHT_FRAME_BUFFER
         } else {
             LEFT_FRAME_BUFFER
         };
         let start = (buffers[usize::from(st.shown)] + u32::from(x) * COLUMN_BYTES) as usize;
-        let mut column = Column {
+        let mut pixels = [0; COLUMN_PIXEL_BYTES];
+        pixels.copy_from_slice(&self.memory.bytes()[start..start + COLUMN_PIXEL_BYTES]);
+        let column = Column {
             right,
             x,
-            light: [0; HEIGHT as usize],
+            pixels,
+            brightness: st.brightness,
+            rest: st.rest,
+            entry,
         };
-        let bytes = &self.memory.bytes()[start..start + usize::from(HEIGHT) / 4];
-        for (rows, byte) in column.light.chunks_exact_mut(4).zip(bytes) {
-            for (row, shift) in rows.iter_mut().zip([0, 2, 4, 6]) {
-                *row = levels[usize::from((byte >> shift) & 3)];
-            }
-        }
         let st = &mut self.state;
         st.column += 1;
         if st.column % COLUMNS_PER_ENTRY == 0 && st.dpctrl & display::LOCK == 0 {

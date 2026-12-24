@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 34] = [
+pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -42,6 +42,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 34] = [
     ("ngpc", Family::NeoGeoPocketColor.label()),
     ("gamecom", Family::Gamecom.label()),
     ("intv", Family::Intellivision.label()),
+    ("vb", Family::VirtualBoy.label()),
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -88,6 +89,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Gamecom => "gamecom",
         Family::Odyssey2 => "odyssey2",
         Family::Intellivision => "intv",
+        Family::VirtualBoy => "vb",
     }
 }
 
@@ -135,6 +137,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("gamecom") => FamilyChoice::Explicit(Family::Gamecom),
         Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
         Some("intv") => FamilyChoice::Explicit(Family::Intellivision),
+        Some("vb") => FamilyChoice::Explicit(Family::VirtualBoy),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
         Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),

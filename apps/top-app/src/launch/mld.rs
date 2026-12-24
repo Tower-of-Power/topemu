@@ -14,7 +14,7 @@ use top_content::{
     Family, Source,
     mmi::{MediaInfo, MmiSet},
 };
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
+use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, content_key};
 use top_session::{CdRegion, mld::MldSession};
 use top_ui::{settings::DataFolder, shell::BoardSource};
 
@@ -37,11 +37,11 @@ pub(crate) fn is_mmi(path: &Path) -> bool {
 }
 
 pub(crate) fn is_game_key(key: &str) -> bool {
-    key.starts_with("mega-ld-")
+    content_key::is_mega_ld(key)
 }
 
 fn manifest_key(digest: &[u8; 32]) -> String {
-    format!("mega-ld-{}", diagnostic_log::hex(digest))
+    content_key::mega_ld(*digest)
 }
 
 pub(crate) fn game_key(path: &Path) -> io::Result<String> {
@@ -155,12 +155,7 @@ fn stage_with(
             )
         })?;
     let key = info.as_ref().map_or_else(
-        || {
-            format!(
-                "mega-ld-player-{}",
-                top_runtime::mdcd::cd_region_key(player.unwrap_or(CdRegion::Usa))
-            )
-        },
+        || content_key::mega_ld_empty(player.unwrap_or(CdRegion::Usa)),
         |info| manifest_key(&info.manifest_sha256),
     );
     let mut settings = crate::settings(config, &key);
@@ -207,7 +202,7 @@ fn stage_with(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {

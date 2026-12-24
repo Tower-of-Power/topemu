@@ -402,8 +402,11 @@ identification (`483087d823c3952cc29bd827e5ef36d12c57ad49`) \[M-ROM].
 Free replacement: the Free FM Towns Project \[FREE] supplies system, operating
 system, font and dictionary replacements for the computers, each part under its
 own licence. Its files do not mention the Marty, and it has no replacement for
-the 2 MiB extension ROM. Whether its system ROM boots the console map is
-U-4717. Until then the firmware is required.
+the 2 MiB extension ROM. As published it cannot boot software on the console:
+it reports a processor other than the 386SX, a wrong memory size and a SCSI
+port, and its operating system ROM is read at an address that is RAM here. Its
+own start uses only addresses that the console has. U-4717 has the details and
+the test that is left. The firmware is required.
 
 ## 12. Library and compatibility
 
@@ -474,7 +477,7 @@ suites do not, so the processor can be finished first.
 | U-4714 | Car Marty hardware |
 | U-4715 | Zoom button |
 | U-4716 | Two hash pairs for the mask ROMs |
-| U-4717 | Free firmware on the console |
+| U-4717 | First sector of a disc with the free system ROM |
 | U-4718 | Run logs behind the expected values of \[FMT] |
 | U-4722 | Window of the 20-dot font |
 
@@ -492,7 +495,7 @@ suites do not, so the processor can be finished first.
 | \[M-MAP] | Same file, `:2030-2052` and `:2152-2206`. |
 | \[M-ROM] | Same file, `:2962-3008` (sizes and hashes; media facts only). |
 | \[G-DOC] | Geartowns core documentation, <https://docs.libretro.com/library/geartowns/>. |
-| \[FREE] | `ref: TOWNSROM@7c0aa28be7a75d632564dc356cc5672cc16e7f20`. |
+| \[FREE] | `ref: TOWNSROM@7c0aa28be7a75d632564dc356cc5672cc16e7f20`: `FMT_SYS/src/sys.asm:126-215,1366-1379`, `sys_p32.asm:77-152`, `sys_osr.asm:13-34`, `scsiio.asm:84-205`, `FMT_DOS/YSDOS/YSDOS.ASM:13`. |
 | \[RB] | RetroBIOS, Fujitsu page, <https://abdess.github.io/retrobios/systems/fujitsu/>. |
 | \[WP] | Wikipedia, "FM Towns Marty", <https://en.wikipedia.org/wiki/FM_Towns_Marty>, read 2026-12-23. Its statements used here carry no citation there. |
 | \[T-SST] | <https://github.com/SingleStepTests/80386>. |

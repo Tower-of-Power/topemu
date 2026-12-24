@@ -13,6 +13,7 @@ use top_libretro_host::{CoreCatalog, CoreDescriptor};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    content_key,
     libretro::{HostedContent, HostedLaunch},
 };
 use top_ui::{settings::DataFolder, shell::BoardSource};
@@ -229,7 +230,7 @@ pub(crate) fn hosted_files(
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     let stem = if has_rom {
-        format!("libretro-{}-{game_key}", safe_stem(core_id))
+        content_key::libretro_title(&safe_stem(core_id), game_key)
     } else {
         game_key.to_owned()
     };
@@ -317,7 +318,7 @@ pub(crate) fn stage_explicit(
             let mut hasher = Sha256::new();
             hasher.update(b"libretro-path\0");
             hasher.update(canonical.as_os_str().as_encoded_bytes());
-            let key = format!("libretro-path-{:x}", hasher.finalize());
+            let key = content_key::libretro_path(hasher.finalize().into());
             (
                 rom_source.clone(),
                 ext,
@@ -365,7 +366,7 @@ pub(crate) fn stage_explicit(
         }
     } else {
         let source = Source::file(core_path);
-        let key = format!("libretro-nogame-{}", safe_stem(&core_id));
+        let key = content_key::libretro_empty(&safe_stem(&core_id));
         (
             source,
             String::new(),
@@ -412,7 +413,7 @@ pub(crate) fn stage_explicit(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,
@@ -526,7 +527,7 @@ mod tests {
         let staged = stage_explicit(&config, &folders, &core_a, Some(&source), choice.preloaded)
             .expect("staging archive member with preloaded bytes must succeed");
         assert_eq!(staged.key, key);
-        assert_eq!(staged.source, source);
+        assert_eq!(staged.locator.file(), Some(&source));
         let Launch::Libretro(hosted) = staged.launch else {
             panic!("expected Launch::Libretro");
         };
@@ -600,7 +601,7 @@ mod tests {
         let unextractable = stage_explicit(&config, &folders, &data_core, Some(&source), None)
             .err()
             .expect("non-preloaded archive member must not fall back to raw outer archive bytes");
-        assert_eq!(unextractable.source.as_ref(), &source);
+        assert_eq!(unextractable.locator.file(), Some(&source));
     }
 
     #[test]

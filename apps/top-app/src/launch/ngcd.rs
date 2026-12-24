@@ -18,7 +18,7 @@ use top_content::{
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
+use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, content_key};
 use top_session::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY,
     NGCD_SPEED_OPTION_KEY, NgcdOptions, NgcdSession, ProtectionMode, SPEED_QUALIFICATION_LABEL,
@@ -43,10 +43,9 @@ const PAGE: &str = "general";
 const MODEL: &str = "ngcd_model";
 const BIOS: &str = "ngcd_bios";
 const REGION: &str = "ngcd_region";
-const EMPTY_KEY: &str = "ngcd-player";
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key == EMPTY_KEY || key.starts_with("ngcd-disc-")
+    content_key::is_ngcd(key)
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -749,10 +748,7 @@ pub(crate) struct Probed {
 
 impl Probed {
     pub(crate) fn key(&self) -> String {
-        format!(
-            "ngcd-disc-{:x}",
-            sha2::digest::Output::<Sha256>::from(self.disc.fingerprint())
-        )
+        content_key::ngcd_disc(self.disc.fingerprint())
     }
 }
 
@@ -959,11 +955,12 @@ pub(crate) fn stage(
     mounted: Option<Choice>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    let key = mounted
-        .as_ref()
-        .map_or_else(|| EMPTY_KEY.into(), |choice| choice.probe.key());
+    let key = mounted.as_ref().map_or_else(
+        || content_key::NGCD_EMPTY.into(),
+        |choice| choice.probe.key(),
+    );
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -1025,7 +1022,7 @@ pub(crate) fn stage(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: board_status(&resolved, &drive, notes),

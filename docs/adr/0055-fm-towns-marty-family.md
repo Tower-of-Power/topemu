@@ -33,11 +33,18 @@ same input gives another result when the host picks another T.
 | --- | --- | --- |
 | `top-x86` | library | Flag arithmetic and 16-bit address forms of the 8086 family. |
 | `top-i386` | chip | The processor. |
-| `top-i8259`, `top-i8253`, `top-upd71071`, `top-i8251`, `top-mb8877`, `top-msm58321`, `top-mb87078` | chip | Interrupt controller, interval timer, DMA, serial interface, floppy controller, clock chip, electronic volume. |
+| `top-i8259`, `top-i8253`, `top-upd71071`, `top-i8251`, `top-mb8877`, `top-msm58321`, `top-mb87078` | chip | Interrupt controller, interval timer, DMA, serial interface (superseded, see the correction below), floppy controller, clock chip, electronic volume. |
 | `top-opn2`, `top-audio` | chip | FM chip; PCM channel logic, once it is split from the Mega CD's output stage (plan decision D13). |
 | `top-disc` | library | Disc images. |
 | `top-marty` | family | Board: clocks, maps, console timers, video, sprites, CD controller, drives, pads, firmware set, and the wiring between the chips. |
 | `top-machine-marty` | machine | The assembly: scheduling, state adapters, media, launch. Not started. |
+
+*Correction, 2026-12-24, accepted by the architecture guardian under the
+owner's delegation.* The console has no serial port. Ports `0A00h` to `0A0Bh`
+are open (quirk 88 of `top-marty`,
+[U-4759](../unknowns/U-4759-marty-serial-ports.md), #3972). The mentions of a
+serial interface in §1, §3, §4 and §8 are superseded: no machine uses
+`top-i8251`, and path `[11, 0, 0, 0]` stays unused.
 
 No chip names another chip. `top-marty` does not name `top-i386`: the machine
 connects the processor's `Bus` to the board.
@@ -103,17 +110,18 @@ cross the horizon.
 1. The machine tag is `MRTY`.
 2. The lock file is `schemas/marty.lock`. The first saved layout of the machine
    creates it, and its rows are append-only.
-3. Chunk tags of the board start with `MT`. `MTMM`, the memories, exists in
-   `top-marty`.
+3. Chunk tags of the board start with `MT`. The memories have no scalar chunk:
+   they are memory blocks.
 4. Two generic chips have a chunk of their own in `schemas/shared.lock`: `I386`,
    the processor with its prefetch queue and translation buffer, and `M878`, the
-   MB87078, which has that tag in its crate. No lock file on main has either tag.
+   MB87078, which has that tag in its crate.
    The other support chips are plain values inside the chunk of the board unit
    that holds them, as the two timer chips are in `ChannelTimers`. The FM chip
    keeps `OPN2` version 2, whose one row is in `schemas/md.lock`. The Marty adds
    no second row for it.
 5. The behaviour epoch starts at 1. The identity also carries timebase revision 1
-   (§2), tie revision 1 (§4) and the console model.
+   (§2) and tie revision 1 (§4). There is one console model, so no field names
+   it. A second model adds one.
 6. Append one video source, `SourceId::MartyVideo`, with the next free value at
    merge. Its samples are RGB888, because the 256-colour palette has eight bits
    for each component. §6 has the rule for the narrower formats. Sound needs no
@@ -122,24 +130,26 @@ cross the horizon.
 
 | Path | Unit |
 | --- | --- |
-| `[0, 0, 0, 0]` | Board: main and sprite memory, map switches, latches, pending reset, waiting non-maskable edge, bus owner |
-| `[1, 0, 0, 0]` | Processor, with the tick of its next step; the record of an open step (§5) is `[1, 1, 0, 0]` |
+| `[0, 0, 0, 0]` | Board: main and sprite memory, map switches, latches, pending reset, waiting non-maskable edge, bus owner, target of the last run |
+| `[1, 0, 0, 0]` | Processor; the tick of its next step and the record of an open step (§5) are `[1, 1, 0, 0]` |
 | `[2, 0, 0, 0]` | Both interrupt controllers |
 | `[3, 0, 0, 0]` | Console timers: both timer chips with their interrupt control, and the second interval timer |
 | `[4, 0, 0, 0]` | DMA controller |
 | `[5, 0, 0, 0]` | Video: field generator, display controller, palettes, video memory; the sprite engine is `[5, 1, 0, 0]` |
-| `[6, 0, 0, 0]` | Sound gates, mixer and converter FIFO; the FM chip is `[6, 1, 0, 0]`, the PCM chip with wave memory `[6, 2, 0, 0]`, volume chip n `[6, 3, n, 0]` |
-| `[7, 0, 0, 0]` | CD controller; the drive is `[7, 1, 0, 0]` |
-| `[8, 0, 0, 0]` | Floppy controller; the drive is `[8, 1, 0, 0]` |
-| `[9, p, 0, 0]` | Unit in pad port p (1 or 2) |
+| `[6, 0, 0, 0]` | Sound gates, mixer, converter FIFO and audio path; the FM chip is `[6, 1, 0, 0]`, the PCM chip with wave memory `[6, 2, 0, 0]`, volume chip n `[6, 3, n, 0]` |
+| `[7, 0, 0, 0]` | CD controller and drive; `[7, 1, 0, 0]` is for the disc |
+| `[8, 0, 0, 0]` | Floppy controller and drive; `[8, 1, 0, 0]` is for the disk |
+| `[9, 0, 0, 0]` | Output latch of the pad ports; the unit in port p (1 or 2) is `[9, p, 0, 0]` |
 | `[10, 0, 0, 0]` | Keyboard controller; the keyboard is `[10, 1, 0, 0]` |
-| `[11, 0, 0, 0]` | Serial interface; what is plugged in is `[11, 1, 0, 0]` |
+| `[11, 0, 0, 0]` | Serial interface; what is plugged in is `[11, 1, 0, 0]` (superseded, see the correction in §1) |
 | `[12, 0, 0, 0]` | IC card slot; the card is `[12, 1, 0, 0]` |
-| `[13, 0, 0, 0]` | Settings and backup memory; the clock chip is `[13, 1, 0, 0]` |
-| `[14, 0, 0, 0]` | Audio path |
+| `[13, 0, 0, 0]` | Settings and backup memory, as memory blocks; the clock chip is `[13, 1, 0, 0]` |
+| `[14, 0, 0, 0]` | Not used; the audio path is part of `[6, 0, 0, 0]` |
 
-The chunk `MTMM` holds the battery-backed memories today. They move to their own
-chunk before the first row is written.
+*Amended 2026-12-24 with the first rows of `schemas/marty.lock` (#4047).* Items 3
+to 5 and the table say what the machine saves. The text before had a chunk `MTMM`
+for the memories, separate paths for the two drives and for the audio path, and
+the console model in the identity. No state with that layout was ever written.
 
 ### 4. Order inside a step
 
@@ -172,11 +182,11 @@ for the end of a write.
    the bus.
 4. **Acknowledge.** The first cycle freezes the request. The second returns the
    vector and does the automatic end of interrupt, as the header of `top-i8259`
-   describes the two pulses. `Interrupts::acknowledge` does both at once today. It
-   is split in two, with the state between them saved, before the machine uses it.
+   describes the two pulses. The state between the two is saved.
 5. **Same tick.** Events are applied in this order: field generator, sprite
    engine, timers, FM and PCM chips, CD controller, floppy controller, keyboard
-   and serial interfaces, DMA, interrupt controllers, processor. A cause comes
+   and serial interfaces (the last superseded, see the correction in §1), DMA,
+   interrupt controllers, processor. A cause comes
    before the unit that collects it.
 6. **Halt.** The machine always calls the step at a boundary. If the answer is
    `Halted` or `Shutdown`, the devices run to the next event that can change what
@@ -308,7 +318,8 @@ Each of these is a later ticket of the plan, or no part of it:
 - the waits that the sprite engine, the display and refresh put on the processor.
   They come with MACH2, which raises the behaviour epoch if a state file has been
   published by then
-- mouse, keyboard, six-button pad, IC cards and serial devices
+- mouse, keyboard, six-button pad, IC cards and serial devices (the last
+  superseded, see the correction in §1)
 - the Car Marty and the memory expansion
 - a Play profile, which PERF1 decides
 - a free replacement for the firmware (U-4717)
@@ -388,8 +399,8 @@ Each of these is a later ticket of the plan, or no part of it:
 ## Unverified and open questions
 
 - **UNVERIFIED**: the machine is not written, so nothing in §§3 to 7 has been
-  built or run. This includes the scheduler and the repeated step.
-- **UNVERIFIED**: the capacity of the record in §5.
+  built or run, but for the repeated step of §5 on a test board. This includes
+  the scheduler.
 - **UNVERIFIED**: no firmware has run on this board.
 - Hardware questions: [U-4700](../unknowns/U-4700-marty-386-features-used.md),
   [U-4704](../unknowns/U-4704-marty-high-rate-modes-in-ntsc-field.md),

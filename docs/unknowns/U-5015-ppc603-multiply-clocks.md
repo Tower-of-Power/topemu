@@ -13,4 +13,4 @@ filed_from: "[PowerPC 603 instruction cost](../../crates/top-ppc/src/timing.rs)"
 - **Why it matters** — Timing of code dominated by multiplies.
 - **What the references say** — The 603e manual lists several values for each instruction (2 or 3 for `mulli`, 2 to 5 for `mullw` and `mulhw`, 2 to 6 for `mulhwu`; table 6-4) and does not give the rule that selects one.
 - **How it could be settled** — A timed loop on a 603 or 603e over operands of different sizes, or a cited source for the multiplier.
-- **Current implementation choice** — The cost table gives the shortest and the longest value. Nothing uses it yet.
+- **Current implementation choice** — The cost table gives the shortest and the longest value. `top-machine-pippin` charges the shortest.

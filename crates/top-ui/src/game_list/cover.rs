@@ -74,6 +74,7 @@ impl BoxAspect {
             | System::Nes
             | System::Fds
             | System::Snes
+            | System::VirtualBoy
             | System::Lynx
             | System::PcEngine
             | System::PcEngineCd
@@ -121,6 +122,7 @@ fn system_of(system: &str) -> Option<System> {
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
+        "Virtual Boy" | "Nintendo - Virtual Boy" => System::VirtualBoy,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
@@ -146,7 +148,7 @@ fn system_of(system: &str) -> Option<System> {
         "SG-1000" => System::Sg1000,
         "SC-3000" => System::Sc3000,
         name => {
-            return System::ROWS.into_iter().skip(1).find(|system| {
+            return System::ROWS.iter().copied().skip(1).find(|system| {
                 let info = system.info();
                 name == info.short || name == info.label
             });
@@ -501,6 +503,7 @@ mod tests {
             System::Nes,
             System::Fds,
             System::Snes,
+            System::VirtualBoy,
             System::Lynx,
             System::PcEngine,
             System::PcEngineCd,
@@ -611,7 +614,7 @@ mod tests {
     /// every system's field is at least 4.5:1.
     #[test]
     fn generated_title_meets_aa_on_every_system_field() {
-        for system in System::ROWS {
+        for &system in System::ROWS {
             let design = Design::new(system.info().color, "Any title");
             let ratio = crate::theme::contrast(DARK.strong, design.top);
             assert!(ratio >= 4.5, "{system:?}: {ratio:.2}");

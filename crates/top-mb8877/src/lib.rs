@@ -287,7 +287,7 @@ impl Command {
 }
 
 /// Drive signals normalized to their asserted state, including active-low pins.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent drive input pins"
@@ -307,6 +307,19 @@ pub struct DriveInputs {
     pub double_density: bool,
     /// The drive asserts write fault while the controller is writing.
     pub write_fault: bool,
+}
+
+impl DriveInputs {
+    /// No input is asserted.
+    pub const NONE: Self = Self {
+        ready: false,
+        index: false,
+        track_zero: false,
+        write_protect: false,
+        head_engaged: false,
+        double_density: false,
+        write_fault: false,
+    };
 }
 
 pod_struct!(DriveInputs {

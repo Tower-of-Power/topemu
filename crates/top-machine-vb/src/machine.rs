@@ -7,10 +7,14 @@ use top_cart::vb::Pak;
 use top_v810::{Bus, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
 use top_vb::pad::button;
-use top_vip::Column;
+use top_vip::{Column, LEFT_END, RIGHT_END};
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
 
-use crate::{bus::Parts, state::Parameters};
+use crate::{
+    bus::Parts,
+    output::{Eye, Picture, Sound},
+    state::Parameters,
+};
 
 /// The board's answer to the processor's configuration queries: a 16-bit
 /// data bus in every space, and the instruction cache available.
@@ -26,16 +30,18 @@ impl Bus for Wiring {
 /// Where a machine puts what the chips produce.
 pub trait Output {
     /// The display shows one column of one eye.
-    fn column(&mut self, column: &Column);
+    fn column(&mut self, _column: &Column) {}
+    /// The window of one eye ends (behaviour 8). A frame that is not shown
+    /// has both eyes too, and they are dark.
+    fn eye(&mut self, _eye: &Eye<'_>) {}
     /// The sound chip finished a native sample, left and right.
-    fn sample(&mut self, sides: [u16; 2]);
+    fn sample(&mut self, _sides: [u16; 2]) {}
+    /// A frame of 48 kHz sound ends (behaviour 9).
+    fn frame(&mut self, _index: u64, _frame: [i16; 2]) {}
 }
 
 /// Drops everything.
-impl Output for () {
-    fn column(&mut self, _column: &Column) {}
-    fn sample(&mut self, _sides: [u16; 2]) {}
-}
+impl Output for () {}
 
 /// One console with a game pak inserted.
 pub struct Machine {
@@ -47,6 +53,8 @@ pub struct Machine {
     /// The pad word of the buttons held now (`top_vb::pad::button`), without
     /// the signature bit.
     pub(crate) held: u16,
+    pub(crate) picture: Picture,
+    pub(crate) sound: Sound,
 }
 
 impl Machine {
@@ -60,6 +68,8 @@ impl Machine {
             parts: Parts::new(pak),
             clock: 0,
             held: 0,
+            picture: Picture::new(),
+            sound: Sound::COLD,
         }
     }
 
@@ -85,6 +95,12 @@ impl Machine {
     #[must_use]
     pub const fn clock(&self) -> u64 {
         self.clock
+    }
+
+    /// The buttons held now, without the signature bit.
+    #[must_use]
+    pub const fn buttons(&self) -> u16 {
+        self.held
     }
 
     /// Set the buttons held from now on. The pad drives the signature bit
@@ -152,11 +168,27 @@ impl Machine {
 
     /// Advance every part by one processor clock.
     fn tick(&mut self, output: &mut impl Output) {
+        if let Some((index, frame)) = self.sound.advance(self.clock) {
+            output.frame(index, frame);
+        }
         self.clock += 1;
         self.parts.board.advance(1, self.held);
         if self.clock % u64::from(CPU_CLOCKS_PER_CLOCK) == 0 {
-            self.parts.vsu.run(1, |sides| output.sample(sides));
+            self.parts.vsu.run(1, |sides| {
+                self.sound.set(sides);
+                output.sample(sides);
+            });
         }
-        self.parts.vip.run(1, |column| output.column(column));
+        self.parts.vip.run(1, |column| {
+            self.picture.store(column);
+            output.column(column);
+        });
+        let right = match self.parts.vip.state().phase {
+            LEFT_END => false,
+            RIGHT_END => true,
+            _ => return,
+        };
+        output.eye(&Eye::new(self.clock, right, &self.picture));
+        self.picture.clear();
     }
 }

@@ -10,10 +10,13 @@ mod config_edits;
 mod continue_flow;
 mod controls;
 mod data_folders;
+mod declared_controls;
 mod diagnostics;
 mod disc;
 mod ereader;
 mod events;
+#[cfg(test)]
+mod family_tables_tests;
 mod fonts;
 mod game_runtime;
 mod game_switch;
@@ -702,7 +705,7 @@ struct Running {
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
     sc_capture: bool,
-    source: top_content::Source,
+    locator: top_content::Locator,
     cd: Option<disc::Mounted>,
     mdplus: Option<mdplus::Mounted>,
     xband: Option<crate::launch::xband::Mounted>,
@@ -918,6 +921,15 @@ struct Desktop<I = SdlInput> {
     controls_lit: Vec<input::Control>,
     /// The last capture moved a control away from another row.
     controls_conflict: Option<controls::PendingConflict>,
+    /// The Controls page of a system that declares its ports: the peripheral
+    /// in place of a port's own device, and the sticks while a row waits.
+    declared_choice: Option<declared_controls::Choice>,
+    move_watch: Option<input::edit::MoveWatch>,
+    /// The families that declare their ports.
+    families: &'static [(
+        top_content::Family,
+        &'static dyn top_runtime::family::FamilyRuntime,
+    )],
     /// The settings window's schema: the session's and the desktop's rows.
     options: DesktopOptions,
     /// The preset in effect (Q88).
@@ -1230,6 +1242,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
             controls_conflict: None,
+            declared_choice: None,
+            move_watch: None,
+            families: top_runtime::family::FAMILIES,
             options,
             shader: None,
             shader_off: None,
@@ -1899,12 +1914,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .game
                 .as_ref()
                 .filter(|game| game.family == top_content::Family::GameGear && !game.linked)
-                .map(|game| GgInsert {
-                    source: game.source.clone(),
-                    patch: game
-                        .patched
-                        .clone()
-                        .map(|bytes| (game.title.clone(), bytes)),
+                .and_then(|game| {
+                    Some(GgInsert {
+                        source: game.locator.file()?.clone(),
+                        patch: game
+                            .patched
+                            .clone()
+                            .map(|bytes| (game.title.clone(), bytes)),
+                    })
                 }),
         };
     }

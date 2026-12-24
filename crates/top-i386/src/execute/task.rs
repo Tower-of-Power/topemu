@@ -397,9 +397,9 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
         let unusable = |selector| Segment {
             selector,
-            ..Segment::default()
+            ..Segment::EMPTY
         };
-        r.seg = [Segment::default(); 6];
+        r.seg = [Segment::EMPTY; 6];
         for (segment, value) in r.seg.iter_mut().zip(&values[SEGMENTS..new.local()]) {
             *segment = unusable(*value as u16);
         }

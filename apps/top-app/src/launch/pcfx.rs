@@ -36,7 +36,9 @@ use top_host_api::{
     EnhancementClass, MediaControl as _, OptionCategory, OptionDef, OptionValue, PortSet as _,
 };
 use top_i18n::t;
-use top_runtime::{Clock, PcfxLaunch, Runtime, RuntimeOptions, config::Config, mdcd::CdToc};
+use top_runtime::{
+    Clock, PcfxLaunch, Runtime, RuntimeOptions, config::Config, content_key, mdcd::CdToc,
+};
 use top_session::{
     PCFX_FXBMP_KEY, PCFX_MOUSE, PCFX_PAD, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoot,
     PcfxProfile, PcfxSaveStore, pcfx_backup_filename,
@@ -74,7 +76,7 @@ const DEVICES: [(&str, &str, u32); 3] = [
 ];
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("pcfx-disc-") || key.starts_with("pcfx-exe-") || key == "pcfx-empty"
+    content_key::is_pcfx(key)
 }
 
 /// Whether `path` is a `HuEXE` program. `.ex` is also the extension of Elixir
@@ -95,7 +97,7 @@ pub(crate) fn is_huexe(path: &Path) -> bool {
 
 /// The settings key of a program with these bytes.
 fn program_key(image: &[u8]) -> String {
-    format!("pcfx-exe-{:x}", Sha256::digest(image))
+    content_key::pcfx_program(image)
 }
 
 /// # Errors
@@ -105,10 +107,7 @@ pub(crate) fn huexe_key(path: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
-    format!(
-        "pcfx-disc-{:x}",
-        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
-    )
+    content_key::pcfx_disc(disc.fingerprint())
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -530,7 +529,7 @@ pub(crate) fn stage(
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
     let key = mounted.as_ref().map_or_else(
-        || "pcfx-empty".into(),
+        || content_key::PCFX_EMPTY.into(),
         |choice| disc_key(&choice.probe.disc),
     );
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
@@ -651,7 +650,7 @@ fn staged(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {

@@ -1,0 +1,59 @@
+family gba "Game Boy Advance" frame-cut=1
+picker gba "Game Boy Advance"
+firmware gba-bios 16384
+layout gba_bindings game_gba_bindings ports=1
+default gba_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default gba_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default gba_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default gba_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default gba_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default gba_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default gba_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default gba_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default gba_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default gba_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default gba_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default gba_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default gba_bindings 12 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default gba_bindings 13 {"control":{"Key":21},"port":"One","button":"Select"}
+default gba_bindings 14 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default gba_bindings 15 {"control":{"Key":40},"port":"One","button":"Start"}
+default gba_bindings 16 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default gba_bindings 17 {"control":{"Key":20},"port":"One","button":"L"}
+default gba_bindings 18 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default gba_bindings 19 {"control":{"Key":26},"port":"One","button":"R"}
+mark gba 32768 4:24ffae51699a
+detect game.gba auto - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Extension
+detect game.gba auto - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Extension conflict
+detect game.gba auto gba | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Extension
+detect game.gba auto gba | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Extension conflict
+detect game.gba gba - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Explicit
+detect game.gba gba - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Explicit conflict
+detect game.gba gba gba | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Explicit
+detect game.gba gba gba | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Explicit conflict
+detect game.agb auto - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Extension
+detect game.agb auto - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Extension conflict
+detect game.mb auto - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Extension
+detect game.mb auto - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Extension conflict
+detect game.bin auto gba | plain varied small tmr jag jag-program | gba Declaration
+detect game.bin auto gba | md vectors | refused Ambiguous { first: GameBoyAdvance, second: MegaDrive }
+detect game.bin auto gba | 32x | 32x Header
+detect game.bin auto gba | sms | refused Ambiguous { first: GameBoyAdvance, second: MasterSystem }
+detect game.bin auto gba | gg | refused Ambiguous { first: GameBoyAdvance, second: GameGear }
+detect game.bin auto gba | gb | refused Ambiguous { first: GameBoyAdvance, second: GameBoy }
+detect game.bin auto gba | gbc | refused Ambiguous { first: GameBoyAdvance, second: GameBoyColor }
+detect game.bin auto gba | nes unif | refused Ambiguous { first: GameBoyAdvance, second: Nes }
+detect game.bin auto gba | fds quick-disk | refused Ambiguous { first: GameBoyAdvance, second: Fds }
+detect game.bin auto gba | lynx bll | lynx Header conflict
+detect game.bin auto gba | a78 | a78 Header conflict
+detect game.bin auto gba | cart-a52 | refused Ambiguous { first: Atari5200, second: GameBoyAdvance }
+detect game.bin auto gba | cart-a8 | refused Ambiguous { first: Atari8Bit, second: GameBoyAdvance }
+detect game.bin auto gba | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto gba | ngp | ngp Header
+detect game.bin auto gba | ngpc | ngpc Header
+detect game.bin auto gba | gamecom | gamecom Header conflict
+detect game.bin auto gba | zip | refused Foreign(Archive("ZIP"))
+detect game.bin gba - | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Explicit
+detect game.bin gba - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Explicit conflict
+detect game.bin gba gba | plain varied small vectors tmr cart-a52 cart-a8 gba jag jag-program zip | gba Explicit
+detect game.bin gba gba | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 ngp ngpc gamecom | gba Explicit conflict
