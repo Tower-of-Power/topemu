@@ -198,6 +198,8 @@ living-room-quick-states = すべてのステートセーブ
 living-room-quick-rewind = 巻き戻し
 # Context: Living-room quick menu action: restart the game, like the console's reset button. Room: ~24 characters.
 living-room-quick-reset = リセット
+# Context: Living-room quick menu action: shows the switches and knobs on the case of the emulated console. Room: ~24 characters.
+living-room-quick-console-panel = 本体のスイッチ
 # Context: Living-room quick menu action and panel title: which controller each player uses. Room: ~24 characters.
 living-room-quick-controllers = コントローラー
 # Context: Living-room quick menu action and panel title: picture options that change while playing. Room: ~24 characters.

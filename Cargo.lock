@@ -4053,6 +4053,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-cd32"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-aga",
+ "top-akiko",
+ "top-bus",
+ "top-cd32",
+ "top-cia8520",
+ "top-core",
+ "top-m68020",
+ "top-paula",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
@@ -4116,6 +4133,7 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-dc",
+ "top-disc",
  "top-gdrom",
  "top-holly",
  "top-maple",
@@ -4228,6 +4246,7 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-cuda",
+ "top-disc",
  "top-mesh",
  "top-pippin",
  "top-ppc",
@@ -4262,8 +4281,10 @@ dependencies = [
 name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-bus",
  "top-cdblock",
+ "top-core",
  "top-m68000",
  "top-saturn",
  "top-scsp",
@@ -4316,6 +4337,8 @@ version = "0.1.0"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-state",
  "top-time",
@@ -4594,6 +4617,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4941,6 +4965,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
  "sha1",
  "sha2 0.10.9",
  "top-cheats",
@@ -5152,6 +5177,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-cd32",
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
@@ -5164,10 +5190,12 @@ dependencies = [
  "top-machine-odyssey2",
  "top-machine-pippin",
  "top-machine-psx",
+ "top-machine-saturn",
  "top-machine-tdo",
  "top-machine-vb",
  "top-machine-wswan",
  "top-state",
+ "top-time",
 ]
 
 [[package]]

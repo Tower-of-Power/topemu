@@ -6,7 +6,7 @@
 //!    only digest is the one of the picture.
 //! 2. The console has no reset switch. RESET on a player unit is a control of
 //!    that unit. The power switch leaves every knob where it is.
-//! 3. The rifle is not a declared device yet, so a session refuses it.
+//! 3. The rifle is part of the start (`Config::rifle`) and a device of port 2.
 //! 4. The board run and the vertical profile are options that need a new start.
 //!    The card is content and not an option (ADR-0066 §3.1).
 
@@ -45,7 +45,7 @@ mod signals;
 mod tests;
 mod timeline;
 
-pub use controls::{CONSOLE_CONTROLS, PLAYER_CONTROLS, PLAYER_UNIT};
+pub use controls::{CONSOLE_CONTROLS, PLAYER_CONTROLS, PLAYER_UNIT, RIFLE_CONTROLS, RIFLE_UNIT};
 pub use options::{
     ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_option_schema, odyssey_run_key, odyssey_select,
 };
@@ -67,14 +67,6 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-/// Why a session could not start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OdysseyBootError {
-    /// The rifle has no declared controls yet, so nothing could fire it.
-    Rifle,
-    PowerOn(PowerOnError),
-}
-
 /// A running console.
 pub struct OdysseySession {
     system: System<Odyssey>,
@@ -90,7 +82,7 @@ pub struct OdysseySession {
     step: Option<Step>,
     next_rule: top_host_api::RuleId,
     history: History,
-    devices: Vec<PortDevice>,
+    devices: [Vec<PortDevice>; 3],
     options: Vec<OptionDef>,
     info: CoreInfo,
 }
@@ -99,12 +91,9 @@ impl OdysseySession {
     /// Power the console on.
     ///
     /// # Errors
-    /// Refuses the rifle, and a board run without parameters.
-    pub fn boot(config: Config, instance: NonZeroU64) -> Result<Self, OdysseyBootError> {
-        if config.rifle {
-            return Err(OdysseyBootError::Rifle);
-        }
-        let system = Odyssey::power_on(config, instance).map_err(OdysseyBootError::PowerOn)?;
+    /// Refuses a board run without parameters.
+    pub fn boot(config: Config, instance: NonZeroU64) -> Result<Self, PowerOnError> {
+        let system = Odyssey::power_on(config, instance)?;
         Ok(Self {
             recovery: Box::new(system.slot()),
             history: History::new(system.state_scratch()),
@@ -285,11 +274,7 @@ impl OdysseySession {
         let config = *self.system.machine().launch();
         let mut system =
             Odyssey::power_on(config, self.instance).map_err(|_| EventError::Refused)?;
-        for path in controls::PATHS {
-            if let Some(input) = self.device_state(path) {
-                controls::apply(&mut system, path, &input)?;
-            }
-        }
+        self.carry_controls(&mut system)?;
         *self.recovery = system.slot();
         self.system = system;
         self.history.clear();

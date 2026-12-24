@@ -19,14 +19,23 @@ pub const FIELD_ROWS: usize = 280;
 /// Most pixel codes of one field.
 pub const FIELD_CODES: usize = FIELD_ROWS * LINE_PIXELS;
 
+/// The two events that ADR-0054 §5 wants to hear about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Report {
+    /// [`Sink::mmu_fault`].
+    MmuFault { address: u32 },
+    /// [`Sink::refused_rerun`].
+    RefusedRerun { pc: u32, special: u16 },
+}
+
 /// Turns the lines of a run into spans for the host, passes its sound on, and
-/// reports refused accesses to `fault` as their tick and address.
-pub struct Output<'a, S: FrameSink, F: FnMut(u64, u32)> {
+/// gives `fault` every [`Report`] with its tick.
+pub struct Output<'a, S: FrameSink, F: FnMut(u64, Report)> {
     pub frame: &'a mut S,
     pub fault: F,
 }
 
-impl<S: FrameSink, F: FnMut(u64, u32)> Sink for Output<'_, S, F> {
+impl<S: FrameSink, F: FnMut(u64, Report)> Sink for Output<'_, S, F> {
     fn line(&mut self, line: &ScanLine<'_>) {
         let Line::Active(row) = line.line else {
             return;
@@ -51,7 +60,11 @@ impl<S: FrameSink, F: FnMut(u64, u32)> Sink for Output<'_, S, F> {
     }
 
     fn mmu_fault(&mut self, tick: u64, address: u32) {
-        (self.fault)(tick, address);
+        (self.fault)(tick, Report::MmuFault { address });
+    }
+
+    fn refused_rerun(&mut self, tick: u64, pc: u32, special: u16) {
+        (self.fault)(tick, Report::RefusedRerun { pc, special });
     }
 
     fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {

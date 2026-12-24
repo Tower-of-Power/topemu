@@ -1007,7 +1007,31 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
     }
 }
 
+/// The rows of one system, without a player's settings.
+#[cfg(test)]
 pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) -> BiosPage {
+    filtered(full, |key| bios_row_belongs_to(system, key))
+}
+
+/// The page as the player sees it, of one system or of all. The ROMs of an
+/// optional module are left out while no game has the module.
+pub(crate) fn shown_page(
+    full: &BiosPage,
+    system: Option<top_ui::game_list::System>,
+    config: &Config,
+) -> BiosPage {
+    let voice = crate::launch::odyssey2::voice_in_use(config);
+    let voice_slot = |key: &str| {
+        top_content::firmware::odyssey2::VOICE_SLOTS
+            .iter()
+            .any(|slot| slot.key() == key)
+    };
+    filtered(full, |key| {
+        system.is_none_or(|system| bios_row_belongs_to(system, key)) && (voice || !voice_slot(key))
+    })
+}
+
+fn filtered(full: &BiosPage, keep: impl Fn(&str) -> bool) -> BiosPage {
     BiosPage {
         folder: full.folder.clone(),
         folder_overridden: full.folder_overridden,
@@ -1015,7 +1039,7 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
         rows: full
             .rows
             .iter()
-            .filter(|row| bios_row_belongs_to(system, row.key))
+            .filter(|row| keep(row.key))
             .map(|row| BiosRow {
                 key: row.key,
                 label: row.label,
@@ -1030,7 +1054,7 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
         images: full
             .images
             .iter()
-            .filter(|images| bios_row_belongs_to(system, images.slot))
+            .filter(|images| keep(images.slot))
             .cloned()
             .collect(),
     }
@@ -1086,6 +1110,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::Odyssey2Characters => (
             "Odyssey² / Videopac character ROM",
             "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
+        ),
+        Slot::VoiceInternal => (
+            "The Voice speech processor ROM",
+            "Needed while The Voice is plugged into the Odyssey²: 2,048 bytes inside its speech processor.",
+        ),
+        Slot::VoiceSpeech => (
+            "The Voice speech ROM",
+            "Needed while The Voice is plugged into the Odyssey²: its 16,384 bytes of speech data.",
         ),
         Slot::IntvExec => (
             "Intellivision Executive ROM",

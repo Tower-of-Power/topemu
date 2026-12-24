@@ -604,6 +604,14 @@ impl Panel<'_> {
         // A title of the build has no size.
         let shown = &facts[usize::from(game.details.built_in)..];
         details_grid(ui, self.id.with("details grid"), shown);
+        if let Some(contents) = &game.details.box_contents {
+            ui.add_space(space::MD);
+            ui.label(text::label(t!("library-details-box")));
+            for line in contents.lines() {
+                ui.add_space(space::XS);
+                ui.add(egui::Label::new(text::help(line)).wrap());
+            }
+        }
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version

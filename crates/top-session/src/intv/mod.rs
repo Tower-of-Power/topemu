@@ -35,6 +35,7 @@ use crate::{
 mod debug;
 mod input;
 mod keys;
+mod stic_view;
 #[cfg(test)]
 mod tests;
 

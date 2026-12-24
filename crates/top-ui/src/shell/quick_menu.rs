@@ -4,9 +4,9 @@
 //! # Overview
 //!
 //! A pad-first list of what the player can do without leaving the game:
-//! Resume, Save state, Load state, Rewind, Reset, Keypad, Controls, Settings
-//! and Back to library, in that order. Keypad is listed only for a console
-//! that has one (the Atari 5200). The host owns the menu: it opens it,
+//! Resume, Save state, Load state, Rewind, Reset, Keypad, Console, Controls,
+//! Settings and Back to library, in that order. Keypad and Console are listed
+//! only for a machine with keys, or with switches and knobs that stay. The host owns the menu: it opens it,
 //! pauses the session for it and says when the pause is acknowledged
 //! ([`QuickMenuModel::ready`]). This widget only draws the list and reports
 //! the item the player chose. The desktop shell and the living room (D3)
@@ -53,6 +53,8 @@ pub enum QuickMenuItem {
     Rewind,
     Reset,
     Keypad,
+    /// The switches and knobs of the console.
+    Console,
     Controls,
     Settings,
     BackToLibrary,
@@ -60,13 +62,14 @@ pub enum QuickMenuItem {
 
 impl QuickMenuItem {
     /// Every item, in the order the menu lists them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Resume,
         Self::SaveState,
         Self::LoadState,
         Self::Rewind,
         Self::Reset,
         Self::Keypad,
+        Self::Console,
         Self::Controls,
         Self::Settings,
         Self::BackToLibrary,
@@ -82,6 +85,7 @@ impl QuickMenuItem {
             Self::Rewind => "shell-menu-rewind",
             Self::Reset => "shell-quick-menu-reset",
             Self::Keypad => "shell-menu-keypad",
+            Self::Console => "shell-menu-console-panel",
             Self::Controls => "shell-menu-controls",
             Self::Settings => "shell-quick-menu-settings",
             Self::BackToLibrary => "shell-menu-back-to-library",
@@ -94,6 +98,12 @@ impl QuickMenuItem {
         t!(self.message_id())
     }
 
+    /// Listed only for a machine that has it.
+    #[must_use]
+    pub const fn optional(self) -> bool {
+        matches!(self, Self::Keypad | Self::Console)
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Resume => 0,
@@ -102,9 +112,10 @@ impl QuickMenuItem {
             Self::Rewind => 3,
             Self::Reset => 4,
             Self::Keypad => 5,
-            Self::Controls => 6,
-            Self::Settings => 7,
-            Self::BackToLibrary => 8,
+            Self::Console => 6,
+            Self::Controls => 7,
+            Self::Settings => 8,
+            Self::BackToLibrary => 9,
         }
     }
 }
@@ -228,8 +239,7 @@ impl QuickMenu {
             let mut responses = Vec::with_capacity(QuickMenuItem::ALL.len());
             for item in QuickMenuItem::ALL {
                 let index = item.index();
-                // A console without a keypad does not list it.
-                if item == QuickMenuItem::Keypad && !enabled[index] {
+                if item.optional() && !enabled[index] {
                     continue;
                 }
                 let selected = index == self.selected;
@@ -395,7 +405,7 @@ mod tests {
             assert_eq!(item.index(), position, "{item:?}");
         }
         assert_eq!(QuickMenuItem::ALL[0], QuickMenuItem::Resume);
-        assert_eq!(QuickMenuItem::ALL[8], QuickMenuItem::BackToLibrary);
+        assert_eq!(QuickMenuItem::ALL[9], QuickMenuItem::BackToLibrary);
     }
 
     #[test]

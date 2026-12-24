@@ -61,14 +61,15 @@
 //!    the effective-address time. The MC68000 reads first.
 //! 4. **`Bcc`.** Same time taken or not taken.
 //! 5. **Totals only.** The datasheet gives clocks per instruction, not the
-//!    position of each bus cycle inside them ([U-4601]). The engine issues
-//!    the accesses in documented order and accounts the total.
+//!    position of each bus cycle inside them ([U-4601]). The header of the
+//!    profile in `top-m68000` says where its clocks fall.
 //! 6. **Table irregularities.** `DIVS` is given as a maximum only, one
 //!    `MOVE` entry breaks the pattern of its row, and the bus error exception
 //!    time is not listed ([U-4603]).
-//! 7. **Full tables.** Only the rule and the entries above are held as
-//!    constants today. The per-instruction table is transcribed from
-//!    \[1] pages 31–38 with the timing ticket.
+//! 7. **Full tables.** The constants here are a selection. The transcription of
+//!    \[1] pages 31–38 is `docs/specs/cdi/scc68070-clocks.tsv`, from which the
+//!    profile `Cpu<Scc68070>` in `top-m68000` takes its times. A test compares
+//!    the constants with it.
 //!
 //! # Known unknowns
 //!

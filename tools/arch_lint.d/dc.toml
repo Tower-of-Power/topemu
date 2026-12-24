@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+[render_jobs]
+"crates/top-machine-dc/src/console.rs" = "divides the tiles of a render into jobs"
+"crates/top-machine-dc/src/machine.rs" = "takes the executor from the caller of a run to the render"
+"crates/top-machine-dc/src/run.rs" = "gives the machine the executor of the policy"

@@ -421,6 +421,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 system: Some(system.info().label.into()),
                 details: top_ui::game_list::CartridgeDetails {
                     built_in: true,
+                    box_contents: entry.box_contents.map(|id| locale.t(id)),
                     ..Default::default()
                 },
                 sha1: None,

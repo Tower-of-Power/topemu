@@ -104,6 +104,8 @@
 //!     zero with empty memories. What is plugged in stays with its contents,
 //!     the lid and the disc stay as they are, and held buttons stay held.
 //!
+//! Debugger events and stops: [`debug`].
+//!
 //! # What is not written yet
 //!
 //! - Everything for the parallel port. A digital pad fits in either connector
@@ -140,6 +142,7 @@ extern crate alloc;
 
 mod beam;
 pub mod board;
+pub mod debug;
 mod machine;
 mod output;
 mod run;
@@ -157,8 +160,10 @@ pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
+pub use top_gte::Gte;
 pub use top_psx::{
-    Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, firmware, pad::button,
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, firmware,
+    irq::Source as InterruptSource, pad::button,
 };
 
 /// Machine tag in saved states (ADR-0053 §3).
