@@ -42,9 +42,11 @@ use top_bus::{CycleReq, Size};
 use top_state::{MemBlock, pod_struct};
 use top_time::Epoch;
 
+pub use crate::rf5c::WAVE_BYTES;
+use crate::rf5c::{ADDRESS_MASK, Channel, Model, Voices};
+
 pub const CONTRACT_VERSION: &str = "pcm-g-v1";
 pub const FRAME_EDGES: u64 = 1536;
-pub const WAVE_BYTES: usize = 0x10000;
 
 /// Convert the 50 MHz CD oscillator to the host MD domain at power-on.
 #[must_use]
@@ -61,28 +63,14 @@ pub const fn epoch(pal: bool, phase: u64) -> Option<Epoch> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcmWave;
 
-const ADDRESS_MASK: u32 = (1 << 27) - 1;
-
-#[derive(Clone, Copy)]
-struct Channel {
-    env: u8,
-    pan: u8,
-    fd: u16,
-    ls: u16,
-    st: u8,
-    addr: u32,
-}
-pod_struct!(Channel {1=>env:u8,2=>pan:u8,3=>fd:u16,4=>ls:u16,5=>st:u8,6=>addr:u32});
-impl Channel {
-    const POWER: Self = Self {
-        env: 0,
-        pan: 255,
-        fd: 0,
-        ls: 0,
-        st: 0,
-        addr: 0,
-    };
-}
+const POWER_CHANNEL: Channel = Channel {
+    env: 0,
+    pan: 255,
+    fd: 0,
+    ls: 0,
+    st: 0,
+    addr: 0,
+};
 
 #[derive(Clone, Copy)]
 pub struct Pcm {
@@ -97,9 +85,13 @@ pub struct Pcm {
     last_register: Option<u64>,
 }
 pod_struct!(Pcm {1=>channels:[Channel;8],2=>on:bool,3=>bank:u8,4=>selected:u8,5=>off:u8,6=>held:[i16;2],7=>next:u64,8=>last_wave:Option<u64>,9=>last_register:Option<u64>});
+impl Model for Pcm {
+    const JUMP_STEPS: bool = false;
+    const STOP_REWINDS: bool = false;
+}
 impl Pcm {
     pub const POWER: Self = Self {
-        channels: [Channel::POWER; 8],
+        channels: [POWER_CHANNEL; 8],
         on: false,
         bank: 0,
         selected: 0,
@@ -109,6 +101,16 @@ impl Pcm {
         last_wave: None,
         last_register: None,
     };
+
+    fn voices(&mut self) -> Voices<'_> {
+        Voices {
+            channels: &mut self.channels,
+            on: &mut self.on,
+            bank: &mut self.bank,
+            selected: &mut self.selected,
+            off: &mut self.off,
+        }
+    }
 
     #[must_use]
     pub fn quiescent(&self) -> bool {
@@ -127,30 +129,19 @@ impl Pcm {
     /// Panics if the wave block does not cover the current address.
     pub fn frame_selected(&mut self, wave: &MemBlock, mask: u8) -> u8 {
         let mut sum = [0i32; 2];
-        let mut fetches = 0;
-        if self.on {
-            for (n, c) in self.channels.iter_mut().enumerate() {
-                if self.off & (1 << n) != 0 {
-                    continue;
-                }
-                let mut b = wave.bytes()[usize::try_from(c.addr >> 11).unwrap()];
-                fetches += 1;
-                if b == 255 {
-                    c.addr = u32::from(c.ls) << 11;
-                    b = wave.bytes()[usize::from(c.ls)];
-                    fetches += 1;
-                } else {
-                    c.addr = (c.addr + u32::from(c.fd)) & ADDRESS_MASK;
-                }
-                if b == 255 || mask & (1 << n) == 0 {
-                    continue;
-                }
-                let magnitude = i32::from(b & 127);
-                let value = if b & 128 != 0 { magnitude } else { -magnitude };
-                sum[0] += (value * i32::from(c.env) * i32::from(c.pan & 15)) >> 5;
-                sum[1] += (value * i32::from(c.env) * i32::from(c.pan >> 4)) >> 5;
+        let fetches = self.voices().frame::<Self>(wave.bytes(), |n, c, sample| {
+            if mask & (1 << n) == 0 {
+                return;
             }
-        }
+            let magnitude = i32::from(sample & 127);
+            let value = if sample & 128 != 0 {
+                magnitude
+            } else {
+                -magnitude
+            };
+            sum[0] += (value * i32::from(c.env) * i32::from(c.pan & 15)) >> 5;
+            sum[1] += (value * i32::from(c.env) * i32::from(c.pan >> 4)) >> 5;
+        });
         self.held =
             sum.map(|v| i16::try_from(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap());
         self.next += FRAME_EDGES;
@@ -236,38 +227,7 @@ impl Pcm {
 
     /// Write one chip register at the supplied CD edge, in the playable profile.
     pub fn write_register(&mut self, a: usize, b: u8, edge: u64) {
-        let c = &mut self.channels[usize::from(self.selected)];
-        match a {
-            0 => c.env = b,
-            1 => c.pan = b,
-            2 => c.fd = (c.fd & 0xff00) | u16::from(b),
-            3 => c.fd = (c.fd & 0x00ff) | (u16::from(b) << 8),
-            4 => c.ls = (c.ls & 0xff00) | u16::from(b),
-            5 => c.ls = (c.ls & 0x00ff) | (u16::from(b) << 8),
-            6 => {
-                c.st = b;
-                if self.off & (1 << self.selected) != 0 {
-                    c.addr = u32::from(b) << 19;
-                }
-            }
-            7 => {
-                self.on = b & 128 != 0;
-                if b & 64 != 0 {
-                    self.selected = b & 7;
-                } else {
-                    self.bank = b & 15;
-                }
-            }
-            8 => {
-                self.off = b;
-                for (n, c) in self.channels.iter_mut().enumerate() {
-                    if b & (1 << n) != 0 {
-                        c.addr = u32::from(c.st) << 19;
-                    }
-                }
-            }
-            _ => {}
-        }
+        self.voices().write_register::<Self>(a, b);
         if a <= 8 {
             self.last_register = Some(edge);
         }
