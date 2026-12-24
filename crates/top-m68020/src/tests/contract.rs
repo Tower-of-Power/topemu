@@ -448,3 +448,44 @@ fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
     let _ = cpu.run(1);
     assert!(cpu.bus.transfer.is_some());
 }
+
+#[test]
+fn reset_reads_the_stack_pointer_and_the_program_counter() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.d[0] = 0x1111_1111;
+    cpu.begin_reset();
+    assert_eq!(cpu.registers.sr, 0x2700);
+    assert_eq!(cpu.registers.d[0], 0x1111_1111);
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_SSP);
+    run_until_waiting(&mut cpu);
+    let first = cpu.waiting_transfer().unwrap();
+    assert_eq!(first.driven_address(), 0);
+    assert_eq!(first.function_code, FC_SUPERVISOR_PROGRAM);
+    assert!(!first.write);
+    cpu.complete_waiting_transfer(0x0000_2000, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.a[7], 0x0000_2000);
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_PC);
+    run_until_waiting(&mut cpu);
+    let second = cpu.waiting_transfer().unwrap();
+    assert_eq!(second.driven_address(), 4);
+    cpu.complete_waiting_transfer(0x0000_0400, crate::bus::Port::Long);
+    assert_eq!(cpu.registers.pc, 0x0000_0400);
+    assert_eq!(cpu.pending.reset_step, crate::pending::RESET_IDLE);
+    run_until_waiting(&mut cpu);
+    let fetch = cpu.waiting_transfer().unwrap();
+    assert_eq!(fetch.driven_address(), 0x0000_0400);
+    assert_eq!(fetch.purpose, crate::bus::PURPOSE_PREFETCH);
+}
+
+#[test]
+fn a_cut_between_the_reset_vector_reads_resumes_the_second_read() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.begin_reset();
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x0000_2000, crate::bus::Port::Long);
+    let mut resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending.reset_step, crate::pending::RESET_PC);
+    assert_eq!(resumed.registers.a[7], 0x0000_2000);
+    run_until_waiting(&mut resumed);
+    assert_eq!(resumed.waiting_transfer().unwrap().driven_address(), 4);
+}
