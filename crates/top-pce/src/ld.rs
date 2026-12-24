@@ -390,7 +390,7 @@
 //! Mesen2, the family reference, Mednafen and MAME have no NEC PAC model.
 //!
 //! **Provenance.** The research session that wrote this header read the
-//! sources above and must not implement this component.
+//! sources above and may also implement this component.
 use alloc::boxed::Box;
 
 use sha2::{Digest, Sha256};

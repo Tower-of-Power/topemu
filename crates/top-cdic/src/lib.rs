@@ -19,8 +19,9 @@
 //!
 //! The crate works on bytes. The machine moves the disc image, calls
 //! [`Cdic::tick`] 75 times a second, passes the requested sector to
-//! [`Cdic::deliver`], and copies memory for a DMA start. The ADPCM decoder
-//! is not attached yet: [`AudioSector`] says which buffer to decode.
+//! [`Cdic::deliver`], and copies memory for a DMA start. When an
+//! [`AudioSector`] starts to play, [`Cdic::decode`] returns its samples; the
+//! attenuator, de-emphasis and rate conversion come after the chip.
 //!
 //! ## Register map
 //!
@@ -114,6 +115,9 @@
 //!     whole block at once with the count and direction of the processor's
 //!     DMA channel; the real handshake and the processor stall are unknown
 //!     ([U-4642]).
+//! 14. **Decoder.** The arithmetic is that of `top-xa-adpcm`, with ranges
+//!     13–15 treated as 12. The two predictors are cleared when a map starts
+//!     and kept from one direct sector to the next.
 //!
 //! ## Known unknowns
 //!
@@ -144,6 +148,9 @@
 mod tests;
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
+use top_xa_adpcm::{
+    Coding, GROUP_BYTES, Predictor, ReservedRange, SAMPLES_PER_UNIT, SOUND_GROUPS, decode_unit,
+};
 
 /// Bytes of the chip's address range.
 pub const SIZE: usize = 0x4000;
@@ -272,6 +279,9 @@ pub const SEEK_PERIODS: u8 = 6;
 const CDDA_PERIODS: u8 = 2;
 /// Longest value of [`sector_periods`].
 const MAX_PERIODS: u8 = 16;
+
+/// Most sample frames one audio sector holds: 4-bit mono.
+pub const MAX_FRAMES: usize = SOUND_GROUPS * 8 * SAMPLES_PER_UNIT;
 
 /// Command codes.
 pub mod command {
@@ -424,6 +434,8 @@ pub struct State {
     map_started: bool,
     map_playing: bool,
     map_address: u16,
+    /// Left and right; mono uses the first.
+    predictors: [Predictor; 2],
 }
 
 pod_struct!(State {
@@ -444,6 +456,7 @@ pod_struct!(State {
     15 => map_started: bool,
     16 => map_playing: bool,
     17 => map_address: u16,
+    18 => predictors: [Predictor; 2],
 });
 
 impl Default for State {
@@ -471,6 +484,7 @@ impl State {
         map_started: false,
         map_playing: false,
         map_address: NO_MAP,
+        predictors: [Predictor::RESET; 2],
     };
 
     fn stop_drive(&mut self) {
@@ -541,6 +555,7 @@ impl State {
             }
             self.map_started = false;
             self.map_playing = true;
+            self.predictors = [Predictor::RESET; 2];
             self.audio_periods = 1;
         }
     }
@@ -831,6 +846,49 @@ impl Cdic {
         playback
     }
 
+    /// Decodes a sector that starts to play, into left and right samples at
+    /// the sector's own rate, and returns the number of frames. Call it once
+    /// per [`AudioSector`], in order: the predictors carry over (quirk 14).
+    /// A coding byte the decoder does not know gives no frames.
+    pub fn decode(&mut self, audio: AudioSector, out: &mut [[i16; 2]; MAX_FRAMES]) -> usize {
+        let Some(coding) = Coding::from_byte(audio.coding) else {
+            return 0;
+        };
+        let units = coding.width.units();
+        let channels = if coding.stereo { 2 } else { 1 };
+        let mut frames = 0;
+        for index in 0..SOUND_GROUPS {
+            let group = self.group(audio.address, index);
+            for unit in 0..units {
+                let channel = unit % channels;
+                let samples = decode_unit(
+                    &group,
+                    coding.width,
+                    unit,
+                    ReservedRange::Twelve,
+                    &mut self.state.predictors[channel],
+                );
+                let start = frames + unit / channels * SAMPLES_PER_UNIT;
+                for (frame, sample) in out[start..].iter_mut().zip(samples) {
+                    if coding.stereo {
+                        frame[channel] = sample;
+                    } else {
+                        *frame = [sample; 2];
+                    }
+                }
+            }
+            frames += units / channels * SAMPLES_PER_UNIT;
+        }
+        frames
+    }
+
+    /// Sound group `index` of a sector whose first group is at `address`.
+    fn group(&self, address: u16, index: usize) -> [u8; GROUP_BYTES] {
+        let start = usize::from(address) + index * GROUP_BYTES;
+        let bytes = self.memory.bytes();
+        core::array::from_fn(|n| bytes[(start + n) % SIZE])
+    }
+
     /// Writes a sector to `buffer`, and everything from the second subheader
     /// on `offset` bytes higher (quirks 6 and 7).
     fn store(&mut self, buffer: u16, offset: u16, sector: Sector<'_>) {
@@ -856,7 +914,7 @@ impl Stateful for Cdic {
     type Scalars = State;
     type Config = ();
     const CHUNK: [u8; 4] = *b"CDIC";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &()

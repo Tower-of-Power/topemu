@@ -62,7 +62,7 @@
 //!    **TI TMS320AV110** or **LSI L64111** MPEG-1 audio decoder (`official` \[3],
 //!    `official (vendor source)` \[5]).
 //!
-//! ## Provenance and clean-room separation
+//! ## Provenance and clean-room policy
 //!
 //! This specification was authored from reference emulator source (Opera libretro pinned
 //! at `ad9d717a44076282f059830ddf52f716bbd844d2` with all legacy per-game hacks disabled
@@ -70,12 +70,12 @@
 //! documentation (Official Opera Hardware Specification 1993-08-18 / 11-16-93, Opera
 //! Hardware Addresses 1993-10-20 / 11-16-93, Panasonic FZ-1 Technical Guide and schematics,
 //! Patent WO 94/10636 A1, 3dodev.com hardware references), and period vendor OS source
-//! (`trapexit/portfolio_os` pinned at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`). Because
-//! the research authors (including the `U-1070` PBUS timing and DMA specification update)
-//! inspected reference emulator source and period vendor source under
-//! `docs/process/CLEAN-ROOM.md`, **the authors of this specification will NOT implement
-//! this component**. Implementation must work exclusively from this specification and
-//! independent tests.
+//! (`trapexit/portfolio_os` pinned at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`).
+//! The research authors (including the `U-1070` PBUS timing and DMA specification update)
+//! inspected reference emulator source and period vendor source. Under
+//! `docs/process/CLEAN-ROOM.md` the authors of this specification may also implement
+//! this component. The implementation is written from this specification and
+//! independent tests, and copies no reference code.
 //!
 //! # Register / port map
 //!

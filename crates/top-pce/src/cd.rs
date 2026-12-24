@@ -325,7 +325,7 @@
 //! `974fe085a9842be2069afc95beaf469a90e9ae44` supplies coverage for
 //! paths absent from the primary. Sources were inspected for research.
 //! This spec contains original descriptions, derived decoder values and
-//! observed interface facts. Implementation is assigned to separate agents.
+//! observed interface facts. Whoever read the sources may also implement it.
 //! Firmware was verified by digest in memory.
 //!
 //! 1. [Mesen2 CD interface and Arcade Card][mesen]:

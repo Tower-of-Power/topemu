@@ -18,9 +18,9 @@
 //! direction \[1].
 //!
 //! This crate holds the registers, the table loads and the arithmetic
-//! of one block as pure functions. The input and output queues, the DMA
-//! requests that depend on them and the packing of pixels into words are
-//! not written yet (see the unknowns).
+//! of one block as pure functions, up to the packed output words. The
+//! input and output queues and the DMA requests that depend on them are not
+//! written yet (see the unknowns).
 //!
 //! Evidence labels: `doc (psx-spx)` is the community hardware
 //! specification \[1], a reverse-engineering write-up backed by hardware
@@ -115,6 +115,14 @@
 //!     32 words.
 //! 12. **Scale table.** Software is expected to load the standard table
 //!     ([`SCALE_STANDARD`]); the command accepts any values.
+//! 13. **Word packing.** \[1] does not describe it. The output is meant to
+//!     be copied to video memory unchanged, so this crate packs pixels the
+//!     way the graphics chip reads them (`choice`, U-4563): the first pixel
+//!     in the lowest bits; red, green, blue from the lowest byte up at 24
+//!     bits; red in bits 4..0, green in 9..5, blue in 14..10 at 15 bits.
+//!     The narrow formats keep the upper bits of each 8-bit value and drop
+//!     the rest (`choice`, U-4562). A block takes 8, 16, 48 or 32 words at
+//!     4, 8, 24 or 15 bits.
 //!
 //! # Known unknowns
 //!
@@ -148,7 +156,10 @@ mod command;
 mod mdec;
 mod tables;
 
-pub use block::{colour_block, decode_block, inverse_transform, mono_block};
+pub use block::{
+    colour_block, decode_block, inverse_transform, mono_block, pack_colour15, pack_colour24,
+    pack_mono4, pack_mono8,
+};
 pub use command::{Command, Depth};
 pub use mdec::{Mdec, Snapshot};
 pub use tables::{SCALE_STANDARD, ZAGZIG, ZIGZAG};

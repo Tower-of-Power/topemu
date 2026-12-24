@@ -3,12 +3,14 @@
 //!
 //! The region, the language and the broadcast standard live in the factory
 //! partition of the flash ROM as single ASCII digits; the family writes
-//! them when it generates a flash image (plan decision D11). Consensus
-//! \[2] of the crate header, recalled; the remaining fields of the
-//! partition are U-5282.
+//! them when it generates a flash image (plan decision D11). Reference 4 of
+//! the crate header reads the first five characters of the partition:
+//! `00000` is a Japanese console, `00110` a North American one and `00211` a
+//! European one, which are two zeros, the region, the language and the
+//! broadcast standard. The remaining fields of the partition are U-5282.
 //!
 //! The cable is sensed by the program on bits 9..8 of the processor's
-//! general port data register. Consensus \[2].
+//! general port data register. Consensus \[4].
 //!
 //! | Bits 9..8 | Cable |
 //! |---|---|

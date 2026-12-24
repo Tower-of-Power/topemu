@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-xa-adpcm = { path = "../top-xa-adpcm" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-xa-adpcm"]

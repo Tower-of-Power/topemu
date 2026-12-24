@@ -24,6 +24,11 @@ pub mod run {
     pub const JOYBUS_FRAME: u8 = 0x01;
     /// Run the CIC challenge with the 15 bytes at offset `0x30`.
     pub const CHALLENGE: u8 = 0x02;
+    /// While a frame runs: wait about 520 microseconds instead of 7 before
+    /// listening for an answer.
+    pub const LONG_WAIT: u8 = 0x04;
+    /// With [`LONG_WAIT`]: do not send the stop bit.
+    pub const NO_STOP_BIT: u8 = 0x08;
 }
 
 /// Set by the PIF in the command byte when a command has completed.
