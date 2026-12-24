@@ -247,16 +247,16 @@ impl Board {
     /// The memories, in the order of their identities.
     pub fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.dram.iter().for_each(&mut f);
+        f(&self.sound.samples);
         self.cdic.blocks(&mut f);
         self.battery.blocks(&mut f);
-        f(&self.sound.samples);
     }
 
     pub fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.dram.iter_mut().for_each(&mut f);
+        f(&mut self.sound.samples);
         self.cdic.blocks_mut(&mut f);
         self.battery.blocks_mut(&mut f);
-        f(&mut self.sound.samples);
     }
 }
 
