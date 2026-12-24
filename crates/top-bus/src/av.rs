@@ -513,7 +513,7 @@ pub enum SourceId {
     /// (ADR-0054).
     CdiMcd212 = 30,
     /// Apple Pippin video controller, after its colour table, as RGB888
-    /// (ADR-0058 §5).
+    /// (ADR-0058 §3).
     PippinVideo = 34,
 }
 
