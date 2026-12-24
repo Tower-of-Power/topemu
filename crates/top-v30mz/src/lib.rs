@@ -44,11 +44,13 @@
 //! 1. **Undefined opcodes do not trap.** Vectors 6 and 7 of the 80186 are
 //!    never raised: undefined opcodes and the coprocessor escapes
 //!    (`0xD8-0xDF`) run as no-operations \[3]\[6]. `single-source (WSdev)`,
-//!    `test-measured` \[6]. `0x0F`, `0x63-0x67` and `0xF1` are one byte long
-//!    and the escapes two, whatever the second byte says \[9]. Undefined
-//!    encodings of the groups have effects of their own, listed in U-4361.
-//!    `single-source (Mesen2)`.
-//! 2. **`SALC` exists** at `0xD6` \[1]. `single-source (WSdev)`.
+//!    `test-measured` \[6]. `0x0F` and `0x63-0x67` are one byte long and the
+//!    escapes two, whatever the second byte says \[6]\[9]. `test-measured`.
+//!    `0xF1` runs as one more of them, `single-source (Mesen2)` \[9].
+//!    Undefined encodings of the groups have effects of their own, listed in
+//!    U-4361, `test-measured` \[6]\[7] but for the far forms of `0xFF`.
+//! 2. **`SALC` exists** at `0xD6` and takes 8 clocks \[1]\[6].
+//!    `test-measured`.
 //! 3. **Delayed interrupt recognition.** An interrupt is not taken at the
 //!    boundary after a move or pop into `SS`, after a prefix, after `STI` or
 //!    `POPF` that turns `IF` on, or (single step only) after an instruction
@@ -63,24 +65,28 @@
 //!    On top of them,
 //!    `test-measured` on a WonderSwan Color \[7]: one clock for a word access
 //!    at an odd address, two clocks for an effective address that adds two
-//!    registers, one clock for a transfer to an odd address, plus the wait
-//!    states of the bus being accessed.
+//!    registers (one for `LEA`, `LES`, `LDS` and `POP`), one clock for a
+//!    transfer to an odd address, plus the wait states of the bus being
+//!    accessed. The same measurement corrects five rows of \[4]: `HLT` 12,
+//!    `POPA` 9, `LEAVE` 3, `BOUND` 14 and the near `JMP` through memory 6,
+//!    which are also the counts of \[9] (U-4360).
 //! 6. **Interrupt entry takes 36 clocks**, and the counts \[4] lists for
-//!    `INT`, `INTO` and `BOUND` leave 32 of them out \[9]. `single-source
-//!    (Mesen2)` (U-4360). The position of each bus access inside an
+//!    `INT`, `INTO` and `BOUND` leave 32 of them out \[7]\[9].
+//!    `test-measured` for the exceptions, the single step and the software
+//!    interrupts (U-4360). The position of each bus access inside an
 //!    instruction is not documented; accesses are reported with the running
 //!    clock count.
 //! 7. **Repeated string instructions** run one element per step so that
 //!    interrupts are taken between elements. The prefix costs five clocks
 //!    before the first element, also for a count of zero, and an element
 //!    costs 7 (`MOVS`), 6 (`STOS`, `LODS`, `INS`, `OUTS`), 9 (`SCAS`) or 10
-//!    (`CMPS`), more than the same instruction alone \[9]. `single-source
-//!    (Mesen2)` (U-4374).
+//!    (`CMPS`), more than the same instruction alone \[7]\[9].
+//!    `test-measured` (U-4374).
 //! 8. **Undefined flags.** After an unsigned multiply the zero flag is clear
-//!    on ASWAN and set on SPHINX and SPHINX2 \[6]. `test-measured`. The
-//!    results of the other instructions are those of \[9], the same on every
-//!    chip: see `alu` for the shifts and `cpu` for multiply, divide and the
-//!    adjustments. `single-source (Mesen2)` (U-4372).
+//!    on ASWAN and set on SPHINX and SPHINX2 \[6]. The other instructions
+//!    behave the same on every chip \[6]\[9]: see `alu` for the shifts and
+//!    `cpu` for multiply, divide and the adjustments. `test-measured`
+//!    (U-4372).
 //! 9. **80186 rules** \[1], as \[9] has them too (`consensus`): shift counts
 //!    modulo 32, `PUSH SP` storing the decremented value, `AAD` and `AAM`
 //!    using their operand byte, the divide error saving the address of the
@@ -92,14 +98,21 @@
 //!     interrupt \[9]. `single-source (Mesen2)`.
 //! 12. **Signed divide** refuses the most negative quotient, and the most
 //!     negative dividend over zero raises no error: it leaves `AL = 0x81`,
-//!     `AH = 0`, or `AX = 0x8001`, `DX = 0` \[9]. `single-source (Mesen2)`
+//!     `AH = 0`, or `AX = 0x8001`, `DX = 0` \[6]\[9]. `test-measured`
 //!     (U-4372).
 //!
 //! # Not modelled
 //!
 //! The 16-byte prefetch queue \[9]. The counts of \[4] assume that the queue
 //! keeps up; long instructions that take one clock run faster here than on
-//! the chip (U-4360).
+//! the chip. Nor is the extra clock of an address whose register the
+//! instruction before changed \[7] (U-4360).
+//!
+//! # Checks
+//!
+//! The `v30mz_v20` test of `top-vectors` runs the instructions shared with the
+//! V20 against vectors captured from one. The `cpu_programs` test of
+//! `top-machine-wswan` runs the programs of \[6] and \[7].
 //!
 //! # Sharing with a later 80386 core
 //!
@@ -108,14 +121,15 @@
 //!
 //! # Known unknowns
 //!
-//! Each is settled by the reference emulator \[9] and waits for a check on
-//! hardware.
+//! What the measurements of \[6] and \[7] leave open follows the reference
+//! emulator \[9].
 //!
 //! - U-4360: clock counts missing from the published table, the rows where
 //!   \[9] differs from it, and the position of bus accesses.
 //! - U-4361: undefined opcodes and undefined encodings of the groups.
 //! - U-4372: flags the manuals leave undefined, and signed divide.
 //! - U-4374: cost of prefixes and of the repeat prefixes per element.
+//! - U-4377: what the long encoding of `PUSH SP` stores.
 //!
 //! # References
 //!
@@ -130,8 +144,11 @@
 //!    <https://ws.nesdev.org/wiki/NEC_V30MZ_instruction_set>.
 //! 5. WSdev wiki, "Boot ROM" (power-on register state),
 //!    <https://ws.nesdev.org/wiki/Boot_ROM>.
-//! 6. `WSCpuTest` README, v0.7.6, <https://github.com/FluBBaOfWard/WSCpuTest>.
-//! 7. `WSTimingTest` README, v0.4.0, <https://github.com/FluBBaOfWard/WSTimingTest>.
+//! 6. `WSCpuTest`, README and results of v0.7.1,
+//!    <https://github.com/FluBBaOfWard/WSCpuTest>.
+//! 7. `WSTimingTest`, README and measured counts of v0.2.0, and
+//!    of the source at `025e606fc3b6615160ffdae485d992ffcad0c024`,
+//!    <https://github.com/FluBBaOfWard/WSTimingTest>.
 //! 8. WSdev wiki, "Timing", <https://ws.nesdev.org/wiki/Timing>.
 //! 9. Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, the reference
 //!    emulator of this system (`docs/process/CLEAN-ROOM.md`):

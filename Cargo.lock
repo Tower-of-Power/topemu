@@ -4071,6 +4071,7 @@ dependencies = [
 name = "top-machine-wswan"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-v30mz",
  "top-wswan",
 ]
@@ -4956,6 +4957,7 @@ dependencies = [
 name = "top-vectors"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "sha1",
@@ -4971,6 +4973,7 @@ dependencies = [
  "top-state",
  "top-time",
  "top-tlcs900",
+ "top-v30mz",
  "top-ym2413",
  "top-z80",
 ]
