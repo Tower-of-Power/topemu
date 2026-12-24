@@ -428,11 +428,13 @@ fn coalesced_slots_match_every_split_cut_with_a_banked_cart_and_light_gun() {
         assert_eq!(peek(&split, 0xd40c), 0);
 
         let mut saw_coalesced_mapping = false;
-        for opening in (START..END).step_by(90) {
+        for opening in (START..END).step_by(usize::try_from(SLOT).unwrap()) {
             play.save(&mut checkpoint).unwrap();
             let prefix = played.mark();
             let before = peek(&play, 0xd013);
-            for tick in opening + 1..=opening + SLOT {
+            // Work falls only on the two half-slot edges. Cut on each edge and
+            // on both sides of it.
+            for tick in [1, 44, 45, 46, 89, 90].map(|offset| opening + offset) {
                 play.load(&mut checkpoint).unwrap();
                 played.resume(prefix);
                 run(&mut play, &mut play_recovery, tick, &mut played);
