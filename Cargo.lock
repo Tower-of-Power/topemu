@@ -4577,6 +4577,7 @@ dependencies = [
 name = "top-odyssey2"
 version = "0.1.0"
 dependencies = [
+ "top-sp0256",
  "top-state",
 ]
 
