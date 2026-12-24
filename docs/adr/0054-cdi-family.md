@@ -55,8 +55,8 @@ interrupt levels and own the DMA channels. Neither crate names the other; the
 board in `top-cdi` joins them, and `top-machine-cdi` schedules them. The saved
 state of the processor is `Scc68070Scalars`, chunk `SC70`, at path
 `[1, 0, 0, 0]`. The design is in `docs/research/cdi/m68000-68070-profile.md`.
-This is the shape the family is to have. The profile exists; the composition is
-a later pull request of that design.
+The profile still runs as a 68000; what the 68070 does otherwise comes with the
+next pull requests of that design.
 
 ### 2. Time
 

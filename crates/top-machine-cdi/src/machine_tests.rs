@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The machine on the kernel with a plain 68000, checked against the plain
-//! run of the board and across cuts.
+//! The machine on the kernel, checked against the plain run of the board and
+//! across cuts.
 
 extern crate alloc;
 
@@ -12,15 +12,18 @@ use top_bus::{
     av::{FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_core::{Play, RunOutcome, System};
-use top_m68000::{M68000, Mc68000};
+use top_m68000::Scc68070Scalars;
 use top_mcd212::regs::Channel;
 use top_state::{StateHash, Stateful};
 use top_time::{CdiTimebase, Time, civil::CivilTime};
 
 use super::*;
-use crate::tests::{CLOCK, HZ50, HZ60, busy, processor, run};
+use crate::{
+    machine::{REGISTERS, processor},
+    tests::{CLOCK, HZ50, HZ60, busy, run},
+};
 
-type Player = System<Cdi<Mc68000>>;
+type Player = System<Cdi>;
 
 const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 
@@ -56,8 +59,8 @@ fn run_to(player: &mut Player, tick: u64) {
     assert_eq!(player.cut(), cut);
 }
 
-fn scalars(cpu: &M68000) -> top_m68000::Scalars {
-    let mut scalars = M68000::scalar_seed(cpu.registers(), 0);
+fn scalars(cpu: &Processor) -> Scc68070Scalars {
+    let mut scalars = Processor::scalar_seed(REGISTERS, 0).into();
     cpu.save_scalars(&mut scalars);
     scalars
 }
@@ -73,7 +76,7 @@ fn the_kernel_run_equals_the_plain_run() {
         let end = SECOND / 40;
         let mut board = Board::new(config, Some(busy().into())).unwrap();
         board.connect_pointer(PointerPort::One, true);
-        let mut cpu = processor(config);
+        let mut cpu = Processor::power_on(processor(config), REGISTERS, 0);
         run(&mut board, &mut cpu, 0, end, &mut ());
 
         let mut player = power_on(config);
@@ -144,7 +147,8 @@ fn a_run_with_output_is_the_same_run() {
             RunOutcome::Reached(at) if at == field.target
         ));
         let board = shown.machine().board();
-        assert!(board.finish_field(shown.cut(), field, writer).is_some());
+        let picture = board.finish_field(shown.cut(), field, writer).unwrap();
+        assert!(!picture.lines.is_empty(), "no line arrived");
         run_to(&mut silent, field.target.edge);
         assert_eq!(hash(&mut silent), hash(&mut shown));
     }
@@ -176,7 +180,7 @@ fn a_state_of_another_launch_is_refused() {
         (3, HZ60, &rom, false),
         (4, HZ50, &patched.into(), false),
     ] {
-        let machine = Machine::<Mc68000>::new(launch(config, rom)).unwrap();
+        let machine = Machine::new(launch(config, rom)).unwrap();
         let mut other = Cdi::power_on(machine, NonZeroU64::new(instance).unwrap()).unwrap();
         assert_eq!(other.load(&mut slot).is_ok(), same);
     }
@@ -185,7 +189,7 @@ fn a_state_of_another_launch_is_refused() {
 #[test]
 fn a_processor_that_disagrees_with_the_board_is_refused() {
     let check = |player: &Player, scalars: &Scalars| {
-        Machine::<Mc68000>::validate_cut(scalars, &player.machine().params, player.cut())
+        Machine::validate_cut(scalars, &player.machine().params, player.cut())
     };
     // The reset of the processor starts with clocks that make no bus cycle.
     let mut player = power_on(HZ50);
@@ -213,6 +217,9 @@ fn a_processor_that_disagrees_with_the_board_is_refused() {
     // A processor that has not asked for the cycle on the bus.
     let mut other = good;
     other.processor = idle.processor;
+    assert!(check(&player, &other).is_err());
+    // One that runs and is late for its next step.
+    other.board.wires.transaction = Transaction::default();
     assert!(check(&player, &other).is_err());
 }
 
