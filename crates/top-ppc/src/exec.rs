@@ -757,7 +757,7 @@ impl Cpu {
     /// First address of `lmw` and `stmw` (note 8).
     fn multiple_address(&self, i: Insn) -> Result<u32, Exception> {
         let ea = self.base(i).wrapping_add(i.simm());
-        if ea.is_multiple_of(4) {
+        if ea.trailing_zeros() >= 2 {
             Ok(ea)
         } else {
             Err(alignment(i.0, ea.wrapping_add(4)))
