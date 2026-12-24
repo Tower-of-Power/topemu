@@ -325,6 +325,30 @@ impl Machine {
     }
 }
 
+/// Describes every instance in path order, with or without The Voice.
+fn describe<W: Put>(w: &mut W, voice: bool) {
+    fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
+        w.put(&path);
+        w.put(&tag);
+        version.put(w);
+        T::describe(w);
+    }
+    macro_rules! describe {
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            instance::<$ty, W>(w, $path, $tag, $version);
+        };
+    }
+    let slot = if voice { VOICE_SLOT_PATH } else { SLOT_PATH };
+    instances!(describe, slot, {
+        if voice {
+            let Schema { tag, version, .. } = VOICE_SCHEMA;
+            instance::<ModuleScalars, W>(w, VOICE_PATH, tag, version);
+            let Schema { tag, version, .. } = SPEECH_SCHEMA;
+            instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+        }
+    });
+}
+
 impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
@@ -407,42 +431,22 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
 
     fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
-        }
-        instances!(describe, SLOT_PATH, {});
+        describe(w, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        Self::describe_instances(w);
-        if self.params.voice {
-            w.put(&VOICE_PATH);
-            w.put(&VOICE_SCHEMA.tag);
-            VOICE_SCHEMA.version.put(w);
-            ModuleScalars::describe(w);
-            w.put(&SPEECH_PATH);
-            w.put(&SPEECH_SCHEMA.tag);
-            SPEECH_SCHEMA.version.put(w);
-            Sp0256::describe(w);
-            // Where the slot is behind the module.
-            w.put(&VOICE_SLOT_PATH);
-        }
+        describe(w, self.params.voice);
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let module = if self.params.voice {
+        let fitted = if self.params.voice {
             VoiceScalars::WIRE_LEN
         } else {
             0
         };
-        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + module
+        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + fitted
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {

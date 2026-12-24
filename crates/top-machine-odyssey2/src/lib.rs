@@ -19,8 +19,8 @@
 //!    are those of the processor's manual (`top-mcs48` note 13): the pins
 //!    are sampled after two states, `MOVX` acts at the end of its strobe,
 //!    and port changes come at their state. A state is 12 ticks on NTSC and
-//!    18 on PAL. A `MOVX` strobe that ends on the tick of the sample comes
-//!    first, so the sample sees its effect. A half dot that starts on the
+//!    18 on PAL. A `MOVX` strobe that ends on the tick of the pin sample
+//!    comes first, so the pins show its effect. A half dot that starts on the
 //!    tick of an access is drawn before the access (U-4191).
 //! 2. **Undriven lines.** T0 is low without The Voice (`top-odyssey2`
 //!    note 11). An external read that nothing answers gives `$FF`.
