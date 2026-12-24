@@ -61,6 +61,11 @@ fn paged(code: &[u8], level: u8) -> Bench {
     b
 }
 
+fn fault(code: u16) -> Result<Span, Fault> {
+    let exception = PAGE_FAULT;
+    Err(Fault { exception, code })
+}
+
 const READ: Access = Access {
     write: false,
     user: false,
@@ -141,12 +146,6 @@ fn rights_of_both_levels() {
 
 #[test]
 fn absent_entries() {
-    let fault = |code| {
-        Err(Fault {
-            exception: PAGE_FAULT,
-            code,
-        })
-    };
     let mut b = paged(&[], 0);
     b.map(FIRST, !1);
     assert_eq!(b.translate(FIRST + 7, 1, WRITE), fault(2));
@@ -425,4 +424,101 @@ fn enter_does_not_touch_the_page_of_the_new_stack_pointer() {
     b.map(0x1_0000, 0);
     b.done();
     assert_eq!(b.r.gpr[gpr::ESP], 0x07fe);
+}
+
+#[test]
+fn an_operand_around_the_end_of_the_address_space() {
+    let mut b = paged(&[], 0);
+    let top = 0xffff_f000;
+    b.poke(0, DIRECTORY + 0xffc, TABLE | ALL, Width::Dword);
+    // The bits above the 24 address pins are lost.
+    b.map(top, 0x0101_5000 | ALL);
+    b.map(0, 0xab01_8000 | ALL);
+    let span = b.translate(top + 0xffe, 4, WRITE).unwrap();
+    let mut port = Port::new(&mut b.ram);
+    port.write(span, 0x4433_2211, Width::Dword, Purpose::Data);
+    assert_eq!(b.peek(0, 0x1_5ffe, Width::Word), 0x2211);
+    assert_eq!(b.peek(0, 0x1_8000, Width::Word), 0x4433);
+    b.map(0, 0);
+    b.tlb.flush();
+    b.r.cr2 = 1;
+    assert_eq!(b.translate(top + 0xffe, 4, WRITE), fault(2));
+    assert_eq!(b.r.cr2, 0);
+}
+
+#[test]
+fn a_refused_first_write_keeps_the_entry_for_reads() {
+    let mut b = paged(&[], 0);
+    b.translate(FIRST, 1, READ).unwrap();
+    b.map(FIRST, 0);
+    assert_eq!(b.translate(FIRST, 1, WRITE), fault(2));
+    assert_eq!(b.translate(FIRST, 1, READ), Ok(FIRST.into()));
+}
+
+#[test]
+fn a_page_fault_ends_the_bus_lock() {
+    // LOCK INC BYTE [1000h]
+    let mut b = paged(&[0xf0, 0xfe, 0x06, 0x00, 0x10], 0);
+    b.map(FIRST, 0);
+    b.page_fault(FIRST, 2);
+    assert!(!b.ram.kept);
+}
+
+/// Page of the stack below the one of offset 1000h.
+const LOWER: u32 = 0x1_0000;
+const UPPER: u32 = 0x1_1000;
+
+#[test]
+fn enter_changes_nothing_before_a_page_fault() {
+    // ENTER 0,4 with 32-bit slots. The first copy overwrites the source of
+    // the second, and the last push is on the lower page.
+    let mut b = paged(&[0x66, 0xc8, 0x00, 0x00, 0x04], 0);
+    b.r.gpr[gpr::ESP] = 0x1010;
+    b.r.gpr[gpr::EBP] = 0x1010;
+    for (n, value) in [0xaaaa, 0xbbbb, 0xcccc, 0xdddd].into_iter().enumerate() {
+        b.poke(STACK, 0x1000 + 4 * n as u32, value, Width::Dword);
+    }
+    b.map(LOWER, 0);
+    b.page_fault(LOWER + 0xffc, 2);
+    for (n, value) in [0xaaaa, 0xbbbb, 0xcccc, 0xdddd].into_iter().enumerate() {
+        assert_eq!(b.peek(STACK, 0x1000 + 4 * n as u32, Width::Dword), value);
+    }
+    b.map(LOWER, LOWER | ALL);
+    b.done();
+    // The old frame pointer goes into the source of the first copy.
+    for (n, value) in [0x100c, 0x1010, 0x1010, 0x1010, 0x1010]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(b.peek(STACK, 0x0ffc + 4 * n as u32, Width::Dword), value);
+    }
+}
+
+#[test]
+fn pusha_and_popa_change_nothing_before_a_page_fault() {
+    // PUSHAD, the last slot on the upper page.
+    let mut b = paged(&[0x66, 0x60], 0);
+    b.r.gpr = [7; 8];
+    b.r.gpr[gpr::ESP] = 0x1004;
+    b.map(UPPER, 0);
+    b.page_fault(UPPER, 2);
+    assert_eq!(b.peek(STACK, 0x0fe4, Width::Dword), 0);
+    // Without the first page there is no write either.
+    b.map(UPPER, UPPER | ALL);
+    b.map(LOWER, 0);
+    b.tlb.flush();
+    b.page_fault(LOWER + 0xfe4, 2);
+    b.map(LOWER, LOWER | ALL);
+    b.done();
+    assert_eq!(b.peek(STACK, 0x1000, Width::Dword), 7);
+
+    // POPAD, all but the first slot on the upper page.
+    let mut b = paged(&[0x66, 0x61], 0);
+    b.r.gpr[gpr::ESP] = 0x0ffc;
+    b.poke(STACK, 0x0ffc, 5, Width::Dword);
+    b.map(UPPER, 0);
+    b.page_fault(UPPER, 0);
+    b.map(UPPER, UPPER | ALL);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EDI], 5);
 }

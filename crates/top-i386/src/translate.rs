@@ -10,7 +10,7 @@
 //!    (`inferred`, U-4733).
 //! 2. **Hit**: the entry alone decides. The tables in memory do not count until
 //!    a flush \[1, 5.2.5], so a page that lost its present bit or its rights
-//!    stays usable.
+//!    stays usable. Rule 4 is the exception.
 //! 3. **Miss** \[2, p. 35]: read the directory entry, then the table entry. A
 //!    present directory entry gets its accessed bit even if the table entry is
 //!    not present. The table entry gets its accessed bit, and its dirty bit for
@@ -18,11 +18,12 @@
 //!    bits are set already is not written.
 //! 4. **First write to a cached page** \[1, 11.2.2]: the dirty bit must be set
 //!    in memory, so the tables are read again, and what they say then counts
-//!    (`inferred`, U-4733).
+//!    (`inferred`, U-4733). If they refuse the write, the old entry stays and
+//!    still serves reads.
 //! 5. **Fault** \[1, 9.8.14]: exception 14 with the code of [`paging`], and the
 //!    linear address in `CR2`. For an operand that runs into a second page,
 //!    that is the first byte of the page that failed (`inferred`, U-4733). A
-//!    fault leaves no entry in the cache.
+//!    fault adds no entry to the cache.
 //! 6. **Two pages**: an operand has all its translations before its first bus
 //!    cycle \[2, p. 19]. The page of its first byte comes first (`inferred`,
 //!    U-4733).
