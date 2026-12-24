@@ -25,7 +25,7 @@
 
 use top_state::pod_struct;
 
-use crate::bus::{BusUnit, TRANSFER_CLOCKS};
+use crate::bus::BusUnit;
 use crate::ea::{self, Effective, Mode, Size};
 use crate::ext::Extension;
 use crate::state::{Cache, Registers};

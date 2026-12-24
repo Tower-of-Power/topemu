@@ -2,6 +2,8 @@
 //! The execution contract: one open transfer, a cut at any clock, and a
 //! device that sees an access once, at completion.
 
+use std::vec::Vec;
+
 use top_state::{Pod, Put};
 
 use crate::bus::{FC_SUPERVISOR_DATA, FC_SUPERVISOR_PROGRAM, TRANSFER_CLOCKS};
