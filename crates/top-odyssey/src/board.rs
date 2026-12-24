@@ -29,13 +29,17 @@
 //! 6. **Wall.** It is lit from top to bottom unless the card puts the
 //!    120 kΩ of pin 10 in its height network. Then it starts where the
 //!    printed 2.7 V on VERT IN puts it, in the lower half of the picture.
-//! 7. **Power-on.** The flip-flops come up in a state the caller supplies
+//! 7. **Player controls.** Each position voltage sits on a capacitor. A
+//!    glide link adds a large one to player 2's, and a RESET contact on the
+//!    same net empties it at once: the spot jumps to the bottom right, or
+//!    to the right, and glides back when the button is let go.
+//! 8. **Power-on.** The flip-flops come up in a state the caller supplies
 //!    in [`PowerOn`]; on the console it may be either (U-4246).
 
 use crate::{
-    ball::BallDrive,
+    ball::{BallDrive, Lag},
     card::{BallSource, LinkSet, Wiring, flag},
-    controls::{ConsolePanel, PlayerUnit},
+    controls::{ConsolePanel, Divider, PlayerUnit},
     logic::{Crowbar, FlipFlop, Inputs, coincidence, coincidences, last_contact},
     profile::{BoardParams, BoardRun},
     rifle::Rifle,
@@ -47,6 +51,13 @@ use crate::{
 /// Control voltage on VERT IN of the wall generator, as printed (6500-9).
 /// It places the short wall; the full one does not depend on it.
 const WALL_VERTICAL_MV: u16 = 2_700;
+
+/// Capacitors on the player controls, in tenths of a microfarad: C7 and C9,
+/// C8 and C10, and the two a card can add to player 2 (C12, C2).
+const HORIZONTAL_CAP: u64 = 100;
+const VERTICAL_CAP: u64 = 47;
+const GLIDE_HORIZONTAL_CAP: u64 = 1_000;
+const GLIDE_VERTICAL_CAP: u64 = 470;
 
 /// State the flip-flops take when a card switches the console on.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -65,6 +76,15 @@ pub struct Line {
     pub touching: u8,
     /// The next line opens a new field.
     pub new_field: bool,
+}
+
+/// The capacitors on one player's position controls.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+pub struct Position {
+    #[id(1)]
+    pub horizontal: Lag,
+    #[id(2)]
+    pub vertical: Lag,
 }
 
 /// The master board with everything plugged into it.
@@ -96,6 +116,9 @@ pub struct Board {
     pub links: LinkSet,
     #[id(12)]
     pub rifle: Rifle,
+    /// Voltages of the two players' position capacitors.
+    #[id(13)]
+    pub positions: [Position; 2],
 }
 
 impl Board {
@@ -129,6 +152,7 @@ impl Board {
             panel: ConsolePanel::CENTRED,
             links: LinkSet::EMPTY,
             rifle: Rifle::DETACHED,
+            positions: [Position::default(); 2],
         })
     }
 
@@ -232,16 +256,15 @@ impl Board {
         let network = &params.network;
         let speed = self.panel.speed;
 
-        for (spot, unit) in [SpotId::Player1, SpotId::Player2]
-            .into_iter()
-            .zip(self.players)
-        {
-            let generator = &mut self.spots[spot.index()];
-            generator.h_control_mv = unit.horizontal_mv();
-            generator.v_control_mv = unit.vertical_mv();
-        }
+        let resetting = self.resetting();
+        self.drive_players(wiring, resetting);
 
-        self.spots[SpotId::Wall.index()].h_control_mv = self.panel.wall_mv();
+        self.spots[SpotId::Wall.index()].h_control_mv =
+            if wiring.flags & flag::WALL_POSITION_BIAS != 0 {
+                self.panel.shifted_wall_mv(params.supply_mv)
+            } else {
+                self.panel.wall_mv()
+            };
         self.spots[SpotId::Wall.index()].v_control_mv = WALL_VERTICAL_MV;
         self.spots[SpotId::Wall.index()].height_ticks =
             if wiring.flags & flag::WALL_HEIGHT_BIAS != 0 {
@@ -270,13 +293,76 @@ impl Board {
         self.ball.horizontal.step(target, dt, tau);
 
         let owner = self.english_owner();
-        self.ball
-            .vertical
-            .step(self.players[owner].english_mv(), dt, network.vertical_tau());
+        let (target, tau) = network.vertical(
+            self.players[owner].english_mv(),
+            wiring.flags & flag::ENGLISH_SECOND != 0,
+            resetting & wiring.ball_pull != 0,
+        );
+        self.ball.vertical.step(target, dt, tau);
 
         let ball = &mut self.spots[SpotId::Ball.index()];
         ball.h_control_mv = self.ball.horizontal.millivolts();
         ball.v_control_mv = self.ball.vertical.millivolts();
+    }
+
+    /// Spot mask of the players holding RESET.
+    fn resetting(&self) -> u8 {
+        [SpotId::Player1, SpotId::Player2]
+            .into_iter()
+            .zip(self.players)
+            .filter(|(_, unit)| unit.reset)
+            .fold(0, |mask, (spot, _)| mask | spot.mask())
+    }
+
+    /// Move the two players' position voltages by one line.
+    fn drive_players(&mut self, wiring: &Wiring, resetting: u8) {
+        let dt = self.timing.line_ticks;
+        let extra = |mask, cap| if wiring.flags & mask != 0 { cap } else { 0 };
+        let added = [
+            (0, 0),
+            (
+                extra(flag::GLIDE_HORIZONTAL, GLIDE_HORIZONTAL_CAP),
+                extra(flag::GLIDE_VERTICAL, GLIDE_VERTICAL_CAP),
+            ),
+        ];
+        for (index, (across, down)) in added.into_iter().enumerate() {
+            let unit = self.players[index];
+            let position = &mut self.positions[index];
+            let tau = |ohms, tenths| rc_ticks(ohms, tenths) / 10;
+            position.horizontal.step(
+                unit.horizontal_mv(),
+                dt,
+                tau(
+                    Divider::HORIZONTAL.wiper_ohms(unit.horizontal),
+                    HORIZONTAL_CAP + across,
+                ),
+            );
+            position.vertical.step(
+                unit.vertical_mv(),
+                dt,
+                tau(
+                    Divider::VERTICAL.wiper_ohms(unit.vertical),
+                    VERTICAL_CAP + down,
+                ),
+            );
+        }
+
+        let glider = &mut self.positions[1];
+        if resetting & wiring.ground_horizontal != 0 {
+            glider.horizontal = Lag::DISCHARGED;
+        }
+        if resetting & wiring.ground_vertical != 0 {
+            glider.vertical = Lag::DISCHARGED;
+        }
+
+        for (spot, position) in [SpotId::Player1, SpotId::Player2]
+            .into_iter()
+            .zip(self.positions)
+        {
+            let generator = &mut self.spots[spot.index()];
+            generator.h_control_mv = position.horizontal.millivolts();
+            generator.v_control_mv = position.vertical.millivolts();
+        }
     }
 
     /// Index of the player whose ENGLISH control is live: the one who hit
@@ -290,12 +376,7 @@ impl Board {
     /// and the crowbar.
     fn latch(&mut self, wiring: &Wiring, segments: &[Window; 4]) {
         let [reset1, reset2] = self.players.map(|unit| unit.reset);
-        let mut resetting = 0;
-        for (held, spot) in [(reset1, SpotId::Player1), (reset2, SpotId::Player2)] {
-            if held {
-                resetting |= spot.mask();
-            }
-        }
+        let resetting = self.resetting();
         let pulse = |mask| last_contact(segments, mask & wiring.matrix_inputs);
 
         self.english.settle(Inputs {
@@ -432,7 +513,9 @@ mod tests {
                 })
                 .count()
         };
-        assert_eq!(bright(&mut board), 0);
+        for _ in 0..60 {
+            assert_eq!(bright(&mut board), 0);
+        }
         assert!(!board.crowbar.latched);
         board.players[1].reset = false;
         assert!(bright(&mut board) > 0);
@@ -464,9 +547,13 @@ mod tests {
         }
         assert_eq!(board.players[0].vertical_mv().abs_diff(3_000), 0);
         assert!(board.players[0].english_mv().abs_diff(3_000) < 3);
-        for _ in 0..180 * LOCKED_LINES {
-            board.step_line();
-        }
+        // Every capacitor starts empty, so all spots start in one corner and
+        // touch. The button that sends the ball right is held meanwhile.
+        let sends_right = usize::from(matches!(card, Card::Card8 | Card::Card11));
+        board.players[sends_right].reset = true;
+        run(&mut board, 120);
+        board.players[sends_right].reset = false;
+        run(&mut board, 60);
         board
     }
 
@@ -505,6 +592,83 @@ mod tests {
         assert!(board.ball_flip_flop.high);
         board.players[0].reset = false;
         assert!(turns(&mut board, 300, |b| b.ball_flip_flop.high) >= 4);
+    }
+
+    fn run(board: &mut Board, fields: u64) {
+        for _ in 0..fields * LOCKED_LINES {
+            board.step_line();
+        }
+    }
+
+    #[test]
+    fn a_spot_follows_its_knob_at_once_and_a_glider_slowly() {
+        for (card, glides) in [
+            (Card::Card2, false),
+            (Card::Card6, true),
+            (Card::Card12, true),
+        ] {
+            let mut board = board(card);
+            run(&mut board, 900);
+            let start = board.positions[1];
+            assert!(start.horizontal.millivolts().abs_diff(2_700) <= 2);
+            assert!(start.vertical.millivolts().abs_diff(3_000) <= 2);
+            board.players[1].horizontal = 0;
+            board.players[1].vertical = 0;
+            run(&mut board, 30);
+            let half_second = board.positions[1];
+            let across = half_second.horizontal.millivolts() - 2_700;
+            let down = half_second.vertical.millivolts() - 3_000;
+            if glides {
+                assert!((250..450).contains(&across), "{across}");
+                assert!((400..700).contains(&down), "{down}");
+            } else {
+                assert!(across > 880 && down > 980);
+            }
+        }
+    }
+
+    #[test]
+    fn reset_empties_the_glide_capacitors_the_card_links() {
+        for (card, player, across, down) in [
+            (Card::Card6, 0, true, true),
+            (Card::Card6, 1, true, false),
+            (Card::Card12, 0, false, false),
+            (Card::Card12, 1, false, false),
+        ] {
+            let mut board = board(card);
+            run(&mut board, 900);
+            board.players[player].reset = true;
+            board.step_line();
+            let position = board.positions[1];
+            assert_eq!(position.horizontal.millivolts() == 0, across);
+            assert_eq!(position.vertical.millivolts() == 0, down);
+            // It comes back after the button is let go.
+            board.players[player].reset = false;
+            run(&mut board, 900);
+            assert!(board.positions[1].horizontal.millivolts() > 2_690);
+        }
+    }
+
+    #[test]
+    fn the_unsold_card_pulls_the_ball_down_while_reset_is_held() {
+        for (card, falls) in [(Card::Card8, false), (Card::Card11, true)] {
+            let mut board = ready(card);
+            let before = board.ball.vertical.millivolts();
+            board.players[1].reset = true;
+            run(&mut board, 60);
+            let after = board.ball.vertical.millivolts();
+            assert_eq!(after < before / 2, falls);
+        }
+    }
+
+    #[test]
+    fn the_wall_card_puts_the_wall_on_the_left() {
+        let wall = |card| {
+            let mut board = board(card);
+            board.step_line();
+            board.spots[SpotId::Wall.index()].h_control_mv
+        };
+        assert!(wall(Card::Card8) > wall(Card::Card1) + 800);
     }
 
     #[test]
