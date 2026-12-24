@@ -117,6 +117,8 @@ members = [
     "crates/top-arm-v6",
     "crates/top-v810",
     "crates/top-vsu",
+    "crates/top-vip",
+    "crates/top-vb",
     "crates/top-r3000",
     "crates/top-psx",
     "crates/top-mdec",
@@ -125,6 +127,7 @@ members = [
     "crates/top-huc6272",
     "crates/top-huc6273",
     "crates/top-holly",
+    "crates/top-pvr2-format",
     "crates/top-cortexm",
     "crates/top-dc",
     "crates/top-i386",
@@ -188,6 +191,7 @@ members = [
     "crates/top-scsp",
     "crates/top-cdblock",
     "crates/top-saturn",
+    "crates/top-vdp1",
 ]
 # Crates are created only when their first code lands (Fable review §5);
 # Register new family and chip crates in their own manifests.

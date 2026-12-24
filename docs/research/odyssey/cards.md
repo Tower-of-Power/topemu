@@ -22,7 +22,7 @@ two player units.
 |---|---|---|---|
 | A.1 | Without a card there is no picture signal | sheet | yes |
 | A.2 | Player 2's spot has supply with every card | sheet | yes |
-| A.3 | A player spot follows its two knobs and nothing else, except on cards 6 and 12 | sheet | yes, without the short smoothing of the 10 µF and 4.7 µF capacitors at the control inputs |
+| A.3 | A player spot follows its two knobs and nothing else, except on cards 6 and 12 | sheet | yes, with the short lag of the 10 µF and 4.7 µF capacitors at the control inputs |
 | A.4 | A spot made dark by the crowbar stays dark until a RESET is pressed, and returns when the button is let go | sheet | yes |
 
 On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
@@ -45,22 +45,22 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | 2.1 | Lit: player 1 and player 2 | sheet | yes |
 | 2.2 | The two spots pass through each other with no effect | sheet | yes |
 | 3.1 | Lit: player 1, player 2, ball; no wall. A secondary source says there is a centred line (U-4240) | sheet | yes |
-| 3.2 | The ball's height follows ENGLISH about twice as fast as on card 1 (link 42-44: 3.7 kΩ instead of 8.2 kΩ on BLAK) | value | no: one time constant for all cards |
+| 3.2 | The ball's height follows ENGLISH about twice as fast as on card 1 (link 42-44: 3.7 kΩ instead of 8.2 kΩ on BLAK) | value | yes |
 | 4.1 | Lit: player 1 and player 2 | sheet | yes |
 | 4.2 | When the two touch, player 2 goes dark | sheet | yes |
 | 5.1 | Lit: player 1, player 2, ball; no wall | sheet | yes |
 | 5.2 | When the ball touches player 2, both go dark | sheet | yes |
 | 5.3 | The ball touching player 1 makes nothing dark | sheet | yes |
 | 6.1 | Lit: player 2 only | sheet | yes |
-| 6.2 | Player 2 glides: it follows its knobs through 100 µF (horizontal) and 47 µF (vertical) | value | no: moves at once |
-| 6.3 | RESET 1 pulls player 2 to the bottom right; it then glides back to its knobs | sheet | no |
-| 6.4 | RESET 2 pulls player 2 to the right only | sheet | no |
+| 6.2 | Player 2 glides: it follows its knobs through 100 µF (horizontal) and 47 µF (vertical) | value | yes: about 1.1 s and 0.7 s at the slowest |
+| 6.3 | RESET 1 pulls player 2 to the bottom right; it then glides back to its knobs | sheet | yes |
+| 6.4 | RESET 2 pulls player 2 to the right only | sheet | yes |
 | 7.1 | Lit: player 1, player 2, ball, wall | sheet | yes |
 | 7.2 | The wall is short, about half the picture, and stands in the lower part | value | yes, with estimated values |
 | 7.3 | When the ball touches the wall, the ball goes dark. A ball that passes above it does not | sheet | yes |
-| 7.4 | The ball's height follows ENGLISH as in 3.2 | value | no |
+| 7.4 | The ball's height follows ENGLISH as in 3.2 | value | yes |
 | 8.1 | Lit: player 1, player 2, ball, wall | sheet | yes |
-| 8.2 | The wall reaches from top to bottom and stands further left than on card 1 at the same CENTER | value | no: pin 12 does not move it yet |
+| 8.2 | The wall reaches from top to bottom and stands further left than on card 1 at the same CENTER | value | yes, with estimated values (U-4242) |
 | 8.3 | The ball touches the wall: it moves right | sheet | yes |
 | 8.4 | The ball touches either player: it moves left | sheet | yes |
 | 8.5 | RESET 1 sends the ball left, to the wall. RESET 2 sends it right | sheet | yes |
@@ -70,15 +70,16 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | 10.1 | Lit: player 1, player 2, ball; no wall | sheet | yes |
 | 10.2 | A rifle shot at enough light makes the ball dark | sheet | yes |
 | 11.1 | Everything of card 8 | sheet | as card 8 |
-| 11.2 | On BLAK, holding either RESET pulls the ball down (link 38-40). On BK12 it does nothing more | sheet | no |
+| 11.2 | On BLAK, holding either RESET pulls the ball down (link 38-40). On BK12 it does nothing more | sheet | yes, for BLAK |
 | 12.1 | Lit: player 1 and player 2 | sheet | yes |
-| 12.2 | Player 2 glides as in 6.2, but no RESET discharges it | sheet | no: moves at once |
+| 12.2 | Player 2 glides as in 6.2, but no RESET discharges it | sheet | yes |
 | 12.3 | When the two touch, player 2 goes dark | sheet | yes |
 
 ## What the model still lacks
 
-Four effects, all belonging to ticket T8: the second ENGLISH resistor (3.2,
-7.4), the glide capacitors and the RESET contacts that discharge them (6.2
-to 6.4, 12.2), the wall shift of pin 12 (8.2) and the vertical pull of pin
-40 (11.2). They need the source resistance of the player controls and of
-the wall divider, which the printed values give.
+One effect: pin 16 makes the wall about 6 % thinner on the cards that link
+it. The board carries the flag and does not use it, because the width of
+the wall itself is still estimated (U-4242).
+
+A RESET contact is modelled as a perfect short: the glide capacitors empty
+within one line.

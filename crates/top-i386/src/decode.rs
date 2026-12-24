@@ -3,9 +3,10 @@
 //! immediates \[1, sections 17.1 and 17.2]. It reads no register, so the
 //! interpreter, the disassembler and a predecoder can share it.
 
+use top_x86::{Base16, Disp16, Ea16, Index16, ea16};
+
 use crate::regs::{Seg, gpr};
 use crate::table::{Form, Map, field_defined, form, lockable, memory_only};
-use crate::x86::{Base16, Disp16, Ea16, Index16, ea16};
 
 /// Longest instruction, prefixes included. A longer one raises a general
 /// protection fault \[1, section 9.8.13].

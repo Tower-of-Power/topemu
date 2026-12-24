@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Texture memory views, twiddled order, region array, object lists and tile
 //! accelerator parameters.
-use top_holly::region::{ObjectEntry, RegionEntry, vertex_words};
-use top_holly::ta::{
+use top_pvr2_format::param::{
     ColType, Colour, CullMode, DepthCompare, FilterMode, FogMode, IspTspWord, ListType, ParaType,
     Pcw, PolygonGlobal, PolygonKind, ShadeMode, SpriteVertex, TextureControl, TileRect, TspWord,
     UserClip, Vertex, VertexKind,
 };
-use top_holly::texture::{
+use top_pvr2_format::region::{ObjectEntry, RegionEntry, vertex_words};
+use top_pvr2_format::texture::{
     BANK_SIZE, PixelFormat, SIZE, palette4_index, palette8_index, stride_width, twiddled_index,
     view32_to_view64, view64_to_view32,
 };

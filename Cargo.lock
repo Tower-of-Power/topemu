@@ -3378,6 +3378,7 @@ name = "top-cdic"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -3693,6 +3694,7 @@ dependencies = [
 name = "top-holly"
 version = "0.1.0"
 dependencies = [
+ "top-pvr2-format",
  "top-state",
 ]
 
@@ -3764,6 +3766,7 @@ name = "top-i386"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-x86",
 ]
 
 [[package]]
@@ -4356,6 +4359,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pvr2-format"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-r3000"
 version = "0.1.0"
 dependencies = [
@@ -4785,12 +4795,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vb"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vdp"
 version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-vdp1"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4821,6 +4845,13 @@ dependencies = [
  "top-tlcs900",
  "top-ym2413",
  "top-z80",
+]
+
+[[package]]
+name = "top-vip"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

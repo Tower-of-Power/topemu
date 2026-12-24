@@ -664,7 +664,7 @@
 //! SLEEP / STOP             Exits Run() (freezes DSP/tmrs)  Loops read(PC)+idle (DSP runs)   Hardware: DSP keeps running
 //! ```
 //!
-//! *(Black-box note: snes9x is excluded from the behavioural contract per D1; its
+//! *(Comparison note: snes9x is excluded from the behavioural contract per D1; its
 //! high-level sync shortcuts and compatibility tweaks are never adopted.)*
 //!
 //! ## 8. Fixture list (Stage 2 verification plan for #873 and #887)

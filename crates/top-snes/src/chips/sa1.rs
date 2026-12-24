@@ -707,7 +707,7 @@
 //!    `SNESlab`, SA-1 register notes (`$2200–$230E`).
 //! 8. Snes Central, [PCB Listing (`SHVC-1L*`)](https://snescentral.com/pcblisting.php)
 //!    and SA-1 cartridge board photographs.
-//! 9. Snes9x (black-box reference only per D1; compatibility tweaks such as
+//! 9. Snes9x (may be read, no code copied; per D1, compatibility tweaks such as
 //!    idle-loop shutdown skips are excluded from the contract).
 //! 10. `TopEmu` architecture documents:
 //!     `docs/adr/0002-timebase-and-scheduling.md`,

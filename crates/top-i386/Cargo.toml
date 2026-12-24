@@ -9,9 +9,11 @@ description = "Intel 80386SX CPU core (FM Towns Marty) for TopEmu"
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-x86 = { path = "../top-x86" }
 
 [lints]
 workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-x86"]

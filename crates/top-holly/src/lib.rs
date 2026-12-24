@@ -5,9 +5,10 @@
 //! later revisions). The NAOMI arcade boards carry a related part and are out
 //! of scope. (official \[1])
 //!
-//! **Status:** skeleton. This crate holds the register map, the bit fields and
-//! the parameter structures. Nothing here renders, bins or raises an
-//! interrupt yet.
+//! **Status:** skeleton. This crate holds the register map and the bit
+//! fields. The parameter, region, object-list and texture formats are in
+//! `top-pvr2-format`, which the renderer shares. Nothing here bins or raises
+//! an interrupt yet.
 //!
 //! ## Overview
 //!
@@ -23,12 +24,13 @@
 //!
 //! 1. The program writes display lists into the TA FIFO, one list type at a
 //!    time: opaque, opaque modifier volume, translucent, translucent modifier
-//!    volume, punch-through. See `ta.rs`.
+//!    volume, punch-through. See `param.rs` of `top-pvr2-format`.
 //! 2. The TA converts each input primitive into an ISP/TSP parameter block in
 //!    texture memory, and appends an object-list entry to the object pointer
 //!    block of every 32 by 32 pixel tile the primitive's bounding box touches.
 //! 3. The program writes a region array: one entry per tile to render, with
-//!    the pointers to that tile's five object lists. See `region.rs`.
+//!    the pointers to that tile's five object lists. See `region.rs` of
+//!    `top-pvr2-format`.
 //! 4. `STARTRENDER` makes the CORE walk the region array. For each tile the
 //!    image synthesis processor (ISP) resolves visibility per pixel from the
 //!    plane equations, the texture and shading processor (TSP) shades the
@@ -47,8 +49,8 @@
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
 //! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
 //! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs` |
-//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `texture.rs` |
-//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `texture.rs` |
+//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `top-pvr2-format` |
+//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `top-pvr2-format` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
 //! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `ta.rs` |
 //! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta.rs` |
@@ -97,19 +99,5 @@
 #![forbid(unsafe_code)]
 
 pub mod core_regs;
-pub mod region;
 pub mod sb;
 pub mod ta;
-pub mod texture;
-
-/// Extracts `width` bits of `word` starting at bit `lo`.
-#[must_use]
-pub(crate) const fn bits(word: u32, lo: u32, width: u32) -> u32 {
-    (word >> lo) & ((1 << width) - 1)
-}
-
-/// Tests bit `n` of `word`.
-#[must_use]
-pub(crate) const fn bit(word: u32, n: u32) -> bool {
-    word & (1 << n) != 0
-}

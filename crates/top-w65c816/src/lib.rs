@@ -744,7 +744,7 @@
 //!    model and SNES reset state.
 //! 8. `SNESdev` Wiki (`NESdev`), [65c816](https://snes.nesdev.org/wiki/65c816)
 //!    and [CPU](https://snes.nesdev.org/wiki/CPU).
-//! 9. `snes9x` (black-box observation only; compatibility tweaks excluded from
+//! 9. `snes9x` (may be read, no code copied; compatibility tweaks excluded from
 //!    contract per `CLEAN-ROOM.md`).
 //! 10. Tower of Power, [CLEAN-ROOM.md][clean-room], [ADR-0004][adr0004],
 //!     M-SNES epic #651 (decisions D1, D9, D10, D12), and issue #778.

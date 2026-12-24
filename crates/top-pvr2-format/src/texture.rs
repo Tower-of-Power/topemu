@@ -6,7 +6,7 @@
 //! Holly has 8 MiB of texture memory in two 4 MiB banks. It holds textures,
 //! the tile accelerator's object lists and parameters, the region array and
 //! the frame buffers. Textures are addressed through the 64-bit view by the
-//! texture control word of `ta.rs`. (official \[1] §2.4 and §3.6, confidence
+//! texture control word of `param.rs`. (official \[1] §2.4 and §3.6, confidence
 //! high)
 //!
 //! ## Formats

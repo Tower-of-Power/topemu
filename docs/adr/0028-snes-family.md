@@ -30,6 +30,8 @@ The research-side [Mesen2 oracle recipe] records which exports were
 actually verified. Its end-frame hook is at VBlank entry, so align captures
 by equivalent device phase before comparing. Shared Mesen tooling, ca65,
 the SingleStepTests 65x harness and debugger generalization follow D12.
+
+> **Note (2026-12-24).** The [clean-room policy](../process/CLEAN-ROOM.md), restated on 2026-12-23, lets anyone read any source. snes9x may therefore be read as well as run; no code is copied or transliterated and nothing of it is bundled. Its compatibility tweaks stay excluded from the contract.
 Reuse the infrastructure landed first by M-SNES, M-NES or M-PCE. Copy no
 reference source; whoever reads it may also implement, per the
 [clean-room policy].
