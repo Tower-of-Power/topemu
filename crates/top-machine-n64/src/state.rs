@@ -55,7 +55,7 @@ pub(crate) fn fill(board: &mut Board) {
             if large {
                 for (offset, page) in (0..).step_by(PAGE).zip(bytes.chunks_mut(PAGE)) {
                     let pattern: [u8; PATTERN] = core::array::from_fn(|at| {
-                        power.page_byte(id.path, VOLATILE, id.key, offset + at as u64)
+                        power.page_byte(id.path, VOLATILE, id.key.into(), offset + at as u64)
                     });
                     for part in page.chunks_mut(PATTERN) {
                         part.copy_from_slice(&pattern[..part.len()]);
@@ -63,7 +63,7 @@ pub(crate) fn fill(board: &mut Board) {
                 }
             } else {
                 for (offset, byte) in (0..).zip(bytes) {
-                    *byte = power.byte(id.path, VOLATILE, id.key, offset);
+                    *byte = power.byte(id.path, VOLATILE, id.key.into(), offset);
                 }
             }
         });

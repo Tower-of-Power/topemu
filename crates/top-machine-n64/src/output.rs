@@ -88,7 +88,7 @@ impl Beam {
         }
         let interrupt = vi.next_line();
         let wraps = if vi.running() {
-            vi.get(Register::VCurrent) < 2
+            Vi::get(vi, Register::VCurrent) < 2
         } else {
             self.raster + 1 >= nominal(standard).1
         };
@@ -97,7 +97,7 @@ impl Beam {
             self.start = now;
             self.fields += 1;
             self.interlaced = vi.running() && vi.interlaced();
-            self.second = vi.get(Register::VCurrent) & 1 != 0;
+            self.second = Vi::get(vi, Register::VCurrent) & 1 != 0;
         } else {
             self.raster += 1;
         }
