@@ -259,3 +259,32 @@ fn state_round_trip_and_validation() {
         assert!(Mb87078::validate(&state, &()).is_err(), "{state:?}");
     }
 }
+
+#[test]
+fn state_survives_the_wire_format() {
+    use top_state::{Pod, Put};
+
+    struct Bytes(Vec<u8>);
+    impl Put for Bytes {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    let mut chip = Mb87078::new();
+    set(&mut chip, 1, EN | C32, 7);
+    set(&mut chip, 3, 0, 42);
+    chip.write(Register::Control, 2 | C0);
+    let mut saved = State::RESET;
+    chip.save_scalars(&mut saved);
+
+    let mut bytes = Bytes(Vec::new());
+    saved.put(&mut bytes);
+    assert_eq!(bytes.0.len(), State::WIRE_LEN);
+    let mut restored = State::RESET;
+    let mut source = bytes.0.as_slice();
+    restored.get(&mut source).unwrap();
+    assert!(source.is_empty());
+    assert!(restored.valid());
+    assert_eq!(restored, saved);
+}

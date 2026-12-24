@@ -26,7 +26,7 @@
 //! |---|---|---|---|---|---|---|
 //! | data, write and read | GD5 | GD4 | GD3 | GD2 | GD1 | GD0 |
 //! | control, write | ignored | C32 | C0 | EN | DSC2 | DSC1 |
-//! | control, read | low | C32 | C0 | EN | DSC2 | DSC1 |
+//! | control, read | low (inferred, quirk 5) | C32 | C0 | EN | DSC2 | DSC1 |
 //!
 //! Channel selection (official \[1] p4 "Channel Setting"):
 //!
@@ -43,7 +43,7 @@
 //! | EN | C0 | C32 | GD5–GD0 | Gain |
 //! |---|---|---|---|---|
 //! | 0 | X | X | X | off (−∞) |
-//! | 1 | 1 | X | X | 0 dB |
+//! | 1 | 1 | X | X | 0 dB (inferred for C32 = 1, quirk 3) |
 //! | 1 | 0 | 1 | X | −32 dB |
 //! | 1 | 0 | 0 | `n` | −(63 − `n`) × 0.5 dB |
 //!
@@ -67,9 +67,10 @@
 //!    switches. Inferred.
 //! 5. **Read-back.** A data read returns the latched code of the selected
 //!    channel. A control read returns the channel number and the latched
-//!    switches of that channel, with D5 low. Official \[1] p4, p7 Figure 2;
-//!    that the switches come from the channel latch and not from the
-//!    internal register is read from the block diagram \[1] p2. Inferred.
+//!    switches of that channel. Official \[1] p4, p7 Figure 2. That the
+//!    switches come from the channel latch and not from the internal register
+//!    is read from the block diagram \[1] p2: inferred. That D5 reads low
+//!    rests on a poorly legible cell (p4) and a flat trace (p7): inferred.
 //! 6. **Bits above D5.** The part has no D6 or D7. [`Mb87078::read`] returns
 //!    them as 1 and writes ignore them. Inferred.
 //! 7. **Gain values.** The linear gain of an attenuation of `a` dB is
@@ -80,7 +81,8 @@
 //!    arithmetic and is checked in the tests with exact integer arithmetic.
 //! 8. **Scaling a sample.** [`Mb87078::apply`] multiplies by the gain and
 //!    divides by [`UNITY`], rounding toward zero so that positive and
-//!    negative samples are treated alike. Inferred.
+//!    negative samples are treated alike. This is a choice of the crate: the
+//!    part is analog and rounds nothing.
 //! 9. **Not modelled.** The CE, TC, WR and PD pins as signals (a call to
 //!    [`Mb87078::write`] or [`Mb87078::read`] is a completed access), the
 //!    power-down mode, bus timing and the analog characteristics
@@ -93,7 +95,7 @@
 //! - The C32 cell of the 0 dB row (quirk 3).
 //! - Channel number and internal register after reset (quirk 4).
 //! - Whether a control read shows the latched switches or the last written
-//!   ones (quirk 5).
+//!   ones, and the level of D5 (quirk 5).
 //! - What a system reads on the bus bits above D5 (quirk 6).
 //!
 //! ## References
@@ -221,6 +223,17 @@ impl State {
         code: [DATA_MASK; CHANNELS],
         switches: [CONTROL_ENABLE; CHANNELS],
     };
+
+    /// Whether the part can hold this state. A machine that embeds the state
+    /// calls it when it loads a snapshot.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let switches_ok = |bits: &u8| bits & !CONTROL_SWITCHES == 0;
+        self.select <= CONTROL_SELECT
+            && switches_ok(&self.held)
+            && self.switches.iter().all(switches_ok)
+            && self.code.iter().all(|code| code & !DATA_MASK == 0)
+    }
 }
 
 impl Default for State {
@@ -320,12 +333,7 @@ impl Stateful for Mb87078 {
     }
 
     fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
-        let switches_ok = |bits: &u8| bits & !CONTROL_SWITCHES == 0;
-        if st.select <= CONTROL_SELECT
-            && switches_ok(&st.held)
-            && st.switches.iter().all(switches_ok)
-            && st.code.iter().all(|code| code & !DATA_MASK == 0)
-        {
+        if st.valid() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
