@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The drawing pass of the VIP: worlds and objects into a frame buffer.
+//!
+//! # Overview
+//!
+//! The chip builds the picture in blocks of 8 rows. For each block it
+//! starts from the backdrop level and draws the worlds from 31 down to 0
+//! over it, for each eye. A world with END set ends the block; a world with
+//! LON and RON clear is skipped. Hardware composes each unit of 1 by 8
+//! pixels completely before it writes it, so no intermediate state is
+//! visible, and this file composes a whole block \[1].
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Backgrounds** are `2^SCX` by `2^SCY` maps of 64 by 64 cells. Maps
+//!    follow each other along a row, then row by row. The base map is rounded
+//!    down to a multiple of the number of maps. With more than 8 maps the
+//!    chip uses the widest arrangement of 8 maps with that height and repeats
+//!    it to the right.
+//! 2. **Overplane.** Outside the background the maps repeat, or with OVER
+//!    set the cell at halfword `Overplane Character` of the map area is used.
+//! 3. **H-bias.** One pair of halfwords per row is added to the source
+//!    column, the second one for the right eye. The chip selects the second
+//!    by setting address bit 1, so an odd halfword base gives both eyes the
+//!    same offset.
+//! 4. **Affine.** Eight halfwords per row: source column and row in 13.3
+//!    fixed point, steps in 7.9, and a parallax that counts output columns:
+//!    a negative one moves the left eye only, another one the right eye only.
+//!    Fields are selected by setting address bits, not by adding. The chip
+//!    also writes to halfwords 5 to 7; the values are not known and are not
+//!    written here (U-4130).
+//! 5. **Parameter addresses** wrap inside `0x2_0000..0x4_0000`.
+//! 6. **Objects.** An object world draws the group a counter selects; the
+//!    counter starts at 3 and steps down, from 0 back to 3. A group runs from
+//!    its `SPT` index down to one past the index of the group below, through
+//!    0 to 1,023 if needed. LON and RON of the world do not select the eyes.
+//!
+//! Project choices (U-4130): a world of zero or negative width or height
+//! draws nothing.
+//!
+//! # References
+//!
+//! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, sections "Drawing
+//!    Procedure" to "Object Worlds", read on 2026-12-24.
+
+use crate::{
+    BACKGROUND, BLOCK_ROWS, COLUMN_BYTES, Cell, HEIGHT, LEFT_FRAME_BUFFER, RIGHT_FRAME_BUFFER, Vip,
+    WIDTH, World, WorldMode, palette_level, signed,
+};
+
+/// Levels of the 8 rows of a block for one eye.
+type Block = [[u8; WIDTH as usize]; BLOCK_ROWS];
+
+/// The two's complement bits of a position.
+const fn bits(position: i32) -> u32 {
+    u32::from_le_bytes(position.to_le_bytes())
+}
+
+/// Fraction bits of the affine source position while it is stepped.
+const FRACTION: u32 = 9;
+
+impl Vip {
+    /// Draw block `block` (0..28) of both eyes into the pair that is not
+    /// shown.
+    pub(crate) fn draw_block(&mut self, block: u8) {
+        debug_assert!(u16::from(block) * 8 < HEIGHT);
+        for right in [false, true] {
+            let rows = self.compose(block, right);
+            self.store(block, right, &rows);
+        }
+    }
+
+    fn compose(&self, block: u8, right: bool) -> Block {
+        let mut rows = [[self.state.backdrop; WIDTH as usize]; BLOCK_ROWS];
+        let top = i32::from(block) * 8;
+        let mut group = 3;
+        for index in (0..32).rev() {
+            let world = self.world(index);
+            if world.end() {
+                break;
+            }
+            if !world.left() && !world.right() {
+                continue;
+            }
+            if world.mode() == WorldMode::Object {
+                self.draw_group(group, right, top, &mut rows);
+                group = (group + 3) & 3;
+            } else if (right && world.right()) || (!right && world.left()) {
+                self.draw_background(&world, right, top, &mut rows);
+            }
+        }
+        rows
+    }
+
+    /// Pack a block into the frame buffer.
+    fn store(&mut self, block: u8, right: bool, rows: &Block) {
+        let buffers = if right {
+            RIGHT_FRAME_BUFFER
+        } else {
+            LEFT_FRAME_BUFFER
+        };
+        let hidden = usize::from(self.state.shown ^ 1);
+        let mut at = buffers[hidden] as usize + usize::from(block) * 2;
+        for x in 0..usize::from(WIDTH) {
+            let mut packed = 0_u16;
+            for row in rows.iter().rev() {
+                packed = (packed << 2) | u16::from(row[x]);
+            }
+            self.memory[at..at + 2].copy_from_slice(&packed.to_le_bytes());
+            at += COLUMN_BYTES as usize;
+        }
+    }
+
+    fn draw_background(&self, world: &World, right: bool, top: i32, rows: &mut Block) {
+        let left = world.display_x(right);
+        let columns = left..left + world.width();
+        for (y, row) in (top..).zip(rows) {
+            let line = y - world.display_y();
+            if line < 0 || line >= world.height() {
+                continue;
+            }
+            let source = self.row_source(world, right, line);
+            for (x, pixel) in (0_i32..).zip(row) {
+                if columns.contains(&x) {
+                    let [u, v] = source.at(x - left);
+                    if let Some(level) = self.background_level(world, u, v) {
+                        *pixel = level;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where row `line` of a world takes its pixels from (behaviours 3
+    /// to 5).
+    fn row_source(&self, world: &World, right: bool, line: i32) -> RowSource {
+        let base = u32::from(world.0[World::PARAM_BASE]);
+        let row = bits(line);
+        let parameter = |halfword: u32| self.memory_halfword(BACKGROUND + (halfword & 0xffff) * 2);
+        if world.mode() == WorldMode::Affine {
+            let at = base.wrapping_add(row.wrapping_mul(8));
+            let parallax = signed(parameter(at | 1), 16);
+            let ahead = if right {
+                parallax.max(0)
+            } else {
+                -parallax.min(0)
+            };
+            let step = [parameter(at | 3), parameter(at | 4)].map(|step| signed(step, 16));
+            let start = [parameter(at), parameter(at | 2)].map(|start| signed(start, 16) << 6);
+            return RowSource {
+                start: [start[0] + step[0] * ahead, start[1] + step[1] * ahead],
+                step,
+            };
+        }
+        let mut u = world.source_x(right);
+        if world.mode() == WorldMode::HBias {
+            let at = base.wrapping_add(row.wrapping_mul(2)) | u32::from(right);
+            u += signed(parameter(at), 13);
+        }
+        RowSource {
+            start: [u << FRACTION, (world.source_y() + line) << FRACTION],
+            step: [1 << FRACTION, 0],
+        }
+    }
+
+    /// The level of a background pixel, or `None` when it is transparent
+    /// (behaviours 1 and 2).
+    fn background_level(&self, world: &World, u: i32, v: i32) -> Option<u8> {
+        let [scale_x, scale_y] = world.map_scale().map(u32::from);
+        let outside = |at: i32, scale: u32| at < 0 || at >= 512 << scale;
+        let cell_at = if world.overplane() && (outside(u, scale_x) || outside(v, scale_y)) {
+            u32::from(world.0[World::OVERPLANE])
+        } else {
+            let (u, v) = (bits(u), bits(v));
+            // At most 8 maps are distinct.
+            let scale_x = scale_x.min(3 - scale_y);
+            let map_x = (u >> 9) & ((1 << scale_x) - 1);
+            let map_y = (v >> 9) & ((1 << scale_y) - 1);
+            let count = 1 << (scale_x + scale_y);
+            let base = u32::from(world.map_base()) & !(count - 1);
+            let map = base + (map_y << scale_x) + map_x;
+            map * 0x1000 + ((v >> 3) & 63) * 64 + ((u >> 3) & 63)
+        };
+        let cell = Cell(self.memory_halfword(BACKGROUND + cell_at * 2));
+        let palette = self.state.gplt[usize::from(cell.palette())];
+        palette_level(palette, self.character_pixel(cell, u, v))
+    }
+
+    /// The character value under the low three bits of a position.
+    fn character_pixel(&self, cell: Cell, u: i32, v: i32) -> u8 {
+        let mut column = bits(u) & 7;
+        let mut row = bits(v) & 7;
+        if cell.flip_horizontal() {
+            column ^= 7;
+        }
+        if cell.flip_vertical() {
+            row ^= 7;
+        }
+        let character = u32::from(cell.character());
+        let table = 0x6000 + (character >> 9) * 0x8000;
+        let line = self.memory_halfword(table + (character & 0x1ff) * 16 + row * 2);
+        (line >> (column * 2)).to_le_bytes()[0] & 3
+    }
+
+    /// Draw one object group (behaviour 6).
+    fn draw_group(&self, group: usize, right: bool, top: i32, rows: &mut Block) {
+        /// Object numbers have ten bits.
+        const LAST: u16 = 0x3ff;
+        let first = match group.checked_sub(1) {
+            Some(below) => (self.state.spt[below] + 1) & LAST,
+            None => 0,
+        };
+        let mut index = self.state.spt[group];
+        loop {
+            self.draw_object(index, right, top, rows);
+            if index == first {
+                break;
+            }
+            index = index.wrapping_sub(1) & LAST;
+        }
+    }
+
+    fn draw_object(&self, index: u16, right: bool, top: i32, rows: &mut Block) {
+        let object = self.object(index);
+        if !(if right { object.right() } else { object.left() }) {
+            return;
+        }
+        let cell = object.cell();
+        let palette = self.state.jplt[usize::from(cell.palette())];
+        let left = object.display_x(right);
+        for (y, row) in (top..).zip(rows) {
+            let v = y - object.display_y();
+            if !(0..8).contains(&v) {
+                continue;
+            }
+            for u in 0..8 {
+                let level = palette_level(palette, self.character_pixel(cell, u, v));
+                let pixel = usize::try_from(left + u).ok().and_then(|x| row.get_mut(x));
+                if let (Some(level), Some(pixel)) = (level, pixel) {
+                    *pixel = level;
+                }
+            }
+        }
+    }
+}
+
+/// The source positions of one row, with [`FRACTION`] fraction bits.
+struct RowSource {
+    start: [i32; 2],
+    step: [i32; 2],
+}
+
+impl RowSource {
+    /// The source column and row of output column `column`.
+    const fn at(&self, column: i32) -> [i32; 2] {
+        [
+            (self.start[0] + self.step[0] * column) >> FRACTION,
+            (self.start[1] + self.step[1] * column) >> FRACTION,
+        ]
+    }
+}

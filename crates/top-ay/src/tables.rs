@@ -23,6 +23,10 @@ const STANDALONE_REG_MASKS: [u8; 16] = [
     0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0xff, 0x1f, 0x1f, 0x1f, 0xff, 0xff, 0x0f, 0xff, 0xff,
 ];
 
+const AY38914_REG_MASKS: [u8; 16] = [
+    0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0xff, 0x3f, 0x3f, 0x3f, 0xff, 0xff, 0x0f, 0xff, 0xff,
+];
+
 const SUNSOFT_5B_REG_MASKS: [u8; 16] = [
     0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0x3f, 0x1f, 0x1f, 0x1f, 0xff, 0xff, 0x0f, 0x00, 0x00,
 ];
@@ -37,10 +41,10 @@ pub fn reg_mask(variant: AyVariant, reg: u8) -> u8 {
         return 0;
     }
     let idx = usize::from(reg);
-    if variant.is_sunsoft_5b() {
-        SUNSOFT_5B_REG_MASKS[idx]
-    } else {
-        STANDALONE_REG_MASKS[idx]
+    match variant {
+        AyVariant::Sunsoft5b => SUNSOFT_5B_REG_MASKS[idx],
+        AyVariant::Ay38914 => AY38914_REG_MASKS[idx],
+        AyVariant::Ay38910 | AyVariant::Ym2149f { sel_low: _ } => STANDALONE_REG_MASKS[idx],
     }
 }
 
@@ -48,6 +52,8 @@ pub fn reg_mask(variant: AyVariant, reg: u8) -> u8 {
 ///
 /// A closed gate selects DAC zero. Otherwise bit 4 of `vol_reg` selects the
 /// envelope code (`env_level`) over the 4-bit fixed level (`vol_reg & 0x0f`).
+/// On `Ay38914` bits 5:4 select the fixed level (`0`) or the envelope code
+/// shifted right by two, one or zero places (`1`, `2`, `3`; U-4303).
 #[must_use]
 pub fn channel_dac(variant: AyVariant, vol_reg: u8, env_level: u8, gate_open: bool) -> u16 {
     if !gate_open {
@@ -58,6 +64,13 @@ pub fn channel_dac(variant: AyVariant, vol_reg: u8, env_level: u8, gate_open: bo
     match variant {
         AyVariant::Ay38910 => {
             let idx = if use_env { env_level & 0x0f } else { fixed };
+            AY_DAC_TABLE[usize::from(idx)]
+        }
+        AyVariant::Ay38914 => {
+            let idx = match (vol_reg >> 4) & 3 {
+                0 => fixed,
+                select => (env_level & 0x0f) >> (3 - select),
+            };
             AY_DAC_TABLE[usize::from(idx)]
         }
         AyVariant::Ym2149f { sel_low: _ } | AyVariant::Sunsoft5b => {

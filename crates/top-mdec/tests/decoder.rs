@@ -4,7 +4,8 @@
 
 use top_mdec::{
     Command, Depth, END_OF_BLOCK, Mdec, SCALE_STANDARD, STATUS_RESET, Snapshot, ZAGZIG, ZIGZAG,
-    colour_block, decode_block, inverse_transform, mono_block,
+    colour_block, decode_block, inverse_transform, mono_block, pack_colour15, pack_colour24,
+    pack_mono4, pack_mono8,
 };
 use top_state::{Pod, Put};
 
@@ -250,4 +251,33 @@ fn state_round_trip() {
     bytes.0[0] ^= 0x80;
     snapshot.get(&mut bytes.0.as_slice()).expect("same layout");
     assert!(copy.restore(snapshot).is_err());
+}
+
+#[test]
+fn packed_monochrome() {
+    let mut pixels = [0u8; 64];
+    pixels[..8].copy_from_slice(&[0x1f, 0x2f, 0x3f, 0x4f, 0x5f, 0x6f, 0x7f, 0x8f]);
+    pixels[63] = 0xa5;
+    let four = pack_mono4(&pixels);
+    assert_eq!((four[0], four[7]), (0x8765_4321, 0xa000_0000));
+    let eight = pack_mono8(&pixels);
+    assert_eq!(eight[..2], [0x4f3f_2f1f, 0x8f7f_6f5f]);
+    assert_eq!(eight[15], 0xa500_0000);
+}
+
+#[test]
+fn packed_colour() {
+    let mut pixels = [[0u8; 3]; 64];
+    pixels[0] = [0x11, 0x22, 0x33];
+    pixels[1] = [0xff, 0x08, 0x07];
+    pixels[63] = [0x01, 0x02, 0xf8];
+    let deep = pack_colour24(&pixels);
+    assert_eq!(deep[..2], [0xff33_2211, 0x0000_0708]);
+    assert_eq!(deep[47], 0xf802_0100);
+    // 0x11 >> 3 = 2, 0x22 >> 3 = 4, 0x33 >> 3 = 6; the low bits drop.
+    let clear = pack_colour15(&pixels, false);
+    assert_eq!(clear[0], 0x003f_1882);
+    assert_eq!(clear[31], 0x7c00_0000);
+    let set = pack_colour15(&pixels, true);
+    assert_eq!((set[0], set[1]), (0x803f_9882, 0x8000_8000));
 }

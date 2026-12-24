@@ -6,7 +6,7 @@
 - Deciders: project owner or delegated orchestrator (pending cross-family review)
 - Scope: **M-NES** epic (`#353`), covering the NES, Famicom, Dendy, and Famicom Disk System (`HVC-022`) family (`System<Nes>`), shared crate contracts, and implementation gates (`#531` onward). Nintendo Vs. System (`#315`) and PlayChoice-10 (`#316`) are deferred and refused with typed diagnostics.
 - Basis: M-NES plan r2 (D1–D10, review blockers 1–11), [ADR-0002], [ADR-0003], [ADR-0004], [ADR-0005], [ADR-0006], [ADR-0011], [ADR-0013], [ADR-0015] (A-SG compatibility-exception policy), [ADR-0016] (single-domain `Timebase` and `t−1 / t / t+1` witness table), [ADR-0025], [ADR-0027], and [ADR-0028].
-- Stage-1 behavioural specs (sole hardware authority for Stage-2 clean-room implementers per [clean-room policy]):
+- Stage-1 behavioural specs (hardware authority for the Stage-2 implementation, written under the [clean-room policy]):
   - [6502 / Ricoh CPU spec] (`crates/top-6502/src/lib.rs`) and [frozen CPU bus contract] (`crates/top-6502/src/bus.rs`)
   - [PPU spec (`S-NES-PPU`, `#499`)] (`crates/top-ppu/src/lib.rs`)
   - [APU spec (`S-NES-APU`, `#504`)] (`crates/top-apu/src/lib.rs`)

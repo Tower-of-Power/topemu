@@ -127,7 +127,7 @@
 //!    `mednafen/pce/vce.cpp:255–263,427–472,521–539,844–915`.
 //!
 //! **Provenance.** Stage 1 inspected the pinned Mesen2, Geargrafx and
-//! Mednafen PCE references. The spec author does no VPC implementation.
+//! Mednafen PCE references. The spec author may also implement the VPC.
 //!
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb/Core/PCE
 //! [Geargrafx]: https://github.com/drhelius/Geargrafx/tree/9e871983493275a77c56829a33d432d940e18f39/src

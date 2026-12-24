@@ -4,7 +4,7 @@ Stage 1 research for [R-BOOT #766]. The [boot module] specifies the board
 interface. [R-SYS #761] owns reset and handover state on the board side. The
 tables below use the same cut and units so both specifications can use the
 same measurements. [#793] covers the DMG/MGB open firmware and [#804] covers
-the CGB/AGB open firmware. The R-BOOT research author is ineligible to implement
+the CGB/AGB open firmware. The R-BOOT research author may also implement
 either issue. This directory is reserved for project-authored RGBDS source and
 build metadata.
 
@@ -44,7 +44,7 @@ Every open image must have its own SHA-1, distinct from all official images
 and the other open roles. Publish the digest of the final reproducible RGBDS
 image when that role ships. The build's SHA-256 manifest is a separate
 reproducibility check, following [open TMSS]. Vendor images remain user
-supplied and reference material stays on the research side. Identify any
+supplied and reference material stays out of the repository. Identify any
 ROM or capture used as evidence by SHA-1.
 
 ## Official boot sequence

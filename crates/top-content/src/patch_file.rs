@@ -8,11 +8,14 @@ use std::{
     path::Path,
 };
 
-use zip::ZipArchive;
+use zip::{ZipReadOptions, read::Config, unstable::read::ZipIterable};
 
 use crate::{ArchiveFormat, MAX_ARCHIVE_ENTRIES, patch::MAX_OUTPUT_BYTES};
 
 const EXTENSIONS: [&str; 6] = ["ips", "bps", "ups", "xdelta", "xdelta3", "vcdiff"];
+
+/// Some ZIP decoders read all packed bytes before they give the first result.
+const MAX_PACKED: u64 = 2 * MAX_OUTPUT_BYTES as u64;
 
 /// The bytes of a patch and its name without the extension.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,24 +44,30 @@ pub fn read(path: &Path) -> io::Result<PatchFile> {
     })
 }
 
+/// `ZipArchive` would keep only one of several members with the same name, and
+/// reserve memory for as many members as the file claims to have.
 fn read_zip(file: File) -> io::Result<PatchFile> {
-    let mut zip = ZipArchive::new(BufReader::new(file))?;
-    if zip.len() > MAX_ARCHIVE_ENTRIES {
+    let mut zip = ZipIterable::try_new(BufReader::new(file), Config::default())?;
+    let entries = zip.files()?;
+    if entries.len() > MAX_ARCHIVE_ENTRIES {
         return Err(refused("The ZIP holds too many files."));
     }
     let mut found = None;
-    for index in 0..zip.len() {
-        let entry = zip.by_index_raw(index)?;
+    for entry in entries.by_ref() {
+        let entry = entry?;
         let patch = entry.is_file() && entry.name().is_ok_and(|name| is_patch(&name));
-        if patch && found.replace(index).is_some() {
+        if patch && found.replace(entry).is_some() {
             return Err(refused(
                 "The ZIP holds more than one patch. Unpack it and choose one.",
             ));
         }
     }
-    let index = found.ok_or_else(|| refused("The ZIP holds no patch."))?;
-    let entry = zip.by_index(index)?;
+    let entry = found.ok_or_else(|| refused("The ZIP holds no patch."))?;
+    if entry.size() > MAX_OUTPUT_BYTES as u64 || entry.compressed_size() > MAX_PACKED {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     let title = title(Path::new(&*entry.name()?));
+    let entry = entry.with_reader(entries.reader_mut(), ZipReadOptions::default())?;
     Ok(PatchFile {
         title,
         bytes: read_bounded(entry)?,
@@ -160,6 +169,45 @@ mod tests {
         ] {
             let error = read(write(members).path()).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    /// Write `value` into the last ZIP record that starts with `signature`.
+    fn edit(zip: &tempfile::NamedTempFile, signature: &[u8], at: usize, value: &[u8]) {
+        let mut bytes = fs::read(zip.path()).unwrap();
+        let start = bytes
+            .windows(signature.len())
+            .rposition(|window| window == signature)
+            .unwrap();
+        bytes[start + at..][..value.len()].copy_from_slice(value);
+        fs::write(zip.path(), bytes).unwrap();
+    }
+
+    #[test]
+    fn two_patches_of_one_name_are_two_patches() {
+        let zip = write(&[("a.ips", b"PATCHEOF"), ("b.ips", b"PATCH...EOF")]);
+        // The name follows the 46 bytes of a directory record.
+        edit(&zip, b"PK\x01\x02", 46, b"a");
+        let error = read(zip.path()).unwrap_err();
+        assert!(error.to_string().contains("more than one patch"), "{error}");
+    }
+
+    #[test]
+    fn a_false_number_of_members_is_refused_before_memory_is_reserved() {
+        let zip = write(&[("a.ips", &[0; 4096])]);
+        edit(&zip, b"PK\x05\x06", 8, &[0xe8, 3, 0xe8, 3]);
+        let error = read(zip.path()).unwrap_err();
+        assert!(error.to_string().contains("more entries"), "{error}");
+    }
+
+    #[test]
+    fn a_member_that_claims_too_much_is_refused_before_it_is_read() {
+        // The packed and the unpacked size of a directory record.
+        for at in [20, 24] {
+            let zip = write(&[("a.ips", b"PATCHEOF")]);
+            edit(&zip, b"PK\x01\x02", at, &0x7fff_0000_u32.to_le_bytes());
+            let error = read(zip.path()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "field {at}");
         }
     }
 }

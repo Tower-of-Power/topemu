@@ -3,7 +3,8 @@
 
 use crate::{
     AUDIO_BYTES, Coding, DATA_BYTES, FILTERS, GROUP_BYTES, PADDING_BYTES, PARAMETER_BYTES,
-    Parameter, Predictor, SAMPLES_PER_UNIT, Width, coded_sample, decode_unit, parameter_index,
+    Parameter, Predictor, ReservedRange, SAMPLES_PER_UNIT, Width, coded_sample, decode_unit,
+    parameter_index,
 };
 
 const NO_FILTER: Parameter = Parameter {
@@ -45,26 +46,43 @@ fn coding_information() {
 }
 
 #[test]
-fn parameter_limits() {
-    let parameter = Parameter::from_byte(0x3c, Width::Four);
-    assert_eq!(
-        parameter,
-        Some(Parameter {
-            filter: 3,
-            range: 12
-        })
-    );
-    assert_eq!(Parameter::from_byte(0x0d, Width::Four), None);
-    assert_eq!(Parameter::from_byte(0x09, Width::Eight), None);
-    assert_eq!(Parameter::from_byte(0x40, Width::Four), None);
+fn every_parameter_byte_has_a_meaning() {
+    use ReservedRange::{Nine, Twelve};
+    for (byte, reserved, filter, range) in [
+        (0x3c, Nine, 3, 12),
+        (0x3c, Twelve, 3, 12),
+        (0xd9, Nine, 1, 9),
+        (0x0d, Nine, 0, 9),
+        (0x2f, Nine, 2, 9),
+        (0x0d, Twelve, 0, 12),
+    ] {
+        assert_eq!(
+            Parameter::from_byte(byte, reserved),
+            Parameter { filter, range },
+            "{byte:02X}"
+        );
+    }
+}
+
+/// Ranges above 8 shift the low bits of an 8-bit sample out (quirk 7).
+#[test]
+fn long_ranges_cut_8_bit_samples() {
+    let step = |coded, range| {
+        let mut predictor = Predictor::RESET;
+        predictor.step(coded, Parameter { filter: 0, range }, Width::Eight)
+    };
+    assert_eq!(step(0x7f, 8), 0x7f);
+    assert_eq!(step(0x7f, 9), 0x3f);
+    assert_eq!(step(0x7f, 12), 0x07);
+    assert_eq!(step(-1, 12), -1);
 }
 
 #[test]
 fn parameter_positions() {
     let four = [0, 1, 2, 3, 4, 5, 6, 7].map(|unit| parameter_index(Width::Four, unit));
-    assert_eq!(four, [0, 1, 2, 3, 8, 9, 10, 11]);
+    assert_eq!(four, [4, 5, 6, 7, 12, 13, 14, 15]);
     let eight = [0, 1, 2, 3].map(|unit| parameter_index(Width::Eight, unit));
-    assert_eq!(eight, [0, 1, 2, 3]);
+    assert_eq!(eight, [4, 5, 6, 7]);
 }
 
 #[test]
@@ -180,20 +198,21 @@ fn output_clips_at_16_bits() {
     assert_eq!(predictor.step(-8, filter, Width::Four), i16::MIN);
 }
 
+/// The parameter comes from the second copy; the first is not read.
 #[test]
 fn a_unit_decodes_with_its_own_parameter() {
     let mut group = [0; GROUP_BYTES];
-    group[8] = 0x0b; // unit 4: no filter, scale 2
-    group[1] = 0x40; // unit 1: filter 4 does not exist
+    group[8] = 0x00;
+    group[12] = 0x0b; // unit 4: no filter, scale 2
     for k in 0..SAMPLES_PER_UNIT {
         group[16 + 2 + 4 * k] = 0x03; // unit 4 low nibble
     }
-    let mut predictor = Predictor::RESET;
-    assert_eq!(
-        decode_unit(&group, Width::Four, 4, &mut predictor),
-        Some([6; SAMPLES_PER_UNIT])
-    );
-    let before = predictor;
-    assert_eq!(decode_unit(&group, Width::Four, 1, &mut predictor), None);
-    assert_eq!(predictor, before);
+    let decode = |group: &[u8; GROUP_BYTES], reserved| {
+        let mut predictor = Predictor::RESET;
+        decode_unit(group, Width::Four, 4, reserved, &mut predictor)
+    };
+    assert_eq!(decode(&group, ReservedRange::Nine), [6; SAMPLES_PER_UNIT]);
+    group[12] = 0x0e;
+    assert_eq!(decode(&group, ReservedRange::Nine), [24; SAMPLES_PER_UNIT]);
+    assert_eq!(decode(&group, ReservedRange::Twelve), [3; SAMPLES_PER_UNIT]);
 }

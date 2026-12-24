@@ -343,7 +343,7 @@
 //! # References
 //!
 //! Written for this project in its own words by a research pass that read the sources below;
-//! it contains no code from them. Implementers work from this text and do not open \[1]\[2].
+//! it contains no code from them. Implementers may read them too, and copy nothing.
 //!
 //! 1. Mednafen 1.32.1 `pcfx` (<https://mednafen.github.io/>; source archive SHA-256
 //!    `de7eb94ab66212ae7758376524368a8ab208234b33796625ca630547dbc83832`): `src/pcfx/pcfx.cpp:87-94`

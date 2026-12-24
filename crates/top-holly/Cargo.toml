@@ -11,7 +11,9 @@ description = "Sega Dreamcast Holly system chip (PowerVR2 CORE, tile accelerator
 workspace = true
 
 [dependencies]
+top-pvr2-format = { path = "../top-pvr2-format" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-pvr2-format"]

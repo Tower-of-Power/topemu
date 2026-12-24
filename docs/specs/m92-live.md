@@ -1,10 +1,10 @@
 # Mega EverDrive PRO M92 live cartridge
 
-Research only. All behaviours below have **single-source** confidence, describing
+All behaviours below have **single-source** confidence, describing
 [MicroNut99/ares_android cd32x-v1.17](https://github.com/MicroNut99/ares_android/releases/tag/cd32x-v1.17)
 at 594e0053ca42d5e074287369cd6116413c15975e. W refers to
 ares/md/cartridge/board/m92fx/m92fx_board.h, H to tools/m92host/m92host.h.
-The researcher inspected the reference. Implement independently from this contract.
+The researcher inspected the reference. Implement from this contract and copy no reference code.
 No claim of silicon accuracy. This is a live device, never replay a recording.
 
 ## Activation and ownership

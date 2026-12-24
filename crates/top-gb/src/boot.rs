@@ -97,7 +97,7 @@
 //!    logos and checksums. Target official per-role successful handover
 //!    through executed firmware, including the register and timing cut,
 //!    and record all measured differences when #793 and #804 land.
-//!    The author of this research may not implement #793 or #804.
+//!    The author of this research may also implement #793 or #804.
 //!    Claims require the gate to qualify the open SHA-1 and policy.
 //!    Fast boot is separate and refused under claims. \[8]
 //!

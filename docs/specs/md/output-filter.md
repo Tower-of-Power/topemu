@@ -3,13 +3,13 @@
 
 # Spec — md/output filter: the analogue low-pass of each console model
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)).
 
 - System / chip: `md`, board output stage, for `top-audio`
 - Status: the arithmetic, the coefficient table and the saved-state type are implemented in `crates/top-audio/src/md/filter.rs`, whose module header now carries this specification. The Mega Drive clock block saves the filter state (`MACH` revision 8, native Files 9) and the audio front end runs it on kept samples when a board is selected. Nothing selects a board yet: the session option, and the adjusted PSG percentages of this page's "State and compatibility" section are still to do, so every machine starts in bypass. The filter is saved but stays outside the state hash (decided 2026-12-23).
 - Scope: FM and PSG between the chips and the console's audio jack. [Mix presets](audio-mix-profiles.md) hold the levels. [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md) holds what is still open.
-- Provenance: the author read the audio source of BlastEm, Genesis Plus GX and ares, so another agent implements this stage.
+- Provenance: the author read the audio source of BlastEm, Genesis Plus GX and ares.
 
 ## Result in brief
 
