@@ -22,8 +22,9 @@ const HANDLER: u32 = 0x4000;
 struct Memory {
     words: BTreeMap<u32, u16>,
     log: Vec<(CycleKind, u32, u32, u64)>,
-    /// Address whose read answers with a bus error.
+    /// Address whose cycle answers with a bus error, raised by the MMU or not.
     refuse: Option<u32>,
+    mmu: bool,
 }
 
 impl Memory {
@@ -75,10 +76,10 @@ impl Bus for Memory {
         let cycle = if req.kind == CycleKind::Pin { 0 } else { 4 };
         let end = from + cycle + u64::from(req.extra_clocks);
         self.log.push((req.kind, req.addr, data, from));
-        let status = if self.refuse == Some(req.addr) {
-            CycleStatus::BusError
+        let (data, status) = if self.refuse == Some(req.addr) {
+            (u32::from(self.mmu), CycleStatus::BusError)
         } else {
-            CycleStatus::Ok
+            (data, CycleStatus::Ok)
         };
         Access::Done(Cycle {
             grant: from,
@@ -305,7 +306,7 @@ fn rte_returns_from_what_an_exception_stacked() {
 
 #[test]
 fn rte_raises_vector_14_for_every_other_format() {
-    for format in 1..16 {
+    for format in 1..15 {
         let words = [
             (STACK, 0x0000),
             (STACK + 2, 0x0001),
@@ -318,6 +319,214 @@ fn rte_raises_vector_14_for_every_other_format() {
         assert_eq!(frame(&bus, STACK - 8), [SR, 0, 0x1000, 14 << 2]);
         // The refused frame is untouched, right above the new one.
         assert_eq!(frame(&bus, STACK), words.map(|(_, word)| word));
+    }
+}
+
+fn long_frame(bus: &Memory, sp: u32) -> [u16; 17] {
+    std::array::from_fn(|index| bus.word(sp + 2 * index as u32))
+}
+
+/// Run a program at `0x1000` whose cycle at `refuse` fails, and return the
+/// frame it leaves.
+fn fault(program: &[u16], a0: u32, refuse: Option<u32>, mmu: bool) -> [u16; 17] {
+    let mut regs = registers(program[0], program.get(1).copied().unwrap_or(0x4e71));
+    regs.a[0] = a0;
+    regs.d[0] = 0x1234_5678;
+    let code = (0x1000..).step_by(2).zip(program.iter().copied());
+    let words: Vec<_> = code.chain([(0x3000, 0xcafe), (0x3002, 0xbabe)]).collect();
+    let run = |reload| {
+        let mut bus = Memory {
+            refuse,
+            mmu,
+            ..Memory::new(&words)
+        };
+        (run(regs, &mut bus, &Inputs::default(), reload), bus)
+    };
+    let ((cpu, bus), (reloaded, other)) = (run(false), run(true));
+    assert_eq!(bus.log, other.log);
+    assert_eq!(cpu.registers(), reloaded.registers());
+    assert_eq!(cpu.registers().ssp, STACK - 34);
+    assert_eq!(cpu.registers().au, HANDLER + 4);
+    // Every word once, in the order of the header.
+    let writes = bus.log.iter().filter(|row| row.0.is_write());
+    let stacked: Vec<_> = writes.map(|row| row.1).filter(|&a| a >= 0x7000).collect();
+    let order = [4, 0, 2, 6].into_iter().chain((8..34).step_by(2));
+    let order: Vec<_> = order.map(|offset| STACK - 34 + offset).collect();
+    assert_eq!(stacked, order);
+    long_frame(&bus, STACK - 34)
+}
+
+/// The words of a long frame that a case expects. The rest are the same in all.
+struct Expected {
+    vector: u16,
+    special: u16,
+    mask: u16,
+    write: [u16; 2],
+    address: u32,
+    read: u16,
+    queue: u16,
+}
+
+#[test]
+fn a_refused_cycle_stacks_seventeen_words() {
+    const NOP: u16 = 0x4e71;
+    let base = |special, address| Expected {
+        vector: 2,
+        special,
+        mask: 0,
+        write: [0; 2],
+        address,
+        read: 0,
+        queue: NOP,
+    };
+    let long_write = |special, address, write| Expected {
+        write,
+        ..base(special, address)
+    };
+    let cases: [(&str, &[u16], Expected); 11] = [
+        ("MOVE.W (A0),D3", &[0x3610], base(0x1105, 0x3000)),
+        ("MOVE.B (A0),D3", &[0x1610], base(0x1705, 0x3000)),
+        ("MOVE.L (A0),D3, high", &[0x2610], base(0x11c5, 0x3000)),
+        (
+            "MOVE.L (A0),D3, low",
+            &[0x2610],
+            Expected {
+                read: 0xcafe,
+                ..base(0x1145, 0x3002)
+            },
+        ),
+        (
+            "MOVE.W D0,(A0)",
+            &[0x3080],
+            long_write(0x0005, 0x3000, [0, 0x5678]),
+        ),
+        (
+            "MOVE.B D0,(A0)",
+            &[0x1080],
+            long_write(0x0605, 0x3000, [0, 0x78]),
+        ),
+        (
+            "MOVE.L D0,(A0), high",
+            &[0x2080],
+            long_write(0x00c5, 0x3000, [0x1234, 0]),
+        ),
+        (
+            "MOVE.L D0,(A0), low",
+            &[0x2080],
+            long_write(0x0045, 0x3002, [0, 0x5678]),
+        ),
+        ("TAS (A0)", &[0x4ad0], base(0x1f05, 0x3000)),
+        ("prefetch", &[NOP], base(0x2106, 0x1004)),
+        (
+            "MOVEM.W (A0),D0-D2",
+            &[0x4c90, 0x0007],
+            Expected {
+                mask: 0x0006,
+                ..base(0x1105, 0x3002)
+            },
+        ),
+    ];
+    for (name, program, expected) in cases {
+        for mmu in [false, true] {
+            let words = fault(program, 0x3000, Some(expected.address), mmu);
+            check_long_frame(name, program[0], &words, &expected, mmu);
+        }
+    }
+    // An odd address, which no bus cycle reports. All 32 bits are stacked.
+    let expected = Expected {
+        vector: 3,
+        ..base(0x1105, 0xff00_3001)
+    };
+    let words = fault(&[0x3610], 0xff00_3001, None, false);
+    check_long_frame("odd", 0x3610, &words, &expected, false);
+}
+
+fn check_long_frame(name: &str, opcode: u16, words: &[u16; 17], expected: &Expected, mmu: bool) {
+    let address = [(expected.address >> 16) as u16, expected.address as u16];
+    assert_eq!(words[0] & 0xffe0, SR & 0xffe0, "{name}: SR");
+    assert_eq!(words[3], 0xf000 | expected.vector << 2, "{name}: format");
+    let special = expected.special | u16::from(mmu) << 5;
+    assert_eq!(words[4], special, "{name}: special status word");
+    assert_eq!(words[5], expected.mask, "{name}: mask");
+    assert_eq!(words[8..10], expected.write, "{name}: write data");
+    assert_eq!(words[10..12], address, "{name}: address");
+    assert_eq!(words[12..14], [expected.read, 0], "{name}: read data");
+    assert_eq!(words[14..16], [opcode, expected.queue], "{name}: queue");
+    assert_eq!([words[6], words[7], words[16]], [0; 3], "{name}: internal");
+}
+
+/// A long frame at the stack pointer, with a PC of `0x1_2000`.
+fn stacked(status: u16, special: u16) -> Vec<(u32, u16)> {
+    let words = [status, 0x0001, 0x2000, 0xf008, special];
+    let rest = (0x0a..34)
+        .step_by(2)
+        .map(|offset| (offset, 0x5a00 + offset as u16));
+    let head = (0..).step_by(2).zip(words);
+    let frame = head
+        .chain(rest)
+        .map(|(offset, word)| (STACK + offset, word));
+    frame.collect()
+}
+
+#[test]
+fn rte_drops_a_long_frame_that_asks_for_no_rerun() {
+    for status in [SR, SR & !0x2000] {
+        let words = stacked(status, 0x9105);
+        let (cpu, bus) = both(registers(0x4e73, 0x4e71), &words, &Inputs::default());
+        let after = cpu.registers();
+        assert_eq!(
+            (after.sr, after.ssp, after.usp),
+            (status, STACK + 34, 0x9000)
+        );
+        assert_eq!(after.au, 0x1_2004);
+        let mut read: Vec<_> = bus.log[..17].iter().map(|row| row.1).collect();
+        assert_eq!(read[..2], [STACK + 6, STACK + 8]);
+        read.sort_unstable();
+        assert_eq!(read, words.iter().map(|word| word.0).collect::<Vec<_>>());
+        assert_eq!(bus.log.len(), 19);
+        assert_eq!(cpu.now(), printed("RTE", "-", "long,no-rerun").0);
+    }
+}
+
+/// P4 of the design. The frame stays, so that the special status word can be
+/// read back.
+#[test]
+fn rte_refuses_a_rerun_with_vector_14() {
+    let words = stacked(SR, 0x1105);
+    let (cpu, bus) = both(registers(0x4e73, 0x4e71), &words, &Inputs::default());
+    assert_eq!(cpu.registers().ssp, STACK - 8);
+    assert_eq!(cpu.registers().au, HANDLER + 4);
+    assert_eq!(frame(&bus, STACK - 8), [SR, 0, 0x1000, 14 << 2]);
+    let left = long_frame(&bus, STACK);
+    assert!(
+        words
+            .iter()
+            .zip(left)
+            .all(|(&(_, word), kept)| word == kept)
+    );
+    let illegal = printed("exception", "-", "illegal").0;
+    assert_eq!(cpu.now(), 8 + illegal);
+}
+
+#[test]
+fn a_second_fault_in_the_long_frame_halts() {
+    let mut regs = registers(0x3610, 0x4e71);
+    regs.a[0] = 0x3001;
+    for offset in [4, 0, 8, 32] {
+        let mut bus = Memory {
+            refuse: Some(STACK - 34 + offset),
+            ..Memory::new(&[])
+        };
+        let mut cpu = Cpu::<Scc68070>::from_registers(config(), regs, 0);
+        for _ in 0..100 {
+            step(&mut cpu, &mut bus, &Inputs::default());
+        }
+        assert_eq!(
+            bus.log.last().map(|row| row.1),
+            Some(STACK - 34 + offset),
+            "nothing follows the second fault"
+        );
+        assert!(!cpu.is_running());
     }
 }
 

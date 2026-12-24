@@ -2,8 +2,13 @@
 //! The bodies of the actions that only the SCC68070 has. An action it shares
 //! runs the MC68000 body in `../actions.rs`. One arm per action, so that the
 //! generator can hash each one.
-#![allow(clippy::match_same_arms, clippy::too_many_lines)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::match_same_arms,
+    clippy::too_many_lines
+)]
 
+use super::fault::{LONG_FRAME, NO_RERUN, SPECIAL_OFFSET};
 use super::tables::{Cond, OwnAct};
 use crate::alu::Op;
 use crate::execute::{ArithmeticDirection, EaReadStep, ReturnStep};
@@ -12,7 +17,10 @@ use crate::{Entry, Kind, Mode, Scalars, Size};
 
 /// Offset of the format word in both frames.
 const FORMAT_OFFSET: u32 = 6;
-/// Vector of a format error.
+const LONG_FORMAT: u16 = 0xf000;
+/// Vectors.
+const BUS_ERROR: u8 = 2;
+const ADDRESS_ERROR: u8 = 3;
 const FORMAT_ERROR: u8 = 14;
 
 impl Scalars {
@@ -36,6 +44,108 @@ impl Scalars {
             OwnAct::DivuShortFramePcLow => self.open_short_frame(),
             // tablegen: DivuWaitIdle
             OwnAct::DivuWaitIdle => Cond::Next,
+            // tablegen: EntryAddressErrorFormatFrameIr
+            OwnAct::EntryAddressErrorFormatFrameIr => {
+                self.long_frame_word(FORMAT_OFFSET, LONG_FORMAT | u16::from(self.vector) << 2)
+            }
+            // tablegen: EntryAddressErrorInternalAFrameIr
+            OwnAct::EntryAddressErrorInternalAFrameIr => self.long_frame_word(0x0c, 0),
+            // tablegen: EntryAddressErrorInternalBFrameIr
+            OwnAct::EntryAddressErrorInternalBFrameIr => self.long_frame_word(0x0e, 0),
+            // tablegen: EntryAddressErrorInternalCFrameIr
+            OwnAct::EntryAddressErrorInternalCFrameIr => self.long_frame_word(0x20, 0),
+            // tablegen: EntryAddressErrorLatchIdle
+            OwnAct::EntryAddressErrorLatchIdle => self.open_long_frame(ADDRESS_ERROR),
+            // tablegen: EntryAddressErrorLongFrameAddrHigh
+            OwnAct::EntryAddressErrorLongFrameAddrHigh => {
+                self.long_frame_word(0x14, (self.fault_addr >> 16) as u16)
+            }
+            // tablegen: EntryAddressErrorLongFrameAddrLow
+            OwnAct::EntryAddressErrorLongFrameAddrLow => {
+                self.long_frame_word(0x16, self.fault_addr as u16)
+            }
+            // tablegen: EntryAddressErrorLongFramePcHigh
+            OwnAct::EntryAddressErrorLongFramePcHigh => {
+                self.long_frame_word(0x02, (self.frame_pc >> 16) as u16)
+            }
+            // tablegen: EntryAddressErrorLongFramePcLow
+            OwnAct::EntryAddressErrorLongFramePcLow => {
+                self.long_frame_word(0x04, self.frame_pc as u16)
+            }
+            // tablegen: EntryAddressErrorLongFrameSr
+            OwnAct::EntryAddressErrorLongFrameSr => self.long_frame_word(0x00, self.frame_sr),
+            // tablegen: EntryAddressErrorLongFrameSsw
+            OwnAct::EntryAddressErrorLongFrameSsw => self.special_word(),
+            // tablegen: EntryAddressErrorMaskFrameIr
+            OwnAct::EntryAddressErrorMaskFrameIr => self.long_frame_word(0x0a, self.fault_ir),
+            // tablegen: EntryAddressErrorOpcodeFrameIr
+            OwnAct::EntryAddressErrorOpcodeFrameIr => self.long_frame_word(0x1c, self.ird),
+            // tablegen: EntryAddressErrorQueueFrameIr
+            OwnAct::EntryAddressErrorQueueFrameIr => self.long_frame_word(0x1e, self.irc),
+            // tablegen: EntryAddressErrorReadHighFrameIr
+            OwnAct::EntryAddressErrorReadHighFrameIr => {
+                self.long_frame_word(0x18, (self.operand >> 16) as u16)
+            }
+            // tablegen: EntryAddressErrorReadLowFrameIr
+            OwnAct::EntryAddressErrorReadLowFrameIr => {
+                self.long_frame_word(0x1a, self.operand as u16)
+            }
+            // tablegen: EntryAddressErrorWriteHighFrameIr
+            OwnAct::EntryAddressErrorWriteHighFrameIr => {
+                self.long_frame_word(0x10, (self.temp >> 16) as u16)
+            }
+            // tablegen: EntryAddressErrorWriteLowFrameIr
+            OwnAct::EntryAddressErrorWriteLowFrameIr => {
+                self.long_frame_word(0x12, self.temp as u16)
+            }
+            // tablegen: EntryBusErrorFormatFrameIr
+            OwnAct::EntryBusErrorFormatFrameIr => {
+                self.long_frame_word(FORMAT_OFFSET, LONG_FORMAT | u16::from(self.vector) << 2)
+            }
+            // tablegen: EntryBusErrorInternalAFrameIr
+            OwnAct::EntryBusErrorInternalAFrameIr => self.long_frame_word(0x0c, 0),
+            // tablegen: EntryBusErrorInternalBFrameIr
+            OwnAct::EntryBusErrorInternalBFrameIr => self.long_frame_word(0x0e, 0),
+            // tablegen: EntryBusErrorInternalCFrameIr
+            OwnAct::EntryBusErrorInternalCFrameIr => self.long_frame_word(0x20, 0),
+            // tablegen: EntryBusErrorLatchIdle
+            OwnAct::EntryBusErrorLatchIdle => self.open_long_frame(BUS_ERROR),
+            // tablegen: EntryBusErrorLongFrameAddrHigh
+            OwnAct::EntryBusErrorLongFrameAddrHigh => {
+                self.long_frame_word(0x14, (self.fault_addr >> 16) as u16)
+            }
+            // tablegen: EntryBusErrorLongFrameAddrLow
+            OwnAct::EntryBusErrorLongFrameAddrLow => {
+                self.long_frame_word(0x16, self.fault_addr as u16)
+            }
+            // tablegen: EntryBusErrorLongFramePcHigh
+            OwnAct::EntryBusErrorLongFramePcHigh => {
+                self.long_frame_word(0x02, (self.frame_pc >> 16) as u16)
+            }
+            // tablegen: EntryBusErrorLongFramePcLow
+            OwnAct::EntryBusErrorLongFramePcLow => self.long_frame_word(0x04, self.frame_pc as u16),
+            // tablegen: EntryBusErrorLongFrameSr
+            OwnAct::EntryBusErrorLongFrameSr => self.long_frame_word(0x00, self.frame_sr),
+            // tablegen: EntryBusErrorLongFrameSsw
+            OwnAct::EntryBusErrorLongFrameSsw => self.special_word(),
+            // tablegen: EntryBusErrorMaskFrameIr
+            OwnAct::EntryBusErrorMaskFrameIr => self.long_frame_word(0x0a, self.fault_ir),
+            // tablegen: EntryBusErrorOpcodeFrameIr
+            OwnAct::EntryBusErrorOpcodeFrameIr => self.long_frame_word(0x1c, self.ird),
+            // tablegen: EntryBusErrorQueueFrameIr
+            OwnAct::EntryBusErrorQueueFrameIr => self.long_frame_word(0x1e, self.irc),
+            // tablegen: EntryBusErrorReadHighFrameIr
+            OwnAct::EntryBusErrorReadHighFrameIr => {
+                self.long_frame_word(0x18, (self.operand >> 16) as u16)
+            }
+            // tablegen: EntryBusErrorReadLowFrameIr
+            OwnAct::EntryBusErrorReadLowFrameIr => self.long_frame_word(0x1a, self.operand as u16),
+            // tablegen: EntryBusErrorWriteHighFrameIr
+            OwnAct::EntryBusErrorWriteHighFrameIr => {
+                self.long_frame_word(0x10, (self.temp >> 16) as u16)
+            }
+            // tablegen: EntryBusErrorWriteLowFrameIr
+            OwnAct::EntryBusErrorWriteLowFrameIr => self.long_frame_word(0x12, self.temp as u16),
             // tablegen: EntryChkNegativeShortFrameIr
             OwnAct::EntryChkNegativeShortFrameIr => self.format_word(),
             // tablegen: EntryChkNegativeShortFramePcLow
@@ -108,14 +218,26 @@ impl Scalars {
             OwnAct::RteErrorVectorLow => self.vector_half(false),
             // tablegen: RteFormatSupervisorReadWord
             OwnAct::RteFormatSupervisorReadWord => self.read_format(),
+            // tablegen: RteLongIdleSelectFormatErrorOrFormatShortLongRerunOrLongReturn
+            OwnAct::RteLongIdleSelectFormatErrorOrFormatShortLongRerunOrLongReturn => {
+                self.check_long()
+            }
             // tablegen: RteRaiseIdle
             OwnAct::RteRaiseIdle => self.format_error(),
+            // tablegen: RteRerunIdleSelectLongRerunLongReturn
+            OwnAct::RteRerunIdleSelectLongRerunLongReturn => self.check_rerun(),
             // tablegen: RteReturnFetch
             OwnAct::RteReturnFetch => self.return_from_short(),
+            // tablegen: RteReturnLongFetch
+            OwnAct::RteReturnLongFetch => self.return_from_long(),
             // tablegen: RteShortFrameIr
             OwnAct::RteShortFrameIr => self.format_word(),
             // tablegen: RteShortFramePcLow
             OwnAct::RteShortFramePcLow => self.open_short_frame(),
+            // tablegen: RteSkipSupervisorReadWord
+            OwnAct::RteSkipSupervisorReadWord => self.skip_word(),
+            // tablegen: RteSpecialSupervisorReadWord
+            OwnAct::RteSpecialSupervisorReadWord => self.read_special(),
             // tablegen: TrapShortFrameIr
             OwnAct::TrapShortFrameIr => self.format_word(),
             // tablegen: TrapShortFramePcLow
@@ -174,12 +296,40 @@ impl Scalars {
     }
 
     /// The word just read is still in `data`.
+    fn check_long(&mut self) -> Cond {
+        if self.data as u16 & LONG_FORMAT == LONG_FORMAT {
+            Cond::LongRerunOrLongReturn
+        } else {
+            Cond::FormatErrorOrFormatShort
+        }
+    }
+
     fn check_format(&mut self) -> Cond {
-        if self.data & 0xf000 == 0 {
+        if self.data as u16 & LONG_FORMAT == 0 {
             Cond::FormatShort
         } else {
             Cond::FormatError
         }
+    }
+
+    fn read_special(&mut self) -> Cond {
+        self.addr = self.a[7].wrapping_add(SPECIAL_OFFSET);
+        Cond::Next
+    }
+
+    /// The special status word is still in `data`.
+    fn check_rerun(&mut self) -> Cond {
+        if self.data as u16 & NO_RERUN == 0 {
+            Cond::LongRerun
+        } else {
+            Cond::LongReturn
+        }
+    }
+
+    /// The words above the special status word are read and not used.
+    fn skip_word(&mut self) -> Cond {
+        self.addr = self.addr.wrapping_add(2);
+        Cond::Next
     }
 
     /// `RTE` is the faulting instruction, and its frame stays on the stack.
@@ -188,13 +338,22 @@ impl Scalars {
         Cond::Next
     }
 
-    /// The MC68000 step loads SR and releases three words of the stack.
     fn return_from_short(&mut self) -> Cond {
+        self.release(FORMAT_OFFSET + 2)
+    }
+
+    fn return_from_long(&mut self) -> Cond {
+        self.release(LONG_FRAME)
+    }
+
+    /// The MC68000 step loads SR and releases its frame of three words.
+    fn release(&mut self, bytes: u32) -> Cond {
         self.return_pc(ReturnStep::S4, true, true);
+        let rest = bytes - FORMAT_OFFSET;
         if self.sr & SUPERVISOR == 0 {
-            self.inactive_sp = self.inactive_sp.wrapping_add(2);
+            self.inactive_sp = self.inactive_sp.wrapping_add(rest);
         } else {
-            self.a[7] = self.a[7].wrapping_add(2);
+            self.a[7] = self.a[7].wrapping_add(rest);
         }
         Cond::Next
     }
