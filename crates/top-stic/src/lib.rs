@@ -103,8 +103,9 @@
 //!    and interact with objects; colour 7 shows the current stack colour,
 //!    does not interact and never advances the stack (consensus \[2]).
 //! 6. **Foreground/Background.** The foreground is limited to colours
-//!    0..7 and only cards 0..63 can be shown (consensus \[2]). The order of
-//!    the four background colour bits is recorded as U-4311.
+//!    0..7 and only cards 0..63 can be shown (consensus \[2]). The
+//!    background colour takes bit 3 from word bit 12, bit 2 from bit 13 and
+//!    bits 1:0 from bits 10:9 (single source \[5]; U-4311).
 //! 7. **Objects.** Eight objects, eight pixels wide, eight or sixteen rows
 //!    tall. Rows are half-height by default (one scan line); the two height
 //!    bits scale by 2, 4 or 8. X and Y place (8, 8) at the first visible
@@ -145,13 +146,14 @@
 //!
 //! Written from the documents above. \[5] and \[6] were read for behaviour
 //! and constants; no code was copied or translated. The composition of the
-//! picture is plan tickets B4 to B7.
+//! objects, collisions, scrolling and borders is plan tickets B5 to B7.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 pub mod background;
+pub mod compose;
 pub mod decode;
 pub mod object;
 pub mod registers;

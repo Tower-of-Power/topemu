@@ -8,6 +8,7 @@ use std::{vec, vec::Vec};
 
 use crate::{
     background::{Backdrop, Cell, Source, colour_stack, foreground_background},
+    compose::{Graphics, card_row},
     decode::{self, Target},
     object,
     registers::{DISPLAY_ENABLE, HORIZONTAL_DELAY, Mode, Registers, VERTICAL_DELAY},
@@ -277,4 +278,83 @@ fn object_fields() {
     assert_eq!(decoded.card, 9);
     assert_eq!(decoded.foreground, 13);
     assert!(decoded.behind);
+}
+
+/// GROM card 1 is a diagonal, GROM card 255 is solid; GRAM card 2 has only
+/// its leftmost pixels set.
+fn graphics(grom: &mut [u8; 2048], gram: &mut [u8; 512]) {
+    for line in 0..8 {
+        grom[8 + line] = 0x80 >> line;
+        grom[255 * 8 + line] = 0xff;
+        gram[16 + line] = 0x80;
+    }
+}
+
+#[test]
+fn colour_stack_row_advances_before_drawing_and_wraps() {
+    let (mut grom, mut gram) = ([0; 2048], [0; 512]);
+    graphics(&mut grom, &mut gram);
+    let memories = Graphics {
+        grom: &grom,
+        gram: &gram,
+    };
+    let mut registers = Registers::COLD;
+    for (index, colour) in (0x28..0x2c).zip([10, 11, 12, 13]) {
+        registers.write(index, colour);
+    }
+    let mut words = [0u16; 20];
+    words[0] = 0x0008 | 2; // GROM card 1, foreground 2
+    words[1] = 0x2008 | 3; // the same, advance
+    words[2] = 0x3800 | (2 << 3) | 5; // GRAM card 2, foreground 13, advance
+    words[3] = 0x07f8 | 1; // GROM card 255, foreground 1
+    let mut stack = 3;
+    let row = card_row(&words, &registers, &mut stack, memories);
+    assert_eq!(row.colours[0][..8], [2, 13, 13, 13, 13, 13, 13, 13]);
+    assert_eq!(row.colours[7][..8], [13, 13, 13, 13, 13, 13, 13, 2]);
+    assert_eq!(row.colours[1][8..16], [10, 3, 10, 10, 10, 10, 10, 10]);
+    assert_eq!(row.colours[4][16..24], [13, 11, 11, 11, 11, 11, 11, 11]);
+    assert_eq!(row.colours[4][24..32], [1; 8]);
+    assert_eq!(row.colours[4][32..], [11; 128]);
+    assert_eq!(row.set[1][..5], [0x40, 0x40, 0x80, 0xff, 0]);
+    // The position carries over to the next row.
+    assert_eq!(stack, 1);
+}
+
+#[test]
+fn squares_show_the_stack_colour_for_seven_and_do_not_advance() {
+    let memories = Graphics {
+        grom: &[],
+        gram: &[],
+    };
+    let mut registers = Registers::COLD;
+    registers.write(0x28, 9);
+    let mut words = [0u16; 20];
+    // Top left 0, top right 7, bottom left 3, bottom right 5 (bit 13 set).
+    words[0] = 0x3000 | (1 << 9) | (3 << 6) | (7 << 3);
+    let mut stack = 0;
+    let row = card_row(&words, &registers, &mut stack, memories);
+    assert_eq!(row.colours[3][..8], [0, 0, 0, 0, 9, 9, 9, 9]);
+    assert_eq!(row.colours[4][..8], [3, 3, 3, 3, 5, 5, 5, 5]);
+    assert_eq!((row.set[3][0], row.set[4][0]), (0xf0, 0xff));
+    assert_eq!(stack, 0);
+}
+
+#[test]
+fn foreground_background_row_takes_both_colours_from_the_word() {
+    let (mut grom, mut gram) = ([0; 2048], [0; 512]);
+    graphics(&mut grom, &mut gram);
+    let memories = Graphics {
+        grom: &grom,
+        gram: &gram,
+    };
+    let mut registers = Registers::COLD;
+    registers.write(0x21, 0);
+    let mut words = [0u16; 20];
+    words[0] = 0x1000 | 0x0008 | 6; // GROM card 1, background 8
+    words[1] = 0x2000 | 0x0800 | (2 << 3) | 1; // GRAM card 2, background 4
+    let mut stack = 2;
+    let row = card_row(&words, &registers, &mut stack, memories);
+    assert_eq!(row.colours[0][..8], [6, 8, 8, 8, 8, 8, 8, 8]);
+    assert_eq!(row.colours[0][8..16], [1, 4, 4, 4, 4, 4, 4, 4]);
+    assert_eq!(stack, 2);
 }
