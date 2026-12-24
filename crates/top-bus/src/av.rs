@@ -523,9 +523,12 @@ pub enum SourceId {
     /// Apple Pippin video controller, after its colour table, as RGB888
     /// (ADR-0058 §3).
     PippinVideo = 34,
+    /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
+    /// monochrome chip in all three components (ADR-0051 §3).
+    WswanLcd = 35,
 }
 
-const _: () = assert!(SourceId::PippinVideo as u8 <= 0x7f);
+const _: () = assert!(SourceId::WswanLcd as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -574,7 +577,8 @@ impl SourceId {
             | Self::GamecomLcd
             | Self::I8244
             | Self::Stic
-            | Self::ChannelfCells => PixelLayout::Native,
+            | Self::ChannelfCells
+            | Self::WswanLcd => PixelLayout::Native,
         }
     }
 }
@@ -1646,6 +1650,7 @@ mod tests {
             SourceId::N64Vi,
             SourceId::ChannelfCells,
             SourceId::PippinVideo,
+            SourceId::WswanLcd,
         ];
         const {
             let mut i = 0;
@@ -1658,7 +1663,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35
             ]
         );
     }
@@ -1695,6 +1700,7 @@ mod tests {
             (SourceId::ChannelfCells, 0x2104_0000),
             (SourceId::PippinVideo, 0x2212_3456),
             (SourceId::PippinVideo, 0xa200_0000),
+            (SourceId::WswanLcd, 0x2300_0fff),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();
