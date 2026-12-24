@@ -185,6 +185,8 @@ pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};
+/// What [`Launch`] takes its discs as.
+pub use top_disc::DiscSet;
 
 /// First CD-i board behaviour profile (ADR-0054 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;

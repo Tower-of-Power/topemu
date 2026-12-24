@@ -100,6 +100,8 @@ pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
+pub mod cdi;
+pub use cdi::CdiSession;
 pub mod coleco;
 pub use coleco::ColecoSession;
 pub mod intv;

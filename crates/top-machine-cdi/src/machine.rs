@@ -242,6 +242,21 @@ impl Machine {
         })
     }
 
+    /// The same player with the same discs, switched off and on. The battery
+    /// RAM and its clock go on, the first disc is back in the drive, and the
+    /// pointing devices stay in their sockets.
+    ///
+    /// # Errors
+    ///
+    /// None that [`Self::new`] did not give.
+    pub fn power_cycled(&self) -> Result<Self, LaunchError> {
+        Ok(Self {
+            params: self.params.clone(),
+            cpu: Processor::power_on(processor(self.params.config), REGISTERS, 0),
+            board: self.board.power_cycled()?,
+        })
+    }
+
     #[must_use]
     pub const fn processor(&self) -> &Processor {
         &self.cpu
@@ -344,6 +359,22 @@ pub trait CdiExt {
     where
         X::Obs: Rewind;
 
+    /// Movement since the last call, and the buttons that are down, of the
+    /// pointing device in a socket.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn cdi_move_pointer(
+        &mut self,
+        port: PointerPort,
+        by: [i16; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError>;
+
+    /// Index of the next sample of the 48 kHz grid.
+    fn cdi_audio_position(&self) -> u64;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -429,6 +460,22 @@ impl CdiExt for System<Cdi> {
             cut,
             fault,
         })
+    }
+
+    fn cdi_move_pointer(
+        &mut self,
+        port: PointerPort,
+        [dx, dy]: [i16; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.board.move_pointer(port, dx, dy, buttons);
+            Ok(())
+        })
+    }
+
+    fn cdi_audio_position(&self) -> u64 {
+        self.machine().board.sound.state.next
     }
 
     fn cdi_file_requirements(

@@ -74,6 +74,11 @@ impl Drive {
         Self { discs, tray }
     }
 
+    /// The same discs in a drive as it is at power on.
+    pub(crate) fn power_cycled(&self) -> Self {
+        Self::new(self.discs.clone())
+    }
+
     pub(crate) fn has_media(&self) -> bool {
         !self.discs.discs().is_empty()
     }

@@ -425,3 +425,27 @@ fn a_bus_cycle_the_board_does_not_grant_is_refused() {
     };
     assert!(!check(target, endless, 1, physical));
 }
+
+#[test]
+fn a_power_cycle_keeps_the_battery_and_the_sockets() {
+    let mut contents = [0x5a; top_m48t08::SIZE];
+    // Half past three of a day in 1995, as the clock cells have it.
+    contents[top_m48t08::SIZE - 8..].copy_from_slice(&[0, 0, 0x30, 0x03, 1, 1, 1, 0x95]);
+    let machine = Machine::new(Launch {
+        battery: Some(&contents),
+        away: Some(0),
+        ..launch(HZ50, &busy().into())
+    })
+    .unwrap();
+    let battery = machine.board().battery().image();
+    let mut player = Cdi::power_on(machine, NonZeroU64::MIN).unwrap();
+    let start = hash(&mut player);
+    run_to(&mut player, SECOND / 100);
+    assert_ne!(hash(&mut player), start);
+    let again = player.machine().power_cycled().unwrap();
+    assert!(again.board().battery().image() == battery);
+    assert!(again.board().pointer(PointerPort::One).connected);
+    assert!(!again.board().pointer(PointerPort::Two).connected);
+    let mut again = Cdi::power_on(again, NonZeroU64::MIN).unwrap();
+    assert_eq!(hash(&mut again), start);
+}
