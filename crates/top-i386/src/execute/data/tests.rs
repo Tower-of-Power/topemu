@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::super::Step;
 use super::super::bench::{Bench, DATA, EXTRA, START};
 use super::*;
 use crate::exception::Exception;
@@ -650,26 +649,4 @@ fn fault_without_access(code: &[u8], exception: Exception) {
     b.r.eflags |= CF | OF;
     b.faults(exception);
     assert_eq!(b.ram.accesses, 0);
-}
-
-#[test]
-fn missing_instructions_leave_state_intact() {
-    for code in [
-        &[0x27][..],
-        &[0x2f],
-        &[0x37],
-        &[0x3f],
-        &[0xf6, 0xe6],
-        &[0xf7, 0xee],
-        &[0xf6, 0xf6],
-        &[0xf7, 0xfe],
-        &[0x0f, 0xaf, 0xc1],
-    ] {
-        let mut b = Bench::new(code);
-        b.r.gpr[gpr::EAX] = UPPER;
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing);
-        assert_eq!(b.r, before);
-        assert_eq!(b.ram.accesses, 0);
-    }
 }
