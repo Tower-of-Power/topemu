@@ -205,6 +205,8 @@ fn a_reset_ends_the_sound_and_opens_the_attenuator() {
     sound.advance(100 * SOURCE);
     sound.reset();
     assert_eq!(sound.state.attenuator, Attenuator::RESET);
+    let sides = [i32::from(LEVEL), -200];
+    assert_eq!(Attenuator::RESET.apply(sides), sides.map(i64::from));
     sound.advance(SECTOR);
     assert_eq!(sound.made.last(), Some(&[0; 2]));
 }
