@@ -15,7 +15,9 @@ use std::{
 
 use top_content::{
     FamilyResolution, Source,
-    intv::{BoardProfile, Content, ContentError, MapSource, Model, Use, cartridge},
+    intv::{
+        BoardProfile, Content, ContentError, MapSource, Model, Use, cartridge, description_path,
+    },
 };
 use top_host_api::{OptionCategory, OptionDef};
 use top_i18n::t;
@@ -65,10 +67,10 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
 /// The `.cfg` file next to a loose cartridge file. A file inside an archive
 /// has none.
 fn description(source: &Source) -> io::Result<Option<Vec<u8>>> {
-    if source.member.is_some() {
+    let Some(path) = description_path(source) else {
         return Ok(None);
-    }
-    match std::fs::read(source.path.with_extension("cfg")) {
+    };
+    match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

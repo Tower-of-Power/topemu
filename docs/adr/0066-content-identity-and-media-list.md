@@ -843,11 +843,16 @@ The guardian answered on 2026-12-24.
   start that its family declares. It is proved with a family that exists only in
   tests. No family declares an entry yet: the Odyssey's cards are the rest of
   step 5.
+- Step 8 is built, in `crates/top-content/src/intv.rs` and
+  `apps/top-app/src/library.rs`. A description counts as evidence when its
+  `[mapping]` has at least one range and fits the image, and only if the image does
+  not say itself which system it is for. The row stamps the place of the `.cfg`
+  also while there is none, so a `.cfg` added later is seen.
 - Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
   stored form, the check of a cartridge file, the refusal as data and the stem. The host
   gives the search its candidates. No family uses it yet, so the text of B7, the
   "Attached" group and the lookup in the hash index come with step 7, their first
-  user. Steps 7 to 9 and 10b are not built.
+  user. Steps 7, 9 and 10b are not built.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the
