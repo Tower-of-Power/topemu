@@ -7,9 +7,11 @@
 //!
 //! ## Overview
 //!
-//! The MB8877A uses a true-logic host data bus and controls drive motion,
-//! head load, and data requests. The board supplies CLK, selects the drive
-//! and side, and owns disk rotation. This model takes only controller clocks.
+//! The MB8877A uses a true-logic host bus and controls drive motion, head load
+//! and data requests. The board supplies the controller clock, selects the drive
+//! and side, and owns disk rotation and storage. It applies the index level via
+//! [`Mb8877::set_inputs`] and exchanges decoded media cells via
+//! [`Mb8877::track_cell`].
 //!
 //! ## Register map
 //!
@@ -46,19 +48,21 @@
 //!    Restore adds `RESTORE_OVERHEAD_CLOCKS` to the initial deadline,
 //!    single-source (FMT). \[1] pp. 6, 16. \[2] §9.2.
 //! 4. The h flag controls HLD at command start. Inferred from the FD1793-02:
-//!    Verify loads the head after
-//!    motion if needed, waits 30,000 clocks and waits for HLT. During the search,
-//!    the board supplies encountered ID fields. A CRC-valid matching track
-//!    succeeds. A bad CRC on a matching track is reported if verification fails.
+//!    Verify loads the head after motion if needed and waits 30,000 clocks
+//!    before sampling HLT. It decodes ID fields from the track stream and
+//!    succeeds on a CRC-valid track match. A bad CRC on a matching track
+//!    is reported if verification fails.
 //!    Five new asserted INDEX edges without a match terminate with Seek Error.
 //!    Verify settle, matching, timeout and CRC handling are inferred.
 //!    \[1] pp. 2–3, 5–7. \[3] pp. 31–33.
 //! 5. Type I status exposes live drive inputs and HLD AND HLT. Transfer status
-//!    has independent result bits and mirrors DRQ instead of INDEX. All Type II
-//!    and III commands terminate with INTRQ if READY is low. When READY is
-//!    high, they immediately complete with RNF and INTRQ until transfer
-//!    support is added, including for track commands that reserve bit 4 on
-//!    hardware. \[1] pp. 6–7. \[3] pp. 33, 38, 50.
+//!    reports the command result and mirrors DRQ instead of INDEX. A Type II
+//!    or III command with READY low completes with INTRQ and Not Ready.
+//!    Accepted transfers load the head and wait for HLT. The E flag adds
+//!    30,000 clocks before HLT sampling (15 ms at 2 MHz, 30 ms at 1 MHz).
+//!    At 2 MHz a cell is 16 µs for MFM or 32 µs for FM, so the byte deadlines
+//!    are 32 or 64 clocks. \[1] pp. 2–3, 6–7, 12–13. HLD/HLT sequencing is
+//!    inferred from \[3] pp. 31, 33, 36, 38.
 //! 6. Force Interrupt aborts immediately and arms any combination of not-ready
 //!    to ready, ready to not-ready, index assertion, and immediate interrupt.
 //!    Zero flags cancel without interrupt. Edge sources rearm after a status read.
@@ -68,6 +72,39 @@
 //!    layout. The mask lifetime, immediate latch and status layout are inferred
 //!    from the status-read exception and comparable part. \[1] pp. 2, 5–7.
 //!    \[3] pp. 30, 37, 39, 50.
+//!
+//! 7. Sector search compares Track and Sector, plus the low side bit if C
+//!    enables comparison. The length field maps codes 0–3 to 128, 256, 512
+//!    and 1,024 bytes. A read latches the normal or deleted mark and stops
+//!    on a data CRC error. A matching bad ID sets CRC Error while the search
+//!    continues. Missing or unmatched IDs or marks reach RNF on the fifth
+//!    index assertion. The data mark must begin within 30 FM or 43 MFM byte
+//!    cells after the ID CRC. Multiple mode increments Sector and starts a
+//!    fresh search after each successful sector. \[1] pp. 6–9 (size/flags).
+//!    Search, multiple and timeout details are inferred from \[3] pp. 33–35.
+//! 8. Write Sector checks write protect after HLT. After a matching ID, it
+//!    requests the first byte after two gap cells and aborts if DRQ is still
+//!    outstanding after ten. At 11 FM or 22 MFM cells it opens the write gate
+//!    and writes sync, the selected normal or deleted mark, data, CRC and a final
+//!    FF byte. A later write underrun emits zero, records Lost Data and
+//!    continues. A read overrun replaces unread data and records Lost Data.
+//!    Write fault ends an active write, lowers DRQ and sets status bit 5.
+//!    \[1] pp. 3, 6–9. Write sequence and underruns are inferred from \[3]
+//!    pp. 29, 34–35, 40.
+//! 9. Read Address delivers all six ID bytes, checks their CRC and copies the
+//!    track byte into Sector. It reports RNF at the sixth index without an ID.
+//!    Read Track and Write Track start at the next index and stop at the
+//!    following one. Read Track passes the decoded bytes without checking CRC.
+//!    Write Track requests its first byte before index and aborts if it is
+//!    missing at the three-byte deadline. Inferred from \[3] pp. 35–39.
+//!    The Read Address register update also appears in \[1] p. 5.
+//! 10. ID and data CRC use polynomial `1021h`, a seed of `FFFFh`, and the high
+//!     byte first. MFM includes the three A1 sync bytes in the seed for the
+//!     following mark. FM feeds the marked byte directly. Write Track maps
+//!     F5/F6 to missing-clock A1/C2 in MFM. In FM it emits marked FC, FE
+//!     and F8–FB. F7 emits two computed CRC bytes in either density.
+//!     \[1] pp. 5, 8–10 (format and polynomial). Seeds and token details
+//!     are inferred from \[3] pp. 36–37.
 //!
 //! ## Known unknowns
 //!
@@ -85,6 +122,26 @@
 //! - Power-on values are inferred idle defaults. Master-reset sequencing,
 //!   TEST timing, automatic idle head unload and STEP pulse width are unmodeled.
 //!
+//! - DDEN is sampled at command acceptance. The sheet requires stable density
+//!   while busy.
+//! - Exact byte/index alignment, write splice and sub-cell interrupt timing
+//!   are unknown with a decoded-byte interface. Index is processed before a
+//!   coincident cell, the first raw cell is one byte after starting index,
+//!   and sector writes finish at the final FF cell. A sector data mark's
+//!   window ends at the cell containing the mark byte itself. F7 keeps its
+//!   computed CRC across both output cells and requests the next host byte
+//!   after the low byte.
+//! - Lost raw read cells set Lost Data without producing DRQ. Missing cells
+//!   abandon a partial ID or contribute a zero to sector data/CRC. Length
+//!   codes above 3 are skipped. The last exposed read byte can remain
+//!   pending across INTRQ until Data is accessed. Sector reads recognize FB
+//!   and F8 for normal and deleted data, respectively.
+//! - READY dropping during a transfer terminates it with the live Not Ready
+//!   status. Write protect is sampled after HLT. Sector increments wrap as
+//!   an eight-bit register and a subsequent search can reach RNF.
+//! - The model checks decoded marks and has no flux, separator, precompensation
+//!   or analogue synchronization. The board supplies physical index and cells.
+//!
 //! ## References
 //!
 //! - \[1] Fujitsu Microelectronics, *MB8876A/MB8877A Floppy Disk
@@ -100,6 +157,11 @@
 #![deny(clippy::float_arithmetic)]
 
 use top_state::{pod_enum, pod_struct};
+
+mod media;
+
+pub use media::TrackByte;
+use media::{Media, TrackPhase};
 
 #[cfg(test)]
 mod tests;
@@ -222,6 +284,10 @@ pub struct DriveInputs {
     pub write_protect: bool,
     /// The drive confirms head engagement (HLT).
     pub head_engaged: bool,
+    /// Double density (DDEN asserted) selects MFM. Deasserted selects FM.
+    pub double_density: bool,
+    /// The drive asserts write fault while the controller is writing.
+    pub write_fault: bool,
 }
 
 pod_struct!(DriveInputs {
@@ -230,6 +296,8 @@ pod_struct!(DriveInputs {
     3 => track_zero: bool,
     4 => write_protect: bool,
     5 => head_engaged: bool,
+    6 => double_density: bool,
+    7 => write_fault: bool,
 });
 
 /// Direction driven on DIRC and carried by STEP events.
@@ -256,15 +324,6 @@ pub struct Steps {
     pub period: u32,
 }
 
-/// The portion of an encountered disk ID needed for Type I verification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TrackId {
-    /// Track byte in the ID field.
-    pub track: u8,
-    /// The ID field passed its CRC check.
-    pub crc_valid: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Phase {
     #[default]
@@ -274,19 +333,11 @@ enum Phase {
     Settle,
     WaitHead,
     Verify,
-}
-
-impl Phase {
-    const fn timed(self) -> bool {
-        match self {
-            Self::Move | Self::FinishStep | Self::Settle => true,
-            Self::Idle | Self::WaitHead | Self::Verify => false,
-        }
-    }
+    Transfer,
 }
 
 pod_enum!(Phase: u8 {
-    Idle = 1, Move = 2, FinishStep = 3, Settle = 4, WaitHead = 5, Verify = 6
+    Idle = 1, Move = 2, FinishStep = 3, Settle = 4, WaitHead = 5, Verify = 6, Transfer = 7
 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -315,7 +366,7 @@ pub struct Mb8877 {
     result: u8,
     force: u8,
     restore_steps: u8,
-    verify_indices: u8,
+    media: Media,
 }
 
 pod_struct!(Mb8877 {
@@ -334,7 +385,7 @@ pod_struct!(Mb8877 {
     13 => result: u8,
     14 => force: u8,
     15 => restore_steps: u8,
-    16 => verify_indices: u8,
+    16 => media: Media,
 });
 
 impl Default for Mb8877 {
@@ -358,6 +409,8 @@ impl Mb8877 {
                 track_zero: false,
                 write_protect: false,
                 head_engaged: false,
+                double_density: false,
+                write_fault: false,
             },
             phase: Phase::Idle,
             remaining: 0,
@@ -369,7 +422,7 @@ impl Mb8877 {
             result: 0,
             force: 0,
             restore_steps: 0,
-            verify_indices: 0,
+            media: Media::IDLE,
         }
     }
 
@@ -386,7 +439,6 @@ impl Mb8877 {
             || self.force & edge_mask != if force { self.command & edge_mask } else { 0 }
             || (force && self.command & FORCE_MASK == 0 && self.force != 0)
             || (force && self.command & FORCE_IMMEDIATE != 0 && self.force & FORCE_IMMEDIATE == 0)
-            || self.drq
         {
             return false;
         }
@@ -397,25 +449,10 @@ impl Mb8877 {
         let single_step = matches!(command, Command::Step | Command::StepIn | Command::StepOut);
         let motion_status = self.status_layout == StatusLayout::Motion;
         if (!force && motion != motion_status)
-            || (self.phase != Phase::Idle && (!motion || !motion_status || self.intrq))
+            || (self.phase != Phase::Idle && (force || self.intrq))
+            || (motion_status && self.drq)
+            || !self.valid_transfer_status(command)
         {
-            return false;
-        }
-
-        let allowed_result = match (self.status_layout, command) {
-            (StatusLayout::Motion, _) => SEEK_ERROR_OR_RNF | CRC_ERROR,
-            (
-                StatusLayout::Transfer,
-                Command::WriteSector | Command::WriteTrack | Command::ForceInterrupt,
-            ) => SEEK_ERROR_OR_RNF | PROTECTED,
-            (StatusLayout::Transfer, _) => SEEK_ERROR_OR_RNF,
-        };
-        if self.result & !allowed_result != 0
-            || (self.result & PROTECTED != 0 && self.result & SEEK_ERROR_OR_RNF == 0)
-        {
-            return false;
-        }
-        if self.phase != Phase::Verify && self.verify_indices != 0 {
             return false;
         }
         let restoring = self.phase == Phase::Move && command == Command::Restore;
@@ -428,9 +465,10 @@ impl Mb8877 {
             return false;
         }
 
-        let verify = self.command & VERIFY != 0 && self.head_load;
+        let can_settle = self.command & VERIFY != 0 && self.head_load;
+        let inactive = self.media.inactive();
         match self.phase {
-            Phase::Idle => self.remaining == 0,
+            Phase::Idle => self.remaining == 0 && self.media == Media::IDLE,
             Phase::Move => {
                 let max = if restoring && self.restore_steps == 0 {
                     DIRECTION_SETUP_CLOCKS + RESTORE_OVERHEAD_CLOCKS
@@ -439,24 +477,30 @@ impl Mb8877 {
                 } else {
                     self.step_period()
                 };
-                self.result == 0 && (1..=max).contains(&self.remaining)
+                motion && inactive && self.result == 0 && (1..=max).contains(&self.remaining)
             }
             Phase::FinishStep => {
                 single_step
+                    && inactive
                     && self.result == 0
                     && (1..=self.step_period()).contains(&self.remaining)
             }
             Phase::Settle => {
-                verify && self.result == 0 && (1..=VERIFY_SETTLE_CLOCKS).contains(&self.remaining)
+                can_settle
+                    && inactive
+                    && self.result == 0
+                    && (1..=VERIFY_SETTLE_CLOCKS).contains(&self.remaining)
             }
             Phase::WaitHead => {
-                verify && !self.inputs.head_engaged && self.result == 0 && self.remaining == 0
-            }
-            Phase::Verify => {
-                verify
+                (can_settle || (!motion && self.head_load))
+                    && !self.inputs.head_engaged
+                    && inactive
+                    && self.result == 0
                     && self.remaining == 0
-                    && self.result & !CRC_ERROR == 0
-                    && self.verify_indices < VERIFY_INDEX_LIMIT
+            }
+            Phase::Verify => can_settle && motion && self.media.valid(self, command),
+            Phase::Transfer => {
+                !motion && self.inputs.ready && self.head_load && self.media.valid(self, command)
             }
         }
     }
@@ -467,7 +511,7 @@ impl Mb8877 {
         self.intrq || self.force & FORCE_IMMEDIATE != 0
     }
 
-    /// The DRQ output level. Transfers are currently deferred.
+    /// The DRQ output level.
     #[must_use]
     pub const fn drq(&self) -> bool {
         self.drq
@@ -485,7 +529,7 @@ impl Mb8877 {
         self.direction
     }
 
-    /// Whether the controller is currently requesting encountered track IDs.
+    /// Whether Type I verification is scanning the byte stream.
     #[must_use]
     pub fn verifying(&self) -> bool {
         self.phase == Phase::Verify
@@ -505,30 +549,28 @@ impl Mb8877 {
             self.intrq = true;
         }
 
-        if self.verifying() && index {
-            self.verify_indices = self.verify_indices.saturating_add(1);
-            if self.verify_indices >= VERIFY_INDEX_LIMIT {
-                self.result |= SEEK_ERROR_OR_RNF;
-                self.finish();
+        if !inputs.ready
+            && self.phase != Phase::Idle
+            && self.status_layout == StatusLayout::Transfer
+        {
+            self.drq = false;
+            self.finish();
+            return;
+        }
+        if self.write_gate() && inputs.write_fault {
+            self.write_failed();
+            return;
+        }
+        // A coincident index precedes newly entering the search from HLT.
+        if index {
+            self.media_index();
+            if self.write_gate() && inputs.write_fault {
+                self.write_failed();
+                return;
             }
         }
         if self.phase == Phase::WaitHead && self.inputs.head_engaged {
-            self.phase = Phase::Verify;
-        }
-    }
-
-    /// Supply an ID field encountered at the current clock boundary.
-    ///
-    /// The board supplies each ID once, while [`Self::verifying`] is true.
-    pub fn observe_id(&mut self, id: TrackId) {
-        if !self.verifying() || id.track != self.track {
-            return;
-        }
-        if id.crc_valid {
-            self.result &= !CRC_ERROR;
-            self.finish();
-        } else {
-            self.result |= CRC_ERROR;
+            self.start_track_io();
         }
     }
 
@@ -585,13 +627,19 @@ impl Mb8877 {
         ready | busy | drive | self.result
     }
 
-    /// Clocks to the next timed event. Drive edges and IDs arrive externally.
+    /// Clocks to the next timed event, or zero when a track cell is due.
     #[must_use]
     pub const fn next_event(&self) -> Option<u32> {
-        if self.phase.timed() {
-            Some(self.remaining)
-        } else {
-            None
+        match self.phase {
+            Phase::Move | Phase::FinishStep | Phase::Settle | Phase::Verify => Some(self.remaining),
+            Phase::Transfer => {
+                if self.media.stage.awaiting_index() {
+                    None
+                } else {
+                    Some(self.remaining)
+                }
+            }
+            Phase::Idle | Phase::WaitHead => None,
         }
     }
 
@@ -599,11 +647,16 @@ impl Mb8877 {
     ///
     /// A board that moves a head in response to STEP should use [`Self::next_event`]
     /// to stop at each edge, apply the step, then feed back any changed signals
-    /// via [`Self::set_inputs`] before advancing again.
+    /// via [`Self::set_inputs`] before advancing again. The clock stops at a
+    /// due track cell until the board calls [`Self::track_cell`]. The board
+    /// must stop at that deadline before supplying more clocks.
     pub fn clock(&mut self, cycles: u32) -> Option<Steps> {
         let mut left = cycles;
         let mut steps: Option<Steps> = None;
         while let Some(deadline) = self.next_event() {
+            if self.cell_due() {
+                break;
+            }
             if left < deadline {
                 self.remaining -= left;
                 break;
@@ -651,6 +704,7 @@ impl Mb8877 {
         self.drq = false;
         self.force &= FORCE_IMMEDIATE;
         self.result = 0;
+        self.media.mfm = self.inputs.double_density;
         match command {
             Command::Restore
             | Command::Seek
@@ -661,7 +715,7 @@ impl Mb8877 {
             | Command::WriteSector
             | Command::ReadAddress
             | Command::ReadTrack
-            | Command::WriteTrack => self.start_transfer(command),
+            | Command::WriteTrack => self.start_transfer(),
             Command::ForceInterrupt => {}
         }
     }
@@ -696,17 +750,6 @@ impl Mb8877 {
         }
     }
 
-    fn start_transfer(&mut self, command: Command) {
-        // Type II and III transfers start here once disk data is supported.
-        self.status_layout = StatusLayout::Transfer;
-        let writing = matches!(command, Command::WriteSector | Command::WriteTrack);
-        if self.inputs.ready {
-            self.result =
-                SEEK_ERROR_OR_RNF | status_bit(PROTECTED, writing && self.inputs.write_protect);
-        }
-        self.finish();
-    }
-
     const fn step_period(&self) -> u32 {
         STEP_PERIODS[(self.command & RATE_MASK) as usize]
     }
@@ -719,11 +762,13 @@ impl Mb8877 {
                 false
             }
             Phase::Settle => {
-                self.phase = if self.inputs.head_engaged {
-                    Phase::Verify
-                } else {
-                    Phase::WaitHead
-                };
+                self.wait_for_head();
+                false
+            }
+            Phase::Transfer => {
+                if self.media.stage == TrackPhase::PrimeTrack {
+                    self.complete_track_prime();
+                }
                 false
             }
             Phase::Idle | Phase::WaitHead | Phase::Verify => false,
@@ -806,7 +851,6 @@ impl Mb8877 {
             self.finish();
         } else {
             self.head_load = true;
-            self.verify_indices = 0;
             self.phase = Phase::Settle;
             self.remaining = VERIFY_SETTLE_CLOCKS;
         }
@@ -816,7 +860,7 @@ impl Mb8877 {
         self.phase = Phase::Idle;
         self.remaining = 0;
         self.restore_steps = 0;
-        self.verify_indices = 0;
+        self.media = Media::IDLE;
     }
 
     fn finish(&mut self) {
