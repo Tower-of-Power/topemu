@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Pixel path of the video interface.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::decimal_bitwise_operands,
+    reason = "test data is cut from random numbers, and dots are counted in decimal"
+)]
+
 use top_n64::scan::{DOTS, Scan};
 use top_n64::vi::{Register, Vi, ctrl};
 use top_rdp::{Dram, TextureSource};
