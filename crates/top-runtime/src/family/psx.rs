@@ -75,8 +75,13 @@ mod tests {
     #[test]
     fn the_lists_are_what_the_session_answers() {
         let session = crate::launch::psx::tests::session();
-        assert_eq!(check_ports(PORTS, &session), Ok(()));
+        assert_eq!(check_ports(PORTS, &session.session), Ok(()));
         assert_eq!(check_saves("psx", SAVES), Ok(()));
+        for slot in 0..2 {
+            let id = top_session::psx::card_id(slot);
+            assert_eq!(usize::from(id.decl), CARD);
+            assert_eq!(id.validate(SAVES), Ok(()));
+        }
         let card = SAVES.iter().map(|save| save.size);
         assert!(card.eq([SaveSize::Fixed(
             crate::launch::psx::CARD_LEN.try_into().unwrap()

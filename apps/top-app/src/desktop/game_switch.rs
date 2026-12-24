@@ -268,6 +268,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // game, so the running console lets go of it first.
             self.close()?;
         }
+        if staged.psx_titles().is_some()
+            && self.game.as_ref().is_some_and(|game| {
+                game.cd
+                    .as_ref()
+                    .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::Psx)
+            })
+        {
+            // Every PlayStation game has the same memory cards in its slots, and
+            // a card belongs to one console at a time (ADR-0070 O4).
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         let compare_span = staged.trace.step("compare_conflict");

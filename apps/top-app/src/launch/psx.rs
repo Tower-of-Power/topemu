@@ -22,8 +22,8 @@ use top_runtime::{
     config::Config,
     content_key,
     launch::psx::{
-        ConsoleFirmware, ConsoleRegion, PsxStart, REGION_KEY, REGIONS, card_name, chosen_region,
-        disc_region, read_cards, region_label, resolve_firmware,
+        ConsoleFirmware, ConsoleRegion, PsxStart, REGION_KEY, REGIONS, card_name, check_cards,
+        chosen_region, disc_region, region_label, resolve_firmware,
     },
     mdcd::CdToc,
 };
@@ -38,7 +38,6 @@ use crate::{
 };
 
 const GENERAL: &str = "general";
-const CARDS_NOT_KEPT: &str = "Memory cards are not written to files yet: what a game saves on them is lost when it closes. Use the state slots.";
 
 pub(crate) fn game_key(key: &str) -> bool {
     content_key::is_psx(key)
@@ -105,7 +104,7 @@ impl Media {
             firmware: self.firmware.clone(),
             discs: self.discs.clone(),
             initial: self.initial,
-            cards: read_cards(save.parent().unwrap_or(Path::new("")))?,
+            saves: save.parent().map(Path::to_owned),
         }
         .spawn(clock, options)
         .map(GameRuntime::new)
@@ -195,7 +194,7 @@ pub(crate) fn stage(
     .map_err(|error| refuse(Problem::psx_firmware(error)))?;
     let files = save_files(folders, config, &state_stem(&key, &discs, &fingerprints));
     // An unreadable card must not close the game that runs now.
-    read_cards(files.save.parent().unwrap_or(Path::new("")))
+    check_cards(files.save.parent().unwrap_or(Path::new("")))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let media = Media {
         region,
@@ -231,8 +230,6 @@ fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &
         full.push('\n');
         full.push_str(title);
     }
-    full.push('\n');
-    full.push_str(CARDS_NOT_KEPT);
     Staged {
         trace: trace.clone(),
         discovery: None,
@@ -331,10 +328,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_status_says_that_the_cards_are_not_kept() {
+    fn the_console_has_the_titles_of_its_discs() {
         let folders = Folders::legacy("root".into());
         let staged = synthetic(&folders, &Config::default());
-        assert!(staged.board.full.contains(CARDS_NOT_KEPT));
         assert_eq!(staged.psx_titles().unwrap(), ["Disc 1"]);
         assert!(!staged.save_enabled);
     }

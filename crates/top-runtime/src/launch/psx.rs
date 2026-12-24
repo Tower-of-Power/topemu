@@ -9,10 +9,10 @@
 //!    that names no region gets a North American console (`choice`).
 //! 2. The firmware is a file of the player's, known by its digest. The console
 //!    is the first model that shipped with the image.
-//! 3. The first slot always holds the default card. The second one holds its
-//!    default card if that file is there.
-//! 4. The cards are read here and not written back: the writer of ADR-0070 step
-//!    4 does that.
+//! 3. Each slot holds its default card from the start, because no event puts a
+//!    card in later.
+//! 4. The start locks the files of its cards. The driver writes to them what the
+//!    game changes (ADR-0070). A new card has no file until then.
 
 use std::{
     fmt, io,
@@ -24,13 +24,13 @@ use std::{
 use top_content::firmware::{Folder, Slot, psx};
 pub use top_core::psx::{CARD_LEN, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, psx::DiscSet};
-use top_host_api::DevicePath;
-use top_session::PsxSession;
+use top_session::{PsxSession, psx::card_id};
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     family::{PSX_CARD, PSX_SAVES},
-    save_names::{Holder, default_unit, save_files},
+    save_media::{Attached, FileSize, SaveStore},
+    save_names::{Holder, SaveFiles, default_unit, save_files},
 };
 
 /// The settings key of the console region.
@@ -159,49 +159,50 @@ pub fn resolve_firmware(
     })
 }
 
-/// The connectors of the two card slots (ADR-0065 §1).
-const CARD_PORTS: [u32; 2] = [2, 3];
+type Card = Box<[u8; CARD_LEN]>;
+
+/// The files of the default card in slot 0 or 1.
+fn card_files(slot: usize) -> io::Result<SaveFiles> {
+    let id = default_unit("psx", PSX_SAVES[PSX_CARD].key, card_id(slot).at);
+    save_files("psx", PSX_SAVES, PSX_CARD, Holder::Unit(id))
+        .map_err(|error| io::Error::other(format!("Memory card names: {error:?}")))
+}
 
 /// The file of the default card in slot 0 or 1.
 #[must_use]
 pub fn card_name(slot: usize) -> Option<String> {
-    let at = DevicePath::port(*CARD_PORTS.get(slot)?);
-    let id = default_unit("psx", PSX_SAVES[PSX_CARD].key, at);
-    save_files("psx", PSX_SAVES, PSX_CARD, Holder::Unit(id))
-        .ok()?
-        .memory
+    card_files(slot).ok()?.memory
 }
 
-type Card = Box<[u8; CARD_LEN]>;
-
-/// Read the cards that the console starts with (rule 3).
+/// Look at the cards of a start without taking them, so that a file that does
+/// not fit is refused while another game still runs.
 ///
 /// # Errors
 /// Reports a file that cannot be read or is no image of a card.
-pub fn read_cards(saves: &Path) -> io::Result<[Option<Card>; 2]> {
-    let read = |slot: usize| -> io::Result<Option<Card>> {
-        let Some(name) = card_name(slot) else {
-            return Ok(None);
-        };
-        let bytes = match std::fs::read(saves.join(&name)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if slot != 0 {
-                    return Ok(None);
-                }
-                vec![0; CARD_LEN]
+pub fn check_cards(saves: &Path) -> io::Result<()> {
+    for name in [0, 1].into_iter().filter_map(card_name) {
+        match std::fs::metadata(saves.join(&name)) {
+            Ok(file) if file.len() == CARD_LEN as u64 => {}
+            Ok(file) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "The memory card {name} has {} bytes instead of {CARD_LEN}.",
+                        file.len()
+                    ),
+                ));
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
-        };
-        let found = bytes.len();
-        bytes.into_boxed_slice().try_into().map(Some).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("The memory card {name} has {found} bytes instead of {CARD_LEN}."),
-            )
-        })
-    };
-    Ok([read(0)?, read(1)?])
+        }
+    }
+    Ok(())
+}
+
+/// A console and the files of its cards, until the driver takes them.
+pub struct Console {
+    pub session: PsxSession,
+    pub(crate) files: Option<SaveStore>,
 }
 
 /// Everything a console starts with. It can start any number of times.
@@ -212,26 +213,44 @@ pub struct PsxStart {
     pub discs: Vec<CdToc>,
     /// The disc in the drive when the power comes on.
     pub initial: usize,
-    pub cards: [Option<Card>; 2],
+    /// The folder of the memory cards. Without one, each slot has a new
+    /// card that goes to no file.
+    pub saves: Option<PathBuf>,
 }
 
 impl PsxStart {
     /// Switch the console on.
     ///
     /// # Errors
-    /// Refuses too many discs or a firmware image of another size.
-    pub fn open(&self) -> io::Result<PsxSession> {
+    /// Refuses too many discs, a firmware image of another size, or a memory
+    /// card that cannot be read.
+    pub fn open(&self) -> io::Result<Console> {
         let discs = if self.discs.is_empty() {
             DiscSet::default()
         } else {
             DiscSet::new(self.discs.clone().into())
                 .ok_or_else(|| io::Error::other("A game has at most 255 discs."))?
         };
+        let mut files = self.saves.clone().map(SaveStore::open).transpose()?;
+        let mut cards: [Option<Card>; 2] = [None, None];
+        let mut detached = [None; 2];
+        for (slot, card) in cards.iter_mut().enumerate() {
+            let found = match &mut files {
+                Some(store) => {
+                    let size = FileSize::Exactly(CARD_LEN as u64);
+                    store.attach(card_id(slot), &card_files(slot)?, size)?
+                }
+                None => Attached::default(),
+            };
+            detached[slot] = found.detached;
+            let image = found.memory.unwrap_or_else(|| vec![0; CARD_LEN]);
+            *card = image.into_boxed_slice().try_into().ok();
+        }
         let mut session = PsxSession::boot(
             self.firmware.profile,
             self.firmware.bytes.to_vec().into(),
             discs,
-            self.cards.each_ref().map(Option::as_deref),
+            cards.each_ref().map(Option::as_deref),
             NonZeroU64::MIN,
         )
         .map_err(|error| io::Error::other(format!("PlayStation: {error:?}")))?;
@@ -248,7 +267,12 @@ impl PsxStart {
                 })
                 .map_err(|error| io::Error::other(format!("PlayStation lid: {error:?}")))?;
         }
-        Ok(session)
+        for (slot, why) in detached.into_iter().enumerate() {
+            if let Some(why) = why {
+                session.saves().detach(card_id(slot), why);
+            }
+        }
+        Ok(Console { session, files })
     }
 
     /// # Errors
@@ -269,8 +293,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// A console whose program stays in one place, with nothing but the first
-    /// card.
+    /// A console whose program stays in one place, with two new cards.
     pub(crate) fn start() -> PsxStart {
         let mut bytes = vec![0; 0x8_0000];
         // BEQ R0, R0, -1.
@@ -284,11 +307,11 @@ pub(crate) mod tests {
             },
             discs: Vec::new(),
             initial: 0,
-            cards: [vec![0; CARD_LEN].into_boxed_slice().try_into().ok(), None],
+            saves: None,
         }
     }
 
-    pub(crate) fn session() -> PsxSession {
+    pub(crate) fn session() -> Console {
         start().open().unwrap()
     }
 
@@ -335,32 +358,86 @@ pub(crate) mod tests {
                 "psx-card-66c9a620967f832e95c89194bbb2f9f8.mcr",
             ]
         );
-        assert_eq!(card_name(2), None);
     }
 
     #[test]
-    fn the_first_slot_always_has_a_card_and_a_file_of_another_size_is_refused() {
+    fn each_slot_has_a_card_and_a_file_of_another_size_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let [first, second] = read_cards(dir.path()).unwrap();
-        assert!(first.unwrap().iter().all(|&byte| byte == 0));
-        assert!(second.is_none());
-        for (slot, fill) in [(0, 0x11), (1, 0x22)] {
-            let path = dir.path().join(card_name(slot).unwrap());
+        let start = PsxStart {
+            saves: Some(dir.path().to_owned()),
+            ..start()
+        };
+        let console = start.open().unwrap();
+        for slot in 0..2 {
+            let blank = console.session.card(slot).unwrap();
+            assert!(blank.iter().all(|&byte| byte == 0));
+        }
+        drop(console);
+        let paths = [0, 1].map(|slot| dir.path().join(card_name(slot).unwrap()));
+        assert!(!paths[0].exists() && !paths[1].exists());
+        for (path, fill) in paths.iter().zip([0x11, 0x22]) {
             std::fs::write(path, vec![fill; CARD_LEN]).unwrap();
         }
-        let cards = read_cards(dir.path()).unwrap();
+        check_cards(dir.path()).unwrap();
+        let console = start.open().unwrap();
         assert_eq!(
-            cards.each_ref().map(|card| card.as_ref().unwrap()[5]),
+            [0, 1].map(|slot| console.session.card(slot).unwrap()[5]),
             [0x11, 0x22]
         );
-        let session = PsxStart { cards, ..start() }.open().unwrap();
+        drop(console);
+        std::fs::write(&paths[1], [0; 3]).unwrap();
+        for error in [
+            check_cards(dir.path()).unwrap_err(),
+            start.open().err().unwrap(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    /// A second console with the same card plays on without its file.
+    #[test]
+    fn the_card_belongs_to_one_console_at_a_time() {
+        use top_session::save_set::DetachReason;
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = PsxStart {
+            saves: Some(dir.path().to_owned()),
+            ..start()
+        };
+        let mut first = start.open().unwrap();
+        let mut second = start.open().unwrap();
+        assert_eq!(first.session.saves().detached(card_id(0)), None);
+        let why = second.session.saves().detached(card_id(0));
+        assert_eq!(why, Some(DetachReason::Locked));
+        drop((first, second));
+        let mut third = start.open().unwrap();
+        assert_eq!(third.session.saves().detached(card_id(0)), None);
+    }
+
+    #[test]
+    fn what_a_game_saves_is_on_the_card_of_the_next_start() {
+        use crate::save_media::SaveMedia;
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = PsxStart {
+            saves: Some(dir.path().to_owned()),
+            ..start()
+        };
+        let mut console = start.open().unwrap();
+        let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+        let written = console.session.saves();
+        written.confirm(card_id(1), &vec![0x33; CARD_LEN]);
+        media
+            .commit(std::time::Duration::ZERO, &mut console)
+            .unwrap();
+        media.close(&mut console).unwrap();
+        drop(console);
+        assert!(!dir.path().join(card_name(0).unwrap()).exists());
+        let next = start.open().unwrap();
         assert_eq!(
-            [0, 1].map(|slot| session.card(slot).unwrap()[5]),
-            [0x11, 0x22]
+            [0, 1].map(|slot| next.session.card(slot).unwrap()[5]),
+            [0, 0x33]
         );
-        std::fs::write(dir.path().join(card_name(1).unwrap()), [0; 3]).unwrap();
-        let error = read_cards(dir.path()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

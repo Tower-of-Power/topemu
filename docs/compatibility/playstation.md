@@ -23,6 +23,10 @@ the launch is proven with built test data only. Expect games that do not work.
   is 524,288 bytes and is recognized by its SHA-1, never by its file name.
   When one is missing, the app names it and lists the digests it accepts. The
   accepted images are in `crates/top-psx/src/firmware.rs`.
+- **Memory cards.** Each slot has a card, and all games share the two. The file
+  of a card, a plain image of 131,072 bytes, appears in the saves folder when a
+  game first writes to it. After loading a slot save that holds other card
+  contents, the file is left as it is until the game starts again.
 
 ## Controls
 
@@ -38,9 +42,6 @@ Both ports have the digital pad.
 
 ## Known limits
 
-- **Memory cards are not saved.** Both slots read their card file when the
-  console starts, but nothing is written back: what a game saves to a card is
-  lost when it closes. Use slot saves.
 - No analog pad, mouse, multitap or light gun.
 - A memory card cannot be changed while the game runs.
 - No rewind, run-ahead, debugger, cheats or achievements.

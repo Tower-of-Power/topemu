@@ -2841,46 +2841,59 @@ impl RuntimeSession for top_session::IntvSession {
     }
 }
 
-impl RuntimeSession for top_session::PsxSession {
+impl RuntimeSession for crate::launch::psx::Console {
     fn core(&mut self) -> &mut dyn CoreSession {
-        self
+        &mut self.session
     }
 
     fn cut(&self) -> Time {
-        top_session::PsxSession::cut(self)
+        self.session.cut()
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        NonZeroU64::new(top_session::PsxSession::ticks_per_second(self)).unwrap_or(NonZeroU64::MIN)
+        NonZeroU64::new(self.session.ticks_per_second()).unwrap_or(NonZeroU64::MIN)
     }
 
     fn state_hash(&mut self) -> Result<u64, StateError> {
-        top_session::PsxSession::state_hash(self)
+        self.session.state_hash()
     }
 
     fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
+        Some(self.session.av_info().height)
     }
 
     fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
+        top_host_api::PortSet::device(&self.session, 0)
     }
 
     fn port_two_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 1)
+        top_host_api::PortSet::device(&self.session, 1)
     }
 
     fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
         use top_host_api::MediaControl;
-        crate::CdTrayStatus::new(self.ejected(), self.image_count(), self.image_index())
+        let session = &mut self.session;
+        crate::CdTrayStatus::new(
+            session.ejected(),
+            session.image_count(),
+            session.image_index(),
+        )
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.retained_picture()
+        self.session.retained_picture()
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
-        self.digests()
+        self.session.digests()
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
     }
 }
 
