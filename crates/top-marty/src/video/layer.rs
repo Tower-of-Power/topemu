@@ -23,6 +23,16 @@ pub enum Format {
 }
 
 impl Format {
+    /// Whether the layer behind shows through a pixel.
+    #[must_use]
+    pub const fn is_transparent(self, pixel: u16) -> bool {
+        match self {
+            Self::Four => pixel == 0,
+            Self::Eight => false,
+            Self::Sixteen => pixel & 0x8000 != 0,
+        }
+    }
+
     /// Pixels in a number of bytes.
     const fn pixels(self, bytes: u32) -> u32 {
         match self {
@@ -146,6 +156,31 @@ impl Row {
             row.start -= row.start % block;
         }
         Some(row)
+    }
+
+    /// The part of the row from clock `from` to clock `to`, the last one
+    /// exclusive. None if it is empty.
+    #[must_use]
+    pub fn cut(&self, from: u32, to: u32) -> Option<Self> {
+        let left = self.left.max(from);
+        let right = self.right.min(to);
+        if left >= right {
+            return None;
+        }
+        let elapsed = left - self.left + self.phase;
+        Some(Self {
+            left,
+            right,
+            phase: elapsed % self.zoom,
+            first: self.first.wrapping_add(elapsed / self.zoom),
+            ..*self
+        })
+    }
+
+    /// Clocks of a pixel that passed before `clock`.
+    #[must_use]
+    pub const fn phase_at(&self, clock: u32) -> u32 {
+        (clock - self.left + self.phase) % self.zoom
     }
 
     /// Number of pixels in the row. The first and the last may be cut.

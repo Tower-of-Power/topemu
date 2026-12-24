@@ -385,6 +385,8 @@ fn rows_follow_offsets_and_zoom() {
     }
     assert_eq!(crtc.row(0, LAYER, top - 1, false), None);
     assert_eq!(crtc.row(0, LAYER, u32::from(GAME_15[7]), false), None);
+    set(&mut crtc, CR0, 0);
+    assert_eq!(crtc.row(0, LAYER, top, false), None);
 }
 
 #[test]
