@@ -112,8 +112,7 @@ fn picture(ui: &mut Ui, view: &Odyssey2VideoLogView) {
 
 /// A half dot as a dot with one decimal.
 fn dot(half_dot: u16) -> String {
-    let half = if half_dot % 2 == 0 { 0 } else { 5 };
-    format!("{}.{half}", half_dot / 2)
+    format!("{}.{}", half_dot / 2, half_dot % 2 * 5)
 }
 
 fn cells(write: &Odyssey2VideoWrite) -> [String; 5] {

@@ -87,7 +87,7 @@ impl VideoLog {
     }
 
     /// Draws the logged interval again up to `cut`, where the chip of the
-    /// console has `live`. `half_dot` gets the chip after each half dot with
+    /// console is. `half_dot` gets the chip after each half dot with
     /// the colour, without the luminance line of the console. Returns the
     /// writes.
     fn replay(
@@ -96,9 +96,9 @@ impl VideoLog {
         cut: Time,
         mut half_dot: impl FnMut(&Registers, Option<u8>),
     ) -> Vec<Odyssey2VideoWrite> {
-        let live = machine.video();
-        let rom: CharacterRom = *live.character_rom();
-        let mut chip = I8244::new(live.model(), rom);
+        let console = machine.video();
+        let rom: CharacterRom = *console.character_rom();
+        let mut chip = I8244::new(console.model(), rom);
         let Some((start, first)) = &self.start else {
             return Vec::new();
         };
@@ -128,7 +128,7 @@ impl VideoLog {
                 let ignored = register.locked_by_foreground() && on & control::FOREGROUND != 0
                     || register.locked_by_grid() && on & control::GRID != 0;
                 chip.write(write.address, write.value);
-                let (line, half_dot) = position(live.model(), end + 1);
+                let (line, half_dot) = position(console.model(), end + 1);
                 Odyssey2VideoWrite {
                     line,
                     half_dot,
@@ -139,7 +139,7 @@ impl VideoLog {
                 }
             })
             .collect();
-        run(&mut chip, drawn(cut.edge, period, live.registers()));
+        run(&mut chip, drawn(cut.edge, period, console.registers()));
         writes
     }
 

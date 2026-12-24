@@ -385,7 +385,7 @@ impl Observer for Odyssey2Observer {
         {
             let address = addr.wrapping_sub(access_address(Space::Video, 0));
             if let Ok(address) = u8::try_from(address) {
-                log.record(at.edge, pc, address, data.to_le_bytes()[0]);
+                log.record(at, pc, address, data.to_le_bytes()[0]);
             }
         }
         let mut stops: Vec<_> = self
