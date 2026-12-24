@@ -24,6 +24,7 @@ pub mod a5200 {
 
 pub mod gba;
 pub mod gsf;
+pub mod intv;
 
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
