@@ -4568,6 +4568,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pvr2"
+version = "0.1.0"
+dependencies = [
+ "top-pvr2-format",
+ "top-softfloat",
+]
+
+[[package]]
 name = "top-pvr2-format"
 version = "0.1.0"
 dependencies = [
