@@ -44,6 +44,11 @@ pub const ADDRESS_MASK: u32 = 0x00ff_fff8;
 /// Mask of the four 24-bit counters.
 pub const COUNTER_MASK: u32 = 0x00ff_ffff;
 
+/// Index of the status register.
+pub const STATUS: u32 = 3;
+/// Index of the clock counter.
+pub const CLOCK: u32 = 4;
+
 /// Interface register state.
 ///
 /// One transfer can run while another waits. `start` and `end` hold the last
@@ -57,7 +62,8 @@ pub struct Dp {
     /// End of the running transfer. Not readable.
     pub limit: u32,
     pub status: u32,
-    /// Free-running clock counter.
+    /// Free-running clock counter, or its value at the last clear if the board
+    /// counts by itself.
     pub clock: u32,
     /// Clocks with a command in the queue.
     pub command_busy: u32,
@@ -113,6 +119,13 @@ impl CommandBuffer {
             }
         }
         None
+    }
+
+    /// Whether a run can leave this state: words wait only for the rest of
+    /// their command. A saved state is checked with this.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.count == 0 || usize::from(self.count) < Opcode::decode(self.words[0]).words()
     }
 }
 

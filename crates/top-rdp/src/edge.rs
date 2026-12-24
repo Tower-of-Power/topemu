@@ -104,6 +104,19 @@ fn clamp(x: i32, area: Rectangle) -> Clamped {
     }
 }
 
+impl Line {
+    /// Whether the pixels are inside the scissor's range. A saved state is
+    /// checked with this, so that a line has an end.
+    pub(crate) fn is_valid(&self) -> bool {
+        let inside = |value: &i32| (0..=0x1fff).contains(value);
+        [self.first, self.last]
+            .iter()
+            .chain(&self.major)
+            .chain(&self.minor)
+            .all(inside)
+    }
+}
+
 impl Walker {
     /// Starts a primitive. `scissor` is the word of the last `SetScissor`.
     #[must_use]

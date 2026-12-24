@@ -13,8 +13,9 @@
 //!
 //! The pages give one value for a whole range, and a pak command always moves
 //! 32 bytes. The last byte of a write counts here, because the others come
-//! before it (`derived`). The pages do not say whether a locked Rumble Pak
-//! drives its motor; it does here.
+//! before it (`derived`; the pages do not name the byte). The pages do not say
+//! whether a locked Rumble Pak drives its motor, and do not define its lower
+//! half; here the motor runs and the lower half reads 0 (`choice`).
 
 use top_state::pod_struct;
 

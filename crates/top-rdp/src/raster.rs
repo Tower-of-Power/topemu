@@ -449,6 +449,12 @@ impl Rasterizer {
         self.active
     }
 
+    /// Whether a run can leave this state. A saved state is checked with this.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.next.is_valid()
+    }
+
     fn advance(&mut self) {
         let line = self.walker.next_line();
         self.ahead = line.is_some();
@@ -481,6 +487,16 @@ impl Rasterizer {
         if !self.start(attributes, words) {
             return 0;
         }
+        self.finish(attributes, tmem, memory)
+    }
+
+    /// Draws what is left of the primitive in work and returns its cost.
+    pub(crate) fn finish(
+        &mut self,
+        attributes: &Attributes,
+        tmem: &Tmem,
+        memory: &mut impl Dram,
+    ) -> u32 {
         let setup = Setup::new(&self.walker.primitive, attributes);
         let mut clocks = 0;
         while let Some(cost) = self.line(&setup, tmem, memory) {

@@ -16,6 +16,7 @@ The N64brew wiki, page *Flash* (read 2026-12-24), documents the chip: the comman
 ## What is not known
 
 - The times of the five other chips. The code gives them the times of the MX29L1100, as ares `99a40a48` does.
+- Whether the other Macronix chips behave as the MX29L1100: a longer read repeats the identifier, a write to the page buffer replaces its bytes, and the status bits start set. The code does the same for all six.
 - The MX29L1100 "may need" two writes of the status and identifier commands before it switches, and the upper half of its first status read holds data of the previous mode. The page does not give the condition. The code has neither.
 - Whether a command during an erase or a program is ignored or kept. The code ignores it, as ares `99a40a48` does.
 - What a chip answers above its first 128 KiB. The code repeats the chip.

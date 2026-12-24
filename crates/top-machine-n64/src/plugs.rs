@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What is plugged into the console: the cartridge, the controllers and their
+//! paks (crate note 12).
+
+use alloc::boxed::Box;
+
+use top_bus::DevicePath;
+use top_joybus::{
+    Answer, CONTROLLER_PAK_BYTES, Command, Connector, Controller, Reply, Request, RumblePak,
+};
+use top_n64::cartridge::{Chips, SaveKind, Slot};
+use top_n64::pi::CartridgeBus;
+use top_state::{MemBlock, MemClass, MemId, Pod};
+
+/// Controller ports.
+pub(crate) const PORTS: usize = 4;
+/// Joybus channel of the cartridge.
+const CARTRIDGE_CHANNEL: usize = 4;
+/// Socket number of the connector in a controller.
+pub const CONNECTOR: u8 = 1;
+
+/// A pak for the connector of a controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pak<'a> {
+    /// A Controller Pak with these contents.
+    Memory(&'a [u8; CONTROLLER_PAK_BYTES]),
+    Rumble,
+}
+
+/// The path names no socket of this console, or nothing is there that takes
+/// what was asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PathError;
+
+/// The saved kind of a pak.
+mod kind {
+    pub const NONE: u8 = 0;
+    pub const MEMORY: u8 = 1;
+    pub const RUMBLE: u8 = 2;
+}
+
+/// The state of a connector without the bytes of a Controller Pak.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(crate) struct PakState {
+    /// See [`kind`].
+    #[id(1)]
+    kind: u8,
+    #[id(2)]
+    rumble: RumblePak,
+}
+
+impl PakState {
+    pub(crate) const fn is_valid(&self) -> bool {
+        self.kind <= kind::RUMBLE
+    }
+
+    pub(crate) const fn motor(&self) -> bool {
+        self.kind == kind::RUMBLE && self.rumble.motor
+    }
+}
+
+/// Everything that the player can take out.
+pub(crate) struct Plugs {
+    pub rom: Box<[u8]>,
+    pub kind: SaveKind,
+    pub chips: Chips,
+    pub save: MemBlock,
+    pub controllers: [Option<Controller>; PORTS],
+    pub paks: [PakState; PORTS],
+    pub pak_memory: [MemBlock; PORTS],
+}
+
+/// Runs `op` on all bytes of a block, which may be empty.
+fn with_block<T>(block: &mut MemBlock, op: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
+    let mut result = None;
+    let updated = block.update(0, block.len(), |bytes| result = Some(op(bytes)));
+    debug_assert!(updated, "the range is the whole block");
+    result
+}
+
+impl Plugs {
+    pub(crate) fn new(rom: Box<[u8]>, kind: SaveKind) -> Self {
+        let save = MemId {
+            path: [7, 1, 0, 0],
+            key: 1,
+        };
+        let mut save = MemBlock::new(save, MemClass::Durable, kind.bytes());
+        // An erased chip.
+        let _ = with_block(&mut save, |bytes| bytes.fill(0xff));
+        Self {
+            rom,
+            kind,
+            chips: Chips::new(kind),
+            save,
+            controllers: [None; PORTS],
+            paks: [PakState::default(); PORTS],
+            pak_memory: [1, 2, 3, 4].map(|port| {
+                let id = MemId {
+                    path: [8, port, 1, 0],
+                    key: 1,
+                };
+                MemBlock::new(id, MemClass::Durable, CONTROLLER_PAK_BYTES)
+            }),
+        }
+    }
+
+    /// The port of a path to a controller.
+    pub(crate) fn port(path: DevicePath) -> Result<usize, PathError> {
+        let port = usize::try_from(path.port).map_err(|_| PathError)?;
+        if port < PORTS && path.sockets == [0; 3] {
+            Ok(port)
+        } else {
+            Err(PathError)
+        }
+    }
+
+    /// The port of a path to the connector of a controller.
+    pub(crate) fn connector(path: DevicePath) -> Result<usize, PathError> {
+        if path.sockets == [CONNECTOR, 0, 0] {
+            Self::port(DevicePath::port(path.port))
+        } else {
+            Err(PathError)
+        }
+    }
+
+    /// Plugs a pak into the controller in a port, or takes it out.
+    pub(crate) fn set_pak(&mut self, port: usize, pak: Option<Pak<'_>>) -> Result<(), PathError> {
+        let controller = self.controllers[port].as_mut().ok_or(PathError)?;
+        controller.set_pak(pak.is_some());
+        let (kind, contents) = match pak {
+            None => (kind::NONE, None),
+            Some(Pak::Memory(contents)) => (kind::MEMORY, Some(contents)),
+            Some(Pak::Rumble) => (kind::RUMBLE, None),
+        };
+        self.paks[port] = PakState {
+            kind,
+            rumble: RumblePak::default(),
+        };
+        let _ = with_block(&mut self.pak_memory[port], |bytes| match contents {
+            Some(contents) => bytes.copy_from_slice(contents),
+            None => bytes.fill(0),
+        });
+        Ok(())
+    }
+
+    /// The bytes of the Controller Pak in a port, if there is one.
+    pub(crate) fn pak_bytes(&self, port: usize) -> Option<&[u8]> {
+        (self.paks[port].kind == kind::MEMORY).then(|| self.pak_memory[port].bytes())
+    }
+
+    /// Answers on the joybus.
+    pub(crate) fn answer(
+        &mut self,
+        channel: usize,
+        request: Request<'_>,
+        reply: &mut Reply,
+    ) -> Answer {
+        if channel == CARTRIDGE_CHANNEL {
+            let (kind, chips) = (self.kind, &mut self.chips);
+            return with_block(&mut self.save, |save| {
+                Slot {
+                    rom: &[],
+                    kind,
+                    save,
+                    chips,
+                }
+                .answer(request, reply)
+            })
+            .unwrap_or(Answer::NoDevice);
+        }
+        let Some(Some(controller)) = self.controllers.get_mut(channel) else {
+            return Answer::NoDevice;
+        };
+        let Request::Command(sent) = request else {
+            controller.recentre();
+            return Answer::Silent;
+        };
+        let state = &mut self.paks[channel];
+        let uses_pak = matches!(
+            sent.first().copied().and_then(Command::decode),
+            Some(Command::ReadPak | Command::WritePak)
+        );
+        let length = match state.kind {
+            kind::MEMORY if uses_pak => with_block(&mut self.pak_memory[channel], |bytes| {
+                controller.answer(sent, reply, &mut Connector::Memory(bytes))
+            })
+            .flatten(),
+            kind::RUMBLE => {
+                controller.answer(sent, reply, &mut Connector::Rumble(&mut state.rumble))
+            }
+            _ => controller.answer(sent, reply, &mut Connector::Empty),
+        };
+        length.into()
+    }
+
+    /// The cartridge without its save bytes.
+    fn slot(&mut self) -> Slot<'_> {
+        Slot {
+            rom: &self.rom,
+            kind: self.kind,
+            save: &mut [],
+            chips: &mut self.chips,
+        }
+    }
+
+    /// Runs `op` on the cartridge with its save bytes.
+    fn with_save<T>(&mut self, op: impl FnOnce(&mut Slot<'_>) -> T) -> Option<T> {
+        let (rom, kind, chips) = (&self.rom, self.kind, &mut self.chips);
+        with_block(&mut self.save, |save| {
+            op(&mut Slot {
+                rom,
+                kind,
+                save,
+                chips,
+            })
+        })
+    }
+
+    const fn reaches_save(address: u32) -> bool {
+        matches!(address >> 24, 0x08..=0x0f)
+    }
+}
+
+impl CartridgeBus for Plugs {
+    fn latch(&mut self, address: u32) {
+        self.slot().latch(address);
+    }
+
+    fn read(&mut self, address: u32) -> u16 {
+        let saved = if Self::reaches_save(address) {
+            self.with_save(|slot| slot.read(address))
+        } else {
+            None
+        };
+        saved.unwrap_or_else(|| self.slot().read(address))
+    }
+
+    fn write(&mut self, address: u32, value: u16) {
+        if Self::reaches_save(address) {
+            let _ = self.with_save(|slot| slot.write(address, value));
+        }
+    }
+}

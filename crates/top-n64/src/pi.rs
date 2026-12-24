@@ -280,16 +280,31 @@ impl Pi {
         Interrupt::Unchanged
     }
 
+    /// Bytes up to the end of the memory page, and those of the next block.
+    fn block_size(&self) -> (u32, u32) {
+        let page = 0x800 - (self.dram_address & 0x7ff);
+        (page, self.remaining.min(page).min(self.limit))
+    }
+
+    /// RCP cycles that the next block of the transfer in progress takes, or
+    /// `None` when there is no transfer.
+    #[must_use]
+    pub fn block_cycles(&self) -> Option<u32> {
+        let (_, size) = self.block_size();
+        let domain = self.domain(self.cart_address);
+        (size != 0)
+            .then(|| domain.cycles(self.cart_address, size.div_ceil(2), !self.first) + BLOCK_CYCLES)
+    }
+
     /// Moves one block of the transfer in progress and returns the RCP
     /// cycles that it takes. The transfer is over, and the caller raises the
     /// interrupt after those cycles, when `remaining` is zero.
     pub fn block(&mut self, bus: &mut impl CartridgeBus, ram: &mut impl Ram) -> u32 {
         let misalignment = self.dram_address & 7;
-        let page = 0x800 - (self.dram_address & 0x7ff);
-        let size = self.remaining.min(page).min(self.limit);
-        if size == 0 {
+        let (page, size) = self.block_size();
+        let Some(cycles) = self.block_cycles() else {
             return 0;
-        }
+        };
         let words = size.div_ceil(2);
         let domain = self.domain(self.cart_address);
         if self.first && !domain.sends(self.cart_address) {
@@ -336,12 +351,11 @@ impl Pi {
             ram.write(self.dram_address, &bytes[..written as usize]);
             written
         };
-        let cycles = domain.cycles(self.cart_address, words, !self.first);
         self.first = false;
         self.dram_address = (self.dram_address + written).next_multiple_of(8) & DRAM_ADDRESS_MASK;
         self.cart_address = self.cart_address.wrapping_add(2 * words);
         self.remaining -= size;
-        cycles + BLOCK_CYCLES
+        cycles
     }
 
     /// A processor write to the bus. `word` is the whole bus word, see
@@ -374,6 +388,13 @@ impl Pi {
         bus.write(second, u16::from_be_bytes([c, d]));
         self.cart_address = address.wrapping_add(4);
         Some(domain.cycles(address, 2, false))
+    }
+
+    /// Whether the buffer holds the next block. A saved state is checked with
+    /// this.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.limit <= 128
     }
 
     /// The processor write has left the bus.

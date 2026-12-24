@@ -56,6 +56,47 @@ const REGISTER_CLOCKS: u32 = 5;
 /// Clocks of a MIPS interface register (rule 5).
 const MI_CLOCKS: u32 = 2;
 
+/// Time in units that the machine chooses. It sets this before each part that
+/// may read it; it is not saved.
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    pub now: u64,
+    /// Units in one RCP cycle, not 0.
+    pub cycle: u64,
+}
+
+impl Default for Time {
+    fn default() -> Self {
+        Self { now: 0, cycle: 1 }
+    }
+}
+
+impl Time {
+    /// The free-running clock counter behind `DP_CLOCK`. [`Dp::clock`] holds
+    /// its value at the last clear.
+    fn counter(self) -> u32 {
+        (self.now / self.cycle) as u32
+    }
+}
+
+/// A read of a display processor register, by its index.
+fn read_display(display: &Dp, time: Time, index: u32) -> u32 {
+    if index & 7 == top_rdp::dp::CLOCK {
+        time.counter().wrapping_sub(display.clock) & top_rdp::dp::COUNTER_MASK
+    } else {
+        display.read(index)
+    }
+}
+
+/// A write to a display processor register, by its index.
+fn write_display(display: &mut Dp, time: Time, index: u32, value: u32) {
+    display.write(index, value);
+    let clear = top_rdp::dp::command::CLEAR_CLOCK;
+    if index & 7 == top_rdp::dp::STATUS && value & clear != 0 {
+        display.clock = time.counter();
+    }
+}
+
 /// The signal processor with its two memories.
 #[derive(Clone, Debug)]
 pub struct SignalProcessor {
@@ -119,7 +160,7 @@ impl Stop {
 pod_struct!(Stop { 1 => program_counter: u64, 2 => address: u32, 3 => request: u8 });
 
 /// Every device of the console except the processor and what is plugged in.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Board {
     pub ram: Rdram,
     pub mi: Mi,
@@ -131,6 +172,8 @@ pub struct Board {
     pub display: DisplayProcessor,
     pub pif: Pif,
     pub stop: Stop,
+    /// The present time, for the clock counter of the display processor.
+    pub time: Time,
 }
 
 /// What the machine plugs into the board for a run of the processor.
@@ -148,6 +191,9 @@ pub struct ProcessorBus<'a, C> {
     /// Address of the instruction that runs. The machine sets it before each
     /// step; [`Stop`] keeps it.
     pub program_counter: u64,
+    /// A request went to something other than main memory. The machine takes
+    /// it: a unit may have work now.
+    pub reached_device: bool,
     /// Processor clocks of the last request.
     clocks: u32,
 }
@@ -157,6 +203,7 @@ struct CoreRegisters<'a> {
     signal: &'a mut Sp,
     display: &'a mut Dp,
     mi: &'a mut Mi,
+    time: Time,
 }
 
 impl Interface for CoreRegisters<'_> {
@@ -164,7 +211,7 @@ impl Interface for CoreRegisters<'_> {
         if index < 8 {
             self.signal.read(index)
         } else {
-            self.display.read(index)
+            read_display(self.display, self.time, index)
         }
     }
 
@@ -173,7 +220,7 @@ impl Interface for CoreRegisters<'_> {
             let request = self.signal.write(index, value);
             self.mi.signal(Source::Sp, request.into());
         } else {
-            self.display.write(index, value);
+            write_display(self.display, self.time, index, value);
         }
     }
 }
@@ -223,6 +270,7 @@ impl Board {
             display: DisplayProcessor::default(),
             pif: Pif::default(),
             stop: Stop::default(),
+            time: Time::default(),
         }
     }
 
@@ -248,6 +296,7 @@ impl Board {
             signal: &mut signal.interface,
             display: &mut self.display.interface,
             mi: &mut self.mi,
+            time: self.time,
         };
         let (step, clocks) = signal.core.step_timed(
             &mut signal.timing,
@@ -270,9 +319,10 @@ impl Board {
             .transfer(&mut signal.data, &mut signal.instructions, &mut self.ram)
     }
 
-    /// Fetches and runs one command of the display processor. Returns it
+    /// Fetches and begins one command of the display processor. Returns it
     /// with its cost in RCP clocks, or `None` when there is none to run. The
-    /// machine raises the interrupt when the time of a `SyncFull` is over.
+    /// machine raises the interrupt when the time of a `SyncFull` is over, and
+    /// draws a primitive with [`Board::line_display`].
     pub fn step_display(&mut self) -> Option<(Opcode, u32)> {
         let display = &mut self.display;
         let mut source = Commands {
@@ -283,7 +333,13 @@ impl Board {
         let mut command = [0; MAX_WORDS];
         let command = &mut command[..words.len()];
         command.copy_from_slice(words);
-        Some((opcode, display.pipeline.execute(command, &mut self.ram)))
+        Some((opcode, display.pipeline.begin(command, &mut self.ram)))
+    }
+
+    /// Draws one line of the primitive in work and returns its cost in RCP
+    /// clocks, or `None` when it is finished or there is none.
+    pub fn line_display(&mut self) -> Option<u32> {
+        self.display.pipeline.line(&mut self.ram)
     }
 
     /// Ends the work of the serial interface, with the part that the PIF does
@@ -314,7 +370,7 @@ impl Board {
             }
             Region::SpRegisters => self.signal.interface.read(index),
             Region::SpProgramCounter if address & 0x1c == 0 => self.signal.core.registers.pc,
-            Region::DpCommand => self.display.interface.read(index),
+            Region::DpCommand => read_display(&self.display.interface, self.time, index),
             Region::Mi => self.mi.read(address),
             Region::Vi => self.vi.read(index),
             Region::Ai => self.ai.read(index),
@@ -346,7 +402,9 @@ impl Board {
             Region::SpProgramCounter if address & 0x1c == 0 => {
                 return self.signal.core.set_pc(word);
             }
-            Region::DpCommand => return self.display.interface.write(index, word),
+            Region::DpCommand => {
+                return write_display(&mut self.display.interface, self.time, index, word);
+            }
             Region::Mi => return self.mi.write(address, word),
             Region::Vi => (Source::Vi, self.vi.write(index, word)),
             Region::Ai => (Source::Ai, self.ai.write(index, word)),
@@ -376,6 +434,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             boot_rom,
             cartridge_write: None,
             program_counter: 0,
+            reached_device: false,
             clocks: 0,
         }
     }
@@ -383,6 +442,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     /// The device of a request, or `None` when the processor stops there.
     fn select(&mut self, address: u32, request: Request) -> Option<Region> {
         let region = decode(address);
+        self.reached_device |= region != Region::Rdram;
         self.clocks = match region {
             Region::Rdram | Region::RdramRegisters | Region::PifRom | Region::PifRam => 0,
             Region::Mi => MI_CLOCKS,

@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Runs, saved states and host access.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+
+use top_bus::av::{FieldWriter, PcmBatch, PixelCode, SourceId, SourceLine, SourceSpan, Span};
+use top_core::Play;
+use top_state::StateHash;
+
+use super::*;
+use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, busy, video};
+use crate::{Boot, CONNECTOR, Stopped, button};
+
+const PORT: DevicePath = DevicePath::port(0);
+/// Ticks of a run that ends all the work of the busy program.
+const RUN: u64 = MILLISECOND * 20;
+const MILLISECOND: u64 = 267_750_000;
+
+/// Everything a run gives.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Log {
+    frames: Vec<(u64, [i16; 2])>,
+    /// Line, line origin, start, period and codes.
+    spans: Vec<(u16, u64, u64, u64, Vec<PixelCode>)>,
+}
+
+impl FrameSink for Log {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {
+        panic!("every span has a line origin")
+    }
+
+    fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+        let Span {
+            raster,
+            start,
+            period,
+        } = span;
+        self.spans
+            .push((raster, origin, start, period, codes.to_vec()));
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.frames
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
+    }
+}
+
+fn system(program: &Program) -> System<N64> {
+    let mut system = N64::start(program.machine(), NonZeroU64::MIN).unwrap();
+    system.n64_set_controller(PORT, true).unwrap();
+    system
+        .n64_set_controls(PORT, button::A, [0x20, -0x10])
+        .unwrap();
+    system
+}
+
+fn run_with(system: &mut System<N64>, tick: u64, output: &mut impl FrameSink) {
+    let mut recovery = system.slot();
+    let at = Time::n64(tick);
+    assert_eq!(
+        system.run_n64_with_output(&mut Play, at, &mut recovery, output),
+        RunOutcome::Reached(at)
+    );
+}
+
+fn run_to(system: &mut System<N64>, tick: u64) -> Log {
+    let mut log = Log::default();
+    run_with(system, tick, &mut log);
+    log
+}
+
+fn hash(system: &mut System<N64>) -> StateHash {
+    let (mut scratch, mut cache) = system.hash_tools();
+    system.state_hash(&mut scratch, &mut cache).unwrap()
+}
+
+#[test]
+fn every_unit_does_its_work() {
+    let program = busy();
+    let mut system = system(&program);
+    let log = run_to(&mut system, RUN);
+    let machine = system.machine();
+    assert_eq!(machine.stop(), None);
+    let board = machine.board();
+    let ram = |address: u32, length| &board.ram.bytes()[address as usize..][..length];
+
+    // The transfer from the cartridge.
+    let cartridge = program.cartridge();
+    assert_eq!(ram(COPY, 0x800), &cartridge[0x1000..0x1800]);
+    // The rectangle.
+    let last = FRAME_BUFFER + 4 * (320 * 240 - 1);
+    assert_eq!(ram(FRAME_BUFFER, 4), ORANGE.to_be_bytes());
+    assert_eq!(ram(last, 4), ORANGE.to_be_bytes());
+    assert_eq!(board.display.interface.status & 0x368, 0);
+    assert!(board.mi.pending(top_n64::mi::Source::Dp));
+    // The controller.
+    assert_eq!(
+        ram(ANSWER, 8),
+        [0xff, 0x01, 0x04, 0x01, 0x80, 0x00, 0x20, 0xf0]
+    );
+    // The signal processor counts, and its transfer is over.
+    let counter = &board.signal.data[COUNTER..COUNTER + 4];
+    assert!(u32::from_be_bytes([counter[0], counter[1], counter[2], counter[3]]) > 100_000);
+    assert_eq!(board.signal.interface.status, 0);
+
+    // The sound: 32 samples of 22.7 microseconds are 34 frames.
+    assert_eq!(log.frames.len(), 48 * 20);
+    assert!(log.frames.iter().zip(0..).all(|(frame, n)| frame.0 == n));
+    let full = |frame: &[i16; 2]| *frame == [0x4000, -0x4000];
+    let heard = log.frames.iter().filter(|(_, frame)| full(frame)).count();
+    assert!((30..=35).contains(&heard), "{heard}");
+    assert_eq!(log.frames.last().unwrap().1, [0; 2]);
+
+    // The picture shows the rectangle.
+    let orange = PixelCode::rgb888(SourceId::N64Vi, Some([0xff, 0x80, 0]));
+    assert!(log.spans.iter().any(|span| span.4.contains(&orange)));
+}
+
+/// Without a receiver the run does the same.
+#[test]
+fn a_silent_run_is_the_same_run() {
+    let program = busy();
+    let end = 3 * MILLISECOND;
+    let mut heard = system(&program);
+    run_to(&mut heard, end);
+    let mut silent = system(&program);
+    let mut recovery = silent.slot();
+    let at = Time::n64(end);
+    assert_eq!(
+        silent.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+    assert_eq!(hash(&mut silent), hash(&mut heard));
+}
+
+/// Saves at a cut, by slot and by file, then compares both continuations with
+/// the run that never stopped.
+#[test]
+fn a_restored_run_is_the_same_run() {
+    let program = busy();
+    let end = 2 * MILLISECOND;
+    let mut whole = system(&program);
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    // On a clock of the processor, beside it, and inside each kind of work.
+    for cut in [1, 2_856, 2_857, 500_001, 50_000_000, 150_000_123, end - 1] {
+        let mut system = system(&program);
+        run_to(&mut system, cut);
+        let at_cut = hash(&mut system);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        let mut scratch = system.state_scratch();
+        let (bytes, entries) = system.n64_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = system.n64_save_file(&mut file, &mut scratch).unwrap();
+        let rest = run_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "stopped at {cut}");
+
+        system.load(&mut slot).unwrap();
+        assert_eq!(hash(&mut system), at_cut);
+        assert_eq!(run_to(&mut system, end), rest);
+        assert_eq!(hash(&mut system), expected, "slot at {cut}");
+
+        let mut fresh = super::tests::system(&program);
+        fresh
+            .n64_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(fresh.cut(), Time::n64(cut));
+        assert_eq!(run_to(&mut fresh, end), rest);
+        assert_eq!(hash(&mut fresh), expected, "file at {cut}");
+    }
+}
+
+/// Runs a field and checks its form.
+fn run_field(system: &mut System<N64>, lines: usize, length: u64) {
+    let start = system.cut();
+    let target = system.n64_field_candidate().unwrap();
+    let line = SourceLine {
+        raster: 0,
+        origin: 0,
+        first_span: 0,
+        span_count: 0,
+    };
+    let span = SourceSpan {
+        start: 0,
+        period: 0,
+        count: 0,
+        first: 0,
+    };
+    let (mut line_buffer, mut spans) = (vec![line; 700], vec![span; 4096]);
+    let mut codes = vec![PixelCode(0); 1024 * 700];
+    let mut writer = FieldWriter::new(&mut line_buffer, &mut spans, &mut codes);
+    run_with(system, target.edge, &mut writer);
+    let field = system.n64_finish_field(writer).unwrap();
+    assert!(field.info.complete && field.info.aligned);
+    assert_eq!(field.source, SourceId::N64Vi);
+    assert_eq!(field.lines.len(), lines);
+    assert_eq!(
+        (field.info.start, field.info.end),
+        (start.edge, target.edge)
+    );
+    assert_eq!(target.edge - start.edge, length);
+}
+
+#[test]
+fn a_console_without_a_picture_has_fields() {
+    let mut program = Program::default();
+    program.idle();
+    let mut system = system(&program);
+    run_field(&mut system, 263, 263 * 3094 * 5_500);
+    let count = |system: &System<N64>| system.machine().cpu().cp0.count;
+    let before = count(&system);
+    run_field(&mut system, 263, 263 * 3094 * 5_500);
+    // The register counts every 5,712 ticks, and a division has 69 clocks.
+    let counted = count(&system).wrapping_sub(before);
+    assert!(
+        counted.abs_diff(263 * 3094 * 5_500 / 5_712) < 70,
+        "{counted}"
+    );
+    // No field ends in the middle.
+    let cut = system.cut().edge + 1;
+    run_to(&mut system, cut);
+    let writer = FieldWriter::new(&mut [], &mut [], &mut []);
+    assert!(system.n64_finish_field(writer).is_none());
+}
+
+/// The program waits for an answer that never comes. Fields still end.
+#[test]
+fn a_stopped_processor_keeps_the_picture() {
+    let mut program = Program::default();
+    video(&mut program);
+    program.read(0x0490_0000);
+    program.idle();
+    let mut system = system(&program);
+    let first = system.n64_field_candidate().unwrap();
+    run_to(&mut system, first.edge);
+    // The program has changed the length of the field.
+    let mut end = system.n64_field_candidate().unwrap();
+    while end.edge - system.cut().edge < 200 * 3094 * 5_500 {
+        run_to(&mut system, end.edge);
+        end = system.n64_field_candidate().unwrap();
+    }
+    let Some(Stopped::Request(stop)) = system.machine().stop() else {
+        panic!("the processor runs");
+    };
+    assert_eq!(stop.address, 0x0490_0000);
+    run_to(&mut system, end.edge);
+    run_field(&mut system, 263, 263 * 3094 * 5_500);
+}
+
+#[test]
+fn the_reset_button_starts_the_processor_again() {
+    let mut rom = Program::default();
+    rom.store(0x0400_0000, 1);
+    rom.idle();
+    let mut image = rom.bytes();
+    image.resize(1984, 0);
+    let mut program = Program::default();
+    // The end of the boot phase.
+    program.store(0x1fc0_07fc, 8);
+    program.idle();
+    let mut launch = program.launch();
+    launch.boot = Boot::Rom(image.into_boxed_slice().try_into().unwrap());
+    let mut machine = Machine::new(launch).unwrap();
+    // The state after the boot ROM.
+    machine.board.pif.power_on_checked(crate::Cic::Nus6102);
+    machine.board.signal.data[0x40..][..program.bytes().len()].copy_from_slice(&program.bytes());
+    machine.cpu.registers.pc = top_n64::boot::ENTRY;
+
+    let mut system = N64::start(machine, NonZeroU64::MIN).unwrap();
+    let started = |system: &System<N64>| system.machine().board().signal.data[3] == 1;
+    run_to(&mut system, MILLISECOND);
+    assert!(!system.machine().board().pif.reset_warning());
+    system.n64_set_reset(true).unwrap();
+    assert!(system.machine().board().pif.reset_warning());
+    run_to(&mut system, 100 * MILLISECOND);
+    system.n64_set_reset(false).unwrap();
+    run_to(&mut system, 500 * MILLISECOND);
+    assert!(!started(&system));
+    run_to(&mut system, 502 * MILLISECOND);
+    assert!(started(&system));
+}
+
+#[test]
+fn the_host_plugs_and_unplugs() {
+    let mut program = Program::default();
+    program.idle();
+    let mut system = system(&program);
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    let contents: Box<[u8; top_joybus::CONTROLLER_PAK_BYTES]> =
+        vec![0x5a; top_joybus::CONTROLLER_PAK_BYTES]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
+    system
+        .n64_set_pak(connector, Some(Pak::Memory(&contents)))
+        .unwrap();
+    assert_eq!(system.machine().pak(connector), Some(&contents[..]));
+    let with_pak = hash(&mut system);
+    system.n64_set_pak(connector, Some(Pak::Rumble)).unwrap();
+    assert_eq!(system.machine().pak(connector), None);
+    assert!(!system.machine().motor(connector));
+    assert_ne!(hash(&mut system), with_pak);
+    // The pak goes with the controller.
+    system.n64_set_controller(PORT, false).unwrap();
+    assert_eq!(system.n64_set_pak(connector, None), Err(HostError::Path));
+    let wrong = DevicePath {
+        port: 0,
+        sockets: [2, 0, 0],
+    };
+    assert_eq!(
+        system.n64_set_controller(DevicePath::port(4), true),
+        Err(HostError::Path)
+    );
+    assert_eq!(system.n64_set_pak(wrong, None), Err(HostError::Path));
+
+    assert_eq!(system.machine().save_bytes(), [0xff; 512]);
+    system.n64_set_save(&[3; 512]).unwrap();
+    assert_eq!(system.machine().save_bytes(), [3; 512]);
+    assert_eq!(system.n64_set_save(&[3; 511]), Err(HostError::Size));
+    assert_eq!(system.n64_set_reset(true), Err(HostError::NeedsBootRom));
+}

@@ -4099,6 +4099,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-n64"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-core",
+ "top-joybus",
+ "top-n64",
+ "top-rdp",
+ "top-rsp",
+ "top-state",
+ "top-time",
+ "top-vr4300",
+]
+
+[[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
@@ -5026,6 +5042,7 @@ dependencies = [
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-n64",
  "top-machine-odyssey",
  "top-machine-odyssey2",
  "top-machine-pippin",
