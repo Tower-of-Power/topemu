@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standard controller (`doc-verified` \[1]; the button bits, which the page
-//! gives as a picture, are `doc-verified` \[3]).
+//! gives as a picture, follow the field order
+//! of \[3], first field in the most significant bit; `RESET` is quirk 9).
 
 use top_state::pod_struct;
 

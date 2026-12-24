@@ -46,7 +46,8 @@
 //! (display processor)   8..15  DP_START .. DP_TMEM_BUSY, owned by the RDP
 //! ```
 //!
-//! All rows are `doc-verified` \[3].
+//! The rows of this chip are `doc-verified` \[3]; the display processor's
+//! registers are described in its own crate.
 //!
 //! # Behaviour and quirks
 //!
