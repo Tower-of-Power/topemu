@@ -23,6 +23,7 @@ pub mod a5200 {
     };
 }
 
+pub mod floppy;
 pub mod gba;
 pub mod gsf;
 pub mod intv;

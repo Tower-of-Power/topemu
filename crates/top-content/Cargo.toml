@@ -23,6 +23,7 @@ sha2 = { version = "0.10", default-features = false }
 symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3", "vorbis"] }
 top-cart = { path = "../top-cart", features = ["identify"] }
 top-core = { package = "top-systems", path = "../top-systems" }
+top-floppy = { path = "../top-floppy" }
 top-music = { path = "../top-music" }
 # Pack manifests, and the normalised comparison of the names in them.
 toml = "0.9"
