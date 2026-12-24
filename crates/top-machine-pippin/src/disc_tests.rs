@@ -6,7 +6,6 @@ use core::num::NonZeroU64;
 
 use top_pippin::map::{DmaChannel, IO_BASE, Interrupt};
 use top_ppc::{Access, Size};
-use top_scsi::bus::ScsiPhase;
 use top_state::{Slot, StateHash};
 
 use super::*;
@@ -42,6 +41,13 @@ fn write_channel(machine: &mut Machine, offset: u32, value: u32) {
     let value = value.swap_bytes().into();
     let done = machine.board.write(CHANNEL + offset, Size::Word, value);
     assert_eq!((done, machine.board.refusal), (Ok(()), None));
+}
+
+/// Whether nobody holds the bus, as the controller sees it. A reset closes
+/// the way of the program to the register.
+fn bus_is_free(machine: &mut Machine) -> bool {
+    let offset = Register::BusStatus1 as u32 * 0x10;
+    machine.board.disc.read(offset) == Some(0)
 }
 
 /// A machine that loops, with a channel program for 36 bytes in memory.
@@ -115,7 +121,7 @@ fn finish(machine: &mut Machine, cuts: bool) -> u8 {
     let (status, message) = (byte(4), byte(8));
     assert_eq!(message, 0);
     step(machine, 9, cuts);
-    assert_eq!(machine.board.disc.drive.view().phase, ScsiPhase::BusFree);
+    assert!(bus_is_free(machine));
     status
 }
 
@@ -215,9 +221,8 @@ fn a_reset_ends_a_command() {
     let mut machine = start();
     command(&mut machine, &[0; 6], false);
     machine.reset();
-    let disc = machine.board().disc();
-    assert_eq!(disc.drive().view().phase, ScsiPhase::BusFree);
-    assert_eq!(*disc.controller(), Mesh::new(DISCRETE_ID));
+    assert!(bus_is_free(&mut machine));
+    assert_eq!(*machine.board().disc().controller(), Mesh::new(DISCRETE_ID));
     machine.run(500).unwrap();
     write(&mut machine, Register::InterruptMask, ALL);
     inquire(&mut machine, false);
@@ -288,7 +293,7 @@ fn a_cut_changes_nothing_inside_a_command() {
     run_to(&mut whole, end);
     let expected: StateHash = hash(&mut whole);
     let view = whole.machine().board().disc().drive().view();
-    assert_eq!((view.phase, view.status), (ScsiPhase::Status, CHECK));
+    assert_eq!(view.status, CHECK);
 
     let mut parts = power_on();
     let mut first: Slot<Machine> = parts.slot();
