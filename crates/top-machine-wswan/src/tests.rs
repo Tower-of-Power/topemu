@@ -491,13 +491,77 @@ fn ports_of_the_two_mappers() {
     let mut old = with(Mapper::Bandai2001);
     write_ports(&mut old, &[(0xC2, 0x10), (0xD2, 0x23), (0xD3, 0x01)]);
     assert_eq!(marks(&mut old, 0x2_0000), 0x010);
-    for index in 0xCC..=0xD5 {
+    for index in 0xCA..=0xD5 {
         if index != 0xCF {
             assert_eq!(old.port_in(index, 0), 0x90, "port {index:#04x}");
         }
     }
     old.port_out(0xCF, 0x07, 0);
     assert_eq!(old.port_in(0xC0, 0), 0x07);
+}
+
+/// The clock answers on the 2003 and drives the cartridge interrupt.
+#[test]
+fn cartridge_clock() {
+    let mut board = board(Model::Sphinx);
+    // Power-on: 1 Hz, active in the first half of the second.
+    write_ports(&mut board, &[(0xB2, 0x04), (0xCA, 0x13)]);
+    board.advance(1);
+    assert_eq!(board.port_in(0xB4, 0), 0x04);
+    // The command started at clock 0 is over at clock 128.
+    assert_eq!(board.port_in(0xCA, 126), 0x13);
+    assert_eq!(board.port_in(0xCA, 127), 0x83);
+    assert_eq!(board.port_in(0xCB, 127), 0x82);
+    assert_eq!(board.port_in(0xCA, 127), 0x03);
+    write_ports(&mut board, &[(0xCB, 0x00), (0xCA, 0x12)]);
+    board.advance(1_000);
+    board.port_out(0xB6, 0x04, 0);
+    assert_eq!(board.port_in(0xB4, 0), 0x00);
+
+    let rom = vec![0u8; ROM_BYTES].into_boxed_slice();
+    let old = Cartridge::new(rom, Mapper::Bandai2001, SaveType::None);
+    let mut old = Board::new(Model::Aswan, old, None);
+    write_ports(&mut old, &[(0xB2, 0x04), (0xCA, 0x13)]);
+    old.advance(1_000);
+    assert_eq!((old.port_in(0xCA, 0), old.port_in(0xB4, 0)), (0x90, 0x00));
+}
+
+/// Port 0xCE shows the ROM in the save window, and a flash takes commands
+/// there. The banks of the window are those of the save RAM.
+#[test]
+fn cartridge_flash() {
+    let image = |bytes: usize| {
+        let mut rom = vec![0xF0u8; bytes];
+        for (bank, bytes) in rom.chunks_exact_mut(0x1_0000).enumerate() {
+            bytes[0] = bank as u8;
+        }
+        slot(rom.into_boxed_slice(), 0x8000)
+    };
+    assert!(!image(0x10_0000).fit_flash(0));
+    let mut cartridge = image(0x8_0000);
+    assert!(cartridge.fit_flash(0));
+    let mut board = Board::new(Model::Aswan, cartridge, None);
+    board.write(0x1_0000, 0x77, 0);
+    write_ports(&mut board, &[(0xCE, 0xFF), (0xC1, 0x03)]);
+    assert_eq!(board.port_in(0xCE, 0), 0x01);
+    assert_eq!(board.read(0x1_0000, 0), 0x03);
+    for (address, value) in [
+        (0x1_0AAA, 0xAA),
+        (0x1_0555, 0x55),
+        (0x1_0AAA, 0xA0),
+        (0x1_1234, 0x3C),
+    ] {
+        board.write(address, value, 0);
+    }
+    // The part answers with status in every window until it is done.
+    write_ports(&mut board, &[(0xC2, 0x03)]);
+    assert_eq!(board.read(0x2_1234, 24) & 0x80, 0x80);
+    assert_eq!(board.read(0x2_1234, 25), 0x30);
+    board.advance(25);
+    assert_eq!(board.cartridge.rom()[0x3_1234], 0x30);
+    // Back to the save RAM, which kept its byte.
+    write_ports(&mut board, &[(0xCE, 0x00), (0xC1, 0x00)]);
+    assert_eq!(board.read(0x1_0000, 0), 0x77);
 }
 
 // --- Serial port ---------------------------------------------------------
