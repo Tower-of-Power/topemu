@@ -73,8 +73,8 @@ pub const GBA_SCREEN_KEY: &str = "gba.screen";
 /// Frame blending weight (`off`, `quarter`, `half`, `three_quarters`).
 pub const GBA_BLEND_KEY: &str = "gba.blend";
 
-/// Edges in one 280,896-cycle field.
 const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(GbaTimebase::TICKS_PER_SECOND).unwrap();
+/// Edges in one 280,896-cycle field.
 const FIELD_EDGES: u64 = 280_896 * GbaTimebase::MASTER_CYCLE;
 /// Bytes of the cartridge clock record.
 const RTC_RECORD: usize = 16;
