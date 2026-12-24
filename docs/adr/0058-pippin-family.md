@@ -117,8 +117,7 @@ after the first.
    other families. The ticket that creates that crate decides its chunk.
 5. The behaviour epoch starts at 1. The identity also carries timebase
    revision 1 (§2) and tie revision 1 (§4).
-6. Append one video source, `SourceId::PippinVideo`, with the next free value
-   at merge. Its samples are RGB888.
+6. Append one video source, `SourceId::PippinVideo = 34`. Its samples are RGB888.
 7. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
