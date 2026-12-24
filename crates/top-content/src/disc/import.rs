@@ -1818,7 +1818,7 @@ fn descriptor_identity(file: &Prepared) -> Result<(u64, u64, u64), DiscError> {
     Ok((meta.len(), dev, ino))
 }
 
-fn manifest(
+pub(super) fn manifest(
     built: &BuiltDisc,
     toc: &CdToc,
     prepared: &[Prepared],
