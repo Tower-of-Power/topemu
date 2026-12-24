@@ -68,3 +68,5 @@
 534d3835 1 b173551a39f237d9
 # PowerPC 603 registers, TLBs and interrupt requests (M-PIPPIN).
 50363033 1 2c24d9e19b65c2f6
+# AY-3-8914 sound chip (ADR-0050 §3).
+41593338 1 9f7117b0c6b30549

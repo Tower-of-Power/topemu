@@ -212,7 +212,11 @@ impl FrameState {
             && self.row <= LAST_ROW
             && self.table_row <= self.row + 1
             && self.stack_index < 4
-            && self.backdrop < 16;
+            && self.backdrop < 16
+            && (!self.interrupt || self.cycle < u32::from(timing.interrupt_hold))
+            && (!self.enabled || self.cycle >= u32::from(timing.register_window))
+            && (self.enabled || (self.request_left == 0 && !self.granted))
+            && self.request_left <= timing.row_request_hold;
         if valid {
             Ok(())
         } else {

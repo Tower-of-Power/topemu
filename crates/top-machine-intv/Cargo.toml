@@ -11,10 +11,15 @@ description = "Mattel Intellivision machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-ay = { path = "../top-ay" }
+top-core = { path = "../top-core", default-features = false }
 top-cp1610 = { path = "../top-cp1610" }
 top-intv = { path = "../top-intv" }
+top-state = { path = "../top-state" }
 top-stic = { path = "../top-stic" }
+top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-cp1610", "top-intv", "top-stic"]
+deps = ["top-ay", "top-core", "top-cp1610", "top-intv", "top-stic"]

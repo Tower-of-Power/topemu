@@ -4,7 +4,7 @@
 
 use alloc::{boxed::Box, vec};
 
-use top_cp1610::Event;
+use top_cp1610::{Bus, Event, Phase};
 use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width};
 
 use crate::{
@@ -113,6 +113,25 @@ fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
     // instruction before it is granted, and costs two idle cycles after it.
     let least = 1421 - 14 * 9 + 14 * 2;
     assert!((least..=1421 + 14 * 2).contains(&granted), "{granted}");
+}
+
+#[test]
+fn registers_open_in_the_cycle_after_the_acknowledge() {
+    let program = [
+        0x0240, 0x0020, // MVO R0, $0020: the display enable strobe
+        0x0220, 0x0001, // B: branch to itself
+    ];
+    let mut machine = Machine::power_on(PROFILE, firmware(&program), None).unwrap();
+    while machine.board().cycles() < 14_934 {
+        machine.cycle();
+    }
+    // The frame had a picture, so nothing opens before the acknowledge.
+    let board = machine.board_mut();
+    board.cycle(Phase::Bar, 0x002c);
+    let before = board.cycle(Phase::Dtb, 0);
+    board.cycle(Phase::Intak, 0x002c);
+    let after = board.cycle(Phase::Dtb, 0);
+    assert_eq!((before, after), (0x000c, 0x3ff0));
 }
 
 fn run(image_offset: u32, start: u16, width: Width, page: Option<u8>) -> RomSegment {
