@@ -2632,6 +2632,44 @@ impl RuntimeSession for top_session::ColecoSession {
     }
 }
 
+impl RuntimeSession for top_session::Odyssey2Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::Odyssey2Session::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::Odyssey2Session::ticks_per_second(self)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::Odyssey2Session::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
 impl RuntimeSession for top_session::NesSession {
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())

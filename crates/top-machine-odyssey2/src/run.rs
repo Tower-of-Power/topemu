@@ -208,6 +208,9 @@ pub trait Odyssey2Ext {
     /// the end of the time grid.
     fn odyssey2_field_target(&self) -> Option<FieldTarget>;
 
+    /// Index of the next frame of the 48 kHz grid.
+    fn odyssey2_audio_position(&self) -> u64;
+
     /// Closes the field that [`Self::odyssey2_field_target`] opened, or
     /// `None` if the machine is not at its target.
     fn odyssey2_finish_field<'a>(
@@ -284,6 +287,10 @@ impl Odyssey2Ext for System<Odyssey2> {
 
     fn odyssey2_field_target(&self) -> Option<FieldTarget> {
         output::field_target(self)
+    }
+
+    fn odyssey2_audio_position(&self) -> u64 {
+        self.machine().console.mixer.index()
     }
 
     fn odyssey2_finish_field<'a>(
