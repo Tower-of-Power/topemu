@@ -40,6 +40,22 @@ pub const CD_AUDIO_HZ: u32 = 44_100;
 /// Clock chip crystal. Off the grid: use a [`Divider`].
 pub const RTC_HZ: u32 = 32_768;
 
+/// Rate of a clock that the grid may not divide, `hertz / divisor` Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate {
+    pub hertz: u32,
+    pub divisor: u32,
+}
+
+impl Rate {
+    /// Whole periods in `ticks`. The count comes from the time, so it never
+    /// drifts.
+    #[must_use]
+    pub const fn periods(self, ticks: u64) -> u64 {
+        (ticks as u128 * self.hertz as u128 / (GRID_HZ as u128 * self.divisor as u128)) as u64
+    }
+}
+
 /// Exact divider for a clock whose period is not a whole number of ticks. It
 /// keeps the remainder, so it never drifts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -96,6 +112,17 @@ mod tests {
             samples += divider.advance(GRID_HZ / 16_000, CD_AUDIO_HZ);
         }
         assert_eq!((samples, divider), (44_100, Divider::default()));
+    }
+
+    #[test]
+    fn a_rate_counts_every_period_of_eleven_seconds() {
+        let rate = Rate {
+            hertz: 315_000_000,
+            divisor: 11,
+        };
+        assert_eq!(rate.periods(11 * GRID_HZ), 315_000_000);
+        assert_eq!(rate.periods(11 * GRID_HZ - 1), 314_999_999);
+        assert_eq!(rate.periods(GRID_HZ), 28_636_363);
     }
 
     #[test]

@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::clock::GRID_HZ;
+
+const HORIZONTAL_0: u8 = 0x10;
+const VERTICAL_0: u8 = 0x40;
+const VERTICAL_1: u8 = 0x80;
+
+/// Registers of a databook mode: HSW1, HST, VST1, VST, the horizontal and the
+/// vertical window of layer 0, and the dot clock.
+type Mode = [u16; 9];
+
+const VGA_31: Mode = [0x60, 0x31f, 0, 0x419, 0x8a, 0x30a, 0x46, 0x406, 2];
+const TEXT_24: Mode = [0x40, 0x35f, 0, 0x36f, 0x9c, 0x31c, 0x40, 0x360, 3];
+const WIDE_15: Mode = [0x86, 0x71b, 6, 0x20c, 0x129, 0x6c9, 0x2a, 0x20a, 0];
+const GAME_15: Mode = [0x74, 0x617, 6, 0x20c, 0xe7, 0x5e7, 0x2a, 0x20a, 1];
+
+fn set(crtc: &mut Crtc, register: usize, value: u16) {
+    let [low, high] = value.to_le_bytes();
+    crtc.write(0x0440, register as u8);
+    crtc.write(0x0442, low);
+    crtc.write(0x0443, high);
+}
+
+fn program(crtc: &mut Crtc, mode: Mode) {
+    let [hsw1, hst, vst1, vst, left, right, top, bottom, clock] = mode;
+    for (register, value) in [
+        (HSW1, hsw1),
+        (HST, hst),
+        (VST1, vst1),
+        (VST, vst),
+        (HDS0, left),
+        (HDS0 + 1, right),
+        (HDS0 + 2, left),
+        (HDS0 + 3, right),
+        (VDS0, top),
+        (VDS0 + 1, bottom),
+        (VDS0 + 2, top),
+        (VDS0 + 3, bottom),
+        (CR1, clock),
+        (CR0, START),
+    ] {
+        set(crtc, register, value);
+    }
+}
+
+fn running(mode: Mode) -> Crtc {
+    let mut crtc = Crtc::default();
+    program(&mut crtc, mode);
+    crtc
+}
+
+/// High byte of the status register.
+fn status(crtc: &mut Crtc, uptime: u64) -> u8 {
+    crtc.write(0x0440, FR as u8);
+    crtc.read(0x0443, uptime)
+}
+
+/// First time in `range` where `test` is true, for a test that turns true once.
+fn first(range: core::ops::Range<u64>, test: impl Fn(u64) -> bool) -> u64 {
+    let (mut low, mut high) = (range.start, range.end);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if test(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
+}
+
+#[test]
+fn registers_keep_sixteen_bits() {
+    let mut crtc = Crtc::default();
+    for register in 0..32 {
+        set(&mut crtc, register, 0xa5c3 ^ register as u16);
+    }
+    for register in 0..32_u8 {
+        // The three high bits of the index do not count.
+        crtc.write(0x0440, register | 0xe0);
+        assert_eq!(crtc.read(0x0440, 0), register);
+        let [low, high] = (0xa5c3 ^ u16::from(register)).to_le_bytes();
+        assert_eq!(crtc.read(0x0442, 0), low);
+        if usize::from(register) != FR {
+            assert_eq!(crtc.read(0x0443, 0), high, "{register:02x}");
+        }
+    }
+    assert_eq!(crtc.read(0x0441, 0), 0xff);
+}
+
+#[test]
+fn the_windows_of_the_documented_modes() {
+    for (mode, high_rate, size) in [
+        (VGA_31, true, (640, 480)),
+        (TEXT_24, true, (640, 400)),
+        (WIDE_15, false, (1440, 240)),
+        (GAME_15, false, (1280, 240)),
+    ] {
+        let mut crtc = running(mode);
+        assert_eq!(crtc.timing.map(Timing::high_rate), Some(high_rate));
+        for layer in 0..2 {
+            let Some(window) = crtc.window(layer) else {
+                panic!("no window");
+            };
+            let height = (window.bottom - window.top) / 2;
+            assert_eq!((window.right - window.left, height), size);
+        }
+        // The same edges in the status register, in television lines.
+        let [_, _, vst1, _, _, _, top, bottom, _] = mode;
+        let (start, lines) = if high_rate { (22, 4) } else { (0, 2) };
+        let edge = |half_line: u16| u64::from(half_line - vst1) * LINE / lines + start * LINE;
+        // The end of a 480-line picture falls past the field, U-4704.
+        let end = edge(bottom).min(FIELD);
+        let middle = edge(top).midpoint(end);
+        for bit in [VERTICAL_0, VERTICAL_1] {
+            let open = first(0..middle, |time| status(&mut crtc.clone(), time) & bit != 0);
+            let close = first(middle..FIELD, |time| {
+                status(&mut crtc.clone(), time) & bit == 0
+            });
+            // The 15 kHz lines are not exactly as long as those of the field.
+            assert!(open.abs_diff(edge(top)) < LINE / 10, "{open}");
+            assert!(close.abs_diff(end) < LINE, "{close}");
+        }
+        assert_eq!(status(&mut crtc, 0) & (VERTICAL_0 | VERTICAL_1), 0);
+    }
+}
+
+#[test]
+fn a_window_shows_outside_sync_and_inside_the_line() {
+    let mut crtc = running(GAME_15);
+    set(&mut crtc, HDS0, 0x20);
+    set(&mut crtc, HDS0 + 1, 0xffff);
+    let edges = crtc.window(0).map(|window| (window.left, window.right));
+    assert_eq!(edges, Some((0x74, 0x618)));
+    set(&mut crtc, HDS0 + 1, 0x74);
+    assert_eq!(crtc.window(0), None);
+    set(&mut crtc, VDS0 + 2, 0x20a);
+    assert_eq!(crtc.window(1), None);
+}
+
+#[test]
+fn no_dot_clock_drifts_over_one_second() {
+    for (clock, dots) in [
+        (0, 28_636_363),
+        (1, 24_545_454),
+        (2, 25_175_000),
+        (3, 21_052_500),
+    ] {
+        assert_eq!(DOT_CLOCKS[clock].periods(GRID_HZ), dots);
+    }
+    // The clock of the field gives whole lines of 1560 clocks in every field.
+    let crtc = running([0x74, 1559, 0, 0x20c, 0, 0, 0, 0, 1]);
+    for field in [0, 1, 59] {
+        let position = |line| crtc.position(field * FIELD + line * LINE);
+        for line in [0, 1, 261] {
+            let half_line = 2 * line as u32;
+            let clock = 0;
+            assert_eq!(position(line), Some(Position { half_line, clock }));
+        }
+    }
+}
+
+#[test]
+fn the_counters_of_each_dot_clock() {
+    // One line of a 15 kHz mode for each clock.
+    for (clock, hst) in [(0, 0x71b), (1, 0x617), (2, 0x63f), (3, 0x539)] {
+        let crtc = running([0x40, hst, 6, 0x20c, 0, 0, 0, 0, clock]);
+        let rate = DOT_CLOCKS[usize::from(clock)];
+        let line = u64::from(hst) + 1;
+        // First tick of a dot.
+        let tick = |dot: u64| {
+            (u128::from(dot) * u128::from(GRID_HZ) * u128::from(rate.divisor))
+                .div_ceil(u128::from(rate.hertz)) as u64
+        };
+        for (dot, half_line, clock) in [
+            (0, 6, 0),
+            (line / 2 - 1, 6, line / 2 - 1),
+            (line / 2, 7, line / 2),
+            (line - 1, 7, line - 1),
+            (line, 8, 0),
+            (200 * line + 5, 406, 5),
+        ] {
+            let clock = clock as u32;
+            let expected = Some(Position { half_line, clock });
+            assert_eq!(crtc.position(FIELD + tick(dot)), expected);
+            let before = crtc.position(FIELD + tick(dot + 1) - 1);
+            assert_eq!(before, expected);
+        }
+    }
+}
+
+#[test]
+fn a_high_rate_line_takes_a_television_line() {
+    let crtc = running(VGA_31);
+    assert_eq!(crtc.position(22 * LINE - 1), None);
+    let at = |quarters: u64| crtc.position(22 * LINE + quarters * LINE / 4);
+    for (quarters, half_line, clock) in [(0, 0, 0), (1, 1, 200), (2, 2, 400), (4, 4, 0)] {
+        assert_eq!(at(quarters), Some(Position { half_line, clock }));
+    }
+}
+
+#[test]
+fn a_start_joins_the_running_field() {
+    let mut crtc = Crtc::default();
+    let time = 3 * FIELD + 100 * LINE + 7;
+    // The syncs run without the controller.
+    assert_eq!(status(&mut crtc, 3 * FIELD), 0x04);
+    assert_eq!(status(&mut crtc, 2 * FIELD), 0x06);
+    crtc.start_field();
+    assert_eq!((crtc.position(time), crtc.window(0)), (None, None));
+    program(&mut crtc, GAME_15);
+    assert_eq!(crtc.position(time), running(GAME_15).position(time));
+    // A stop blanks the picture and leaves the counters running.
+    set(&mut crtc, CR0, 0);
+    assert!(!crtc.started());
+    assert_eq!(crtc.position(time), running(GAME_15).position(time));
+    crtc.start_field();
+    assert!(crtc.position(time).is_some());
+}
+
+#[test]
+fn timing_waits_for_the_next_field_and_windows_do_not() {
+    let mut crtc = running(GAME_15);
+    let time = 100 * LINE + LINE / 3;
+    let before = crtc.position(time);
+    set(&mut crtc, HST, 0x71b);
+    set(&mut crtc, CR1, 0);
+    assert_eq!(crtc.position(time), before);
+    crtc.start_field();
+    assert_ne!(crtc.position(time), before);
+    let mut crtc = running(GAME_15);
+    assert_ne!(status(&mut crtc, time) & VERTICAL_0, 0);
+    set(&mut crtc, VDS0 + 1, 0x2b);
+    assert_eq!(status(&mut crtc, time) & VERTICAL_0, 0);
+}
+
+#[test]
+fn bit_zero_of_the_line_length_counts_as_one() {
+    let [even, odd] = [0x616, 0x617].map(|hst| {
+        let mut mode = GAME_15;
+        mode[1] = hst;
+        running(mode)
+    });
+    assert_eq!(even.timing, odd.timing);
+}
+
+#[test]
+fn the_status_shows_the_field_and_the_horizontal_window() {
+    const FIELD_BIT: u8 = 0x08;
+    // An odd number of half lines alternates, and a 15 kHz mode always does.
+    let mut even = VGA_31;
+    even[3] = 0x41a;
+    for (mode, alternates) in [(GAME_15, true), (VGA_31, false), (even, true)] {
+        let mut crtc = running(mode);
+        let line = 100 * LINE;
+        assert_eq!(status(&mut crtc, line) & FIELD_BIT, 0);
+        let second = status(&mut crtc, FIELD + line) & FIELD_BIT != 0;
+        assert_eq!(second, alternates);
+        let across = [0, LINE / 2].map(|time| status(&mut crtc, line + time) & HORIZONTAL_0);
+        assert_eq!(across, [0, HORIZONTAL_0]);
+    }
+}
+
+#[test]
+fn state_validation() {
+    let good = running(GAME_15);
+    assert!(Crtc::default().validate().is_ok());
+    assert!(good.validate().is_ok());
+    let timing = |line, clock| {
+        let timing = Some(Timing {
+            line,
+            clock,
+            odd: true,
+        });
+        Crtc { timing, ..good }.validate().is_ok()
+    };
+    assert!(timing(2, 3) && timing(0x1_0000, 0));
+    assert!(!timing(0, 0) && !timing(3, 0) && !timing(0x1_0002, 0) && !timing(2, 4));
+    // The start bit cannot be set without the counters.
+    assert!(
+        Crtc {
+            timing: None,
+            ..good
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(Crtc { index: 32, ..good }.validate().is_err());
+}
