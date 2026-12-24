@@ -19,7 +19,9 @@
 //! 3. The fourth memory-refresh slot is the last of the line (`$E2`, or
 //!    `$E3` in a long line) and not next to the other three. (Consensus
 //!    \[8], \[9] `custom.cpp:71, 10098-10103`, \[10]
-//!    `AgnusEvents.cpp:713-716`.)
+//!    `AgnusEvents.cpp:713-716`.) The four belong to one request that starts
+//!    with the line, so a programmed line has this slot at its own end.
+//!    (Single source \[9] `custom.cpp:10013-10017, 12548`.)
 //! 4. Bit-plane fetches cannot start before `$18` or continue past `$D8`
 //!    whatever the data-fetch registers say. (Official \[1].)
 //! 5. Slot numbers are those of the manual's diagram, in which a fetch
@@ -282,8 +284,10 @@ pub const DECISION_LEAD: u8 = 3;
 pub struct Slot {
     /// Number within the line, as in the manual's diagram.
     pub clock: u8,
-    /// The line has 228 slots.
+    /// The line is a long one.
     pub long_line: bool,
+    /// The number of the last slot of the line.
+    pub last: u8,
 }
 
 impl Slot {
@@ -293,6 +297,17 @@ impl Slot {
         Self {
             clock,
             long_line: false,
+            last: 0xE2,
+        }
+    }
+
+    /// A slot of a 228-clock line of an NTSC console.
+    #[must_use]
+    pub const fn long(clock: u8) -> Self {
+        Self {
+            clock,
+            long_line: true,
+            last: 0xE3,
         }
     }
 
@@ -305,32 +320,32 @@ impl Slot {
             Self {
                 clock: counter.clock - DECISION_LEAD,
                 long_line: counter.long_line,
+                last: totals.last_clock(counter.long_line),
             }
         } else {
             let mut long_line = counter.long_line;
             let mut clocks_back = (DECISION_LEAD - counter.clock) as u16;
             loop {
                 long_line = totals.alternate && !long_line;
-                let slots = totals.last_clock(long_line) as u16 + 1;
+                let last = totals.last_clock(long_line);
+                let slots = last as u16 + 1;
                 if slots >= clocks_back {
                     let [_, clock] = (slots - clocks_back).to_be_bytes();
-                    return Self { clock, long_line };
+                    return Self {
+                        clock,
+                        long_line,
+                        last,
+                    };
                 }
                 clocks_back -= slots;
             }
         }
     }
 
-    /// The last slot of the line.
-    #[must_use]
-    pub const fn last(self) -> u8 {
-        if self.long_line { 0xE3 } else { 0xE2 }
-    }
-
     /// The number of the slot after this one.
     #[must_use]
     pub const fn next_clock(self) -> u8 {
-        if self.clock >= self.last() {
+        if self.clock >= self.last {
             0
         } else {
             self.clock + 1
@@ -369,7 +384,7 @@ pub fn fixed_slot(slot: Slot) -> Option<FixedSlot> {
             let index = (clock - FIRST_SPRITE_SLOT) / 2;
             Some(FixedSlot::Sprite(index / 2, index & 1 == 1))
         }
-        _ if clock == slot.last() => Some(FixedSlot::Refresh),
+        _ if clock == slot.last => Some(FixedSlot::Refresh),
         _ => None,
     }
 }
@@ -385,7 +400,7 @@ pub fn refresh_register(slot: Slot, counter: &Counter, totals: Totals) -> Option
     // The line number has already changed when the last slot of a line is
     // decided, and so has the length for slot $01.
     let last_equalisation = if counter.long_field { 7 } else { 8 };
-    Some(if slot.clock == slot.last() {
+    Some(if slot.clock == slot.last {
         if counter.line <= last_equalisation {
             Reg::STREQU
         } else if counter.line <= totals.blank_end {

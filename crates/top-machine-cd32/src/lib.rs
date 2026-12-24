@@ -55,11 +55,13 @@
 //!    E clock.)
 //! 10. **Lock.** Alice gives slots to DMA while the processor holds the lock of
 //!     a read-modify-write instruction, quirk 5 of `top_aga::access`.
+//! 11. **Light pen.** The fire pin of port 2 is also the light-pen pin of
+//!     Alice, whoever drives it, the shift clock of a pad included. See
+//!     `top_aga::light_pen`.
 //!
 //! # What is not written yet
 //!
-//! - Picture (tickets L-12, L-15), sound output (M-8), and the DMA of Paula's
-//!   channels (A-17).
+//! - Picture (tickets L-12, L-15) and sound output (M-8).
 //! - Interrupts: Paula has the level, the processor has no input for it yet
 //!   (C-18). See [`Machine::interrupt_level`].
 //! - The drive and the interrupt of Akiko (K series), the keyboard and the

@@ -240,7 +240,10 @@ fn every_pattern_matches_the_table() {
 
 #[test]
 fn the_copper_loses_the_slot_where_a_short_line_wraps() {
-    let turn = |clock, long_line| copper_turn(Slot { clock, long_line }, ALL, busy());
+    let turn = |clock, long_line| {
+        let slot = if long_line { Slot::long } else { Slot::short };
+        copper_turn(slot(clock), ALL, busy())
+    };
     let short: Vec<_> = (0xDD..=0xE2).map(|clock| turn(clock, false)).collect();
     assert_eq!(
         short,

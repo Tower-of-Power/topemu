@@ -60,7 +60,7 @@ pub struct Requests {
 }
 
 /// Line strobe history for detecting the start of vertical blank.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interrupts {
     /// The last line strobe selected vertical blank. False at reset.
     pub in_blank: bool,
@@ -70,7 +70,16 @@ pod_struct!(Interrupts {
     1 => in_blank: bool,
 });
 
+impl Default for Interrupts {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Interrupts {
+    /// The state after reset.
+    pub const RESET: Self = Self { in_blank: false };
+
     /// Collects the interrupt-related effects of one colour clock.
     ///
     /// Pass the granted [`crate::beam::refresh_register`] strobe, the

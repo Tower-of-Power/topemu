@@ -8,10 +8,13 @@ use top_aga::slot::Owner;
 use top_cd32::CHIP_RAM_BYTES;
 use top_cd32::ram;
 use top_m68020::bus::Port;
-use top_paula::{INT_BLIT, INT_VERTB};
+use top_paula::disk::{DiskWord, NO_DRIVE_DATA};
 use top_state::MemBlock;
 
 use crate::machine::{CIA_A, CIA_B, COUNT_LINES, E_CLOCK, Machine};
+
+/// The fire pin of port 2, which is Alice's light-pen pin too (crate note 11).
+const PEN_PIN: u8 = 0x80;
 
 /// Processor clocks in a step.
 const CPU_CLOCKS: u8 = 4;
@@ -39,16 +42,13 @@ pub(crate) fn write_ram(block: &mut MemBlock, address: u32, bytes: &[u8]) {
 /// Runs one colour clock and returns who had its slot.
 pub(crate) fn step(machine: &mut Machine) -> Owner {
     // 1. Beam.
-    let edge = machine.alice.begin();
-    if edge.field {
-        machine.paula.request(INT_VERTB);
-    }
+    let edge = machine.alice.begin(machine.board.fire & PEN_PIN != 0);
 
     // 2. Timed devices.
     devices(machine, edge.line);
 
-    // 3. Slot owner. The requests of Paula come with ticket A-17.
-    let decision = machine.alice.decide(0, 0);
+    // 3. Slot owner.
+    let decision = machine.alice.decide();
 
     // 4. Transfer. The Copper also takes its internal steps here.
     let answer = transfer(machine, decision);
@@ -65,9 +65,8 @@ pub(crate) fn step(machine: &mut Machine) -> Owner {
         .alice
         .blitter
         .clock(decision.blitter, &mut Ram(&mut machine.ram));
-    if finished {
-        machine.paula.request(INT_BLIT);
-    }
+    let requests = machine.alice.interrupts(decision, finished);
+    machine.paula.request(requests);
     machine.paula.run(1);
 
     // 6. Interrupts.
@@ -97,6 +96,12 @@ fn devices(machine: &mut Machine, line: bool) {
     }
     if line {
         machine.cias[CIA_B].tod_edge();
+        let audio = machine.paula.take_audio_requests();
+        let disk = machine.paula.disk_slots_wanted();
+        machine
+            .alice
+            .dma
+            .latch_line(audio.words, audio.restarts, disk);
     }
     machine.adapter_step();
 
@@ -146,14 +151,22 @@ fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
                 machine.lisa.sprite_data(sprite, second, data);
             }
         }
+        Owner::Audio(channel) => {
+            if let Some((address, reg)) = machine.alice.dma.fetch_audio(channel) {
+                let word = ram::read_word(machine.ram.bytes(), address);
+                machine.write_register(reg, word);
+            }
+        }
+        Owner::Disk => {
+            if let Some(word) = machine.paula.take_disk_word() {
+                let address = machine.alice.dma.disk_address(decision.slot);
+                if let (DiskWord::ToMemory, Some(address)) = (word, address) {
+                    write_ram(&mut machine.ram, address, &NO_DRIVE_DATA.to_be_bytes());
+                }
+            }
+        }
         Owner::Processor => return machine.slot_access(),
-        Owner::Free
-        | Owner::Refresh
-        | Owner::Disk
-        | Owner::Audio(_)
-        | Owner::Copper
-        | Owner::CopperLost
-        | Owner::Blitter => {}
+        Owner::Free | Owner::Refresh | Owner::Copper | Owner::CopperLost | Owner::Blitter => {}
     }
     (0, Port::Long)
 }

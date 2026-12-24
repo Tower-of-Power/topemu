@@ -3,10 +3,11 @@
 use alloc::vec::Vec;
 
 use top_aga::copper::Instruction;
-use top_aga::slot::{BLTEN, BLTPRI, BPLEN, COPEN, DMAEN, SPREN};
+use top_aga::slot::{AUD0EN, BLTEN, BLTPRI, BPLEN, COPEN, DMAEN, DSKEN, SPREN};
 use top_bus::DevicePath;
 use top_cd32::pad::Buttons;
 use top_m68020::ea::Size;
+use top_paula::{INT_BLIT, INT_DSKBLK};
 use top_state::Stateful;
 
 use super::*;
@@ -253,4 +254,83 @@ fn reset_keeps_memory_and_the_ports() {
     steps(machine, 20);
     assert_eq!(machine.cpu.bus.pipe.words[0], 0x4E71);
     assert_eq!(finish(machine), 0);
+}
+
+/// Channel 0 plays four words over and over, each from its slot.
+#[test]
+fn sound_words_reach_paula_from_their_slots() {
+    let machine = &mut console(Standard::Pal);
+    store(machine, FROM, &[0x0102, 0x0304, 0x0506, 0x0708]);
+    for (reg, value) in [
+        (Reg::AUD0LCH, 0),
+        (Reg::AUD0LCL, 0x4000),
+        (Reg::AUD0LEN, 4),
+        (Reg::AUD0PER, 300),
+        (Reg::AUD0VOL, 64),
+        (Reg::DMACON, 0x8000 | DMAEN | AUD0EN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut played = Vec::new();
+    let mut words = 0;
+    for _ in 0..12 * LINE {
+        words += u32::from(step(machine) == Owner::Audio(0));
+        let sample = machine.paula.output()[0];
+        if sample != 0 && played.last() != Some(&sample) {
+            played.push(sample);
+        }
+    }
+    // A sample lasts 300 clocks, so a word is asked for every 600.
+    assert!((4..=7).contains(&words), "{words}");
+    let samples: Vec<_> = (1..=8).map(|sample| sample * 64).collect();
+    assert_eq!(played[..], samples[..played.len()]);
+    assert!(played.len() >= 6);
+}
+
+/// Without a drive a read stores zeros and ends with its interrupt.
+#[test]
+fn a_disk_read_clears_its_words() {
+    let machine = &mut console(Standard::Pal);
+    store(machine, TO, &[0xFFFF; 12]);
+    for (reg, value) in [
+        (Reg::DSKPTH, 0),
+        (Reg::DSKPTL, 0x5000),
+        (Reg::DSKSYNC, 0),
+        (Reg::ADKCON, 0x8100),
+        (Reg::DMACON, 0x8000 | DMAEN | DSKEN),
+        (Reg::DSKLEN, 0x800A),
+        (Reg::DSKLEN, 0x800A),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut words = 0;
+    until(machine, |machine, owner| {
+        words += u32::from(owner == Owner::Disk);
+        machine.paula.intreq & INT_DSKBLK != 0
+    });
+    assert_eq!(words, 10);
+    assert_eq!(machine.alice.dma.disk_pointer, 0x5014);
+    let memory = machine.chip_ram();
+    assert_eq!(memory[TO..TO + 20], [0; 20]);
+    assert_eq!(memory[TO + 20..TO + 24], [0xFF; 4]);
+}
+
+/// Crate note 11.
+#[test]
+fn the_fire_button_of_port_two_freezes_the_beam_position() {
+    let machine = &mut console(Standard::Pal);
+    let port = DevicePath::port(1);
+    machine.plug(port, Some(Device::Joystick)).unwrap();
+    until(machine, |machine, _| position(machine) == (100, 50));
+    write_register(machine, Reg::BPLCON0, 8);
+    let held = Held {
+        directions: 0,
+        buttons: Buttons(Buttons::RED),
+    };
+    let first = read_register(machine, Reg::VHPOSR);
+    assert_ne!(first, read_register(machine, Reg::VHPOSR));
+    machine.set_held(port, held).unwrap();
+    let frozen = read_register(machine, Reg::VHPOSR);
+    steps(machine, 300);
+    assert_eq!(read_register(machine, Reg::VHPOSR), frozen);
 }
