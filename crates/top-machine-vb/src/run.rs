@@ -270,11 +270,11 @@ pub trait VirtualBoyExt {
         S: Retain;
 
     /// Changes the processor for a debugger. `edit` gets the settled one
-    /// ([`Machine::settled_cpu`]) and returns whether to keep it.
+    /// ([`Machine::settled`]) and returns whether to keep it. It may run twice.
     ///
     /// # Errors
     /// Refuses a provisional machine, and what `edit` refuses.
-    fn vb_edit_cpu(&mut self, edit: impl FnOnce(&mut NvcCpu) -> bool) -> Result<(), StateError>;
+    fn vb_edit_cpu(&mut self, edit: impl Fn(&mut NvcCpu) -> bool) -> Result<(), StateError>;
 
     /// Changes stored bytes from a processor address on, without a bus
     /// access. Either all of them are in memory that can be written (the
@@ -383,12 +383,17 @@ impl VirtualBoyExt for System<VirtualBoy> {
         )
     }
 
-    fn vb_edit_cpu(&mut self, edit: impl FnOnce(&mut NvcCpu) -> bool) -> Result<(), StateError> {
-        let mut cpu = self.machine().settled_cpu();
-        if !edit(&mut cpu) {
+    fn vb_edit_cpu(&mut self, edit: impl Fn(&mut NvcCpu) -> bool) -> Result<(), StateError> {
+        // Ask first, so that a refusal changes nothing.
+        if !edit(&mut self.machine().settled_cpu()) {
             return Err(StateError::InvalidScalar);
         }
         self.access(&owner::KEY).edit(|machine| {
+            machine.finish_write();
+            let mut cpu = machine.settled_cpu();
+            if !edit(&mut cpu) {
+                return Err(StateError::InvalidScalar);
+            }
             machine.cpu = cpu;
             Ok(((), true))
         })
@@ -400,6 +405,7 @@ impl VirtualBoyExt for System<VirtualBoy> {
             if !addresses(bytes).all(|(address, _)| machine.writable(address)) {
                 return Err(StateError::InvalidScalar);
             }
+            machine.finish_write();
             for (address, &value) in addresses(bytes) {
                 machine.parts.write_byte(address, value);
             }

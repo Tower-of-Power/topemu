@@ -699,8 +699,9 @@ impl VbSession {
     }
 
     fn code(&self, pc: u32) -> v810::Decoded {
-        v810::decode_as::<Nvc>(pc & !1, |at| Some(self.machine().parts().read_byte(at)))
-            .expect("every address of the bus reads")
+        let settled = self.machine().settled();
+        let peek = |at| Some(self.machine().settled_byte(&settled, at));
+        v810::decode_as::<Nvc>(pc & !1, peek).expect("every address of the bus reads")
     }
 
     fn location_at(&self, pc: u32) -> Location {
@@ -866,9 +867,10 @@ impl Probe for VbSession {
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         let window = Window::new(self.machine(), space)?;
         let address = window.address(address, out.len())?;
-        let parts = self.machine().parts();
+        let machine = self.machine();
+        let settled = machine.settled();
         for (at, byte) in (0..).zip(out) {
-            *byte = parts.read_byte(address.wrapping_add(at));
+            *byte = machine.settled_byte(&settled, address.wrapping_add(at));
         }
         Ok(())
     }
@@ -893,7 +895,8 @@ impl Probe for VbSession {
         if pc & 1 != 0 {
             return Err(DebugError::InvalidTarget);
         }
-        let peek = |at| Some(self.machine().parts().read_byte(at));
+        let settled = self.machine().settled();
+        let peek = |at| Some(self.machine().settled_byte(&settled, at));
         Ok(v810::listing_as::<Nvc>(pc, rows, peek)
             .into_iter()
             .map(|row| ListingLine {

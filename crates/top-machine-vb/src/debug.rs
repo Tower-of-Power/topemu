@@ -26,6 +26,12 @@
 //! registers yet. [`Machine::settled_cpu`] has them, and it is what a
 //! debugger shows and edits. The save of a fatal exception takes bus time, so
 //! at a cut inside it the registers are those from before the end.
+//!
+//! The last beat of a store can be part of that work. [`Settled::write`] has it
+//! and [`Machine::settled_byte`] reads memory as it will be. An edit makes the
+//! beat first, without events, so that the store does not undo the edit and is
+//! not lost. If the store changes an interrupt request, the settled processor
+//! does not show that yet.
 
 use alloc::vec::Vec;
 
@@ -38,7 +44,7 @@ use top_core::{
     run::{Pass, StopPlan},
 };
 use top_time::Time;
-use top_v810::{Beat, Event, Space, Width};
+use top_v810::{Beat, BusResult, Event, Grant, Space, Width};
 use top_vb::map::{Region, WORK_RAM_BYTES, decode};
 use top_vip::Target;
 
@@ -59,6 +65,11 @@ pub const CPU: u8 = 0;
 
 /// Resource of exception entries.
 pub const EXCEPTION: u16 = 0;
+
+const WORK_RAM_LEN: u32 = {
+    assert!(WORK_RAM_BYTES == 0x1_0000);
+    0x1_0000
+};
 
 /// Whether two addresses are the same one to the board, which uses 27 bits.
 #[must_use]
@@ -87,7 +98,7 @@ impl Storage {
                 Target::Memory(at) => Some((Self::Video, at)),
                 Target::Register(_) | Target::Unmapped => None,
             },
-            Region::WorkRam => Some((Self::WorkRam, offset % WORK_RAM_BYTES as u32)),
+            Region::WorkRam => Some((Self::WorkRam, offset % WORK_RAM_LEN)),
             Region::PakRam => Some((Self::PakRam, offset)),
             Region::PakRom => Some((Self::PakRom, offset)),
             Region::Vsu | Region::Hardware | Region::Unmapped | Region::Expansion => None,
@@ -144,21 +155,99 @@ const fn kind(beat: &Beat) -> CycleKind {
     }
 }
 
+/// The processor at a cut, as [`Machine::settled`] gives it.
+pub struct Settled {
+    pub cpu: NvcCpu,
+    /// The last beat of a store that ends at the cut. The bus has not got it.
+    pub write: Option<Beat>,
+}
+
 impl Machine {
     /// The processor with everything done that takes no time and that it
     /// owes at this clock: the end of the instruction before, the progress of
-    /// a bit string, and the entry of an exception. The machine goes on in the same way from either.
+    /// a bit string, and the entry of an exception.
     #[must_use]
-    pub fn settled_cpu(&self) -> NvcCpu {
-        let mut cpu = self.cpu.clone();
+    pub fn settled(&self) -> Settled {
+        let lines = self.interrupt_lines();
+        let mut settled = Settled {
+            cpu: self.cpu.clone(),
+            write: None,
+        };
+        let mut next = self.cpu.clone();
+        let mut write = None;
         loop {
-            let mut next = cpu.clone();
-            next.set_interrupts(self.interrupt_lines());
+            next.set_interrupts(lines);
             match next.advance(&Wiring) {
-                Event::Retired(_) | Event::StringProgress | Event::Exception(_) => cpu = next,
-                _ => return cpu,
+                Event::Retired(_) | Event::StringProgress | Event::Exception(_) => {
+                    settled.cpu = next.clone();
+                    settled.write = settled.write.or(write.take());
+                }
+                Event::Request(beat)
+                    if beat.write.is_some()
+                        && settled.write.or(write).is_none()
+                        && self.parts.wait_clocks(beat.address) == 0 =>
+                {
+                    let grant = Grant {
+                        beat,
+                        token: beat.sequence,
+                    };
+                    let delivered = next
+                        .grant(grant)
+                        .and_then(|()| next.complete_bus(grant, BusResult::Written));
+                    if delivered.is_err() {
+                        return settled;
+                    }
+                    write = Some(beat);
+                }
+                _ => return settled,
             }
         }
+    }
+
+    /// The processor of [`Self::settled`].
+    #[must_use]
+    pub fn settled_cpu(&self) -> NvcCpu {
+        self.settled().cpu
+    }
+
+    /// A byte as the processor will find it after [`Settled::write`].
+    #[must_use]
+    pub fn settled_byte(&self, settled: &Settled, address: u32) -> u8 {
+        let written = || {
+            let beat = settled.write?;
+            let place = self.place(address)?;
+            let width = match beat.width {
+                Width::Byte => 1,
+                Width::Half => 2,
+                Width::Word => 4,
+            };
+            let bytes = beat.write?.to_le_bytes();
+            (0..width)
+                .zip(bytes)
+                .find(|&(at, _)| self.place(beat.address.wrapping_add(at)) == Some(place))
+                .map(|(_, byte)| byte)
+        };
+        written().unwrap_or_else(|| self.parts.read_byte(address))
+    }
+
+    /// The byte of a memory that a write to an address reaches.
+    fn place(&self, address: u32) -> Option<(Storage, u32)> {
+        let (storage, offset) = Storage::at(address)?;
+        let len = self.storage_len(storage).filter(|&len| len != 0)?;
+        (storage != Storage::PakRom).then_some((storage, offset % len))
+    }
+
+    /// Makes the write that the processor owes at this clock, up to the end of
+    /// its instruction. No time passes.
+    pub(crate) fn finish_write(&mut self) {
+        if self.settled().write.is_none() {
+            return;
+        }
+        while !matches!(
+            self.step(&mut ()),
+            Event::Retired(_) | Event::StringProgress | Event::Exception(_)
+        ) {}
+        debug_assert!(self.settled().write.is_none());
     }
 
     /// Bytes of a memory, or `None` for a pak without RAM.

@@ -208,9 +208,11 @@ impl Run {
     /// The count in the register and in memory.
     fn counts(&self) -> [u32; 2] {
         let machine = self.system.machine();
+        let settled = machine.settled();
+        let count = [0, 1].map(|at| machine.settled_byte(&settled, COUNT + at));
         [
-            machine.settled_cpu().registers()[COUNTER],
-            machine.parts().read_half(COUNT).into(),
+            settled.cpu.registers()[COUNTER],
+            u16::from_le_bytes(count).into(),
         ]
     }
 }
@@ -345,7 +347,54 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
     assert!(stops > 100);
     assert_eq!(hash(&mut run.system), hash(&mut whole.system));
     assert!(run.output == whole.output);
-    assert!(run.inspect.obs.journal == whole.inspect.obs.journal);
+    let same = run.inspect.obs.journal == whole.inspect.obs.journal;
+    assert!(same, "the events differ");
+}
+
+/// The upper half of the word reaches the memory at the clock where the next
+/// instruction starts. A stop there shows the store as done, and an edit there
+/// neither loses it nor is undone by it.
+#[test]
+fn a_stop_after_a_store_has_the_store() {
+    let mut run = Run::new(Want::Pc(STORE));
+    run.to(20_000);
+    let edited = run.system.vb_edit_cpu(|cpu| {
+        let register = COUNTER.to_le_bytes()[0];
+        cpu.set_register(register, 0x1234_5678)
+    });
+    edited.unwrap();
+    run.inspect.obs.want = Want::Pc(STORE + 4);
+    run.to(20_000);
+    let word = |run: &Run| {
+        let machine = run.system.machine();
+        let settled = machine.settled();
+        let owed = settled.write.is_some();
+        // Through a mirror of the work RAM.
+        let bytes = [0, 1, 2, 3].map(|at| machine.settled_byte(&settled, 0xfd00_0000 + at));
+        (u32::from_le_bytes(bytes), owed)
+    };
+    assert_eq!(run.pc(), STORE + 4);
+    assert_eq!(word(&run), (0x1234_5678, true));
+    assert_eq!(run.system.machine().parts().read_half(COUNT + 2), 0);
+
+    run.system.vb_edit_cpu(|_| true).unwrap();
+    assert_eq!(run.pc(), STORE + 4);
+    assert_eq!(word(&run), (0x1234_5678, false));
+
+    for want in [STORE, STORE + 4] {
+        run.inspect.obs.want = Want::Pc(want);
+        run.to(20_000);
+    }
+    assert_eq!(word(&run), (0x1234_5679, true));
+    run.system.vb_edit_memory(COUNT + 2, &[0xab]).unwrap();
+    assert_eq!(word(&run), (0x12ab_5679, false));
+    run.inspect.obs.want = Want::Pc(STORE);
+    run.to(20_000);
+    assert_eq!(word(&run).0, 0x12ab_5679);
+    assert_eq!(
+        run.system.machine().settled_cpu().registers()[COUNTER],
+        0x12ab_567a
+    );
 }
 
 #[test]
