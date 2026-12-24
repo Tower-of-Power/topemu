@@ -7,7 +7,8 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! The rasteriser does not exist yet (phase G of the plan). What there is:
+//! Points, lines and the draw command that joins the stages do not exist yet (phase G of the
+//! plan). What there is:
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
 //!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
@@ -24,6 +25,8 @@
 //! - Rasterisation: [`raster`] finds the pixels of a polygon and [`interpolate`] the values at
 //!   each of them. [`sample`] filters a texture and [`environment`] combines it with the
 //!   fragment's colour.
+//! - Fragments to pixels: [`output`] tests a fragment and writes it to the [`framebuffer`],
+//!   through [`blend`] when that is enabled.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -100,6 +103,15 @@
 //!     next unit. `DECAL` with a base format of alpha or luminance, which the specification
 //!     leaves undefined, passes the incoming colour through. So does a unit whose combiner
 //!     names, through the crossbar, a unit without a usable texture.
+//! 26. A colour has 8 bits per component on its way to the framebuffer, and so has the alpha
+//!     test: the developer guide says that the graphics core's pixel path is 32 bits wide.
+//!     Depth is rounded to the 16 bits of its buffer before the test.
+//! 27. Blending is computed exactly, from the 8 bits of the fragment and the 5 or 6 bits of the
+//!     pixel, and rounded once to 8 bits. The pixel has no alpha, so its alpha is 1.
+//! 28. Dithering compares the fraction with 1/8, 5/8, 7/8 and 3/8 in a square of two pixels. Four
+//!     levels are the most that leave a 5:6:5 image unchanged when it is drawn with dithering,
+//!     which is on at the start.
+//! 29. The first contents of every buffer are zeros.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -120,14 +132,11 @@
 //!   (rule 5).
 //! - O9. Closed: rule 23.
 //! - O10. Closed: rules 4 and 18.
-//! - O11. Colour: the width of the components before the framebuffer, at least the
-//!   framebuffer's own (§2.12.8).
-//! - O12. Dithering: the choice between the two neighbouring values, which may depend only on
-//!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
-//!   truncated, which is not open.
+//! - O11. Closed: rule 26.
+//! - O12. Closed: rule 28. Without dithering the component is truncated, which is not open.
 //! - O13. Results the specification calls undefined: an attenuated point size with minimum
-//!   above maximum (§3.3), pixels read from outside the framebuffer (§4.3.1), and the first
-//!   contents of every buffer (chapter 4).
+//!   above maximum (§3.3) and pixels read from outside the framebuffer (§4.3.1). For the first
+//!   contents of the buffers, rule 29.
 //!
 //! # Known unknowns
 //!
@@ -166,6 +175,7 @@ extern crate alloc;
 pub mod array;
 pub mod assembly;
 pub mod atitc;
+pub mod blend;
 pub mod buffer;
 pub mod client;
 pub mod clip;
@@ -173,11 +183,13 @@ pub mod consts;
 pub mod egl;
 pub mod environment;
 mod fog;
+pub mod framebuffer;
 pub mod interpolate;
 pub mod light;
 pub mod limits;
 pub mod matrix;
 mod names;
+pub mod output;
 pub mod parameter;
 pub mod raster;
 mod real;
