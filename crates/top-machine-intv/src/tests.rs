@@ -4,6 +4,7 @@
 
 use alloc::{boxed::Box, vec};
 
+use top_cp1610::Event;
 use top_intv::cartridge::MapDescription;
 
 use crate::{
@@ -84,4 +85,30 @@ fn frame_position_follows_the_cycle_count() {
     let board = machine.board();
     assert!(board.cycles() > 2 * 14_934);
     assert_eq!(u64::from(board.frame().cycle), board.cycles() % 14_934);
+}
+
+#[test]
+fn a_frame_with_a_picture_copies_the_background_and_stops_the_processor() {
+    let program = [
+        0x02b8, 0x0234, // MVII #$0234, R0
+        0x0240, 0x0200, // MVO R0, $0200
+        0x0240, 0x02ef, // MVO R0, $02EF: the last background word
+        0x0240, 0x0020, // MVO R0, $0020: the display enable strobe
+        0x0220, 0x0001, // B: branch to itself
+    ];
+    let mut machine = Machine::power_on(PROFILE, firmware(&program), None).unwrap();
+    let mut granted = 0u32;
+    while machine.board().frame().cycle < 14_920 {
+        let step = machine.step();
+        if step.event == Event::BusGranted {
+            granted += u32::from(step.cycles);
+        }
+    }
+    let frame = machine.board().frame();
+    assert_eq!((frame.row, frame.table_row), (11, 11));
+    assert_eq!(frame.row_buffer[19], 0x0234);
+    assert_eq!(frame.row_buffer[0], 0);
+    // Each of the fourteen requests waits for the end of a nine-cycle
+    // instruction before it is granted.
+    assert!((1402 - 14 * 9..=1402).contains(&granted), "{granted}");
 }

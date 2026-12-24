@@ -198,9 +198,11 @@ The STIC has 64 register addresses. Its data path is 14 bits wide.
 | `$32` | Border extension | 0 left column, 1 top row | consensus |
 | others | unused | read as all ones in the low 14 bits | single \[5] |
 
-Unimplemented bits of a register read as one within the 14-bit path. The exact
-read-back masks, the value of bits 15:14 and the value read outside the
-window of section 3.4: U-4302.
+Unimplemented bits of a register read as one within the 14-bit path, bits
+15:14 read as zero, and the collision bit of a MOB with itself always reads as
+zero (consensus \[15]\[16]). Outside the window of section 3.4 a read at `$00` to
+`$7F` returns the address masked with `$0E` (single \[15]). U-4302 holds what
+is left.
 
 Background word formats (consensus \[4]\[5]):
 
@@ -228,31 +230,35 @@ Background word formats (consensus \[4]\[5]):
 
 ### 3.4 Frame sequence
 
-In machine cycles from the vertical-blank interrupt (NTSC; consensus \[5]
-for the structure, single for the exact counts, hence U-4300):
+In machine cycles from the vertical-blank interrupt (NTSC). The structure is
+consensus \[4]\[5]\[15]\[16]; the marks give the source of each count.
 
-1. The STIC asserts the interrupt line and holds it for 3 791 cycles
-   (single \[4]). The CPU enters the handler at `$1004` when its current
-   instruction allows.
-2. **Window 1, about 2 900 cycles:** STIC registers are readable and
-   writable. A write to `$20` in this window enables the next frame's
-   display; without it the screen shows only the border colour and no bus
-   copy happens. The mode handshake at `$21` also belongs here.
-3. **Window 2, to about cycle 3 796:** GROM and GRAM stay reachable by the
-   CPU; STIC registers no longer are.
-4. **Active display:** one scan line before each of the 12 card rows the
-   STIC raises `BUSRQ` and, once granted, copies 20 background words into
-   its row buffer; the request lasts 114 cycles and the CPU must release
-   the bus within about 57 (single \[4]). The buffer is replayed for the
-   other 15 lines of the row. The CPU grants after the next interruptible
-   instruction, whether or not interrupts are enabled. With a non-zero
-   vertical delay a thirteenth, partial row is fetched (single \[5]). If
-   the CPU does not grant the bus in time (a long non-interruptible
-   sequence), the row repeats the previous buffer contents and the picture
-   below it moves down; software uses this on purpose for effects.
-5. The frame ends and the sequence restarts. Total 14 934 cycles (the wiki
-   notes that some sources print 14 394; 262 × 57 = 14 934 is the consistent
-   value, inferred).
+| Cycle | Event | Mark |
+| --- | --- | --- |
+| 0 | Interrupt request. The processor enters the handler at `$1004` when its current instruction allows; the acknowledge ends the request | consensus |
+| 2 900 | STIC registers close. A write to `$20` before this point turns the picture of this frame on | single \[4]\[15], "about 2 000" from memory in \[5] |
+| 2 920 | The request ends if it was not acknowledged | single \[15]; \[16] holds it for 3 790 |
+| 3 796 | GROM and GRAM close; a short bus request of 68 cycles | 3 780 to 3 796 consensus; the short request in \[15]\[16] |
+| 3 916 + `h` + 114 `v` + 912 `n` | Bus request of card row `n` (0 to 11), 108 cycles; `h` and `v` are the delay registers | \[15]; \[16] starts at about 3 891 and uses 110 cycles |
+| 14 860 | Extra bus request of 38 cycles, only when `v` is zero | \[15]; \[16] uses a full length |
+| 14 934 | Next frame (262 lines of 57 cycles) | consensus |
+
+- **Stolen time is the cross-check.** \[5] gives 13 518 cycles per frame left
+  to the program with no vertical delay and 13 572 with one, so 1 416 and
+  1 362 are lost. The table gives 1 402 and 1 364. An earlier version of this
+  section had the extra request the wrong way round.
+- **No picture.** Without the write to `$20` the frame shows the border
+  colour, no bus request happens, and registers and graphics memories stay
+  reachable for the whole frame (consensus \[5]\[15]).
+- **After a picture** nothing is reachable until the processor acknowledges
+  the interrupt (single \[15]).
+- **Late grant.** The processor grants only after an interruptible
+  instruction, whether or not interrupts are enabled. A grant later than 68
+  cycles into the request (\[15]; about 57 in \[4]) does not advance the
+  background table, so a row is shown twice and the picture below moves
+  down. Software uses this on purpose for effects.
+
+Open details: U-4300.
 
 Collision detection runs as the picture is composed and updates the
 collision registers for the next vertical blank (consensus).
@@ -523,7 +529,7 @@ The others must be confirmed before anyone reads those projects.
 
 | Unknown | Question |
 | --- | --- |
-| U-4300 | Exact cycle counts of the STIC frame sequence: window lengths, bus-request timing per row, the thirteenth row, PAL equivalents |
+| U-4300 | Exact cycle counts of the STIC frame sequence: the extra request, the first row request, the grant deadline, which row repeats, the horizontal delay |
 | U-4301 | CP1610 behaviour the manual leaves open (two-position shift flags, `SDBD` before other instructions, `HLT`, `SIN`, `TCI`) |
 | U-4302 | STIC read-back masks, bits 15:14, access outside the windows, floating-bus value |
 | U-4303 | AY-3-8914 envelope attenuation settings, DAC curve, and differences among the 8914, 8914A and 8917 |
@@ -568,3 +574,8 @@ emulator's documented behaviour is the contract.
     <https://docs.libretro.com/library/freeintv/>.
 14. Wikipedia, "Intellivision" and "Standard Television Interface Chip"
     (model list, library counts, clock figures).
+15. jzIntv 1.0 beta 3, `src/stic/stic.c`, `src/stic/stic.h` and
+    `src/cp1600/cp1600.c`, read for behaviour and constants,
+    <http://spatula-city.org/~im14u2c/intv/>.
+16. MAME, `src/mame/mattel/stic.{h,cpp}` and `src/mame/mattel/intv_m.cpp`, read
+    for behaviour and constants.

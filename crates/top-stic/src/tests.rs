@@ -2,11 +2,16 @@
 //! Structure checks worked by hand from the register and word maps in
 //! lib.rs.
 
+extern crate std;
+
+use std::{vec, vec::Vec};
+
 use crate::{
     background::{Backdrop, Cell, Source, colour_stack, foreground_background},
     decode::{self, Target},
     object,
-    registers::{Mode, Registers},
+    registers::{DISPLAY_ENABLE, HORIZONTAL_DELAY, Mode, Registers, VERTICAL_DELAY},
+    sequencer::{FrameState, Tick},
     timing::{Timing, Window},
 };
 
@@ -100,13 +105,164 @@ fn foreground_background_word() {
 }
 
 #[test]
-fn frame_windows() {
-    let timing = Timing::NTSC;
-    assert_eq!(timing.cycles_per_frame(), 14_934);
-    assert_eq!(timing.window(0), Window::Registers);
-    assert_eq!(timing.window(2900), Window::Graphics);
-    assert_eq!(timing.window(3796), Window::Display);
+fn an_object_never_stores_its_own_collision() {
+    let mut registers = Registers::COLD;
+    registers.write(0x1a, 0xffff);
+    assert_eq!(registers.raw[0x1a], 0x03fb);
+    assert_eq!(registers.peek(0x1a), 0x3ffb);
+    registers.write(0x1a, 0);
+    registers.collide(2, 0x0104);
+    assert_eq!(registers.peek(0x1a), 0x3d00);
+    assert_eq!(registers.validate(), Ok(()));
+}
+
+#[test]
+fn a_closed_register_read_returns_address_bits() {
+    assert_eq!(Registers::closed_read(0x0000), 0x0000);
+    assert_eq!(Registers::closed_read(0x002b), 0x000a);
+    assert_eq!(Registers::closed_read(0x007f), 0x000e);
+}
+
+const TIMING: Timing = Timing::NTSC;
+
+/// Runs from the start of a frame to the start of the next. The processor
+/// answers the row request `late_row` after `late_by` cycles and every other
+/// request at once. Returns the start of each bus request with its length
+/// and the table rows copied.
+fn run_frame(
+    frame: &mut FrameState,
+    registers: &mut Registers,
+    late: Option<(u8, u8)>,
+) -> (Vec<(u32, u32)>, Vec<u8>) {
+    let mut requests = Vec::new();
+    let mut rows = Vec::new();
+    loop {
+        let before = frame.bus_request();
+        let tick = frame.tick(&TIMING, registers);
+        if tick == Tick::FrameStart {
+            return (requests, rows);
+        }
+        if let Tick::CopyRow(row) = tick {
+            rows.push(row);
+        }
+        if frame.bus_request() {
+            if !before {
+                requests.push((frame.cycle, 0));
+            }
+            requests.last_mut().unwrap().1 += 1;
+            let wait = match late {
+                Some((row, wait)) if row == frame.row && !rows.is_empty() => wait,
+                _ => 0,
+            };
+            if frame.request_age == wait {
+                frame.grant_bus(&TIMING);
+            }
+        }
+        assert_eq!(frame.validate(&TIMING), Ok(()));
+    }
+}
+
+fn enabled_frame() -> (FrameState, Registers) {
+    let mut registers = Registers::COLD;
+    registers.write(DISPLAY_ENABLE, 0);
+    (FrameState::COLD, registers)
+}
+
+#[test]
+fn the_schedule_fills_the_frame() {
+    assert_eq!(TIMING.cycles_per_frame(), 14_934);
+    assert_eq!(TIMING.cycles_per_row(), 912);
+    assert_eq!(TIMING.first_row_request(0, 0), 3916);
+    assert_eq!(TIMING.first_row_request(3, 7), 3916 + 3 + 798);
     assert_eq!(Timing::PAL.cycles_per_frame(), 19_968);
+}
+
+#[test]
+fn one_bus_request_per_card_row() {
+    let (mut frame, mut registers) = enabled_frame();
+    let (requests, rows) = run_frame(&mut frame, &mut registers, None);
+    let mut expected = vec![(3796, 68)];
+    expected.extend((0..12).map(|row| (3916 + 912 * row, 108)));
+    expected.push((14_860, 38));
+    assert_eq!(requests, expected);
+    assert_eq!(rows, (0..12).collect::<Vec<u8>>());
+    let stolen: u32 = requests.iter().map(|request| request.1).sum();
+    assert_eq!(stolen, 1402);
+}
+
+#[test]
+fn a_vertical_delay_moves_the_rows_and_drops_the_last_request() {
+    let (mut frame, mut registers) = enabled_frame();
+    registers.write(HORIZONTAL_DELAY, 5);
+    registers.write(VERTICAL_DELAY, 2);
+    let (requests, rows) = run_frame(&mut frame, &mut registers, None);
+    assert_eq!(requests.len(), 13);
+    assert_eq!(requests[1], (3916 + 5 + 228, 108));
+    assert_eq!(rows.len(), 12);
+    let stolen: u32 = requests.iter().map(|request| request.1).sum();
+    assert_eq!(stolen, 1364);
+}
+
+#[test]
+fn a_late_grant_repeats_the_row() {
+    for (wait, repeats) in [(68, false), (69, true), (200, true)] {
+        let (mut frame, mut registers) = enabled_frame();
+        let (requests, rows) = run_frame(&mut frame, &mut registers, Some((4, wait)));
+        let expected = if repeats {
+            vec![0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10]
+        } else {
+            (0..12).collect()
+        };
+        assert_eq!(rows, expected, "grant after {wait}");
+        assert_eq!(requests.len(), 14);
+    }
+}
+
+#[test]
+fn windows_of_a_frame_with_a_picture() {
+    let (mut frame, mut registers) = enabled_frame();
+    let mut changes = vec![(0, frame.window(&TIMING))];
+    while frame.tick(&TIMING, &mut registers) != Tick::FrameStart {
+        let window = frame.window(&TIMING);
+        if changes.last().unwrap().1 != window {
+            changes.push((frame.cycle, window));
+        }
+    }
+    assert_eq!(
+        changes,
+        [
+            (0, Window::Registers),
+            (2900, Window::Graphics),
+            (3796, Window::Display),
+        ]
+    );
+    // The next window waits for the acknowledge.
+    assert!(frame.interrupt);
+    assert_eq!(frame.window(&TIMING), Window::Display);
+    frame.acknowledge_interrupt();
+    assert!(!frame.interrupt);
+    assert_eq!(frame.window(&TIMING), Window::Registers);
+}
+
+#[test]
+fn without_the_strobe_nothing_closes_and_nothing_is_requested() {
+    let mut frame = FrameState::COLD;
+    let mut registers = Registers::COLD;
+    loop {
+        // A strobe after the register window does not count, not even for
+        // the next frame.
+        if frame.cycle == 5000 {
+            registers.write(DISPLAY_ENABLE, 0);
+        }
+        assert_eq!(frame.interrupt, frame.cycle < 2920);
+        assert_eq!(frame.window(&TIMING), Window::Registers);
+        assert!(!frame.bus_request());
+        if frame.tick(&TIMING, &mut registers) == Tick::FrameStart {
+            break;
+        }
+    }
+    assert!(!registers.display_enable);
+    assert_eq!(frame.window(&TIMING), Window::Registers);
 }
 
 #[test]
