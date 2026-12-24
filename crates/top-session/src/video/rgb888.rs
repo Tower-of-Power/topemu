@@ -5,7 +5,7 @@
 use top_core::av::Field;
 
 /// Bytes of a pixel in the host picture.
-const PIXEL_BYTES: usize = 4;
+const PIXEL_BYTES: u32 = 4;
 
 /// The part of the raster that the player sees, in dots and lines.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,7 +19,7 @@ pub(crate) struct Window {
 impl Window {
     /// Bytes of a row, without padding.
     pub(crate) const fn pitch(self) -> u32 {
-        self.width * PIXEL_BYTES as u32
+        self.width * PIXEL_BYTES
     }
 
     /// Paints the window into XRGB pixels without padding. `dot` is the
@@ -46,7 +46,7 @@ impl Window {
                 let codes = codes
                     .take(usize::from(span.count))
                     .skip(self.x.saturating_sub(column));
-                let columns = row.chunks_exact_mut(PIXEL_BYTES);
+                let columns = row.chunks_exact_mut(PIXEL_BYTES as usize);
                 let columns = columns.skip(column.saturating_sub(self.x));
                 for (pixel, code) in columns.zip(codes) {
                     let rgb = if code.0 & 0x8000_0000 == 0 {

@@ -6,7 +6,7 @@
 //! while the controller holds something else or is not there, and comes back
 //! with what the program wrote.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_core::n64::{CONTROLLER_PAK_BYTES, FlashModel, N64Ext as _, Pak, SaveKind};
 use top_host_api::{
@@ -110,9 +110,7 @@ pub const fn card_medium(port: u32) -> SaveId {
 
 /// A card with these contents, or a new one.
 pub(super) fn card(contents: Option<Vec<u8>>) -> Result<Card, usize> {
-    let Some(contents) = contents else {
-        return Ok(Box::new([0; CONTROLLER_PAK_BYTES]));
-    };
+    let contents = contents.unwrap_or_else(|| vec![0; CONTROLLER_PAK_BYTES]);
     let found = contents.len();
     contents.try_into().map_err(|_| found)
 }
