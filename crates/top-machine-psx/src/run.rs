@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: composition, power on and host access at a cut.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU64;
 
-use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::av::{Field, FieldWriter, FrameSink, Retain};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunFault, RunOutcome, System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RuleMatch, RunFault, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_psx::{ConsoleProfile, DigitalPad, card::CARD_LEN};
@@ -19,13 +20,11 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
+    debug::{CPU, Register, Space, Stops},
     machine::{BuildError, Halt, Machine},
     output,
     state::Scalars,
 };
-
-/// The processor, the only master.
-const CPU: u8 = 0;
 
 static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
@@ -79,19 +78,26 @@ impl Psx {
     }
 }
 
-/// Runs the machine to the exclusive target of the pass, or to where the host
-/// cannot read the disc (crate note 18).
-fn execute<X: Exec>(
+/// Whether a tick is before the end of emulated time.
+pub(crate) fn is_live(machine: &Machine, time: Time) -> bool {
+    machine.params.time().is_live(time)
+}
+
+/// Runs the machine to the exclusive target of the pass, to a stop that the
+/// observer asks for, or to where the host cannot read the disc (crate
+/// note 18).
+pub(crate) fn execute<X: Exec>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
 ) -> Result<(), (Time, MediaFault)> {
-    let target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
-    while machine.board.edge() < target {
-        match machine.advance() {
-            Ok(()) => {}
+    // A stop inside a step brings the target nearer.
+    while machine.board.edge() < exec.target() {
+        match machine.observed_part(exec) {
+            Ok(false) => {}
+            Ok(true) => break,
             Err(Halt::Media(fault)) => {
                 result = Err((machine.now(), fault));
                 break;
@@ -99,7 +105,6 @@ fn execute<X: Exec>(
             Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
         }
         exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-        exec.note_commit(CPU, machine.board.edge());
         machine.deliver(sink);
     }
     machine.board.picture.wanted = false;
@@ -225,6 +230,39 @@ pub trait PsxExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// The same, to an earlier stop that the observer asks for if there is one
+    /// ([`crate::debug`]). `output` gets the interval that is kept.
+    fn run_psx_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Writes bytes of a memory, for a debugger. No access is made: the
+    /// instruction cache keeps the words it holds.
+    ///
+    /// # Errors
+    /// Refuses the firmware, a range outside the memory and a provisional
+    /// machine. Nothing is written then.
+    fn psx_write_memory(
+        &mut self,
+        space: Space,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), StateError>;
+
+    /// Replaces registers of the processor, for a debugger.
+    ///
+    /// # Errors
+    /// Refuses the whole list if it has a register that does not exist or does
+    /// not change, and a provisional machine.
+    fn psx_write_registers(&mut self, edits: &[(Register, u32)]) -> Result<(), StateError>;
 
     /// The cut at which the present field ends if the display mode stays as
     /// it is. A run to it may leave the field unfinished if the mode changes.
@@ -376,6 +414,70 @@ impl PsxExt for System<Psx> {
                 RunOutcome::MediaFault { cut, fault }
             }
         }
+    }
+
+    fn run_psx_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let StopWorkspace {
+            recovery,
+            equality,
+            mut receipts,
+        } = workspace;
+        let mut goal = target;
+        let mut lost = None;
+        loop {
+            let workspace = StopWorkspace {
+                recovery: &mut *recovery,
+                equality: &mut *equality,
+                receipts: receipts.as_deref_mut(),
+            };
+            let mut stops = Stops { sink: output };
+            match run_stoppable(self, &owner::KEY, inspect, goal, workspace, &mut stops) {
+                // The driver went back to the start. Everything before the
+                // frame that cannot be read is whole, so it runs again.
+                RunOutcome::MediaFault { cut, fault }
+                    if cut.edge > self.cut().edge && cut.edge < goal.edge =>
+                {
+                    goal = cut;
+                    lost = Some(fault);
+                }
+                RunOutcome::Reached(cut) => {
+                    return match lost {
+                        Some(fault) => RunOutcome::MediaFault { cut, fault },
+                        None => RunOutcome::Reached(cut),
+                    };
+                }
+                RunOutcome::MediaFault { fault, .. } => {
+                    let cut = self.cut();
+                    return RunOutcome::MediaFault { cut, fault };
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    fn psx_write_memory(
+        &mut self,
+        space: Space,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| machine.write_memory(space, offset, bytes))
+    }
+
+    fn psx_write_registers(&mut self, edits: &[(Register, u32)]) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| machine.write_registers(edits))
     }
 
     fn psx_field_candidate(&self) -> Option<Time> {
