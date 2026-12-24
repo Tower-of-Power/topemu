@@ -27,6 +27,15 @@ impl Source {
     }
 }
 
+/// What a register write or a transfer asks of an interrupt source.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Interrupt {
+    #[default]
+    Unchanged,
+    Raise,
+    Clear,
+}
+
 /// All six source bits.
 pub const SOURCES: u32 = 0x3f;
 
@@ -140,6 +149,22 @@ impl Mi {
     /// releases.
     pub fn lower(&mut self, source: Source) {
         self.interrupt &= !source.bit();
+    }
+
+    /// Applies what an interface asked for its source.
+    pub fn signal(&mut self, source: Source, request: Interrupt) {
+        match request {
+            Interrupt::Unchanged => {}
+            Interrupt::Raise => self.raise(source),
+            Interrupt::Clear => self.lower(source),
+        }
+    }
+
+    /// Whether a source is latched. The peripheral and the serial interface
+    /// show their own in their status register.
+    #[must_use]
+    pub const fn pending(&self, source: Source) -> bool {
+        self.interrupt & source.bit() != 0
     }
 
     /// Whether the processor's interrupt line is asserted (quirk 3).

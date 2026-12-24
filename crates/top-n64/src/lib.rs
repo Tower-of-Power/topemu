@@ -15,13 +15,15 @@
 //! (PIF). The PIF microcontroller holds the boot ROM, checks the cartridge's
 //! lockout chip (CIC) and runs the joybus \[1]\[2].
 //!
-//! This crate is a skeleton: the physical memory map and its decode, the
-//! clock tree as exact rationals, the register lists and bit fields of the
-//! interfaces, the interrupt controller, the PIF command bits and the CIC
-//! seeds. Behaviour is plan group IO (`docs/research/n64/plan.md`).
+//! This crate holds the physical memory map and its decode, the clock tree
+//! as exact rationals, the interrupt controller, the audio, peripheral and
+//! serial interfaces with their transfers, the line counter of the video
+//! interface, the PIF command bits and the CIC seeds. The transfers run when
+//! the machine calls them and report their cost in RCP cycles; the rest of
+//! the behaviour is plan group IO (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `hardware-verified` means an expected result of \[7],
-//! whose author ran it on consoles; `doc-verified` means read in the cited
+//! whose author ran it on consoles, or a console recording of \[8]; `doc-verified` means read in the cited
 //! page on 2026-12-23 or 2026-12-24; `doc-recalled` means stated from
 //! knowledge of the cited page and re-read by the matching R-SPEC ticket;
 //! `derived` is arithmetic on verified values.
@@ -40,7 +42,7 @@
 //! 0x0450_0000                audio interface     (see `ai`)
 //! 0x0460_0000                peripheral interface (see `pi`)
 //! 0x0470_0000                RDRAM interface
-//! 0x0480_0000                serial interface    (see `pif`)
+//! 0x0480_0000                serial interface    (see `si`)
 //! 0x0500_0000-0x05FF_FFFF    cartridge bus, domain 2: disk drive registers
 //! 0x0600_0000-0x07FF_FFFF    cartridge bus, domain 1: disk drive ROM
 //! 0x0800_0000-0x0FFF_FFFF    cartridge bus, domain 2: cartridge save memory
@@ -66,10 +68,11 @@
 //!    and merged into one processor interrupt line (`doc-verified` \[1]). See
 //!    [`mi::Mi`].
 //! 4. The audio interrupt is raised when a buffer starts playing, not when
-//!    it ends (`doc-verified` \[4]).
+//!    it ends (`doc-verified` \[4]). The carry of its address counter
+//!    arrives late, see [`ai::Ai::fetch`].
 //! 5. The peripheral interface length registers hold the byte count minus
-//!    one, and a write starts the transfer (`doc-verified` \[5]). Transfers
-//!    with odd lengths or misaligned addresses are U-5165.
+//!    one, and a write starts the transfer (`doc-verified` \[5]). Odd
+//!    lengths and misaligned addresses follow the rules in [`pi`].
 //! 6. RDRAM bytes have a ninth bit that only the display processor and the
 //!    video interface use (`doc-recalled` \[1]). Storage is ticket IO-01.
 //! 7. What reads of addresses between the fitted RDRAM and `0x03EF_FFFF`
@@ -79,8 +82,9 @@
 //! # Known unknowns
 //!
 //! - U-5155: video interface behaviour for out-of-specification values.
-//! - U-5156: audio DMA address carry defect.
-//! - U-5165: peripheral interface transfers with odd length or alignment.
+//! - U-5157: audio lengths of zero or written while two buffers are held.
+//! - U-5158: serial interface 4-byte transfers and address after a transfer.
+//! - U-5165: peripheral interface transfers towards the cartridge bus.
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
 //!
@@ -100,6 +104,9 @@
 //! 7. n64-systemtest, a test ROM run on consoles by its author (MIT),
 //!    <https://github.com/lemmy-64/n64-systemtest>, commit
 //!    `196f5421173220eb2f63a7a99c64795dc0ea0698`.
+//! 8. `n64_pi_dma_test`, a test ROM with recordings from a console,
+//!    <https://github.com/rasky/n64_pi_dma_test>, commit
+//!    `fea460b063f6f3069c67ff8c6c200455f2224db0`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -111,4 +118,6 @@ pub mod map;
 pub mod mi;
 pub mod pi;
 pub mod pif;
+pub mod ram;
+pub mod si;
 pub mod vi;

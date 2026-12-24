@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video interface registers and standard timing (`doc-verified` \[3],
 //! "Configuration Registers"). Registers start at `0x0440_0000`, four bytes
-//! apart, in the order of [`Register`].
+//! apart, in the order of [`Register`]. This module counts lines; the pixel
+//! path is ticket IO-06 and later.
 
 use top_state::pod_struct;
+
+use crate::mi::Interrupt;
 
 /// Register index: the offset from the base divided by four.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,10 +120,58 @@ pub const MPAL_H_TOTAL_INTERLACED: u32 = 3088;
 /// Reset value of the line-length register (`doc-verified` \[3]).
 pub const H_TOTAL_RESET: u32 = 0x7ff;
 
-/// Register file. Write masks per register are ticket IO-05.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Reset value of the interrupt line register (`doc-verified` \[3]).
+pub const V_INTR_RESET: u32 = 0x3ff;
+
+/// Writable bits of each register (`doc-verified` \[3]). The current line
+/// has none: a write to it acknowledges the interrupt.
+const WRITE_MASKS: [u32; REGISTERS] = [
+    0x0001_fbff,
+    0x00ff_ffff,
+    0x0000_0fff,
+    0x0000_03ff,
+    0,
+    0x3fff_ffff,
+    0x0000_03ff,
+    0x001f_0fff,
+    0x0fff_0fff,
+    0x03ff_03ff,
+    0x03ff_03ff,
+    0x03ff_03ff,
+    0x0fff_0fff,
+    0x0fff_0fff,
+    0x0000_007f,
+    0xffff_ffff,
+];
+
+/// Interface state.
+///
+/// The beam position is the register of the current half-line: bit 0 is the
+/// field and the rest counts lines. The machine calls [`Vi::next_line`] every
+/// [`Vi::line_clocks`] periods of the video clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Vi {
     pub registers: [u32; REGISTERS],
+    /// Position in the five-field pattern of the line-length leap.
+    pub leap_field: u8,
+    /// The vertical active area, which the interface latches at the start of
+    /// a field; later writes wait for the next one (`doc-verified` \[3]).
+    pub active_lines: u32,
+}
+
+impl Default for Vi {
+    /// The state after reset. The colour burst register resets to a value
+    /// that the page gives in two ways (U-5155); it is zero here.
+    fn default() -> Self {
+        let mut registers = [0; REGISTERS];
+        registers[Register::VIntr as usize] = V_INTR_RESET;
+        registers[Register::HTotal as usize] = H_TOTAL_RESET;
+        Self {
+            registers,
+            leap_field: 0,
+            active_lines: 0,
+        }
+    }
 }
 
 impl Vi {
@@ -130,11 +181,107 @@ impl Vi {
         self.registers[register as usize]
     }
 
-    /// Whether output is interlaced.
+    /// Reads a register by its index.
+    #[must_use]
+    pub const fn read(&self, index: u32) -> u32 {
+        self.registers[(index & 15) as usize]
+    }
+
+    /// Writes a register by its index.
+    pub fn write(&mut self, index: u32, value: u32) -> Interrupt {
+        let index = (index & 15) as usize;
+        if index == Register::VCurrent as usize {
+            return Interrupt::Clear;
+        }
+        self.registers[index] = value & WRITE_MASKS[index];
+        if !self.running() {
+            self.registers[Register::VCurrent as usize] = 0;
+        }
+        Interrupt::Unchanged
+    }
+
+    /// Whether the interface runs. With the blank pixel type the current
+    /// line stays at zero and no interrupt comes (`doc-verified` \[3]).
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        self.get(Register::Ctrl) & ctrl::TYPE != 0
+    }
+
+    /// Whether the two fields differ: the total counts an odd number of
+    /// half-lines, so the register value is even. The serrate bit of the
+    /// control register shapes the sync signal and does not count here
+    /// (`doc-verified` \[3]).
     #[must_use]
     pub const fn interlaced(&self) -> bool {
-        self.get(Register::Ctrl) & ctrl::SERRATE != 0
+        self.get(Register::VTotal) & 1 == 0
+    }
+
+    /// Length of the current line in periods of the video clock. The second
+    /// line of a field, inside the vertical sync, takes one of the two leap
+    /// lengths when that is the longer one. Shorter leap lengths have side
+    /// effects that are not modelled (U-5155).
+    #[must_use]
+    pub fn line_clocks(&self) -> u32 {
+        let total = self.get(Register::HTotal);
+        let usual = total & 0xfff;
+        if self.get(Register::VCurrent) >> 1 != 1 {
+            return usual + 1;
+        }
+        let leaps = self.get(Register::HTotalLeap);
+        let leap = if total >> 16 >> self.leap_field & 1 == 0 {
+            leaps >> 16
+        } else {
+            leaps & 0xfff
+        };
+        usual.max(leap) + 1
+    }
+
+    /// Starts the next line. A field has the lines whose half-line number
+    /// does not pass the total, so an interlaced frame has one line more in
+    /// field 0 than in field 1.
+    pub fn next_line(&mut self) -> Interrupt {
+        if !self.running() {
+            return Interrupt::Unchanged;
+        }
+        let mut current = self.get(Register::VCurrent) + 2;
+        if current > self.get(Register::VTotal) {
+            current &= 1;
+            if self.interlaced() {
+                current ^= 1;
+            }
+            self.leap_field = (self.leap_field + 1) % 5;
+            self.active_lines = self.get(Register::VVideo);
+        }
+        self.registers[Register::VCurrent as usize] = current;
+        if self.matches(current) {
+            Interrupt::Raise
+        } else {
+            Interrupt::Unchanged
+        }
+    }
+
+    /// Whether the interrupt belongs to the line that starts at half-line
+    /// `current` (`doc-verified` \[3]).
+    ///
+    /// Bit 0 of the interrupt register does not count, with one exception
+    /// that the page calls a hardware bug: with interlaced output and an
+    /// even value, field 1 is one line early. Both lines that touch the
+    /// half-line match then, so value 0 fires in the last line of field 0.
+    fn matches(&self, current: u32) -> bool {
+        let wanted = self.get(Register::VIntr);
+        if self.interlaced() && wanted & 1 == 0 {
+            let next = if current == self.get(Register::VTotal) {
+                0
+            } else {
+                current + 1
+            };
+            current == wanted || next == wanted
+        } else {
+            current >> 1 == wanted >> 1
+        }
     }
 }
 
-pod_struct!(Vi { 1 => registers: [u32; REGISTERS] });
+pod_struct!(Vi {
+    1 => registers: [u32; REGISTERS], 2 => leap_field: u8, 3 => active_lines: u32,
+});
