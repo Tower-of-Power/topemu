@@ -719,6 +719,34 @@ mod tests {
         );
     }
 
+    /// The SNES keeps no picture with a rewind cut. This session keeps the
+    /// last one, as other families do.
+    struct KeepsPicture(SnesSession, Option<top_gfx::OwnedFrame>);
+
+    impl RuntimeSession for KeepsPicture {
+        fn core(&mut self) -> &mut dyn top_host_api::CoreSession {
+            &mut self.0
+        }
+        fn cut(&self) -> top_host_api::Time {
+            self.0.cut()
+        }
+        fn ticks_per_second(&self) -> NonZeroU64 {
+            self.0.ticks_per_second()
+        }
+        fn active_lines(&self) -> Option<u32> {
+            self.0.active_lines()
+        }
+        fn rewind_session(&mut self) -> Option<&mut dyn crate::session::RuntimeRewind> {
+            Some(&mut self.0)
+        }
+        fn finish_field(&mut self) {
+            self.1 = self.0.retained_picture().map(Into::into);
+        }
+        fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+            self.1.as_ref().map(top_gfx::OwnedFrame::as_frame)
+        }
+    }
+
     #[test]
     fn a_rewound_interlaced_picture_scales_like_a_live_one() {
         use crate::{Command, Event, Runtime, tests::VirtualClock};
@@ -729,7 +757,7 @@ mod tests {
         let (rt, mut frames) = Runtime::spawn(VirtualClock::default(), None, move |_| {
             let opts = SnesLoadOptions::default();
             let built = build_snes_session_from_bytes(&rom, &opts, &SnesLaunch::default());
-            Ok(built.unwrap().0)
+            Ok(KeepsPicture(built.unwrap().0, None))
         })
         .unwrap();
         frames.interlace = Interlace::Weave;
@@ -742,9 +770,10 @@ mod tests {
                 }
             }
         };
-        let mut shown = || {
-            let Some(FramePacket::Software(frame)) = frames.take() else {
-                panic!("the runtime has no picture");
+        let mut shown = |after: &str| {
+            let frame = match frames.take() {
+                Some(FramePacket::Software(frame)) => frame,
+                other => panic!("no picture after the {after}: {other:?}"),
             };
             let picture = frame.as_frame();
             assert_ne!(picture.field.unwrap().parity, Parity::Progressive);
@@ -755,9 +784,9 @@ mod tests {
         for _ in 0..8 {
             send(Command::RunField);
         }
-        assert_eq!(shown(), (448, 448));
+        assert_eq!(shown("run"), (448, 448));
         send(Command::Rewind { fields: 1 });
-        assert_eq!(shown(), (448, 448));
+        assert_eq!(shown("rewind"), (448, 448));
         rt.shutdown().unwrap();
     }
 }
