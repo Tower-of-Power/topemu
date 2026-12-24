@@ -27,9 +27,9 @@
 //! debugger shows and edits. The save of a fatal exception takes bus time, so
 //! at a cut inside it the registers are those from before the end.
 //!
-//! The last beat of a store can be part of that work. [`Settled::write`] has it
-//! and [`Machine::settled_byte`] reads memory as it will be. An edit makes the
-//! beat first, without events, so that the store does not undo the edit and is
+//! The beats of a store can be part of that work. [`Settled::writes`] has them
+//! and [`Machine::settled_byte`] reads memory as it will be. An edit makes them
+//! first, without events, so that the store does not undo the edit and is
 //! not lost. If the store changes an interrupt request, the settled processor
 //! does not show that yet.
 
@@ -156,8 +156,9 @@ const fn kind(beat: &Beat) -> CycleKind {
 /// The processor at a cut, as [`Machine::settled`] gives it.
 pub struct Settled {
     pub cpu: NvcCpu,
-    /// The last beat of a store that ends at the cut. The bus has not got it.
-    pub write: Option<Beat>,
+    /// The beats of a store that ends at the cut, both halves of a word. The
+    /// bus has not got them.
+    pub writes: Vec<Beat>,
 }
 
 impl Machine {
@@ -169,20 +170,20 @@ impl Machine {
         let lines = self.interrupt_lines();
         let mut settled = Settled {
             cpu: self.cpu.clone(),
-            write: None,
+            writes: Vec::new(),
         };
         let mut next = self.cpu.clone();
-        let mut write = None;
+        let mut writes = Vec::new();
         loop {
             next.set_interrupts(lines);
             match next.advance(&Wiring) {
                 Event::Retired(_) | Event::StringProgress | Event::Exception(_) => {
                     settled.cpu = next.clone();
-                    settled.write = settled.write.or(write.take());
+                    settled.writes.append(&mut writes);
                 }
                 Event::Request(beat)
                     if beat.write.is_some()
-                        && settled.write.or(write).is_none()
+                        && settled.writes.is_empty()
                         && self.parts.wait_clocks(beat.address) == 0 =>
                 {
                     let grant = Grant {
@@ -195,7 +196,7 @@ impl Machine {
                     if delivered.is_err() {
                         return settled;
                     }
-                    write = Some(beat);
+                    writes.push(beat);
                 }
                 _ => return settled,
             }
@@ -208,22 +209,25 @@ impl Machine {
         self.settled().cpu
     }
 
-    /// A byte as the processor will find it after [`Settled::write`].
+    /// A byte as the processor will find it after [`Settled::writes`].
     #[must_use]
     pub fn settled_byte(&self, settled: &Settled, address: u32) -> u8 {
         let written = || {
-            let beat = settled.write?;
+            if settled.writes.is_empty() {
+                return None;
+            }
             let place = self.place(address)?;
-            let width = match beat.width {
-                Width::Byte => 1,
-                Width::Half => 2,
-                Width::Word => 4,
-            };
-            let bytes = beat.write?.to_le_bytes();
-            (0..width)
-                .zip(bytes)
-                .find(|&(at, _)| self.place(beat.address.wrapping_add(at)) == Some(place))
-                .map(|(_, byte)| byte)
+            settled.writes.iter().rev().find_map(|beat| {
+                let width = match beat.width {
+                    Width::Byte => 1,
+                    Width::Half => 2,
+                    Width::Word => 4,
+                };
+                (0..width)
+                    .zip(beat.write?.to_le_bytes())
+                    .find(|&(at, _)| self.place(beat.address.wrapping_add(at)) == Some(place))
+                    .map(|(_, byte)| byte)
+            })
         };
         written().unwrap_or_else(|| self.parts.read_byte(address))
     }
@@ -235,17 +239,11 @@ impl Machine {
         (storage != Storage::PakRom).then_some((storage, offset % len))
     }
 
-    /// Makes the write that the processor owes at this clock, up to the end of
-    /// its instruction. No time passes.
-    pub(crate) fn finish_write(&mut self) {
-        if self.settled().write.is_none() {
-            return;
+    /// Makes the writes that the processor owes at this clock. No time passes.
+    pub(crate) fn finish_writes(&mut self) {
+        while !self.settled().writes.is_empty() {
+            self.step(&mut ());
         }
-        while !matches!(
-            self.step(&mut ()),
-            Event::Retired(_) | Event::StringProgress | Event::Exception(_)
-        ) {}
-        debug_assert!(self.settled().write.is_none());
     }
 
     /// Bytes of a memory, or `None` for a pak without RAM.

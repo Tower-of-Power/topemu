@@ -351,8 +351,7 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
     assert!(same, "the events differ");
 }
 
-/// The upper half of the word reaches the memory at the clock where the next
-/// instruction starts. A stop there shows the store as done, and an edit there
+/// The word reaches the memory at the clock where the next instruction starts. A stop there shows the store as done, and an edit there
 /// neither loses it nor is undone by it.
 #[test]
 fn a_stop_after_a_store_has_the_store() {
@@ -368,7 +367,7 @@ fn a_stop_after_a_store_has_the_store() {
     let word = |run: &Run| {
         let machine = run.system.machine();
         let settled = machine.settled();
-        let owed = settled.write.is_some();
+        let owed = !settled.writes.is_empty();
         // Through a mirror of the work RAM.
         let bytes = [0, 1, 2, 3].map(|at| machine.settled_byte(&settled, 0xfd00_0000 + at));
         (u32::from_le_bytes(bytes), owed)
