@@ -17,8 +17,10 @@
 //!    returns 0, and the serial numbers and every file function fail with -1.
 //!    The others do nothing and return 0: the GPU read handler, the console
 //!    reset, the LED and the text for the host.
-//! 3. An entry of the table is taken to be code, a branch to the function.
-//!    `inference`, `U-3500`.
+//! 3. An entry of the table is code, here a branch to the function. `official`,
+//!    \[1\] in [`super`].
+//! 4. A caller that passes a 16-bit argument leaves the high half of D0
+//!    undefined, so function 4 looks at the low half only. `official`, same.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -60,7 +62,7 @@ impl GameDrive {
         self.state.service = match function {
             3 => u32::from(VERSION),
             4 => {
-                self.enable_writes(argument != 0);
+                self.enable_writes(low != 0);
                 0
             }
             5 => {
