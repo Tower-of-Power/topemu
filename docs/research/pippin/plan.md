@@ -20,9 +20,10 @@ Two tickets were added to the list below: C-0 and B-0, the workspace entry
 of `top-ppc` and `top-pippin`.
 
 `crates/top-machine-pippin` (M-1) puts the processor, the memories, the host
-bridge, the interrupt controller, the DMA channels and the video controller
-with its clock generator (B-19 and the VGA part of B-20) on the kernel, with
-saved states. The other devices stop the run with a typed error.
+bridge, the interrupt controller, the DMA channels, the video controller
+with its clock generator (B-19 and the VGA part of B-20) and the VIA with the
+Cuda on the kernel, with saved states. The controller ports are empty. The
+other devices stop the run with a typed error.
 
 ## Summary
 

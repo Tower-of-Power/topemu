@@ -27,7 +27,9 @@
 //! | `2D04` | 8, 0 | Main processor may only write sound memory, end of ARM interrupt |
 //!
 //! A timer counts up once per `2^prescale` samples and raises its
-//! interrupt when the 8-bit count overflows. Official \[5].
+//! interrupt when the 8-bit count overflows. Official \[5]. The three
+//! prescalers are taken from one counter that a register write does not
+//! touch: inferred, U-5255. [`CommonRegs::clock_sample`] runs them.
 //!
 //! ## Access
 //!
@@ -172,6 +174,8 @@ pub struct CommonRegs {
     pub main_write_only: bool,
     /// Level of the interrupt the ARM is asked to handle, 0 for none.
     pub arm_request: u8,
+    /// Output samples so far, which the timer prescalers divide.
+    pub samples: u32,
 }
 
 /// What a register write asks of the owner.
@@ -204,6 +208,7 @@ pod_struct!(CommonRegs {
     13 => video_mode: u8,
     14 => main_write_only: bool,
     15 => arm_request: u8,
+    16 => samples: u32,
 });
 
 /// Defined bits of the interrupt enable, pending and reset registers.
@@ -229,6 +234,7 @@ impl CommonRegs {
             video_mode: 0,
             main_write_only: false,
             arm_request: 0,
+            samples: 0,
         }
     }
 
@@ -317,6 +323,24 @@ impl CommonRegs {
         }
         self.request();
         Effect::None
+    }
+
+    /// One output sample has passed: runs the timers.
+    pub fn clock_sample(&mut self) {
+        self.samples = self.samples.wrapping_add(1);
+        let sources = [Interrupt::TimerA, Interrupt::TimerB, Interrupt::TimerC];
+        for (timer, source) in sources.into_iter().enumerate() {
+            let [count, prescale] = self.timers[timer].to_le_bytes();
+            if self.samples.trailing_zeros() < u32::from(prescale) {
+                continue;
+            }
+            let (count, over) = count.overflowing_add(1);
+            self.timers[timer] = u16::from_le_bytes([count, prescale]);
+            if over {
+                self.raise(source);
+            }
+        }
+        self.raise(Interrupt::Sample);
     }
 
     /// The DMA has ended.
