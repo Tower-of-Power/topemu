@@ -89,6 +89,7 @@ members = [
     "crates/top-huc6280",
     "crates/top-tia",
     "crates/top-riot",
+    "crates/top-cia8520",
     "crates/top-maria",
     "crates/top-antic",
     "crates/top-gtia",
