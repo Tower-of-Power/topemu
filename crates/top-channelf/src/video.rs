@@ -90,7 +90,7 @@ impl WriteLatches {
 }
 
 /// Counter and sequencer state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct VideoState {
     /// The current scanline of the frame.
     #[id(1)]
@@ -103,6 +103,15 @@ pub struct VideoState {
     /// retrace.
     #[id(3)]
     pub pending: bool,
+}
+
+impl VideoState {
+    /// The first scanline, with no write requested.
+    pub const POWER_ON: Self = Self {
+        line: 0,
+        strobe: false,
+        pending: false,
+    };
 }
 
 /// The video circuit as the CPU and the picture see it.
@@ -123,7 +132,7 @@ impl Video {
         debug_assert!(filled, "the block has this length");
         Self {
             timing,
-            state: VideoState::default(),
+            state: VideoState::POWER_ON,
             cells,
         }
     }

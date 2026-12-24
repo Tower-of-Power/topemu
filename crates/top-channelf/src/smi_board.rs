@@ -72,7 +72,7 @@ pub struct SmiBoard {
 }
 
 /// The latches on the board outside the 3853.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardLatches {
     /// The bank latch of a multi-cartridge.
     #[id(1)]
@@ -91,6 +91,12 @@ pub enum LatchKind {
 }
 
 impl BoardLatches {
+    /// Bank 0, light off.
+    pub const POWER_ON: Self = Self {
+        bank: 0,
+        light: false,
+    };
+
     /// # Errors
     /// Rejects a latch the board does not have.
     pub const fn validate(&self, kind: LatchKind) -> Result<(), StateError> {
@@ -115,7 +121,7 @@ impl SmiBoard {
             ram_base: 0,
             ram: None,
             banked: false,
-            latches: BoardLatches::default(),
+            latches: BoardLatches::POWER_ON,
         }
     }
 

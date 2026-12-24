@@ -282,7 +282,7 @@ fn tones_follow_the_row_counter() {
 
 #[test]
 fn the_tone_halves_in_9_ms_and_restarts_on_another_selection() {
-    let mut envelope = Envelope::default();
+    let mut envelope = Envelope::POWER_ON;
     assert_eq!(envelope.output(true), 0);
     envelope.write_port5(0x40);
     assert_eq!((envelope.output(true), envelope.output(false)), (0xffff, 0));

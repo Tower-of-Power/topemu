@@ -310,7 +310,7 @@ impl Machine {
             second: *second.state(),
             video: *board.video().state(),
             sound: *board.envelope(),
-            slot: smi.map_or_else(BoardLatches::default, |board| *board.latches()),
+            slot: smi.map_or(BoardLatches::POWER_ON, |board| *board.latches()),
             chips,
             smi: smi.map_or(SmiState::POWER_ON, |board| *board.smi().state()),
             buttons: Switches {

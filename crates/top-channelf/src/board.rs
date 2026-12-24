@@ -40,7 +40,7 @@ const SECOND_CHIP: PsuMask = PsuMask {
 const UNDRIVEN: u8 = 0xff;
 
 /// Board state that belongs to no chip.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct BoardState {
     /// The last byte on the data bus.
     #[id(1)]
@@ -59,6 +59,17 @@ pub struct BoardState {
     /// progress ends.
     #[id(5)]
     pub reset: bool,
+}
+
+impl BoardState {
+    /// Clock 0, before the first machine cycle.
+    pub const POWER_ON: Self = Self {
+        bus: 0,
+        phi: 0,
+        cycle_phi: 0,
+        conflict: false,
+        reset: false,
+    };
 }
 
 /// The first-board console without its cartridge.
@@ -83,8 +94,8 @@ impl Board {
             firmware: [Psu3851::new(FIRST_CHIP), Psu3851::new(SECOND_CHIP)],
             roms,
             video: Video::new(timing, cells),
-            envelope: Envelope::default(),
-            state: BoardState::default(),
+            envelope: Envelope::POWER_ON,
+            state: BoardState::POWER_ON,
         }
     }
 
