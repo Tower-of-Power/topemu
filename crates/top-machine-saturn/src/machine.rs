@@ -34,7 +34,7 @@
 //!    it on. All before it has happened, and what a step did after it does not
 //!    depend on where a run ends. A run can therefore be cut at any instant.
 
-use top_bus::{CycleKind, Master, Size, Stop};
+use top_bus::{CycleKind, Size, Stop};
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::{ADDRESS_MASK, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
@@ -42,7 +42,6 @@ use top_scu::Scu;
 use top_sh7604::isa::{IsaHypotheses, Registers};
 use top_sh7604::{Config, Sh7604};
 use top_smpc::rtc::{Battery, Start};
-use top_state::Stateful;
 use top_time::{SaturnClock, Time};
 
 use crate::devices::{Action, Devices, behind_scu};

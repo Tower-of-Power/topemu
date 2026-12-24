@@ -4,6 +4,7 @@
 //! `schemas/saturn.lock` and `schemas/shared.lock`.
 
 use sha2::{Digest, Sha256};
+use top_bus::Master;
 use top_cdblock::CdBlock;
 use top_m68000::M68000;
 use top_saturn::controller::ControlPad;

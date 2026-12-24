@@ -39,7 +39,7 @@ fn run_to(system: &mut System<Saturn>, edge: u64) {
         system.run_until(&mut Play, at, &mut recovery),
         RunOutcome::Reached(at)
     );
-    assert!(system.machine().now() >= at);
+    assert!(system.machine().now().edge >= edge);
 }
 
 fn hash(system: &mut System<Saturn>) -> StateHash {
