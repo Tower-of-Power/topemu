@@ -121,6 +121,11 @@ fn a_card_goes_out_and_in_while_the_game_runs() {
     let set = rig.driver.session.saves().unwrap();
     assert_eq!(set.image(card_id(0)), Some(&vec![1; CARD_LEN][..]));
     assert_eq!(set.detached(card_id(0)), None);
+    let export = Command::ExportSave(card_id(0));
+    let Reply::State(image) = rig.driver.command(export).unwrap() else {
+        panic!("an export has the contents");
+    };
+    assert_eq!(image, vec![1; CARD_LEN]);
 
     // Out: the file has everything at once. In again, in the other slot.
     rig.driver.command(Command::RunField).unwrap();

@@ -26,7 +26,7 @@ use crate::{
     content_key::hex,
     io_worker::{at_path, atomic_replace, read_optional},
     save_media::FileSize,
-    save_names::{Holder, NoName, SaveFiles, save_files, unit_tag},
+    save_names::{Holder, NoName, SaveFiles, new_unit, save_files, unit_tag},
 };
 
 /// A unit and the socket that it goes into, for
@@ -103,6 +103,33 @@ pub fn stored(saves: &Path, slug: &str, decl: &SaveDecl) -> io::Result<Vec<[u8; 
     }
     ids.sort_unstable();
     Ok(ids)
+}
+
+/// Makes a new unit from the plain contents of one, such as the file of another
+/// program (ADR-0070 B6). It replaces no other. The answer is its id.
+///
+/// # Errors
+/// Refuses contents of another length, a row that is no unit of one size, and
+/// reports a file that cannot be written.
+pub fn import(saves: &Path, slug: &str, decl: &SaveDecl, image: &[u8]) -> io::Result<[u8; 16]> {
+    let invalid = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
+    let SaveSize::Fixed(size) = decl.size else {
+        return Err(io::ErrorKind::Unsupported.into());
+    };
+    if image.len() as u64 != u64::from(size) {
+        let found = image.len();
+        return Err(invalid(format!(
+            "the file has {found} bytes and a card has {size}"
+        )));
+    }
+    let id = new_unit()?;
+    let files = save_files(slug, std::slice::from_ref(decl), 0, Holder::Unit(id))
+        .map_err(|error| invalid(format!("no name for the unit: {error:?}")))?;
+    let name = files.memory.ok_or(io::ErrorKind::Unsupported)?;
+    fs::create_dir_all(saves).map_err(|error| at_path(saves, error))?;
+    let path = saves.join(name);
+    atomic_replace(&path, image).map_err(|error| at_path(&path, error))?;
+    Ok(id)
 }
 
 /// 32 lower-case digits, as in the name of the file.
@@ -267,6 +294,25 @@ mod tests {
             fs::write(dir.0.join(name), []).unwrap();
         }
         assert_eq!(find(&dir.0), [1_u128.to_be_bytes(), [0xff; 16]]);
+    }
+
+    #[test]
+    fn an_import_makes_a_new_card_and_replaces_none() {
+        let dir = Scratch::new();
+        let saves = dir.0.join("saves");
+        let import = |image: &[u8]| import(&saves, "psx", &LIST[0], image);
+        let ids = [import(&[1; 4]).unwrap(), import(&[1; 4]).unwrap()];
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            let unit = Unit::new("psx", LIST, AT, 7, id, false).unwrap();
+            let path = saves.join(unit.files.memory.unwrap());
+            assert_eq!(fs::read(path).unwrap(), [1; 4]);
+        }
+        for wrong in [&[][..], &[1; 5]] {
+            let error = import(wrong).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        assert_eq!(stored(&saves, "psx", &LIST[0]).unwrap().len(), 2);
     }
 
     #[test]
