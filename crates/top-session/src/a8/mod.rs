@@ -32,6 +32,7 @@ use crate::{
 mod cheats;
 mod chips;
 mod claims;
+mod controls;
 mod debug;
 mod input;
 mod memory;
@@ -43,6 +44,10 @@ mod present;
 mod state;
 
 pub use claims::{A8Operation, A8Refusal, A8RefusalReason};
+pub use controls::{
+    A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_OPTION_BIT, A8_PADDLES, A8_SELECT_BIT,
+    A8_START_BIT, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
+};
 pub use input::A8EventError;
 pub use movie::{A8GuestEvent, A8Movie, A8MovieError, A8MoviePosition};
 pub use palette::a8_pal_colour;
@@ -931,6 +936,17 @@ impl MemoryMap for A8Session {
 }
 
 impl PortSet for A8Session {
+    fn controls(
+        &self,
+        path: top_host_api::DevicePath,
+    ) -> Option<&'static top_host_api::DeviceControls> {
+        controls::declaration(self, path)
+    }
+
+    fn device_state(&self, path: top_host_api::DevicePath) -> Option<top_host_api::DeviceInput> {
+        controls::state(self, path)
+    }
+
     fn devices(&self, port: u32) -> &[PortDevice] {
         if port < 2 { &self.staging.ports } else { &[] }
     }

@@ -38,7 +38,9 @@ use serde::{Deserialize, Serialize};
 use top_host_api::controls::{
     AXES, Axis, ControlKind, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
 };
-use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time};
+use top_host_api::{
+    DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, PortSet, Time, TrackballInput,
+};
 
 use super::{
     A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
@@ -104,6 +106,7 @@ pub enum AxisSource {
         side: Side,
     },
     Mouse(#[serde(with = "AxisName")] Axis),
+    MouseButton(u8),
     /// Two controls: towards `low` and towards `high`. One may be missing.
     Controls {
         low: Option<Control>,
@@ -125,6 +128,10 @@ pub struct AxisBinding {
     /// A stick turns the control instead of placing it.
     #[serde(default)]
     pub turn: bool,
+    /// For an absolute control that stays, a direction or mouse count moves
+    /// it in guest counts, with sensitivity as a percentage of one count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts: bool,
 }
 
 const fn dead_zone() -> u8 {
@@ -143,6 +150,7 @@ impl Default for AxisBinding {
             dead_zone: dead_zone(),
             sensitivity: sensitivity(),
             turn: false,
+            counts: false,
         }
     }
 }
@@ -410,12 +418,21 @@ const fn directions(axis: Axis) -> (Button, Button) {
     }
 }
 
+/// The first attached device with this declaration can own a shared source.
+fn first_of_kind(devices: &[Declared], device: &Declared) -> bool {
+    devices
+        .iter()
+        .find(|other| other.controls == device.controls)
+        .is_some_and(|first| first.path == device.path)
+}
+
 /// The default sources of every control, in declaration order.
 fn defaults(
     path: DevicePath,
     controls: &DeviceControls,
     keys: Option<&DeviceKeys>,
     player: u8,
+    first: bool,
 ) -> Vec<Vec<HostSource>> {
     let mut seat = Seat::new(controls, keys, player);
     let left_stick = controls
@@ -427,6 +444,12 @@ fn defaults(
         .controls
         .iter()
         .map(|control| {
+            if let Some(row) = crate::family::FAMILIES
+                .iter()
+                .find_map(|(_, family)| family.control_defaults(path, controls, control, first))
+            {
+                return row;
+            }
             let mut row = Vec::new();
             match control.hint {
                 Hint::Pad(id) => {
@@ -554,7 +577,7 @@ struct Host<'a> {
     edges: &'a BTreeSet<Control>,
     sticks: Sticks,
     triggers: Triggers,
-    mouse: [i16; 2],
+    mouse: TrackballInput,
 }
 
 impl Host<'_> {
@@ -610,12 +633,20 @@ impl Host<'_> {
                 Reading::Pull((travel * scale).clamp(-1.0, 1.0))
             }
             AxisSource::Mouse(axis) => {
-                let [x, y] = self.mouse;
+                let [x, y] = self.mouse.delta;
                 let counts = match axis {
                     Axis::X => x,
                     Axis::Y => y,
                 };
                 Reading::Motion(f64::from(counts) * scale)
+            }
+            AxisSource::MouseButton(bit) => {
+                let held =
+                    self.mouse.buttons & 1_u8.checked_shl(bit.into()).unwrap_or_default() != 0;
+                Reading::Held {
+                    end: f64::from(u8::from(held)),
+                    sensitivity,
+                }
             }
             AxisSource::Controls { low, high } => {
                 let end = |control: Option<Control>| {
@@ -647,6 +678,7 @@ struct Device {
     controls: &'static DeviceControls,
     keys: Option<&'static DeviceKeys>,
     player: u8,
+    first: bool,
     /// The sources of each control, in declaration order.
     lines: Vec<Vec<Line>>,
     /// The sample the session accepted last.
@@ -660,12 +692,13 @@ struct Device {
 }
 
 impl Device {
-    fn new(seen: &Declared, controls: &'static DeviceControls, player: u8) -> Self {
+    fn new(seen: &Declared, controls: &'static DeviceControls, player: u8, first: bool) -> Self {
         Self {
             path: seen.path,
             controls,
             keys: seen.keys,
             player,
+            first,
             lines: Vec::new(),
             accepted: None,
             held: [0.0; AXES],
@@ -682,7 +715,7 @@ impl Device {
     }
 
     fn bind(&mut self, bindings: &DeclaredBindings) {
-        let defaults = defaults(self.path, self.controls, self.keys, self.player);
+        let defaults = defaults(self.path, self.controls, self.keys, self.player, self.first);
         self.lines = self
             .controls
             .controls
@@ -765,7 +798,7 @@ impl Device {
                     let value = match rest {
                         Rest::Springs(_) => spring(lines, host, held),
                         Rest::Stays => {
-                            stay(lines, host, held);
+                            stay(lines, host, held, (f64::from(high) - f64::from(low)).abs());
                             *held
                         }
                     };
@@ -853,13 +886,39 @@ fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
 }
 
 /// A control that stays where the player leaves it.
-fn stay(lines: &mut [Line], host: &Host<'_>, place: &mut f64) {
+fn stay(lines: &mut [Line], host: &Host<'_>, place: &mut f64, range: f64) {
+    let mut counts = 0.0;
+    let mut held = [0.0_f64; 2];
     for line in lines {
+        let reading = host.read(line.source);
+        if let HostSource::Axis(binding) = line.source
+            && binding.counts
+        {
+            match binding.source {
+                AxisSource::Controls { low, high } => {
+                    let directions = if binding.invert {
+                        [high, low]
+                    } else {
+                        [low, high]
+                    };
+                    for (counts, control) in held.iter_mut().zip(directions) {
+                        if control.is_some_and(|control| host.on(control)) {
+                            *counts = counts.max(f64::from(binding.sensitivity) / 100.0);
+                        }
+                    }
+                    continue;
+                }
+                AxisSource::Mouse(_) => {
+                    counts += reading.motion(1.0, 1.0);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let (turn, invert) = match line.source {
             HostSource::Axis(binding) => (binding.turn, binding.invert),
             HostSource::Control(_) => (true, false),
         };
-        let reading = host.read(line.source);
         let to = match reading {
             Reading::Lean(value) if !turn => value,
             // Released is the low end, or the high one when inverted.
@@ -875,6 +934,11 @@ fn stay(lines: &mut [Line], host: &Host<'_>, place: &mut f64) {
             *place = to;
         }
     }
+    let [low, high] = held;
+    if low <= 0.0 || high <= 0.0 {
+        counts += high - low;
+    }
+    *place = (*place + 2.0 * counts / range).clamp(-1.0, 1.0);
 }
 
 /// The turns of a relative control in this field.
@@ -926,6 +990,7 @@ impl State {
     pub(super) fn observe(&mut self, seen: &[Declared]) {
         let players = players(seen);
         self.keys.observe(seen, &players, &self.bindings);
+        let devices = seen;
         let seen: Vec<_> = seen
             .iter()
             .zip(players)
@@ -945,13 +1010,35 @@ impl State {
                     .position(|device| device.is(seen, controls, player))
                     .map(|index| old.swap_remove(index));
                 self.devices.push(known.unwrap_or_else(|| {
-                    let mut device = Device::new(seen, controls, player);
+                    let mut device =
+                        Device::new(seen, controls, player, first_of_kind(devices, seen));
                     device.bind(&self.bindings);
                     device
                 }));
             }
         }
         for (device, (seen, ..)) in self.devices.iter_mut().zip(seen) {
+            let first = first_of_kind(devices, seen);
+            if first != device.first {
+                let old = defaults(
+                    device.path,
+                    device.controls,
+                    device.keys,
+                    device.player,
+                    device.first,
+                );
+                let new = defaults(
+                    device.path,
+                    device.controls,
+                    device.keys,
+                    device.player,
+                    first,
+                );
+                device.first = first;
+                if old != new {
+                    device.bind(&self.bindings);
+                }
+            }
             if device.stale {
                 device.recall(seen.state);
             }
@@ -975,6 +1062,7 @@ impl Input {
         field: u64,
         cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+        mut sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
     ) -> Result<(), EventError> {
         let mut edges = BTreeSet::new();
         self.provider.poll(field, &mut |change| {
@@ -988,16 +1076,22 @@ impl Input {
             edges: &edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
-            mouse: self.provider.mouse().delta,
+            mouse: self.provider.mouse(),
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {
-            // A unit with nothing but a motor takes no samples.
-            if device.controls.controls.is_empty() {
+            // A pointer travels separately, with the buttons it samples.
+            if device
+                .controls
+                .controls
+                .iter()
+                .all(|control| matches!(control.kind, ControlKind::Pointer { .. }))
+            {
                 continue;
             }
-            let input = device.sample(&host);
-            if device.accepted == Some(input) && !device.moves(&input) {
+            let mut input = device.sample(&host);
+            let changed = device.accepted != Some(input) || device.moves(&input);
+            if !sample(device.path, &mut input, changed) {
                 continue;
             }
             let sent = push(HostEvent {
@@ -1012,35 +1106,44 @@ impl Input {
             }
             result = result.and(sent);
         }
-        let points =
-            |device: &Device| {
+        let mut ports = self
+            .declared
+            .devices
+            .iter_mut()
+            .filter(|device| {
                 device.path.sockets[0] == 0
                     && device.controls.controls.iter().any(|control| {
                         matches!(control.kind, ControlKind::Pointer { index: 0, .. })
                     })
-            };
-        let mut ports: Vec<_> = self
-            .declared
-            .devices
-            .iter()
-            .filter(|device| points(device))
-            .map(|device| device.path.port)
-            .collect();
-        if ports.is_empty() && self.contact_pointer {
-            ports.push(0);
-        }
-        if !ports.is_empty() {
-            let input = self.provider.gun().unwrap_or_default();
-            for port in ports {
+            })
+            .peekable();
+        if ports.peek().is_some() {
+            let aim = self.provider.gun().unwrap_or_default();
+            for device in ports {
+                let mut input = aim;
+                for (control, lines) in device.controls.controls.iter().zip(&mut device.lines) {
+                    if matches!(control.kind, ControlKind::Pointer { index: 0, .. }) {
+                        input.buttons |= u8::from(action(lines, &host).0);
+                    }
+                }
                 result = result.and(push(HostEvent {
                     at: Some(cut),
                     kind: HostEventKind::Gun {
-                        port,
+                        port: device.path.port,
                         secondary: false,
                         input,
                     },
                 }));
             }
+        } else if self.contact_pointer {
+            result = result.and(push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 0,
+                    secondary: false,
+                    input: self.provider.gun().unwrap_or_default(),
+                },
+            }));
         }
         result
     }

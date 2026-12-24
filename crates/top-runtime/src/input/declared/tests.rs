@@ -721,7 +721,7 @@ fn a_second_pad_has_the_right_stick_and_free_keys() {
         motors: &[],
     };
     let keys = |player| -> Vec<_> {
-        defaults(PORT, &PADS, None, player)
+        defaults(PORT, &PADS, None, player, true)
             .into_iter()
             .map(|row| {
                 assert!(matches!(row[0], HostSource::Axis(_)));

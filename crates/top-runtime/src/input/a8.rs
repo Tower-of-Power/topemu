@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS host input (ADR-0039 §3).
 //!
-//! One sample per jack goes out at every field cut, shaped by what is in it:
-//! the joystick, a pair of paddles or the XG-1 light gun. Start, Select and
-//! Option come from either pad's rows, a console command or, while the
-//! captured host keyboard drives the keyboard peripheral, F4, F3 and F2. They
-//! are sent only when the machine's own level differs from the one the host
-//! asks for. A power-on holds Option or Select to choose what starts, with the
-//! release already queued; until that release the host leaves a held key
-//! alone, also in a state loaded from those fields. Reset is a press of its
-//! own.
+//! The ports and console use the declared controls latch. The detachable
+//! keyboard continues to use its serial contacts until ADR-0067 step 6.
 //!
 //! While the keyboard peripheral is attached, captured host keys become its
 //! contacts by position (see [`top_host_api::a8::keyboard`]), one change per
@@ -19,37 +12,16 @@
 
 use std::collections::BTreeSet;
 
-use top_host_api::{
-    EventError, GunInput, HostEvent, HostEventKind, ResetKind, Time, TrackballInput, a8,
-};
-use top_session::a8::ConsoleContact;
+use top_host_api::{DeviceInput, EventError, HostEvent, HostEventKind, ResetKind, Time, a8};
+use top_session::a8::{A8_OPTION_BIT, A8_SELECT_BIT, A8_START_BIT};
 
 pub use top_host_api::a8::keyboard::Position;
+pub use top_session::a8::{A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES};
 
-use super::{Button, Control, ControlChange, Input, apply_change, pad_masks};
+use super::{Control, ControlChange, Input};
 
-/// Nothing in the jack.
-pub const A8_EMPTY: u32 = 0;
-/// The digital joystick.
-pub const A8_JOYSTICK: u32 = 1;
-/// A pair of paddles.
-pub const A8_PADDLES: u32 = 2;
-/// The XG-1 light gun.
-pub const A8_LIGHT_GUN: u32 = 3;
-
-/// The gun's beam, in the units of the host's aim: colour clocks across and
-/// raster lines down the displayable picture.
-pub const A8_GUN_BEAM: [u16; 2] = [188, 240];
-/// The colour clock and raster line of the aim's origin.
-const GUN_ORIGIN: [u16; 2] = [34, 8];
-
-/// How long a momentary switch stays down when a command presses it, so that a
-/// game that polls once per field cannot miss it.
+/// How long a momentary switch stays down when a command presses it.
 const TAP_FIELDS: u8 = 4;
-const PADDLE_CENTRE: i32 = 128;
-const PADDLE_MAX: i32 = 255;
-/// Knob travel per field while a direction key is held: about 0.75 s end to end.
-const PADDLE_KEY_STEP: i32 = 6;
 
 // USB HID keyboard usages with a meaning of their own.
 const F2: u16 = 0x3b;
@@ -66,8 +38,10 @@ const ARROWS: [u16; 4] = [0x4f, 0x50, 0x51, 0x52];
 pub struct Observed {
     /// The keyboard peripheral is attached.
     pub keyboard: bool,
-    /// Start, Select and Option.
-    pub console: [ConsoleContact; 3],
+    /// The console contacts closed at this cut.
+    pub console: u32,
+    /// The contacts that the machine's queued release owns.
+    pub boot: u32,
 }
 
 /// A momentary console key.
@@ -78,33 +52,30 @@ pub(super) enum Tap {
     Option,
 }
 
-const CONSOLE: [a8::ConsoleKey; 3] = [
-    a8::ConsoleKey::Start,
-    a8::ConsoleKey::Select,
-    a8::ConsoleKey::Option,
-];
+const CONSOLE: [(u16, u8); 3] = [(F4, A8_START_BIT), (F3, A8_SELECT_BIT), (F2, A8_OPTION_BIT)];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct State {
     observed: Option<Observed>,
     /// Fields left for a key pressed by a command.
     taps: [u8; 3],
     /// Host keys the captured keyboard holds.
     typed: BTreeSet<u16>,
-    /// The pad's Reset at the last sample.
-    reset: bool,
-    paddles: [[i32; 2]; 2],
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            observed: None,
-            taps: [0; 3],
-            typed: BTreeSet::new(),
-            reset: false,
-            paddles: [[PADDLE_CENTRE; 2]; 2],
-        }
+#[derive(Clone, Copy)]
+pub(super) struct ConsoleSample {
+    observed: Observed,
+    held: u32,
+}
+
+impl ConsoleSample {
+    pub(super) fn sample(self, input: &mut DeviceInput) -> bool {
+        let Observed { console, boot, .. } = self.observed;
+        // The machine owns these contacts until the queued release. On the
+        // next field, compare with the new level so a player can hold it again.
+        input.actions = ((input.actions | self.held) & !boot) | (console & boot);
+        input.actions != console
     }
 }
 
@@ -235,58 +206,30 @@ pub const fn event(at: Option<Time>, input: a8::Input) -> HostEvent {
     }
 }
 
-/// The board's gun report: the aim moved into the beam's coordinates, and the
-/// trigger from the mouse's primary button or the pad's fire.
-fn gun_report(port: u8, aim: Option<GunInput>, fire: bool) -> a8::LightGunInput {
-    let sample = aim.unwrap_or_default();
-    let offscreen = aim.is_none() || sample.offscreen;
-    let place = |value: u16, axis: usize| {
-        let inside = value.min(A8_GUN_BEAM[axis] - 1) + GUN_ORIGIN[axis];
-        u8::try_from(inside).unwrap_or(u8::MAX)
-    };
-    a8::LightGunInput {
-        port,
-        x: place(sample.x, 0),
-        y: place(sample.y, 1),
-        offscreen,
-        trigger: fire || sample.buttons & 1 != 0,
-    }
-}
-
 impl Input {
-    /// The peripheral as the machine has it at the cut about to be sampled.
+    /// The peripheral and console contacts at the cut about to be sampled.
     pub(crate) fn observe_a8(&mut self, observed: Option<Observed>) {
         self.a8.observed = observed;
     }
 
-    #[allow(clippy::too_many_lines)] // Keyboard, console and one sample per jack, in cut order.
-    pub(super) fn latch_a8(
+    pub(super) fn sample_a8_keyboard(
         &mut self,
-        field: u64,
         cut: Time,
-        devices: [Option<u32>; 2],
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
-    ) -> Result<(), EventError> {
-        self.provider.poll(field, &mut |change| {
-            apply_change(&mut self.pressed, change);
-        });
-        let masks = pad_masks(&self.bindings, &self.pressed, false);
-        let mouse = self.provider.mouse();
-        let gun = self.provider.gun();
-        let mut event = |kind| {
-            push(HostEvent {
-                at: Some(cut),
-                kind,
-            })
+    ) -> Result<Option<ConsoleSample>, EventError> {
+        let Some(observed) = self.a8.observed else {
+            return Ok(None);
         };
-
-        if self.a8.observed.is_some_and(|seen| seen.keyboard) {
+        if observed.keyboard {
             let mut changes = Vec::new();
             self.provider
                 .keyboard(1, &mut |change| changes.push(change));
             for change in changes {
                 for kind in self.a8.type_key(change) {
-                    event(kind)?;
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind,
+                    })?;
                 }
             }
         } else {
@@ -294,96 +237,96 @@ impl Input {
             self.a8.typed.clear();
         }
 
-        // Either pad works the console.
-        let held = |button: Button| masks.iter().any(|mask| mask & (1 << button as u8) != 0);
-        let reset = held(Button::R);
-        if reset && !self.a8.reset {
-            event(HostEventKind::Reset(ResetKind::Soft))?;
+        let mut held = 0;
+        for ((key, bit), fields) in CONSOLE.into_iter().zip(&mut self.a8.taps) {
+            held |= u32::from(self.a8.typed.contains(&key) || *fields > 0) << bit;
+            *fields = fields.saturating_sub(1);
         }
-        self.a8.reset = reset;
-        let taps = self.a8.taps;
-        let typed = |usage| self.a8.typed.contains(&usage);
-        let want = [
-            held(Button::Start) || typed(F4) || taps[Tap::Start as usize] > 0,
-            held(Button::Select) || typed(F3) || taps[Tap::Select as usize] > 0,
-            held(Button::X) || typed(F2) || taps[Tap::Option as usize] > 0,
-        ];
-        self.a8.taps = taps.map(|left| left.saturating_sub(1));
-        let contacts = self.a8.observed.unwrap_or_default().console;
-        for (index, key) in CONSOLE.into_iter().enumerate() {
-            let seen = contacts[index];
-            if want[index] != seen.pressed && (want[index] || !seen.releasing) {
-                event(HostEventKind::Atari8Bit(a8::Input::Console {
-                    key,
-                    pressed: want[index],
-                }))?;
-            }
-        }
-
-        // The mouse turns the first pair of paddles.
-        let pointer = devices
-            .iter()
-            .position(|&device| device == Some(A8_PADDLES));
-        for (port, device) in devices.into_iter().enumerate() {
-            let Some(device) = device else { continue };
-            let jack = u8::try_from(port).expect("two jacks");
-            let mask = masks[port];
-            let bit = |button: Button| mask & (1 << button as u8) != 0;
-            let input = match device {
-                A8_JOYSTICK => a8::Input::Joystick(a8::JoystickInput {
-                    port: jack,
-                    up: bit(Button::Up),
-                    down: bit(Button::Down),
-                    left: bit(Button::Left),
-                    right: bit(Button::Right),
-                    trigger: bit(Button::B),
-                }),
-                A8_PADDLES => {
-                    let mouse = if pointer == Some(port) {
-                        mouse
-                    } else {
-                        TrackballInput::default()
-                    };
-                    let knobs = &mut self.a8.paddles[port];
-                    let turn = |negative: Button, positive: Button| {
-                        i32::from(bit(positive)) - i32::from(bit(negative))
-                    };
-                    // Clockwise, to the right, lowers the POT count.
-                    knobs[0] -= PADDLE_KEY_STEP * turn(Button::Left, Button::Right)
-                        + i32::from(mouse.delta[0]);
-                    knobs[1] -= PADDLE_KEY_STEP * turn(Button::Up, Button::Down)
-                        + i32::from(mouse.delta[1]);
-                    for knob in knobs.iter_mut() {
-                        *knob = (*knob).clamp(0, PADDLE_MAX);
-                    }
-                    a8::Input::Paddles(a8::PaddleInput {
-                        port: jack,
-                        positions: knobs.map(|knob| u8::try_from(knob).unwrap_or(u8::MAX)),
-                        buttons: [
-                            bit(Button::B) || mouse.buttons & 1 != 0,
-                            bit(Button::A) || mouse.buttons & 2 != 0,
-                        ],
-                    })
-                }
-                A8_LIGHT_GUN => a8::Input::LightGun(gun_report(jack, gun, bit(Button::B))),
-                _ => continue,
-            };
-            event(HostEventKind::Atari8Bit(input))?;
-        }
-        Ok(())
+        Ok(Some(ConsoleSample { observed, held }))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::input::{Binding, InputProvider, Layout, Port};
+    use std::num::NonZeroU64;
+
+    use top_core::a8::{Boot, ControllerKind, RomImages};
+    use top_host_api::{
+        AudioSink, CoreSession, DevicePath, Effect, EffectSink, ExecutionPhase, FrameOutputs,
+        GunInput, PcmBatch, PortSet as _, RunControl, RunOutcome, StateContext, TrackballInput,
+        VideoOut,
+    };
+    use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Session};
+
+    use crate::{
+        RuntimeSession,
+        input::{Button, DeclaredBindings, InputProvider, declared_devices, option_key},
+    };
+
+    pub(crate) fn session(ports: [ControllerKind; 2], boot: Option<Boot>) -> A8Session {
+        let mut setup = A8Boot {
+            ports,
+            ..A8Boot::default()
+        };
+        if let Some(boot) = boot {
+            setup.config.boot = boot;
+        }
+        let mut os = vec![0; 0x4000];
+        os[..3].copy_from_slice(&[0x4c, 0x00, 0xc0]);
+        os[0x3ffa..].copy_from_slice(&[0x00, 0xc0, 0x00, 0xc0, 0x00, 0xc0]);
+        A8Session::boot(
+            setup,
+            RomImages {
+                os: Some(os.into()),
+                basic: Some(vec![0; 0x2000].into()),
+                game: Some(vec![0; 0x2000].into()),
+                ..RomImages::default()
+            },
+            A8FirmwareOrigin::Test,
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    struct Discard;
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+    fn advance(session: &mut A8Session) {
+        let mut outputs = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        };
+        assert_eq!(
+            session
+                .run_unpaced_frame(
+                    RunControl {
+                        video: false,
+                        audio: false,
+                        audio_never_needed: false,
+                        phase: ExecutionPhase::Retained,
+                    },
+                    &mut outputs
+                )
+                .unwrap(),
+            RunOutcome::FrameDone,
+        );
+    }
 
     /// Holds pad keys down and types a script, one change per field.
     #[derive(Default)]
     struct Host {
         held: Vec<u16>,
+        pad: Vec<(u8, Button)>,
         typed: std::collections::VecDeque<(u16, bool)>,
+        mouse: TrackballInput,
+        aim: Option<GunInput>,
     }
 
     impl InputProvider for Host {
@@ -391,6 +334,12 @@ mod tests {
             for &key in &self.held {
                 change(ControlChange {
                     control: Control::Key(key),
+                    pressed: true,
+                });
+            }
+            for &(slot, button) in &self.pad {
+                change(ControlChange {
+                    control: Control::Gamepad(slot, button),
                     pressed: true,
                 });
             }
@@ -406,21 +355,38 @@ mod tests {
                 }
             }
         }
+
+        fn mouse(&mut self) -> TrackballInput {
+            self.mouse
+        }
+
+        fn gun(&mut self) -> Option<GunInput> {
+            self.aim
+        }
     }
 
-    fn sample(input: &mut Input, field: u64, devices: [Option<u32>; 2]) -> Vec<HostEventKind> {
+    fn sample(input: &mut Input, session: &mut A8Session, field: u64) -> Vec<HostEventKind> {
+        input.observe_a8(RuntimeSession::a8_observed(session));
+        input.observe_declared(&declared_devices(session));
+        let devices = [session.device(0), session.device(1)];
         let mut events = Vec::new();
         input
-            .latch(field, Time::md(field), devices, |event| {
-                events.push(event.kind);
-                Ok(())
+            .latch(field, session.cut(), devices, |event| {
+                events.push(event.kind.clone());
+                session.push_event(event)
             })
             .unwrap();
         events
     }
 
-    fn console(key: a8::ConsoleKey, pressed: bool) -> HostEventKind {
-        HostEventKind::Atari8Bit(a8::Input::Console { key, pressed })
+    fn console(actions: u32) -> HostEventKind {
+        HostEventKind::Device {
+            path: DevicePath::CONSOLE,
+            input: DeviceInput {
+                actions,
+                ..DeviceInput::default()
+            },
+        }
     }
 
     fn contact(position: Position, pressed: bool) -> HostEventKind {
@@ -429,98 +395,102 @@ mod tests {
 
     #[test]
     fn the_console_keys_are_reported_only_when_they_change() {
-        let bindings = vec![Binding::new(Control::Key(0x28), Port::One, Button::Start)];
+        let mut session = session([ControllerKind::Empty; 2], Some(Boot::Game));
+        let open = session.save_bytes(StateContext::File).unwrap();
         let host = Host {
             held: vec![0x28],
             ..Host::default()
         };
-        let mut input = Input::for_layout(host, bindings, Layout::Atari8Bit);
-        let see = |input: &mut Input, console| {
-            input.observe_a8(Some(Observed {
-                console,
-                ..Observed::default()
-            }));
-        };
-        let open = ConsoleContact::default();
-        let closed = ConsoleContact {
-            pressed: true,
-            releasing: false,
-        };
+        let mut input = Input::new(host, Vec::new());
         assert_eq!(
-            sample(&mut input, 1, [None; 2]),
-            [console(a8::ConsoleKey::Start, true)]
+            sample(&mut input, &mut session, 1),
+            [console(1 << A8_START_BIT)]
         );
-        see(&mut input, [closed, open, open]);
-        assert!(sample(&mut input, 2, [None; 2]).is_empty());
-        // A loaded state may hold a key that nobody holds now, and may lack
-        // the one that is held.
+        assert!(sample(&mut input, &mut session, 2).is_empty());
+
+        // Restore a state with Option held in place of Start.
+        session.load_bytes(StateContext::File, &open).unwrap();
+        session
+            .push_event(HostEvent {
+                at: None,
+                kind: console(1 << A8_OPTION_BIT),
+            })
+            .unwrap();
+        let option = session.save_bytes(StateContext::File).unwrap();
+        session.load_bytes(StateContext::File, &option).unwrap();
         input.loaded();
-        see(&mut input, [open, open, closed]);
         assert_eq!(
-            sample(&mut input, 3, [None; 2]),
-            [
-                console(a8::ConsoleKey::Start, true),
-                console(a8::ConsoleKey::Option, false),
-            ]
+            sample(&mut input, &mut session, 3),
+            [console(1 << A8_START_BIT)]
+        );
+        assert_eq!(
+            session.device_state(DevicePath::CONSOLE).unwrap().actions,
+            1 << A8_START_BIT
         );
     }
 
     #[test]
     fn a_power_on_releases_its_own_key_and_a_player_can_keep_it() {
-        let booting = [
-            ConsoleContact::default(),
-            ConsoleContact::default(),
-            ConsoleContact {
-                pressed: true,
-                releasing: true,
-            },
-        ];
-        let observed = |console| {
-            Some(Observed {
-                console,
-                ..Observed::default()
-            })
-        };
-        // Nobody holds Option: the queued release stands, after a load too.
-        let mut idle = Input::for_layout(Host::default(), Vec::new(), Layout::Atari8Bit);
-        idle.observe_a8(observed(booting));
-        assert!(sample(&mut idle, 1, [None; 2]).is_empty());
-        idle.loaded();
-        assert!(sample(&mut idle, 2, [None; 2]).is_empty());
-        // The player holds it: it goes down again after that release.
-        let host = Host {
-            held: vec![0x1b],
-            ..Host::default()
-        };
-        let bindings = vec![Binding::new(Control::Key(0x1b), Port::One, Button::X)];
-        let mut held = Input::for_layout(host, bindings, Layout::Atari8Bit);
-        held.observe_a8(observed(booting));
-        assert!(sample(&mut held, 1, [None; 2]).is_empty());
-        held.observe_a8(observed([ConsoleContact::default(); 3]));
-        assert_eq!(
-            sample(&mut held, 2, [None; 2]),
-            [console(a8::ConsoleKey::Option, true)]
-        );
+        for (boot, key, bit, usage) in [
+            (Boot::BasicOff, a8::ConsoleKey::Option, A8_OPTION_BIT, 0x12),
+            (Boot::Basic, a8::ConsoleKey::Select, A8_SELECT_BIT, 0x15),
+        ] {
+            let mut session = session([ControllerKind::Empty; 2], Some(boot));
+            assert_eq!(
+                session.device_state(DevicePath::CONSOLE).unwrap().actions,
+                1 << bit
+            );
+            session
+                .push_event(event(
+                    Some(Time::md(8)),
+                    a8::Input::Console {
+                        key,
+                        pressed: false,
+                    },
+                ))
+                .unwrap();
+            let booting = session.save_bytes(StateContext::File).unwrap();
+
+            let mut idle = Input::new(Host::default(), Vec::new());
+            assert!(sample(&mut idle, &mut session, 1).is_empty());
+            session.load_bytes(StateContext::File, &booting).unwrap();
+            idle.loaded();
+            assert!(sample(&mut idle, &mut session, 2).is_empty());
+
+            let host = Host {
+                held: vec![usage],
+                ..Host::default()
+            };
+            let mut held = Input::new(host, Vec::new());
+            assert!(sample(&mut held, &mut session, 1).is_empty());
+            advance(&mut session);
+            assert_eq!(
+                session.device_state(DevicePath::CONSOLE).unwrap().actions,
+                0
+            );
+            assert_eq!(sample(&mut held, &mut session, 2), [console(1 << bit)]);
+        }
     }
 
     #[test]
     fn a_captured_key_reaches_only_an_attached_keyboard() {
-        let host = || Host {
+        let mut session = session([ControllerKind::Empty; 2], Some(Boot::Game));
+        let host = Host {
             typed: [(0x04, true), (0x04, false)].into(),
             ..Host::default()
         };
-        let mut input = Input::for_layout(host(), Vec::new(), Layout::Atari8Bit);
-        assert!(sample(&mut input, 1, [None; 2]).is_empty());
-        input.observe_a8(Some(Observed {
-            keyboard: true,
-            ..Observed::default()
-        }));
+        let mut input = Input::new(host, Vec::new());
+        assert!(sample(&mut input, &mut session, 1).is_empty());
+        session
+            .push_event(event(None, a8::Input::KeyboardConnected(true)))
+            .unwrap();
+        advance(&mut session);
         assert_eq!(
-            sample(&mut input, 2, [None; 2]),
+            sample(&mut input, &mut session, 2),
             [contact(Position::HomeRow(0), true)]
         );
         assert_eq!(
-            sample(&mut input, 3, [None; 2]),
+            sample(&mut input, &mut session, 3),
             [contact(Position::HomeRow(0), false)]
         );
     }
@@ -568,50 +538,90 @@ mod tests {
 
     #[test]
     fn each_jack_reports_the_device_in_it() {
-        let bindings = vec![
-            Binding::new(Control::Key(0x04), Port::One, Button::B),
-            Binding::new(Control::Key(0x4f), Port::Two, Button::Right),
-        ];
+        let mut session = session(
+            [ControllerKind::Joystick, ControllerKind::Paddles],
+            Some(Boot::Game),
+        );
         let host = Host {
             held: vec![0x04, 0x4f],
             ..Host::default()
         };
-        let mut input = Input::for_layout(host, bindings, Layout::Atari8Bit);
-        let events = sample(&mut input, 1, [Some(A8_JOYSTICK), Some(A8_PADDLES)]);
+        let mut input = Input::new(host, Vec::new());
+        let mut bindings = DeclaredBindings::default();
+        assert!(bindings.read(
+            &option_key(DevicePath::port(1), "a8-paddles", "first-knob"),
+            r#"{"source":{"Controls":{"low":null,"high":{"Key":79}}},"sensitivity":600,"counts":true}"#,
+        ));
+        input.declared.bind(&bindings);
+        assert_eq!(sample(&mut input, &mut session, 1).len(), 2);
         assert_eq!(
-            events,
-            [
-                HostEventKind::Atari8Bit(a8::Input::Joystick(a8::JoystickInput {
-                    port: 0,
-                    up: false,
-                    down: false,
-                    left: false,
-                    right: false,
-                    trigger: true,
-                })),
-                HostEventKind::Atari8Bit(a8::Input::Paddles(a8::PaddleInput {
-                    port: 1,
-                    positions: [122, 128],
-                    buttons: [false; 2],
-                })),
-            ]
+            session.device_state(DevicePath::port(0)).unwrap().actions,
+            1
         );
-        assert!(sample(&mut input, 2, [Some(A8_EMPTY), None]).is_empty());
+        let paddles = session.device_state(DevicePath::port(1)).unwrap();
+        assert_eq!(paddles.axes[..2], [122, 128]);
+        assert_eq!(paddles.actions, 0);
+
+        session.set_device(0, A8_EMPTY).unwrap();
+        session.set_device(1, A8_EMPTY).unwrap();
+        advance(&mut session);
+        assert!(sample(&mut input, &mut session, 2).is_empty());
     }
 
     #[test]
-    fn the_gun_aim_lands_inside_the_beam() {
-        let aim = GunInput {
-            x: 0,
-            y: 500,
-            offscreen: false,
-            buttons: 1,
+    fn the_mouse_turns_only_the_first_pair_of_paddles() {
+        let mut session = session([ControllerKind::Paddles; 2], Some(Boot::Game));
+        let host = Host {
+            held: vec![0x4f],
+            pad: vec![(0, Button::Right)],
+            mouse: TrackballInput {
+                delta: [5, -2],
+                buttons: 3,
+            },
+            ..Host::default()
         };
-        let report = gun_report(1, Some(aim), false);
-        assert_eq!(
-            (report.x, report.y, report.offscreen, report.trigger),
-            (34, 247, false, true)
+        let mut input = Input::new(host, Vec::new());
+        sample(&mut input, &mut session, 1);
+        let first = session.device_state(DevicePath::port(0)).unwrap();
+        assert_eq!(first.axes[..2], [117, 130]);
+        assert_eq!(first.actions, 0x101);
+        let second = session.device_state(DevicePath::port(1)).unwrap();
+        assert_eq!(second.axes[..2], [128, 128]);
+        assert_eq!(second.actions, 0);
+
+        session.set_device(0, A8_EMPTY).unwrap();
+        advance(&mut session);
+        sample(&mut input, &mut session, 2);
+        let second = session.device_state(DevicePath::port(1)).unwrap();
+        assert_eq!(second.axes[..2], [123, 130]);
+        assert_eq!(second.actions, first.actions);
+    }
+
+    #[test]
+    fn the_gun_sends_the_pad_trigger_with_the_aim() {
+        let mut session = session(
+            [ControllerKind::Empty, ControllerKind::LightGun],
+            Some(Boot::Game),
         );
-        assert!(gun_report(0, None, false).offscreen);
+        let aim = GunInput {
+            x: 25,
+            y: 30,
+            offscreen: false,
+            buttons: 0,
+        };
+        let host = Host {
+            held: vec![0x11],
+            aim: Some(aim),
+            ..Host::default()
+        };
+        let mut input = Input::new(host, Vec::new());
+        assert_eq!(
+            sample(&mut input, &mut session, 1),
+            [HostEventKind::Gun {
+                port: 1,
+                secondary: false,
+                input: GunInput { buttons: 1, ..aim },
+            }]
+        );
     }
 }

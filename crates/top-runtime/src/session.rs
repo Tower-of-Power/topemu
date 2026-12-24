@@ -2366,7 +2366,10 @@ impl RuntimeSession for top_session::A8Session {
     fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         Some(crate::input::A8Observed {
             keyboard: self.keyboard_connected(),
-            console: self.console_contacts(),
+            console: top_host_api::PortSet::device_state(self, top_host_api::DevicePath::CONSOLE)
+                .unwrap_or_default()
+                .actions,
+            boot: self.boot_console_actions(),
         })
     }
 

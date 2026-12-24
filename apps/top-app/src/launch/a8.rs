@@ -179,8 +179,13 @@ pub(crate) fn port_device(value: Option<&str>) -> u32 {
     }
 }
 
-pub(crate) fn ports(config: &Config, key: &str) -> [u32; 2] {
-    PORT_KEYS.map(|port| port_device(option(config, key, port)))
+pub(crate) fn ports(config: &Config, game: Option<&str>) -> [u32; 2] {
+    PORT_KEYS.map(|port| {
+        let value = game
+            .and_then(|key| option(config, key, port))
+            .or_else(|| config.options.get(port).map(String::as_str));
+        port_device(value)
+    })
 }
 
 /// Whether the keyboard is attached. Left on Automatic, only BASIC gets one.
@@ -195,7 +200,7 @@ pub(crate) fn keyboard(config: &Config, key: &str) -> bool {
 fn setup(config: &Config, key: &str, start: Start) -> Setup {
     Setup {
         pal: option(config, key, VIDEO_KEY) == Some("pal"),
-        ports: ports(config, key),
+        ports: ports(config, Some(key)),
         keyboard: keyboard(config, key),
         start,
     }

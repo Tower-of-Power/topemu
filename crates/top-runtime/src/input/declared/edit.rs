@@ -18,7 +18,7 @@
 
 use super::{
     Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeviceControls,
-    DevicePath, HostSource, Rest, Side, Sticks, Triggers, defaults, players,
+    DevicePath, HostSource, Rest, Side, Sticks, Triggers, defaults, first_of_kind, players,
 };
 use crate::family::DeviceDecl;
 use top_host_api::controls::ControlSpec;
@@ -122,7 +122,15 @@ pub fn default_sources(
         .iter()
         .zip(players(&devices))
         .find(|(device, _)| device.path == path)
-        .and_then(|(device, player)| Some(defaults(path, device.controls?, device.keys, player)))
+        .and_then(|(device, player)| {
+            Some(defaults(
+                path,
+                device.controls?,
+                device.keys,
+                player,
+                first_of_kind(&devices, device),
+            ))
+        })
         .unwrap_or_default()
 }
 
@@ -141,7 +149,7 @@ pub fn moves(sources: &[HostSource], way: Way) -> Vec<HostMove> {
             };
             let positive = high != binding.invert;
             match binding.source {
-                AxisSource::None => None,
+                AxisSource::None | AxisSource::MouseButton(_) => None,
                 AxisSource::Stick { slot, stick, axis } => Some(HostMove::Stick {
                     slot,
                     stick,
@@ -191,7 +199,10 @@ pub fn clear(row: &mut Vec<HostSource>, way: Way) {
         HostSource::Axis(binding) => match binding.source {
             AxisSource::Controls { .. } => true,
             AxisSource::Trigger { .. } => (way == Way::High) == binding.invert,
-            AxisSource::None | AxisSource::Stick { .. } | AxisSource::Mouse(_) => false,
+            AxisSource::None
+            | AxisSource::Stick { .. }
+            | AxisSource::Mouse(_)
+            | AxisSource::MouseButton(_) => false,
         },
         HostSource::Control(_) => true,
     });
@@ -313,7 +324,7 @@ impl HostSource {
                 AxisSource::Controls { low, high } => {
                     low.and_then(of).or_else(|| high.and_then(of))
                 }
-                AxisSource::None | AxisSource::Mouse(_) => None,
+                AxisSource::None | AxisSource::Mouse(_) | AxisSource::MouseButton(_) => None,
             },
         }
     }
@@ -338,7 +349,7 @@ impl HostSource {
                 AxisSource::Controls { low, high } => {
                     [low, high].into_iter().flatten().for_each(one);
                 }
-                AxisSource::None | AxisSource::Mouse(_) => {}
+                AxisSource::None | AxisSource::Mouse(_) | AxisSource::MouseButton(_) => {}
             },
         }
     }

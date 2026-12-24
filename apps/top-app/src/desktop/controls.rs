@@ -290,13 +290,12 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
-        top_content::Family::Atari8Bit => Layout::Atari8Bit,
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the last two declare their ports, so their pages and bindings
-        // do not come from a layout.
+        // The families with declared ports use this fallback outside the mapping page.
         top_content::Family::Gamecom
+        | top_content::Family::Atari8Bit
         | top_content::Family::Intellivision
         | top_content::Family::VirtualBoy => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
@@ -1218,12 +1217,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| top_session::A2600_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
-            } else if layout == Layout::Atari8Bit {
-                crate::launch::a8::option_schema()
-                    .1
-                    .into_iter()
-                    .filter(|option| crate::launch::a8::PORT_KEYS.contains(&option.key.as_str()))
-                    .collect()
             } else if layout == Layout::Atari7800 {
                 top_runtime::launch::a7800::a7800_option_schema()
                     .1
@@ -1356,9 +1349,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // A 7800 jack keeps its rows for every controller it can
                     // hold; only an empty jack and a save device have nothing
                     // to bind.
-                    if layout == Layout::Atari8Bit {
-                        device == "empty"
-                    } else if layout == Layout::Atari7800 {
+                    if layout == Layout::Atari7800 {
                         device == "none" || (port == 1 && device == "atarivox")
                     } else {
                         !matches!(device, "3" | "pad")
@@ -1842,7 +1833,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.bindings_changed();
                 }
             }
-            (BindingEdit::ResetGame, Some(game)) => self.reset_game_input(&game, layout),
+            (BindingEdit::ResetGame, Some(game)) => {
+                if layout != Layout::Libretro
+                    && self.game_family(&game) == Some(top_content::Family::Atari8Bit)
+                {
+                    self.reset_a8_controls(&game);
+                } else {
+                    self.reset_game_input(&game, layout);
+                }
+            }
             _ => {}
         }
     }
@@ -1949,7 +1948,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | Layout::Nes
                     | Layout::PcFx
                     | Layout::Jaguar
-                    | Layout::Atari8Bit
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1960,7 +1958,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     Layout::PcFx => &crate::launch::pcfx::PORTS,
                     Layout::Jaguar => &crate::launch::jag::PORTS,
-                    Layout::Atari8Bit => &crate::launch::a8::PORT_KEYS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1976,20 +1973,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.bindings_changed();
             if layout == Layout::PcFx {
                 let devices = crate::launch::pcfx::ports(&self.config.settings, game);
-                if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
-                    for (port, device) in [0, 1].into_iter().zip(devices) {
-                        if let Err(error) = running
-                            .core
-                            .send(top_runtime::Command::SetPortDevice { port, device })
-                        {
-                            self.report(error);
-                            break;
-                        }
-                    }
-                }
-            }
-            if layout == Layout::Atari8Bit {
-                let devices = crate::launch::a8::ports(&self.config.settings, game);
                 if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
                     for (port, device) in [0, 1].into_iter().zip(devices) {
                         if let Err(error) = running

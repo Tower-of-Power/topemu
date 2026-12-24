@@ -55,13 +55,16 @@ impl A8GuestEvent {
         let mut bytes = self.wire.as_slice();
         let event = wire::decode_event(&mut bytes).map_err(|_| A8MovieError::Invalid)?;
         if !bytes.is_empty()
-            || !matches!(
-                event.kind,
-                HostEventKind::Atari8Bit(_) | HostEventKind::Reset(_)
-            )
             || !event
                 .at
                 .is_some_and(|at| at.domain == Time::md(0).domain && at.edge >= self.accepted.tick)
+        {
+            return Err(A8MovieError::Invalid);
+        }
+        if matches!(
+            event.kind,
+            HostEventKind::Device { .. } | HostEventKind::Gun { .. }
+        ) && event.at != Some(Time::md(self.accepted.tick))
         {
             return Err(A8MovieError::Invalid);
         }

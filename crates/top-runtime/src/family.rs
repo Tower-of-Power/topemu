@@ -20,16 +20,19 @@ use std::{collections::BTreeSet, ptr};
 use top_content::Family;
 use top_host_api::{
     DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl,
+    controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::save_names;
+use crate::{input::HostSource, save_names};
 
+mod a8;
 mod intv;
 mod vb;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Intellivision, &intv::Intellivision),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
@@ -37,6 +40,17 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
     fn ports(&self) -> &'static [PortDecl];
+
+    /// Defaults that a family preserves from its earlier desktop controls.
+    fn control_defaults(
+        &self,
+        _path: DevicePath,
+        _device: &DeviceControls,
+        _control: &ControlSpec,
+        _first_of_kind: bool,
+    ) -> Option<Vec<HostSource>> {
+        None
+    }
 
     /// Every save medium that its machines can have, one row for each physical
     /// part. A start answers which of them it has. The first of several rows

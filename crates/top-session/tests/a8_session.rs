@@ -9,10 +9,11 @@ use top_core::{
 };
 use top_host_api::{
     A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget, CoreSession,
-    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, GtiaRenderOptions, HostEvent,
-    HostEventKind, LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions,
-    RuleSelector, RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError,
-    StepUnit, StopDetail, StopReason, Time, VideoOut, WriterOrigin, a8,
+    DebugError, DeviceInput, DevicePath, Effect, EffectSink, EventError, ExecutionPhase,
+    FrameOutputs, GtiaRenderOptions, GunInput, HostEvent, HostEventKind, LastWriter, PcmBatch,
+    PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions, RuleSelector, RuleTrigger, RunControl,
+    RunOutcome, SourceId, StateContext, StateError, StepUnit, StopDetail, StopReason, Time,
+    VideoOut, WriterOrigin, a8,
 };
 use top_session::{
     FrameDigests, IntegrityClaim,
@@ -519,6 +520,79 @@ fn rejected_batch_leaves_both_queues_intact_and_attach_precedes_levels() {
         assert_eq!(entry.batch, 0);
         assert_eq!(entry.accepted.tick, 0);
     }
+}
+
+#[test]
+fn declared_levels_act_at_the_cut_and_play_back_with_the_pointer() {
+    let boot = A8Boot {
+        ports: [ControllerKind::Joystick, ControllerKind::LightGun],
+        ..config(VideoStandard::Ntsc)
+    };
+    let start = || build(boot, A8FirmwareOrigin::Test, 0, Some(0x40), false);
+    let mut machine = start();
+    let path = DevicePath::port(0);
+    let stick = DeviceInput {
+        actions: 1,
+        ..DeviceInput::default()
+    };
+    let device = |at, input| HostEvent {
+        at,
+        kind: HostEventKind::Device { path, input },
+    };
+    let before = machine.device_state(path);
+    machine.begin_movie().unwrap();
+    assert_eq!(
+        machine.push_event(device(Some(Time::md(1)), stick)),
+        Err(EventError::Refused),
+    );
+    let invalid = DeviceInput {
+        actions: 1 << 31,
+        ..stick
+    };
+    assert_eq!(
+        machine.push_event(device(None, invalid)),
+        Err(EventError::Refused)
+    );
+    assert_eq!(
+        machine.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad {
+                port: 0,
+                buttons: 1
+            }
+        }),
+        Err(EventError::Unsupported),
+    );
+    assert_eq!(machine.device_state(path), before);
+    machine.push_event(device(None, stick)).unwrap();
+    assert_eq!(machine.device_state(path), Some(stick));
+    machine
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Gun {
+                port: 1,
+                secondary: false,
+                input: GunInput {
+                    x: 94,
+                    y: 120,
+                    offscreen: false,
+                    buttons: 1,
+                },
+            },
+        })
+        .unwrap();
+    frame(&mut machine);
+
+    let movie = machine.finish_movie().unwrap().unwrap();
+    assert_eq!(movie.events.len(), 2);
+    let mut replay = start();
+    replay.start_movie(movie, false).unwrap();
+    frame(&mut replay);
+    assert!(replay.movie_finished());
+    assert_eq!(
+        replay.save_bytes(FILE).unwrap(),
+        machine.save_bytes(FILE).unwrap()
+    );
 }
 
 fn aim(tick: u64, x: u8, y: u8) -> HostEvent {
