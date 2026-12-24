@@ -66,7 +66,7 @@
 //!
 //! # Known unknowns
 //!
-//! No `U-NNNN` number is assigned yet (the entries are owed):
+//! `U-0556` to `U-0561`, in this order:
 //!
 //! - which axis each level of the select bit chooses (quirk 2);
 //! - the conversion time, and whether a select write restarts it (quirk 5);
