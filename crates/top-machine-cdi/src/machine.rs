@@ -16,7 +16,7 @@ use top_core::{
 use top_m48t08::SIZE as BATTERY_BYTES;
 use top_m68000::{Config as CpuConfig, Cpu, Profile, Registers, Scalars as CpuScalars};
 use top_state::{MachineIdentity, Slot, StateError, Stateful, Synced};
-use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time};
+use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time, civil::CivilTime};
 
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
@@ -35,9 +35,12 @@ pub struct Launch<'a> {
     pub system_rom: Option<Arc<[u8]>>,
     /// Contents of the battery RAM. A new one is clear.
     pub battery: Option<&'a [u8; BATTERY_BYTES]>,
-    /// Date and time at tick zero. Without one, the calendar goes on from
-    /// what the battery RAM holds.
-    pub date: Option<top_m48t08::Time>,
+    /// Date and time at tick zero, for a clock that does not go on from the
+    /// battery RAM (ADR-0069 §3).
+    pub now: CivilTime,
+    /// Seconds that the clock of `battery` ran since it was saved. With
+    /// `None` it takes `now` instead. Means nothing without `battery`.
+    pub away: Option<u64>,
     /// The sockets that have a pointing device.
     pub pointers: [bool; 2],
 }
@@ -121,11 +124,20 @@ where
     pub fn new(launch: Launch<'_>) -> Result<Self, LaunchError> {
         let config = launch.config;
         let mut board = Board::new(config, launch.system_rom)?;
-        if let Some(contents) = launch.battery {
-            board.battery_mut().restore(contents);
-        }
-        if let Some(date) = launch.date {
-            board.battery_mut().set_counters(date);
+        let battery = board.battery_mut();
+        match (launch.battery, launch.away) {
+            (Some(contents), Some(away)) => {
+                battery.restore(contents);
+                battery.advance(away);
+            }
+            (Some(contents), None) => {
+                battery.restore(contents);
+                battery.set_date(launch.now);
+            }
+            (None, _) => {
+                battery.set_date(launch.now);
+                battery.start();
+            }
         }
         for (port, connected) in [PointerPort::One, PointerPort::Two]
             .into_iter()

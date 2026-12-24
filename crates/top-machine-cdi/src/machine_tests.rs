@@ -15,7 +15,7 @@ use top_core::{Play, RunOutcome, System};
 use top_m68000::{M68000, Mc68000};
 use top_mcd212::regs::Channel;
 use top_state::{StateHash, Stateful};
-use top_time::{CdiTimebase, Time};
+use top_time::{CdiTimebase, Time, civil::CivilTime};
 
 use super::*;
 use crate::tests::{CLOCK, HZ50, HZ60, busy, processor, run};
@@ -29,7 +29,8 @@ fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
         config,
         system_rom: Some(rom.clone()),
         battery: None,
-        date: None,
+        now: CivilTime::Y2000,
+        away: None,
         pointers: [true, false],
     }
 }
@@ -72,6 +73,8 @@ fn the_kernel_run_equals_the_plain_run() {
         let end = SECOND / 40;
         let mut board = Board::new(config, Some(busy().into())).unwrap();
         board.connect_pointer(PointerPort::One, true);
+        board.battery_mut().set_date(CivilTime::Y2000);
+        board.battery_mut().start();
         let mut cpu = processor(config);
         run(&mut board, &mut cpu, 0, end, &mut ());
 
@@ -218,21 +221,44 @@ fn a_processor_that_disagrees_with_the_board_is_refused() {
 #[test]
 fn a_launch_gives_the_battery_ram_and_the_date() {
     let rom: Arc<[u8]> = busy().into();
-    let mut contents = [0; top_m48t08::SIZE];
-    contents[5] = 0x5a;
-    let date = top_m48t08::Time {
-        month: 0x12,
-        year: 0x91,
-        ..top_m48t08::Time::MIDNIGHT
+    let machine = |battery, now, away| {
+        let launch = Launch {
+            battery,
+            now,
+            away,
+            ..launch(HZ50, &rom)
+        };
+        Machine::<Mc68000>::new(launch).unwrap()
     };
-    let machine = Machine::<Mc68000>::new(Launch {
-        battery: Some(&contents),
-        date: Some(date),
-        ..launch(HZ50, &rom)
-    })
-    .unwrap();
-    assert_eq!(machine.board().battery().read(5), 0x5a);
-    assert_eq!(machine.board().battery().counters(), date);
+    let later = CivilTime::new(CivilTime::Y2000.seconds() + 86_399).unwrap();
+    // A new clock runs from the date of the session.
+    let new = machine(None, later, Some(7));
+    let clock = new.board().battery();
+    assert_eq!(clock.counters(), top_m48t08::Time::at(later));
+    assert!(!clock.stopped());
+
+    let mut contents = clock.image();
+    contents[5] = 0x5a;
+    // A kept one goes on by the seconds it was away, or takes the date.
+    let kept = machine(Some(&contents), CivilTime::MIN, Some(2));
+    let clock = kept.board().battery();
+    assert_eq!(clock.read(5), 0x5a);
+    let expected = CivilTime::new(later.seconds() + 2).unwrap();
+    assert_eq!(clock.counters(), top_m48t08::Time::at(expected));
+    let set = machine(Some(&contents), CivilTime::MIN, None);
+    let clock = set.board().battery();
+    assert_eq!(clock.read(5), 0x5a);
+    assert_eq!(clock.counters(), top_m48t08::Time::at(CivilTime::MIN));
+
+    // The date of the host leaves no trace in a player whose clock goes on.
+    let hashes = [CivilTime::Y2000, later].map(|now| {
+        let machine = machine(Some(&contents), now, Some(2));
+        let mut player = Cdi::power_on(machine, NonZeroU64::MIN).unwrap();
+        run_to(&mut player, 100 * CLOCK);
+        hash(&mut player)
+    });
+    assert_eq!(hashes[0], hashes[1]);
+
     let missing = Launch {
         system_rom: None,
         ..launch(HZ50, &rom)
