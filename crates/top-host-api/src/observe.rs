@@ -594,7 +594,9 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in 19..=255 {
+        assert_eq!(domain_tag(DomainId::Gamecom), 19);
+        assert_eq!(domain_from_u8(19), Some(DomainId::Gamecom));
+        for tag in 20..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

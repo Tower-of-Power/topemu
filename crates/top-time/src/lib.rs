@@ -92,6 +92,9 @@ pub enum DomainId {
     A7800 = 17,
     /// Odyssey² and Videopac grid with a rate selected by model (ADR-0048).
     Odyssey2 = 18,
+    /// Tiger Game.com half-main-oscillator grid (ADR-0052): 22,118,400 Hz
+    /// ticks.
+    Gamecom = 19,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,6 +141,14 @@ impl Time {
     pub const fn a7800(edge: u64) -> Self {
         Self {
             domain: DomainId::A7800,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn gamecom(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Gamecom,
             edge,
         }
     }
@@ -2064,6 +2075,7 @@ mod ngcd_tests {
             DomainId::Jag,
             DomainId::A7800,
             DomainId::Odyssey2,
+            DomainId::Gamecom,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

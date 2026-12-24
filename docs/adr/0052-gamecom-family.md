@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0052 — Game.com family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/gamecom/plan.md), [research note](../research/gamecom/README.md), the specifications in `crates/top-sm85/src/lib.rs`, `crates/top-sm8521/src/lib.rs` and `crates/top-gamecom/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0019](0019-neo-geo-pocket-family.md), [ADR-0045](0045-colecovision-family.md), epic #2907
@@ -20,8 +20,9 @@ time domain, a machine tag, lock rows and instance paths. It also needs a rule
 for time inside an instruction, because titles play samples by writing the DAC
 register from a timed loop, so a write at the wrong time is audible.
 
-Two oscillators clock the board. The main one is 11,059,200 Hz in the reference
-emulator (`single-source`, U-4420). The other is 32,768 Hz and drives the clock
+Two oscillators clock the board. The main one is 11,059,200 Hz in the clock
+diagram of Sharp's SM8521 data sheet (p. 18) and in the reference emulator; the
+crystal on the board has not been read (U-4420). The other is 32,768 Hz and drives the clock
 timer and, when selected, the processor.
 
 ## Decision
@@ -40,9 +41,9 @@ runs.
 
 ### 2. Time
 
-Append `DomainId::Gamecom` with the number the guardian assigns. One tick is
-half a main-oscillator period: **22,118,400 ticks per second**, the least common
-grid of the two oscillators.
+Append `DomainId::Gamecom = 19`. One tick is half a
+main-oscillator period: **22,118,400 ticks per second**, the least common grid of
+the two oscillators.
 
 | Edge or interval | Ticks |
 | --- | ---: |
@@ -50,12 +51,12 @@ grid of the two oscillators.
 | System clock, main / 2, 4, 8, 16, 32 | 4, 8, 16, 32, 64 |
 | Sub-oscillator period | 675 |
 | System clock, sub / 2 | 1,350 |
-| Timer count, 1 or 256 x 2^n system clocks (n = 1..7) | that many system clocks |
+| Timer count, main / 2 or main / (512 x 2^n), n = 1..7 | 4 or 1,024 x 2^n |
 | Clock timer, one second | 22,118,400 |
-| Wave channel sample, period register P | 8 x P |
+| Wave channel sample, time constant P (U-4440) | 2 x (P - 1) |
 | Warm-up after reset, 2^18 main periods | 524,288 |
-| LCD dot clock, main / 2 (U-4430) | 4 |
-| Picture, 600 x 167 dot clocks (U-4430) | 400,800 |
+| LCD line at the values software is known to write (U-4430) | 1,280 |
+| Picture, 200 lines and 7 blank lines of that length | 264,960 |
 
 No existing domain fits. A grid that holds both oscillators must be a multiple
 of 22,118,400 = 2^15 x 3^3 x 5^2 ticks per second. The rate of every domain in
@@ -80,7 +81,7 @@ from time-stamped changes.
    chunk `SM85`, and its row goes in `schemas/shared.lock`, as for the SM83 and
    the TLCS-900/H.
 4. The behaviour epoch starts at 1.
-5. Append one video source, `SourceId::GamecomLcd`, with the next free number.
+5. Append one video source, `SourceId::GamecomLcd = 24`.
    A sample is the grey level, 0 (lightest) to 4 (darkest). Sound needs no
    source id, as in the Atari 7800 and PC-FX families.
 6. Instance paths use the numbered form of ADR-0045.
@@ -119,13 +120,15 @@ epoch.
 - both models, with one or two plain ROM cartridges
 - the core, the register file, timers, interrupts, MMU, DMA, the two wave
   channels and the DAC
-- the picture, one column every 2,004 ticks, and one LCD interrupt per picture
+- the picture, one LCD line for each picture column, and one LCD interrupt per
+  picture
 - keys and touch position, from the machine's own input structure
 - one Exact profile
 - power on, reset, run, stop, save and restore
 
-The rate of the picture is a provisional choice. It comes from a formula that
-the reference calls preliminary (U-4430).
+The rate of the picture follows from the timing registers by the formula of the
+data sheet (pp. 37, 38). It is 83.5 Hz at the values software is known to write,
+and has not been measured (U-4430).
 
 The user supplies two images, identified by hash: the 4 KiB ROM inside the
 microcomputer and the 256 KiB system ROM. A launch without either is refused.
@@ -147,9 +150,10 @@ project.
 
 - One value is appended to `DomainId` and one to `SourceId`, with the decoders
   that list them. Existing values keep their meaning.
-- `RegisterFile::advance` returns main-oscillator periods today. The machine
-  doubles them, or the chip crate moves to half periods before the first state
-  is saved.
+- `RegisterFile::advance` counts and returns main-oscillator periods, the chip's
+  own clock, and the machine converts them to ticks by doubling. The chip saves
+  the remainder of the sub oscillator in half periods, which are ticks, so the
+  sub-oscillator case is exact. No layout depends on the machine's tick.
 - Savestate identity: a new tag, a new lock file, new chunk tags and one shared
   row. No existing family's identity changes.
 - Determinism: none. The clock timer counts the emulated sub oscillator and
@@ -170,6 +174,9 @@ project.
 ## Acceptance tests
 
 - The clock constants give the whole numbers of the table in §2.
+- A state or a stream with any earlier domain or source tag decodes the same
+  after the two appends. The tag tests in
+  `top-state`, `top-bus` and `top-host-api` pin every earlier value.
 - A synthetic program that changes the system clock during a run keeps the clock
   timer exact.
 - A program that writes the DAC from a timer interrupt gives output changes at
