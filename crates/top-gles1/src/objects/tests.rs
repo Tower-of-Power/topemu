@@ -13,8 +13,8 @@ use crate::state::Context;
 use crate::texture::{Compressed, Pixels, TEXTURE_2D};
 
 const PATH: [u8; 4] = [2, 0, 0, 0];
-/// The memory of the tests: less than the machine's, but with room for its largest image.
-pub(crate) const CAPACITY: usize = 4 << 20;
+/// The memory of the tests: less than the machine's, but with room for its largest image and more.
+pub(crate) const CAPACITY: usize = 5 << 20;
 
 pub(crate) fn objects() -> Objects {
     Objects::new(PATH, CAPACITY)
