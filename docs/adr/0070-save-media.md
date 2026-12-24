@@ -354,7 +354,8 @@ player saves, and the state from a minute ago names a card that no longer exists
 - **T4. A load that brings other save data detaches.** If the working image after
   the load is not the confirmed image, the medium is **detached**: the game goes
   on with the bytes of the state, the file stays as it is, and the player is told
-  once. A rewind, run-ahead or a rollback inside the session's own time does not
+  once. What the guest had saved before the load, and the disk does not have yet,
+  is still written. A rewind, run-ahead or a rollback inside the session's own time does not
   detach (`Lineage::Retained`).
 
   The old answer, where the file takes the bytes of the state, is wrong for a
@@ -549,10 +550,13 @@ impl SaveSet {
     /// At a confirmed cut only (ADR-0003 §10).
     pub fn confirm(&mut self, id: SaveId, image: &[u8]);
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage);
-    pub fn offer(&mut self) -> Option<SaveOffer>;         // names its SaveId
+    pub fn touch(&mut self, id: SaveId);                  // C4: a write to the clock
+    /// What is due, with a number that changes with each change (B2).
+    pub fn waiting(&self) -> impl Iterator<Item = (SaveId, u64)>;
+    pub fn offer(&mut self, id: SaveId) -> Option<SaveOffer>;
     pub fn acknowledge(&mut self, id: SaveId, write: u64, ack: WriteAck);
     pub fn detach(&mut self, id: SaveId, why: DetachReason);
-    pub fn keep(&mut self, id: SaveId, image: &[u8]);     // T5
+    pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool; // T5; false if sealed
     pub fn take_notice(&mut self) -> Option<SaveNotice>;
 }
 // RuntimeSession: the one accessor that replaces the pairs of methods.
@@ -565,7 +569,8 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
   second, and at the latest three seconds after the first change. It writes at
   once when a unit leaves, on a held machine, and at close. A guest that programs
   a flash byte by byte then causes a few writes and not sixty a second. This is
-  host time and reaches no machine.
+  host time and reaches no machine. So `SaveSet` says which media wait and the
+  runtime picks one; a set that chose by itself would need the time.
 - **B3. A backup before the first write.** The first time a session replaces an
   existing file, the old one is copied to
   `backups/<stem>.<39 digits>.<x>` in the folder of saves, the form of
