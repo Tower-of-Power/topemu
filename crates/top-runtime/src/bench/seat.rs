@@ -285,14 +285,12 @@ impl Seat for FieldSeat {
             .session
             .run_field(&mut self.journal, self.field, RETAIN, &mut output);
         match output.video {
+            _ if driver::wrong_float_mode(&outcome) => {}
             VideoOut::None => self.native = driver::own_picture(&mut *self.session),
             VideoOut::Hardware(_) => return fail("the core draws with the GPU"),
             picture => out.video(picture),
         }
-        let finished = match &outcome {
-            RunOutcome::FrameDone => true,
-            RunOutcome::Stopped(reason) => reason.field_finalized,
-        };
+        let finished = driver::field_finished(&outcome);
         if finished {
             self.field = self.field.wrapping_add(1);
             self.session.finish_field();
@@ -332,9 +330,9 @@ impl Seat for FieldSeat {
 mod tests {
     use std::num::NonZeroU64;
 
-    use top_host_api::CoreSession;
+    use top_host_api::{AudioSink, CoreSession, Effect, EffectSink, PcmBatch};
     use top_test_pattern::{EPOCH, SCHEMA, TestPatternSession};
-    use top_workbench::{Console, DigestScheme, Medium, ReplayLaw};
+    use top_workbench::{Console, DigestScheme, Medium, ReplayLaw, SeatOutputs};
 
     use super::*;
 
@@ -342,9 +340,22 @@ mod tests {
         core: TestPatternSession,
         /// The digest of its medium, for a session that can record.
         medium: Option<u8>,
+        /// What the next run reports in place of its own outcome.
+        spoiled: Option<StopReason>,
     }
 
     impl RuntimeSession for Pattern {
+        fn run_field<'frame>(
+            &'frame mut self,
+            journal: &mut EffectJournal,
+            index: u64,
+            control: top_host_api::RunControl,
+            out: &mut FrameOutputs<'_, 'frame>,
+        ) -> RunOutcome {
+            let spoiled = self.spoiled.take();
+            let outcome = journal.run_frame(index, &mut self.core, control, out);
+            spoiled.map_or(outcome, RunOutcome::Stopped)
+        }
         fn core(&mut self) -> &mut dyn CoreSession {
             &mut self.core
         }
@@ -382,10 +393,15 @@ mod tests {
     }
 
     fn seat(medium: Option<u8>) -> FieldSeat {
+        spoiled_seat(medium, None)
+    }
+
+    fn spoiled_seat(medium: Option<u8>, spoiled: Option<StopReason>) -> FieldSeat {
         let opened = Opened {
             session: Box::new(Pattern {
                 core: TestPatternSession::new(),
                 medium,
+                spoiled,
             }),
             saves: Vec::new(),
             pce_save_dir: None,
@@ -437,5 +453,56 @@ mod tests {
         let image = SeatImage(5_u64.to_be_bytes().to_vec());
         seat.restore(&image).unwrap();
         assert_ne!(seat.digest(), Ok(start));
+    }
+
+    /// Counts the pictures that a seat shows.
+    #[derive(Default)]
+    struct Screen {
+        pictures: u32,
+        sound: Discard,
+        effects: Discard,
+    }
+
+    #[derive(Default)]
+    struct Discard;
+
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    impl SeatSink for Screen {
+        fn outputs(&mut self) -> SeatOutputs<'_> {
+            SeatOutputs {
+                audio: &mut self.sound,
+                effects: &mut self.effects,
+            }
+        }
+        fn video(&mut self, _: VideoOut<'_>) {
+            self.pictures += 1;
+        }
+        fn mark(&mut self) {}
+        fn take_back(&mut self) {}
+    }
+
+    /// ADR-0068 section 2.3, F3.
+    #[test]
+    fn a_turn_under_a_wrong_float_mode_shows_nothing_and_does_not_count() {
+        for finalized in [false, true] {
+            let stop = driver::wrong_float_mode_stop(finalized);
+            let mut seat = spoiled_seat(None, Some(stop.clone()));
+            let mut screen = Screen::default();
+            let turn = seat.turn(TurnBound::Field, &mut screen);
+            assert_eq!(turn, TurnOutcome::Stopped(stop));
+            assert_eq!((screen.pictures, seat.field), (0, 0));
+            assert!(seat.native.is_none());
+
+            let turn = seat.turn(TurnBound::Field, &mut screen);
+            assert_eq!(turn, TurnOutcome::Reached);
+            assert_eq!((screen.pictures, seat.field), (1, 1));
+        }
     }
 }

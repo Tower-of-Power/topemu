@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Atari 2600 and 7800 console switches: a bar under the picture and a
-//! menu.
+//! The Atari 2600, 7800 and XEGS console switches: a bar under the picture and
+//! a menu.
 //!
 //! The 2600 has five switches besides its power. Game Reset and Select are
 //! momentary. TV type and the two difficulty switches stay where they are put
 //! and are shown as they read on the machine, so a loaded state or a rewind
 //! cannot leave the bar out of step. The 7800 has Reset, Select, Pause (all
-//! momentary) and the two difficulty switches, and no TV type. Every switch
-//! also has a hotkey.
+//! momentary) and the two difficulty switches, and no TV type. Each of those
+//! switches also has a hotkey.
+//!
+//! The XEGS has Reset, Start, Select and Option, all momentary, and its
+//! keyboard is a unit of its own: the bar plugs it in and out and opens the
+//! on-screen keyboard. Start and Option are also mappable controls.
 use egui::{Panel, Role, Ui, accesskit::Toggled};
 use top_i18n::t;
 
@@ -29,6 +33,10 @@ pub enum ConsoleSwitch {
     RightDifficulty,
     /// Momentary: the Atari 7800's Pause, read by the game.
     Pause,
+    /// Momentary: the Atari XEGS's Start.
+    Start,
+    /// Momentary: the Atari XEGS's Option.
+    Option,
 }
 
 /// The switches as the running machine reads them. One byte, so that the
@@ -47,6 +55,10 @@ impl ConsoleReading {
     const A7800: u8 = 64;
     /// Always set, so that an absent reading takes no extra byte.
     const PRESENT: u8 = 128;
+    /// An Atari XEGS. No other console has both of these bits.
+    const XEGS: u8 = Self::A7800 | Self::WIRED;
+    /// The XEGS keyboard is attached, in [`Self::LEFT_A`]'s bit.
+    const KEYBOARD: u8 = Self::LEFT_A;
 
     /// `difficulty_a` is true for position A, left then right. `colour_wired`
     /// is false on a SECAM console, where TV type changes nothing.
@@ -87,10 +99,32 @@ impl ConsoleReading {
         }
     }
 
+    /// An Atari XEGS, with its keyboard attached or not.
+    #[must_use]
+    pub const fn xegs(keyboard: bool) -> Self {
+        let keyboard = if keyboard { Self::KEYBOARD } else { 0 };
+        match core::num::NonZeroU8::new(Self::PRESENT | Self::XEGS | keyboard) {
+            Some(bits) => Self(bits),
+            None => unreachable!(),
+        }
+    }
+
     /// The console is an Atari 7800.
     #[must_use]
     pub const fn is_7800(self) -> bool {
-        self.has(Self::A7800)
+        self.has(Self::A7800) && !self.is_xegs()
+    }
+
+    /// The console is an Atari XEGS.
+    #[must_use]
+    pub const fn is_xegs(self) -> bool {
+        self.0.get() & Self::XEGS == Self::XEGS
+    }
+
+    /// The XEGS keyboard is attached.
+    #[must_use]
+    pub const fn keyboard(self) -> bool {
+        self.is_xegs() && self.has(Self::KEYBOARD)
     }
 
     /// The 7800's Pause button is down.
@@ -124,7 +158,7 @@ impl ConsoleReading {
     /// The TV type switch changes the picture.
     #[must_use]
     pub const fn colour_wired(self) -> bool {
-        self.has(Self::WIRED)
+        self.has(Self::WIRED) && !self.is_xegs()
     }
 
     /// Whether a difficulty switch is in position A, left then right.
@@ -136,7 +170,9 @@ impl ConsoleReading {
 
 /// The switches that stay where they are put.
 const fn latched_switches(console: ConsoleReading) -> &'static [ConsoleSwitch] {
-    if console.is_7800() {
+    if console.is_xegs() {
+        &[]
+    } else if console.is_7800() {
         &[
             ConsoleSwitch::LeftDifficulty,
             ConsoleSwitch::RightDifficulty,
@@ -158,7 +194,11 @@ fn secam_note() -> String {
 impl ConsoleReading {
     fn position(self, switch: ConsoleSwitch) -> Option<bool> {
         match switch {
-            ConsoleSwitch::GameReset | ConsoleSwitch::Select | ConsoleSwitch::Pause => None,
+            ConsoleSwitch::GameReset
+            | ConsoleSwitch::Select
+            | ConsoleSwitch::Pause
+            | ConsoleSwitch::Start
+            | ConsoleSwitch::Option => None,
             ConsoleSwitch::Colour => Some(self.colour()),
             ConsoleSwitch::LeftDifficulty => Some(self.difficulty_a()[0]),
             ConsoleSwitch::RightDifficulty => Some(self.difficulty_a()[1]),
@@ -167,15 +207,18 @@ impl ConsoleReading {
 }
 
 impl ConsoleSwitch {
-    const fn hotkey(self) -> Hotkey {
-        match self {
+    /// The shell's own shortcut. The XEGS keys Start and Option are bound on
+    /// the controls page instead.
+    const fn hotkey(self) -> Option<Hotkey> {
+        Some(match self {
             Self::GameReset => Hotkey::GameReset,
             Self::Select => Hotkey::ConsoleSelect,
             Self::Colour => Hotkey::ConsoleColour,
             Self::LeftDifficulty => Hotkey::LeftDifficulty,
             Self::RightDifficulty => Hotkey::RightDifficulty,
             Self::Pause => Hotkey::ConsolePause,
-        }
+            Self::Start | Self::Option => return None,
+        })
     }
 
     /// The name the bar, the menu and a screen reader use.
@@ -187,6 +230,8 @@ impl ConsoleSwitch {
             Self::LeftDifficulty => "shell-console-left-difficulty",
             Self::RightDifficulty => "shell-console-right-difficulty",
             Self::Pause => "shell-console-pause",
+            Self::Start => "a8-console-start",
+            Self::Option => "a8-console-option",
         })
     }
 
@@ -221,6 +266,10 @@ impl Shell {
         let Some(console) = model.status.console() else {
             return;
         };
+        if console.is_xegs() {
+            self.xegs_bar(ui, model, console, out);
+            return;
+        }
         let frame = design::bar(ui);
         Panel::bottom("console switches")
             .frame(frame)
@@ -239,7 +288,7 @@ impl Shell {
                         )
                         .on_hover_text(self.switch_hint(
                             ui,
-                            Hotkey::Reset,
+                            Some(Hotkey::Reset),
                             &t!("shell-console-power-hint"),
                         ))
                         .clicked()
@@ -285,6 +334,72 @@ impl Shell {
                     ui.separator();
                     for &switch in latched_switches(console) {
                         self.latched(ui, console, switch, out);
+                    }
+                });
+            });
+    }
+
+    /// The XEGS console keys, its keyboard and the on-screen keyboard.
+    fn xegs_bar(
+        &self,
+        ui: &mut Ui,
+        model: &ShellModel<'_>,
+        console: ConsoleReading,
+        out: &mut Vec<ShellCommand>,
+    ) {
+        let frame = design::bar(ui);
+        Panel::bottom("console switches")
+            .frame(frame)
+            .show(ui, |ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(Role::Toolbar);
+                    node.set_label(t!("shell-console-region"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::XS);
+                    ui.label(text::label(t!("shell-console-label")));
+                    let enabled = Hotkey::Reset.enabled(model, self.slot);
+                    let reset =
+                        self.switch_hint(ui, Some(Hotkey::Reset), &t!("a8-console-reset-hint"));
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            Button::secondary(&t!("shell-console-reset")).small(),
+                        )
+                        .on_hover_text(reset)
+                        .clicked()
+                    {
+                        out.push(ShellCommand::Reset);
+                    }
+                    for switch in [
+                        ConsoleSwitch::Start,
+                        ConsoleSwitch::Select,
+                        ConsoleSwitch::Option,
+                    ] {
+                        let hint =
+                            self.switch_hint(ui, switch.hotkey(), &t!("shell-console-press-hint"));
+                        if ui
+                            .add(Button::secondary(&switch.name()).small())
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            out.push(ShellCommand::Console(switch));
+                        }
+                    }
+                    ui.separator();
+                    let mut attached = console.keyboard();
+                    if ui
+                        .checkbox(&mut attached, t!("a8-console-keyboard"))
+                        .on_hover_text(t!("a8-console-keyboard-hint"))
+                        .changed()
+                    {
+                        out.push(ShellCommand::XegsKeyboard(attached));
+                    }
+                    if ui
+                        .add(Button::secondary(&t!("a8-console-screen-keyboard")).small())
+                        .clicked()
+                    {
+                        out.push(ShellCommand::ShowXegsKeyboard);
                     }
                 });
             });
@@ -341,8 +456,8 @@ impl Shell {
     }
 
     /// A tooltip line: what it does, then the key that does it.
-    fn switch_hint(&self, ui: &Ui, action: Hotkey, what: &str) -> String {
-        match self.hotkeys.binding(action) {
+    fn switch_hint(&self, ui: &Ui, action: Option<Hotkey>, what: &str) -> String {
+        match action.and_then(|action| self.hotkeys.binding(action)) {
             Some(key) => t!(
                 "shell-console-shortcut-hint",
                 what = what,
@@ -365,6 +480,10 @@ impl Shell {
         };
         let menu = super::bar_menu(ui, &t!("shell-menu-console"), |ui| {
             self.hotkey_item(ui, model, Hotkey::Reset, out);
+            if console.is_xegs() {
+                self.xegs_menu_items(ui, model, console, out);
+                return;
+            }
             self.hotkey_item(ui, model, Hotkey::GameReset, out);
             self.hotkey_item(ui, model, Hotkey::ConsoleSelect, out);
             if console.is_7800() {
@@ -397,5 +516,46 @@ impl Shell {
             }
         });
         super::menu_title(ui, &menu);
+    }
+
+    /// The XEGS half of the Console menu, after Reset.
+    fn xegs_menu_items(
+        &mut self,
+        ui: &mut Ui,
+        model: &ShellModel<'_>,
+        console: ConsoleReading,
+        out: &mut Vec<ShellCommand>,
+    ) {
+        super::menu_item(
+            ui,
+            &ConsoleSwitch::Start.name(),
+            true,
+            ShellCommand::Console(ConsoleSwitch::Start),
+            out,
+        );
+        self.hotkey_item(ui, model, Hotkey::ConsoleSelect, out);
+        super::menu_item(
+            ui,
+            &ConsoleSwitch::Option.name(),
+            true,
+            ShellCommand::Console(ConsoleSwitch::Option),
+            out,
+        );
+        ui.separator();
+        let mut attached = console.keyboard();
+        if ui
+            .checkbox(&mut attached, t!("a8-console-keyboard"))
+            .changed()
+        {
+            out.push(ShellCommand::XegsKeyboard(attached));
+            ui.close();
+        }
+        super::menu_item(
+            ui,
+            &t!("a8-console-screen-keyboard"),
+            true,
+            ShellCommand::ShowXegsKeyboard,
+            out,
+        );
     }
 }

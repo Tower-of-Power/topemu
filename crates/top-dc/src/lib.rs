@@ -2,8 +2,10 @@
 //! # Sega Dreamcast board
 //!
 //! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The address
-//! decode, the clocks, the flash ROM and the connection between the graphics
-//! chip and the renderer ([`graphics`]) exist. There is no machine yet.
+//! decode, the clocks, the flash ROM, the connection between the graphics
+//! chip and the renderer ([`graphics`]), and the sound chip with its processor
+//! ([`sound`]) exist. [`board`] joins them with the drive and the DMA channels
+//! and answers the processor's bus. There is no machine yet.
 //!
 //! ## Overview
 //!
@@ -57,9 +59,9 @@
 //!    the 32-bit path shows them one after the other. Official \[1].
 //!    The conversion lives with the texture formats in the
 //!    system chip crate; this crate only routes the two ranges.
-//! 3. The video cable is not a register of the board: the program reads two
-//!    pins of the processor's general port, 0 for the VGA cable. Official
-//!    \[1] §6.1, consensus \[4].
+//! 3. The video cable and the broadcast standard are not registers of the
+//!    board: the program reads pins of the processor's general port. Official
+//!    \[1] §6.1. See [`profile`].
 //! 4. The console clock is the AICA's battery-backed seconds counter, not
 //!    the processor's own clock module. Consensus \[4].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
@@ -76,8 +78,11 @@
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
 //! - U-5284: the device code of the flash ROM and its undefined status bits.
+//! - U-5250, U-5253, U-5259: the time and some details of the sound chip.
+//! - U-5285: the general port pins without a description.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
+//! - U-5286: accesses of a size that the target does not support.
 //!
 //! ## References
 //!
@@ -88,7 +93,8 @@
 //! 3. Sega Retro, "Sega Dreamcast/Technical specifications" and
 //!    "Sega Dreamcast/Hardware revisions".
 //! 4. `KallistiOS`, the homebrew system library: video modes and cable
-//!    sensing (`hardware/video.c`), flash ROM (`hardware/flashrom.c`).
+//!    sensing (`hardware/video.c`), flash ROM (`hardware/flashrom.c`), start
+//!    of the sound processor (`sound/arm/crt0.s`).
 //!    <https://github.com/KallistiOS/KallistiOS>
 //! 5. Hitachi / Renesas, *SH7750 Series Hardware Manual*, section 13 (bus
 //!    state controller: areas) and section 10 (clock oscillation circuits).
@@ -96,12 +102,17 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod flash;
+pub mod flash_image;
 pub mod graphics;
 pub mod map;
 pub mod profile;
+pub mod sound;
 pub mod timing;
 
+pub use board::{Board, Memories};
 pub use map::{Target, decode};
 pub use profile::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use sound::Sound;
 pub use timing::VideoMode;

@@ -7,8 +7,10 @@
 //! steps them on one clock. The units carry their own specifications; the
 //! notes below cover what only the assembly decides. So far it has the
 //! processor, the memories, the ROM socket, the host bridge, the interrupt
-//! controller, the DMA channels and the video controller with its clock
-//! generator. The other units of ADR-0058 §6 join in later steps.
+//! controller, the DMA channels, the video controller with its clock
+//! generator, the VIA with the Cuda, the controller ports, the SCSI
+//! controller with an empty CD-ROM drive, and the audio codec. The other units of ADR-0058 §6 join
+//! in later steps.
 //!
 //! The machine counts core clocks from power on. One of them is
 //! `PippinTimebase::CORE_CLOCK` ticks.
@@ -23,9 +25,12 @@
 //! 1. **Order** (ADR-0058 §4, tie revision 1; a `choice`). The machine runs
 //!    one part of an instruction at a time. Each part starts on a core clock
 //!    and makes at most one access, at its start. Before it, on the same
-//!    clock, the raster runs, then the DMA channels from 0 to 10, then the
-//!    processor samples its interrupt input. [`Machine::advance`] is the one place with this
-//!    order; a unit that joins takes its place in the list of ADR-0058 §4.
+//!    clock, the devices run, then the DMA channels from 0 to 10, then the
+//!    processor samples its interrupt input. Among the devices the raster
+//!    comes before the Cuda and the VIA, and the CD-ROM drive before its SCSI
+//!    controller. No other two have a line to each other, so nothing can tell
+//!    their order. [`Machine::advance`] is the one place with this order; a
+//!    unit that joins takes its place in the list of ADR-0058 §4.
 //!    A cut ends the run before the first part that starts at or after it,
 //!    so the last part may be waiting beyond it.
 //! 2. **Time of an instruction.** The latency of the table in
@@ -50,12 +55,15 @@
 //!    instruction that the core does not implement. The kernel leaves the
 //!    machine at the start of the part that was refused.
 //! 7. **I/O controller.** Its registers are little-endian words. A load can
-//!    be narrower than a word.
+//!    be narrower than a word. The same holds for the audio codec.
 //! 8. **Checkstop.** The processor and its time base stand still until a
 //!    reset; the DMA channels go on.
 //! 9. **Reset button** (`choice`). The processor, the bridge, the interrupt
-//!    controller, the channels and the video parts go back to their state at power on. The
-//!    memories and the emulated clock are left alone.
+//!    controller, the channels and the video parts go back to their state at
+//!    power on, and the VIA, the Cuda, the SCSI controller, the CD-ROM
+//!    drive and the audio codec take their reset. The memories, the emulated
+//!    clock, the sound on its way to the host and what the battery keeps are
+//!    left alone.
 //! 10. **ROM image.** This crate checks the size. The table of known images
 //!     (ADR-0058 §6) belongs to the caller and does not exist yet.
 //! 11. **Power management.** The machine does not act on `MSR[POW]`: the
@@ -75,13 +83,63 @@
 //!     and one after them. The period of a pixel is the whole part of its
 //!     ticks, so the pixels end up to one tick each before their time; the
 //!     line has its exact length. No position is derived from the spans.
-//! 15. **Clock generator.** The program cannot reach it before the Cuda
-//!     joins, so the pixel clock stays the one of power on;
-//!     [`Machine::program_clock`] stands in for the serial bus.
+//! 15. **Clock generator.** The program reaches it through the serial bus of
+//!     the Cuda (note 21). The raster runs to the tick of each byte there.
 //! 16. **Outputs.** The switch at the back stands at VGA. A scan mode for a
 //!     television stops the run with its name.
 //! 17. **Memory at power on.** Not known. Both memories take the fill of
 //!     ADR-0071 §2.2, which a seed decides, so that every start is the same.
+//! 18. **VIA and Cuda.** Each counts the edges of its own clock from tick
+//!     zero; an edge belongs to the first tick at or after it. They run to
+//!     each change that they make on their own and to each access. The VIA
+//!     answers accesses of one byte, anywhere in the 512 bytes of a
+//!     register. An access takes no longer than one to memory: the wait for
+//!     the clock of the chip is not modelled (`choice`).
+//! 19. **Pins of the VIA.** Beside the wires in `desktop.rs`, nothing is known
+//!     to be connected, and those pins are high (`choice`).
+//! 20. **Controller ports.** Both are empty at power on. The host plugs a unit
+//!     in or takes it out at a cut, and gives its input there. An `AppleJack`
+//!     is the one unit there is; [`applejack`] describes it. The reset button
+//!     and the power switch leave the units alone (`choice`).
+//! 21. **Serial bus.** The first byte of a write to the clock generator selects a
+//!     register, and each further byte, in both directions, goes to the next
+//!     one. A register that does not exist does not acknowledge (`choice`).
+//!     The television encoder acknowledges what is written and has no effect
+//!     while the switch stands at VGA; it does not answer a read (`choice`,
+//!     U-5041). There is no other device.
+//! 22. **Power switch.** The restart command of the Cuda resets the machine as
+//!     the button does. After the power off command the machine stands still
+//!     behind the same reset, and the Cuda goes on; the button starts it
+//!     again (`choice`). The time for a start by the clock is kept and not
+//!     acted on.
+//! 23. **Clock and parameter memory.** The battery keeps both ([`Launch`]).
+//!     The clock of a new console starts at the date of the session.
+//! 24. **SCSI controller.** The CD-ROM drive is unit 3 on the second
+//!     controller of the I/O controller (U-5055), alone on its bus. The chip
+//!     answers accesses of one byte in the first 256 bytes of its block, and
+//!     the low four address bits select nothing. The first controller is not
+//!     modelled.
+//! 25. **DMA of the disc.** Channel 10 and the SCSI controller move at most
+//!     one byte in a round (`choice`; the reference moves two).
+//! 26. **Drive.** It has no disc, and nothing can put one in yet. `disc.rs`
+//!     has its identity (U-5056).
+//! 27. **Samples.** The codec takes a sample at each whole multiple of its
+//!     present sample period since power on, so a new rate starts at the next
+//!     multiple of the new period (`choice`). Each channel has a buffer of one
+//!     sample: the output channel fills it as soon as it is empty, and the
+//!     input channel gets the sample that the codec has put there. A sample
+//!     that finds the input buffer in use is lost, and an output buffer that
+//!     is not full gives silence (`choice`, U-5050).
+//! 28. **Sound of the console.** It is output A of the codec (`reference`:
+//!     MAME has no other; U-5050). The mean level over each 1/44,100 s goes
+//!     through the filter of `top_audio` to the 48 kHz grid of the host. Frame
+//!     n belongs to tick n of that grid, and one on a cut belongs to the next
+//!     run.
+//! 29. **Not there yet.** The codec asks for no interrupt, and no sound of a
+//!     disc reaches it.
+//! 30. **Flash storage.** `flash.rs` has its wires (U-5080). It keeps its
+//!     power through the reset button and the power off command, so an erase
+//!     goes on and a mode stays (`choice`; the chip has no reset line).
 //!
 //! # How a run refuses
 //!
@@ -102,8 +160,13 @@
 //! - U-5022: memory of the models other than the Atmark, which are refused.
 //! - U-5023: interrupt of the video controller; none is raised.
 //! - U-5024: what the DMA part does beyond the reference.
+//! - U-5028, U-5031: details of the VIA and of the Cuda.
 //! - U-5040: pixel clocks and timing. U-5041: television output.
+//! - U-5050: details of the audio codec and what its outputs drive.
+//! - U-5055: which controller has the drive. U-5056: identity of the drive.
 //! - U-5058: how long the DMA channels hold the bus.
+//! - U-5066: details of the `AppleJack`.
+//! - U-5080: wires and use of the flash storage.
 //!
 //! # References
 //!
@@ -121,12 +184,18 @@
 
 extern crate alloc;
 
+pub mod applejack;
 mod beam;
 mod board;
+mod clock;
+mod desktop;
+mod disc;
+mod flash;
 mod machine;
 mod output;
 mod reach;
 mod run;
+mod sound;
 mod state;
 
 #[cfg(test)]
@@ -136,10 +205,15 @@ mod tests;
 
 pub use beam::Beam;
 pub use board::Board;
-pub use machine::{BuildError, Machine, Stop};
+pub use desktop::Desktop;
+pub use disc::Disc;
+pub use flash::Storage;
+pub use machine::{BuildError, Launch, Machine, Stop};
 pub use reach::{Master, Reach, Refusal, Refused, reach};
 pub use run::{Pippin, PippinExt, PowerOnError};
+pub use sound::Sound;
 pub use state::{Parameters, Scalars};
+pub use top_cuda::Kept;
 
 /// Machine tag in saved states (ADR-0058 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PIPN";

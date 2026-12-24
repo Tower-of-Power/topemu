@@ -333,8 +333,8 @@ impl Snapshot<'_> {
         let density = Real::from_whole(u32::from(mantissa))
             * Real::power_of_two(-7)
             * Real::power_of_two(exponent);
-        let below_256 = Real(0x437F_FFFF);
-        let Real(word) = Real::ONE.max(depth * density).min(below_256);
+        let below_256 = Real::from_bits(0x437F_FFFF);
+        let word = Real::ONE.max(depth * density).min(below_256).bits();
         // The exponent of 1.0 is 127, whose low bits are all ones.
         let index = ((bits(word, 23, 3) + 1) & 7) << 4 | bits(word, 19, 4);
         let [next, this, ..] = self.fog_table[index as usize].to_le_bytes();

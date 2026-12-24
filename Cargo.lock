@@ -3227,6 +3227,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-am29f010"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-antic"
 version = "0.1.0"
 dependencies = [
@@ -3308,6 +3315,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-awacs"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ay"
 version = "0.1.0"
 dependencies = [
@@ -3371,6 +3385,7 @@ name = "top-cd32"
 version = "0.1.0"
 dependencies = [
  "top-aga",
+ "top-paula",
  "top-state",
 ]
 
@@ -3572,12 +3587,17 @@ name = "top-cuda"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
 name = "top-dc"
 version = "0.1.0"
 dependencies = [
+ "top-aica",
+ "top-arm",
+ "top-disc",
+ "top-gdrom",
  "top-holly",
  "top-pvr2",
  "top-state",
@@ -3678,6 +3698,7 @@ dependencies = [
 name = "top-gdrom"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-state",
 ]
 
@@ -3717,6 +3738,7 @@ version = "0.1.0"
 dependencies = [
  "top-softfloat",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4032,16 +4054,19 @@ name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
  "top-bus",
  "top-cdi",
  "top-cdic",
  "top-core",
+ "top-disc",
  "top-m48t08",
  "top-m68000",
  "top-mcd212",
  "top-scc68070",
  "top-state",
  "top-time",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -4050,6 +4075,8 @@ version = "0.1.0"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-cart",
  "top-channelf",
  "top-core",
@@ -4122,6 +4149,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-n64"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-core",
+ "top-joybus",
+ "top-n64",
+ "top-rdp",
+ "top-rsp",
+ "top-state",
+ "top-time",
+ "top-vr4300",
+]
+
+[[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
@@ -4153,12 +4196,20 @@ name = "top-machine-pippin"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-adb",
+ "top-am29f010",
+ "top-audio",
+ "top-awacs",
  "top-bus",
  "top-core",
+ "top-cuda",
+ "top-mesh",
  "top-pippin",
  "top-ppc",
+ "top-scsi-cdrom",
  "top-state",
  "top-time",
+ "top-via6522",
 ]
 
 [[package]]
@@ -4169,6 +4220,7 @@ dependencies = [
  "top-audio",
  "top-bus",
  "top-core",
+ "top-disc",
  "top-gte",
  "top-mdec",
  "top-psx",
@@ -4186,6 +4238,7 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-cdblock",
+ "top-m68000",
  "top-saturn",
  "top-scsp",
  "top-scu",
@@ -4353,6 +4406,14 @@ dependencies = [
 name = "top-mdec"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-mesh"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
@@ -4654,7 +4715,9 @@ dependencies = [
 name = "top-psx-cdc"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-state",
+ "top-xa-adpcm",
 ]
 
 [[package]]
@@ -4675,8 +4738,8 @@ dependencies = [
 name = "top-pvr2"
 version = "0.1.0"
 dependencies = [
+ "top-hostfloat",
  "top-pvr2-format",
- "top-softfloat",
 ]
 
 [[package]]
@@ -4781,6 +4844,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-s3511a"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-saturn"
 version = "0.1.0"
 dependencies = [
@@ -4845,6 +4915,7 @@ dependencies = [
  "top-cheats",
  "top-enhance",
  "top-host-api",
+ "top-hostfloat",
  "top-mmi-synth",
  "top-probe",
  "top-state",
@@ -4921,6 +4992,7 @@ name = "top-smpc"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5053,6 +5125,7 @@ dependencies = [
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-n64",
  "top-machine-odyssey",
  "top-machine-odyssey2",
  "top-machine-pippin",

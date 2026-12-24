@@ -3,14 +3,16 @@
 
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 
+use top_core::{Play, RunOutcome, System};
 use top_pippin::{
     map::{IO_BASE, ROM_BASE, ROM_BYTES, Unit},
     model::Model,
 };
 use top_ppc::{Bus, Size};
-use top_time::PippinTimebase;
+use top_state::StateHash;
+use top_time::{PippinTimebase, Time, civil::CivilTime};
 
-use crate::{BuildError, Machine, Master, Refusal, Stop};
+use crate::{BuildError, Launch, Machine, Master, Pippin, Refusal, Stop};
 
 /// First address of the exception vectors after a reset.
 const VECTORS: u32 = 0xFFF0_0000;
@@ -140,9 +142,28 @@ impl Program {
         self.rom.clone().into()
     }
 
-    pub fn machine(&self) -> Machine {
-        Machine::new(Model::Atmark, 0, self.image()).unwrap()
+    pub fn launch(&self) -> Launch<'static> {
+        Launch::new(Model::Atmark, self.image(), CivilTime::Y2000)
     }
+
+    pub fn machine(&self) -> Machine {
+        Machine::new(self.launch()).unwrap()
+    }
+}
+
+/// Runs a system to a core clock.
+pub fn run_to(system: &mut System<Pippin>, clock: u64) {
+    let mut recovery = system.slot();
+    let at = Time::pippin(clock * PippinTimebase::CORE_CLOCK);
+    assert_eq!(
+        system.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+}
+
+pub fn hash(system: &mut System<Pippin>) -> StateHash {
+    let (mut scratch, mut cache) = system.hash_tools();
+    system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 /// A store of a word that requests an interrupt, then a stop.
@@ -308,9 +329,9 @@ fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
         (0xF2E0_0000, Unit::PciSpecial),
         (IO_BASE + 0x1_0000, Unit::Scsi),
         (IO_BASE + 0x1_3000, Unit::Serial),
-        (IO_BASE + 0x1_4010, Unit::Audio),
+        (IO_BASE + 0x1_4050, Unit::Audio),
         (IO_BASE + 0x1_6000, Unit::Via),
-        (IO_BASE + 0x1_8000, Unit::ScsiFast),
+        (IO_BASE + 0x1_8030, Unit::ScsiFast),
         (IO_BASE + 0x1_D000, Unit::ChipSelect(4)),
         // Registers of a modelled unit that no source describes.
         (0xF080_0028, Unit::Video),
@@ -431,6 +452,9 @@ fn the_machine_stops_at_the_horizon() {
     let mut machine = Program::new().word(LOOP).machine();
     let last = PippinTimebase::HORIZON.div_ceil(PippinTimebase::CORE_CLOCK);
     machine.clock = last - 3;
+    let now = machine.now().edge;
+    machine.board.desktop.skip_to(now);
+    machine.board.sound.skip_to(now);
     assert_eq!(machine.run(100), Err(Stop::Horizon));
     assert_eq!(machine.clock(), last);
     assert_eq!(machine.cpu().reg.pc, RESET);
@@ -440,21 +464,27 @@ fn the_machine_stops_at_the_horizon() {
 
 #[test]
 fn a_console_that_is_not_known_is_not_built() {
+    let new = |model, module_mib, rom: Box<[u8]>| {
+        Machine::new(Launch {
+            module_mib,
+            ..Launch::new(model, rom, CivilTime::Y2000)
+        })
+    };
     let rom = || Program::new().image();
     for model in [Model::AtWorld, Model::Kmp2000] {
         let expected = BuildError::Memory {
             model,
             module_mib: 0,
         };
-        assert_eq!(Machine::new(model, 0, rom()).err(), Some(expected));
+        assert_eq!(new(model, 0, rom()).err(), Some(expected));
     }
     for (module, ram_mib) in [(0, 5), (2, 7), (4, 9), (8, 13), (16, 21)] {
-        let machine = Machine::new(Model::Atmark, module, rom()).unwrap();
+        let machine = new(Model::Atmark, module, rom()).unwrap();
         let bytes = machine.board().memory().ram().bytes().len();
         assert_eq!(bytes, ram_mib << 20);
     }
-    let odd = Machine::new(Model::Atmark, 3, rom()).err();
+    let odd = new(Model::Atmark, 3, rom()).err();
     assert!(matches!(odd, Some(BuildError::Memory { .. })));
-    let short = Machine::new(Model::Atmark, 0, vec![0; 4].into()).err();
+    let short = new(Model::Atmark, 0, vec![0; 4].into()).err();
     assert_eq!(short, Some(BuildError::RomSize));
 }
