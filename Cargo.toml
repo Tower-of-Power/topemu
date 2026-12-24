@@ -132,6 +132,7 @@ members = [
     "crates/top-cortexm",
     "crates/top-dc",
     "crates/top-i386",
+    "crates/top-upd71071",
     "crates/top-i8253",
     "crates/top-i8259",
     "crates/top-msm58321",
