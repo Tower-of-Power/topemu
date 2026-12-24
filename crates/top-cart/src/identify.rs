@@ -41,7 +41,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -141,6 +141,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if name.has_extension("tgc") || has_gamecom_mark(head) {
         return Err(Foreign::OtherSystem(Family::Gamecom.label()));
+    }
+    if name.has_extension("o2") {
+        return Err(Foreign::OtherSystem(Family::Odyssey2.label()));
     }
     let jaguar = jaguar::classify(name.extension, head, len).is_some();
     if jaguar_extension(name) {
@@ -354,6 +357,10 @@ pub enum Family {
     Atari8Bit,
     /// Tiger Game.com and Pocket Pro cartridges (ADR-0052).
     Gamecom,
+    /// Magnavox Odyssey², Philips Videopac G7000, C52 and the Brazilian
+    /// Philips Odyssey (ADR-0048). Their dumps have no signature, so only
+    /// the `.o2` name or the player's choice selects the family.
+    Odyssey2,
 }
 
 impl From<sms::System> for Family {
@@ -406,6 +413,7 @@ impl Family {
             Self::Jaguar => "Jaguar",
             Self::Atari8Bit => "Atari XEGS",
             Self::Gamecom => "Game.com",
+            Self::Odyssey2 => "Odyssey² / Videopac",
         }
     }
 
@@ -648,6 +656,7 @@ impl FamilyCandidates {
                                 | Family::SuperGrafx
                                 | Family::Jaguar
                                 | Family::Gamecom
+                                | Family::Odyssey2
                         )
                     })
                     .map(Family::label)
@@ -889,6 +898,9 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_jaguar(choice) {
             return Ok(resolution);
         }
+        if let Some(resolution) = self.resolve_odyssey2(choice) {
+            return Ok(resolution);
+        }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
         }
@@ -971,6 +983,34 @@ impl FamilyCandidates {
                 .into_iter()
                 .flatten()
                 .any(|hint| hint != family),
+        })
+    }
+
+    /// The name or the player selects this family: a dump is program code from
+    /// its first byte and shares its sizes with Atari 2600 cartridges. A
+    /// signature of another system outranks the name. The cartridge decoder
+    /// checks the length.
+    fn resolve_odyssey2(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let family = Family::Odyssey2;
+        if matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let competing = self.strong_family_hint().is_some() || self.a7800.is_some();
+        let provenance = match choice {
+            FamilyChoice::Explicit(chosen) if chosen == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if self.extension == Some(family) && !competing => {
+                FamilyProvenance::Extension
+            }
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: competing
+                || [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != family),
         })
     }
 
@@ -1627,6 +1667,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyColor)
             } else if gba_extension(name) {
                 Some(Family::GameBoyAdvance)
+            } else if ext.eq_ignore_ascii_case("o2") {
+                Some(Family::Odyssey2)
             } else if jaguar_extension(name) {
                 Some(Family::Jaguar)
             } else if ext.eq_ignore_ascii_case("tgc") {

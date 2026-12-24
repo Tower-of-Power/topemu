@@ -121,6 +121,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }));
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
+        self.shell.set_console_keyboard(
+            self.game
+                .as_ref()
+                .is_some_and(|game| game.family == top_content::Family::Odyssey2),
+        );
         self.shell.set_md_keyboard(self.md_keyboard());
         self.refresh_cartridge_page();
         let game_system = self
@@ -289,7 +294,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         status_model.keypad = self
             .game
             .as_ref()
-            .is_some_and(|game| game.a5200.is_some() || !game.jag_keypad_ports().is_empty());
+            .and_then(super::Running::keypad)
+            .is_some_and(|(_, ports, _)| !ports.is_empty());
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(

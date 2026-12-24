@@ -10,6 +10,7 @@ mod a7800;
 pub mod a8;
 mod atari;
 mod jaguar;
+mod odyssey2;
 mod profiles;
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
@@ -22,6 +23,7 @@ pub use a7800::{
 };
 pub use atari::ConsoleAction;
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
+pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
 
 use serde::{Deserialize, Serialize};
@@ -136,10 +138,13 @@ pub enum Layout {
     Jaguar,
     /// Game.com: D-pad, A to D, Menu, Pause, Sound and Power.
     Gamecom,
+    /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
+    /// device profile.
+    Odyssey2,
 }
 
 impl Layout {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -159,6 +164,7 @@ impl Layout {
         Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
+        Self::Odyssey2,
     ];
 
     #[must_use]
@@ -197,6 +203,7 @@ impl Layout {
             Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
+            Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
         }
     }
 
@@ -233,6 +240,9 @@ impl Layout {
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
+        }
+        if self == Self::Odyssey2 {
+            return default_odyssey2_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -455,6 +465,28 @@ pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
     ] {
         for ((button, key), control) in buttons.into_iter().zip(keys).zip(pad) {
             bindings.push(Binding::new(Control::Gamepad(slot, control), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    bindings
+}
+
+/// Odyssey² rows: the directions and the button of both joysticks.
+pub(crate) fn default_odyssey2_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
             bindings.push(Binding::new(Control::Key(key), port, button));
         }
     }
@@ -1167,6 +1199,7 @@ pub struct Input {
     a7800: a7800::State,
     a5200: a5200::State,
     jaguar: jaguar::State,
+    odyssey2: odyssey2::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1213,6 +1246,7 @@ impl Input {
             a7800: a7800::State::default(),
             a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
+            odyssey2: odyssey2::State::default(),
         }
     }
 
@@ -1223,7 +1257,7 @@ impl Input {
 
     /// Whether the session reads a whole keyboard matrix.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.board == InputBoard::Sc
+        self.board == InputBoard::Sc || self.layout == Layout::Odyssey2
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
@@ -1312,6 +1346,7 @@ impl Input {
         self.a7800.loaded();
         self.a5200.loaded();
         self.jaguar.release();
+        self.odyssey2.release();
         self.last_field = None;
     }
 
@@ -1395,6 +1430,9 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
+        }
+        if self.layout == Layout::Odyssey2 {
+            return self.latch_odyssey2(field, cut, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);
