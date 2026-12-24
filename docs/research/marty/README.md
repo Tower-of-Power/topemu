@@ -122,8 +122,9 @@ each window is `official` from \[TDB 10–12].
 | `0CA000`–`0CAFFF` | Kanji text RAM; or the 8×8 character font when `CFF99h` bit 0 is 1 |
 | `0CB000`–`0CBFFF` | 8×16 character font when `CFF99h` bit 0 is 1 |
 | `0CFF80`–`0CFFA0` | FM-R video, font and buzzer registers |
-| `0D0000`–`0D7FFF` | Dictionary ROM bank (`0484h`) or RAM (`0480h` bit 0) |
-| `0D8000`–`0D9FFF` | Settings RAM, 8 KiB, also at I/O `3000h` on even addresses |
+| `0D0000`–`0D7FFF` | Dictionary ROM, 32 KiB bank `0484h`, when `0480h` bit 0 = 1; else nothing |
+| `0D8000`–`0D9FFF` | Settings RAM, 8 KiB, when `0480h` bit 0 = 1; else nothing |
+| `0DA000`–`0EFFFF` | Nothing answers |
 | `0F0000`–`0F7FFF` | RAM |
 | `0F8000`–`0FFFFF` | Top 32 KiB of the system ROM, or RAM (`0480h` bit 1) |
 | `100000`–`1FFFFF` | Main RAM to 2 MB |
@@ -135,11 +136,14 @@ each window is `official` from \[TDB 10–12].
 | `D00000`–`DFFFFF` | IC card window, 1 MiB, banked by `0490h` |
 | `E80000`–`EFFFFF` | Dictionary ROM, 512 KiB |
 | `F00000`–`F3FFFF` | Font ROM, 256 KiB |
-| `F40000` upward | 20-dot font; the settings RAM shows at `F42000` (`single-source (Geartowns)`) |
+| `F40000`–`F41FFF` | Settings RAM, 8 KiB, battery-backed (`consensus` of \[GT], \[FMT] and \[M-MAP]); its first 2 KiB also at the even ports `3000h`–`3FFEh` |
+| `F42000`–`F47FFF` | Backup RAM, 24 KiB, battery-backed, console only (\[GT]; \[FMT] reads a checksum there) |
 | `F80000`–`F80FFF` | PCM wave RAM window, 4 KiB of 64 |
 | `FC0000`–`FFFFFF` | System ROM, 256 KiB, with the reset vector |
 
-- `0404h` bit 7 = 1 replaces the windows from `0C0000` by RAM (`official`).
+- `0404h` bit 7 = 1 replaces the windows `0C0000`–`0EFFFF` by RAM (`official`). The rows of that range hold for bit 7 = 0.
+- `0486h` bits 1, 2, 3 = 1 write-protect the first, second and third 8 KiB of the backup RAM (`single-source (Geartowns)`).
+- Where the console shows the 20-dot font is U-4722.
 - \[M-MAP] mirrors the two-layer view over the single-layer view. \[GT] gives each its own 1 MiB block, as \[TDB] does for the computers; we follow that. The mirrors inside each block are U-4712.
 - The wave RAM window sits on the low byte lane: a word read returns the even byte only and a word or dword write stores even bytes only (`single-source (FMT)`).
 - `0020h` bit 7 protects the bytes `000008h`–`00000Bh`, the non-maskable interrupt vector, from processor and DMA writes (`single-source (FMT)`).
@@ -168,7 +172,8 @@ what \[FMT] or \[GT] adds for the Marty.
 | `0400`, `0404` | resolution status; low-memory switch | |
 | `0440/0442/0443`, `0448/044A`, `044C`, `0450/0452`, `0458–045B` | display controller, output control, status, sprites, write mask | section 7 |
 | `0480`, `0484` | ROM/RAM switches; dictionary bank | section 4 |
-| `0486–0488`, `0494`, `0496` | console only: latches written by the system ROM | purpose U-4713 |
+| `0486` | console only: write protection of the backup RAM | section 4 |
+| `0487`, `0488`, `0494`, `0496` | console only: latches written by the system ROM | purpose U-4713 |
 | `048A`, `0490/0491` | IC card status; bank and attribute | section 9 |
 | `04C0–04CD` | CD controller | section 9 |
 | `04D0/04D2`, `04D6` | pad ports in, out | section 10 |
@@ -347,10 +352,10 @@ U-4703. Step times 3, 6, 10 and 15 ms, doubled at 1 MHz; a restore costs 1000
 controller clocks more than the seek (`single-source (FMT)`). The status port of the
 console has no drive type lines (`single-source (Geartowns)`).
 
-### 9.3 IC card and settings RAM
+### 9.3 IC card, settings RAM and backup RAM
 
 - IC card: `048Ah` status (b7 changed, b5, b4 battery, b3 ready, b2–1 detect, b0 write protect), 1 MiB window banked by `0490h`, attribute memory by `0491h`.
-- Settings RAM: 8 KiB, battery-backed. Console storage shared by all software, not per-title storage.
+- Settings RAM, 8 KiB, and backup RAM, 24 KiB, both battery-backed. Console storage shared by all software, not per-title storage. The first and last dwords of the backup RAM hold its checksum (`single-source (FMT)`).
 
 ## 10. Controls
 
@@ -460,12 +465,13 @@ suites do not, so the processor can be finished first.
 | U-4710 | DMA address translation |
 | U-4711 | RAM expansion |
 | U-4712 | Mirrors of the memory windows |
-| U-4713 | Latches at `0486h`–`0496h` |
+| U-4713 | Latches at `0487h`–`0496h` |
 | U-4714 | Car Marty hardware |
 | U-4715 | Zoom button |
 | U-4716 | Two hash pairs for the mask ROMs |
 | U-4717 | Free firmware on the console |
 | U-4718 | Run logs behind the expected values of \[FMT] |
+| U-4722 | Window of the 20-dot font |
 
 ## References
 

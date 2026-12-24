@@ -23,7 +23,7 @@ are out of scope.
 | D12 | The CD drive answers at command level, with timed states and a three-sector buffer. | Emulating the drive's own processor: its program is not available. |
 | D13 | The channel logic of the Mega CD's PCM core becomes the common part. Each board keeps its own bus and output stage, since the console part has another name (U-4706). Mega CD output and state must not change; if the state layout must, its version rules apply. | A second PCM core: the register model is the same. |
 | D14 | The user supplies the firmware. Both packagings are accepted and each part is identified by its own hash. A manifest per model names required and optional roles, byte order and what an absent part does (the 20-dot font exists in one packaging only). | Firmware-free start: software depends on the system ROM and on the operating system in ROM. The free replacement is studied in FW1. |
-| D15 | Settings RAM and the clock are console storage, shared by all titles. Floppy writes go to an overlay and never change the user's image. | Settings per title: the console has one settings memory. |
+| D15 | Settings RAM, backup RAM and the clock are console storage, shared by all titles. Floppy writes go to an overlay and never change the user's image. | Settings per title: the console has one of each. |
 | D16 | The disc drive, the floppy drive, the card slot and the two pad ports are connections, in the sense of [ADR-0041](../../adr/0041-pluggable-connections-mega-drive.md). | Fixed devices. |
 | D17 | Exact profile first. Play is decided by PERF1. | Writing a block engine before the interpreter is proven. |
 | D18 | Unknowns never block. Where the reference emulator models the behaviour, the code follows it. Where no source does, the unknown states a choice before the code is written. Both name the test that would settle it. | Waiting for measurements. |
@@ -131,7 +131,7 @@ counts 0 to 255 at the three widths against one-bit steps, and the 256
 |---|---|---|
 | KERNEL-GAP 1 | A time domain of 34 560 000 000 Hz, inferred from the clock tree of the research (2160 ticks per processor clock, 1408 per video clock, 28 125 per 1.2288 MHz clock, 460 800 000 per CD sector) and a machine tag. A 64-bit counter lasts about 17 years. | Numbers assigned by the guardian at integration. |
 | KERNEL-GAP 2 | Debugger addresses for a segmented processor with paging: `CS:EIP`, linear and physical forms of one address, breakpoints on any of them, and a disassembler that is told the code size (16 or 32 bits). | New. The WonderSwan asks for the simple form (its gap 2); this is the full one. |
-| KERNEL-GAP 3 | Console-scoped persistent storage for settings RAM and the clock. | Same need as WonderSwan gap 4. |
+| KERNEL-GAP 3 | Console-scoped persistent storage for settings RAM, backup RAM and the clock. | Same need as WonderSwan gap 4. |
 | KERNEL-GAP 4 | Floppy as media: image identification, a write overlay, insert and eject while running, more than one disk per title. | New: no floppy media exists in the repository. |
 | KERNEL-GAP 5 | A firmware set made of several files, with alternative packagings and identification by part. | Each family has its own firmware type today; a shared form is needed for the library screen. |
 | KERNEL-GAP 6 | Two media drives of different kinds in one session (CD and floppy), plus a card slot. | Check against [ADR-0041](../../adr/0041-pluggable-connections-mega-drive.md). |
@@ -190,7 +190,7 @@ Needs only the lint exception of kernel gap 8, inside INT0-A; issues exist.
 | 34 | RTC1: `top-msm58321`: clock chip | S |  |
 | 35 | VOL1: `top-mb87078`: electronic volume | S |  |
 | 36 | SOC1: memory map, banks and open bus | M | INT0-C |
-| 37 | SOC2: port decode, reset cause, power, identification, settings RAM | M | SOC1 |
+| 37 | SOC2: port decode, reset cause, power, identification, settings RAM and backup RAM | M | SOC1 |
 | 38 | SOC3: console timers: free-running counter, second interval timer, 1 µs wait | S | SOC2 |
 | 39 | IRQ1: interrupt lines and timer interrupt control | S | PIC1, PIT1, SOC3 |
 
@@ -247,7 +247,7 @@ Needs kernel gaps 1, 3, 4 and 5.
 | 77 | MACH1: machine assembly and scheduler | L | INT0-D, CPU17, IRQ1, WIR1, VID5, SND4, CD2 |
 | 78 | MACH2: bus sharing: DMA, sprites, video memory waits, refresh | M | MACH1, SPR4 |
 | 79 | MACH3: state file, snapshots, identity tests | M | MACH1 |
-| 80 | MACH4: settings RAM, clock and floppy persistence | M | MACH1, FDD3, RTC1 |
+| 80 | MACH4: settings RAM, backup RAM, clock and floppy persistence | M | MACH1, FDD3, RTC1 |
 | 81 | BOOT2: system ROM runs to its menu | M | MACH1, BOOT1, PAD1, KEY1, RTC1, FDD1, CD1, SPR2, VID9 |
 | 82 | BOOT3: CD and floppy boot | M | BOOT2, CD2, CD3, CD5, FDD2 |
 | 83 | CENSUS2: census run: system ROM only | S | CENSUS1, MACH1, BOOT1 |
