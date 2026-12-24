@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{num::NonZeroU64, sync::Mutex};
 
-use top_host_api::{CoreSession, DevicePath, Time};
+use top_host_api::{
+    CoreSession, DevicePath, SaveDecl, SaveId, Time,
+    saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
+};
 use top_test_pattern::TestPatternSession;
 
 use super::*;
@@ -411,5 +414,146 @@ fn a_failing_medium_is_tried_less_and_less_and_holds_up_no_other() {
         assert_eq!(media.deadline(), Some(now));
     }
     assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    media.close(&mut session).unwrap();
+}
+
+const CARD: [SaveDecl; 1] = [SaveDecl {
+    key: "card",
+    label: "Memory card",
+    owner: SaveOwner::Unit,
+    size: SaveSize::Fixed(4),
+    form: SaveForm::Raw,
+    clock: ClockPart::None,
+    extension: "mcr",
+    first: FirstImage::Fill(0),
+}];
+
+/// The card with this number, for slot 2 or 3.
+fn card(number: u8, slot: u8) -> Unit {
+    let at = SaveId {
+        console: 0,
+        decl: 0,
+        at: DevicePath::port(slot.into()),
+    };
+    Unit::new("vb", &CARD, at, 1, [number; 16], false).unwrap()
+}
+
+/// What the driver and a session do with a card that goes in.
+fn put_in(
+    media: &mut SaveMedia,
+    session: &mut Session,
+    unit: &Unit,
+    events: &EventSender,
+) -> Vec<u8> {
+    let found = media
+        .open_unit(unit, Duration::ZERO, session, events)
+        .unwrap();
+    let image = found.memory.unwrap_or_else(|| unit.first.clone());
+    assert!(session.set.put_in(unit.at, unit.tag, &image));
+    if let Some(why) = found.detached {
+        session.set.detach(SaveKey::Unit(unit.tag), why);
+    }
+    image
+}
+
+/// Whether another machine could have the card now.
+fn free(dir: &Path, unit: &Unit) -> bool {
+    let name = unit.files.memory.as_ref().unwrap();
+    matches!(lock(&dir.join(name)), Lock::Held { .. })
+}
+
+#[test]
+fn a_card_is_locked_while_it_is_in_and_until_its_last_bytes_are_written() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    let (events, _inbox) = crate::events::channel();
+    let one = card(1, 2);
+    let name = one.files.memory.clone().unwrap();
+    assert_eq!(put_in(&mut media, &mut session, &one, &events), [0; 4]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    assert!(!free(&dir.0, &one));
+
+    // Out with bytes that wait: written at once, although they did not rest.
+    session.set.confirm(one.at, &[1; 4]);
+    assert_eq!(session.set.take_out(one.at), Some(one.tag));
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    assert!(media.under_way.contains(&SaveKey::Unit(one.tag)));
+    media.settle(Duration::ZERO, &mut session, &events);
+    assert_eq!(read(&dir.0, &name), [1; 4]);
+    assert!(!free(&dir.0, &one));
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.settle(Duration::ZERO, &mut session, &events);
+    assert!(free(&dir.0, &one));
+    assert_eq!(session.set.image(SaveKey::Unit(one.tag)), None);
+
+    // Another machine wrote it since. In the other slot it has those bytes.
+    fs::write(dir.0.join(&name), [2; 4]).unwrap();
+    let one = card(1, 3);
+    assert_eq!(put_in(&mut media, &mut session, &one, &events), [2; 4]);
+    session.set.confirm(one.at, &[3; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+    assert_eq!(read(&dir.0, &name), [3; 4]);
+    assert!(free(&dir.0, &one));
+}
+
+#[test]
+fn a_card_that_comes_back_early_has_the_bytes_of_the_session() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    let (events, _inbox) = crate::events::channel();
+    let one = card(1, 2);
+    put_in(&mut media, &mut session, &one, &events);
+    session.set.confirm(one.at, &[1; 4]);
+    session.set.take_out(one.at);
+    assert_eq!(put_in(&mut media, &mut session, &one, &events), [1; 4]);
+    assert!(session.set.detached(SaveKey::Unit(one.tag)).is_none());
+    // Out again, written, and back while the file is still closing.
+    session.set.take_out(one.at);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.settle(Duration::ZERO, &mut session, &events);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    assert!(media.under_way.contains(&SaveKey::Unit(one.tag)));
+    assert_eq!(put_in(&mut media, &mut session, &one, &events), [1; 4]);
+    assert!(session.set.detached(SaveKey::Unit(one.tag)).is_none());
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn a_card_that_does_not_go_in_leaves_nothing_open() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    let (events, _inbox) = crate::events::channel();
+    let one = card(1, 2);
+    // The machine refuses it.
+    media
+        .open_unit(&one, Duration::ZERO, &mut session, &events)
+        .unwrap();
+    media.refused(one.tag, &mut session).unwrap();
+    media.settle(Duration::ZERO, &mut session, &events);
+    assert!(free(&dir.0, &one));
+    // A file of another length stays as it is.
+    let path = dir.0.join(one.files.memory.as_ref().unwrap());
+    fs::write(&path, [9; 3]).unwrap();
+    let error = media
+        .open_unit(&one, Duration::ZERO, &mut session, &events)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(free(&dir.0, &one));
+    // Another machine has it: it goes in and is written nowhere.
+    fs::write(&path, [4; 4]).unwrap();
+    let other = lock(&path);
+    assert_eq!(put_in(&mut media, &mut session, &one, &events), [4; 4]);
+    assert_eq!(
+        session.set.detached(SaveKey::Unit(one.tag)),
+        Some(DetachReason::Locked)
+    );
+    session.set.confirm(one.at, &[5; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), [4; 4]);
+    drop(other);
     media.close(&mut session).unwrap();
 }
