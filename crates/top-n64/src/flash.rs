@@ -49,6 +49,11 @@
 //!
 //! What is not modelled is listed in U-5180.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "the constants and the ten bits of a page number fit"
+)]
+
 use top_state::pod_struct;
 
 use crate::SAVE_FLASH_BYTES;
@@ -261,7 +266,7 @@ impl Flash {
     /// Writes the next word of the burst, which is at `offset` for the
     /// interface.
     pub fn write(&mut self, model: Model, offset: u32, value: u16, data: &mut [u8]) {
-        let position = self.position as usize % PAGE_BYTES & !1;
+        let position = (self.position as usize % PAGE_BYTES) & !1;
         self.advance();
         match offset & OFFSET_MASK {
             COMMAND => self.command = value,
