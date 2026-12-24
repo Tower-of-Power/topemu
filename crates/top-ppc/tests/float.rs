@@ -382,3 +382,24 @@ fn estimates_are_not_guessed() {
         assert_eq!(Machine::new(0).step(word), Step::Unimplemented(op));
     }
 }
+
+/// `FPSCR[NI]`: a denormal result becomes a zero of the same sign.
+#[test]
+fn the_non_ieee_mode_has_no_denormal_results() {
+    let power = |n: i64| ((n + 1023) as u64) << 52;
+    let zero = 0b00010 << 12;
+    let minus_zero = 0b10010 << 12;
+    for (sign, class) in [(0, zero), (SIGN, minus_zero)] {
+        // Double: 2^-1000 * 2^-40. Single: 2^-100 * 2^-30.
+        for (opcode, a, c) in [(63, -1000, -40), (59, -100, -30)] {
+            let operands = [power(a) | sign, 0, power(c)];
+            let (value, fpscr) = result(opcode, 25, f::NI, operands);
+            assert_eq!(value, sign);
+            assert_eq!(fpscr & f::FPRF, class);
+            let (value, _) = result(opcode, 25, 0, operands);
+            assert_ne!(value, sign);
+        }
+    }
+    // Normal results are not touched.
+    assert_eq!(result(63, 21, f::NI, [ONE, ONE, 0]).0, TWO);
+}
