@@ -174,6 +174,10 @@ pub fn resolve(
   with a number of seconds. A machine crate does not know `ClockStart`; it takes a
   `CivilTime` and a `u64` in its launch parameters. It never sees a stamp, a UTC
   value or the source.
+  *Note, 2026-12-24 (with step 2):* the seconds are an `Option<u64>`. `Some` means
+  "go on from your saved registers by this much". `None` means "take `now`": for a
+  clock without saved data, and for a saved one under `Fixed` or `Entered`. An `away`
+  of 0 alone could not tell a machine to replace the date.
 - S3. **What a clock does at power-on:**
 
   | Clock | `Host` | `Fixed` or `Entered` |
