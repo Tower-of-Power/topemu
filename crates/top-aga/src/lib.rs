@@ -26,8 +26,9 @@
 //!
 //! The crate is not complete. It holds the register map, the beam counters,
 //! the owner of each DMA slot, the Copper, the bit-plane and sprite DMA, the
-//! Blitter's data path, the bit-plane shifters and the colours of the
-//! bit planes. The rest is in tickets A-4 to A-22 and L-7 to L-16 of the plan.
+//! Blitter, and the parts of Lisa from the shifters to the colours. [`alice`]
+//! and [`lisa::chip`] put the parts of a chip together. The rest is in the open
+//! tickets of rows A and L of the plan.
 //!
 //! # Register map
 //!
@@ -120,6 +121,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod access;
+pub mod alice;
 pub mod beam;
 pub mod blit;
 pub mod blitter;

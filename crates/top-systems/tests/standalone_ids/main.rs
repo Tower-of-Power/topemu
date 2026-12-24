@@ -3,6 +3,7 @@
 
 mod a2600;
 mod a8;
+mod cd32;
 mod common;
 mod n64;
 mod odyssey;
