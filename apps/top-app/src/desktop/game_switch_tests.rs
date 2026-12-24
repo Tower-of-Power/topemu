@@ -263,6 +263,36 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
     });
     app.close().unwrap();
 }
+/// A session locks a declared save (ADR-0070 O4). The same cartridge again
+/// gets the file from the console that ran it, and goes on saving to it.
+#[test]
+fn a_restart_takes_over_a_locked_save() {
+    let scratch = Scratch::new("desktop-locked-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    // The program at the reset vector adds one to the first byte of the save.
+    let program: [u16; 8] = [
+        0xbd60, 0x0600, // MOVHI 0x0600, r0, r11
+        0xc0cb, 0x0000, // LD.B 0[r11], r6
+        0x44c1, // ADD 1, r6
+        0xd0cb, 0x0000, // ST.B r6, 0[r11]
+        0x8a00, // BR to itself
+    ];
+    let mut rom = vec![0; 0x400];
+    for (pair, word) in rom[0x3f0..].chunks_exact_mut(2).zip(program) {
+        pair.copy_from_slice(&word.to_le_bytes());
+    }
+    let cartridge = write(&scratch.0, "count.vb", &rom);
+    for starts in 1..=3 {
+        app.open(&cartridge).unwrap();
+        assert!(app.dialog.is_none());
+        let save = game(&mut app).files.save.clone();
+        wait_for("the save of this start", || {
+            fs::read(&save).is_ok_and(|bytes| bytes[0] == starts)
+        });
+    }
+    app.close().unwrap();
+}
+
 /// Hold the running game's core at a command boundary until the
 /// returned sender is dropped or sent to, as a busy core would be. The
 /// core gives up after a while, so a switch that never lets it go fails

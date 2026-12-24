@@ -28,6 +28,8 @@ use crate::save_names;
 mod intv;
 mod vb;
 
+pub(crate) use vb::SAVES as VB_SAVES;
+
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Intellivision, &intv::Intellivision),

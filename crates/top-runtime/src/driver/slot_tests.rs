@@ -113,7 +113,7 @@ fn a_virtual_boy_save_can_be_listed() {
     // A branch to itself at the reset vector.
     let mut rom = vec![0; 0x400];
     rom[0x3f0..0x3f2].copy_from_slice(&0x8a00_u16.to_le_bytes());
-    let session = crate::launch::vb::boot(rom.into(), None, []);
+    let session = crate::launch::vb::open(rom.into(), None, []);
     assert_listable("Virtual Boy", session.unwrap());
 }
 

@@ -2727,6 +2727,11 @@ impl Staged {
         }
     }
 
+    /// Whether the session locks its save file while it runs (ADR-0070 O4).
+    pub(crate) const fn locks_save(&self) -> bool {
+        matches!(self.launch, Launch::Vb(_))
+    }
+
     pub(crate) fn pcb_path(&self) -> Option<&Path> {
         match &self.launch {
             Launch::X32Cd(launch) => launch.media.pcb_path(),
@@ -3455,8 +3460,9 @@ impl Staged {
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
