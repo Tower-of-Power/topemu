@@ -145,6 +145,7 @@
 
 mod alu;
 pub mod bus;
+pub mod disasm;
 mod exec;
 pub mod state;
 pub mod table;

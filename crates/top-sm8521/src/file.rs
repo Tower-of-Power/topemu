@@ -10,6 +10,7 @@ use crate::{
     interrupt::{InterruptControl, Source},
     lcd::LcdControl,
     mmu::Mmu,
+    sound::{Output, Sound},
     timer::{ClockTimer, Timer},
 };
 
@@ -19,6 +20,9 @@ pub const FILE_LEN: usize = 0x80;
 pub const PORT_DATA: usize = 0x14;
 /// The watchdog control register.
 pub const WATCHDOG_CONTROL: usize = 0x5f;
+
+const SGC: usize = 0x40;
+const SGDA: usize = 0x4e;
 
 /// One named register.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -140,6 +144,8 @@ pub struct RegisterFile {
     /// Half ticks since the last sub-oscillator period.
     #[id(9)]
     pub sub_phase: u32,
+    #[id(10)]
+    pub sound: Sound,
 }
 
 impl Default for RegisterFile {
@@ -160,6 +166,7 @@ impl Default for RegisterFile {
             timers: [Timer::default(); 2],
             clock_timer: ClockTimer::default(),
             sub_phase: 0,
+            sound: Sound::default(),
         }
     }
 }
@@ -220,7 +227,12 @@ impl RegisterFile {
             0x52 => self.timers[1].write_control(value),
             0x53 => self.timers[1].write_limit(value),
             0x54 => self.clock_timer.write(value),
-            _ => self.cells[index] = value,
+            _ => {
+                if index == SGDA {
+                    self.sound.write_dac(self.cells[SGC], value);
+                }
+                self.cells[index] = value;
+            }
         }
     }
 
@@ -251,6 +263,13 @@ impl RegisterFile {
         {
             self.interrupts.raise(Source::Clock);
         }
+    }
+
+    /// Play the sound of the last `ticks` main-oscillator periods, as
+    /// [`RegisterFile::advance`] returned them. Each change of the output
+    /// goes to `sink` with its offset in ticks.
+    pub fn play(&mut self, ticks: u32, sink: impl FnMut(u32, Output)) {
+        self.sound.play(&self.cells, ticks, sink);
     }
 
     /// System-clock cycles until a timer next raises a request, or `None`
