@@ -14,6 +14,8 @@
 //! [`Cpu::run`] returns early only when a transfer opens. A later call
 //! while that transfer still waits lets the clocks pass and does the
 //! internal work that can overlap the wait; the bus stays blocked.
+//! `run` does not stop when the open transfer starts to wait, so the
+//! machine must bound `n` with the `clocks_left` of the opened transfer.
 //!
 //! Internal sequencer steps use [`INTERNAL_STEP_CLOCKS`]. That count is
 //! not in the timing specification; C-21 will replace it. Transfer length
