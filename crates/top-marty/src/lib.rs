@@ -3,9 +3,9 @@
 //!
 //! Used in: FM Towns Marty, Marty 2, Car Marty.
 //!
-//! **Staged.** This crate is not a workspace member yet. It holds the clock
-//! grid, the memory and I/O decoders and the firmware layout. The devices
-//! arrive with the tickets of `docs/research/marty/plan.md`.
+//! **State.** The crate holds the clock grid, the memory and I/O decoders and
+//! the firmware layout. The devices arrive with the tickets of
+//! `docs/research/marty/plan.md`.
 //!
 //! # Overview
 //!
