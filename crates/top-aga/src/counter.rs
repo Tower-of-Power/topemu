@@ -32,8 +32,9 @@
 //! 7. A read returns the counters as they are in the colour clock after the one
 //!    of the access, and a write reaches them two clocks late. Both belong to
 //!    the bus slot and not to the counters: the caller applies them. `U-4909`
-//!    keeps the details. (Single source \[9]; \[10] reads five clocks ahead of
-//!    its own bus position.)
+//!    keeps the details. (Consensus \[9]\[10] for the read: \[10] reads five
+//!    clocks ahead of its own bus position, which is the same count, see
+//!    quirk 5 of [`crate::beam`]. Single source \[9] for the write.)
 //! 8. The identification is `$22` or `$23` for a PAL Alice, by revision, and
 //!    `$10` more for NTSC. Which revision the console has is not documented; the
 //!    later one is used, as in \[9]. (Official \[2] for the values.) The number

@@ -50,7 +50,7 @@ use crate::blitter::{
 use top_state::pod_struct;
 
 /// Address bits of a word in the 2 MiB of Chip RAM.
-const ADDRESS_MASK: u32 = 0x001F_FFFE;
+pub(crate) const ADDRESS_MASK: u32 = 0x001F_FFFE;
 
 /// Chip RAM as the Blitter sees it. Addresses are even.
 pub trait ChipRam {
