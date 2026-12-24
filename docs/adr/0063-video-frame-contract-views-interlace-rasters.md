@@ -307,7 +307,7 @@ one enum names them.
 
 | Issue | Keeps |
 | --- | --- |
-| #3230 | frames without a raster, repeats, several posts in a field, unusual rates |
+| #3230 | frames without a raster, repeats, several posts in a field, unusual rates: now §12 |
 | #3258 | orientation, turning while running, panel icons |
 | #3302 | a part with its own screen. It is a second surface with its own rate, not a view |
 | #3321 | beam position and pointers, including the light-gun part of psx KG5 |
@@ -342,6 +342,113 @@ Each step is one pull request and leaves main green.
 | 9 | Common-cell width of §5 (`video::grid::CellGrid`). cd32 or psx, whichever has a session first, is its first user | `top-session` |
 
 The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
+
+### 12. Posted frames, repeated pictures and the step (#3230)
+
+*Proposed, 2026-12-24.* Today "field" means two things: what the machine shows,
+and what one `run_frame` call runs. For a raster machine they are the same. For
+Zeebo, which has no raster, and for a WonderSwan program that ends a frame after
+one line, they are not. This section separates them.
+
+- **Field**: a picture that the machine delivers (ADR-0005).
+- **Step**: what one `run_frame` call runs. Frame advance, rewind, run-ahead,
+  achievements and movies count steps. They already do; only the name is new.
+
+**12.1 Where a step ends.** It is a function of guest time and nothing else, never
+of the display, the host's speed or an option.
+
+1. **Raster machine:** at the end of a field, as today. A field that is short
+   does not always end one. Let `G` be half the family's nominal field, in ticks
+   from power-on. The end of a field ends the step only if the field's start and
+   end are in different cells of length `G`: `start / G != end / G`, in integers.
+   - A field of `G` or more always ends a step. So nothing changes for the
+     Virtual Boy, the Atari 2600, the Lynx or any family whose fields cannot be
+     that short. Those families do not write the test at all.
+   - Shorter fields are joined until the first one that crosses a cell. There are
+     never more than about two steps in one nominal field, whatever the program does.
+   - The test needs only the ends of two consecutive fields. A run that stops and
+     resumes inside a step therefore ends it on the same tick. A family that uses
+     the test can tell the start of the current field after a load.
+2. **Machine without a raster:** at each edge of a fixed grid, whether the program
+   posted or not. The family's ADR gives the grid. Zeebo's is 60000/1001 Hz.
+
+**12.2 Which picture a step shows: the last one.** In a posted grid it is the image
+posted last before the edge; a post on the edge belongs to the next step (ADR-0062
+§5.3). With joined fields it is the last field delivered. The others were delivered
+and not shown. Which picture is shown changes no state and no digest.
+
+**12.3 Digests.** `FrameDigests::vid2` of a step is the digest of the field it shows.
+A step without a new post still delivers a whole canonical field, `complete` and
+`aligned`, with the same rows and so the same digest. Nothing in `Field`, `FieldInfo`
+or a digest says "repeat". A machine that delivers several fields in a step can
+digest each one for its own tests.
+
+**12.4 The mark of a repeat** is `VideoOut::Duplicate`, which exists. The runtime
+already keeps the picture, counts the repeat (`duplicated_frames`) and gives it no
+input latency. The rules for a session are new:
+
+1. It may return `Duplicate` only when the picture is the same **by construction**:
+   no post since the last picture it handed out. It never compares pixels.
+2. "Handed out" means that a call with `video: true` returned it as `Software`. A
+   prediction of run-ahead counts, because that is what the host holds.
+3. After a power-on, reset, state load, rewind, or a change of an option or a
+   debugger layer that changes the picture, the next picture is `Software`.
+4. The picture that a rewind restores is whole, never a repeat.
+5. A raster machine does not mark. The Virtual Boy scans its panel again when the
+   program draws nothing, and that is a new field.
+
+The note of what was handed out is in the session. It is not saved.
+The Master System session already returns `Duplicate` when a run ends without a
+finished picture. Step B checks it against these rules.
+
+**12.5 Pacing.** The timer paces by the tick of each cut, so steps of unequal length
+need nothing new. `AvInfo::fps` is the nominal rate of steps: 60000/1001 for Zeebo,
+4000/53 for the WonderSwan. A family whose steps vary in length gives
+`fixed_vsync_field`, as the Atari 2600 does. `CadenceWindow` then allows display sync
+only after 16 steps of the nominal length. Its rules do not change. The WonderSwan
+gives 162,816 ticks and a tolerance of 0. Zeebo's grid is exact and gives `None`.
+
+*The WonderSwan at 75.47 Hz.* By reading, the timer path holds it. `Pacer` computes
+each deadline from one anchor with exact integers, so no error adds up. A frame has
+exactly 636 stereo samples at 48 kHz, and the audio ring takes the count each step
+gives. A display matches only within 0.2 %; one at 75 Hz is 0.63 % away and stays on
+the timer. The Lynx has a test at 200000/2667 Hz (74.99 Hz) with audio in step. The
+WonderSwan half closes with the same test at 4000/53 Hz (step A).
+
+**12.6 Scaled posts.** The canonical field of Zeebo stays 640 × 480. A post with a
+source and a destination rectangle is scaled into it by one integer function of
+`top-zeebo`, with the nearest sample. The rest of the display is black. No type of the
+field contract changes. The filter and the colour of the rest are `choice`s and get
+unknowns with the step that writes them. A measurement that contradicts one changes
+the behaviour epoch. A rectangle that is empty or outside its surface still stops the
+machine with a diagnostic. The state holds the last image and its rectangles.
+
+*Rejected:*
+
+- **A repeat flag in `FieldInfo`.** It would be a second mark beside `Duplicate`,
+  wrong after a load, when the same field is new to the host.
+- **One step for each short field.** 12,000 steps a second would each latch input,
+  copy a picture and capture rewind, and ten minutes of rewind would last four seconds.
+- **A fixed grid for raster machines.** A program with frames of 160 lines would get
+  steps with no field and steps that end inside one.
+- **`G` as the whole nominal field.** A program with frames of 158 lines would lose a
+  picture about every two seconds.
+- **Showing the last field of each host refresh.** The step would depend on the display,
+  and a movie would not replay.
+- **The two rectangles in the canonical field.** They would need a digest of their own,
+  because VID2 does not cover them, for one family. The other side of this choice: the
+  digest of a scaled picture depends on the filter chosen here.
+
+**12.7 Order of work.** Each step is one pull request.
+
+| Step | Content | Crates built | Waits for |
+| --- | --- | --- | --- |
+| A | Test: the timer at 4000/53 Hz on a 60, 75 and 144 Hz display, audio in step. No product code unless it fails | `top-runtime` | nothing |
+| B | Rules of 12.4 in the documentation of `VideoOut::Duplicate`; a runtime test with a scripted session that repeats, across a load, a rewind and run-ahead | `top-host-api`, `top-runtime` | nothing |
+| C | `top_bus::av::ends_step(start, end, nominal)`, the test of 12.1, with its unit tests | `top-bus` | the WonderSwan session, its first caller |
+| D | The WonderSwan session joins short fields | its family's work | C |
+| E | The Zeebo session: grid, last post, repeats | its family's work | B |
+| F | Scaled posts | `top-zeebo`, `top-machine-zeebo` | E |
 
 ## Consequences
 
@@ -379,6 +486,15 @@ The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
 9. Every existing match on `VideoStandard` handles `PalM` explicitly, and an
    Atari 2600 state written before step 7 loads.
 
+10. (§12) A frame per line for ten seconds gives at most 151 steps a second, no field
+    is lost from the machine's own count, and the state equals that of a run that
+    presents nothing. Stopping and resuming at any tick ends each step on the same tick.
+11. (§12) Steps with zero, one and three posts show the right image. A repeat is
+    `Duplicate`. The digest of a repeated step equals the one before it. The first
+    picture after a load, a rewind and a reset is `Software`.
+12. (§12) A movie recorded with run-ahead off replays with run-ahead on, over steps with
+    and without posts, to the same digests.
+
 ## Unverified and open questions
 
 - Nothing here was built or run. The tables of "today" come from reading main.
@@ -390,3 +506,7 @@ The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
   saturn, n64, dc and cdi.
 - Whether `bob` is the best default for new families. Weave is sharper for
   still 480i screens and combs in motion. One constant, no evidence affected.
+- **UNVERIFIED (§12):** nothing in §12 was built or run. What it says about the timer
+  comes from reading `pacing.rs` and the Lynx test.
+- §12: how the panel of a WonderSwan looks with a very short frame ([U-4364](../unknowns/U-4364-wswan-line-counter-and-frame-length.md)).
+  The rule shows the last picture and makes no claim about the hardware.
