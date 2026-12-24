@@ -48,9 +48,9 @@ use top_core::{
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
-    DebugError, DebugStop, ListingLine, Location, Probe, Register, RegisterFlag, RegisterPoke,
-    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    DebugError, DebugStop, IntvProbeExt, ListingLine, Location, Probe, Register, RegisterFlag,
+    RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector,
+    RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
 };
 
 use super::{FIELD_TICKS, IntvSession, LINE_TICKS, PIXEL_TICKS};
@@ -627,7 +627,7 @@ impl Debugger {
 }
 
 impl IntvSession {
-    fn machine(&self) -> &Machine {
+    pub(super) fn machine(&self) -> &Machine {
         self.system.machine()
     }
 
@@ -790,6 +790,14 @@ const STATUS_FLAGS: &[RegisterFlag] = &[
 impl Probe for IntvSession {
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
+    }
+
+    fn intv_ext(&self) -> Option<&dyn IntvProbeExt> {
+        Some(self)
+    }
+
+    fn intv_ext_mut(&mut self) -> Option<&mut dyn IntvProbeExt> {
+        Some(self)
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
