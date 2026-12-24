@@ -25,9 +25,9 @@
 //! `X`. (Official \[1].)
 //!
 //! This crate is a skeleton: it holds the register map, the Copper
-//! instruction model, the Blitter's logic and fill functions and the beam
-//! and slot constants. The engines are
-//! tickets A-3 to A-22 and L-1 to L-16 of the plan.
+//! instruction model, the beam counters, the fixed slots, the Blitter's data
+//! path and the colour table. The engines are tickets A-4 to A-22 and L-1 to
+//! L-16 of the plan.
 //!
 //! # Register map
 //!
@@ -89,16 +89,23 @@
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd edition
 //!   (Addison-Wesley, 1991): chapters 2, 3, 4, 6 and 7, appendices A
 //!   and B.
-//! - \[2] Commodore, *AGA.guide*, the AA chip set register specification.
+//! - \[2] Commodore, specification of the advanced Amiga (AA) chip set, as
+//!   retyped text dated 1993-08-24, SHA-256
+//!   `c0580803da5437b7556c47874cbc6333603105195998242a71ed5cedc2ea2c8a`.
+//!   It has typing errors; a claim that rests on one line of it was checked
+//!   against a second place.
 //! - \[6] Wikipedia, "Amiga Advanced Graphics Architecture" and "Amiga
 //!   CD32".
 //! - \[8] English Amiga Board forum threads documenting DMA slot,
 //!   Copper and Blitter cycle diagrams measured on hardware.
+//! - \[9] WinUAE at `07491870b61a20a4b6febf977dacbc2bec25437e`,
+//!   `custom.cpp:2489-2715`, `11384-11454`. Behaviour read; no code taken.
+//! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
+//!   `Core/Components/Agnus/Beam.cpp:228-268`, `AgnusRegs.cpp:141-275`.
+//!   Behaviour read; no code taken.
 //!
-//! The numbers match the reference table of the research note
-//! `docs/research/cd32/README.md`. Research provenance: documentation
-//! only; no emulator source, vendor source or firmware disassembly was
-//! consulted for this crate.
+//! Numbers 1 to 8 match the reference table of the research note
+//! `docs/research/cd32/README.md`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -107,6 +114,7 @@ pub mod beam;
 pub mod blit;
 pub mod blitter;
 pub mod copper;
+pub mod counter;
 pub mod lisa;
 pub mod regs;
 
