@@ -531,10 +531,11 @@ fn going_back_gives_the_state_and_the_picture_of_each_field() {
             push(&mut session, DevicePath::port(0), 0, &levels).unwrap();
             run(&mut session, 1);
             session.capture_rewind().unwrap();
-            assert!(seen(&mut session) == fields[usize::try_from(turn).unwrap()]);
+            let field = usize::try_from(turn).unwrap();
+            assert!(seen(&mut session) == fields[field], "field {field}");
         }
         session.rewind(2).unwrap();
-        assert!(seen(&mut session) == fields[17]);
+        assert!(seen(&mut session) == fields[17], "field 17");
     }
 }
 
@@ -550,7 +551,7 @@ fn going_back_from_inside_a_field_goes_to_its_start() {
     assert!(session.capture_rewind().unwrap().is_none(), "no field edge");
     session.step(StepUnit::Field).unwrap();
     session.rewind(1).unwrap();
-    assert!(seen(&mut session) == start);
+    assert!(seen(&mut session) == start, "not the start of the field");
     assert!(!session.armed());
     run(&mut session, 1);
     assert!(session.digest().is_some(), "the field is whole again");
