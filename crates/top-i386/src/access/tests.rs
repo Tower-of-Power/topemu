@@ -12,6 +12,8 @@ struct Board {
     log: [Entry; 4],
     count: usize,
     wait: u32,
+    holds: [(bool, u32); 4],
+    changes: usize,
 }
 
 impl Board {
@@ -37,6 +39,11 @@ impl Bus for Board {
     fn write(&mut self, address: u32, value: u16, word: bool, _: Purpose, clock: u32) -> u32 {
         self.record((address, value, word, true, clock));
         self.wait
+    }
+
+    fn hold_allowed(&mut self, allowed: bool, clock: u32) {
+        self.holds[self.changes] = (allowed, clock);
+        self.changes += 1;
     }
 
     fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
@@ -87,13 +94,36 @@ fn real_mode_reaches_past_one_megabyte() {
 }
 
 #[test]
-fn real_mode_checks_the_limit_only() {
-    let mut r = Registers::reset();
+fn real_mode_checks_the_limit() {
+    let r = Registers::reset();
     assert_eq!(r.linear(Seg::Ds, 0xffff, 2, Intent::Read), Err(GENERAL));
     assert_eq!(r.linear(Seg::Ss, 0xffff, 2, Intent::Write), Err(STACK));
     assert_eq!(r.linear(Seg::Ds, 0x1_0000, 1, Intent::Read), Err(GENERAL));
-    r.seg[Seg::Ds as usize].access = 0x9b;
-    assert_eq!(r.linear(Seg::Ds, 0, 1, Intent::Write), Ok(0));
+}
+
+#[test]
+fn real_mode_keeps_the_access_rights_of_protected_mode() {
+    let mut r = Registers::reset();
+    r.seg[Seg::Ds as usize].access = 0x91;
+    r.load_real(Seg::Ds, 0x1000);
+    assert_eq!(r.linear(Seg::Ds, 0, 1, Intent::Read), Ok(0x1_0000));
+    assert_eq!(r.linear(Seg::Ds, 0, 1, Intent::Write), Err(GENERAL));
+}
+
+#[test]
+fn an_operand_does_not_wrap_at_64_kib_under_a_larger_limit() {
+    let mut r = Registers::reset();
+    r.seg[Seg::Ds as usize].limit = 0x1_0000;
+    assert_eq!(r.linear(Seg::Ds, 0xffff, 2, Intent::Read), Ok(0xffff));
+    assert_eq!(r.linear(Seg::Ds, 0xffff, 4, Intent::Read), Err(GENERAL));
+}
+
+#[test]
+fn a_linear_address_wraps_at_4_gib() {
+    let mut r = protected(0x93);
+    let segment = &mut r.seg[Seg::Ds as usize];
+    (segment.base, segment.limit) = (0xffff_fff0, u32::MAX);
+    assert_eq!(r.linear(Seg::Ds, 0x20, 4, Intent::Read), Ok(0x10));
 }
 
 #[test]
@@ -130,7 +160,8 @@ fn protected_mode_checks_the_type() {
         let allowed = |intent| r.linear(Seg::Es, 0, 1, intent).is_ok();
         assert_eq!(allowed(Intent::Read), read, "read {access:02x}");
         assert_eq!(allowed(Intent::Write), write, "write {access:02x}");
-        assert!(r.linear(Seg::Cs, 0, 1, Intent::Execute).is_ok());
+        let fetch = r.linear(Seg::Cs, 0, 1, Intent::Execute).is_ok();
+        assert_eq!(fetch, access != 0, "fetch {access:02x}");
     }
     assert_eq!(
         protected(0x91).linear(Seg::Ss, 0, 1, Intent::Write),
@@ -163,6 +194,28 @@ fn operands_split_into_cycles_with_clock_offsets() {
             (0x1004, 0xee04, false, false, 14),
         ]
     );
+}
+
+#[test]
+fn the_bus_is_kept_for_one_operand() {
+    let mut board = Board::default();
+    let mut port = Port::new(&mut board);
+    let _ = port.read(0x1000, Width::Word, Purpose::Data);
+    let _ = port.read(0x1001, Width::Word, Purpose::Data);
+    assert_eq!(board.changes, 2);
+    assert_eq!(board.holds[..2], [(false, 2), (true, 6)]);
+}
+
+#[test]
+fn a_locked_sequence_keeps_the_bus_across_operands() {
+    let mut board = Board::default();
+    let mut port = Port::new(&mut board);
+    port.lock(true);
+    let _ = port.read(0x1001, Width::Word, Purpose::Data);
+    port.write(0x1001, 0, Width::Word, Purpose::Data);
+    port.lock(false);
+    assert_eq!(board.changes, 2);
+    assert_eq!(board.holds[..2], [(false, 0), (true, 8)]);
 }
 
 #[test]
