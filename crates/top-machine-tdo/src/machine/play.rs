@@ -324,7 +324,7 @@ impl TdoMachine {
             return 0;
         }
 
-        let hooks = run.exec.hooks();
+        let hooks = run.policy().hooks();
         let _dspp = hooks.scope(Stage::TdoDspp);
         let madam = self.bus.madam.state();
         if madam.audio_beats_left() != 0 {

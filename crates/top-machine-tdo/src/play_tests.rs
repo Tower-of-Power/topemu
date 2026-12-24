@@ -442,11 +442,15 @@ fn a_dspp_program_run_whole_moves_the_same_words_and_samples() {
     );
 
     // The DSPP stands ahead of some of these cuts. States there load.
+    let period = u64::from(split.tdo_timebase().dspp());
     let (mut edge, mut ahead) = (0, 0);
     while edge < end {
-        edge = (edge + frame / 5 + 11).min(end);
+        edge = (edge + frame / 37 + 11).min(end);
         split_out.run(&mut split, edge);
-        ahead += u32::from(split.machine().bus.audio.dspp_next_tick > edge + 1_000);
+        if split.machine().bus.audio.dspp_next_tick <= edge + period {
+            continue;
+        }
+        ahead += 1;
         let mut tools = split.tdo_file_tools().unwrap();
         let state = file_bytes(&split);
         split.tdo_load_file(&state, &mut tools).unwrap();
