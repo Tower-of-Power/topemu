@@ -100,6 +100,8 @@ pub enum DomainId {
     // 21 is the CD-i family (ADR-0054).
     /// Sega Saturn grid with a rate selected by video standard (ADR-0056).
     Saturn = 22,
+    /// Sega Dreamcast grid (ADR-0060).
+    Dc = 23,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,6 +111,7 @@ pub struct Time {
 }
 
 mod a7800;
+mod dc;
 pub mod gba;
 mod jag;
 mod nes;
@@ -119,6 +122,7 @@ mod psx;
 mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
+pub use dc::DcTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
@@ -150,6 +154,14 @@ impl Time {
     pub const fn saturn(edge: u64) -> Self {
         Self {
             domain: DomainId::Saturn,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn dc(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Dc,
             edge,
         }
     }
@@ -2103,6 +2115,7 @@ mod ngcd_tests {
             DomainId::Gamecom,
             DomainId::Psx,
             DomainId::Saturn,
+            DomainId::Dc,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

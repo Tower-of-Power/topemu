@@ -28,6 +28,17 @@ fn controller_port_values() {
     assert_eq!(contacts.port(), 0xfb);
     contacts.set_disc(None);
     assert_eq!(contacts.port(), 0xff);
+    contacts.keys = 0x0fff;
+    contacts.actions = 7;
+    contacts.set_disc(Some(15));
+    assert!(contacts.is_valid());
+    assert!(
+        !Contacts {
+            actions: 8,
+            ..contacts
+        }
+        .is_valid()
+    );
 }
 
 #[test]

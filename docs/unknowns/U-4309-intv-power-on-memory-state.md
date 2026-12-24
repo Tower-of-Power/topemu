@@ -16,4 +16,4 @@ filed_from: "[hardware research](../research/intv/hardware.md)"
 - **How it could be settled** — Dump the memories from a probe cartridge right after power-on on several consoles.
 - **Current implementation choice** — Deterministic zero fill for the RAMs and GRAM, STIC registers zero, display disabled, as the Executive initialises everything it uses. Page-switched
   cartridge segments start on page 0, and the Intellicart bank registers with
-  each range mapped to itself.
+  each range mapped to itself. No source read says whether the console reset button reaches the reset input of the sound chip. It is left out: the sound chip goes on.

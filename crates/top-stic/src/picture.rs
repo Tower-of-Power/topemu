@@ -209,7 +209,7 @@ fn window(set: &[u8; COLUMNS], start: i16) -> u16 {
 impl FrameState {
     /// Draws the card row whose words are in the row buffer, with the
     /// objects over it, and records the collisions. To be called for every
-    /// [`crate::sequencer::Tick::CopyRow`] after the buffer was filled.
+    /// [`crate::sequencer::Tick::DrawRow`] after the buffer was filled.
     pub fn draw_row(
         &mut self,
         registers: &mut Registers,

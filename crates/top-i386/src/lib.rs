@@ -9,8 +9,8 @@
 //! calls and returns between privilege levels, enters interrupt and trap gates,
 //! switches tasks, and translates addresses through page tables. It runs virtual
 //! 8086 mode and asks the port permission bitmap. The breakpoint registers and
-//! the test registers of the translation cache work. Instruction clocks and the
-//! prefetch queue arrive with the CPU tickets of
+//! the test registers of the translation cache work. Instructions take the
+//! clocks of the data sheet. The prefetch queue arrives with its ticket of
 //! `docs/research/marty/plan.md`. The optional `census` feature records processor use
 //! through [`Port::counted`].
 //!

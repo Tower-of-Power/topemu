@@ -253,7 +253,7 @@ Physical memory map (`doc-recalled` \[2] unless a section above verifies the row
 | PAL field rate | video clock / (≈3178.6 × 312.5) ≈ 50.0 Hz | from the table in 2.4, leap included | `derived` |
 
 Two unrelated clock domains (video and RCP) feed one deterministic machine.
-`top-time` already expresses domains as rationals; this family needs two.
+[ADR-0059](../../adr/0059-nintendo-64-family.md) §2 puts both on one tick grid.
 
 ### 2.11 Interrupts
 

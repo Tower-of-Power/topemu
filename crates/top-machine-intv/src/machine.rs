@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The processor and the board, stepped one machine cycle at a time.
 
-use top_cp1610::{Cpu, Event};
+use top_cp1610::{Cpu, Event, Snapshot};
 use top_intv::profile::{BoardProfile, LaunchError};
+use top_state::StateError;
 
-use crate::{Board, Cartridge, Firmware};
+use crate::{Board, Cartridge, Firmware, state::Parameters};
 
 /// An Intellivision at the start of a machine cycle.
-#[derive(Clone, Debug)]
 pub struct Machine {
     cpu: Cpu,
     board: Board,
+    params: Parameters,
 }
 
 impl Machine {
@@ -23,9 +24,11 @@ impl Machine {
         firmware: Firmware,
         cartridge: Option<Cartridge>,
     ) -> Result<Self, LaunchError> {
+        let board = Board::new(profile, firmware, cartridge)?;
         let mut machine = Self {
             cpu: Cpu::cold(),
-            board: Board::new(profile, firmware, cartridge)?,
+            params: Parameters::new(board.profile(), board.firmware(), board.cartridge()),
+            board,
         };
         machine.reset();
         Ok(machine)
@@ -64,6 +67,14 @@ impl Machine {
     #[must_use]
     pub const fn board(&self) -> &Board {
         &self.board
+    }
+
+    pub(crate) const fn params(&self) -> &Parameters {
+        &self.params
+    }
+
+    pub(crate) fn restore_cpu(&mut self, state: &Snapshot) -> Result<(), StateError> {
+        self.cpu.restore(state)
     }
 
     /// The board, for input: `board_mut().controllers`.
