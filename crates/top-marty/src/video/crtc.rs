@@ -271,8 +271,8 @@ impl Crtc {
     }
 
     /// What a layer shows on the line that starts at `half_line`, in the second
-    /// field of a picture or not. None outside its window and after a stop. The owner gives the
-    /// format, which output control selects.
+    /// field of a picture or not. None outside its window and after a stop. The
+    /// owner gives the format, which output control selects.
     #[must_use]
     pub fn row(
         &self,
