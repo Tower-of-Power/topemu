@@ -193,12 +193,12 @@ mod tests {
     #[test]
     fn a_run_without_parameters_is_refused() {
         let config = Config {
-            run: BoardRun::Bk12,
+            run: BoardRun::Export50Hz,
             ..Config::STOCK
         };
         assert_eq!(
             Machine::new(config),
-            Err(LaunchError::RunNotCharacterised(BoardRun::Bk12))
+            Err(LaunchError::RunNotCharacterised(BoardRun::Export50Hz))
         );
     }
 
