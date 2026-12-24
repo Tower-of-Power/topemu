@@ -1070,6 +1070,7 @@ fn guest_faults_report_only_new_dspp_fifo_errors() {
                 assert!(bus.dspp.push_ei(0, 0x1234));
             }
             bus.dspp.set_running(true);
+            bus.sync_dspp_to_clio();
         });
         let mut faults = super::TdoFaultProbe::default();
         let budget = 100 * u64::from(sys.tdo_timebase().dspp());
