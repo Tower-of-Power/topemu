@@ -32,18 +32,33 @@ impl Peripheral for Unplugged {
     }
 }
 
-/// The devices on port 1 and port 2.
-pub type Ports<'a> = [&'a mut dyn Peripheral; 2];
+/// What is attached to the two control ports. A pair of devices is the usual
+/// form: port 1 first, then port 2.
+pub trait Ports {
+    /// [`Peripheral::pins`] of the device on `port`, 0 for port 1 and 1 for
+    /// port 2.
+    fn pins(&mut self, port: usize, driven: u8, outputs: u8) -> u8;
+}
+
+impl<A: Peripheral, B: Peripheral> Ports for (&mut A, &mut B) {
+    fn pins(&mut self, port: usize, driven: u8, outputs: u8) -> u8 {
+        if port == 0 {
+            self.0.pins(driven, outputs)
+        } else {
+            self.1.pins(driven, outputs)
+        }
+    }
+}
 
 impl SmpcState {
     /// Put the levels of whoever controls `port` on its pins.
-    pub(crate) fn drive(&mut self, port: usize, ports: &mut Ports<'_>) {
+    pub(crate) fn drive(&mut self, port: usize, ports: &mut impl Ports) {
         let (levels, outputs) = if self.iosel >> port & 1 != 0 {
             (self.pdr[port], self.ddr[port])
         } else {
             (self.own_pdr[port], self.own_ddr[port])
         };
-        let device = ports[port].pins((levels | !outputs) & PINS, outputs);
+        let device = ports.pins(port, (levels | !outputs) & PINS, outputs);
         self.pins[port] = (levels & outputs | device & !outputs) & PINS;
     }
 }
@@ -52,7 +67,7 @@ impl Smpc {
     /// Ask both devices for their levels again. The board calls it when a
     /// device changes its pins by itself, as a light gun does, or is plugged
     /// in or removed.
-    pub fn refresh_ports(&mut self, ports: &mut Ports<'_>) {
+    pub fn refresh_ports(&mut self, ports: &mut impl Ports) {
         for port in 0..2 {
             self.state.drive(port, ports);
         }

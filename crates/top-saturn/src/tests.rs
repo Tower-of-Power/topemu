@@ -175,7 +175,7 @@ fn mouse_reports_follow_the_movement_table() {
 }
 
 /// Read both ports with INTBACK and return the first output registers.
-fn read_ports(smpc: &mut Smpc, ports: &mut Ports<'_>) -> [u8; 8] {
+fn read_ports(smpc: &mut Smpc, ports: &mut impl Ports) -> [u8; 8] {
     for (offset, value) in [
         (reg::IREG0, 0),
         (reg::IREG0 + 2, 0x0A),
@@ -206,9 +206,9 @@ fn every_switch_of_the_control_pad_reaches_its_bit() {
         let mut pad = ControlPad::default();
         pad.set_pressed(pressed);
         let [id, first, second] = control_pad_report(pressed);
-        let read = read_ports(&mut smpc, &mut [&mut pad, &mut Unplugged]);
+        let read = read_ports(&mut smpc, &mut (&mut pad, &mut Unplugged));
         assert_eq!(read[..5], [PORT_DIRECT, id, first, second, PORT_EMPTY]);
-        let read = read_ports(&mut smpc, &mut [&mut Unplugged, &mut pad]);
+        let read = read_ports(&mut smpc, &mut (&mut Unplugged, &mut pad));
         assert_eq!(read[..5], [PORT_EMPTY, PORT_DIRECT, id, first, second]);
     }
 }
@@ -222,7 +222,7 @@ fn opposite_directions_open_each_other() {
     let rest = switch::ALL & !(switch::LEFT | switch::RIGHT | switch::UP | switch::DOWN);
     assert_eq!(pad.pressed(), rest);
     // The SMPC still knows the pad.
-    let read = read_ports(&mut smpc(), &mut [&mut pad, &mut Unplugged]);
+    let read = read_ports(&mut smpc(), &mut (&mut pad, &mut Unplugged));
     assert_eq!(read[..4], [PORT_DIRECT, 0x02, 0xF0, 0x07]);
 }
 
@@ -230,13 +230,13 @@ fn opposite_directions_open_each_other() {
 fn a_control_pad_comes_and_goes_at_run_time() {
     let mut smpc = smpc();
     let mut pad = ControlPad::default();
-    let read = read_ports(&mut smpc, &mut [&mut Unplugged, &mut Unplugged]);
+    let read = read_ports(&mut smpc, &mut (&mut Unplugged, &mut Unplugged));
     assert_eq!(read[..2], [PORT_EMPTY; 2]);
-    let read = read_ports(&mut smpc, &mut [&mut pad, &mut Unplugged]);
+    let read = read_ports(&mut smpc, &mut (&mut pad, &mut Unplugged));
     assert_eq!(read[..5], [PORT_DIRECT, 0x02, 0xFF, 0xFF, PORT_EMPTY]);
-    smpc.refresh_ports(&mut [&mut Unplugged, &mut Unplugged]);
+    smpc.refresh_ports(&mut (&mut Unplugged, &mut Unplugged));
     assert_eq!(smpc.read(reg::PDR1), Some(PINS));
-    let read = read_ports(&mut smpc, &mut [&mut Unplugged, &mut Unplugged]);
+    let read = read_ports(&mut smpc, &mut (&mut Unplugged, &mut Unplugged));
     assert_eq!(read[..2], [PORT_EMPTY; 2]);
     // A pad that is not selected shows L and its fixed bits.
     pad.set_pressed(switch::L);

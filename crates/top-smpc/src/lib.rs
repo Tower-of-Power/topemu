@@ -571,7 +571,7 @@ impl Smpc {
 
     /// Byte write at `offset`. A write to COMREG starts the command; its
     /// effect is reported by [`Smpc::advance`] when the duration has passed.
-    pub fn write(&mut self, offset: u32, value: u8, ports: &mut Ports<'_>) {
+    pub fn write(&mut self, offset: u32, value: u8, ports: &mut impl Ports) {
         let s = &mut self.state;
         match offset {
             0x01..=0x0D if offset & 1 == 1 => {
@@ -649,7 +649,7 @@ impl Smpc {
     ///
     /// SETTIME and the clock tick are plan ticket SMPC-05: until then SETTIME
     /// ends with the command echo in OREG31 and nothing else.
-    pub fn advance(&mut self, periods: u32, inputs: Inputs, ports: &mut Ports<'_>) -> Effect {
+    pub fn advance(&mut self, periods: u32, inputs: Inputs, ports: &mut impl Ports) -> Effect {
         let mut left = periods;
         loop {
             let s = &mut self.state;

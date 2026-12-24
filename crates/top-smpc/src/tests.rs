@@ -6,11 +6,11 @@ use super::*;
 
 /// A register write with nothing on the ports.
 pub(super) fn write(chip: &mut Smpc, offset: u32, value: u8) {
-    chip.write(offset, value, &mut [&mut Unplugged, &mut Unplugged]);
+    chip.write(offset, value, &mut (&mut Unplugged, &mut Unplugged));
 }
 
 pub(super) fn advance(chip: &mut Smpc, periods: u32, inputs: Inputs) -> Effect {
-    chip.advance(periods, inputs, &mut [&mut Unplugged, &mut Unplugged])
+    chip.advance(periods, inputs, &mut (&mut Unplugged, &mut Unplugged))
 }
 
 pub(super) fn smpc() -> Smpc {

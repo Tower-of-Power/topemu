@@ -74,7 +74,7 @@ impl Peripheral for Talker {
 /// Identity levels of a device with the handshake.
 const SPEAKS: [u8; 2] = [1, 1];
 
-fn start(chip: &mut Smpc, ireg0: u8, ireg1: u8, ports: &mut Ports<'_>) {
+fn start(chip: &mut Smpc, ireg0: u8, ireg1: u8, ports: &mut impl Ports) {
     for (offset, value) in [
         (reg::IREG0, ireg0),
         (reg::IREG0 + 2, ireg1),
@@ -87,7 +87,7 @@ fn start(chip: &mut Smpc, ireg0: u8, ireg1: u8, ports: &mut Ports<'_>) {
 }
 
 /// Run until the program waits or has an effect; return the time as well.
-fn settle(chip: &mut Smpc, ports: &mut Ports<'_>) -> (Effect, u32) {
+fn settle(chip: &mut Smpc, ports: &mut impl Ports) -> (Effect, u32) {
     let mut time = 0;
     loop {
         let run = chip.next_event().unwrap_or(0);
@@ -101,7 +101,7 @@ fn settle(chip: &mut Smpc, ports: &mut Ports<'_>) -> (Effect, u32) {
 }
 
 /// Collect everything without the status block: the passes with their status.
-fn collect(ireg1: u8, ports: &mut Ports<'_>) -> Vec<(u8, [u8; OREGS])> {
+fn collect(ireg1: u8, ports: &mut impl Ports) -> Vec<(u8, [u8; OREGS])> {
     let mut chip = smpc();
     start(&mut chip, 0, ireg1, ports);
     let mut passes = Vec::new();
@@ -121,7 +121,7 @@ fn collect(ireg1: u8, ports: &mut Ports<'_>) -> Vec<(u8, [u8; OREGS])> {
 
 #[test]
 fn two_control_pads_give_eight_bytes() {
-    let passes = collect(0x08, &mut [&mut Pad, &mut Pad]);
+    let passes = collect(0x08, &mut (&mut Pad, &mut Pad));
     let [(status, oreg)] = passes[..] else {
         panic!("one pass expected");
     };
@@ -132,37 +132,37 @@ fn two_control_pads_give_eight_bytes() {
 
 #[test]
 fn an_empty_port_and_a_port_that_is_left_out() {
-    let passes = collect(0x08, &mut [&mut Unplugged, &mut Pad]);
+    let passes = collect(0x08, &mut (&mut Unplugged, &mut Pad));
     assert_eq!(passes[0].1[0], 0xF0);
     assert_eq!(passes[0].1[1..5], PAD_RESULT);
     // Port 1 in 0-byte mode takes no room; the modes show in the status.
-    let passes = collect(0x38, &mut [&mut Pad, &mut Unplugged]);
+    let passes = collect(0x38, &mut (&mut Pad, &mut Unplugged));
     assert_eq!(passes[0].0, 0xC3);
     assert_eq!(passes[0].1[0], 0xF0);
-    assert_eq!(collect(0xF8, &mut [&mut Pad, &mut Pad])[0].0, 0xCF);
+    assert_eq!(collect(0xF8, &mut (&mut Pad, &mut Pad))[0].0, 0xCF);
 }
 
 #[test]
 fn a_device_with_handshake_is_read_on_each_port() {
     let analogue = Talker::new(SPEAKS, &[0x16, 1, 2, 3, 4, 5, 6]);
     let expected = [0xF1, 0x16, 1, 2, 3, 4, 5, 6];
-    let passes = collect(0x08, &mut [&mut analogue.clone(), &mut Unplugged]);
+    let passes = collect(0x08, &mut (&mut analogue.clone(), &mut Unplugged));
     assert_eq!(passes[0].1[..8], expected);
-    let passes = collect(0x08, &mut [&mut Unplugged, &mut analogue.clone()]);
+    let passes = collect(0x08, &mut (&mut Unplugged, &mut analogue.clone()));
     assert_eq!(passes[0].1[1..9], expected);
 }
 
 #[test]
 fn a_mouse_has_its_own_identifier() {
     let mut mouse = Talker::new([0, 0xF], &[0xFF, 0x05, 0x10, 0xF0]);
-    let passes = collect(0x08, &mut [&mut mouse, &mut Unplugged]);
+    let passes = collect(0x08, &mut (&mut mouse, &mut Unplugged));
     assert_eq!(passes[0].1[..5], [0xF1, 0xE3, 0x05, 0x10, 0xF0]);
 }
 
 #[test]
 fn an_unknown_device_shows_its_type_and_no_connector() {
     let mut other = Talker::new([0, 0], &[]);
-    let passes = collect(0x08, &mut [&mut other, &mut Pad]);
+    let passes = collect(0x08, &mut (&mut other, &mut Pad));
     assert_eq!(passes[0].1[..2], [0, 0xF1]);
 }
 
@@ -185,7 +185,7 @@ fn multitap() -> (Talker, Vec<u8>) {
 #[test]
 fn a_multitap_goes_over_several_passes() {
     let (mut tap, expected) = multitap();
-    let passes = collect(0x08, &mut [&mut tap, &mut Unplugged]);
+    let passes = collect(0x08, &mut (&mut tap, &mut Unplugged));
     // 82 bytes and the empty port.
     let status: Vec<u8> = passes.iter().map(|pass| pass.0).collect();
     assert_eq!(status, [0xE0, 0xA0, 0x80]);
@@ -199,7 +199,7 @@ fn results_that_fill_the_registers_need_no_second_pass() {
     // 17 + 15 bytes.
     let mut first = Talker::new(SPEAKS, &[0x1F; 16]);
     let mut second = Talker::new(SPEAKS, &[0x1D; 14]);
-    let passes = collect(0x08, &mut [&mut first, &mut second]);
+    let passes = collect(0x08, &mut (&mut first, &mut second));
     assert_eq!(passes.len(), 1);
     assert_eq!(passes[0].0, 0xC0);
     assert_eq!(passes[0].1[31], 0x1D);
@@ -208,7 +208,7 @@ fn results_that_fill_the_registers_need_no_second_pass() {
 #[test]
 fn status_and_peripheral_data_come_one_after_the_other() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     start(&mut chip, 1, 0x08, ports);
     assert_eq!(settle(&mut chip, ports).0, Effect::SystemManagerInterrupt);
     assert_eq!(chip.state().sr, 0x6F);
@@ -227,7 +227,7 @@ fn status_and_peripheral_data_come_one_after_the_other() {
 fn a_break_ends_the_command_at_both_requests() {
     // After the status block.
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     start(&mut chip, 1, 0x08, ports);
     settle(&mut chip, ports);
     chip.write(reg::IREG0, 0x40, ports);
@@ -237,7 +237,7 @@ fn a_break_ends_the_command_at_both_requests() {
     assert_eq!(settle(&mut chip, ports).0, Effect::None);
     // Between two passes.
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut multitap().0, &mut Pad];
+    let ports = &mut (&mut multitap().0, &mut Pad);
     start(&mut chip, 0, 0x08, ports);
     settle(&mut chip, ports);
     assert!(chip.state().busy);
@@ -249,7 +249,7 @@ fn a_break_ends_the_command_at_both_requests() {
 #[test]
 fn nothing_wanted_ends_without_an_interrupt() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     start(&mut chip, 0, 0, ports);
     assert_eq!(settle(&mut chip, ports).0, Effect::None);
     assert!(!chip.state().busy);
@@ -258,7 +258,7 @@ fn nothing_wanted_ends_without_an_interrupt() {
 #[test]
 fn collection_waits_for_the_end_of_the_blank() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     chip.set_blank(true, false);
     start(&mut chip, 0, 0x0A, ports);
     assert_eq!(settle(&mut chip, ports).0, Effect::None);
@@ -270,7 +270,7 @@ fn collection_waits_for_the_end_of_the_blank() {
 #[test]
 fn a_new_blank_stops_a_collection() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     start(&mut chip, 0, 0x0A, ports);
     chip.advance(700, Inputs::default(), ports);
     chip.set_blank(true, false);
@@ -285,7 +285,7 @@ fn collection_ends(ireg1: u8, frames: usize) -> Vec<u32> {
     const BLANK: u32 = 10_000;
     const FRAME: u32 = 66_667;
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pad, &mut Pad];
+    let ports = &mut (&mut Pad, &mut Pad);
     let mut ends = Vec::new();
     for _ in 0..frames {
         chip.set_blank(true, false);
@@ -317,7 +317,7 @@ fn a_round_trip_goes_on_at_any_point_of_intback() {
     let run = |cut: Option<u32>| {
         let mut chip = smpc();
         let mut device = tap.clone();
-        let ports: &mut Ports<'_> = &mut [&mut device, &mut Pad];
+        let ports = &mut (&mut device, &mut Pad);
         start(&mut chip, 1, 0x08, ports);
         let mut trace = Vec::new();
         let mut request = 0x80;
@@ -390,7 +390,7 @@ impl Peripheral for Pulls {
 #[test]
 fn a_direct_port_reads_the_latch_on_outputs_and_the_device_on_inputs() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Pulls { low: 0x43 }, &mut Unplugged];
+    let ports = &mut (&mut Pulls { low: 0x43 }, &mut Unplugged);
     chip.write(reg::DDR1, 0x60, ports);
     chip.write(reg::PDR1, 0x40, ports);
     // Not in direct mode yet: every pin is an input.
@@ -408,7 +408,7 @@ fn a_direct_port_reads_the_latch_on_outputs_and_the_device_on_inputs() {
 #[test]
 fn a_direct_port_controls_a_pad() {
     let mut chip = smpc();
-    let ports: &mut Ports<'_> = &mut [&mut Unplugged, &mut Pad];
+    let ports = &mut (&mut Unplugged, &mut Pad);
     chip.write(reg::DDR2, 0x60, ports);
     chip.write(reg::IOSEL, 2, ports);
     for (lines, data) in [(0x60, 0x4), (0x20, 0x7), (0x40, 0xD), (0x00, 0xF)] {
@@ -422,17 +422,17 @@ fn a_low_pin_6_latches_the_counters_when_enabled() {
     let mut chip = smpc();
     let mut gun = Pulls { low: 0 };
     write(&mut chip, reg::EXLE, 1);
-    chip.refresh_ports(&mut [&mut gun, &mut Unplugged]);
+    chip.refresh_ports(&mut (&mut gun, &mut Unplugged));
     assert!(!chip.external_latch());
     gun.low = TH;
-    chip.refresh_ports(&mut [&mut gun, &mut Unplugged]);
+    chip.refresh_ports(&mut (&mut gun, &mut Unplugged));
     assert!(chip.external_latch());
     gun.low = 0;
-    chip.refresh_ports(&mut [&mut gun, &mut Unplugged]);
+    chip.refresh_ports(&mut (&mut gun, &mut Unplugged));
     assert!(!chip.external_latch());
     // The other port is not enabled.
     gun.low = TH;
-    chip.refresh_ports(&mut [&mut Unplugged, &mut gun]);
+    chip.refresh_ports(&mut (&mut Unplugged, &mut gun));
     assert!(!chip.external_latch());
     write(&mut chip, reg::EXLE, 2);
     assert!(chip.external_latch());

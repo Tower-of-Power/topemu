@@ -103,19 +103,19 @@ impl SmpcState {
     }
 
     /// Set TH and TR of the current port as outputs.
-    fn select(&mut self, lines: u8, ports: &mut Ports<'_>) {
+    fn select(&mut self, lines: u8, ports: &mut impl Ports) {
         let port = usize::from(self.port);
         self.own_ddr[port] = TH | TR;
         self.own_pdr[port] = lines;
         self.drive(port, ports);
     }
 
-    fn select_and_go(&mut self, lines: u8, step: u8, ports: &mut Ports<'_>) -> Next {
+    fn select_and_go(&mut self, lines: u8, step: u8, ports: &mut impl Ports) -> Next {
         self.select(lines, ports);
         self.go(step, time::SETTLE)
     }
 
-    fn release(&mut self, port: u8, ports: &mut Ports<'_>) {
+    fn release(&mut self, port: u8, ports: &mut impl Ports) {
         let port = usize::from(port);
         self.own_ddr[port] = 0;
         self.drive(port, ports);
@@ -188,7 +188,7 @@ impl SmpcState {
     }
 
     /// Read a byte with handshake: `kind` is one of [`expect`].
-    fn receive(&mut self, kind: u8, ports: &mut Ports<'_>) -> Next {
+    fn receive(&mut self, kind: u8, ports: &mut impl Ports) -> Next {
         self.expect = kind;
         self.select_and_go(0, step::HIGH, ports)
     }
@@ -199,7 +199,7 @@ impl SmpcState {
     }
 
     /// A device answered with its identifier.
-    fn device(&mut self, identifier: u8, ports: &mut Ports<'_>) -> Next {
+    fn device(&mut self, identifier: u8, ports: &mut impl Ports) -> Next {
         if self.tap == 0 {
             self.put(self.port_status);
         }
@@ -212,7 +212,7 @@ impl SmpcState {
         self.data_or_output(ports)
     }
 
-    fn data_or_output(&mut self, ports: &mut Ports<'_>) -> Next {
+    fn data_or_output(&mut self, ports: &mut impl Ports) -> Next {
         if self.data_left == 0 {
             self.go(step::OUTPUT, 0)
         } else {
@@ -220,7 +220,7 @@ impl SmpcState {
         }
     }
 
-    fn accept(&mut self, ports: &mut Ports<'_>) -> Next {
+    fn accept(&mut self, ports: &mut impl Ports) -> Next {
         let byte = self.received;
         match self.expect {
             expect::FIRST => {
@@ -269,7 +269,7 @@ impl SmpcState {
         self.go(step::OUTPUT, time::NIBBLE)
     }
 
-    fn output(&mut self, ports: &mut Ports<'_>) -> Next {
+    fn output(&mut self, ports: &mut impl Ports) -> Next {
         if self.sent < 2 * self.filled {
             if self.position == 0 && self.passes > 0 {
                 self.step = step::REQUEST;
@@ -287,7 +287,7 @@ impl SmpcState {
         }
     }
 
-    fn identified(&mut self, ports: &mut Ports<'_>) -> Next {
+    fn identified(&mut self, ports: &mut impl Ports) -> Next {
         self.reads[1] = self.data_pins();
         self.kind = device_type(self.reads[0], self.reads[1]);
         self.tap = 0;
@@ -307,7 +307,7 @@ impl SmpcState {
     }
 
     /// One step of a peripheral collection.
-    pub(crate) fn collect(&mut self, ports: &mut Ports<'_>) -> Next {
+    pub(crate) fn collect(&mut self, ports: &mut impl Ports) -> Next {
         if self.blank_pending && self.collecting() {
             return self.go(step::STOPPED, time::STOP);
         }
