@@ -3,12 +3,13 @@
 //! `-triple=thumbv6`); expected values were worked out by hand from the pseudo-code of the
 //! page named in each test (ARM DDI 0100I, chapter A4).
 
-use crate::bits::{Extend, clz, extend, pkhbt, pkhtb, rev, rev16, revsh, sel, smm, umaal, usada8};
-use crate::decode::{ARM_ROWS, Level, Row, THUMB_ROWS, lookup_arm, lookup_thumb};
-use crate::mul::{smla_xy, smlad, smlal_xy, smlald, smlaw_y, smul_xy, smulw_y};
-use crate::sat::{qadd, qdadd, qdsub, qsub, sat_operand, ssat, ssat16, usat, usat16};
-use crate::simd::{Op, Prefix, parallel};
-use crate::{psr, simd};
+use super::bits::{Extend, clz, extend, pkhbt, pkhtb, rev, rev16, revsh, sel, smm, umaal, usada8};
+use super::decode::{ARM_ROWS, Row, THUMB_ROWS, lookup_arm, lookup_thumb};
+use super::mul::{smla_xy, smlad, smlal_xy, smlald, smlaw_y, smul_xy, smulw_y};
+use super::sat::{qadd, qdadd, qdsub, qsub, sat_operand, ssat, ssat16, usat, usat16};
+use super::simd::{Op, Prefix, parallel};
+use super::{psr, simd};
+use crate::level::Arch;
 
 const ARM_SAMPLES: &[(u32, &str)] = &[
     (0xFE32_15C4, "CDP2"),
@@ -119,14 +120,14 @@ fn name(row: Option<&'static Row>) -> Option<&'static str> {
 fn every_row_matches_its_assembled_sample() {
     for &(word, expected) in ARM_SAMPLES {
         assert_eq!(
-            name(lookup_arm(word, Level::V6K)),
+            name(lookup_arm(word, Arch::V6K)),
             Some(expected),
             "{word:08x}"
         );
     }
     for &(half, expected) in THUMB_SAMPLES {
         assert_eq!(
-            name(lookup_thumb(half, Level::V6K)),
+            name(lookup_thumb(half, Arch::V6K)),
             Some(expected),
             "{half:04x}"
         );
@@ -170,32 +171,32 @@ fn rows_are_well_formed_and_disjoint() {
 #[test]
 fn lookup_respects_level_condition_and_unallocated_space() {
     // CLREX is ARMv6K, REV is ARMv6, CLZ is ARMv5T.
-    assert_eq!(lookup_arm(0xF57F_F01F, Level::V6), None);
-    assert_eq!(lookup_arm(0xE6BF_1F32, Level::V5TEJ), None);
-    assert_eq!(name(lookup_arm(0xE16F_1F12, Level::V5T)), Some("CLZ"));
+    assert_eq!(lookup_arm(0xF57F_F01F, Arch::V6), None);
+    assert_eq!(lookup_arm(0xE6BF_1F32, Arch::V5TEJ), None);
+    assert_eq!(name(lookup_arm(0xE16F_1F12, Arch::V5T)), Some("CLZ"));
     // The same words with condition 1111 are not these instructions.
-    assert_eq!(lookup_arm(0xF16F_1F12, Level::V6K), None);
+    assert_eq!(lookup_arm(0xF16F_1F12, Arch::V6K), None);
     // Parallel prefix 000 and operation 101 are unallocated.
-    assert_eq!(lookup_arm(0xE602_1F13, Level::V6K), None);
-    assert_eq!(lookup_arm(0xE612_1FB3, Level::V6K), None);
+    assert_eq!(lookup_arm(0xE602_1F13, Arch::V6K), None);
+    assert_eq!(lookup_arm(0xE612_1FB3, Arch::V6K), None);
     // LDRD and STRD with an odd Rd are undefined (A4.1.26, A4.1.102).
-    assert_eq!(name(lookup_arm(0xE1E4_20D8, Level::V6K)), Some("LDRD"));
-    assert_eq!(lookup_arm(0xE1E4_30D8, Level::V6K), None);
-    assert_eq!(lookup_arm(0xE004_30F6, Level::V6K), None);
+    assert_eq!(name(lookup_arm(0xE1E4_20D8, Arch::V6K)), Some("LDRD"));
+    assert_eq!(lookup_arm(0xE1E4_30D8, Arch::V6K), None);
+    assert_eq!(lookup_arm(0xE004_30F6, Arch::V6K), None);
     // Coprocessor space with P, U, N and W clear, and the space above CDP2.
-    assert_eq!(lookup_arm(0xFC12_1504, Level::V6K), None);
-    assert_eq!(lookup_arm(0xFF00_0000, Level::V6K), None);
+    assert_eq!(lookup_arm(0xFC12_1504, Arch::V6K), None);
+    assert_eq!(lookup_arm(0xFF00_0000, Arch::V6K), None);
     // PLD with a register offset has bit 4 clear (addressing mode 2).
     assert_eq!(
-        name(lookup_arm(0xF7D1_F102, Level::V6K)),
+        name(lookup_arm(0xF7D1_F102, Arch::V6K)),
         Some("PLD register")
     );
-    assert_eq!(lookup_arm(0xF7D1_F112, Level::V6K), None);
+    assert_eq!(lookup_arm(0xF7D1_F112, Arch::V6K), None);
     // A Thumb BLX suffix with bit 0 set is undefined.
-    assert_eq!(lookup_thumb(0xE801, Level::V6K), None);
+    assert_eq!(lookup_thumb(0xE801, Arch::V6K), None);
     // ARMv4T instructions are not additions: MOV r0, r0; MUL; LDRH; BX.
     for word in [0xE1A0_0000, 0xE000_0291, 0xE1D1_00B0, 0xE12F_FF11] {
-        assert_eq!(lookup_arm(word, Level::V6K), None, "{word:08x}");
+        assert_eq!(lookup_arm(word, Arch::V6K), None, "{word:08x}");
     }
 }
 

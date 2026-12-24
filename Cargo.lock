@@ -3298,10 +3298,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "top-arm-v6"
-version = "0.1.0"
-
-[[package]]
 name = "top-audio"
 version = "0.1.0"
 dependencies = [
@@ -4133,6 +4129,7 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-dc",
+ "top-disc",
  "top-gdrom",
  "top-holly",
  "top-maple",

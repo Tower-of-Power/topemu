@@ -6,9 +6,11 @@ use alloc::vec;
 use core::fmt;
 
 use top_bus::av::FrameSink;
+use top_bus::work::{Serial, Workers};
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
 use top_dc::{ConsoleProfile, map};
+use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_maple::{Controller, ControllerCondition};
 use top_sh7750::cpg::Reset;
 use top_sh7750::{Event, Op, Sh7750};
@@ -17,7 +19,7 @@ use top_state::{MemBlock, MemClass, MemId};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
-use crate::console::{Console, Memory, drive};
+use crate::console::{Console, Memory};
 use crate::schedule::CORE;
 use crate::state::Parameters;
 
@@ -44,6 +46,20 @@ fn ram(path: [u8; 4], length: u32, power: PowerOn) -> MemBlock {
     block
 }
 
+/// What a run needs from the one who asks for it.
+pub trait Caller {
+    /// A part of the processor has ended at this tick.
+    fn step(&mut self, _: u64) {}
+
+    /// Who runs the render jobs (crate note 19).
+    fn workers(&self) -> &dyn Workers {
+        &Serial
+    }
+}
+
+/// Draws in place.
+impl Caller for () {}
+
 /// What a console starts with.
 pub struct Setup {
     pub profile: ConsoleProfile,
@@ -52,6 +68,8 @@ pub struct Setup {
     /// The flash ROM of an earlier session, 128 KiB. Without one the console
     /// gets a new flash ROM for its profile.
     pub flash: Option<Box<[u8]>>,
+    /// The discs of the title. The first one is in the drive.
+    pub discs: DiscSet,
     /// The date in the console's clock.
     pub date: CivilTime,
     /// What the memories hold before anything is written.
@@ -80,12 +98,15 @@ impl fmt::Display for BuildError {
 impl core::error::Error for BuildError {}
 
 /// Why the machine did not go on. Nothing of the next part has happened.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Halt {
     /// Emulated time has reached its end (ADR-0060 §2).
     Horizon,
     /// The processor crate does not have this instruction.
     Unimplemented(Op),
+    /// The host could not read a frame of the disc (crate note 17). Another
+    /// call tries again.
+    Media(MediaFault),
 }
 
 impl fmt::Display for Halt {
@@ -93,6 +114,11 @@ impl fmt::Display for Halt {
         match self {
             Self::Horizon => f.write_str("the emulated clock has reached its end"),
             Self::Unimplemented(op) => write!(f, "the instruction {op:?} is not implemented"),
+            Self::Media(fault) => write!(
+                f,
+                "frame {} of {} cannot be read: {}",
+                fault.frame, fault.path, fault.reason
+            ),
         }
     }
 }
@@ -113,8 +139,8 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// A console that was just switched on, without a disc and with nothing
-    /// in its ports.
+    /// A console that was just switched on, with the first disc in the drive
+    /// and nothing in its ports.
     ///
     /// # Errors
     /// Refuses a ROM of the wrong size.
@@ -123,6 +149,7 @@ impl Machine {
             profile,
             boot,
             flash,
+            discs,
             date,
             power,
         } = setup;
@@ -145,7 +172,7 @@ impl Machine {
         };
         let mut array = MemBlock::new(id, MemClass::Durable, flash.len());
         let _ = array.write(0, &flash);
-        let params = Parameters::new(profile, &boot, power);
+        let params = Parameters::new(profile, &boot, &discs, power);
         let memory = Memory {
             boot,
             flash: array,
@@ -156,13 +183,13 @@ impl Machine {
         let mut machine = Self {
             params,
             chip: Sh7750::power_on(MODE_PINS, VERSION),
-            console: Console::new(profile, memory),
+            console: Console::new(profile, memory, discs),
             next: 0,
             step: 0,
             due: 0,
         };
         machine.console.board.clock.set(date);
-        machine.refresh();
+        machine.refresh(&Serial);
         Ok(machine)
     }
 
@@ -217,10 +244,13 @@ impl Machine {
             profile: self.console.profile,
             boot: self.console.memory.boot.clone(),
             flash: Some(self.flash().into()),
+            discs: self.console.discs.clone(),
             date: CivilTime::Y2000,
             power: self.params.power(),
         })?;
         machine.console.board.clock = self.console.board.clock;
+        machine.console.take_disc(&self.console.disc);
+        machine.refresh(&Serial);
         for port in 0..self.console.ports.len() {
             machine.set_controller(port, self.controller(port));
         }
@@ -242,6 +272,37 @@ impl Machine {
         }
     }
 
+    /// Discs in the set of this launch.
+    #[must_use]
+    pub fn disc_count(&self) -> usize {
+        self.console.discs.discs().len()
+    }
+
+    /// Whether the lid of the drive is open, and which disc of the set is
+    /// inside.
+    #[must_use]
+    pub const fn lid(&self) -> (bool, Option<u8>) {
+        (self.console.disc.is_open(), self.console.disc.inside())
+    }
+
+    /// Does one thing to the lid or the disc under it (crate note 16).
+    ///
+    /// # Errors
+    /// Refuses to move a disc under a closed lid and a disc that the set does
+    /// not have. The machine stays as it is.
+    pub fn move_lid(&mut self, action: LidAction) -> Result<(), LidError> {
+        self.console.move_lid(action)?;
+        // A machine that was loaded at this cut has the same.
+        self.console.now = self.next;
+        self.refresh(&Serial);
+        Ok(())
+    }
+
+    /// The last cut before the event that comes next.
+    pub(crate) const fn before_event(&self) -> Time {
+        Time::dc(self.due / CORE * CORE)
+    }
+
     /// The first cut that is not before `target`: a core clock.
     #[must_use]
     pub const fn normalize(target: u64) -> u64 {
@@ -254,11 +315,10 @@ impl Machine {
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on.
     pub fn run_until(&mut self, target: Time) -> Result<(), Halt> {
-        self.run(target, &mut (), |_| {})
+        self.run(target, &mut (), &mut ())
     }
 
-    /// The same with picture and sound for `sink`. `step` gets the tick at
-    /// which a part of the processor has ended.
+    /// The same with picture and sound for `sink`, on behalf of `caller`.
     ///
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on. The sink then has what
@@ -267,7 +327,7 @@ impl Machine {
         &mut self,
         target: Time,
         sink: &mut impl FrameSink,
-        mut step: impl FnMut(u64),
+        caller: &mut impl Caller,
     ) -> Result<(), Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
@@ -276,18 +336,24 @@ impl Machine {
         self.console.pending.wanted = sink.wants_pixels();
         let mut result = Ok(());
         while self.next < target && result.is_ok() {
-            result = self.part(target);
+            result = self.part(target, caller.workers());
             if result.is_ok() {
-                step(self.next);
+                caller.step(self.next);
             }
             if !self.console.pending.is_empty() {
                 self.console.deliver(sink);
             }
         }
-        let end = if result.is_ok() { target } else { self.next };
-        if let Some(last) = end.checked_sub(1) {
-            self.events_to(last);
+        if result.is_ok()
+            && let Some(last) = target.checked_sub(1)
+        {
+            result = self.events_to(last, caller.workers());
         }
+        let end = match result {
+            Ok(()) => target,
+            Err(Halt::Media(_)) => self.before_event().edge,
+            Err(_) => self.next,
+        };
         self.console.sound_to(end);
         self.console.deliver(sink);
         self.console.pending.wanted = false;
@@ -296,12 +362,12 @@ impl Machine {
 
     /// Runs the next part of a step, after the events up to its start. A core
     /// that sleeps does so until the next event or `target`.
-    fn part(&mut self, target: u64) -> Result<(), Halt> {
+    fn part(&mut self, target: u64, workers: &dyn Workers) -> Result<(), Halt> {
         let start = self.next;
         if start >= DcTimebase::HORIZON {
             return Err(Halt::Horizon);
         }
-        self.events_to(start);
+        self.events_to(start, workers)?;
         if !self.chip.cpu.mid_step() {
             self.step = start;
             if self.chip.interrupt().is_some() {
@@ -320,7 +386,7 @@ impl Machine {
             Some(_) => self.next = start.max(self.step + self.clocks()),
         }
         if self.console.touched {
-            self.refresh();
+            self.refresh(workers);
         }
         Ok(())
     }
@@ -330,28 +396,31 @@ impl Machine {
         u64::from(self.chip.cpu.clocks()) * CORE
     }
 
-    fn events_to(&mut self, tick: u64) {
+    fn events_to(&mut self, tick: u64, workers: &dyn Workers) -> Result<(), Halt> {
         while self.due <= tick {
             let watchdog = self.console.events(&mut self.chip, self.due);
+            let watchdog = watchdog.map_err(Halt::Media)?;
             if let Some(kind) = watchdog {
                 self.chip.reset(kind);
             }
-            self.refresh();
+            self.refresh(workers);
         }
+        Ok(())
     }
 
     /// Does what the last part or event asked for and finds the next event.
-    fn refresh(&mut self) {
+    fn refresh(&mut self, workers: &dyn Workers) {
         let console = &mut self.console;
         console.touched = false;
         let requests = console.board.take_requests();
         if requests.render {
-            console.start_render();
+            console.start_render(workers);
         }
         if requests.reset {
             let pixel = console.pixel();
             console.picture_restarts();
-            console.board.reset(drive());
+            console.disc.silence();
+            console.board.reset(console.disc.drive(&console.discs));
             console.keep_pace(pixel);
             console.schedule.reset();
             self.chip.reset(Reset::PowerOn);
