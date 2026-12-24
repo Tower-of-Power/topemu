@@ -5,8 +5,8 @@
 
 Automated sweep: **No sweep yet**.
 
-The desktop starts Intellivision cartridges and plays them with the disc and the
-side buttons, but **the keypad does nothing yet**. No retail game has been run:
+The desktop starts Intellivision cartridges and plays them with the disc, the
+side buttons and the keypad of both hand controllers. No retail game has been run:
 the console's ROM images were not available to this project, so the launch is
 proven with test programs in the session and with the refusals below.
 
@@ -35,10 +35,19 @@ proven with test programs in the session and with the refusals below.
   | Bottom left button | bottom face button | S | M |
   | Bottom right button | right face button | D | full stop |
 
-- **Keypad.** Not in the desktop yet, on purpose: this is not a bug to report.
-  Many games ask for a key before they start. The keys work in the emulated
-  console and reach the desktop with a later step of
+- **Keypad.** Keyboard keys only. The keypad on the screen, keys on a controller
+  and a page to change them come with later steps of
   [ADR-0067](../adr/0067-keypads-and-keyboards.md).
+
+  | Keypad | Player 1 | Player 2 |
+  | --- | --- | --- |
+  | 0 to 9 | number row | numeric keypad |
+  | Clear | `[` | numeric `.` |
+  | Enter | `]` | numeric Enter |
+
+  These are places on a US keyboard. The full stop and the numeric `.` are also
+  the shortcut that advances one frame. Change that shortcut in the settings when
+  the second player uses the keyboard.
 
 ## ROM images
 
@@ -59,7 +68,7 @@ The digests are published ones and were not checked against an image
 
 ## Known limits
 
-- No keypad and no page for the controls in the desktop (see above).
+- No keypad on the screen and no page to change the controls (see above).
 - The Intellivoice, the Entertainment Computer System and the JLP board are not
   emulated. The PAL and SECAM consoles do not run.
 - There is no rewind, debugger or cheat engine for this console.
