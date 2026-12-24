@@ -33,10 +33,12 @@ use crate::{
 };
 
 mod input;
+mod keys;
 #[cfg(test)]
 mod tests;
 
 pub use input::{HAND, INTV_HAND};
+pub use keys::KEYS;
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
 const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
@@ -378,6 +380,9 @@ impl CoreSession for IntvSession {
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         if let HostEventKind::Device { path, input } = event.kind {
             return self.device_event(event.at, path, &input);
+        }
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.keys_event(event.at, path, &down);
         }
         let cut = self.cut();
         match event.at {

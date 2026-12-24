@@ -547,13 +547,14 @@ own scan rate is not measured, so tap 2 is a guess.
 
 | Path | Keys |
 | --- | --- |
-| Ports 0 and 1: hand controller | Codes in the order of `Key`: 0 to 8 for 1 to 9, 9 Clear, 10 for 0, 11 Enter. Clear is `[` and the numeric `.`; Enter is `]` and the numeric Enter. Pad, all quick, levels, tap 2 |
+| Ports 0 and 1: `intv-hand` | Codes in the order of `Key`: 0 to 8 for 1 to 9, 9 Clear, 10 for 0, 11 Enter; names `digit-0` to `digit-9`, `clear` and `enter`. Clear is `[` and the numeric `.`; Enter is `]` and the numeric Enter. Pad, all quick, levels, tap 2 |
 | The ECS keyboards (H4) | Each a device of its own, Wide, not quick, when that part exists |
 
 The disc and the action buttons are ADR-0065. The conflicts between disc and keys
 are in the port value (D11). Both controllers are wired to the console, so the
-numeric keypad plays the second by default (§4.3, Q2). *Still lacks:* a
-desktop entry.
+numeric keypad plays the second by default (§4.3, Q2). Declared in
+`crates/top-session/src/intv/keys.rs`. How often the Executive reads the keypad is
+not measured, so tap 2 is a guess. *Still lacks:* the desktop sending `Keys` (step 3).
 
 **N-Gage** (no crate for its keys yet)
 
