@@ -2,6 +2,7 @@
 use std::{io, path::PathBuf, sync::mpsc, thread};
 
 use toml::Value;
+use top_content::Locator;
 use top_runtime::{Command, config::Config, input};
 use top_ui::{
     game_list::{
@@ -326,10 +327,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Marks or unmarks a library game as a favourite (UX-D2).
     pub(super) fn toggle_favourite(&mut self, id: GameId) {
-        let Some(source) = self.library.source_of(id).cloned() else {
+        let Some(locator) = self.library.locator_of(id) else {
             return;
         };
-        self.library_meta.toggle_favourite(&source);
+        self.library_meta.toggle_favourite(&locator);
         self.publish_library();
     }
 
@@ -346,7 +347,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let now = super::library_meta::now();
         if self.library_meta.has_systems() {
             let meta = &self.library_meta;
-            self.library.place(|source| meta.system(source));
+            self.library
+                .place(|source| meta.system(&source.clone().into()));
         }
         let mut games: Vec<_> = self
             .library
@@ -367,7 +369,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &pairings,
                 );
                 let paired = badge.is_some();
-                let meta = self.library_meta.observe(&game.source, now);
+                let meta = self.library_meta.observe(&game.source.clone().into(), now);
                 let mut details = game.details.clone();
                 details.file = Some(game.source.path.display().to_string());
                 details.disc = badge
@@ -712,11 +714,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// member when listed. An ID that disappeared during a rescan, or a
     /// recent XBAND file that is gone, says so in the launch dialog.
     pub(super) fn launch(&mut self, id: GameId) {
-        let Some(source) = self
+        let Some(locator) = self
             .library
-            .source_of(id)
-            .or_else(|| self.recent_xband.get(&id))
-            .cloned()
+            .locator_of(id)
+            .or_else(|| self.recent_xband.get(&id).cloned().map(Locator::File))
         else {
             let problem = crate::load_error::Problem::not_in_library();
             self.log_launch(format_args!(
@@ -733,19 +734,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }));
             return;
         };
+        let Locator::File(source) = &locator;
         if self.recent_xband.contains_key(&id) && !source.path.is_file() {
             let missing = io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: file not found", source.path.display()),
             );
-            self.refuse(&source, None, crate::load_error::unreadable(&missing));
+            self.refuse(source, None, crate::load_error::unreadable(&missing));
             return;
         }
         if crate::library::is_music_path(&source.path) {
             self.shell.library.open_soundtrack(id);
             return;
         }
-        self.request_library(id, &source);
+        self.request_library(id, &locator);
     }
 }
 
