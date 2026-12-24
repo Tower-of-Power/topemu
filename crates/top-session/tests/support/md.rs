@@ -1394,7 +1394,9 @@ fn sms_and_pbc_share_battery_files_and_the_last_confirmed_write_wins() {
     for bytes in [&initial[1..], &[0; 8193][..]] {
         assert_eq!(
             pbc.import_save(bytes),
-            Err(top_core::cartridge::CartError::SaveLength)
+            Err(top_core::EditError::Rejected(
+                top_core::cartridge::CartError::SaveLength
+            ))
         );
     }
     pbc.import_save(&initial).unwrap();

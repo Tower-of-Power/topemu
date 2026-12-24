@@ -139,6 +139,15 @@ pub enum MdLoadError {
     MegaEverDrivePro(crate::ProLoadError),
 }
 
+impl From<crate::EditError<CartError>> for MdLoadError {
+    fn from(error: crate::EditError<CartError>) -> Self {
+        match error {
+            crate::EditError::State(error) => Self::State(error),
+            crate::EditError::Rejected(error) => Self::Cartridge(error),
+        }
+    }
+}
+
 impl From<SelectionError> for MdLoadError {
     fn from(error: SelectionError) -> Self {
         match error {
@@ -2071,18 +2080,20 @@ impl System<Md> {
     /// Drain the guest diagnostics observed before the current retained cut.
     pub fn take_guest_diagnostics(&mut self) -> alloc::vec::Vec<top_bus::guest::GuestDiagnostic> {
         let cut = self.cut().edge;
-        self.machine.sys.take_guest_diagnostics(cut)
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.take_guest_diagnostics(cut))
     }
 
     /// Collection is on by default and has no effect on emulation.
     pub fn set_guest_diagnostics(&mut self, enabled: bool) {
-        self.machine.sys.set_guest_diagnostics(enabled);
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.set_guest_diagnostics(enabled));
     }
 
     /// Fixed length of a Positional image for this configuration.
     #[must_use]
     pub const fn positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::size_bound(self.state())
     }
 
     /// Encode the current cut in the self-contained Positional form.
@@ -2094,7 +2105,7 @@ impl System<Md> {
         out: &mut [u8],
         scratch: &mut Scratch<MdMachine>,
     ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
     /// Restore a Positional image after validating it against this configuration.
@@ -2114,15 +2125,15 @@ impl System<Md> {
                 return Err(StateError::Envelope);
             }
         }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            input,
-            scratch,
-            MdMachine::validate_image,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                input,
+                scratch,
+                MdMachine::validate_image,
+            )
+        })
     }
 
     /// Offer the scalars and every page changed since `cursor` was last
@@ -2142,7 +2153,8 @@ impl System<Md> {
         sink: &mut impl DeltaSink<MdMachine>,
         scratch: &mut Scratch<MdMachine>,
     ) -> Result<Pending, StateError> {
-        self.access(&super::tower::KEY).delta(cursor, sink, scratch)
+        self.access(&crate::md::OWNER_KEY)
+            .delta(cursor, sink, scratch)
     }
 
     /// Level effects at the current cut. MD has no level producers.
@@ -2191,7 +2203,7 @@ impl System<Md> {
         page: usize,
         bytes: &[u8],
     ) -> Result<Option<RamImport>, RamImportError> {
-        let board = &self.machine.sys.island.board;
+        let board = &self.machine().island.board;
         let id = match region {
             MdMemoryRegion::WorkRam if self.is_pbc() => board.sound.id(),
             MdMemoryRegion::WorkRam => board.work.id(),
@@ -2201,7 +2213,7 @@ impl System<Md> {
             }
         };
         let changed = self
-            .machine
+            .access(&crate::md::OWNER_KEY)
             .import_page(id, page, bytes)
             .map_err(|error| match error {
                 PageImportError::MissingBlock => RamImportError::UnexposedRegion,
@@ -2212,7 +2224,6 @@ impl System<Md> {
         if !changed {
             return Ok(None);
         }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(Some(RamImport {
             cut: self.cut(),
             region,
@@ -2441,25 +2452,25 @@ impl System<Md> {
     /// Attached accessory, including attachment changes queued at this cut.
     #[must_use]
     pub fn multitap_bus(&self) -> (bool, usize) {
-        self.machine.sys.multitap_bus_at(self.cut().edge)
+        self.machine().multitap_bus_at(self.cut().edge)
     }
 
     #[must_use]
     pub fn accessory(&self, port: top_io::PortId) -> top_io::Accessory {
-        self.machine.sys.accessory_at(port, self.cut().edge)
+        self.machine().accessory_at(port, self.cut().edge)
     }
 
     /// Safe keyboard admission capacity, including pending events and shared queue room.
     #[must_use]
     pub fn keyboard_capacity(&self, port: top_io::PortId) -> usize {
-        self.machine.sys.keyboard_capacity_at(port, self.cut().edge)
+        self.machine().keyboard_capacity_at(port, self.cut().edge)
     }
 
     /// Buttons at the current cut, including earlier host submissions at
     /// that edge. Reading them does not deliver events or advance I/O.
     #[must_use]
     pub fn pad_buttons(&self, port: top_io::PortId) -> Option<u16> {
-        self.machine.sys.pad_buttons_at(port, self.cut().edge)
+        self.machine().pad_buttons_at(port, self.cut().edge)
     }
 
     /// Queue a controller, UART or attachment event in MD reference ticks.
@@ -2478,13 +2489,15 @@ impl System<Md> {
         if at.edge < self.cut().edge {
             return Err(crate::SubmitError::Past);
         }
-        self.machine.sys.queue_input(at.edge, port, event)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| crate::SubmitError::Invalid,
+            |m| m.queue_input(at.edge, port, event),
+        )
     }
 
     pub fn set_audio_mix(&mut self, mix: top_audio::MdAudioMix) {
-        self.machine.sys.set_audio_mix(mix);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.set_audio_mix(mix));
     }
 
     /// The board whose analogue output filter this machine models
@@ -2494,7 +2507,7 @@ impl System<Md> {
     /// existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
-        self.machine.sys.board_filter()
+        self.machine().board_filter()
     }
 
     /// Select the board output filter between two runs. A new value drops
@@ -2502,31 +2515,32 @@ impl System<Md> {
     /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
     /// console.
     pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
-        self.machine.sys.set_board_filter(board);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.set_board_filter(board));
     }
 
     /// # Errors
     /// Returns `CartError::NoNativeInterface` for PBC media without SRAM.
     pub fn export_save(&self) -> Result<&[u8], CartError> {
-        self.machine.sys.export_save()
+        self.machine().export_save()
     }
 
     /// Import the cartridge PCB's persistent image.
     ///
     /// # Errors
     /// Refuses media without an import interface or an incorrect image length.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
-        self.machine.sys.import_save(bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), crate::EditError<CartError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.import_save(bytes).map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     /// Separate retained bytes of the game fitted to XBAND or to the lock-on
     /// unit, if present.
     #[must_use]
     pub fn xband_game_save(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
+        self.machine()
             .chips
             .slot
             .cart
@@ -2539,37 +2553,40 @@ impl System<Md> {
     ///
     /// # Errors
     /// Refuses a missing battery device or the wrong byte count.
-    pub fn import_xband_game_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
-        self.machine
-            .sys
-            .chips
-            .slot
-            .cart
-            .native_mut()
-            .ok_or(CartError::NoNativeInterface)?
-            .import_unit_save(SlotPath::THROUGH, bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_xband_game_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), crate::EditError<CartError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.chips
+                .slot
+                .cart
+                .native_mut()
+                .ok_or(CartError::NoNativeInterface)
+                .and_then(|cart| cart.import_unit_save(SlotPath::THROUGH, bytes))
+                .map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     /// Test-only path counts for the installed Opn2.
     #[cfg(feature = "opn2-coverage")]
     #[must_use]
     pub fn opn2_path_counts(&self) -> [u64; 37] {
-        self.machine.sys.chips.console.fm.path_counts()
+        self.machine().chips.console.fm.path_counts()
     }
 
     /// Whether this cartridge has selected the no-IROM SVP bootstrap.
     #[must_use]
     pub fn using_svp_cartridge_boot(&self) -> bool {
-        self.machine.sys.using_svp_cartridge_boot_at()
+        self.machine().using_svp_cartridge_boot_at()
     }
 
     /// Hardware hypotheses observed since power-on and the last edge of each
     /// DMA hazard. These diagnostics are independent of sink delivery.
     #[must_use]
     pub fn video_observations(&self) -> VideoObservations {
-        let state = &self.machine.sys.chips.console.timing;
+        let state = &self.machine().chips.console.timing;
         let retired = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
         VideoObservations {
             hacks: state.hacks & !retired.legacy_bits(),
@@ -2583,52 +2600,53 @@ impl System<Md> {
     /// abandoned pass, and excluded from machine snapshots and hashes.
     #[must_use]
     pub fn take_video_hack_firings(&mut self) -> VideoHackFirings {
-        self.machine.sys.take_video_hack_firings_at()
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(MdMachine::take_video_hack_firings_at)
     }
 
     /// Test-only path counts for the installed Psg.
     #[cfg(feature = "psg-coverage")]
     #[must_use]
     pub fn psg_path_counts(&self) -> [u64; 7] {
-        self.machine.sys.chips.console.psg.path_counts()
+        self.machine().chips.console.psg.path_counts()
     }
 
     /// Index of the first PCM frame at or after the machine cut.
     #[must_use]
     pub fn audio_position(&self) -> u64 {
-        self.machine.sys.audio_position()
+        self.machine().audio_position()
     }
 
     /// Predict the next ADR-0005 delivery interval from the current cut.
     #[must_use]
     pub fn predict_field(&self) -> Option<FieldInterval> {
-        self.machine.sys.predict_field_at(self.cut().edge)
+        self.machine().predict_field_at(self.cut().edge)
     }
 
     /// Finalize metadata for a previously predicted interval. Timing changes
     /// in the interval can invalidate alignment while the cut stays fixed.
     #[must_use]
     pub fn field_info(&self, index: u64, interval: FieldInterval) -> FieldInfo {
-        self.machine.sys.field_info_at(index, interval)
+        self.machine().field_info_at(index, interval)
     }
 
     /// Vertical counter jump for presentation, using the current timing mode
     /// and the captured field's parity.
     #[must_use]
     pub fn video_field_rows(&self, parity: crate::av::Parity) -> (u16, u16) {
-        self.machine.sys.video_field_rows_at(parity)
+        self.machine().video_field_rows_at(parity)
     }
 
     /// Number of tile columns selected by the current VDP mode.
     #[must_use]
     pub fn video_columns(&self) -> u8 {
-        self.machine.sys.video_columns_at()
+        self.machine().video_columns_at()
     }
 
     /// Nominal active area for presentation in the current MD mode.
     #[must_use]
     pub fn video_active_area(&self) -> (core::ops::Range<u16>, u16) {
-        self.machine.sys.video_active_area_at()
+        self.machine().video_active_area_at()
     }
 
     /// Run an exclusive interval, then lend its canonical pixels and PCM
@@ -2649,7 +2667,8 @@ impl System<Md> {
     where
         X::Obs: crate::Rewind,
     {
-        self.machine.sys.chips.av.output = Some(MdOutput::default());
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(MdMachine::stage_output);
         let outcome = self.run_until(exec, target, recovery);
         self.publish_output(&outcome, video, audio);
         outcome
@@ -2669,9 +2688,8 @@ impl System<Md> {
     where
         X::Obs: crate::Rewind,
     {
-        self.machine
-            .sys
-            .begin_output(core::mem::take(output), video.wants_palette());
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.begin_output(core::mem::take(output), video.wants_palette()));
         let outcome = self.run_until(exec, target, recovery);
         if let Some(mut staging) = self.publish_output(&outcome, video, audio) {
             staging.clear_staging();
@@ -2682,7 +2700,7 @@ impl System<Md> {
 
     #[must_use]
     pub fn md_board(&self) -> Board {
-        self.machine.sys.config.board
+        self.machine().config.board
     }
 
     /// Install the immutable track projection bound by the explicit board.
@@ -2693,14 +2711,14 @@ impl System<Md> {
         &mut self,
         tracks: &[top_cart::megasd::Track],
     ) -> Result<(), CartError> {
-        self.machine
-            .sys
-            .chips
-            .slot
-            .cart
-            .native_mut()
-            .ok_or(CartError::NoNativeInterface)?
-            .install_megasd_tracks(tracks)
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.chips
+                .slot
+                .cart
+                .native_mut()
+                .ok_or(CartError::NoNativeInterface)?
+                .install_megasd_tracks(tracks)
+        })
     }
 
     /// Attach P1's immutable resident audio and CUE projection. This creates no
@@ -2767,61 +2785,70 @@ impl System<Md> {
             return Err(CartError::Board);
         }
         self.install_megasd_tracks(tracks)?;
-        let chips = &mut self.machine.sys.chips;
-        let hz = chips.console.tick_rate();
-        let at = chips.console.timing.audio.at();
-        chips
-            .slot
-            .cart
-            .native_mut()
-            .ok_or(CartError::NoNativeInterface)?
-            .enable_megasd_pcm(hz, at)?;
-        chips.av.expansion = chips::Expansion::MegaSd(toc);
-        self.machine.sys.config.megasd_pcm = true;
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            let chips = &mut m.chips;
+            let hz = chips.console.tick_rate();
+            let at = chips.console.timing.audio.at();
+            chips
+                .slot
+                .cart
+                .native_mut()
+                .ok_or(CartError::NoNativeInterface)?
+                .enable_megasd_pcm(hz, at)?;
+            chips.av.expansion = chips::Expansion::MegaSd(toc);
+            m.config.megasd_pcm = true;
+            Ok(())
+        })
     }
 
     /// Exchange bytes with the Mega Net modem UART at a field boundary
     /// (`crates/top-cart/src/meganet.rs`). Queues as much of `rx` as fits, drives
     /// the carrier-detect line and moves what the guest transmitted to `tx`.
     /// Returns how many `rx` bytes were taken, or `None` when the cartridge
-    /// has no Mega Net UART. The host owns the timing of every call, so the
-    /// bytes are outside input in the same sense as a memory import.
+    /// has no Mega Net UART or the machine is inside an unfinished run; `tx`
+    /// and `rx` are then untouched, so the caller offers them again. The host
+    /// owns the timing of every call, so the bytes are outside input in the
+    /// same sense as a memory import.
     pub fn meganet_exchange(
         &mut self,
         rx: &[u8],
         carrier: bool,
         tx: &mut alloc::vec::Vec<u8>,
     ) -> Option<usize> {
-        let cart = self
-            .machine
-            .sys
-            .chips
-            .slot
-            .cart
-            .native_mut()
-            .filter(|cart| cart.has_meganet())?;
-        let sent = tx.len();
-        cart.meganet_take_tx(tx);
-        cart.meganet_set_carrier(carrier);
-        let taken = cart.meganet_push_rx(rx);
-        if taken != 0 || tx.len() != sent {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        Some(taken)
+        self.access(&crate::md::OWNER_KEY)
+            .edit_with(
+                |_| (),
+                |m| {
+                    let cart = m
+                        .chips
+                        .slot
+                        .cart
+                        .native_mut()
+                        .filter(|cart| cart.has_meganet())
+                        .ok_or(())?;
+                    let sent = tx.len();
+                    cart.meganet_take_tx(tx);
+                    cart.meganet_set_carrier(carrier);
+                    let taken = cart.meganet_push_rx(rx);
+                    Ok((taken, taken != 0 || tx.len() != sent))
+                },
+            )
+            .ok()
     }
 
     /// `MegaSD` MD+ command intent and capability diagnostics for explicit profiles.
     #[must_use]
     pub fn megasd_state(&self) -> Option<&top_cart::megasd::State> {
-        self.machine.sys.chips.slot.cart.native()?.megasd_state()
+        self.machine().chips.slot.cart.native()?.megasd_state()
     }
 
     /// Install the session's enabled cheat patches on the cartridge
     /// ROM read path. Session state only: nothing is serialized.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support {
-            rom: self.machine.sys.set_cheats(patches),
+            rom: self
+                .access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.set_cheats(patches)),
             ram: !self.is_pbc(),
         }
     }
@@ -2830,10 +2857,13 @@ impl System<Md> {
     /// the page-import barrier. Returns true when a page changed, for
     /// the caller's integrity bookkeeping.
     pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        let pages = self.machine.sys.cheat_ram_pages(patches);
+        let pages = self.machine().cheat_ram_pages(patches);
         let mut changed = false;
         for (id, page, bytes) in pages {
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+            changed |= self
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &bytes)
+                .unwrap_or(false);
         }
         changed
     }
@@ -2841,12 +2871,12 @@ impl System<Md> {
     /// # Errors
     /// Returns `CartError::NoNativeInterface` when the native MD cartridge interface is absent.
     pub fn cartridge_board(&self) -> Result<top_cart::Board, CartError> {
-        self.machine.sys.cartridge_board()
+        self.machine().cartridge_board()
     }
 
     #[must_use]
     pub fn md_options(&self) -> MdOptions {
-        self.machine.sys.config.options
+        self.machine().config.options
     }
 
     /// Canonical audio contract. Movie/netplay compatibility must compare this
@@ -2854,7 +2884,7 @@ impl System<Md> {
     /// after a migrated File load. This key is also part of hashed state.
     #[must_use]
     pub const fn audio_projection(&self) -> top_audio::MdProjection {
-        self.machine.sys.audio_projection()
+        self.machine().audio_projection()
     }
 
     /// Whether both XBAND cartridge slots are populated.
@@ -2863,7 +2893,7 @@ impl System<Md> {
         self.cartridge_board()
             .is_ok_and(|board| board.mapper == top_cart::Mapper::Xband)
             && matches!(
-                self.machine.sys.config.media,
+                self.machine().config.media,
                 MediaConfig::Native {
                     xband_game: Some(_),
                     ..
@@ -2876,8 +2906,7 @@ impl System<Md> {
     pub fn xband_offline(&self) -> bool {
         self.is_xband_pair()
             && self
-                .machine
-                .sys
+                .machine()
                 .config
                 .options
                 .hacks()
@@ -2886,31 +2915,27 @@ impl System<Md> {
 
     /// Drain the observation of a completed HACK-0022 modem-status read.
     pub fn take_xband_offline_firing(&mut self) -> bool {
-        self.machine
-            .sys
-            .chips
-            .slot
-            .cart_hack_firing
-            .take()
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.chips.slot.cart_hack_firing.take())
             .is_some_and(|id| id == HackId::XbandOffline)
     }
 
     /// Identity of the complete mounted machine for state and replay.
     #[must_use]
     pub const fn configuration_fingerprint(&self) -> [u8; 16] {
-        self.machine.configuration_fingerprint()
+        self.state().configuration_fingerprint()
     }
 
     /// Whether this system was constructed with the original converter.
     #[must_use]
     pub const fn is_pbc(&self) -> bool {
-        self.machine.sys.config.is_pbc()
+        self.machine().config.is_pbc()
     }
 
     /// The SMS battery identity and live bytes for a PBC cartridge.
     #[must_use]
     pub fn pbc_battery_save(&self) -> Option<top_cart::sms::BatterySave<'_>> {
-        match &self.machine.sys.chips.slot.cart {
+        match &self.machine().chips.slot.cart {
             Media::Pbc(media) => media.cart.battery_save(),
             Media::Native(_) => None,
         }
@@ -2920,7 +2945,7 @@ impl System<Md> {
     /// Returns an empty slice when no PBC cartridge or cart RAM is present.
     #[must_use]
     pub fn pbc_cart_ram(&self) -> &[u8] {
-        match &self.machine.sys.chips.slot.cart {
+        match &self.machine().chips.slot.cart {
             Media::Pbc(media) => media.cart.sram().map_or(&[], MemBlock::bytes),
             Media::Native(_) => &[],
         }
@@ -2929,8 +2954,7 @@ impl System<Md> {
     /// Accuracy qualifier for the MD/PBC compatibility raster.
     #[must_use]
     pub fn video_accuracy_label(&self) -> Option<&'static str> {
-        self.machine
-            .sys
+        self.machine()
             .config
             .is_pbc()
             .then_some(pbc::PBC_VIDEO_ACCURACY)
@@ -2939,43 +2963,44 @@ impl System<Md> {
     /// The derived palette mirror word for a CRAM index.
     #[must_use]
     pub fn debug_palette_word(&self, index: u8) -> Option<u16> {
-        self.machine.sys.chips.console.vdp.debug_palette_word(index)
+        self.machine().chips.console.vdp.debug_palette_word(index)
     }
 
     /// Explicit debugger mutation; the session owns field-boundary admission.
+    /// Returns `false` when nothing was written: an index out of range, a
+    /// word already stored, or a machine inside an unfinished run.
     pub fn debug_set_cram(&mut self, index: u8, word: u16) -> bool {
-        let written = self
-            .machine
-            .sys
-            .chips
-            .console
-            .vdp
-            .debug_set_cram(index, word);
-        if written {
-            self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        }
-        written
+        self.access(&crate::md::OWNER_KEY)
+            .edit_with(
+                |_| (),
+                |m| {
+                    let written = m.chips.console.vdp.debug_set_cram(index, word);
+                    Ok((written, written))
+                },
+            )
+            .unwrap_or(false)
     }
 
     /// Side-effect-free VDP storage at this system cut.
     #[must_use]
     pub fn debug_vdp(&self) -> top_vdp::DebugView<'_> {
-        self.machine.sys.chips.console.vdp.debug_view()
+        self.machine().chips.console.vdp.debug_view()
     }
 
     /// Side-effect-free VDP FIFO/DMA snapshot at this system cut (M4-1).
     #[must_use]
     pub fn debug_fifo_view(&self) -> top_vdp::FifoView {
-        self.machine.sys.chips.console.vdp.fifo_view()
+        self.machine().chips.console.vdp.fifo_view()
     }
 
     #[must_use]
     pub fn video_hacks(&self) -> VideoHacks {
-        self.machine.sys.video_hacks_at()
+        self.machine().video_hacks_at()
     }
 
     pub(super) fn stage_output(&mut self) {
-        self.machine.sys.chips.av.output = Some(MdOutput::default());
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(MdMachine::stage_output);
     }
 
     pub(super) fn publish_output<R>(
@@ -2984,7 +3009,8 @@ impl System<Md> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Option<MdOutput> {
-        self.machine.sys.publish_output(outcome, video, audio)
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.publish_output(outcome, video, audio))
     }
 }
 
