@@ -380,7 +380,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         };
         let mut paired_hash = false;
         let hashes_changed = self.library_data.drain_hashes(&visible, |id, local| {
-            library.set_cartridge_hashes(id, local.hashes, local.has_saves);
+            super::names::set_local(library, &self.config.settings, id, &local);
             paired_hash |= crate::pairing::Mode1::exists(&self.config.settings, &local.save_key);
         });
         if paired_hash {

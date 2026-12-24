@@ -47,6 +47,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         folders.offline = !self
             .database_online
             .load(std::sync::atomic::Ordering::Acquire);
+        folders.own_titles = !super::names::enabled(&self.config.settings);
         folders.pictures = top_ui::settings::LibraryPictures {
             download: super::library_media::download_enabled(&self.config.settings),
             limit: super::library_media::budget(&self.config.settings),

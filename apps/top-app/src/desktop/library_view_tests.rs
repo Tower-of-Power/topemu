@@ -1050,6 +1050,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     let entry = Entry {
         id,
         name: "library-first-run-heading",
+        names: &[],
         box_contents: None,
         content: ContentId {
             profile: Profile::from_key("atari.2600").unwrap(),
@@ -1279,4 +1280,80 @@ fn the_settings_of_a_card_open_from_the_library() {
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
     assert!(shows(&frame, &format!("{title} · Odyssey")));
+}
+
+/// ADR-0066 step 11: one dump with three names shows the one of the console it
+/// is set to, and its key stays.
+#[test]
+fn a_dump_shows_the_name_of_the_region_of_its_console() {
+    use top_runtime::launch::odyssey2::ODYSSEY2_MODEL_KEY;
+    use top_ui::{
+        game_list::{DatabaseGame, NameRegion, RegionName},
+        settings::{ApplySetting, FolderEdit, SettingsChange},
+    };
+
+    let scratch = Scratch::new("library-names-by-region");
+    let root = scratch.0.join("config");
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    let dump = vec![0; 2048];
+    write(&roms, "my-file.o2", &dump);
+    let mut app = desktop(&root);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    wait_for("the hash", || {
+        app.poll_library_data();
+        app.library_data.local(id).is_some()
+    });
+    let local = app.library_data.local(id).unwrap();
+    assert_eq!(*local.save_key, *crate::game_key(&dump));
+    let name = |region, name: &str| RegionName {
+        region,
+        name: name.into(),
+    };
+    let record = DatabaseGame {
+        names: vec![
+            name(NameRegion::Usa, "Name One"),
+            name(NameRegion::Europe, "Name Two"),
+            name(NameRegion::Brazil, "Nome Três"),
+        ],
+        ..DatabaseGame::default()
+    };
+    let records = [(local.hashes.sha1, record)].into();
+    app.shell.library.set_database_system("odyssey2", records);
+
+    let title = |app: &mut Desktop| {
+        drop(pass(app, Vec::new()));
+        app.shell.library.tv_game(id).unwrap().title.clone()
+    };
+    assert_eq!(title(&mut app), "Name One");
+    let set = |app: &mut Desktop, game: Option<&str>, value: &str| {
+        app.apply(SettingsChange {
+            game: game.map(str::to_owned),
+            key: ODYSSEY2_MODEL_KEY.into(),
+            value: Some(value.into()),
+            apply: ApplySetting::Stored,
+        })
+        .unwrap();
+    };
+    // France has no name here, so the next region of the C52 gives it.
+    for (model, shown) in [
+        ("g7000", "Name Two"),
+        ("brazil", "Nome Três"),
+        ("c52", "Name Two"),
+    ] {
+        set(&mut app, None, model);
+        assert_eq!(title(&mut app), shown, "{model}");
+    }
+    // The console of the game itself comes before the one for every game.
+    set(&mut app, Some(&local.save_key), "brazil");
+    assert_eq!(title(&mut app), "Nome Três");
+
+    app.folder_edit(FolderEdit::DatabaseNames(false), &[]);
+    assert_eq!(title(&mut app), "my-file");
+    assert!(app.library_folders_page().own_titles);
+    drop(app);
+    let app = desktop(&root);
+    assert!(app.library_folders_page().own_titles);
 }

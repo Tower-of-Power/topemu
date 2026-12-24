@@ -1083,6 +1083,7 @@ pub(crate) fn folders_page(
 ) -> LibraryFolders {
     LibraryFolders {
         offline: false,
+        own_titles: false,
         pictures: top_ui::settings::LibraryPictures::default(),
         folders: paths
             .iter()

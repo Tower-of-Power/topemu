@@ -51,6 +51,7 @@ mod lynx_link;
 mod mdplus;
 mod movies;
 mod music;
+mod names;
 mod nav_sounds;
 mod patch_file;
 mod patched_rom;

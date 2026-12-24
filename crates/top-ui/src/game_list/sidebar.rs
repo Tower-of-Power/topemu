@@ -10,7 +10,10 @@ use egui::{
 
 use top_i18n::t;
 
-use super::{CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, media};
+use super::{
+    CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, NameRegion,
+    RegionName, media,
+};
 use crate::design::{self, DARK, radius, space};
 
 pub const NARROW_AT: f32 = 760.;
@@ -188,6 +191,12 @@ pub(super) struct Model<'a> {
     pub game: &'a Game,
     pub state: Option<Compat>,
     pub database: Option<&'a DatabaseGame>,
+    /// The names of the game's releases.
+    pub names: &'a [RegionName],
+    /// The region whose name is the title.
+    pub name_region: Option<NameRegion>,
+    /// The title without regional names.
+    pub source_title: &'a str,
     pub hashes: Option<CartridgeHashes>,
     pub report_log: Option<&'a str>,
     pub facts: Option<&'a SidebarFacts>,

@@ -1052,7 +1052,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
         }
-        if cd_region_changed {
+        if cd_region_changed || super::names::follows(&changed_key) {
             self.publish_library();
         }
         if changed_key == top_session::INTERLACE_KEY {

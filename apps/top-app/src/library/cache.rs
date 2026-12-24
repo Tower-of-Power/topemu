@@ -251,6 +251,11 @@ pub(super) struct Details {
     built_in: bool,
     #[serde(skip)]
     box_contents: Option<String>,
+    // Worked out when the row is shown (ADR-0066 rule N7).
+    #[serde(skip)]
+    name_regions: &'static [top_ui::game_list::NameRegion],
+    #[serde(skip)]
+    names: Vec<top_ui::game_list::RegionName>,
     #[serde(with = "badge")]
     disc: Option<DiscBadge>,
     // Filled from the settings when the library is published.
