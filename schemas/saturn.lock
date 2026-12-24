@@ -3,3 +3,4 @@
 # clocks to its time and the NMI line. The SH7604 and the 68000 are shared chips
 # (schemas/shared.lock).
 53414244 1 4ede5d02ffcafd68
+53414244 2 4e9ec8c547545cbf

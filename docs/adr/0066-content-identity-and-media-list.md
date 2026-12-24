@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0066 — Content: an identity and a list of media
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Amended 2026-12-24 in §2.13 F6 by [ADR-0070](0070-save-media.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3372, epic #3062; [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
@@ -20,7 +21,7 @@ Code citations were read at `d916a73a5`. The keys and stems of §2.5 are pinned 
 tests since step 1 (`apps/top-app/src/launch/identity_tests.rs`).
 Step 2 put every form of §1.4 in `crates/top-runtime/src/content_key.rs`.
 Added 2026-12-24: the role `floppy` (§2.13, step 10), asked for by the FM Towns
-Marty.
+Marty; names by region (§2.14, step 11), asked for by the Odyssey².
 
 ## 0. Decision in brief
 
@@ -396,6 +397,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   function that returns its entries: id, name message, content identity. The
   library merges them with the scanned rows. They never enter the scan cache,
   so its version stays 4, and no folder has to be configured.
+  While no folder is set, All Games asks for one, whatever the build brings
+  (2026-12-24). The entries are then under their system, in a search and in
+  Recently played, and All Games lists them once a folder is set.
 - B2. They are listed with the family's system, and hidden with it. A built-in
   entry has no path, no size, no "show in folder" and no file hash. Those
   commands are absent, not disabled with a fake value. The fake
@@ -545,12 +549,49 @@ plain sector dumps and D88 containers, which `top-floppy` reads.
   In a movie the writes present at the start bind as other save data does.
   `DiscIndex` counts only discs, so a change of floppy needs an event of its
   own; until ADR-0042 has one, a recording refuses the change.
+  *Amended 2026-12-24:* the event is `Insert`, wire tag 46 (ADR-0070 §2.4, U12).
+  A recording refuses only a floppy whose image was not in a drive at the start
+  (ADR-0070 M4). The change ends the rewind history (U13).
 - F7. **The reader is in `top-content`**, over `top-floppy`, and gives each
   floppy with its digest and size. No family has a probe of its own. A D88 file
   is known by its header and its lengths. A sector dump has no mark, so its size
   counts only together with a floppy extension or the player's choice. The
   reader says "a floppy". Which system runs it comes from the slot it is put in,
   or for a file alone from the systems that declare a floppy drive.
+
+### 2.14 Names by region (added 2026-12-24)
+
+One dump can be the North American, the European and the Brazilian release under
+three names (KERNEL-GAP 3 of `docs/research/odyssey2/plan.md`). The library
+shows the name for the region of the model that the entry is set to.
+
+- N1. **The names live in the published game database**, in the record it has for
+  a digest: an optional list `names`, each item one region and one name. They
+  are presentation data (L5) and are never in an identity, a key, a state or a
+  movie. Regions are a closed list of words, and Brazil is a region of its own.
+- N2. **The family says which region counts**, with one function from its
+  settings to an ordered list of regions. The model or region of an entry is a
+  setting (I3), so changing it changes the name and nothing else: key, saves and
+  states stay.
+- N3. **The first region of that list with a name gives the name.** With none,
+  the row keeps the title it has today. The name is never empty and never a
+  guess.
+- N4. **Search finds every name**, whichever is shown. Sorting uses the name
+  shown. The details panel lists the other releases with their regions, and the
+  file name.
+- N5. **One option for the whole application, "Use database names", on by
+  default.** It acts only on a record with a `names` list, so no row changes on
+  the day this is built: rows change as their records gain names. With it off,
+  every row shows its file or header title. This also covers a file that the
+  player renamed by hand: its name gives way while the option is on, and is
+  still in the details. The owner can reverse this default.
+- N6. **A built-in entry uses the same rule** with catalogue messages: its `name`
+  is the title of N3, and a family with regional names adds a list of region and
+  message.
+- N7. **The name is worked out when the row is shown**, from the record and the
+  setting. It is not in the scan cache, whose version stays 4. The database is
+  asked by the hash of the content, so a row shows its file title until it is
+  hashed, and also offline with no stored database.
 
 ## 3. The five cases
 
@@ -693,6 +734,7 @@ Each step is a pull request (step 10 is two). None changes the behaviour of an e
 | 8 | Intellivision: the sidecar as a dependency, with the family's desktop entry | adding or editing the `.cfg` keeps the key; an address change refuses the old state |
 | 9 | The options that hold a path today (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as attachments, with ADR-0041's assembly | old settings files still start the same machine; the stems of S5 are unchanged |
 | 10 | Floppy (§2.13): the reader in `top-content` (10a), then the drive as a slot with live change and the file of writes (10b) | a D88 file with two floppies gives two digests; a dump of a listed size without a floppy extension is not taken; a change of floppy keeps key and stem; the image is the same after a write, and the writes come back with another disc |
+| 11 | Names by region (§2.14): the field `names` in the `games` repository, as its own pull request, then the family function, the option, the name shown and the search | with synthetic records: one digest with three names shows the right one for each model; a missing region falls back in the family's order; search finds all three; a record without the list and the option off both show today's title; keys, stems and the version 4 cache are the same bytes; a build from before the field reads a record that has it |
 
 **Step 5 lets the Odyssey be started from the desktop.** It needs 1, 3 and 4.
 Step 2 can follow later without delaying it. The step also needs the family's
@@ -702,7 +744,10 @@ own issues. Without inputs it starts and cannot be played.
 **Step 10a needs only step 1**, so a family can have it early. Step 10b needs 6
 and the desktop entry of the family.
 
-**Turns.** Steps 3, 4 and 9 change the desktop across many files, and each asks
+**Step 11 comes after step 5** and needs none of 6 to 10. Its first user is the
+Odyssey². The Master System and the Mega Drive add only their function.
+
+**Turns.** Steps 3, 4, 9 and 11 change the desktop across many files, and each asks
 for the guardian's turn. Step 1 needs none.
 
 The Zeebo package comes with the family's importer and is not a step here. It
@@ -778,14 +823,22 @@ The guardian answered on 2026-12-24.
 | Q6 | Should a console with nothing in it be a library row? | Not now. The menu command works, and a row can be added as a built-in entry |
 | Q7 | Should favourites follow the content, so that they survive a moved file? | Not here. It is a change of behaviour and needs the hash of every file first |
 | Q8 | Is the note on `DiscIndex` accepted as an amendment of ADR-0042? | Yes. ADR-0042 §2.4 has the dated note |
+| Q9 | Should a file that the player renamed keep its own name (§2.14)? | Not while "Use database names" is on and its record has a `names` list. One option for the whole application, on by default, reported to the owner |
 
 ## 9. Unverified
 
 - Steps 1 to 4 and 10a are built (4 in `apps/top-app/src/library/built_in.rs`,
-  10a in `crates/top-content/src/floppy.rs`). Steps 5 to 9 and 10b are not. No
-  family declares a built-in entry yet, and starting one comes with step 5.
+  10a in `crates/top-content/src/floppy.rs`). Of step 5 the shared part is
+  built: a prepared and a running game hold a `Locator`, and an entry has the
+  start that its family declares. It is proved with a family that exists only in
+  tests. No family declares an entry yet: the Odyssey's cards are the rest of
+  step 5. Steps 6 to 9 and 10b are not built.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the
   stem of the cartridge).
+- That a released build ignores the field `names` (§2.14). The code reads the
+  records without refusing unknown fields, but refuses a file whose
+  `schema_version` is not 1 (`apps/top-app/src/games_index.rs`, `index`), so the
+  version has to stay 1. Step 11 proves it with a test.
 - That the Zeebo family needs only one package per title (§3.4).

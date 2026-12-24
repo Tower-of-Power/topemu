@@ -46,12 +46,12 @@ fn mdplus_picker_launch_replaces_a_queued_load_even_when_refused() {
         assert!(!app.poll_load(), "the replaced cartridge cannot publish");
         if source == selected {
             finish_mdplus(&mut app);
-            assert_eq!(game(&mut app).source.path, selected);
+            assert_eq!(game(&mut app).locator.file().unwrap().path, selected);
             assert!(game(&mut app).mdplus.is_some());
         } else {
             assert!(app.dialog.is_some());
             assert!(app.mdplus_import.is_none());
-            assert_eq!(game(&mut app).source.path, selected);
+            assert_eq!(game(&mut app).locator.file().unwrap().path, selected);
         }
     }
     app.close().unwrap();

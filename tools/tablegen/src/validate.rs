@@ -232,14 +232,18 @@ fn continuation(
     form: &Form,
     exec: &Graph,
     operands: &[&Graph],
-    actions: &Map<u16>,
-    behaviour_rev: u16,
+    revisions: Revisions<'_>,
 ) -> Result<u64> {
+    let Revisions {
+        identity,
+        actions,
+        behaviour: behaviour_rev,
+    } = revisions;
     // Relative PCs are deliberately local to the form's segments. Table packing
     // and unrelated forms may change without changing the saved meaning.
     let mut digest = Digest::new();
     digest.add(&format!(
-        "m68000.v2:{behaviour_rev}:{}:{}:{:?}:{:?}:{:?}:{}\n",
+        "{identity}:{behaviour_rev}:{}:{}:{:?}:{:?}:{:?}:{}\n",
         form.name, form.size, form.ea, form.dst, form.count, form.privileged
     ));
     digest.add(&format!("{:?}:{:?}\n", form.source, form.destination));
@@ -373,11 +377,34 @@ fn shared<'a>(
     Ok(keys.iter().map(|key| &bank[key]).collect())
 }
 
+/// What a continuation digest takes from the processor besides its forms.
+#[derive(Clone, Copy)]
+pub struct Revisions<'a> {
+    /// Digest prefix: the processor and the version of the digest's own rule.
+    pub identity: &'a str,
+    /// No revisions means that the actions are only being listed.
+    pub actions: &'a Map<u16>,
+    pub behaviour: u16,
+}
+
 pub fn validate(
     desc: &Description,
     extract: &Extract,
     revs: &Map<u16>,
     behaviour_rev: u16,
+) -> Result<Program> {
+    let revisions = Revisions {
+        identity: "m68000.v2",
+        actions: revs,
+        behaviour: behaviour_rev,
+    };
+    validate_as(desc, extract, revisions)
+}
+
+pub fn validate_as(
+    desc: &Description,
+    extract: &Extract,
+    revisions: Revisions<'_>,
 ) -> Result<Program> {
     require(extract.version == 1 && extract.cpu == "m68000", || {
         "unsupported extract".into()
@@ -427,7 +454,7 @@ pub fn validate(
         paths: 0,
     };
     for form in forms {
-        let entry = build_entry(form, desc, extract, revs, behaviour_rev, &mut program.ea)
+        let entry = build_entry(form, desc, extract, revisions, &mut program.ea)
             .map_err(|e| format!("{}: {e}", form.name))?;
         program.paths += form.paths.len();
         program.entries.push(entry);
@@ -471,8 +498,7 @@ fn build_entry(
     form: &Form,
     desc: &Description,
     extract: &Extract,
-    revs: &Map<u16>,
-    behaviour_rev: u16,
+    revisions: Revisions<'_>,
     ea: &mut BTreeMap<(String, bool), Graph>,
 ) -> Result<Entry> {
     let expected = expected_paths(form, extract)?;
@@ -522,10 +548,10 @@ fn build_entry(
         }
         sample_contract(&full, p.contract, end)?;
     }
-    let continuation = if revs.is_empty() {
+    let continuation = if revisions.actions.is_empty() {
         0
     } else {
-        continuation(form, &graph, &operands, revs, behaviour_rev)?
+        continuation(form, &graph, &operands, revisions)?
     };
     Ok(Entry {
         id: form.id,

@@ -92,15 +92,15 @@ fn weights_name_the_centre() {
         let corners = order.map(|i: usize| corners[i]);
         let area = doubled_area(&corners).abs();
         triangle(&corners, &bounds(9, 9), |f| {
-            assert_eq!(f.weights.iter().sum::<i128>(), area);
-            let place = |value: fn(&Window) -> i64| -> i128 {
+            assert_eq!(f.weights.iter().sum::<i64>(), area);
+            let place = |value: fn(&Window) -> i64| -> i64 {
                 corners
                     .iter()
                     .zip(f.weights)
-                    .map(|(corner, weight)| i128::from(value(corner)) * weight)
+                    .map(|(corner, weight)| value(corner) * weight)
                     .sum()
             };
-            let center = |pixel: i32| i128::from(i64::from(pixel) * PIXEL + PIXEL / 2);
+            let center = |pixel: i32| i64::from(pixel) * PIXEL + PIXEL / 2;
             assert_eq!(place(|c| c.x), center(f.x) * area);
             assert_eq!(place(|c| c.y), center(f.y) * area);
         });
@@ -209,9 +209,77 @@ fn nothing_between_the_centres() {
 
 #[test]
 fn the_largest_viewport_does_not_overflow() {
-    let far = i64::from(i32::MAX) * PIXEL * 2;
-    let corners = [at((-far, -far)), at((far, -far)), at((0, far))];
-    assert_eq!(covered(corners, &bounds(3, 2)).len(), 6);
+    // Around the surface, and as far from the origin as a viewport can start.
+    for start in [-SIDE / 2, i64::from(i32::MIN) * PIXEL] {
+        let end = start + SIDE;
+        let corners = [
+            at((start, start)),
+            at((end, start)),
+            at((start + SIDE / 2, end)),
+        ];
+        let first = i32::try_from((start + SIDE / 2) / PIXEL).unwrap();
+        let bounds = Bounds {
+            x: first..first + 3,
+            y: first..first + 2,
+        };
+        assert_eq!(covered(corners, &bounds).len(), 6);
+    }
+}
+
+/// The side of the largest viewport.
+const SIDE: i64 = crate::limits::MAX_VIEWPORT as i64 * PIXEL;
+
+/// The rule of coverage (rule 21) and the weights as they were before the viewport had a limit:
+/// for each pixel alone, in integers that no viewport can fill.
+fn covered_in_128_bits(corners: &[Window; 3], bounds: &Bounds) -> Vec<(i32, i32, [i128; 3])> {
+    let place = |corner: &Window| [corner.x, corner.y].map(i128::from);
+    let [a, b, c] = [0, 1, 2].map(|i| place(&corners[i]));
+    let value = |from: [i128; 2], to: [i128; 2], at: [i128; 2]| {
+        (to[0] - from[0]) * (at[1] - from[1]) - (to[1] - from[1]) * (at[0] - from[0])
+    };
+    let sign = value(a, b, c).signum();
+    let mut found = Vec::new();
+    for y in bounds.y.clone() {
+        for x in bounds.x.clone() {
+            let at = [x, y].map(|pixel| i128::from(pixel) * 16 + 8);
+            let edges = [(b, c), (c, a), (a, b)];
+            let weights = edges.map(|(from, to)| value(from, to, at) * sign);
+            let owns = edges.iter().zip(weights).all(|(&(from, to), weight)| {
+                let [dx, dy] = [0, 1].map(|i| (to[i] - from[i]) * sign);
+                weight > 0 || (weight == 0 && (dy < 0 || (dy == 0 && dx < 0)))
+            });
+            if sign != 0 && owns {
+                found.push((x, y, weights));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn coverage_is_what_it_was_without_a_limit() {
+    let mut random = Lcg(7);
+    let mut total = 0;
+    // Sizes from two pixels to the largest viewport, on whole, half and single units.
+    for bits in 5..=16 {
+        for round in 0..150 {
+            let step = [1, PIXEL / 2, PIXEL][round % 3];
+            let steps = u32::try_from((1 << bits) / step + 1).unwrap();
+            let mut any = || random.below(steps) * step - (1 << bits) / 2;
+            let corners = [at((any(), any())), at((any(), any())), at((any(), any()))];
+            let bounds = Bounds {
+                x: -20..20,
+                y: -12..12,
+            };
+            let mut found = Vec::new();
+            triangle(&corners, &bounds, |f| {
+                found.push((f.x, f.y, f.weights.map(i128::from)));
+            });
+            assert_eq!(found, covered_in_128_bits(&corners, &bounds), "{corners:?}");
+            total += found.len();
+        }
+    }
+    assert!(total > 100_000, "{total}");
 }
 
 #[test]
@@ -224,7 +292,7 @@ fn weights_grow_by_their_steps() {
         let [x, y] = weight_steps(&corners);
         let first = found[0];
         for f in &found {
-            let [right, up] = [f.x - first.x, f.y - first.y].map(i128::from);
+            let [right, up] = [f.x - first.x, f.y - first.y].map(i64::from);
             let want = [0, 1, 2].map(|i| first.weights[i] + x[i] * right + y[i] * up);
             assert_eq!(f.weights, want);
         }

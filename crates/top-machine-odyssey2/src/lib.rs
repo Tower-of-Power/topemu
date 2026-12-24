@@ -93,6 +93,8 @@ pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
 pub use output::FieldTarget;
 pub use run::{Odyssey2, Odyssey2Ext};
 pub use state::{Parameters, Scalars};
+/// The video and sound chip, for a debugger that reads its registers.
+pub use top_i8244 as video;
 pub use top_i8244::{CHARACTER_ROM_LEN, CharacterRom, HBLANK_START, LAST_PICTURE_LINE};
 pub use top_odyssey2::{
     FIRMWARE_LEN, MACHINE_TAG,

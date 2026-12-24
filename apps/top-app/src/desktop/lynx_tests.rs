@@ -75,7 +75,7 @@ fn cancelling_lynx_geometry_dialog_preserves_running_session() {
     app.open(&running_rom).unwrap();
     settle(&mut app);
     let running_key = game(&mut app).key.clone();
-    let running_source = game(&mut app).source.clone();
+    let running_source = game(&mut app).locator.clone();
 
     let raw = vec![0xa5u8; 512 * 1024];
     let ambiguous = write(&scratch.0, "ambiguous.lyx", &raw);
@@ -97,7 +97,7 @@ fn cancelling_lynx_geometry_dialog_preserves_running_session() {
 
     assert!(app.lynx_geometry_prompt.is_none());
     assert_eq!(game(&mut app).key, running_key);
-    assert_eq!(game(&mut app).source, running_source);
+    assert_eq!(game(&mut app).locator, running_source);
     app.close().unwrap();
 }
 

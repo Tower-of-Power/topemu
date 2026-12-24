@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0064 — One declaration per family on the desktop
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Amended 2026-12-24 in §2.5 by [ADR-0070](0070-save-media.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
@@ -414,6 +415,12 @@ pub(crate) trait FamilyDesktop: Sync {
         -> Option<String> { None }
 }
 ```
+
+*Amended 2026-12-24 (ADR-0070 §2.2).* `FamilyStart::spawn` takes
+`save: Option<SaveFolder>` in place of `Option<PathBuf>`, because a family can have
+several save media, and `FamilyStart::saves` answers which media the start has.
+`FamilyRuntime` gets `saves()`, the list of them, beside `ports()`, and `console`,
+`first_image`, `import` and `export`, all with defaults.
 
 `Content` is there from the first version, and it may be empty. So a disc, a
 package and a built-in entry change no signature: only a new kind of medium adds

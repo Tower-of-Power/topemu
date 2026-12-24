@@ -19,9 +19,10 @@ All three crates are workspace members and pass clippy and their tests.
 Two tickets were added to the list below: C-0 and B-0, the workspace entry
 of `top-ppc` and `top-pippin`.
 
-Unknown files written: U-5001..U-5010, U-5020..U-5022, U-5025,
-U-5040..U-5043. No `top-machine-pippin` crate exists: it needs the kernel
-interface.
+`crates/top-machine-pippin` (M-1) puts the processor, the memories, the host
+bridge, the interrupt controller and the DMA channels on the kernel, with
+saved states. The other devices stop the run with a typed error. The picture
+is the next step.
 
 ## Summary
 

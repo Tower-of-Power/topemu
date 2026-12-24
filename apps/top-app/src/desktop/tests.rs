@@ -186,7 +186,7 @@ fn diagnostic_log_records_a_synthetic_md_run() {
     settle(&mut app);
     let directory = app.diagnostic_directory();
     let path = game(&mut app).diagnostic_run.path.clone().unwrap();
-    let runtime_source = app.game.as_ref().unwrap().source.clone();
+    let runtime_source = app.game.as_ref().unwrap().locator.file().unwrap().clone();
     let id = app.library.id_for(&runtime_source);
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(

@@ -33,6 +33,7 @@ mod neo_faults;
 pub(super) mod neo_system;
 mod ngp;
 pub(super) mod odyssey;
+mod odyssey2_video;
 mod pce_audio_cd;
 mod pce_events;
 mod pce_faults;
@@ -125,6 +126,8 @@ pub(super) enum Panel {
     LynxMikey,
     /// The sprite control blocks Suzy processed, per launch of the sprite engine.
     LynxScb,
+    /// The objects, grid, collisions and sound of the Odyssey² video chip.
+    Odyssey2Video,
     PceAudio,
     PceCd,
     PceTiming,
@@ -317,6 +320,7 @@ pub(super) enum Data {
         /// Oldest first. Absent while inspection is off.
         launches: Option<Vec<top_host_api::LynxScbLaunch>>,
     },
+    Odyssey2Video(Option<Box<top_host_api::Odyssey2VideoView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -531,6 +535,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.lynx_ext().is_some() {
         panels.push(Panel::LynxMikey);
         panels.push(Panel::LynxScb);
+    }
+    if probe.odyssey2_ext().is_some() {
+        panels.push(Panel::Odyssey2Video);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -895,6 +902,9 @@ impl Request {
                     on: lynx.lynx_scb_inspection(),
                     launches: lynx.lynx_scb_view().ok(),
                 }
+            }
+            Panel::Odyssey2Video => {
+                Data::Odyssey2Video(probe.odyssey2_ext()?.odyssey2_video().ok().map(Box::new))
             }
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
@@ -1391,6 +1401,7 @@ impl Tools {
                 (Panel::PceCd, "shell-pce-cd"),
                 (Panel::A7800Graphics, "debug-a7800-gfx"),
                 (Panel::A7800Guest, "debug-a7800-guest"),
+                (Panel::Odyssey2Video, "debug-odyssey2-video"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1752,6 +1763,10 @@ impl Tools {
             (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())
+            }
+            (Panel::Odyssey2Video, Data::Odyssey2Video(view)) => {
+                odyssey2_video::show(ui, view.as_deref());
+                None
             }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),

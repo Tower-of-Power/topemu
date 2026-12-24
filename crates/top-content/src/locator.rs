@@ -6,6 +6,8 @@
 //! movie (rule L1), and two locators may have the same content identity (rule
 //! L4): they are two rows that share settings, saves and states.
 
+use std::fmt;
+
 use crate::Source;
 
 /// Where to get a title.
@@ -31,6 +33,35 @@ impl Locator {
 impl From<Source> for Locator {
     fn from(source: Source) -> Self {
         Self::File(source)
+    }
+}
+
+impl From<&Source> for Locator {
+    fn from(source: &Source) -> Self {
+        Self::File(source.clone())
+    }
+}
+
+impl From<&Self> for Locator {
+    fn from(locator: &Self) -> Self {
+        locator.clone()
+    }
+}
+
+impl From<BuiltInId> for Locator {
+    fn from(id: BuiltInId) -> Self {
+        Self::BuiltIn(id)
+    }
+}
+
+/// For a log line: the path of the file, or the id. It is never stored or read
+/// back, and it does not name the member of an archive.
+impl fmt::Display for Locator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(source) => source.path.display().fmt(f),
+            Self::BuiltIn(id) => f.write_str(id.as_str()),
+        }
     }
 }
 
@@ -79,7 +110,8 @@ mod tests {
     fn a_built_in_id_is_a_family_and_an_entry() {
         const CARD: BuiltInId = BuiltInId::new("odyssey/card-1");
         assert_eq!(CARD.as_str(), "odyssey/card-1");
-        assert_eq!(Locator::BuiltIn(CARD).file(), None);
+        assert_eq!(Locator::from(CARD).file(), None);
+        assert_eq!(Locator::from(CARD).to_string(), CARD.as_str());
         for wrong in ["", "odyssey", "/card", "odyssey/", "a/b/c", "Odyssey/card"] {
             assert!(
                 std::panic::catch_unwind(|| BuiltInId::new(wrong)).is_err(),

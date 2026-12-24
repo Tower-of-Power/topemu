@@ -72,3 +72,5 @@
 41593338 1 9f7117b0c6b30549
 # PowerPC 603 with an instruction open between two accesses (ADR-0058 §4).
 50363033 2 3f68fadcb2f905e0
+# SCC68070 profile of top-m68000 (docs/research/cdi/m68000-68070-profile.md).
+53433730 1 686ee6c06b079e5d

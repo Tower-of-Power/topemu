@@ -188,6 +188,55 @@ fn waits_have_a_limit() {
     }
 }
 
+/// The bus is taken until a tick.
+struct Taken {
+    until: u64,
+    log: Log,
+}
+
+impl Board<Ask> for Taken {
+    fn grant(&mut self, _: Ask, at: u64, target: u64) -> Option<u64> {
+        let free = self.until.saturating_sub(at).div_ceil(CLOCK) * CLOCK + at;
+        (free < target).then_some(free)
+    }
+
+    fn call(&mut self, access: Ask, at: u64) -> Answer {
+        self.log.call(access, at)
+    }
+}
+
+#[test]
+fn a_call_waits_until_the_bus_is_free() {
+    // The second call comes at 140 and gets the bus at 230.
+    let calls = [(0, 110), (1, 230), (2, 260)];
+    for target in 121..=280 {
+        let mut board = Taken {
+            until: 0,
+            log: Log::default(),
+        };
+        let mut steps = adder(3, 0);
+        // Only the first call is before the bus is taken.
+        for target in [120, target, 280] {
+            if steps.boundary().is_none_or(|boundary| boundary < target) {
+                let open = steps.run(false, target, &mut board).unwrap() == Progress::Open;
+                assert_eq!(open, target < 280);
+            }
+            board.until = 225;
+            let before = calls.iter().filter(|(_, at)| *at < target).count();
+            assert_eq!(board.log.0, calls[..before], "{target}");
+        }
+        assert_eq!(steps.boundary(), Some(280));
+    }
+    // A step can end before its last call reaches the board.
+    let mut board = Taken {
+        until: 225,
+        log: Log::default(),
+    };
+    let mut steps = adder(1, -20);
+    steps.run(false, 1000, &mut board).unwrap();
+    assert_eq!((steps.state().start, steps.boundary()), (100, Some(230)));
+}
+
 #[test]
 fn a_call_that_differs_from_its_record_is_a_defect() {
     // Byte 0 is the kind of the first call and byte 1 the clock.

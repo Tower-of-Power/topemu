@@ -809,6 +809,20 @@ fn a_transfer_pays_for_the_components_of_the_next_instruction() {
 }
 
 #[test]
+fn a_look_at_the_interrupt_line_does_not_change_a_halted_processor() {
+    let mut m = Machine::with_flags(&[0xf4], IF);
+    m.cpu.warm(&mut m.ram);
+    clocks(&mut m);
+    let mut whole = m.cpu;
+    whole.rest(100);
+    for part in [1, 60, 39] {
+        assert_eq!(clocks(&mut m), 0);
+        m.cpu.rest(part);
+    }
+    assert_eq!(m.cpu, whole);
+}
+
+#[test]
 fn a_rest_ends_the_last_bus_cycle() {
     // As in the test above, but with time between the jump and the interrupt.
     let mut m = Machine::with_flags(&[0xeb, 0, 0x81, 0x06, 0, 1, 0x34, 0x12, 0x90], IF);

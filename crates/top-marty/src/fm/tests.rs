@@ -287,3 +287,65 @@ fn an_impossible_state_is_refused() {
     chip.slot = 1;
     refuse(&chip, &FmState::default(), 0);
 }
+
+/// Go from event to event until `end`, and check that nothing changes in
+/// between. Returns the number of events and the times of the changes.
+fn follow_events(bench: &mut Bench, end: u64) -> (u32, Vec<u64>) {
+    let (mut events, mut changes) = (0, Vec::new());
+    let mut level = bench.fm.interrupt();
+    while bench.now < end {
+        let next = bench.fm.next_event();
+        assert!(next.is_none_or(|next| next > bench.now));
+        let next = next.unwrap_or(end);
+        while bench.now + SOUND < next.min(end) {
+            bench.wait(SOUND);
+            assert_eq!(bench.fm.interrupt(), level, "at {}", bench.now);
+        }
+        bench.wait(next.min(end) - bench.now);
+        if bench.fm.interrupt() != level {
+            level = !level;
+            changes.push(bench.now);
+        }
+        events += 1;
+    }
+    (events, changes)
+}
+
+#[test]
+fn no_interrupt_comes_before_the_next_event() {
+    // Timer A, timer B, and both.
+    for control in [0x05, 0x0a, 0x0f] {
+        let mut bench = Bench::new();
+        bench.set(0x24, 0xe0);
+        bench.set(0x25, 0x03);
+        bench.set(0x26, 0xf8);
+        bench.fm.write(0x04d8, 0x27);
+        bench.wait(5 * MICROSECOND);
+        for _ in 0..3 {
+            // The clear of the flags is one of the changes.
+            bench.fm.write(0x04da, control | 0x30);
+            let end = bench.now + 150 * FM_SAMPLE;
+            let (events, changes) = follow_events(&mut bench, end);
+            assert!(bench.fm.interrupt());
+            assert!(!changes.is_empty());
+            assert!(events < 60, "{events} events");
+            assert_eq!(bench.fm.next_event(), None);
+        }
+    }
+}
+
+#[test]
+fn a_timer_without_its_flag_has_no_event() {
+    let mut bench = Bench::new();
+    assert_eq!(bench.fm.next_event(), None);
+    // Both run, but no flag is enabled.
+    bench.set(0x27, 0x03);
+    assert_eq!(bench.fm.next_event(), None);
+    // The flag of a timer that does not run.
+    bench.set(0x27, 0x04);
+    assert_eq!(bench.fm.next_event(), None);
+    // The test bit counts in each slot, also for this one.
+    bench.set(0x21, 0x04);
+    let end = bench.now + 100 * FM_SAMPLE;
+    assert_eq!(follow_events(&mut bench, end).1.len(), 1);
+}

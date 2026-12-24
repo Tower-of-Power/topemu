@@ -1,0 +1,5 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Apple Pippin (ADR-0058 §3): board, then interrupt controller and DMA channels.
+# The processor chunk P603 is in shared.lock.
+504e4244 1 9b18deb4e10fc322
+504e494f 1 9dfefd6be2609048
