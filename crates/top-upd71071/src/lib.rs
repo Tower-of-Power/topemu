@@ -87,12 +87,17 @@
 //!   return an outcome without moving data (inferred fallbacks). A byte copy preserves the unused
 //!   temporary lane, and a software-only cascade request grants one step
 //!   unless the corresponding physical request takes over (inferred).
+//!   In bus release mode, a software request alone cannot start cascade
+//!   service and its bit remains set until cleared by a write or the usual
+//!   service completion rules (inferred from [1] Software DMA Requests).
 //! - The unit-level API requires one explicit idle boundary when the bus is
 //!   released. It samples END on the unit being stepped and does not model
 //!   individual pin edges, bus wait, READY or extended-write strobes.
 //! - A combined reset and bus-width write preserves the previous width
-//!   (inferred from the reset description). For matched memory copies, both
-//!   termination status bits are set (inferred). Only channel 1 drives TC.
+//!   (inferred from [1] Initialize). If bit 1 is latched before reset instead,
+//!   writing 3 after hardware reset would immediately enable the 16-bit bus.
+//!   For matched memory copies, both termination status bits are set
+//!   (inferred). Only channel 1 drives TC.
 //!
 //! ## References
 //!
@@ -402,6 +407,22 @@ impl DmaState {
         }
     }
 
+    /// Validate mode bits and service state after decoding a snapshot with `top_state::Pod`.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        // Only a completed service can exclude a channel or force a release.
+        let service_valid = if self.excluded == NO_CHANNEL {
+            !self.release
+        } else {
+            self.active == NO_CHANNEL
+        };
+        service_valid
+            && self
+                .channels
+                .iter()
+                .all(|channel| channel.mode & !MODE_BITS == 0)
+    }
+
     /// Apply hardware reset, retaining programmed address and count and the input levels.
     pub fn reset(&mut self) {
         self.initialize(false);
@@ -704,6 +725,10 @@ impl DmaState {
     /// boundary to let the controller resample requests after yielding the bus.
     pub fn step(&mut self, bus: &mut impl DmaBus) -> Step {
         if self.control & DISABLE != 0 {
+            if self.active == NO_CHANNEL {
+                self.release = false;
+                self.excluded = NO_CHANNEL;
+            }
             return Step::Idle;
         }
 

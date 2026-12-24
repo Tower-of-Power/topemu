@@ -543,3 +543,162 @@ fn reserved_direction_does_not_transfer() {
     assert_eq!(dma.peek(11), 0);
     assert_eq!(dma.peek(14), 0);
 }
+
+#[test]
+fn disabled_idle_boundary_completes_pending_release() {
+    let mut dma = DmaState::new();
+    let mut bus = Bus::default();
+    program(&mut dma, 0, 0x40, 0, 1);
+    dma.write(15, 0xE);
+    dma.set_request(0, true);
+    assert!(!transfer(&mut dma, &mut bus).terminal_count);
+    assert!(!dma.bus_request());
+    dma.write(8, 4);
+    assert_eq!(dma.step(&mut bus), Step::Idle);
+    assert!(!dma.bus_request());
+    dma.write(8, 0);
+    assert!(dma.bus_request());
+    assert!(transfer(&mut dma, &mut bus).terminal_count);
+}
+
+#[test]
+fn snapshot_round_trip_continues_compressed_block() {
+    let mut dma = DmaState::new();
+    let mut bus = Bus::default();
+    program(&mut dma, 2, 0x80, 0xAB_1234, 2);
+    dma.write(8, 8);
+    dma.write(14, 4);
+    assert_eq!(transfer(&mut dma, &mut bus).clocks, 4);
+
+    let restored = round_trip(&dma);
+    assert_eq!(restored, dma);
+    assert!(restored.valid());
+    let mut restored = restored;
+    assert!(restored.bus_request());
+    let result = transfer(&mut restored, &mut bus);
+    assert_eq!(result.channel, 2);
+    assert_eq!(result.address, 0xAB_1235);
+    assert_eq!(result.clocks, 3);
+    assert!(!result.terminal_count);
+    assert!(transfer(&mut restored, &mut bus).terminal_count);
+    assert!(restored.valid());
+}
+
+#[test]
+fn snapshot_validation_rejects_reserved_mode_bits_and_impossible_grants() {
+    let mut bad_mode = DmaState::new();
+    bad_mode.channels[3].mode = 0x02;
+    for invalid in [
+        bad_mode,
+        DmaState {
+            active: 2,
+            release: true,
+            excluded: 1,
+            ..DmaState::new()
+        },
+        DmaState {
+            active: 2,
+            excluded: 1,
+            ..DmaState::new()
+        },
+        DmaState {
+            release: true,
+            ..DmaState::new()
+        },
+    ] {
+        assert!(!round_trip(&invalid).valid());
+    }
+}
+
+fn round_trip(state: &DmaState) -> DmaState {
+    extern crate std;
+    use std::vec::Vec;
+    use top_state::{Pod, Put};
+
+    #[derive(Default)]
+    struct Writer(Vec<u8>);
+
+    impl Put for Writer {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    let mut restored = DmaState::new();
+    let mut writer = Writer::default();
+    state.put(&mut writer);
+    let mut input = writer.0.as_slice();
+    restored.get(&mut input).unwrap();
+    assert!(input.is_empty());
+    writer.0.clear();
+    state.put_file(&mut writer);
+    let mut input = writer.0.as_slice();
+    let mut restored_file = DmaState::new();
+    restored_file.get_file(&mut input).unwrap();
+    assert!(input.is_empty());
+    assert_eq!(restored_file, restored);
+    restored
+}
+
+#[test]
+fn channel_one_external_request_still_serves_its_device_with_copy_enabled() {
+    let mut dma = DmaState::new();
+    let mut bus = Bus::default();
+    program(&mut dma, 0, 0, 0x1234, 4);
+    program(&mut dma, 1, 0x48, 0x5678, 0);
+    dma.write(8, 1);
+    dma.write(15, 0xD);
+    dma.set_request(1, true);
+    let result = transfer(&mut dma, &mut bus);
+    assert_eq!(result.channel, 1);
+    assert_eq!(result.direction, Direction::MemoryToIo);
+    assert_eq!(result.address, 0x5678);
+    assert_eq!(result.destination, None);
+    assert_eq!(result.acknowledge_level, Some(false));
+    assert_eq!(bus.device_write, Some((1, Width::Byte, 0xA6)));
+    assert!(bus.memory_write.is_none());
+    dma.write(1, 0);
+    assert_eq!(pointer(&dma), 0x1234);
+    assert_eq!(dma.peek(2), 4);
+    assert_eq!(dma.peek(12), 0);
+}
+
+#[test]
+fn software_block_runs_to_terminal_count_in_both_bus_modes() {
+    for hold in [false, true] {
+        let mut dma = DmaState::new();
+        let mut bus = Bus::default();
+        program(&mut dma, 0, 0x80, 0x1234, 2);
+        program(&mut dma, 1, 0x40, 0xABCD, 0);
+        dma.write(9, u8::from(hold));
+        dma.write(14, 3);
+        for (address, terminal_count) in [(0x1234, false), (0x1235, false), (0x1236, true)] {
+            assert!(dma.bus_request());
+            assert_eq!(dma.peek(14), 3);
+            let result = transfer(&mut dma, &mut bus);
+            assert_eq!(result.channel, 0);
+            assert_eq!(result.address, address);
+            assert_eq!(result.terminal_count, terminal_count);
+        }
+        assert_eq!(dma.peek(14), if hold { 2 } else { 0 });
+        assert_eq!(dma.bus_request(), hold);
+        if hold {
+            assert_eq!(transfer(&mut dma, &mut bus).channel, 1);
+        }
+    }
+}
+
+#[test]
+fn initialize_clears_a_nonzero_temporary_register() {
+    let mut dma = DmaState::new();
+    let mut bus = Bus::default();
+    dma.write(0, 2);
+    program(&mut dma, 0, 1, 0x1234, 0);
+    program(&mut dma, 1, 1, 0x5678, 0);
+    dma.write(8, 1);
+    dma.write(14, 1);
+    assert!(transfer(&mut dma, &mut bus).terminal_count);
+    assert_eq!(dma.read16(12), Some(0xB7A6));
+    dma.write(0, 1);
+    assert_eq!(dma.read16(12), Some(0));
+}
