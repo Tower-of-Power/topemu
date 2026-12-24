@@ -157,6 +157,8 @@ fn identification_registers() {
         (0x8100, 0x5346)
     );
     assert_eq!((stock.system_register(30), own.system_register(30)), (6, 4));
+    // U-4122: not stored yet.
+    assert_eq!((own.system_register(29), own.system_register(31)), (0, 0));
     assert_eq!(
         (stock.system_register(7), own.system_register(7)),
         (0xe0, 0xe0)
@@ -281,6 +283,23 @@ fn leap_leaves_the_interrupt_flag_to_the_ordinary_path() {
         (slow.pc(), slow.system_register(5)),
         (fast.pc(), fast.system_register(5))
     );
+}
+
+#[test]
+fn leap_runs_every_long_form_like_the_ordinary_path() {
+    for subcode in [8, 9, 10, 12] {
+        let [first, tail] = long(subcode);
+        // CLI ends the leap.
+        let mut code = Code(vec![first, tail, CLI]);
+        let mut slow = core::<Nvc>(psw::ID, 0x0001_2345, 0x89ab_cdef);
+        let mut fast = slow.clone();
+        let clocks = retire(&mut slow, &code).1 + retire(&mut slow, &code).1;
+        let run = fast.leap(&mut code, 1_000);
+        assert_eq!(run.retired, 1);
+        assert_eq!(run.clocks + retire(&mut fast, &code).1, clocks);
+        assert_eq!(slow.registers(), fast.registers());
+        assert_eq!(slow.pc(), fast.pc());
+    }
 }
 
 #[test]
