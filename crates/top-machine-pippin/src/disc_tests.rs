@@ -865,7 +865,7 @@ fn the_sound_of_a_disc_reaches_the_host() {
         system.load(&mut start).unwrap();
         system.load(&mut kept).unwrap();
     }
-    assert!(parts.0 == whole.0);
+    assert_eq!(parts.0, whole.0);
     assert_eq!(hash(&mut system), expected);
 
     // The second sector cannot be read at first.
@@ -881,6 +881,6 @@ fn the_sound_of_a_disc_reaches_the_host() {
     assert_eq!(heard.0.len() as u64, frames);
     lost.store(false, Ordering::Relaxed);
     listen(&mut system, end, &mut heard);
-    assert!(heard.0 == whole.0);
+    assert_eq!(heard.0, whole.0);
     assert_eq!(hash(&mut system), expected);
 }
