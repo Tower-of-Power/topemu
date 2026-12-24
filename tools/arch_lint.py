@@ -39,6 +39,7 @@ the same file. Where a new row goes:
     [island_local_cells."<path>"]   -> ISLAND_LOCAL_CELLS cell, reason
     [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
     [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
+    [render_jobs]                   -> RENDER_JOBS        "<path>" = "reason"
 Create the file if it does not exist: the lint reads every *.toml there and
 refuses unknown keys and a row that two files declare. Rules stay here.
 
@@ -113,6 +114,9 @@ source, not an AST analysis; each names the ADR rule it approximates:
     assignment to `upc` outside the engine.
   * `Inspect` instantiated outside test crates only with `Mux` or a
     family's single observer (INSPECT_OBSERVERS).
+  * Only the files in RENDER_JOBS ask a run policy for its executor or name
+    `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
+    first render job and the proof of its shipped copies.
 
 Views (ADR-0063 section 2):
   * A shipped `FrameSink` either defines `view_span` or is listed in
@@ -296,6 +300,9 @@ class DataTables:
     # `Cell` and `RefCell` are Send but not Sync, so the Send assertion on each
     # island still holds and rustc refuses a second island's reference.
     island_local_cells: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Shipped files that may ask for the executor of render jobs, or name the
+    # policy that carries it (ADR-0068 section 3.1).
+    render_jobs: dict[str, str] = field(default_factory=dict)
     # Bound state structs that still derive Default (ADR-0007 section 9,
     # #1919). Only shrink this list: state each power-on value and delete the
     # entry.
@@ -351,6 +358,7 @@ def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
                              lambda name, row: tables.derived_power_on.update({name: set(row)})),
         "single_view_sinks": (is_reasons, "a table of type = reason",
                               tables.single_view_sinks.__setitem__),
+        "render_jobs": (is_text, "a reason", tables.render_jobs.__setitem__),
     }
     paths = sorted(directory.glob("*.toml"))
     if not paths:
@@ -437,6 +445,8 @@ STD_SITES = _DATA.std_sites
 ISLAND_LOCAL_CELLS = _DATA.island_local_cells
 DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
+RENDER_JOBS = _DATA.render_jobs
+RENDER_JOBS_RE = re.compile(r"\bWithWorkers\b|\bworkers\s*\(")
 
 
 def without_dev_dependencies(manifest: dict) -> dict:
@@ -2573,6 +2583,30 @@ def check_upc_assignments(root: Path, errors: list[str], *, rules: ArchitectureR
                     )
 
 
+def check_render_jobs(root: Path, errors: list[str]) -> None:
+    """The executor of render jobs only where a row allows it (ADR-0068 s.3.1)."""
+    used = set()
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in production_rs_files(crate_dir):
+            if "orkers" not in path.read_text(encoding="utf-8"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            for lineno, line in enumerate(production_code(path).splitlines(), start=1):
+                if not RENDER_JOBS_RE.search(line):
+                    continue
+                used.add(rel)
+                if rel not in RENDER_JOBS:
+                    errors.append(
+                        f"{rel}:{lineno}: names the executor of render jobs; "
+                        "a family gets its RENDER_JOBS row with its first "
+                        "render job (ADR-0068 sections 3.1 and 7)"
+                    )
+    for rel in sorted(RENDER_JOBS.keys() - used):
+        errors.append(f"{rel}: RENDER_JOBS entry is unused; remove it")
+
+
 def check_inspect_mux(root: Path, errors: list[str]) -> None:
     """Inspect outside test crates only with Mux (ADR-0004 s.8, 17)."""
     for package, crate_dir in sorted(crate_dirs(root).items()):
@@ -2693,6 +2727,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_action_matches(root, errors, files, rules=rules)
     check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
+    check_render_jobs(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)
 

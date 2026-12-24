@@ -1894,5 +1894,37 @@ class InspectMuxTests(FixtureCase):
         self.assertEqual(self.errors_of(arch_lint.check_inspect_mux), [])
 
 
+class RenderJobsTests(FixtureCase):
+    ROWS = {"crates/top-core/src/exec.rs": "defines it"}
+
+    def findings(self, rows=ROWS) -> list[str]:
+        with mock.patch.object(arch_lint, "RENDER_JOBS", rows):
+            return self.errors_of(arch_lint.check_render_jobs)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_crate("top-core", files={"exec.rs": "fn workers(&self) -> &dyn Workers { &Serial }\n"})
+
+    def test_a_family_without_a_row_is_refused(self) -> None:
+        self.assertEqual(self.findings(), [])
+        for line in ("fn f(run: &R) { run.policy().workers().run(jobs); }\n",
+                     "fn f(run: &R) { Exec::workers (run); }\n",
+                     "type Shipped<'a> = WithWorkers<'a, Play>;\n"):
+            self.add_crate("top-machine-psx", files={"run.rs": line})
+            errors = self.findings()
+            self.assertEqual(len(errors), 1, line)
+            self.assertIn("crates/top-machine-psx/src/run.rs:1", errors[0])
+        rows = self.ROWS | {"crates/top-machine-psx/src/run.rs": "bands"}
+        self.assertEqual(self.findings(rows), [])
+
+    def test_a_row_without_a_use_is_refused(self) -> None:
+        errors = self.findings(self.ROWS | {"crates/top-core/src/gone.rs": "why"})
+        self.assertEqual(errors, ["crates/top-core/src/gone.rs: RENDER_JOBS entry is unused; remove it"])
+
+    def test_other_workers_are_free(self) -> None:
+        self.add_crate("top-runtime", files={"pool.rs": "fn f() { let workers = 3; stop(workers); }\n"})
+        self.assertEqual(self.findings(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
