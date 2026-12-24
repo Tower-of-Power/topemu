@@ -256,7 +256,7 @@ fn self_checking_program() {
                 let illegal = Step::Exception(Exception::Program(ProgramCause::Illegal));
                 if other == illegal && RESERVED_OVERFLOW.contains(&word) {
                     refused.push(word);
-                } else if !matches!(other, Step::Unimplemented(Op::Fres | Op::Frsqrte)) {
+                } else {
                     skipped.push(format!("{pc:08x} {other:?}"));
                 }
                 cpu.reg.set_msr(msr::ME | msr::FP);
@@ -285,7 +285,7 @@ fn self_checking_program() {
         } else if !matches!(decode(word), Op::Fres | Op::Frsqrte)
             && !RESERVED_OVERFLOW.contains(&word)
         {
-            // The estimates are not implemented (U-5013).
+            // The program checks the tables of its own model (U-5013).
             write!(report, "\n{words:08x?}").unwrap();
         }
     }

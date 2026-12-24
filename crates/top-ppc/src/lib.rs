@@ -114,8 +114,9 @@
 //! - U-5010: stores that cross a page boundary.
 //! - U-5011: undefined halves after `mffs` and `fctiw`. U-5012: denormal
 //!   operands and status bits in `NI` mode.
-//! - U-5013: estimate tables of `fres` and `frsqrte`. U-5014: single
+//! - U-5013: what `fres` and `frsqrte` return. U-5014: single
 //!   products of operands wider than binary32.
+//! - U-5015: clocks of a multiply by operand.
 //! - U-5020: bus clock of the board (time base and decrementer rate).
 //!
 //! ## Not verified
@@ -144,10 +145,8 @@
 //! 8. Writes to `HASH1`, `HASH2`, `DMISS`, `IMISS` and `PVR`: the effect is
 //!    not described.
 //!
-//! Described by the manuals and not modelled: the exception that an `MSR`
-//! write raises for a pending floating-point condition \[2] p. 6-30, trace
-//! and instruction breakpoint \[1] p. 4-32, 4-35, little-endian mode, and
-//! `HID0[NOOPTI]`.
+//! Described by the manuals and not modelled: little-endian mode, the soft
+//! stop of the test port, and `HID0[NOOPTI]`.
 //!
 //! ## References
 //!
@@ -158,7 +157,8 @@
 //!   p. 2-24, reservation p. 2-37, 2-38, `tlbia` p. 2-44, exception
 //!   priorities p. 4-8, `SRR1` p. 4-11, reset p. 4-19, machine check
 //!   p. 4-22, alignment p. 4-26 to 4-29, translation exceptions p. 5-15 to
-//!   5-17, cache instructions and page history p. 5-22 to 5-24, TLB
+//!   5-17, trace and breakpoint p. 4-32 to 4-36, instruction latencies
+//!   p. 6-21 to 6-28 and, for the 603, C-19 and C-20, cache instructions and page history p. 5-22 to 5-24, TLB
 //!   p. 5-28, differences of the 603 p. C-15.
 //! - \[2] Motorola / IBM, *`PowerPC` Microprocessor Family: The Programming
 //!   Environments for 32-Bit Microprocessors* (MPCFPE32B, Rev. 2, 2001;
@@ -205,8 +205,10 @@ pub mod exception;
 pub mod exec;
 pub mod fpu;
 pub mod mmu;
+pub mod observe;
 pub mod reg;
 pub mod state;
+pub mod timing;
 
 pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
@@ -214,8 +216,10 @@ pub use disasm::disassemble;
 pub use exception::{Exception, Fault, ProgramCause, TlbMiss};
 pub use exec::{Cpu, Lines, Step};
 pub use mmu::{Tlb, TlbEntry};
+pub use observe::Observer;
 pub use reg::Registers;
 pub use state::CpuState;
+pub use timing::{Cost, cost};
 
 #[cfg(test)]
 mod tests;
