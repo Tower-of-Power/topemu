@@ -625,16 +625,18 @@ class FrontendRulesTests(FixtureCase):
                 expected = ["'top-host-api' resolves 'renamed-leaf' with the std feature"]
                 self.assertEqual(errors, expected if default == "true" else [])
 
-    def test_libc_std_exception_is_pinned_to_the_reviewed_build(self) -> None:
+    def test_std_exceptions_are_pinned_to_the_reviewed_builds(self) -> None:
         self.workspace(["crates/top-probe"], ["external"])
         write(self.root, "external/src/lib.rs", CORE_LIB)
-        # The last row is an allowlisted package other than libc at the same pin.
+        # `cfg-if` is allowlisted and has no exception.
         for name, version, features, permitted in [
             ("libc", "0.2.191", '"std"', True),
             ("libc", "0.2.192", '"std"', False),
             ("libc", "0.2.191", '"std", "extra_traits"', True),
             ("libc", "0.2.191", '"std", "align"', False),
             ("cfg-if", "0.2.191", '"std"', False),
+            ("lz4_flex", "0.14.2", '"std"', True),
+            ("lz4_flex", "0.14.3", '"std"', False),
         ]:
             with self.subTest(name=name, version=version, features=features):
                 self.add_crate("top-probe", '[dependencies]\n'

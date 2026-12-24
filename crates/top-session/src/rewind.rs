@@ -2,7 +2,6 @@
 use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
 
 use top_core::neogeo::prelude::*;
-use top_core::ngcd::prelude::*;
 use top_core::{
     Composition, Md, System,
     sms::{GgPairExt, GgPairStateExt},
@@ -13,6 +12,7 @@ use top_state::{Cursor, Put, Scratch, ack};
 use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
+    history::History,
     hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     sealed::{PackedField, SealedField, SealedPicture},
     state::positional_error,
@@ -70,7 +70,11 @@ pub struct RewindCapture {
     /// Picture to pack in the same job.
     picture: Option<RawPicture>,
     counters: RewindCounters,
+    pack: Pack,
 }
+
+/// Packs bytes, or returns `None` when that saves no space.
+type Pack = fn(&[u8]) -> Option<Box<[u8]>>;
 
 /// A picture that the worker packs.
 pub(crate) enum RawPicture {
@@ -106,11 +110,23 @@ impl RewindCapture {
         picture: Option<Arc<HostedRewindPicture>>,
         counters: RewindCounters,
     ) -> Self {
+        let picture = picture.map(RawPicture::Drawn);
+        Self::new((branch, cut), raw, picture, counters, pack)
+    }
+
+    pub(crate) const fn new(
+        (branch, cut): (Arc<()>, Time),
+        raw: Arc<Box<[u8]>>,
+        picture: Option<RawPicture>,
+        counters: RewindCounters,
+        pack: Pack,
+    ) -> Self {
         Self {
             tag: Tag { branch, cut },
             raw,
-            picture: picture.map(RawPicture::Drawn),
+            picture,
             counters,
+            pack,
         }
     }
 
@@ -128,7 +144,7 @@ impl RewindCapture {
     /// Compress this capture, returning a result only when it saves space.
     #[must_use]
     pub fn compress(self) -> Option<RewindResult> {
-        let packed = pack(&self.raw);
+        let packed = (self.pack)(&self.raw);
         let picture = self.picture.as_ref().and_then(RawPicture::pack);
         (packed.is_some() || picture.is_some()).then_some(RewindResult {
             tag: self.tag,
@@ -152,6 +168,14 @@ type ResultParts = (Time, Option<Box<[u8]>>, Option<SmallPicture>);
 impl RewindResult {
     pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<ResultParts> {
         Arc::ptr_eq(&self.tag.branch, branch).then_some((self.tag.cut, self.packed, self.picture))
+    }
+
+    pub(crate) fn is_for(&self, mark: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.tag.branch, mark)
+    }
+
+    pub(crate) fn into_parts(self) -> (Option<Box<[u8]>>, Option<SmallPicture>) {
+        (self.packed, self.picture)
     }
 }
 
@@ -398,6 +422,7 @@ impl<P: RewindPicture> Ring<P> {
             raw,
             picture: unpacked,
             counters: self.counters,
+            pack,
         }))
     }
 
@@ -447,6 +472,7 @@ impl<P: RewindPicture> Ring<P> {
             raw: Arc::clone(raw),
             picture: entry.picture.as_ref().and_then(|p| p.unpacked()),
             counters: self.counters,
+            pack,
         })
     }
 
@@ -682,20 +708,24 @@ impl NativeSession<Md> {
 }
 
 impl crate::NgcdSession {
-    /// Start a fresh rewind ring. The NGCD state already contains the picture.
+    /// Start a fresh rewind history. The NGCD state already contains the picture.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
+        self.clear_rewind();
         self.configure_rewind(byte_limit, DEFAULT_FIELDS)
     }
 
+    /// Set the limits, and keep the history that fits them.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.integrity_claim.is_some()
-            || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
+        if self.integrity_claim.is_some() || field_limit == 0 || self.positional_len() >= byte_limit
         {
             self.disable_rewind();
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+        }
         true
     }
 
@@ -704,17 +734,15 @@ impl crate::NgcdSession {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+        let history = self.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// # Errors
@@ -722,62 +750,36 @@ impl crate::NgcdSession {
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         use top_core::ngcd::NgcdTimebase;
         let cut = self.cut();
-        if cut.edge % NgcdTimebase::FIELD != 0 {
-            return Ok(None);
-        }
-        let len = self.positional_len();
-        let Some(ring) = &mut self.states.rewind else {
+        let Some(history) = &mut self.states.rewind else {
             return Ok(None);
         };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        if cut.edge % NgcdTimebase::FIELD != 0 || history.ends_at(cut) {
             return Ok(None);
         }
-        ring.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge / NgcdTimebase::FIELD, len),
-            None,
-        )
+        history.capture(&mut self.system, None)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.states
-            .rewind
-            .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+        let history = self.states.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// # Errors
-    /// Refuses an unavailable cut or an invalid image.
+    /// Refuses an unavailable cut or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if self.integrity_claim.is_some() {
             return Err(StateError::Refused);
         }
-        if fields == 0 || fields > self.rewind_available() {
-            return Err(StateError::Invalid);
-        }
-        let cut = self.cut();
-        let ring = self.states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let live_is_last = ring.entries.back().is_some_and(|last| last.cut == cut);
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .load_ngcd_positional(&image, &mut self.states.scratch)
-            .map_err(positional_error)?;
-        ring.drop_newer(target);
-        ring.fork();
+        let live = self.cut();
+        let history = self.states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let target = history.before(live, fields).ok_or(StateError::Invalid)?;
+        history.back_to(&mut self.system, target)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
         Ok(())

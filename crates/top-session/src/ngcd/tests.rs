@@ -215,12 +215,15 @@ fn predicted_card_write_is_removed_and_retry_offers_latest_confirmed_bytes() {
         vec![[0, 0]; usize::try_from(Grid::FIELD.div_ceil(Grid::OUTPUT_PAIR)).unwrap()]
     );
     let after_first = session.state_hash().unwrap();
-    let full = session.capture_rewind().unwrap().unwrap().bytes().len();
-    assert_eq!(full, session.positional_len());
-    // One cut, of the whole state. What it takes includes some bookkeeping.
+    let first = session.capture_rewind().unwrap().unwrap();
+    // The first cut is the mirror, and there is no way back from it yet. Memory
+    // that nothing has written is not counted.
+    assert_eq!((first.bytes().len(), first.counters().full), (0, 1));
     let (cuts, bytes, limited) = session.rewind_storage();
     assert_eq!((cuts, limited), (1, false));
-    assert!((full..full + 1024).contains(&bytes), "{bytes} for {full}");
+    assert_eq!(first.counters().full_bytes, bytes as u64);
+    let full = session.positional_len();
+    assert!((1..=full).contains(&bytes), "{bytes} for {full}");
     let first = session.save_write().unwrap().id();
     assert!(session.acknowledge_save(first, WriteAck::Complete));
     let mut slot = session.new_slot();
@@ -891,4 +894,97 @@ fn integrity_claim_closes_the_debugger_gate() {
     assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
     session.leave_integrity_claim();
     assert!(session.probe().unwrap().rules().is_empty());
+}
+
+/// ADR-0071 step 4: the ring that the history replaces reaches the same states.
+#[test]
+fn history_and_old_ring_agree_at_every_cut() {
+    let mut session = boot(PROFILE, true);
+    let len = session.positional_len();
+    assert!(session.configure_rewind(64 * len, 40));
+    let mut ring: crate::rewind::Ring = crate::rewind::Ring::new(64 * len, 40);
+    let mut random = 0x9E37_79B9_u32;
+    for round in 0..12_usize {
+        for step in 0..9_usize {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = session.cut();
+            pad(&mut session, at, 0, (random >> 16) as u16 & 0xfff);
+            field(&mut session, ExecutionPhase::Retained);
+            let capture = session.capture_rewind().unwrap().unwrap();
+            // Some results are late, and some never come.
+            if step % 3 != 0
+                && let Some(result) = capture.compress()
+            {
+                assert!(session.accept_rewind(result));
+            }
+            assert!(session.capture_rewind().unwrap().is_none());
+            let states = &mut *session.states;
+            ring.capture(&mut session.system, &mut states.scratch, (0, len), None)
+                .unwrap()
+                .unwrap();
+        }
+        // Half of the times from inside the field after the newest cut.
+        if round % 2 == 1 {
+            let stop = Time::ngcd(session.cut().edge + Grid::FIELD / 2);
+            let mut recovery = session.new_slot();
+            let system = &mut session.system;
+            drop(system.run_until(&mut Play, stop, &mut recovery));
+            assert_eq!(session.cut(), stop);
+        }
+        let live = session.cut();
+        let available = session.rewind_available();
+        assert_eq!(available, ring.available(live));
+        assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
+        assert_eq!(session.rewind(0), Err(StateError::Invalid));
+        let fields = 1 + round * 5 % available;
+        let mut expected = Vec::new();
+        ring.restore_cut(live, fields, |image| {
+            expected.extend_from_slice(image);
+            Ok(())
+        })
+        .unwrap();
+        session.rewind(fields).unwrap();
+        assert!(save(&mut session, StateContext::SameInstance) == expected);
+    }
+}
+
+#[test]
+fn a_smaller_limit_shortens_the_history_at_once() {
+    let mut session = boot(PROFILE, true);
+    let len = session.positional_len();
+    assert!(session.configure_rewind(64 * len, 600));
+    for _ in 0..12 {
+        field(&mut session, ExecutionPhase::Retained);
+        session.capture_rewind().unwrap().unwrap();
+    }
+    let (_, all, _) = session.rewind_storage();
+    // Fewer cuts are not a lack of memory, and more keep what is there.
+    assert!(session.configure_rewind(64 * len, 8));
+    let (cuts, some, limited) = session.rewind_storage();
+    assert_eq!((cuts, session.rewind_available(), limited), (9, 8, false));
+    assert!(session.configure_rewind(64 * len, 600));
+    assert_eq!(session.rewind_storage(), (9, some, false));
+    assert!(some < all);
+
+    // Less memory drops the oldest cuts first. The newest always stays.
+    let states = &mut *session.states;
+    let history = states.rewind.as_mut().unwrap();
+    history.set_limits(some - 1, 600);
+    let (cuts, less, limited) = session.rewind_storage();
+    assert_eq!((cuts, limited), (8, true));
+    assert!(less < some);
+    session.rewind(7).unwrap();
+    assert_eq!(session.cut(), Time::ngcd(Grid::FIELD * 5));
+
+    // A machine that does not fit at all ends the history.
+    session.states.rewind.as_mut().unwrap().set_limits(1, 600);
+    field(&mut session, ExecutionPhase::Retained);
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind_storage(), (0, 0, true));
+
+    // A forgotten history starts again from the present cut.
+    assert!(session.enable_rewind(64 * len));
+    field(&mut session, ExecutionPhase::Retained);
+    session.capture_rewind().unwrap().unwrap();
+    assert_eq!(session.rewind_available(), 0);
 }
