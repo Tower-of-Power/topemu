@@ -22,6 +22,9 @@
 //! | [`dma`] | the seven DMA channels with their control and interrupt registers |
 //! | [`timers`] | the three 16-bit timers |
 //! | [`sio0`] | the controller and memory card port |
+//! | [`sockets`] | the two controller ports and card slots, joined to that port |
+//! | [`pad`] | the digital pad |
+//! | [`card`] | the memory card |
 //! | [`sio1`] | the serial port |
 //! | [`expansion`] | parallel port, boot status register, debug serial chip |
 //! | [`firmware`] | the known firmware images |
@@ -53,6 +56,7 @@
     reason = "register blocks are `Copy` for the state codec and are still used through references"
 )]
 
+pub mod card;
 pub mod clock;
 pub mod dma;
 pub mod expansion;
@@ -60,10 +64,13 @@ pub mod firmware;
 pub mod irq;
 pub mod map;
 pub mod memctl;
+pub mod pad;
 pub mod sio0;
 pub mod sio1;
+pub mod sockets;
 pub mod timers;
 
+pub use card::MemoryCard;
 pub use clock::{Board, ConsoleProfile, ConsoleRegion, GpuGeneration, Ratio, VideoStandard};
 pub use dma::{Channel, Device, Direction, Dma, Plan, SyncMode};
 pub use expansion::{Expansion2, ParallelPort};
@@ -71,6 +78,8 @@ pub use firmware::{Firmware, FirmwareError};
 pub use irq::{InterruptController, Source};
 pub use map::{Access, Region, Segment, decode, segment, translate};
 pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Register};
+pub use pad::DigitalPad;
 pub use sio0::ControllerPort;
 pub use sio1::SerialPort;
+pub use sockets::FrontSockets;
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};
