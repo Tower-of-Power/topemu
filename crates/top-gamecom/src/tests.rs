@@ -5,10 +5,15 @@ use alloc::{vec, vec::Vec};
 
 use crate::{
     board::{Board, FirmwareError, Unsupported},
-    cartridge::{Cartridge, CartridgeError, MAX_ROM_LEN, PARTIAL_ROM_LEN},
+    cartridge::{
+        Cartridge, CartridgeError, HEADER_ADDRESS, HEADER_LEN, HEADER_MARK, Header, MAX_ROM_LEN,
+        PARTIAL_ROM_LEN,
+    },
     input::{Inputs, Key, Pointer, STYLUS_DOWN, TOUCH_COLUMNS, TOUCH_ROWS, Zone, sense, zone},
     map::{Region, VIDEO_RAM_LEN, WINDOW_LEN, WINDOWS, region, window_offset},
-    profile::{FIRMWARE, FRAME_LEN, FirmwareRole, Model, SCREEN_HEIGHT, SCREEN_WIDTH, SHADES},
+    profile::{
+        FIRMWARE, FRAME_LEN, Firmware, FirmwareRole, Model, SCREEN_HEIGHT, SCREEN_WIDTH, SHADES,
+    },
 };
 
 /// The address map \[1] \[5]: both sides of every boundary.
@@ -201,6 +206,52 @@ fn firmware_entries() {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         );
+    }
+}
+
+/// Only the listed length and digest together name an image.
+#[test]
+fn unknown_firmware_is_not_identified() {
+    for image in FIRMWARE {
+        assert_eq!(Firmware::identify(image.len, image.sha1), Some(image));
+        assert_eq!(Firmware::identify(image.len + 1, image.sha1), None);
+    }
+    let [internal, external] = FIRMWARE;
+    assert_eq!(Firmware::identify(internal.len, external.sha1), None);
+    assert_eq!(Firmware::identify(internal.len, ""), None);
+}
+
+/// Quirk 12: the header is found at `40000h` for a ROM that repeats, for
+/// a full one and for a 1.75 MiB one, and not without its mark.
+#[test]
+fn cartridge_header() {
+    let mut header = [0u8; HEADER_LEN];
+    header[..5].copy_from_slice(&[0x08, 0x20, 0x40, 0x20, 0x03]);
+    header[5..14].copy_from_slice(&HEADER_MARK);
+    header[14..17].copy_from_slice(&[0x24, 0x40, 0xa0]);
+    header[17..26].copy_from_slice(b"SAMPLE 01");
+    header[26..29].copy_from_slice(&[0x1a, 0x18, 0x97]);
+    let expected = Header {
+        entry: 0x4020,
+        icon_bank: 0x24,
+        icon_x: 0x40,
+        icon_y: 0xa0,
+        title: *b"SAMPLE 01",
+        id: 0x1a18,
+    };
+    for (len, start) in [
+        (0x8000, 0),
+        (0x4_0000, 0),
+        (0x8_0000, HEADER_ADDRESS),
+        (PARTIAL_ROM_LEN, 0),
+        (MAX_ROM_LEN, HEADER_ADDRESS),
+    ] {
+        let mut rom = vec![0xff; len];
+        let blank = Cartridge::new(rom.clone().into_boxed_slice()).unwrap();
+        assert_eq!(blank.header(), None);
+        rom[start..start + HEADER_LEN].copy_from_slice(&header);
+        let cartridge = Cartridge::new(rom.into_boxed_slice()).unwrap();
+        assert_eq!(cartridge.header(), Some(expected), "{len:x}");
     }
 }
 
