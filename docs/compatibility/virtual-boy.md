@@ -14,8 +14,8 @@ programs in the session only. Expect games that do not work.
 - **Library and File → Open.** `.vb` files appear under the **Virtual Boy**
   (`VB`) sidebar row. A `.bin` or `.rom` file opens after **Virtual Boy** is
   chosen as its system, because a cartridge image has no mark of its own.
-- **Size.** A cartridge image is a power of two in bytes, up to 16 MiB. Any
-  other size is refused.
+- **Size.** A cartridge image is a power of two in bytes, from 1 KiB to 16 MiB.
+  Any other size is refused.
 - **Firmware.** The console has none.
 - **Saves.** Every cartridge gets 8 KiB of battery RAM. Its file appears in the
   saves folder once a game writes to it.

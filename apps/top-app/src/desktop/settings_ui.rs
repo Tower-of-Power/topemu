@@ -734,6 +734,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             launch::lynx::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Odyssey2 {
                         (page.in_use, page.problem) = launch::odyssey2::cartridge_status(&bytes);
+                    } else if resolution.family == Family::VirtualBoy {
+                        // There is one board; a start refuses a wrong size.
+                        page.in_use = format!("Game pak · {} KiB", bytes.len() / 1024);
                     } else if resolution.family == Family::GameBoyAdvance {
                         (page.in_use, page.problem) =
                             launch::gba::cartridge_status(config, &key, &bytes);
