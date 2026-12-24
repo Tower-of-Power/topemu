@@ -254,8 +254,24 @@ impl Cpu {
         reads.len() == 1 && decode::decode(word as u16) == Op::TasB
     }
 
+    /// Takes a user break before the instruction at PC, or after the step that
+    /// ended there, and continues at `vector` when there is one. The caller
+    /// has checked SR.BL. A pending step is given up; it changed nothing.
+    pub(crate) fn user_break(&mut self, kind: Exception, vector: Option<u32>) -> Event {
+        let next = self.regs.pc;
+        self.end_step();
+        match exception::enter(&mut self.regs, kind, next, None) {
+            Outcome::Entered { code } => {
+                self.expevt = code;
+                self.regs.pc = vector.unwrap_or(self.regs.pc);
+                Event::Exception(kind)
+            }
+            Outcome::BlockedReset { .. } => Event::Blocked(kind),
+        }
+    }
+
     /// The results of the finished accesses of the pending step.
-    fn pending(&self) -> &[u32] {
+    pub(crate) fn pending(&self) -> &[u32] {
         &self.results[..MAX_PENDING.min(self.finished as usize)]
     }
 
