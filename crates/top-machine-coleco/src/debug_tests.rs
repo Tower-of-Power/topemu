@@ -267,11 +267,9 @@ fn an_instruction_stop_comes_before_it_and_an_access_stop_after_the_byte() {
     after.to(end);
     let stored = |run: &Run| run.system.machine().board().memory().read_ram(0);
     assert_eq!(stored(&after), after.registers().a);
-    // The write is the last cycle of the instruction, which still runs.
-    assert_eq!(after.registers().pc, 0x17);
-    for run in [&before, &after] {
-        assert_eq!(run.system.coleco_instruction_address(), 0x14);
-    }
+    // The write is the last cycle of the instruction and ends it.
+    assert_eq!(before.system.coleco_instruction_address(), 0x14);
+    assert_eq!(after.system.coleco_instruction_address(), 0x17);
     assert_eq!(stored(&after), stored(&before).wrapping_add(1));
 }
 

@@ -198,6 +198,8 @@ fn a_watchpoint_stops_before_or_after_the_byte_moves() {
             ..
         }
     ));
+    // The write ends its instruction, and the stop still names it.
+    assert_eq!(reason.stops[0].location.as_ref().unwrap().pc, 0x26);
     let mut argument = filter(MEMORY, 0x06, AccessKind::Read);
     argument.value = Some(7);
     session.replace_rule(id, watch(argument.clone())).unwrap();

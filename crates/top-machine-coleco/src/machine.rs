@@ -144,8 +144,7 @@ pub trait ColecoExt {
     ) -> Result<(), DebugPokeError>;
 
     /// Address of the instruction that runs, or of the next one. An
-    /// instruction whose last bus cycle has moved its byte still runs until
-    /// its end.
+    /// instruction that ends in a bus cycle ends when that byte has moved.
     fn coleco_instruction_address(&self) -> u16;
 
     /// Change bytes of either RAM for a debugger, all of them or none.

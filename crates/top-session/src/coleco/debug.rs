@@ -279,10 +279,12 @@ pub(super) struct Progress {
     sp: u16,
     /// That was a return.
     returned: bool,
+    /// Address of the instruction that started last.
+    running: u16,
 }
 
 impl Progress {
-    fn reached(&self, pc: u16, at: u64) -> Option<RuleMatch<StopDetail>> {
+    fn reached(&self, pc: u16, at: u64) -> Option<RuleMatch<Found>> {
         let step = self.step.filter(|step| at > step.start)?;
         let there = match step.goal {
             Goal::Next { .. } => true,
@@ -295,9 +297,21 @@ impl Progress {
         };
         there.then_some(RuleMatch {
             rule_id: step.id,
-            reason: StopDetail::Step(step.unit),
+            reason: Found {
+                detail: StopDetail::Step(step.unit),
+                pc,
+            },
         })
     }
+}
+
+/// A match, and the instruction it belongs to. An access can be the end of its
+/// instruction, so the processor may stand at the next one when the machine
+/// has stopped. An access of an interrupt entry has the instruction before it.
+#[derive(Clone, Copy)]
+pub(super) struct Found {
+    detail: StopDetail,
+    pc: u16,
 }
 
 #[derive(Default)]
@@ -317,7 +331,7 @@ impl ColecoObserver {
 }
 
 impl Observer for ColecoObserver {
-    type Reason = Vec<RuleMatch<StopDetail>>;
+    type Reason = Vec<RuleMatch<Found>>;
     const ENABLED: bool = true;
     const BUS_STREAMS: bool = false;
     const STACK_BOUNDARIES: bool = true;
@@ -342,17 +356,22 @@ impl Observer for ColecoObserver {
 
     /// The kernel drops the matches that the last stop already reported.
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let ProbeEvent::Insn { pc, .. } = *event {
+            self.progress.running = (pc & 0xffff) as u16;
+        }
+        let pc = self.progress.running;
         let mut stops: Vec<_> = self
             .rules
             .iter()
             .filter(|(_, rule)| !rule.status.disabled)
             .filter_map(|(&rule_id, rule)| {
-                let reason = rule.trigger.matches(event)?;
+                let detail = rule.trigger.matches(event)?;
+                let reason = Found { detail, pc };
                 Some(RuleMatch { rule_id, reason })
             })
             .collect();
-        if let ProbeEvent::Insn { pc, at, .. } = *event {
-            stops.extend(self.progress.reached((pc & 0xffff) as u16, at));
+        if let ProbeEvent::Insn { at, .. } = *event {
+            stops.extend(self.progress.reached(pc, at));
         }
         if stops.is_empty() {
             Flow::Continue
@@ -477,6 +496,20 @@ impl Retain for Output<'_, '_> {
     }
 }
 
+fn byte_at(machine: &Machine, address: u16) -> u8 {
+    machine.board().peek_memory(address).unwrap_or(UNDRIVEN)
+}
+
+fn location_at(machine: &Machine, pc: u16) -> Location {
+    let (bytes, complete) = listing::read_z80_instruction(pc, |address| byte_at(machine, address));
+    Location {
+        pc: pc.into(),
+        bytes,
+        complete,
+        label: None,
+    }
+}
+
 /// Run to the end of a field, or to an earlier stop of the debugger. A stop
 /// can come at the end of the field too.
 pub(super) fn play(
@@ -502,6 +535,7 @@ pub(super) fn play(
                 .equality
                 .get_or_insert_with(|| Box::new(system.slot()));
             inspect.stopping = true;
+            inspect.obs.progress.running = system.coleco_instruction_address();
             let outcome = system.run_coleco_stoppable(
                 &mut **inspect,
                 target,
@@ -540,8 +574,8 @@ pub(super) fn play(
                 occurrence: stop.occurrence,
                 rule_id: stop.rule_id,
                 pending: stop.pending,
-                detail: stop.reason,
-                location: None,
+                detail: stop.reason.detail,
+                location: Some(location_at(system.machine(), stop.reason.pc)),
                 activity: None,
             }
         })
@@ -626,11 +660,11 @@ impl ColecoSession {
         self.system.machine()
     }
 
-    /// Fill in where the processor stands at each stop.
+    /// Give the stops without an instruction the one the processor stands at.
     pub(super) fn locate(&self, reason: &mut StopReason) {
-        let pc = self.pc();
         for stop in &mut reason.stops {
-            stop.location = Some(self.location_at(pc));
+            stop.location
+                .get_or_insert_with(|| self.location_at(self.pc()));
         }
     }
 
@@ -639,18 +673,11 @@ impl ColecoSession {
     }
 
     fn byte(&self, address: u16) -> u8 {
-        let driven = self.machine().board().peek_memory(address);
-        driven.unwrap_or(UNDRIVEN)
+        byte_at(self.machine(), address)
     }
 
     fn location_at(&self, pc: u16) -> Location {
-        let (bytes, complete) = listing::read_z80_instruction(pc, |address| self.byte(address));
-        Location {
-            pc: pc.into(),
-            bytes,
-            complete,
-            label: None,
-        }
+        location_at(self.machine(), pc)
     }
 
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
@@ -967,6 +994,7 @@ impl Probe for ColecoSession {
             }),
             sp,
             returned: false,
+            running: self.pc(),
         };
         Ok(id)
     }
