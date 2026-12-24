@@ -262,7 +262,7 @@ fn a_state_continues_the_run_it_was_saved_in() {
     let again = run(&mut session);
     assert_eq!(session.state_hash().unwrap(), after);
     assert_eq!(session.digests(), digests);
-    assert!(again.pixels == first.pixels);
+    assert!(again.pixels == first.pixels, "the picture");
     assert_eq!(
         (again.sound.0, again.sound.1),
         (first.sound.0, first.sound.1)
