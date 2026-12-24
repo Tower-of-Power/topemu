@@ -125,6 +125,12 @@ impl Keyboard {
         self.rows[key.row() as usize] & (1 << key.column()) != 0
     }
 
+    /// Whether every held position has a key (note 2).
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.rows[1] & 0x0c == 0
+    }
+
     /// The level the keyboard encoder puts on the port 2 pins, given the
     /// two port latches. Lines it does not drive read 1.
     ///
@@ -186,6 +192,12 @@ impl Joysticks {
         if let Some(entry) = self.closed.as_mut_slice().get_mut(joystick) {
             *entry = closed & stick::MASK;
         }
+    }
+
+    /// Whether only existing contacts are closed.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        (self.closed[0] | self.closed[1]) & !stick::MASK == 0
     }
 
     /// The byte a joystick buffer puts on the data bus for `INS A,BUS`,

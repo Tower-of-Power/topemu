@@ -167,6 +167,7 @@ mod host_text;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
+pub mod intv;
 pub mod jaguar;
 mod lock_on;
 pub mod lynx;
@@ -189,6 +190,7 @@ mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
+pub mod vb;
 pub mod x32;
 pub mod x32cd;
 mod xband;

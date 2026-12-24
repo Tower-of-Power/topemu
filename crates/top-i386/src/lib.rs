@@ -3,8 +3,13 @@
 //!
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
-//! **State.** The crate holds the data model and the decoder; execution
-//! arrives with the CPU tickets of `docs/research/marty/plan.md`.
+//! **State.** The crate holds the data model, the decoder, the executor, and
+//! the processor around it ([`Cpu`]) with real-mode interrupts and exceptions.
+//! In protected mode it loads data and stack segments and the system
+//! registers. Protected-mode transfers and interrupts, virtual 8086 mode,
+//! paging, debug and test registers and instruction clocks arrive with the CPU
+//! tickets of `docs/research/marty/plan.md`; until then such an instruction
+//! reports [`Event::Missing`].
 //!
 //! # Overview
 //!
@@ -28,6 +33,8 @@
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
 //! | [`mod@decode`] | instruction decoder |
+//! | [`Cpu`] | interrupts, exceptions, single step, halt, shutdown |
+//! | `execute` | execution of one instruction |
 //! | [`disasm`] | text of one instruction |
 //! | [timing] | instruction clocks, bus and prefetch |
 //!
@@ -230,8 +237,8 @@
 //!     Interrupts and faults can stop between iterations. The saved
 //!     IP/EIP addresses the prefixed instruction with count and indices
 //!     describing the remaining work. On fault during REPE/REPNE
-//!     CMPS/SCAS the precise EFLAGS rollback on the SX is unknown from
-//!     these editions.
+//!     CMPS/SCAS the flags on the SX are unknown from these editions; on the
+//!     386EX they are those of the last complete element (U-4728).
 //! 24. **Debug** (official, \[1], pp. 12-2–12-9; \[2], pp. 18–19, 21).
 //!     DR0–3 match linear addresses. DR7 has local/global enables in
 //!     bits 0–7, exact data reporting LE/GE at 8/9, and per-breakpoint
@@ -411,23 +418,26 @@
 //! # Undefined results
 //!
 //! The undefined fields below are documented by Intel (official). The
-//! corresponding SX silicon values are unknown unless measured.
+//! corresponding SX silicon values are unknown unless measured. A value of the
+//! 386EX is `single-source (SingleStepTests)` \[3] and is what this crate does.
+//! Where the rule is unknown the flags stay.
 //!
-//! | Instruction or condition | Undefined field or result | Source | SX result |
+//! | Instruction or condition | Undefined field or result | Source | Measured result |
 //! |---|---|---|---|
-//! | SHL/SAL, SHR, SAR, nonzero masked count | AF; OF for counts above one | \[1], pp. 17-147–17-149, B-2 | unknown |
-//! | SHL/SHR, masked count at or above operand width | CF at the width boundary and beyond lacks an explicit SX guarantee; the PRM describes repeated single shifts | \[1], pp. 3-11–3-13, 17-147–17-149 (unknown on SX) | unknown |
-//! | ROL/ROR/RCL/RCR, multiple rotates | OF | \[1], pp. 17-136–17-138 | unknown |
-//! | SHLD/SHRD, nonzero count | AF and OF in the instruction descriptions; at or above width the destination and all six arithmetic flags in the PRM pseudocode | \[1], pp. 17-155–17-158 | unknown |
-//! | MUL / IMUL | SF, ZF, AF, PF | \[1], pp. 17-63–17-64, 17-116–17-117, B-1–B-2 | unknown |
-//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | unknown |
-//! | AAA / AAS | OF, SF, ZF, PF | \[1], pp. 17-18, 17-21, B-1 | unknown |
-//! | AAD / AAM | OF, AF, CF | \[1], pp. 17-19–17-20, B-1 | unknown |
-//! | DAA / DAS | OF | \[1], pp. 17-54–17-55, B-1 | unknown |
-//! | AND/OR/XOR/TEST | AF | \[1], pp. B-1–B-2 | unknown |
-//! | BT/BTC/BTR/BTS | OF, SF, ZF, AF, PF | \[1], pp. 17-29–17-36, B-1 | unknown |
-//! | BSF/BSR | OF, SF, AF, PF, CF; destination if source is zero (ZF=1) | \[1], pp. 17-27–17-28, B-1 | unknown |
+//! | SHL/SAL, SHR, SAR, nonzero masked count | AF; OF for counts above one | \[1], pp. 17-147–17-149, B-2 | 386EX: AF set; OF of the last single step |
+//! | SHL/SHR, masked count at or above operand width | CF at the width boundary and beyond lacks an explicit SX guarantee; the PRM describes repeated single shifts | \[1], pp. 3-11–3-13, 17-147–17-149 (unknown on SX) | 386EX: CF 0 past the width, but a byte shifted by 16 or 24 gives CF as by 8 |
+//! | ROL/ROR/RCL/RCR, multiple rotates | OF | \[1], pp. 17-136–17-138 | 386EX: OF of the last single step |
+//! | SHLD/SHRD, nonzero count | AF and OF in the instruction descriptions; at or above width the destination and all six arithmetic flags in the PRM pseudocode | \[1], pp. 17-155–17-158 | 386EX: AF set; OF of the last single step; a word count above 16 shifts the source in twice |
+//! | MUL / IMUL | SF, ZF, AF, PF | \[1], pp. 17-63–17-64, 17-116–17-117, B-1–B-2 | unknown; the 386EX changes them |
+//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | unknown; the 386EX changes them, also before a fault |
+//! | AAA / AAS | OF, SF, ZF, PF | \[1], pp. 17-18, 17-21, B-1 | 386EX: those of the byte addition or subtraction of 0 or 6 |
+//! | AAD / AAM | OF, AF, CF | \[1], pp. 17-19–17-20, B-1 | 386EX: AAD as the byte addition; AAM clears them |
+//! | DAA / DAS | OF | \[1], pp. 17-54–17-55, B-1 | 386EX: that of one byte addition or subtraction of the whole correction |
+//! | AND/OR/XOR/TEST | AF | \[1], pp. B-1–B-2 | 386EX: cleared |
+//! | BT/BTC/BTR/BTS | OF, SF, ZF, AF, PF | \[1], pp. 17-29–17-36, B-1 | 386EX: OF is the exclusive or of the two top bits of the operand rotated right by the bit number; the others stay |
+//! | BSF/BSR | OF, SF, AF, PF, CF; destination if source is zero (ZF=1) | \[1], pp. 17-27–17-28, B-1 | 386EX: with a zero source the destination stays and the flags are those of a zero result; otherwise unknown, and the 386EX changes them |
 //! | MOV to/from CR, DR or TR | OF, SF, ZF, AF, PF, CF | \[1], p. 17-111, B-2 | unknown |
+//! | LAR | bits 16 to 19 of the result | \[1], `LAR` | unknown; zero here (U-4729) |
 //! | SIB with index=100b and scale≠00b | effective address | \[2], p. 100 | unknown (386EX scales base, single-source (`SingleStepTests`), \[3]) |
 //! | DR7 | R/W=10, LEN=10, execution with LEN≠00 or misaligned data breakpoint address | \[1], pp. 12-3–12-6 | unknown |
 //! | TR6/TR7 | conflicting attribute pairs, duplicate tags, and lookup frame/way on miss | \[1], pp. 10-15–10-16 | unknown |
@@ -438,11 +448,13 @@
 //! - U-4700 covers which features the console's software uses.
 //! - U-4719 covers the undefined bits of CR0 after reset.
 //! - U-4720 covers SX agreement with the 386EX on undocumented encodings.
-//! - U-4721 covers the sequence of transfers at odd addresses.
+//! - U-4721 covers the sequence of split transfers.
 //! - U-4723 covers the disputed faults of protected transfers.
 //! - U-4724 covers trap gates from virtual 8086 mode and address bit 20.
 //! - U-4725, U-4726 and U-4727 cover multiply clocks, exception entry
 //!   clocks and the counts missing from the data sheet.
+//! - U-4729 covers the open bits of the system register instructions.
+//! - U-4730 covers coprocessor escapes with no coprocessor.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -485,10 +497,12 @@
 
 pub mod access;
 mod bus;
+mod cpu;
 pub mod decode;
 pub mod descriptor;
 pub mod disasm;
 pub mod exception;
+mod execute;
 pub mod fetch;
 pub mod paging;
 pub mod regs;
@@ -497,6 +511,7 @@ pub mod timing;
 
 pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use disasm::{Line, disassemble};
 pub use exception::Exception;

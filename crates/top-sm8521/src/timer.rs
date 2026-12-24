@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The two 8-bit timers and the clock timer (crate header, quirks 5, 6).
 //!
-//! `single-source (MAME)` \[4]. The reference reports that its timer 1
-//! rate cannot satisfy both sample playback and a one-second countdown,
-//! so the prescaler table is suspect (U-4421).
+//! The rates and the clock timer are `official` \[2] pp. 31, 32. That a
+//! write restarts the count of an 8-bit timer is `single-source (MAME)`
+//! \[4].
 
 use top_state::Pod;
 
@@ -13,17 +13,16 @@ pub const TIMER_RUN: u8 = 0x80;
 pub const CLOCK_RUN: u8 = 0x80;
 /// Clock timer bit 6: count minutes instead of seconds.
 pub const CLOCK_MINUTES: u8 = 0x40;
-/// Clock timer bits 5..0: the count.
-pub const CLOCK_COUNT: u8 = 0x3f;
 /// Sub-oscillator periods in one second.
 const SECOND: u32 = 32_768;
 
-/// System-clock cycles of one count for a control register value.
+/// Main-oscillator periods of one count for a control register value. The
+/// system-clock divider has no part in it.
 #[must_use]
 pub const fn prescale(control: u8) -> u32 {
     match control & 7 {
-        0 => 1,
-        code => 256 << code,
+        0 => 2,
+        code => 512 << code,
     }
 }
 
@@ -39,7 +38,7 @@ pub struct Timer {
     /// The count: what the data register reads.
     #[id(3)]
     pub count: u8,
-    /// Cycles since the last count.
+    /// Main-oscillator periods since the last count.
     #[id(4)]
     pub phase: u32,
 }
@@ -68,14 +67,14 @@ impl Timer {
         }
     }
 
-    /// Advance by system-clock cycles and return how often the count
+    /// Advance by main-oscillator periods and return how often the count
     /// reached the limit.
-    pub fn advance(&mut self, cycles: u32) -> u32 {
+    pub fn advance(&mut self, ticks: u32) -> u32 {
         if self.control & TIMER_RUN == 0 {
             return 0;
         }
         let prescale = prescale(self.control);
-        let elapsed = self.phase + cycles;
+        let elapsed = self.phase + ticks;
         self.phase = elapsed % prescale;
         let total = u32::from(self.count) + elapsed / prescale;
         let [count, ..] = (total % self.period()).to_le_bytes();
@@ -83,7 +82,7 @@ impl Timer {
         total / self.period()
     }
 
-    /// System-clock cycles until the count next reaches the limit, or
+    /// Main-oscillator periods until the count next reaches the limit, or
     /// `None` when the timer is stopped.
     #[must_use]
     pub const fn until_match(self) -> Option<u32> {
@@ -94,60 +93,80 @@ impl Timer {
     }
 }
 
-/// The clock timer: seconds or minutes from the sub oscillator.
+/// Bits of the prescaler that a stopped clock timer does not reset: seven
+/// of fifteen.
+const FREE_RUNNING: u32 = 128;
+
+/// The clock timer: a seconds counter from the sub oscillator that
+/// requests an interrupt each second or each minute.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
 pub struct ClockTimer {
-    /// The register: run, unit and a six-bit count.
+    /// Bits 7..6 of the register: run and unit.
     #[id(1)]
-    pub register: u8,
-    /// Sub-oscillator periods since the last count.
+    control: u8,
+    /// The counter, 0..59.
     #[id(2)]
-    pub phase: u32,
+    seconds: u8,
+    /// Sub-oscillator periods since the last second.
+    #[id(3)]
+    phase: u32,
 }
 
 impl ClockTimer {
-    /// Write the register. A stopped timer keeps a zero count.
-    pub fn write(&mut self, value: u8) {
-        self.register = if value & CLOCK_RUN == 0 {
-            value & !CLOCK_COUNT
-        } else {
-            value
-        };
-        self.phase = 0;
+    /// The register as it reads: the count is in bits 5..0.
+    #[must_use]
+    pub const fn read(self) -> u8 {
+        self.control | self.seconds
     }
 
-    /// Sub-oscillator periods in one count.
-    const fn unit(self) -> u32 {
-        if self.register & CLOCK_MINUTES == 0 {
-            SECOND
-        } else {
-            60 * SECOND
+    /// Sub-oscillator periods since the last second.
+    #[must_use]
+    pub const fn phase(self) -> u32 {
+        self.phase
+    }
+
+    /// Write the register. The count is read only, and a stopped timer
+    /// holds zero.
+    pub fn write(&mut self, value: u8) {
+        self.control = value & (CLOCK_RUN | CLOCK_MINUTES);
+        if value & CLOCK_RUN == 0 {
+            self.seconds = 0;
+            self.phase %= FREE_RUNNING;
         }
     }
 
-    /// Sub-oscillator periods until the next count, or `None` when the
+    /// Sub-oscillator periods until the next request, or `None` when the
     /// timer is stopped.
     #[must_use]
-    pub const fn until_count(self) -> Option<u32> {
-        if self.register & CLOCK_RUN == 0 {
+    pub const fn until_request(self) -> Option<u32> {
+        if self.control & CLOCK_RUN == 0 {
             return None;
         }
-        Some(self.unit() - self.phase)
+        let seconds = if self.control & CLOCK_MINUTES == 0 {
+            1
+        } else {
+            60 - self.seconds as u32
+        };
+        Some(seconds * SECOND - self.phase)
     }
 
     /// Advance by sub-oscillator periods and return the number of
-    /// counts, each of which is an interrupt request.
+    /// interrupt requests.
     pub fn advance(&mut self, periods: u32) -> u32 {
-        if self.register & CLOCK_RUN == 0 {
+        let elapsed = self.phase + periods;
+        if self.control & CLOCK_RUN == 0 {
+            self.phase = elapsed % FREE_RUNNING;
             return 0;
         }
-        let unit = self.unit();
-        let elapsed = self.phase + periods;
-        self.phase = elapsed % unit;
-        let counts = elapsed / unit;
-        let [low, ..] = counts.to_le_bytes();
-        let count = self.register.wrapping_add(low) & CLOCK_COUNT;
-        self.register = (self.register & !CLOCK_COUNT) | count;
-        counts
+        self.phase = elapsed % SECOND;
+        let passed = elapsed / SECOND;
+        let total = u32::from(self.seconds) + passed;
+        let [seconds, ..] = (total % 60).to_le_bytes();
+        self.seconds = seconds;
+        if self.control & CLOCK_MINUTES == 0 {
+            passed
+        } else {
+            total / 60
+        }
     }
 }

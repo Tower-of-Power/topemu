@@ -204,7 +204,10 @@ fn firmware_entries() {
     }
 }
 
-/// A console whose internal ROM holds `program` at the reset address and
+/// Main-oscillator periods of the warm-up after a reset.
+const WARM_UP: u32 = 1 << 18;
+
+/// A console that has warmed up, whose internal ROM holds `program` at the reset address and
 /// each of `patches` at its address, and whose system ROM holds the 8 KiB
 /// page number in every byte.
 fn console(program: &[u8], patches: &[(usize, &[u8])]) -> Board {
@@ -213,16 +216,20 @@ fn console(program: &[u8], patches: &[(usize, &[u8])]) -> Board {
         internal[address - 0x1000..][..bytes.len()].copy_from_slice(bytes);
     }
     let system: Vec<u8> = (0..32).flat_map(|page| [page; 0x2000]).collect();
-    Board::new(
+    let mut board = Board::new(
         Model::Original,
         internal.into_boxed_slice(),
         system.into_boxed_slice(),
     )
-    .unwrap()
+    .unwrap();
+    assert_eq!(board.step(1_000_000).unwrap().periods, WARM_UP);
+    board
 }
 
 fn steps(board: &mut Board, count: usize) -> u32 {
-    (0..count).map(|_| board.step(1_000_000).unwrap()).sum()
+    (0..count)
+        .map(|_| board.step(1_000_000).unwrap().periods)
+        .sum()
 }
 
 /// MOV file, #value: `58 value file`.
@@ -256,6 +263,8 @@ fn program_reads_the_banked_windows() {
         &load_r1(0x4000),
         // Page 20h of the external bus is the cartridge.
         &set(0x27, 0x20),
+        // P37 and P36 are outputs.
+        &set(0x23, 0x80),
         &set(0x17, 0x40),
         &load_r1(0x6001),
         &set(0x17, 0x80),
@@ -272,7 +281,7 @@ fn program_reads_the_banked_windows() {
     board.memory.video[0] = 0x99;
     steps(&mut board, 2);
     assert_eq!(board.memory.ram[1], 5);
-    steps(&mut board, 3);
+    steps(&mut board, 4);
     assert_eq!(board.memory.ram[1], 0x77);
     // The second slot is empty.
     steps(&mut board, 2);
@@ -292,14 +301,18 @@ fn registers_do_not_reach_the_register_file() {
     assert_eq!(board.memory.registers.read(0x14), 0xff);
 }
 
-/// P2 = 7Fh selects the keys; P0 then reads them, active low.
+/// P2 = 7Fh selects the keys once P2 is an output; P0 then reads them,
+/// active low.
 #[test]
 fn keys_through_the_ports() {
-    let mut board = console(&set(0x16, 0x7f), &[]);
+    let program = [set(0x16, 0x7f), set(0x22, 0xaa)].concat();
+    let mut board = console(&program, &[]);
     board.memory.inputs.keys = Key::Left.mask() | Key::B.mask();
     steps(&mut board, 1);
     let read =
         |board: &mut Board, at| top_sm85::Bus::read(&mut board.memory, at, top_sm85::Access::File);
+    assert_eq!(read(&mut board, 0x14), 0xff);
+    steps(&mut board, 1);
     assert_eq!(read(&mut board, 0x14), 0xfb);
     assert_eq!(read(&mut board, 0x15), 0xfe);
 }
@@ -320,10 +333,10 @@ fn halt_until_a_timer_interrupt() {
     .concat();
     let handler = [0x58, 0x22, 0x91, 0xf9];
     let mut board = console(&program, &[(0x1002, &[0x10, 0x80]), (0x1080, &handler)]);
-    steps(&mut board, 3);
-    let left = board.memory.registers.until_request().unwrap();
-    // Two moves and HALT run, then one wait covers the rest at main/32.
-    assert_eq!(steps(&mut board, 4), left * 32);
+    steps(&mut board, 5);
+    let left = board.memory.registers.until_request(true).unwrap();
+    // HALT runs, then one wait covers the rest.
+    assert_eq!(steps(&mut board, 2), left);
     assert_eq!(board.memory.registers.read(0x12), 0x40);
     steps(&mut board, 1);
     assert_eq!(board.memory.registers.read(0x12), 0);
@@ -367,4 +380,114 @@ fn open_instruction_is_an_error() {
         opcode: 0x2d,
     };
     assert_eq!(board.step(100), Err(stop));
+}
+
+/// STOP with the speed change enabled changes the clock and goes on; the
+/// write before it does not.
+#[test]
+fn stop_changes_the_clock() {
+    let program = [
+        set(0x90, 0).as_slice(),
+        &set(0x1a, 0xa0),
+        &set(0x90, 1),
+        &[0xf0],
+        &set(0x90, 2),
+    ]
+    .concat();
+    let mut board = console(&program, &[]);
+    let slow = steps(&mut board, 1);
+    assert_eq!(steps(&mut board, 2), 2 * slow);
+    steps(&mut board, 1);
+    assert_eq!(steps(&mut board, 1), slow / 16);
+    assert_eq!(board.memory.ram[0x90], 2);
+}
+
+/// STOP proper: the main oscillator and its timers stand still, the clock
+/// timer wakes the chip, and the warm-up follows.
+#[test]
+fn stop_until_the_clock_timer() {
+    let program = [
+        set(0x1a, 0x03).as_slice(),
+        &set(0x50, 0x87),
+        &set(0x51, 0xff),
+        &set(0x11, 0x10),
+        &set(0x54, 0x80),
+        &[0xf0],
+        &set(0x90, 0x11),
+    ]
+    .concat();
+    let mut board = console(&program, &[]);
+    steps(&mut board, 6);
+    let timer = board.memory.registers.timers[0];
+    let second = board.memory.registers.until_request(false).unwrap();
+    assert!(second < 11_059_200);
+    assert_eq!(
+        (0..12)
+            .map(|_| {
+                let elapsed = board.step(second / 12 + 1).unwrap();
+                assert!(!elapsed.main);
+                elapsed.periods
+            })
+            .sum::<u32>(),
+        second
+    );
+    assert_eq!(board.memory.registers.timers[0], timer);
+    assert_eq!(steps(&mut board, 1), 1 << 15);
+    steps(&mut board, 1);
+    assert_eq!(board.memory.ram[0x90], 0x11);
+}
+
+/// The watchdog overflows after 256 counts and resets the chip, or takes
+/// its own vector.
+#[test]
+fn watchdog_expiry() {
+    let program = |control| [set(0x5f, control).as_slice(), &[0xf1], &set(0x90, 0x11)].concat();
+    let mut board = console(&program(0x80), &[]);
+    let halted = steps(&mut board, 2) + board.step(4_000_000).unwrap().periods;
+    // The prescaler starts on the grid of the clock that feeds it.
+    assert!(halted.abs_diff(256 * 8192) < 4096, "{halted}");
+    assert_eq!(steps(&mut board, 1), WARM_UP);
+    assert_eq!(board.cpu.registers().pc, 0x1020);
+    assert_eq!(board.memory.registers.read(0x5f), 0x38);
+
+    let handler = set(0x91, 0x22);
+    let vector: (usize, &[u8]) = (0x101c, &[0x10, 0x80]);
+    let mut board = console(&program(0xc0), &[vector, (0x1080, &handler)]);
+    steps(&mut board, 2);
+    board.step(4_000_000).unwrap();
+    steps(&mut board, 1);
+    assert_eq!(board.memory.ram[0x91], 0x22);
+}
+
+/// A write to MMU0 puts external memory over the internal ROM.
+#[test]
+fn internal_rom_can_be_replaced() {
+    let mut board = console(&[], &[(0x1800, &[0x5a])]);
+    let read =
+        |board: &mut Board| top_sm85::Bus::read(&mut board.memory, 0x1800, top_sm85::Access::Data);
+    assert_eq!(read(&mut board), 0x5a);
+    board.memory.registers.write(0x24, 7);
+    assert_eq!(read(&mut board), 7);
+}
+
+/// HALT ends once for each picture on the LCD interrupt.
+#[test]
+fn one_lcd_interrupt_per_picture() {
+    let program = [
+        set(0x31, 0x07).as_slice(),
+        &set(0x32, 0x27),
+        &set(0x10, 0x01),
+        &[0xf1],
+        &set(0x12, 0),
+        &[0xf1],
+        &set(0x90, 0x11),
+    ]
+    .concat();
+    let mut board = console(&program, &[]);
+    steps(&mut board, 5);
+    assert_eq!(board.memory.registers.lcd.line(), 200);
+    let picture = steps(&mut board, 3);
+    assert!(picture.abs_diff(207 * 640) < 64, "{picture}");
+    steps(&mut board, 1);
+    assert_eq!(board.memory.ram[0x90], 0x11);
 }

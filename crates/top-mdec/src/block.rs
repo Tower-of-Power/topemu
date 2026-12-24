@@ -1,189 +1,254 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The arithmetic of one 8x8 block: run-length decode with
-//! dequantisation, the inverse transform and the conversion to pixels
-//! (crate header, notes 2 to 10). Pure functions over arrays; the caller
-//! owns the queues.
-
-use crate::END_OF_BLOCK;
-use crate::tables::ZAGZIG;
-
-/// 1.402 with 16 fraction bits. The hardware width is not known (U-4562).
-const RED_CR: i64 = 91_881;
-/// 1.772 with 16 fraction bits.
-const BLUE_CB: i64 = 116_130;
-/// 0.3437 with 16 fraction bits.
-const GREEN_CB: i64 = 22_525;
-/// 0.7143 with 16 fraction bits.
-const GREEN_CR: i64 = 46_812;
-/// One, with the fraction bits of the constants above.
-const ONE: i64 = 65_536;
+//! The arithmetic of one 8x8 block: dequantisation, the inverse transform
+//! and the conversion to packed pixels (crate header, notes 4 to 10 and
+//! 13). Pure functions; the queues are in the parent module.
 
 /// The signed 10-bit field in bits 9..0 of a stream word.
-fn signed10(word: u16) -> i32 {
-    i32::from((word & 0x3ff) ^ 0x200) - 0x200
+const fn signed10(word: u16) -> i32 {
+    ((word & 0x3ff) ^ 0x200) as i32 - 0x200
 }
 
-/// Decodes one run-length block and applies the quantisation table.
-///
-/// `input` starts at a block boundary; padding words there are skipped.
-/// Returns the coefficients in raster order and the number of words
-/// used, including the word that ended the block. Returns `None` when
-/// `input` ends before the block does, so the caller can wait for more.
-///
-/// The divisions truncate toward zero, as the reference formula reads
-/// (U-4561).
-#[must_use]
-pub fn decode_block(input: &[u16], table: &[u8; 64]) -> Option<([i16; 64], usize)> {
-    let mut used = 0;
-    let mut word = END_OF_BLOCK;
-    while word == END_OF_BLOCK {
-        word = *input.get(used)?;
-        used += 1;
-    }
-    let scale = i32::from(word >> 10);
-    let mut out = [0i16; 64];
-    let mut scan = 0usize;
-    let mut value = signed10(word) * i32::from(table[0]);
-    loop {
-        if scale == 0 {
-            value = signed10(word) * 2;
-        }
-        let slot = if scale == 0 {
-            scan
-        } else {
-            usize::from(ZAGZIG[scan])
-        };
-        out[slot] = value.clamp(-0x400, 0x3ff) as i16;
-        word = *input.get(used)?;
-        used += 1;
-        scan += usize::from(word >> 10) + 1;
-        if scan > 63 {
-            return Some((out, used));
-        }
-        value = (signed10(word) * i32::from(table[scan]) * scale + 4) / 8;
+/// Applies a weight in eighths to the value of a stream word (note 4). The
+/// result has four fraction bits. A weight of zero doubles the value.
+const fn dequantise(word: u16, weight: i32) -> i16 {
+    let value = signed10(word);
+    let wide = if weight == 0 {
+        value * 2 * 16
+    } else {
+        // One half less, away from the sign.
+        (((value * weight) >> 3) * 16) - value.signum() * 8
+    };
+    if wide < -0x4000 {
+        -0x4000
+    } else if wide > 0x3fff {
+        0x3fff
+    } else {
+        wide as i16
     }
 }
 
-/// The two-pass inverse transform of one block with the loaded scale
-/// table. Only the upper 13 bits of each table entry take part.
+/// The first value of a block, which the scale does not multiply.
+pub(crate) const fn first_coefficient(word: u16, entry: u8) -> i16 {
+    let weight = if word >> 10 == 0 { 0 } else { entry as i32 * 8 };
+    dequantise(word, weight)
+}
+
+/// Any later value of a block.
+pub(crate) const fn coefficient(word: u16, entry: u8, scale: u8) -> i16 {
+    dequantise(word, entry as i32 * scale as i32)
+}
+
+/// Keeps nine bits of a value, then limits it to eight.
+fn narrow(value: i32) -> i8 {
+    (((value & 0x1ff) ^ 0x100) - 0x100).clamp(-128, 127) as i8
+}
+
+/// The inverse transform of one block with a scale table (note 7).
 ///
-/// The rounding follows the reference formula, which its authors mark as
-/// approximate (U-4561).
+/// `block` holds coefficients in raster order with four fraction bits. The
+/// result is in raster order too.
 #[must_use]
-pub fn inverse_transform(block: &[i16; 64], scale: &[i16; 64]) -> [i16; 64] {
-    let mut source = [0i64; 64];
-    for (wide, &narrow) in source.iter_mut().zip(block) {
-        *wide = i64::from(narrow);
+pub fn inverse_transform(block: &[i16; 64], scale: &[i16; 64]) -> [i8; 64] {
+    // The sum over one row or column of `source`, at one output place.
+    let sum = |source: &[i16; 64], start: usize, stride: usize, place: usize| {
+        let total: i32 = (0..8)
+            .map(|k| i32::from(source[start + k * stride]) * i32::from(scale[k * 8 + place] >> 3))
+            .sum();
+        (total + 0x4000) >> 15
+    };
+    let mut half = [0i16; 64];
+    for (index, out) in half.iter_mut().enumerate() {
+        *out = sum(block, index % 8, 8, index / 8) as i16;
     }
-    let mut target = [0i64; 64];
-    for _pass in 0..2 {
-        for x in 0..8 {
-            for y in 0..8 {
-                let mut sum = 0i64;
-                for z in 0..8 {
-                    sum += source[y + z * 8] * i64::from(scale[x + z * 8] >> 3);
-                }
-                target[x + y * 8] = (sum + 0xfff) / 0x2000;
-            }
-        }
-        core::mem::swap(&mut source, &mut target);
-    }
-    let mut out = [0i16; 64];
-    for (narrow, &wide) in out.iter_mut().zip(&source) {
-        *narrow = wide.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+    let mut out = [0i8; 64];
+    for (index, out) in out.iter_mut().enumerate() {
+        *out = narrow(sum(&half, index / 8 * 8, 1, index % 8));
     }
     out
 }
 
-/// Saturates a sample to a signed byte and applies the output sign rule.
-fn pixel(sample: i64, signed: bool) -> u8 {
-    let byte = sample.clamp(-128, 127) as u8;
-    if signed { byte } else { byte ^ 0x80 }
-}
-
-/// Converts one luma block of a colour macroblock to pixels.
-///
-/// `quadrant` is the luma block number, 0..=3 for Y1..Y4. The result is
-/// `[red, green, blue]` per pixel in raster order.
-#[must_use]
-pub fn colour_block(
-    cr: &[i16; 64],
-    cb: &[i16; 64],
-    luma: &[i16; 64],
+/// Converts one luma block of a colour macroblock to unsigned pixels
+/// (note 9). `quadrant` is the luma block number, 0..=3 for Y1..Y4.
+fn colours(
+    cr: &[i8; 64],
+    cb: &[i8; 64],
+    luma: &[i8; 64],
     quadrant: u8,
-    signed: bool,
-) -> [[u8; 3]; 64] {
+) -> impl Iterator<Item = [u8; 3]> {
     let left = usize::from(quadrant & 1) * 4;
-    let top = usize::from((quadrant >> 1) & 1) * 4;
-    let mut out = [[0u8; 3]; 64];
-    for (index, (colours, &sample)) in out.iter_mut().zip(luma).enumerate() {
-        let chroma = left + index % 8 / 2 + (top + index / 16) * 8;
-        let red_part = i64::from(cr[chroma]);
-        let blue_part = i64::from(cb[chroma]);
-        let base = i64::from(sample);
-        let red = (RED_CR * red_part) / ONE;
-        let green = (-GREEN_CB * blue_part - GREEN_CR * red_part) / ONE;
-        let blue = (BLUE_CB * blue_part) / ONE;
-        *colours = [
-            pixel(base + red, signed),
-            pixel(base + green, signed),
-            pixel(base + blue, signed),
-        ];
-    }
-    out
-}
-
-/// Converts one luma block of a monochrome picture to 8-bit pixels.
-#[must_use]
-pub fn mono_block(luma: &[i16; 64], signed: bool) -> [u8; 64] {
-    let mut out = [0u8; 64];
-    for (grey, &sample) in out.iter_mut().zip(luma) {
-        let nine = ((i64::from(sample) & 0x1ff) ^ 0x100) - 0x100;
-        *grey = pixel(nine, signed);
-    }
-    out
+    let top = usize::from((quadrant >> 1) & 1) * 32;
+    luma.iter().enumerate().map(move |(index, &sample)| {
+        let chroma = top + index / 16 * 8 + left + index % 8 / 2;
+        let red = i32::from(cr[chroma]);
+        let blue = i32::from(cb[chroma]);
+        // The two parts of green lose their low bits before the sum.
+        let green = ((-88 * blue) & !0x1f) + ((-183 * red) & !7);
+        [359 * red, green, 454 * blue].map(|difference| {
+            let sum = i32::from(sample) + ((difference + 0x80) >> 8);
+            narrow(sum) as u8 ^ 0x80
+        })
+    })
 }
 
 /// Joins pixel bytes into words, the first byte in the lowest bits.
-fn words<const N: usize>(bytes: impl Iterator<Item = u8>) -> [u32; N] {
-    let mut out = [0u32; N];
-    for (index, byte) in bytes.take(N * 4).enumerate() {
-        out[index / 4] |= u32::from(byte) << (index % 4 * 8);
+/// Returns the number of words.
+fn join(out: &mut [u32; 48], bytes: impl Iterator<Item = u8>) -> u8 {
+    let mut count = 0;
+    for (index, byte) in bytes.enumerate() {
+        let word = &mut out[index / 4];
+        if index % 4 == 0 {
+            *word = 0;
+            count += 1;
+        }
+        *word |= u32::from(byte) << (index % 4 * 8);
     }
-    out
+    count
 }
 
-/// Packs a monochrome block at 4 bits per pixel (crate header, note 13).
-#[must_use]
-pub fn pack_mono4(pixels: &[u8; 64]) -> [u32; 8] {
-    words(
-        pixels
-            .chunks_exact(2)
-            .map(|pair| (pair[0] >> 4) | (pair[1] & 0xf0)),
+/// Eight bits to `bits` with rounding, without passing the highest value.
+const fn round(value: u8, bits: u32) -> u8 {
+    let drop = 8 - bits;
+    value.saturating_add(1 << (drop - 1)) >> drop
+}
+
+/// Packs a monochrome block at 4 bits per pixel. Returns the word count.
+pub(crate) fn pack_mono4(out: &mut [u32; 48], luma: &[i8; 64], signed: bool) -> u8 {
+    let flip = if signed { 0x88 } else { 0 };
+    let pixel = |sample: i8| round(sample as u8 ^ 0x80, 4);
+    join(
+        out,
+        luma.chunks_exact(2)
+            .map(|pair| (pixel(pair[0]) | (pixel(pair[1]) << 4)) ^ flip),
     )
 }
 
-/// Packs a monochrome block at 8 bits per pixel (crate header, note 13).
-#[must_use]
-pub fn pack_mono8(pixels: &[u8; 64]) -> [u32; 16] {
-    words(pixels.iter().copied())
+/// Packs a monochrome block at 8 bits per pixel. Returns the word count.
+pub(crate) fn pack_mono8(out: &mut [u32; 48], luma: &[i8; 64], signed: bool) -> u8 {
+    let flip = if signed { 0 } else { 0x80 };
+    join(out, luma.iter().map(|&sample| sample as u8 ^ flip))
 }
 
-/// Packs a colour block at 24 bits per pixel (crate header, note 13).
-#[must_use]
-pub fn pack_colour24(pixels: &[[u8; 3]; 64]) -> [u32; 48] {
-    words(pixels.iter().flatten().copied())
+/// The three planes a colour block is made of.
+#[derive(Clone, Copy)]
+pub(crate) struct Planes<'a> {
+    pub(crate) cr: &'a [i8; 64],
+    pub(crate) cb: &'a [i8; 64],
+    pub(crate) luma: &'a [i8; 64],
+    pub(crate) quadrant: u8,
 }
 
-/// Packs a colour block at 15 bits per pixel (crate header, note 13).
-/// `bit15` is the value of the top bit of every pixel.
-#[must_use]
-pub fn pack_colour15(pixels: &[[u8; 3]; 64], bit15: bool) -> [u32; 32] {
-    words(pixels.iter().flat_map(|&[red, green, blue]| {
-        let colour = u16::from(red >> 3)
-            | (u16::from(green >> 3) << 5)
-            | (u16::from(blue >> 3) << 10)
-            | (u16::from(bit15) << 15);
-        colour.to_le_bytes()
-    }))
+impl Planes<'_> {
+    fn pixels(&self) -> impl Iterator<Item = [u8; 3]> {
+        colours(self.cr, self.cb, self.luma, self.quadrant)
+    }
+
+    /// Packs at 24 bits per pixel. Returns the word count.
+    pub(crate) fn pack24(&self, out: &mut [u32; 48], signed: bool) -> u8 {
+        let flip = if signed { 0x80 } else { 0 };
+        join(out, self.pixels().flatten().map(|byte| byte ^ flip))
+    }
+
+    /// Packs at 15 bits per pixel. Returns the word count.
+    pub(crate) fn pack15(&self, out: &mut [u32; 48], signed: bool, bit15: bool) -> u8 {
+        let flip = (u16::from(bit15) << 15) | if signed { 0x4210 } else { 0 };
+        join(
+            out,
+            self.pixels().flat_map(|colour| {
+                let [red, green, blue] = colour.map(|byte| u16::from(round(byte, 5)));
+                ((red | (green << 5) | (blue << 10)) ^ flip).to_le_bytes()
+            }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream word: skip count or scale, and a signed value.
+    const fn word(high: u16, value: i16) -> u16 {
+        (high << 10) | (value as u16 & 0x3ff)
+    }
+
+    #[test]
+    fn dequantisation() {
+        // 100 * 2, one half less.
+        assert_eq!(first_coefficient(word(4, 100), 2), 200 * 16 - 8);
+        // Scale zero doubles and keeps the half.
+        assert_eq!(first_coefficient(word(0, 100), 9), 200 * 16);
+        // -3 * 8 / 8.
+        assert_eq!(coefficient(word(0, -3), 2, 4), -3 * 16 + 8);
+        // The division rounds down: -3 * 6 / 8 is -3.
+        assert_eq!(coefficient(word(0, -3), 2, 3), -3 * 16 + 8);
+        assert_eq!(coefficient(word(0, 0), 2, 4), 0);
+        assert_eq!(coefficient(word(0, 511), 255, 63), 0x3fff);
+        assert_eq!(coefficient(word(0, -512), 255, 63), -0x4000);
+    }
+
+    #[test]
+    fn colour_conversion() {
+        let zero = [0i8; 64];
+        let first = |cr: i8, cb: i8, luma: i8| {
+            let (cr, cb, luma) = ([cr; 64], [cb; 64], [luma; 64]);
+            colours(&cr, &cb, &luma, 0).next()
+        };
+        assert_eq!(first(0, 0, 16), Some([0x90; 3]));
+        // Red difference 50: +70.1 red, -35.7 green.
+        assert_eq!(first(50, 0, 0), Some([0x80 + 70, 0x80 - 36, 0x80]));
+        // Blue difference 50: -17.2 green, +88.7 blue.
+        assert_eq!(first(0, 50, 0), Some([0x80, 0x80 - 17, 0x80 + 89]));
+        assert_eq!(first(0, 0, 127), Some([0xff; 3]));
+        // Chroma column 4, row 0 covers the top left of the second block.
+        let mut blue = zero;
+        blue[4] = 50;
+        let lit = |blue: &[i8; 64], quadrant| -> [bool; 64] {
+            let mut lit = [false; 64];
+            for (lit, pixel) in lit.iter_mut().zip(colours(&zero, blue, &zero, quadrant)) {
+                *lit = pixel[2] != 0x80;
+            }
+            lit
+        };
+        let expected = |places: [usize; 4]| {
+            let mut all = [false; 64];
+            for place in places {
+                all[place] = true;
+            }
+            all
+        };
+        assert_eq!(lit(&blue, 1), expected([0, 1, 8, 9]));
+        blue = zero;
+        blue[4 * 8 + 3] = 50;
+        assert_eq!(lit(&blue, 2), expected([6, 7, 14, 15]));
+    }
+
+    #[test]
+    fn packing() {
+        let mut out = [0u32; 48];
+        let mut luma = [0i8; 64];
+        luma[..4].copy_from_slice(&[-128, 127, 8, 7]);
+        assert_eq!(pack_mono8(&mut out, &luma, false), 16);
+        assert_eq!(out[..2], [0x8788_ff00, 0x8080_8080]);
+        assert_eq!(pack_mono8(&mut out, &luma, true), 16);
+        assert_eq!(out[0], 0x0708_7f80);
+        // Rounded to four bits: 0, 15, 9 and 8.
+        assert_eq!(pack_mono4(&mut out, &luma, false), 8);
+        assert_eq!(out[0], 0x8888_89f0);
+        assert_eq!(pack_mono4(&mut out, &luma, true), 8);
+        assert_eq!(out[0], 0x0000_0178);
+
+        let planes = Planes {
+            cr: &[50; 64],
+            cb: &[0; 64],
+            luma: &[0; 64],
+            quadrant: 0,
+        };
+        // c6 5c 80 for every pixel.
+        assert_eq!(planes.pack24(&mut out, false), 48);
+        assert_eq!(out[..3], [0xc680_5cc6, 0x5cc6_805c, 0x805c_c680]);
+        assert_eq!(planes.pack15(&mut out, false, true), 32);
+        // 25, 12 and 16.
+        assert_eq!(out[31], 0xc199_c199);
+        assert_eq!(planes.pack15(&mut out, true, false), 32);
+        assert_eq!(out[0], 0x0389_0389);
+    }
 }

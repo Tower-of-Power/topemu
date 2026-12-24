@@ -16,9 +16,8 @@
 //! sampling, a colour combiner and a blender, with per-pixel coverage and an
 //! optional depth test \[1].
 //!
-//! This crate is a skeleton: the command opcodes with their lengths, the
-//! field layouts of the commands, the mode and combiner bit fields, the
-//! interface registers and the attribute state. The rasteriser is plan group
+//! This crate has the commands with their fields, the interface registers,
+//! the attribute state, and texture memory with its loads. The rasteriser is plan group
 //! RDP (`docs/research/n64/plan.md`); its pixel rules are written by the
 //! specification ticket R-SPEC-RDP-PIPE first.
 //!
@@ -72,6 +71,8 @@
 //!    the last one (`doc-verified` \[3]). See [`Dp::write_end`].
 //! 8. Starting any command while `SyncFull` runs can hang the hardware
 //!    (`doc-verified` \[2]). Nothing models that.
+//! 9. The `load` module states how texels are stored in texture memory and
+//!    how the load commands write them.
 //!
 //! # Known unknowns
 //!
@@ -103,8 +104,10 @@
 
 pub mod command;
 pub mod dp;
+mod load;
 mod state;
 
 pub use command::Opcode;
 pub use dp::Dp;
+pub use load::TextureSource;
 pub use state::{Attributes, TILES, TMEM_BYTES, Tile, Tmem};

@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Each test pins rules of a module header against the documentation.
 
-use alloc::boxed::Box;
-use alloc::vec;
-
 use crate::board::Board;
 use crate::link::Link;
 use crate::map::{self, HardwareRegister, Interrupt, Region, Requests, WaitControl};
 use crate::pad::{Pad, button};
-use crate::pak::{Pak, PakError};
 use crate::timer::Timer;
 
 #[test]
@@ -308,27 +304,4 @@ fn the_signal_is_sampled_at_the_end_of_an_exchange() {
         link.write_auxiliary(settings | 0x80);
         assert!(!link.interrupt());
     }
-}
-
-#[test]
-fn pak_sizes_mirrors_and_header() {
-    let mut rom = vec![0_u8; 0x800].into_boxed_slice();
-    let header = 0x800 - 0x220;
-    rom[header..header + 4].copy_from_slice(b"TEST");
-    rom[header + 25..header + 32].copy_from_slice(b"ZZVABC\x07");
-    rom[0x7f0] = 0x42;
-    let mut pak = Pak::new(rom, 0x100).expect("sizes are powers of two");
-    let parsed = pak.header().expect("the image holds a header");
-    assert_eq!(&parsed.title[..4], b"TEST");
-    assert_eq!((&parsed.maker, &parsed.game), (b"ZZ", b"VABC"));
-    assert_eq!(parsed.version, 7);
-    // The reset address falls in the last mirror.
-    assert_eq!(pak.read_rom(map::decode(map::RESET_PC).1), 0x42);
-    pak.write_ram(0x305, 9);
-    assert_eq!(pak.read_ram(5), 9);
-
-    let odd: Box<[u8]> = vec![0; 0x801].into_boxed_slice();
-    assert_eq!(Pak::new(odd, 0).err(), Some(PakError::RomSize(0x801)));
-    let whole: Box<[u8]> = vec![0; 0x800].into_boxed_slice();
-    assert_eq!(Pak::new(whole, 3).err(), Some(PakError::RamSize(3)));
 }

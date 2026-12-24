@@ -89,6 +89,38 @@ fn full_ram_search_preserves_play_and_slot_bytes() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = machine(false);
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: WORK,
+        address: 0x10,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(WORK, 0x10, 1).unwrap();
+    assert!(session.armed());
+    run_field(&mut session);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn scans_each_writable_physical_space_without_mutation() {
     let mut session = machine(true);
     for space in [WORK, SOUND, VRAM, CRAM, VSRAM, SRAM] {

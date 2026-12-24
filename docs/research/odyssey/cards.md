@@ -32,7 +32,7 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | E.1 | The ball touches player 1: it moves right and player 1's ENGLISH sets its height | sheet | yes |
 | E.2 | The ball touches player 2: it moves left and player 2's ENGLISH sets its height | sheet | yes |
 | E.3 | RESET 1 does the same as E.1, and RESET 2 the same as E.2 | sheet | yes |
-| E.4 | A ball nobody returns runs off its side and waits there | value | yes; the spot parks at the end of the delay curve, inside the line (U-4242) |
+| E.4 | A ball nobody returns runs off its side and waits there | value | yes: it leaves the picture on both sides (U-4244) |
 | E.5 | The wall, if there is one, does not turn the ball | sheet | yes |
 
 ## Card by card
@@ -56,11 +56,11 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 | 6.3 | RESET 1 pulls player 2 to the bottom right; it then glides back to its knobs | sheet | yes |
 | 6.4 | RESET 2 pulls player 2 to the right only | sheet | yes |
 | 7.1 | Lit: player 1, player 2, ball, wall | sheet | yes |
-| 7.2 | The wall is short, about half the picture, and stands in the lower part | value | yes, with estimated values |
+| 7.2 | The wall is short, about half the picture, and stands in the lower part | value | yes: 9.2 ms from 120 kΩ |
 | 7.3 | When the ball touches the wall, the ball goes dark. A ball that passes above it does not | sheet | yes |
 | 7.4 | The ball's height follows ENGLISH as in 3.2 | value | yes |
 | 8.1 | Lit: player 1, player 2, ball, wall | sheet | yes |
-| 8.2 | The wall reaches from top to bottom and stands further left than on card 1 at the same CENTER | value | yes, with estimated values (U-4242) |
+| 8.2 | The wall reaches from top to bottom and stands further left than on card 1 at the same CENTER | value | yes; at the left end of CENTER the wall leaves the picture |
 | 8.3 | The ball touches the wall: it moves right | sheet | yes |
 | 8.4 | The ball touches either player: it moves left | sheet | yes |
 | 8.5 | RESET 1 sends the ball left, to the wall. RESET 2 sends it right | sheet | yes |
@@ -77,9 +77,5 @@ On the cards where the English flip-flop drives the ball (1, 3, 5, 7, 10):
 
 ## What the model still lacks
 
-One effect: pin 16 makes the wall about 6 % thinner on the cards that link
-it. The board carries the flag and does not use it, because the width of
-the wall itself is still estimated (U-4242).
-
-A RESET contact is modelled as a perfect short: the glide capacitors empty
-within one line.
+Nothing on this sheet. A RESET contact is modelled as a perfect short: the
+glide capacitors empty within one line.

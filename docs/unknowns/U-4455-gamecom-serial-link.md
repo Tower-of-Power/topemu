@@ -11,6 +11,6 @@ filed_from: "[Game.com research note](../research/gamecom/README.md)"
 
 - **Question** — Which UART settings do titles use, and how does the link cable connect two consoles?
 - **Why it matters** — Two machines can only be linked when the frame format, the rate and the crossed lines are known.
-- **What the references say** — MAME (commit `43299ee947b3`) does not emulate the serial port and lists it as unresolved. The research note found the uses of the port and no electrical description.
+- **What the references say** — Sharp's SM8521 data sheet (pp. 47 to 50) specifies the port of the chip: formats, flags, one interrupt, and a bit for each 32 matches of timer 0. MAME (commit `43299ee947b3`) does not emulate it. The research note found the uses of the port and no electrical description of the connector.
 - **How it could be settled** — The register writes that a title makes before it starts a link game, and a continuity test of an original cable.
-- **Current implementation choice** — Nothing is implemented. The port has no partner.
+- **Current implementation choice** — `top_sm8521::uart` implements the port to its two pins. Nothing is connected.

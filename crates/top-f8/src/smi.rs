@@ -40,7 +40,7 @@
 //! 4. Bit 7 of the vector is replaced by the source, as in the 3851: 0 for
 //!    the timer, 1 for the external input. \[1] §5.1.3.
 //! 5. Timer, control port and latches behave as in the 3851 (`psu` module
-//!    header, quirks 3 to 6).
+//!    header, quirks 3 to 8).
 //!
 //! # Known unknowns
 //!
@@ -58,7 +58,7 @@ use top_state::Pod;
 
 use crate::{
     backplane::{AddressRegisters, BusUse},
-    interrupt::{InterruptLogic, SOURCE_NONE},
+    interrupt::InterruptLogic,
     romc::Romc,
 };
 
@@ -129,10 +129,10 @@ impl Smi3853 {
         &mut self.state
     }
 
-    /// The device pulls INT REQ.
+    /// The device pulls INT REQ, given its PRI IN.
     #[must_use]
-    pub const fn int_req(&self) -> bool {
-        self.state.interrupt.int_req()
+    pub const fn int_req(&self, priority_in: bool) -> bool {
+        self.state.interrupt.int_req(priority_in)
     }
 
     /// What the device asks of the bus in a cycle with this ROMC state. For
@@ -152,14 +152,12 @@ impl Smi3853 {
         let [vector_high, vector_low] = self.state.vector.to_be_bytes();
         match self.state.address.bus_use(romc) {
             BusUse::Register { value, selected_by } => serves(selected_by).then_some(value),
-            BusUse::VectorLow => {
-                let source = interrupt.pending();
-                (pins.priority_in && source != SOURCE_NONE)
-                    .then(|| InterruptLogic::vector(self.state.vector, source).to_be_bytes()[1])
-            }
-            BusUse::VectorHigh => (interrupt.acknowledged != SOURCE_NONE).then(|| {
-                InterruptLogic::vector(self.state.vector, interrupt.acknowledged).to_be_bytes()[0]
-            }),
+            BusUse::VectorLow => interrupt
+                .int_req(pins.priority_in)
+                .then(|| interrupt.vector(self.state.vector).to_be_bytes()[1]),
+            BusUse::VectorHigh => interrupt
+                .int_req(pins.priority_in)
+                .then(|| interrupt.vector(self.state.vector).to_be_bytes()[0]),
             BusUse::PortRead => match self.state.bus_latch {
                 PORT_VECTOR_HIGH => Some(vector_high),
                 PORT_VECTOR_LOW => Some(vector_low),
@@ -176,21 +174,19 @@ impl Smi3853 {
     pub fn commit(&mut self, romc: Romc, phi: u8, data: u8, pins: SmiPins) {
         let port = self.state.bus_latch;
         let [vector_high, vector_low] = self.state.vector.to_be_bytes();
-        self.state.interrupt.run_timer(phi);
+        self.state
+            .interrupt
+            .end_cycle(romc, phi, pins.ext_int, pins.priority_in);
         self.state.address.commit(romc, data);
-        match romc {
-            Romc::PortWrite => match port {
+        if matches!(romc, Romc::PortWrite) {
+            match port {
                 PORT_VECTOR_HIGH => self.state.vector = u16::from_be_bytes([data, vector_low]),
                 PORT_VECTOR_LOW => self.state.vector = u16::from_be_bytes([vector_high, data]),
                 PORT_CONTROL => self.state.interrupt.write_control(data),
                 PORT_TIMER => self.state.interrupt.load_timer(data),
                 _ => {}
-            },
-            Romc::InterruptVectorLow => self.state.interrupt.begin_acknowledge(pins.priority_in),
-            Romc::InterruptVectorHigh => self.state.interrupt.end_acknowledge(),
-            _ => {}
+            }
         }
         self.state.bus_latch = data;
-        self.state.interrupt.sample_external(pins.ext_int);
     }
 }

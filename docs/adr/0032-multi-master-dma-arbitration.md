@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0032 — Multi-master DMA arbitration
 
-- Status: proposed
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
 
@@ -66,3 +66,22 @@ policy for all channels would incorrectly block XBUS during an ARM swap.
 Both conventions remain local to those families. Deriving the count and
 IDs from one declaration avoids updating a separate last slot or listing
 the same masters again in an array.
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The record names no gate issue; the helpers it
+defines are on `main` in `crates/top-bus/src/arbitration.rs` and in
+`register_masters!`. The numbers and names this record reserves were
+compared with `main` at `c7d4a85c1`. The design was not read again line by
+line. The notes say where the text and the code differ today; in each of
+them the code and the lock file are the later word, and none changes the
+decision.
+
+1. In use today: the 3DO uses every helper and is the only user of
+   `SharedBus`. The PC Engine and the Jaguar use the channel descriptors and
+   `register_masters!`. The GBA and the PC-FX use `register_masters!`. The
+   accepted records ADR-0034 and ADR-0035 cite this one.
+2. The 3DO list now has seven masters, as the text foresaw. "Retains the
+   existing policy and wire layout" described that first migration only.
+3. Where the text says `schema.lock`, the lock files are now one per family
+   under `schemas/`.

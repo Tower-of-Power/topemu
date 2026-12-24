@@ -4,6 +4,8 @@
 
 use top_state::pod_struct;
 
+use crate::command::{MAX_WORDS, Opcode};
+
 /// `DP_STATUS` bits as read.
 pub mod status {
     /// Commands are read from the signal processor's data memory.
@@ -74,7 +76,73 @@ const fn apply(current: u32, value: u32, clear: u32, set: u32, flag: u32) -> u32
     }
 }
 
+/// Where commands come from: main memory, or the signal processor's data
+/// memory when `data` is set.
+pub trait CommandSource {
+    /// The 64-bit word at a multiple of 8. Data memory repeats every 4 KiB.
+    fn word(&mut self, data: bool, address: u32) -> u64;
+}
+
+/// The command that is being fetched. A command may be cut anywhere by the
+/// end of a transfer; the rest then comes with the next one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CommandBuffer {
+    pub words: [u64; MAX_WORDS],
+    pub count: u8,
+}
+
+impl CommandBuffer {
+    /// Fetches words until a command is complete, and returns it with its
+    /// opcode. Returns `None` when the interface has no more words to give.
+    pub fn next(
+        &mut self,
+        dp: &mut Dp,
+        source: &mut impl CommandSource,
+    ) -> Option<(Opcode, &[u64])> {
+        while let Some(address) = dp.next_fetch() {
+            let data = dp.status & status::XBUS != 0;
+            self.words[usize::from(self.count)] = source.word(data, address);
+            dp.fetched();
+            self.count += 1;
+            let opcode = Opcode::decode(self.words[0]);
+            let length = opcode.words();
+            if usize::from(self.count) == length {
+                self.count = 0;
+                return Some((opcode, &self.words[..length]));
+            }
+        }
+        None
+    }
+}
+
 impl Dp {
+    /// Reads a register by its index: the offset from `0x0410_0000` divided
+    /// by four. The registers repeat every 32 bytes.
+    #[must_use]
+    pub const fn read(&self, index: u32) -> u32 {
+        match index & 7 {
+            0 => self.start,
+            1 => self.end,
+            2 => self.current,
+            3 => self.status,
+            4 => self.clock & COUNTER_MASK,
+            5 => self.command_busy & COUNTER_MASK,
+            6 => self.pipe_busy & COUNTER_MASK,
+            _ => self.tmem_busy & COUNTER_MASK,
+        }
+    }
+
+    /// Writes a register by its index. The current address and the counters
+    /// are read only.
+    pub fn write(&mut self, index: u32, value: u32) {
+        match index & 7 {
+            0 => self.write_start(value),
+            1 => self.write_end(value),
+            3 => self.write_status(value),
+            _ => {}
+        }
+    }
+
     /// A write to `DP_START`: the address waits for a write to `DP_END`. A
     /// further write replaces it.
     pub const fn write_start(&mut self, value: u32) {
@@ -184,3 +252,4 @@ pod_struct!(Dp {
     1 => start: u32, 2 => end: u32, 3 => current: u32, 4 => status: u32, 5 => clock: u32,
     6 => limit: u32, 7 => command_busy: u32, 8 => pipe_busy: u32, 9 => tmem_busy: u32,
 });
+pod_struct!(CommandBuffer { 1 => words: [u64; MAX_WORDS], 2 => count: u8 });

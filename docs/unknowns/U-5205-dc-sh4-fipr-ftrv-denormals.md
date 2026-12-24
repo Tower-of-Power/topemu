@@ -13,4 +13,4 @@ filed_from: "[hardware research](../research/dc/README.md)"
 - **Why it matters** — Vertex positions come out of these instructions; a different last bit can change which tile a vertex falls in.
 - **What the references say** — The software manual gives the operation as a formula, an error bound for the vector instructions, and the denormal rules in outline.
 - **How it could be settled** — The single-step test vectors recorded from hardware; a probe program on a console.
-- **Current implementation choice** — None. `top-sh7750` decodes the instructions and implements no FPU arithmetic yet.
+- **Current implementation choice** — FIPR and FTRV are not implemented. For the scalar instructions (`crates/top-sh7750/src/fpu.rs`): with DN clear a denormalised operand raises the FPU error, except in FCMP and FTRC; with DN set it counts as a signed zero, and a denormalised result becomes a signed zero that reports underflow and inexact. Tininess is detected on the rounded result.

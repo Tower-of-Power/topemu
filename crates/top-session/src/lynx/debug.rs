@@ -1287,8 +1287,10 @@ impl Probe for LynxSession {
         )
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debugger_armed()
+        self.debugger_armed() || self.memory_tools.has_freezes()
     }
 
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {

@@ -3,6 +3,8 @@
 
 use top_psx::clock::{self, Board, ConsoleProfile, ConsoleRegion, GpuGeneration};
 use top_psx::dma::{self, Device, Dma, Plan};
+use top_psx::expansion::{self, Expansion2, ParallelPort};
+use top_psx::firmware::{self, FIRMWARE, FirmwareError};
 use top_psx::memctl::{AccessTime, CommonDelay, DelaySize};
 use top_psx::sio0::{self, ControllerPort};
 use top_psx::sio1::SerialPort;
@@ -332,6 +334,41 @@ fn dma_lists() {
 }
 
 #[test]
+fn dma_ordering_table() {
+    // Four entries that end at word 1.
+    let mut memory = [0u32; 6];
+    let mut dma = dma_enabled();
+    let base = 0x60;
+    assert_eq!(Device::OrderingTable.index(), 6);
+    dma.write(base, 4 * 4);
+    dma.write(base + 4, 4);
+    dma.write(base + 8, 0x1100_0002);
+    assert!(dma.runnable(Device::OrderingTable, false));
+    let Plan::OrderingTable { words } = dma.begin(Device::OrderingTable) else {
+        panic!("channel 6 clears a table");
+    };
+    let mut address = dma.channel(Device::OrderingTable).madr();
+    for left in (0..words).rev() {
+        memory[address as usize / 4] = dma::ordering_table_word(address, left == 0);
+        address = address.wrapping_sub(4);
+    }
+    dma.complete(Device::OrderingTable);
+    assert_eq!(memory, [0, dma::LIST_END, 4, 8, 12, 0]);
+    assert!(!dma.channel(Device::OrderingTable).busy());
+}
+
+/// The document gives clocks per 0x100 words.
+#[test]
+fn dma_word_times() {
+    let clocks = |device| dma::transfer_clocks(device, 0x100, dma::CD_WORD_CLOCKS_FIRMWARE);
+    let expected = [0x110, 0x110, 0x110, 0x1800, 0x420, 0x1400, 0x110];
+    assert_eq!(Device::ALL.map(clocks), expected);
+    let usual = dma::transfer_clocks(Device::Cdrom, 0x100, dma::CD_WORD_CLOCKS_USUAL);
+    assert_eq!(usual, 0x2800);
+    assert!(dma::list_header_clocks(0) < dma::list_header_clocks(1));
+}
+
+#[test]
 fn dma_priority() {
     let every = [true; dma::CHANNELS];
     let mut dma = dma_enabled();
@@ -619,7 +656,154 @@ fn port_registers_and_bit_rate() {
     assert_eq!(copy, port);
 }
 
+#[test]
+fn port_bit_timer() {
+    let timer = |port: &ControllerPort| port.read_status() >> 11;
+    let mut port = ControllerPort::new();
+    port.write_baud(sio0::USUAL_BAUD);
+    assert_eq!(timer(&port), 0x44);
+    assert!(!port.step(0x43));
+    assert_eq!(timer(&port), 1);
+    assert!(!port.step(1));
+    assert_eq!(timer(&port), 0x44);
+    // Many periods at once give the same as single clocks.
+    let mut single = port;
+    assert!(!port.step(1000));
+    for _ in 0..1000 {
+        assert!(!single.step(1));
+    }
+    assert_eq!(port, single);
+    // The highest value fills 21 bits.
+    port.write_mode(3);
+    port.write_baud(0xffff);
+    assert_eq!(timer(&port), 0x1f_ffe0);
+}
+
+#[test]
+fn port_byte_time() {
+    let mut port = ControllerPort::new();
+    port.write_baud(sio0::USUAL_BAUD);
+    port.write_control(sio0::control::TRANSMIT | sio0::control::SELECT);
+    assert_eq!(port.wait(), None);
+    port.write_data(1);
+    assert_eq!(port.start(), Some(1));
+    assert_eq!(port.wait(), Some(8 * 136));
+    assert!(!port.step(8 * 136 - 1));
+    assert!(port.step(1));
+    port.finish(0x41);
+    assert_eq!(port.wait(), None);
+    assert_eq!(port.read_data(), 0x41);
+}
+
+// Expansion regions and firmware.
+
+#[test]
+fn parallel_port() {
+    let empty = ParallelPort::default();
+    assert_eq!((empty.read(0), empty.read(0x7f_ffff)), (0xff, 0xff));
+    let mut rom = vec![0u8; 0x80_0000];
+    rom[0] = 1;
+    rom[0x7f_ffff] = 2;
+    let port = ParallelPort::with_rom(&rom).expect("the largest size");
+    assert_eq!((port.read(0), port.read(0x7f_ffff)), (1, 2));
+    // A small ROM repeats.
+    let port = ParallelPort::with_rom(&[5, 6]).expect("a power of two");
+    assert_eq!((port.read(0x7f_fffe), port.read(0x7f_ffff)), (5, 6));
+    assert_eq!(ParallelPort::with_rom(&[]), None);
+    assert_eq!(ParallelPort::with_rom(&[0; 3]), None);
+    assert_eq!(ParallelPort::with_rom(&vec![0; 0x100_0000]), None);
+}
+
+#[test]
+fn boot_status_and_debug_serial_chip() {
+    let mut bare = Expansion2::default();
+    assert_eq!(bare.write(expansion::BOOT_STATUS, 7), None);
+    assert_eq!(bare.boot_status(), 7);
+    assert_eq!(bare.write(expansion::SERIAL_DATA, b'a'), None);
+    assert_eq!(bare.read(expansion::SERIAL_STATUS), 0);
+    let mut chip = Expansion2::new(true);
+    assert_eq!(chip.read(expansion::SERIAL_STATUS), 0x0c);
+    assert_eq!(chip.write(expansion::SERIAL_DATA, b'a'), Some(b'a'));
+}
+
+#[test]
+fn firmware_images() {
+    const LEN: usize = 0x8_0000;
+    for (index, firmware) in FIRMWARE.iter().enumerate() {
+        assert_eq!(firmware::identify(LEN, firmware.sha1), Ok(firmware));
+        assert!(
+            FIRMWARE[..index]
+                .iter()
+                .all(|other| other.sha1 != firmware.sha1)
+        );
+        // Every model has a profile, and the region agrees except for the
+        // models of Asia, which carry the North American image.
+        for &model in firmware.models {
+            let region = ConsoleProfile::for_model(model).expect("a console").region;
+            let asia =
+                region == ConsoleRegion::Asia && firmware.region == ConsoleRegion::NorthAmerica;
+            assert!(asia || region == firmware.region, "{model}");
+        }
+    }
+    let mut unknown = FIRMWARE[0].sha1;
+    unknown[19] ^= 1;
+    let error = firmware::identify(LEN, unknown).unwrap_err();
+    assert_eq!(error, FirmwareError::Unknown(unknown));
+    let text = error.to_string();
+    assert!(
+        text.ends_with(" 343883a7b555646da8cee54aadd2795b6e7dd071"),
+        "{text}"
+    );
+    let error = firmware::identify(LEN * 2, FIRMWARE[0].sha1).unwrap_err();
+    assert_eq!(error, FirmwareError::Size(LEN * 2));
+}
+
 // Clocks and console models.
+
+#[test]
+fn model_numbers() {
+    let of = |number| ConsoleProfile::for_model(number).expect("a console");
+    assert_eq!(
+        of(1000),
+        ConsoleProfile::new(Board::Pu7, ConsoleRegion::Japan)
+    );
+    assert_eq!(
+        of(5501),
+        ConsoleProfile::new(Board::Pu18, ConsoleRegion::NorthAmerica)
+    );
+    assert_eq!(
+        of(5552),
+        ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe)
+    );
+    assert_eq!(
+        of(7503),
+        ConsoleProfile::new(Board::Pu22, ConsoleRegion::Asia)
+    );
+    assert_eq!(
+        of(102),
+        ConsoleProfile::new(Board::Pm41, ConsoleRegion::Europe)
+    );
+    // The Video CD model and a number nobody sold.
+    assert_eq!(ConsoleProfile::for_model(5903), None);
+    assert_eq!(ConsoleProfile::for_model(0), None);
+}
+
+#[test]
+fn clock_ratios_are_in_lowest_terms() {
+    fn divisor(a: u32, b: u32) -> u32 {
+        if b == 0 { a } else { divisor(b, a % b) }
+    }
+    for ratio in [clock::VIDEO_NTSC, clock::VIDEO_PAL, clock::VIDEO_PSONE_PAL] {
+        assert_eq!(divisor(ratio.num, ratio.den), 1);
+        // One period of the ratio is exact.
+        assert_eq!(ratio.scale(u64::from(ratio.den)), u64::from(ratio.num));
+    }
+    // 15 times 315/88 MHz over 33.8688 MHz, cross-multiplied.
+    assert_eq!(
+        15 * 315_000_000 * u64::from(clock::VIDEO_NTSC.den),
+        88 * u64::from(clock::SYSTEM_CLOCK_HZ) * u64::from(clock::VIDEO_NTSC.num)
+    );
+}
 
 #[test]
 fn console_profiles() {

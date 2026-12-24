@@ -896,6 +896,10 @@ impl NgpDebugSession {
         self.edit.freezes.clone()
     }
 
+    pub(super) fn has_freezes_impl(&self) -> bool {
+        !self.edit.freezes.is_empty()
+    }
+
     pub(super) fn clear_freezes_impl(&mut self) {
         self.edit.freezes.clear();
     }

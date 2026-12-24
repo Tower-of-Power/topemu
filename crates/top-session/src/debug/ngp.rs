@@ -1224,8 +1224,10 @@ impl Probe for NgpDebugSession {
         Ok(())
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.armed_rules()
+        self.armed_rules() || self.has_freezes_impl()
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

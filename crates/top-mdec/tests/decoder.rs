@@ -3,9 +3,8 @@
 //! cites.
 
 use top_mdec::{
-    Command, Depth, END_OF_BLOCK, Mdec, SCALE_STANDARD, STATUS_RESET, Snapshot, ZAGZIG, ZIGZAG,
-    colour_block, decode_block, inverse_transform, mono_block, pack_colour15, pack_colour24,
-    pack_mono4, pack_mono8,
+    BLOCK_CLOCKS, Command, Depth, END_OF_BLOCK, Mdec, SCALE_STANDARD, STATUS_RESET, Snapshot,
+    ZAGZIG, ZIGZAG, inverse_transform,
 };
 use top_state::{Pod, Put};
 
@@ -59,7 +58,11 @@ fn status_after_reset_and_commands() {
     mdec.write_control(0x8000_0000);
     assert_eq!(mdec.read_status(), STATUS_RESET);
     mdec.write_control(0x4000_0000);
-    assert_eq!(mdec.read_status(), STATUS_RESET | (1 << 28));
+    // The data-in request needs an open command.
+    assert_eq!(mdec.read_status(), STATUS_RESET);
+    mdec.write_data(0x3800_0010);
+    assert_ne!(mdec.read_status() & (1 << 28), 0);
+    assert!(mdec.input_request());
 }
 
 #[test]
@@ -126,57 +129,15 @@ fn word(high: u16, value: i16) -> u16 {
 }
 
 #[test]
-fn run_length_blocks() {
-    let mut table = [2u8; 64];
-    table[3] = 16;
-    let input = [
-        END_OF_BLOCK,
-        word(4, 100),
-        // Scan position 1: (-3 * 2 * 4 + 4) / 8 = -2.
-        word(0, -3),
-        // Two later, position 3: (5 * 16 * 4 + 4) / 8 = 40.
-        word(1, 5),
-        END_OF_BLOCK,
-        word(1, 1),
-    ];
-    let (block, used) = decode_block(&input, &table).expect("a whole block");
-    assert_eq!(used, 5, "the next block is not touched");
-    let mut expected = [0i16; 64];
-    expected[0] = 200;
-    expected[1] = -2;
-    expected[16] = 40;
-    assert_eq!(block, expected);
-    // An unfinished block waits for more data.
-    assert_eq!(decode_block(&input[..4], &table), None);
-    assert_eq!(decode_block(&[END_OF_BLOCK; 3], &table), None);
-}
-
-#[test]
-fn run_length_limits_and_scale_zero() {
-    let table = [255u8; 64];
-    let input = [word(63, 511), word(0, -512), END_OF_BLOCK];
-    let (block, _) = decode_block(&input, &table).expect("a whole block");
-    assert_eq!(block[..2], [1023, -1024]);
-    // Scale zero: doubled values in arrival order.
-    let input = [word(0, 100), word(1, -7), END_OF_BLOCK];
-    let (block, _) = decode_block(&input, &table).expect("a whole block");
-    assert_eq!(block[..4], [200, 0, -14, 0]);
-    // A block that fills every position ends without the end word.
-    let input: Vec<u16> = core::iter::repeat_n(word(1, 1), 40).collect();
-    let (_, used) = decode_block(&input, &table).expect("a whole block");
-    assert_eq!(used, 33);
-}
-
-#[test]
 fn transform_of_simple_blocks() {
     let mut block = [0i16; 64];
     assert_eq!(inverse_transform(&block, &SCALE_STANDARD), [0; 64]);
     // A DC term is spread evenly, one eighth of its value.
-    block[0] = 800;
+    block[0] = 800 * 16;
     assert_eq!(inverse_transform(&block, &SCALE_STANDARD), [100; 64]);
     // Coefficient 1 varies along a row, odd around the middle.
     block[0] = 0;
-    block[1] = 400;
+    block[1] = 400 * 16;
     let out = inverse_transform(&block, &SCALE_STANDARD);
     for row in out.chunks(8) {
         assert_eq!(row, &out[..8], "equal rows");
@@ -185,45 +146,127 @@ fn transform_of_simple_blocks() {
     }
 }
 
+/// A decoder with the standard scale table and flat quantisation.
+fn ready() -> Mdec {
+    let mut mdec = Mdec::new();
+    mdec.write_data(0x4000_0001);
+    for _ in 0..32 {
+        mdec.write_data(0x0202_0202);
+    }
+    mdec.write_data(0x6000_0000);
+    for pair in SCALE_STANDARD.chunks(2) {
+        let [a, b] = pair[0].to_le_bytes();
+        let [c, d] = pair[1].to_le_bytes();
+        mdec.write_data(u32::from_le_bytes([a, b, c, d]));
+    }
+    mdec
+}
+
+/// A block of one DC value and the end word, as one input word.
+fn flat(value: i16) -> u32 {
+    u32::from(word(1, value)) | (u32::from(END_OF_BLOCK) << 16)
+}
+
+const EMPTY: u32 = 1 << 31;
+const BUSY: u32 = 1 << 29;
+
 #[test]
-fn colours() {
-    let zero = [0i16; 64];
-    let grey = colour_block(&zero, &zero, &[16; 64], 0, false);
-    assert_eq!(grey, [[0x90; 3]; 64]);
-    // Red difference 50: +70.1 red, -35.7 green.
-    let red = colour_block(&[50; 64], &zero, &zero, 0, true);
-    assert_eq!(red[0].map(|c| i8::from_ne_bytes([c])), [70, -35, 0]);
-    let blue = colour_block(&zero, &[50; 64], &zero, 0, true);
-    assert_eq!(blue[0].map(|c| i8::from_ne_bytes([c])), [0, -17, 88]);
-    let bright = colour_block(&zero, &zero, &[900; 64], 0, false);
-    assert_eq!(bright[0], [0xff; 3]);
+fn monochrome_blocks_take_time() {
+    let mut mdec = ready();
+    // Two blocks at 8 bits, unsigned, and a word of padding.
+    mdec.write_data(0x2800_0003);
+    mdec.write_data(flat(100));
+    assert_eq!(mdec.wait(), Some(BLOCK_CLOCKS));
+    // Words wait in the input queue while the block is in work.
+    mdec.write_data(flat(-100));
+    mdec.write_data(u32::from(END_OF_BLOCK) * 0x1_0001);
+    assert_eq!(mdec.read_status() & 0xffff, 1);
+    mdec.step(BLOCK_CLOCKS - 1);
+    assert_ne!(mdec.read_status() & EMPTY, 0);
+    mdec.step(1);
+    assert_eq!(mdec.read_status() & EMPTY, 0);
+    // Monochrome shows block 4.
+    assert_eq!((mdec.read_status() >> 16) & 7, 4);
+    mdec.step(BLOCK_CLOCKS);
+    assert_eq!(mdec.read_status() & (BUSY | 0xffff), NONE_LEFT);
+    // 100 times 2, one eighth of it, is 25.
+    let words: Vec<u32> = (0..32).map(|_| mdec.read_data()).collect();
+    assert_eq!(words[..16], [0x9999_9999; 16]);
+    assert_eq!(words[16..], [0x6767_6767; 16]);
+    assert_ne!(mdec.read_status() & EMPTY, 0);
+    assert_eq!(mdec.read_data(), 0);
 }
 
 #[test]
-fn chroma_is_doubled_and_split_in_quadrants() {
-    let zero = [0i16; 64];
-    let mut blue = [0i16; 64];
-    // Chroma column 4, row 0 covers the top left of the second luma block.
-    blue[4] = 50;
-    let pixels = colour_block(&zero, &blue, &zero, 1, true);
-    let lit: Vec<usize> = (0..64).filter(|&i| pixels[i][2] != 0).collect();
-    assert_eq!(lit, [0, 1, 8, 9]);
-    blue = zero;
-    blue[4 * 8 + 3] = 50;
-    let pixels = colour_block(&zero, &blue, &zero, 2, true);
-    let lit: Vec<usize> = (0..64).filter(|&i| pixels[i][2] != 0).collect();
-    assert_eq!(lit, [6, 7, 14, 15]);
+fn a_block_ends_by_count_and_skips_padding() {
+    let mut mdec = ready();
+    mdec.write_data(0x2800_0011);
+    mdec.write_data(u32::from(END_OF_BLOCK) | (u32::from(word(1, 0)) << 16));
+    for _ in 0..15 {
+        mdec.write_data(u32::from(word(1, 0)) * 0x1_0001);
+    }
+    // 1 + 30 * 2 positions: one value short.
+    assert_eq!(mdec.wait(), None);
+    mdec.write_data(u32::from(word(1, 0)) * 0x1_0001);
+    assert_eq!(mdec.wait(), Some(BLOCK_CLOCKS));
 }
 
 #[test]
-fn monochrome_limits() {
-    let mut luma = [0i16; 64];
-    luma[..6].copy_from_slice(&[0, 200, -200, 256, 511, -1]);
-    // 256 and 511 wrap in the nine-bit field.
-    let signed = mono_block(&luma, true);
-    assert_eq!(signed[..6], [0, 0x7f, 0x80, 0x80, 0xff, 0xff]);
-    let unsigned = mono_block(&luma, false);
-    assert_eq!(unsigned[..6], [0x80, 0xff, 0, 0, 0x7f, 0x7f]);
+fn colour_macroblock_through_both_requests() {
+    let mut mdec = ready();
+    mdec.write_control(0x6000_0000);
+    // 15 bits with the top bit set.
+    mdec.write_data(0x3a00_0006);
+    assert!(mdec.input_request());
+    for value in [0, 0, 0, 100, -100, 0] {
+        mdec.write_data(flat(value));
+    }
+    assert_eq!((mdec.read_status() >> 16) & 7, 5);
+    assert!(!mdec.output_request());
+    mdec.step(3 * BLOCK_CLOCKS);
+    assert!(mdec.output_request());
+    assert_eq!((mdec.read_status() >> 27) & 1, 1);
+    // The second luma block waits for room.
+    mdec.step(10 * BLOCK_CLOCKS);
+    let mut picture = [0u32; 128];
+    for block in 0..4 {
+        assert!(mdec.output_request(), "block {block}");
+        for word in 0..32 {
+            let (value, offset) = mdec.dma_read();
+            let place = block * 32 + word + offset;
+            picture[usize::try_from(place).unwrap()] = value;
+        }
+        mdec.step(BLOCK_CLOCKS);
+    }
+    assert_eq!(mdec.read_status() & BUSY, 0);
+    // Rows of 16 pixels: grey, then 25 above it; below, 25 less and grey.
+    let grey = 0xc210_c210;
+    let [bright, dark] = [19u32, 13].map(|level| (0x8000 | (level * 0x421)) * 0x1_0001);
+    for (index, row) in picture.chunks(8).enumerate() {
+        let (left, right) = if index < 8 {
+            (grey, bright)
+        } else {
+            (dark, grey)
+        };
+        assert_eq!(row[..4], [left; 4], "row {index}");
+        assert_eq!(row[4..], [right; 4], "row {index}");
+    }
+}
+
+#[test]
+fn a_new_command_and_a_reset_drop_the_output() {
+    let mut mdec = ready();
+    mdec.write_data(0x2800_0001);
+    mdec.write_data(flat(100));
+    mdec.step(BLOCK_CLOCKS);
+    assert_eq!(mdec.read_status() & EMPTY, 0);
+    mdec.write_data(0x2800_0001);
+    assert_ne!(mdec.read_status() & EMPTY, 0);
+    mdec.write_data(flat(100));
+    mdec.write_control(1 << 31);
+    assert_eq!(mdec.read_status(), STATUS_RESET);
+    assert_eq!(mdec.wait(), None);
+    assert_eq!(mdec.scale_table(), &SCALE_STANDARD);
 }
 
 struct Bytes(Vec<u8>);
@@ -236,9 +279,11 @@ impl Put for Bytes {
 
 #[test]
 fn state_round_trip() {
-    let mut mdec = Mdec::new();
-    mdec.write_data(0x4000_0001);
-    mdec.write_data(0x0403_0201);
+    let mut mdec = ready();
+    mdec.write_data(0x2800_0002);
+    mdec.write_data(flat(100));
+    mdec.write_data(flat(50));
+    mdec.step(BLOCK_CLOCKS + 5);
     let mut bytes = Bytes(Vec::new());
     mdec.snapshot().put(&mut bytes);
     let mut snapshot = Snapshot::default();
@@ -251,33 +296,4 @@ fn state_round_trip() {
     bytes.0[0] ^= 0x80;
     snapshot.get(&mut bytes.0.as_slice()).expect("same layout");
     assert!(copy.restore(snapshot).is_err());
-}
-
-#[test]
-fn packed_monochrome() {
-    let mut pixels = [0u8; 64];
-    pixels[..8].copy_from_slice(&[0x1f, 0x2f, 0x3f, 0x4f, 0x5f, 0x6f, 0x7f, 0x8f]);
-    pixels[63] = 0xa5;
-    let four = pack_mono4(&pixels);
-    assert_eq!((four[0], four[7]), (0x8765_4321, 0xa000_0000));
-    let eight = pack_mono8(&pixels);
-    assert_eq!(eight[..2], [0x4f3f_2f1f, 0x8f7f_6f5f]);
-    assert_eq!(eight[15], 0xa500_0000);
-}
-
-#[test]
-fn packed_colour() {
-    let mut pixels = [[0u8; 3]; 64];
-    pixels[0] = [0x11, 0x22, 0x33];
-    pixels[1] = [0xff, 0x08, 0x07];
-    pixels[63] = [0x01, 0x02, 0xf8];
-    let deep = pack_colour24(&pixels);
-    assert_eq!(deep[..2], [0xff33_2211, 0x0000_0708]);
-    assert_eq!(deep[47], 0xf802_0100);
-    // 0x11 >> 3 = 2, 0x22 >> 3 = 4, 0x33 >> 3 = 6; the low bits drop.
-    let clear = pack_colour15(&pixels, false);
-    assert_eq!(clear[0], 0x003f_1882);
-    assert_eq!(clear[31], 0x7c00_0000);
-    let set = pack_colour15(&pixels, true);
-    assert_eq!((set[0], set[1]), (0x803f_9882, 0x8000_8000));
 }

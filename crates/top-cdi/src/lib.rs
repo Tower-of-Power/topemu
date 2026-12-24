@@ -22,7 +22,7 @@
 //! | `0x300000–0x303FFF` | CDIC: sector buffers, then registers from `0x303C00` | write-up \[5], single source |
 //! | `0x310000–0x310007` | SLAVE: four byte channels at the odd addresses | write-up \[6], single source |
 //! | `0x320000–0x323FFF` | battery RAM and clock: one byte per word, even addresses | reference \[7], single source ([U-4671]) |
-//! | `0x400000–0x4FFBFF` | system ROM select; the size per model is [U-4672] | official decode \[1] |
+//! | `0x400000–0x4FFBFF` | system ROM select; known images are 512 KB, mirroring is [U-4672] | official decode \[1] |
 //! | `0x4FFC00–0x4FFFDF` | system I/O, not acknowledged by the MCD212 | official \[1] |
 //! | `0x4FFFE0–0x4FFFFF` | MCD212 registers | official \[1] |
 //! | bits 31–30 = `10`, supervisor | SCC68070 on-chip peripherals | official \[2] |
@@ -47,7 +47,8 @@
 //!    [`pointing`]; the SLAVE receives them, not the processor's UART.
 //!    Write-up \[6].
 //! 5. **Sectors.** The Mode 2 sector layout and the subheader are in
-//!    [`sector`]; reading and checking sectors is the disc reader's work.
+//!    [`sector`], the disc label, path table and directories in [`label`];
+//!    reading and checking sectors is the disc reader's work.
 //! 6. **SLAVE.** The channels and messages of the control microcontroller
 //!    are in [`slave`], which answers them as the reference does.
 //!
@@ -57,7 +58,8 @@
 //! - [U-4670]: crystal value per board and region.
 //! - [U-4671]: second source for the battery RAM address; part per model,
 //!   initial contents.
-//! - [U-4672]: system ROM size and layout per model.
+//! - [U-4672]: system ROM mirroring; board of some models. The known images
+//!   are in [`firmware`].
 //!
 //! The cartridge has reserved numbers in `docs/research/cdi/README.md`;
 //! their files arrive with its module.
@@ -89,10 +91,14 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+pub mod firmware;
+pub mod label;
 pub mod pointing;
 pub mod sector;
 pub mod slave;
 pub mod timing;
 
+#[cfg(test)]
+mod disc_tests;
 #[cfg(test)]
 mod tests;

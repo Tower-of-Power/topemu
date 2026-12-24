@@ -14,7 +14,8 @@
 //!
 //! 1. **Order of the checks** follows the priorities of
 //!    [`crate::exception`]: instruction address error, fetch fault, illegal
-//!    instruction, FPU disable, then the faults of the data access.
+//!    instruction, FPU disable, then the faults of the data access or the
+//!    FPU exception.
 //! 2. **Instruction address error.** An odd PC, or a PC from `0x80000000` up
 //!    in user mode. TEA takes the address.
 //! 3. **Delay slots.** The branch reads its target and condition, and writes
@@ -42,7 +43,8 @@
 //! - PTEH.VPN, which address errors and TLB faults also write, belongs to
 //!   the MMU and is not modelled here.
 //! - Cycle counts: [`crate::decode::Entry::issue`] is not filled yet.
-//! - FPU arithmetic is not implemented; [`Event::Unimplemented`] reports it.
+//! - FIPR, FTRV, FSCA and FSRRA are not implemented;
+//!   [`Event::Unimplemented`] reports them.
 //!
 //! # References
 //!
@@ -53,6 +55,7 @@ use top_state::pod_struct;
 use crate::bus::{Bus, Fault};
 use crate::decode::{self, Op, flag};
 use crate::exception::{self, Exception, Outcome};
+use crate::fpu::{FpuTrap, execute_fpu};
 use crate::isa::execute_register;
 use crate::mem::execute_memory;
 use crate::regs::{Registers, sr};
@@ -116,6 +119,12 @@ enum Stop {
 impl From<Fault> for Stop {
     fn from(fault: Fault) -> Self {
         Self::Raise(fault.exception, Some(fault.address))
+    }
+}
+
+impl From<FpuTrap> for Stop {
+    fn from(FpuTrap: FpuTrap) -> Self {
+        Self::Raise(Exception::FpuException, None)
     }
 }
 
@@ -325,6 +334,7 @@ impl Cpu {
             op => {
                 if execute_register(&mut self.regs, op, word)
                     || execute_memory(&mut self.regs, bus, op, word, pc)?
+                    || execute_fpu(&mut self.regs, op, word)?
                 {
                     Ok(Next::Follow)
                 } else {

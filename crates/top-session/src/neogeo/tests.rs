@@ -479,6 +479,48 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    // "Work RAM" in the list of debugger spaces.
+    const WORK_RAM: top_host_api::AddressSpace = top_host_api::AddressSpace(2);
+    let mut session = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
+    assert!(!session.probe().unwrap().armed());
+    let request = MemorySearchRequest {
+        space: WORK_RAM,
+        address: 0x1000,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session
+        .probe()
+        .unwrap()
+        .memory_search_start(request)
+        .unwrap();
+    assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+    assert!(!session.probe().unwrap().armed());
+
+    let id = session
+        .probe()
+        .unwrap()
+        .add_freeze(WORK_RAM, 0x1000, 1)
+        .unwrap();
+    assert!(session.probe().unwrap().armed());
+    run_one_field(&mut session);
+    assert!(session.probe().unwrap().armed());
+    session.probe().unwrap().remove_freeze(id).unwrap();
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
 fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
     let mut mvs = boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default);
     assert_eq!(run_one_field(&mut mvs).0, RunOutcome::FrameDone);

@@ -3,8 +3,8 @@
 //! vector unit.
 //!
 //! One call of [`Core::step`] executes one instruction with its
-//! architectural effect. It models no time: pipeline stalls and dual issue
-//! are U-5122. Rules marked (S) are `hardware-verified` \[2].
+//! architectural effect. [`Core::step_timed`] also counts its clocks (module
+//! `timing`). Rules marked (S) are `hardware-verified` \[2].
 //!
 //! - The program counter has 12 bits and wraps, for the next instruction,
 //!   for branch targets and for return addresses (S, `wrap_around.rs`,
@@ -24,7 +24,7 @@
 use top_state::pod_struct;
 
 use crate::transfer::{self, Memory};
-use crate::{Op, PC_MASK, Registers, VectorUnit, decode, execute_vector, move_element};
+use crate::{Op, PC_MASK, Registers, Timing, VectorUnit, decode, execute_vector, move_element};
 
 /// The interface registers as coprocessor 0 of the core sees them. The board
 /// implements it: registers 0 to 7 belong to the RSP, 8 to 15 to the display
@@ -177,6 +177,22 @@ impl Core {
             return self.step_rest(op, word, data, interface);
         }
         Step::Continue
+    }
+
+    /// [`Core::step`], with the clocks since the instruction before it. The
+    /// second instruction of a pair takes 0 clocks.
+    pub fn step_timed(
+        &mut self,
+        timing: &mut Timing,
+        instructions: &Memory,
+        data: &mut Memory,
+        interface: &mut impl Interface,
+    ) -> (Step, u32) {
+        let pc = self.registers.pc;
+        let word = u32::from_be_bytes(transfer::read(instructions, pc));
+        let step = self.step(instructions, data, interface);
+        let jumps = self.registers.next_pc != (self.registers.pc + 4) & PC_MASK;
+        (step, timing.count(pc, word, jumps))
     }
 
     /// Jumps, stores, coprocessor moves and the vector unit.
