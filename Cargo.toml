@@ -31,6 +31,7 @@ members = [
     "crates/top-a2600",
     "crates/top-tdo",
     "crates/top-brew",
+    "crates/top-zeebo",
     "crates/top-a5200",
     "crates/top-a8",
     "crates/top-machine-a8",
