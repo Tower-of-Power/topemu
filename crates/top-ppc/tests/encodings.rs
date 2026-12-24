@@ -4,11 +4,11 @@
 
 use std::collections::HashSet;
 
-use top_ppc::{Op, decode, disassemble};
+use top_ppc::{Op, decode, disassemble_base};
 
 fn text(word: u32) -> String {
     let mut text = String::new();
-    disassemble(word, 0, &mut text).expect("a String takes any text");
+    disassemble_base(word, 0, &mut text).expect("a String takes any text");
     text
 }
 

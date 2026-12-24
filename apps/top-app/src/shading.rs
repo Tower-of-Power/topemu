@@ -255,6 +255,7 @@ pub(crate) struct DesktopOptions {
     a2600: VideoOptions,
     a7800: VideoOptions,
     a5200: VideoOptions,
+    a8: VideoOptions,
     jaguar: VideoOptions,
     jaguar_cd: VideoOptions,
     gb: VideoOptions,
@@ -264,6 +265,7 @@ pub(crate) struct DesktopOptions {
     odyssey2: VideoOptions,
     intv: VideoOptions,
     vb: VideoOptions,
+    channelf: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -345,6 +347,7 @@ impl Default for DesktopOptions {
         let a2600 = a2600_options(&shader);
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
+        let a8 = a8_options(&shader);
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
@@ -354,6 +357,12 @@ impl Default for DesktopOptions {
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
+        // The console has no options of its own.
+        let channelf = VideoOptions {
+            rows: vec![shader.clone()],
+            categories: vec![video_category.clone()],
+            shader_context: None,
+        };
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -416,6 +425,7 @@ impl Default for DesktopOptions {
             a2600,
             a7800,
             a5200,
+            a8,
             jaguar,
             jaguar_cd,
             gb,
@@ -425,6 +435,7 @@ impl Default for DesktopOptions {
             odyssey2,
             intv,
             vb,
+            channelf,
             ngp,
             neogeo,
             snes,
@@ -472,6 +483,18 @@ fn a7800_options(shader: &OptionDef) -> VideoOptions {
 /// desktop's shader beside the picture rows.
 fn a5200_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = crate::launch::a5200::option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// The Atari XEGS rows: console, controller ports, keyboard and picture,
+/// with the desktop's shader beside the picture rows.
+fn a8_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = crate::launch::a8::option_schema();
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -908,13 +931,14 @@ impl DesktopOptions {
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
+            System::Channelf => (&self.channelf, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&EMPTY_VIDEO_OPTIONS, Layout::MegaDrive, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
@@ -938,12 +962,6 @@ struct VideoOptions {
     /// label is not the shared "Shader" (UX-B3).
     shader_context: Option<&'static str>,
 }
-
-static EMPTY_VIDEO_OPTIONS: VideoOptions = VideoOptions {
-    rows: Vec::new(),
-    categories: Vec::new(),
-    shader_context: None,
-};
 
 /// The label context of the Pocket's `shader` row, "LCD presentation".
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
@@ -1153,6 +1171,7 @@ mod tests {
             ("SNES", top_session::snes_option_schema().1),
             ("NES", top_session::nes_option_schema().1),
             ("Atari 5200", crate::launch::a5200::option_schema().1),
+            ("Atari XEGS", crate::launch::a8::option_schema().1),
             (
                 "Atari 7800",
                 top_runtime::launch::a7800::a7800_option_schema().1,

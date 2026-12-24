@@ -244,7 +244,7 @@ pub use controllers::ControllerInput;
 pub use input::{ConsoleInput, InputError, KeyboardInput};
 pub use machine::{Config, Machine};
 pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
-pub use session::{A8SessionExt, GuestInput};
+pub use session::{A8SessionExt, ConsoleContact, GuestInput};
 pub use state::{Parameters, Scalars};
 pub use top_a8::{
     MACHINE_TAG,

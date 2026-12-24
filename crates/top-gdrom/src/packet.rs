@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The packet command set.
 //!
-//! A packet is 12 bytes; byte 0 is the command code. Official \[2] of the
-//! crate header, recalled.
+//! A packet is 12 bytes; byte 0 is the command code. Official \[2] §8 of
+//! the crate header, except the disc check pair.
 //!
 //! | Code | Name | Data phase |
 //! |---|---|---|
@@ -19,21 +19,34 @@
 //! | `22` | Scan | none |
 //! | `30` | Read | to host: sectors |
 //! | `31` | Read with pre-seek | to host: sectors |
-//! | `40` | Get subcode | to host |
+//! | `40` | Get subcode | to host: format in byte 1, 100, 14 or 24 bytes |
 //! | `70`, `71` | Disc check pair used by the boot ROM | U-5260 |
 //!
 //! Common fields: multi-byte values are most significant byte first.
-//! Request status, request mode and set mode carry the start offset in
-//! byte 2 and the length in byte 4. Get TOC and get subcode carry the
-//! allocation length in bytes 3..4. Read carries the start position in
-//! bytes 2..4 (a frame address, or minutes / seconds / frames when byte 1
-//! bit 0 is set) and the sector count in bytes 8..10; byte 1 also selects
-//! the expected sector type (bits 3..1) and which parts of the sector are
-//! returned (bits 7..4: header, subheader, data, other). Recalled; plan
-//! ticket R-05 re-reads every field before the packet layer is written.
+//! Request status, request mode and set mode carry the start offset, always
+//! even, in byte 2 and the length in byte 4; request error and request
+//! session have the length in byte 4 too. Get TOC and get subcode carry the
+//! allocation length in bytes 3..4. The start position of a read is in
+//! bytes 2..4, as a frame address, or as minutes / seconds / frames when
+//! byte 1 bit 0 is set. The read packet has its sector count in bytes
+//! 8..10; the other one has it in bytes 6..7 and the pre-read position in
+//! bytes 8..10. Play and seek have a parameter type in byte 1 bits 2..0:
+//! 1 frame address, 2 minutes / seconds / frames, and for play 7, go on;
+//! for seek 3, stop, and 4, pause.
 
 /// Length of a packet in bytes.
 pub const PACKET_LEN: usize = 12;
+
+/// Audio status of the subcode reply: playing.
+pub const AUDIO_PLAYING: u8 = 0x11;
+/// Audio status: paused.
+pub const AUDIO_PAUSED: u8 = 0x12;
+/// Audio status: the range was played to its end. Reported once.
+pub const AUDIO_ENDED: u8 = 0x13;
+/// Audio status: playing stopped with an error. Reported once.
+pub const AUDIO_FAILED: u8 = 0x14;
+/// Audio status: nothing to report.
+pub const AUDIO_NONE: u8 = 0x15;
 
 /// A packet command code.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,4 +127,19 @@ pub const fn field24(packet: &[u8; PACKET_LEN], at: usize) -> u32 {
 #[must_use]
 pub const fn field16(packet: &[u8; PACKET_LEN], at: usize) -> u16 {
     u16::from_be_bytes([packet[at], packet[at + 1]])
+}
+
+/// The frame address in bytes `at..at + 3` of a packet, written as a frame
+/// address or as binary minutes, seconds and frames. `at` must be at most 9.
+/// `None` for seconds past 59 or frames past 74.
+#[must_use]
+pub const fn address(packet: &[u8; PACKET_LEN], at: usize, msf: bool) -> Option<u32> {
+    if !msf {
+        return Some(field24(packet, at));
+    }
+    let (seconds, frames) = (packet[at + 1], packet[at + 2]);
+    if seconds > 59 || frames > 74 {
+        return None;
+    }
+    Some((packet[at] as u32 * 60 + seconds as u32) * 75 + frames as u32)
 }

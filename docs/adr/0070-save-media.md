@@ -453,8 +453,9 @@ batteries.
 - **O3. Order decides, not time.** Which seat gets which file follows from the
   order of the seats, when they start. So a bench started again finds the same
   files.
-- **O4. Another process.** Each open file has a lock, `<file>.lock`, for as long
-  as the medium is attached. If it is taken, the medium starts **detached**, with
+- **O4. Another process.** Each medium has a lock, `<file>.lock`, for as long
+  as it is attached. The file is that of the memory, or of a clock without one;
+  a clock part beside a memory has no lock of its own. If it is taken, the medium starts **detached**, with
   the bytes of the file, and the player is told. If the file system has no locks,
   O5 is what remains.
 - **O5. Every write compares.** Before it replaces the file, the writer reads it
@@ -561,7 +562,16 @@ impl SaveSet {
 }
 // RuntimeSession: the one accessor that replaces the pairs of methods.
 fn saves(&mut self) -> Option<&mut SaveSet> { None }
+// The open files, once, after the start; and C3's encoder.
+fn take_save_store(&mut self) -> Option<SaveStore> { None }
+fn save_clock(&mut self, id: SaveId, utc: u64) -> Option<Vec<u8>> { None }
 ```
+
+The start of a family opens a `SaveStore` (`top-runtime::save_media`) with its
+folder and attaches each medium: that takes the lock and reads the files. The
+writer remembers a digest of what it read or wrote last, and O5 compares with
+that. The confirmed image would not do, because a file can hold more than the
+memory (a card format, a clock inside).
 
 - **B1.** A write replaces the file by a stage file, a sync and a rename, as
   `atomic_replace` does. A failed write is offered again with the same bytes.
@@ -575,7 +585,8 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
   existing file, the old one is copied to
   `backups/<stem>.<39 digits>.<x>` in the folder of saves, the form of
   `bram_backup.rs`. An import, *Keep these saves* and a factory reset always make
-  one. The last ten are kept for each stem, or the last three above 1 MiB. If the
+  one. The last ten are kept for each file, or the last three above 1 MiB; a
+  memory and the clock part beside it are two files. If the
   copy fails, the write does not happen.
 - **B4. A file that does not fit is never touched.** If the length or the format
   is wrong, the start is refused and names the file, with an offer to start

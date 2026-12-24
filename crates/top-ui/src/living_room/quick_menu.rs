@@ -216,6 +216,8 @@ pub(crate) struct QuickGame<'a> {
     /// A state can be loaded now (not in integrity mode), from any slot
     /// that holds one.
     pub load_states: bool,
+    /// The keypad action opens an on-screen keyboard instead.
+    pub screen_keyboard: bool,
 }
 
 /// The quick menu's panel width, in reference pixels.
@@ -961,7 +963,12 @@ fn draw_root(
     let rows: Vec<Row> = QuickAction::ALL
         .into_iter()
         .map(|action| {
-            let mut row = Row::new(ItemKey::Quick(action), action.label());
+            let label = if action == QuickAction::Keypad && game.screen_keyboard {
+                t!("a8-console-screen-keyboard")
+            } else {
+                action.label()
+            };
+            let mut row = Row::new(ItemKey::Quick(action), label);
             match action {
                 QuickAction::SaveState => {
                     row.value = Some(t!("living-room-slot", number = game.slot.get()));

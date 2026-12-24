@@ -135,11 +135,8 @@ impl<'a> Snapshot<'a> {
     /// The entries of the region array, in drawing order.
     #[must_use]
     pub const fn regions(self) -> Regions<'a> {
-        Regions {
-            snapshot: self,
-            next: self.registers.region_base & 0x00FF_FFFC,
-            left: WORDS,
-        }
+        let (next, left) = Regions::start(&self.registers);
+        Regions::resume(self, next, left)
     }
 
     /// The objects of a list, in the order of the list, without the links.
@@ -175,6 +172,26 @@ pub struct Regions<'a> {
     next: u32,
     /// Words that the walk may still read.
     left: u32,
+}
+
+impl<'a> Regions<'a> {
+    /// Address of the first entry, and the words that a walk may read.
+    pub(crate) const fn start(registers: &Registers) -> (u32, u32) {
+        (registers.region_base & 0x00FF_FFFC, WORDS)
+    }
+
+    /// The walk from a [`position`](Self::position) on.
+    pub(crate) const fn resume(snapshot: Snapshot<'a>, next: u32, left: u32) -> Self {
+        Self {
+            snapshot,
+            next,
+            left,
+        }
+    }
+
+    pub(crate) const fn position(&self) -> (u32, u32) {
+        (self.next, self.left)
+    }
 }
 
 impl Iterator for Regions<'_> {

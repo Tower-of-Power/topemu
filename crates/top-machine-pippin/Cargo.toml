@@ -12,13 +12,22 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-adb = { path = "../top-adb" }
+top-am29f010 = { path = "../top-am29f010" }
+top-audio = { path = "../top-audio" }
+top-awacs = { path = "../top-awacs" }
 top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
+top-cuda = { path = "../top-cuda" }
+top-mesh = { path = "../top-mesh" }
 top-pippin = { path = "../top-pippin" }
 top-ppc = { path = "../top-ppc" }
+top-scc8530 = { path = "../top-scc8530" }
+top-scsi-cdrom = { path = "../top-scsi-cdrom" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-via6522 = { path = "../top-via6522" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-core", "top-pippin", "top-ppc", "top-time"]
+deps = ["top-adb", "top-am29f010", "top-audio", "top-awacs", "top-core", "top-cuda", "top-mesh", "top-pippin", "top-ppc", "top-scc8530", "top-scsi-cdrom", "top-time", "top-via6522"]

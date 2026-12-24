@@ -3,7 +3,9 @@
 
 mod a2600;
 mod a8;
+mod coleco;
 mod common;
+mod n64;
 mod odyssey;
 mod odyssey2;
 mod tdo;

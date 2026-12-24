@@ -6,12 +6,14 @@ use core::num::NonZeroU64;
 
 use top_bus::av::{SourceLine, SourceSpan};
 use top_core::{Play, RunOutcome};
-use top_pippin::{model::Model, video::Unmodelled};
+use top_pippin::{map::IO_BASE, video::Unmodelled};
+use top_ppc::{Bus, Size};
 
 use super::*;
 use crate::{
     PippinExt, Refusal, Stop,
-    tests::{LOOP, Program},
+    desktop::program_clock,
+    tests::{LOOP, Program, hash, run_to},
 };
 
 const VIDEO: u32 = 0xF080_0000;
@@ -52,7 +54,7 @@ fn picture() -> Program {
 }
 
 fn power_on(program: &Program) -> System<Pippin> {
-    Pippin::power_on(Model::Atmark, 0, program.image(), NonZeroU64::MIN).unwrap()
+    Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
 }
 
 /// Runs until the program turns the output on.
@@ -262,8 +264,11 @@ fn the_pixel_clock_changes_inside_a_line() {
     };
     let fast = frame(&mut machine);
     // Half the clock: the crystal passes straight through a divider of 2.
-    assert!(machine.program_clock(3, 0x22));
-    assert!(!machine.program_clock(9, 0));
+    let now = machine.now().edge;
+    machine.board.settle(now);
+    let (generator, beam) = (&mut machine.board.generator, &mut machine.board.beam);
+    assert!(program_clock(generator, beam, now, 3, 0x22));
+    assert!(!program_clock(generator, beam, now, 9, 0));
     let mixed = frame(&mut machine);
     let slow = frame(&mut machine);
     assert!(fast < mixed && mixed < slow);
@@ -320,4 +325,111 @@ fn a_reset_turns_the_output_off() {
         assert!(field.info.complete);
         assert_eq!(field.info.index, 1);
     });
+}
+
+/// Bit of the vertical blank in the video controller, and input of the video
+/// controller in the I/O controller.
+const VERTICAL_BLANK: u32 = 1 << 21;
+const INPUT: u32 = 1 << 0x1C;
+
+/// Whether the video controller asks for an interrupt.
+fn asks(machine: &crate::Machine) -> bool {
+    machine.board().interrupts().read(0x2C).unwrap() & INPUT != 0
+}
+
+/// Runs through the parts of `frames` frames and counts the requests.
+/// `change` hears of the machine after each part.
+fn requests(
+    machine: &mut crate::Machine,
+    frames: u64,
+    change: impl Fn(&mut crate::Machine),
+) -> u32 {
+    let mut count = 0;
+    let end = machine.board().beam().fields() + frames;
+    while machine.board().beam().fields() < end {
+        let before = (asks(machine), machine.board().beam().line());
+        machine.advance().unwrap();
+        if asks(machine) && !before.0 {
+            // Line 5 is the first of the blank.
+            assert_eq!((before.1, machine.board().beam().line()), (4, 5));
+            count += 1;
+        }
+        change(machine);
+    }
+    count
+}
+
+#[test]
+fn the_blank_asks_once_in_a_frame_if_it_is_enabled() {
+    let write = |machine: &mut crate::Machine, offset, value| {
+        let video = VIDEO + offset;
+        machine.board.write(video, Size::Word, value).unwrap();
+    };
+    let mut machine = picture().word(LOOP).machine();
+    while !machine.board().beam().is_running() {
+        machine.advance().unwrap();
+    }
+    assert_eq!(requests(&mut machine, 3, |_| {}), 0);
+    // The level is there, and enabling it shows it at once.
+    write(&mut machine, 0x7C, VERTICAL_BLANK.into());
+    assert!(asks(&machine));
+    // It stays for whole frames until it is cleared.
+    assert_eq!(requests(&mut machine, 2, |_| {}), 0);
+    assert!(asks(&machine));
+    write(&mut machine, 0x80, VERTICAL_BLANK.into());
+    assert!(!asks(&machine));
+    let clear = |machine: &mut crate::Machine| {
+        if asks(machine) {
+            write(machine, 0x80, VERTICAL_BLANK.into());
+        }
+    };
+    assert_eq!(requests(&mut machine, 4, clear), 4);
+}
+
+/// Counts the requests in `r20` in a handler that clears them.
+fn counting() -> Program {
+    let mut handler = Program::new();
+    handler
+        .go(0xFFF0_0500)
+        .word(0x3A94_0001) // addi r20, r20, 1
+        .store(VIDEO + 0x80, VERTICAL_BLANK)
+        .store_le(IO_BASE + 0x28, INPUT)
+        .word(0x4C00_0064); // rfi
+    let mut program = picture();
+    program
+        .open_io()
+        .store_le(IO_BASE + 0x24, INPUT)
+        .store(VIDEO + 0x7C, VERTICAL_BLANK)
+        .set(1, 0x8040)
+        .words(&[0x7C20_0124, LOOP]); // mtmsr r1
+    program.with(&handler, 0xFFF0_0500, 0x100)
+}
+
+#[test]
+fn cuts_around_the_request_change_nothing() {
+    let program = counting();
+    let end = 3_000;
+    let mut whole = power_on(&program);
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    let count = whole.machine().cpu().reg.gpr[20];
+    assert!((4..=6).contains(&count), "{count}");
+
+    let mut parts = power_on(&program);
+    let mut first = parts.slot();
+    let mut kept = parts.slot();
+    parts.save(&mut first).unwrap();
+    let (mut clock, mut open) = (0, 0);
+    while clock < end {
+        // Every clock while a request is open, and longer steps between.
+        let pending = asks(parts.machine());
+        open += u32::from(pending);
+        clock = (clock + if pending { 1 } else { 1 + clock * 5 % 7 }).min(end);
+        run_to(&mut parts, clock);
+        parts.save(&mut kept).unwrap();
+        parts.load(&mut first).unwrap();
+        parts.load(&mut kept).unwrap();
+    }
+    assert!(open > count, "{open}");
+    assert_eq!(hash(&mut parts), expected);
 }

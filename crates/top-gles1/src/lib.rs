@@ -19,8 +19,8 @@
 //!   argument types of the fixed-point and float forms.
 //! - Memory: [`heap`] is the one arena of the driver, for textures, buffer objects and the
 //!   surface, and [`objects`] joins it with the first two. It is state, in two
-//!   blocks of fixed size, with a check for a saved table. The savestate chunk of the crate does
-//!   not exist yet.
+//!   blocks of fixed size, with a check for a saved table.
+//! - [`pipeline`] is all of it as one component with the savestate chunk `GLS1`.
 //! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
 //!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
@@ -241,10 +241,12 @@ mod names;
 pub mod objects;
 pub mod output;
 pub mod parameter;
+pub mod pipeline;
 pub mod point;
 pub mod raster;
 pub mod read;
 mod real;
+mod replay;
 pub mod sample;
 pub mod set;
 pub mod state;

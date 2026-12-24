@@ -80,8 +80,9 @@ impl Board {
                 Device::MdecOut => self.mdec.output_request(),
                 Device::Gpu => self.gpu.dma_request(),
                 Device::Spu => self.spu.dma_request(),
-                // No sector buffer and nothing in the parallel port yet.
-                Device::Cdrom | Device::Expansion | Device::OrderingTable => false,
+                Device::Cdrom => self.cdc.transferring(),
+                // Nothing in the parallel port yet.
+                Device::Expansion | Device::OrderingTable => false,
             };
             request || self.open & 1 << device.index() != 0
         })
@@ -182,7 +183,11 @@ impl Board {
                 (word, 0)
             }
             Device::Spu => (self.spu.dma_read(&self.sound_memory), 0),
-            Device::MdecIn | Device::Cdrom | Device::Expansion | Device::OrderingTable => (0, 0),
+            Device::Cdrom => {
+                let bytes = [0; 4].map(|_: u8| self.cdc.read_data(&self.sectors));
+                (u32::from_le_bytes(bytes), 0)
+            }
+            Device::MdecIn | Device::Expansion | Device::OrderingTable => (0, 0),
         }
     }
 

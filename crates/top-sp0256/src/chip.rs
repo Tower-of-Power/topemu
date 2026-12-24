@@ -80,6 +80,11 @@ pub struct Sp0256 {
 }
 
 impl Sp0256 {
+    /// Tag of the chip's state in every machine that has one. The layout is
+    /// registered in `schemas/shared.lock`.
+    pub const CHUNK: [u8; 4] = *b"S256";
+    pub const VERSION: u16 = 1;
+
     /// The chip after reset: halted, silent, page 1.
     pub const COLD: Self = Self {
         registers: [0; 16],

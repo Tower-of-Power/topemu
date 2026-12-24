@@ -7,7 +7,10 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::{PcfxBoard, firmware::intv};
+use top_content::{
+    PcfxBoard,
+    firmware::{channelf, intv},
+};
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
@@ -819,7 +822,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(page_slots().count());
+            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
@@ -988,6 +991,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Odyssey2 => key.starts_with("odyssey2-"),
+        System::Channelf => slot(key).is_some_and(|slot| channelf::SLOTS.contains(&slot)),
         System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
@@ -1099,6 +1103,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
         ),
+        Slot::ChannelfFirst => (
+            "Channel F first firmware ROM",
+            "Needed to run Channel F games. SL31253 or SL90025.",
+        ),
+        Slot::ChannelfSecond => (
+            "Channel F second firmware ROM",
+            "Needed to run Channel F games. SL31254.",
+        ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",
@@ -1164,11 +1176,6 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
-/// Slots listed on the BIOS page, in row order.
-fn page_slots() -> impl Iterator<Item = Slot> {
-    Slot::ALL.iter().copied().filter(|slot| !slot.is_a8())
-}
-
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
@@ -1183,13 +1190,22 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = page_slots()
+    let mut rows: Vec<_> = Slot::ALL
+        .iter()
+        .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
-            let detail = if slot == Slot::A5200Stock {
-                Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
-            } else {
-                Cow::Borrowed(detail)
+            let detail = match slot {
+                Slot::A5200Stock => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
+                }
+                Slot::A8XegsOs => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-os-16k")),
+                Slot::A8Basic => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-basic")),
+                Slot::A8XegsGame => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-game")),
+                Slot::A8XegsCombined => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
+                }
+                _ => Cow::Borrowed(detail),
             };
             let key = slot.key();
             let mut row = BiosRow {

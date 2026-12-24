@@ -655,6 +655,7 @@ mod tests {
         for (family, name) in [
             (Family::Odyssey2, "game.o2"),
             (Family::VirtualBoy, "game.vb"),
+            (Family::Channelf, "game.chf"),
         ] {
             let explicit = FamilyChoice::Explicit(family);
             assert_eq!(resolve(name, &bytes, FamilyChoice::Auto), Ok(family));

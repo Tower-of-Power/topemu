@@ -196,7 +196,7 @@ impl Register {
 }
 
 /// CP0 register file.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cp0 {
     pub index: u32,
     pub random: u32,
@@ -229,6 +229,46 @@ pub struct Cp0 {
     /// Instructions until a write to `Wired` sets `Random` to 31, the write
     /// included.
     pub random_reset: u8,
+}
+
+impl Default for Cp0 {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Cp0 {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            index: 0,
+            random: 0,
+            entry_lo0: 0,
+            entry_lo1: 0,
+            context: 0,
+            page_mask: 0,
+            wired: 0,
+            bad_vaddr: 0,
+            count: 0,
+            count_phase: false,
+            entry_hi: 0,
+            compare: 0,
+            status: 0,
+            cause: 0,
+            epc: 0,
+            prid: 0,
+            config: 0,
+            ll_addr: 0,
+            watch_lo: 0,
+            watch_hi: 0,
+            x_context: 0,
+            parity_error: 0,
+            tag_lo: 0,
+            error_epc: 0,
+            latch: 0,
+            random_reset: 0,
+        }
+    }
 }
 
 /// Sign-extends a 32-bit register value, as a 64-bit move from CP0 sees it.
