@@ -20,6 +20,7 @@ include!("disc_tests.rs");
 include!("mdplus_tests.rs");
 include!("launch_feedback_tests.rs");
 include!("controls_tests.rs");
+include!("declared_controls_tests.rs");
 include!("library_view_tests.rs");
 include!("performance_tests.rs");
 include!("settings_ui_tests.rs");

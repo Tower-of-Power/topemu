@@ -678,6 +678,52 @@ controls-capture-prompt = Press a key or a controller button. Escape cancels, De
 controls-capture-prompt-sc3000 = Press a key or controller button. Delete binds SC Reset, Backspace clears, Escape cancels.
 # Context: Controls tab, after the capture prompt: which row waits. $action is the pad button, $port the port's name in lower case. Room: one line.
 controls-capture-binding = Binding { $action } on { $port }.
+# Context: Controls tab, note while a row that also takes a stick or a trigger waits. Room: one line.
+controls-capture-prompt-analog = Press a key or a controller button, or move a stick or a trigger. Escape cancels, Delete clears.
+# Context: Controls tab, painted across a row that also takes a stick or a trigger while it waits. Room: ~48 characters, truncated.
+controls-row-waiting-analog = Press a key or a button, or move a stick…
+# Context: Controls tab, name of a row for one direction of a stick, a knob or a pedal. $control is its name, $way the direction. Room: ~24 characters.
+controls-way-row = { $control }: { $way }
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-left = left
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-right = right
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-up = up
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-down = down
+# Context: Controls tab, a lever or slider moved towards its low end, after its name. Room: ~10 characters.
+controls-way-lower = lower
+# Context: Controls tab, a lever or slider moved towards its high end, after its name. Room: ~10 characters.
+controls-way-higher = higher
+# Context: Controls tab, a knob or wheel turned to the right, after its name. Room: ~16 characters.
+controls-way-clockwise = clockwise
+# Context: Controls tab, a knob or wheel turned to the left, after its name. Room: ~18 characters.
+controls-way-counterclockwise = counterclockwise
+# Context: Controls tab, a controller's left stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-left-stick = Controller { $number } left stick: { $way }
+# Context: Controls tab, a controller's right stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-right-stick = Controller { $number } right stick: { $way }
+# Context: Controls tab, a controller's left analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-left-trigger = Controller { $number } left trigger
+# Context: Controls tab, a controller's right analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-right-trigger = Controller { $number } right trigger
+# Context: Controls tab, the mouse moved in one direction. $way is the direction. Room: ~20 characters.
+controls-source-mouse = Mouse: { $way }
+# Context: Controls tab, warning under a row: its key is a hotkey too. $control is the key, $hotkey the action. Room: one line.
+controls-also-hotkey = { $control } is also the { $hotkey } hotkey.
+# Context: Controls tab, warning under a row: its key or button is on another row too. $control is the key or button, $row the other row. Room: one line.
+controls-also-row = { $control } is also on { $row }.
+# Context: Controls tab, note when the waiting row is no longer on the page. Room: one line.
+controls-row-gone = Nothing changed.
+# Context: Controls tab, note after Escape while a row waited. $row is the row's name. Room: one line.
+controls-row-cancelled = Cancelled. { $row } is unchanged.
+# Context: Controls tab, note after Tab while a row waited. $row is the row's name. Room: one line.
+controls-row-tab = Tab moves between controls, so it cannot be bound. { $row } is unchanged.
+# Context: Controls tab, note after Delete cleared a row. $row is the row's name. Room: one line.
+controls-row-unbound = { $row } is now unbound.
+# Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
+controls-row-bound = { $control } is now on { $row }.
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Reset to defaults
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
