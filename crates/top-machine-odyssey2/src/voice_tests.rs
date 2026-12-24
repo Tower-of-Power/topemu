@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Voice in the slot, with speech data and programs of our own.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::System;
 use top_i8244::CHARACTER_ROM_LEN;
 
 use crate::{
-    CartridgePort, CharacterRom, Machine, Model, Odyssey2, Sink, VoiceModule,
+    Board, Cartridge, CartridgePort, CharacterRom, Machine, Model, Odyssey2, Sink, VoiceModule,
     run_tests::{banks, busy_firmware, characters, check_cut, hash, run_to},
     voice::sample_due,
 };
@@ -61,9 +61,10 @@ fn samples_keep_the_rate_of_their_own_crystal() {
         // From any tick between two samples the next is the same.
         let after = sample_due(grid, due + 1);
         assert!((due + 1..=after).all(|tick| sample_due(grid, tick) == after));
-        // One second after power-on, 10,000 samples are out.
+        // The last of 10,000 samples comes one second after power-on.
+        let last = (1..10_000).fold(first, |due, _| sample_due(grid, due + 1));
         let (rate, parts) = grid.rate();
-        assert_eq!(sample_due(grid, rate.div_ceil(parts)), rate.div_ceil(parts));
+        assert_eq!(last, rate.div_ceil(parts));
     }
 }
 
@@ -114,7 +115,23 @@ fn power_on(model: Model) -> System<Odyssey2> {
 }
 
 #[test]
-fn a_cartridge_in_the_module_gets_no_data_access() {
+fn a_data_read_does_not_reach_a_cartridge_in_the_module() {
+    let mut firmware = Box::new([0; 1024]);
+    // MOVX A,@R0; MOV R5,A; stop.
+    firmware[..4].copy_from_slice(&[0x80, 0xad, 0x04, 0x02]);
+    for (voice, data) in [(None, 0x5a), (Some(module()), 0xff)] {
+        let port = CartridgePort {
+            voice,
+            cartridge: Some(Cartridge::new(Board::DataReadable, vec![0x5a; 0x1000]).unwrap()),
+        };
+        let mut machine = Machine::new(Model::Odyssey2, firmware.clone(), characters(), port);
+        machine.run_until(600, &mut Sound::default());
+        assert_eq!(machine.cpu().registers().ram[5], data);
+    }
+}
+
+#[test]
+fn a_cartridge_in_the_module_keeps_its_bank_latch() {
     let mut system = power_on(Model::Odyssey2);
     let field = system.machine().timebase().field();
     run_to(&mut system, field);
@@ -127,7 +144,7 @@ fn a_cartridge_in_the_module_gets_no_data_access() {
 }
 
 #[test]
-fn speech_restores_identically_at_every_cut() {
+fn a_phrase_restores_identically_at_eighty_cuts() {
     for model in [Model::Odyssey2, Model::VideopacG7000] {
         let mut whole = power_on(model);
         let cycle = whole.machine().timebase().machine_cycle();
