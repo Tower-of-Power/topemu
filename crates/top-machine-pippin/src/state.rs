@@ -2,7 +2,10 @@
 //! Saved state: launch identity, one scalar instance per unit on the paths
 //! of ADR-0058 §3, and their validation.
 
+use alloc::vec::Vec;
+
 use sha2::{Digest, Sha256};
+use top_disc::CdMedia;
 use top_pippin::{
     bridge::HostBridge, clock::ClockGenerator, dma::Channel, interrupt::InterruptController,
     map::BANKS, model::Model, video::VideoController,
@@ -36,7 +39,7 @@ const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports, \
-    MESH, CD-ROM drive 3 without a disc, AWACS, Am29F010, \
+    MESH, CD-ROM drive 3, AWACS, Am29F010, \
     serial controller with nothing plugged in";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
@@ -79,11 +82,15 @@ const LONGEST_OPEN: u32 = 129;
 const LAST_CLOCK: u64 = PippinTimebase::HORIZON.div_ceil(PippinTimebase::CORE_CLOCK) + LONGEST_PART;
 const _: () = assert!(LAST_CLOCK < u64::MAX / PippinTimebase::CORE_CLOCK);
 
+/// Bytes of a frame with its subcode.
+const FRAME_BYTES: u64 = 2_448;
+
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     model: u8,
     banks: [u32; BANKS],
-    rom: Medium,
+    /// The ROM image, then the discs in order.
+    media: Vec<Medium>,
     tables: u64,
     fingerprint: [u8; 16],
 }
@@ -98,12 +105,14 @@ const fn model_byte(model: Model) -> u8 {
 }
 
 impl Parameters {
-    pub(crate) fn new(model: Model, banks: [u32; BANKS], rom: &[u8]) -> Self {
+    pub(crate) fn new(model: Model, banks: [u32; BANKS], rom: &[u8], discs: &[CdMedia]) -> Self {
         let model = model_byte(model);
-        let rom = Medium {
+        let mut media = Vec::with_capacity(1 + discs.len());
+        media.push(Medium {
             hash: Sha256::digest(rom).into(),
             len: rom.len() as u64,
-        };
+        });
+        media.extend(discs.iter().map(disc_medium));
         let tables = Machine::resource_table().fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -117,28 +126,35 @@ impl Parameters {
         hash.update(POWER.seed.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        hash.update(rom.hash);
-        hash.update(rom.len.to_be_bytes());
+        for medium in &media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             model,
             banks,
-            rom,
+            media,
             tables,
             fingerprint,
         }
     }
 
     /// A copy that outlives a mutable borrow of the machine.
-    pub(crate) const fn detached(&self) -> Self {
+    pub(crate) fn detached(&self) -> Self {
+        let copy = |medium: &Medium| Medium {
+            hash: medium.hash,
+            len: medium.len,
+        };
         Self {
-            rom: Medium {
-                hash: self.rom.hash,
-                len: self.rom.len,
-            },
+            media: self.media.iter().map(copy).collect(),
             ..*self
         }
+    }
+
+    fn discs(&self) -> usize {
+        self.media.len() - 1
     }
 
     /// Passes the launch identity to the state file codec.
@@ -173,8 +189,25 @@ impl Parameters {
                     bytes: &self.tables.to_be_bytes(),
                 },
             ],
-            manifest: core::slice::from_ref(&self.rom),
+            manifest: &self.media,
         })
+    }
+}
+
+/// A disc by what a program can read of it, whatever file it came from.
+fn disc_medium(disc: &CdMedia) -> Medium {
+    let mut hash = Sha256::new();
+    hash.update(b"Pippin disc");
+    hash.update(disc.media_digest());
+    hash.update(disc.lead_out().to_be_bytes());
+    for track in disc.tracks() {
+        hash.update(track.start.to_be_bytes());
+        hash.update(track.index_one.to_be_bytes());
+        hash.update([u8::from(track.data)]);
+    }
+    Medium {
+        hash: hash.finalize().into(),
+        len: u64::from(disc.lead_out()) * FRAME_BYTES,
     }
 }
 
@@ -271,7 +304,7 @@ macro_rules! instances {
         $visit!(video, VideoScalars, [2, 0, 0, 0], *b"PNVD", 1_u16);
         $visit!(generator, ClockGenerator, [2, 1, 0, 0], *b"PNCK", 1_u16);
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
-        $visit!(scsi, DiscScalars, [4, 2, 0, 0], *b"PNMS", 1_u16);
+        $visit!(scsi, DiscScalars, [4, 2, 0, 0], *b"PNMS", 2_u16);
         $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 2_u16);
         $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
@@ -371,6 +404,7 @@ impl Stateful for Machine {
         // The report of the last refusal stays: the kernel loads the state
         // before it to bring the machine back to the cut.
         self.broken = false;
+        self.board.fault = None;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -396,6 +430,7 @@ impl Stateful for Machine {
             && s.port_1.is_valid(0)
             && s.port_2.is_valid(1)
             && s.scsi.is_valid(s.board.clock * PippinTimebase::CORE_CLOCK)
+            && s.scsi.tray.is_valid(params.discs())
             && drive_is_valid(&s.drive)
             && s.codec.is_valid()
             && s.sound.is_valid()
