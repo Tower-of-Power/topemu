@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Display controller \[1, sections 7.2 and 7.3]: 32 registers behind ports
+//! `0440h`, `0442h` and `0443h`, its counters, and the display windows of the
+//! two layers (quirks 27-30).
+//!
+//! The counters restart with each television field, so their position is a
+//! function of the time in the field and of the timing latched at its start.
+
+use top_state::{Pod, StateError};
+
+use super::field::Beam;
+use crate::clock::{FIELD, LINE, Rate};
+
+/// Width of horizontal sync.
+const HSW1: usize = 0x00;
+/// Clocks in a line, less one.
+const HST: usize = 0x04;
+/// Half line where vertical sync starts, the first of a field.
+const VST1: usize = 0x05;
+/// Half lines in a field, less one.
+const VST: usize = 0x08;
+/// Horizontal window of layer 0: start, end. Layer 1 follows.
+const HDS0: usize = 0x09;
+/// Vertical window of layer 0: start, end. Layer 1 follows.
+const VDS0: usize = 0x0d;
+/// Control register 0. Bit 15 starts the controller.
+const CR0: usize = 0x1c;
+/// Control register 1. Bits 1 and 0 select the dot clock.
+const CR1: usize = 0x1d;
+/// Status register. Its high byte is live.
+const FR: usize = 0x1e;
+
+const START: u16 = 0x8000;
+
+/// Dot clocks. `official` nominal values; the exact ones are U-4705.
+const DOT_CLOCKS: [Rate; 4] = [
+    Rate::new(315_000_000, 11),
+    Rate::new(270_000_000, 11),
+    Rate::new(25_175_000, 1),
+    Rate::new(21_052_500, 1),
+];
+
+/// Line rate that separates the 15 kHz modes from those of 24 and 31 kHz, in
+/// Hz. `single-source (Geartowns)`.
+const HIGH_LINE_RATE: u64 = 23_600;
+/// Time from the start of a field to the first line of a 24 or 31 kHz mode, 22
+/// television lines. `single-source (Geartowns)`, U-4704.
+const HIGH_RATE_START: u64 = 22 * LINE;
+
+/// Timing that the running field uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Timing {
+    /// Clocks in a line, an even number.
+    #[id(1)]
+    line: u32,
+    /// Dot clock, an index of [`DOT_CLOCKS`].
+    #[id(2)]
+    clock: u8,
+    /// The programmed field has an odd number of half lines.
+    #[id(3)]
+    odd: bool,
+}
+
+impl Timing {
+    const fn rate(self) -> Rate {
+        DOT_CLOCKS[(self.clock & 3) as usize]
+    }
+
+    /// A 24 or 31 kHz mode: two of its lines take one television line.
+    const fn high_rate(self) -> bool {
+        self.rate().is_at_least(self.line as u64 * HIGH_LINE_RATE)
+    }
+}
+
+/// Place of the counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    /// Half lines, from the start of vertical sync at [`VST1`].
+    pub half_line: u32,
+    /// Clocks since the start of the line.
+    pub clock: u32,
+}
+
+/// The part of the field where a layer shows. Ends are exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// Clocks in the line.
+    pub left: u32,
+    pub right: u32,
+    /// Half lines.
+    pub top: u32,
+    pub bottom: u32,
+}
+
+/// The controller.
+///
+/// The owner calls [`Self::start_field`] at each start of a field, before any
+/// access at that time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Crtc {
+    /// Register that the data ports reach.
+    #[id(1)]
+    index: u8,
+    #[id(2)]
+    registers: [u16; 32],
+    /// Timing of the running field. None until the first start.
+    #[id(3)]
+    timing: Option<Timing>,
+}
+
+impl Crtc {
+    /// Read a port at `uptime` grid ticks after power-on. Reads change nothing.
+    #[must_use]
+    pub fn read(&self, port: u16, uptime: u64) -> u8 {
+        let register = self.registers[self.selected()];
+        match port {
+            0x0440 => self.index,
+            0x0442 => register.to_le_bytes()[0],
+            0x0443 if self.selected() == FR => self.status(uptime),
+            0x0443 => register.to_le_bytes()[1],
+            _ => 0xff,
+        }
+    }
+
+    /// Write a port.
+    pub fn write(&mut self, port: u16, value: u8) {
+        let index = self.selected();
+        let mut bytes = self.registers[index].to_le_bytes();
+        match port {
+            0x0440 => {
+                self.index = value & 0x1f;
+                return;
+            }
+            0x0442 => bytes[0] = value,
+            0x0443 => bytes[1] = value,
+            _ => return,
+        }
+        self.registers[index] = u16::from_le_bytes(bytes);
+        // The first start joins the running field. The counters never stop
+        // again.
+        if index == CR0 && self.started() && self.timing.is_none() {
+            self.latch();
+        }
+    }
+
+    const fn selected(&self) -> usize {
+        (self.index & 0x1f) as usize
+    }
+
+    /// A television field starts.
+    pub fn start_field(&mut self) {
+        if self.timing.is_some() {
+            self.latch();
+        }
+    }
+
+    fn latch(&mut self) {
+        self.timing = Some(Timing {
+            // Bit 0 of the register counts as one.
+            line: u32::from(self.registers[HST] | 1) + 1,
+            clock: (self.registers[CR1] & 3) as u8,
+            odd: self.registers[VST] & 1 == 0,
+        });
+    }
+
+    /// Whether the start bit is set. Without it the picture is blank.
+    #[must_use]
+    pub const fn started(&self) -> bool {
+        self.registers[CR0] & START != 0
+    }
+
+    /// The counters at `uptime`. None before the first start, and in the part of
+    /// a field before a 24 or 31 kHz mode starts.
+    #[must_use]
+    pub fn position(&self, uptime: u64) -> Option<Position> {
+        let timing = self.timing?;
+        let line = u64::from(timing.line);
+        let mut time = uptime % FIELD;
+        let first = u64::from(self.registers[VST1]);
+        // Clocks at the start of the field, counted from half line 0.
+        let origin = first * line / 2;
+        let (half_lines, clock) = if timing.high_rate() {
+            time = time.checked_sub(HIGH_RATE_START)?;
+            // Two lines pass in one television line, and the line that shows
+            // takes all of it.
+            let clocks = origin + time * 2 * line / LINE;
+            (time * 4 / LINE, clocks % (2 * line) / 2)
+        } else {
+            let clocks = timing.rate().periods(time);
+            (clocks * 2 / line, (origin + clocks) % line)
+        };
+        Some(Position {
+            half_line: (first + half_lines) as u32,
+            clock: clock as u32,
+        })
+    }
+
+    /// Where layer 0 or 1 shows: its programmed window without the parts in
+    /// horizontal sync and after the end of the line,
+    /// `single-source (Geartowns)`. None if nothing is left.
+    #[must_use]
+    pub fn window(&self, layer: usize) -> Option<Window> {
+        let timing = self.timing?;
+        let programmed = self.programmed_window(layer);
+        let window = Window {
+            left: programmed.left.max(u32::from(self.registers[HSW1])),
+            right: programmed.right.min(timing.line),
+            ..programmed
+        };
+        (window.left < window.right && window.top < window.bottom).then_some(window)
+    }
+
+    fn programmed_window(&self, layer: usize) -> Window {
+        let register = |first: usize| u32::from(self.registers[first + 2 * (layer & 1)]);
+        Window {
+            left: register(HDS0),
+            right: register(HDS0 + 1),
+            top: register(VDS0),
+            bottom: register(VDS0 + 1),
+        }
+    }
+
+    /// High byte of the status register: vertical windows of layers 1 and 0,
+    /// horizontal windows of layers 1 and 0, field, vertical sync, horizontal
+    /// sync, video input.
+    fn status(&self, uptime: u64) -> u8 {
+        let beam = Beam::at(uptime);
+        let mut status = u8::from(beam.horizontal_sync()) << 1;
+        status |= u8::from(beam.vertical_sync()) << 2;
+        let (Some(timing), Some(position)) = (self.timing, self.position(uptime)) else {
+            return status;
+        };
+        // A 15 kHz mode always has the 525 half lines of the television field.
+        let alternates = timing.odd || !timing.high_rate();
+        status |= u8::from(alternates && beam.starts_in_mid_line()) << 3;
+        for layer in 0..2 {
+            let window = self.programmed_window(layer);
+            let across = (window.left..window.right).contains(&position.clock);
+            let down = (window.top..window.bottom).contains(&position.half_line);
+            status |= (u8::from(across) << 4 | u8::from(down) << 6) << layer;
+        }
+        status
+    }
+
+    /// Check a loaded state.
+    ///
+    /// # Errors
+    /// No sequence of accesses leads to the state.
+    pub fn validate(&self) -> Result<(), StateError> {
+        let timing = self.timing.is_none_or(|timing| {
+            timing.line % 2 == 0 && (2..=0x1_0000).contains(&timing.line) && timing.clock < 4
+        });
+        let running = self.timing.is_some() || !self.started();
+        if self.index < 32 && timing && running {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

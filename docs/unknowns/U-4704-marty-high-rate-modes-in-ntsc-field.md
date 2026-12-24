@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — Photographs of the mode cards of the public test discs on a real console, and a test that changes a colour at a known line.
 
-**Current implementation choice** — The reference emulator's placement.
+**Current implementation choice** — The reference emulator's placement: the counters start 22 television lines into the field and stop with it, so the last 17 lines of a field of a 480-line picture fall past its end in the status register. A line rate of 23 600 Hz or more counts as a high one. See `crates/top-marty/src/video/crtc.rs`.
