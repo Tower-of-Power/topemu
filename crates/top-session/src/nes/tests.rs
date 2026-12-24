@@ -6,7 +6,11 @@ use top_core::{
     System,
     nes::{Nes, NesBootMedia, NesConfig, NesHostEvent, NromCart},
 };
-use top_host_api::{EventError, HostEvent, HostEventKind, StateContext, StateError, Time};
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
+    HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, Time,
+    VideoOut,
+};
 
 use super::NesSession;
 use crate::{IntegrityClaim, WriteAck};
@@ -73,6 +77,97 @@ fn rewind_restores_machine_and_preserves_confirmed_save() {
     assert_eq!(session.confirmed_save().unwrap()[0], 0x42);
     session.run_frame().unwrap();
     assert_eq!(session.state_hash().unwrap(), second);
+}
+
+/// Counts fields in RAM and shows the count as the backdrop colour.
+fn counting_backdrop_session() -> NesSession {
+    let program = [
+        0x2c, 0x02, 0x20, 0x10, 0xfb, // $C000: BIT $2002; BPL: wait for VBlank
+        0xe6, 0x10, // INC $10
+        0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // PPUADDR = $3F00
+        0xa5, 0x10, 0x8d, 0x07, 0x20, // PPUDATA = count
+        0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // PPUADDR = $3F00
+        0x4c, 0x00, 0xc0, // JMP $C000
+    ];
+    let mut image = vec![0xea; 16 + 0x4000];
+    image[..16].fill(0);
+    image[..4].copy_from_slice(b"NES\x1a");
+    image[4] = 1;
+    image[16..16 + program.len()].copy_from_slice(&program);
+    image[16 + 0x3ffa..].copy_from_slice(&[0x00, 0xc0, 0x00, 0xc0, 0x00, 0xc0]);
+    NesSession::boot(NesConfig::ntsc(), &image, NonZeroU64::MIN).unwrap()
+}
+
+fn host_frame(session: &mut NesSession) {
+    struct Discard;
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Discard,
+        effects: &mut Discard,
+    };
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    let outcome = CoreSession::run_frame(session, control, &mut out);
+    assert_eq!(outcome, RunOutcome::FrameDone);
+}
+
+#[test]
+fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
+    let mut session = counting_backdrop_session();
+    // Without a history no picture is stored, so this one is the reference.
+    let mut plain = counting_backdrop_session();
+    session.configure_rewind(16 << 20, 8).unwrap();
+    let state = |session: &mut NesSession| {
+        (
+            session.cut(),
+            session.save_bytes(StateContext::SameBinary).unwrap(),
+            session.state_hash().unwrap(),
+        )
+    };
+    let pixels = |session: &NesSession| session.retained_picture().unwrap().pixels.to_vec();
+    let mut cuts = Vec::new();
+    for field in 0..6 {
+        host_frame(&mut session);
+        host_frame(&mut plain);
+        let at = state(&mut session);
+        assert_eq!(at, state(&mut plain));
+        assert_eq!(pixels(&session), pixels(&plain));
+        cuts.push((at, pixels(&session)));
+        // Half of the history stays raw, as with a busy worker.
+        let job = session.capture_rewind_for_worker().unwrap().unwrap();
+        if field % 2 == 1 {
+            let before = session.rewind_storage().1;
+            assert!(session.accept_rewind(job.compress().unwrap()));
+            assert!(before - session.rewind_storage().1 > 256 * 224 * 3);
+        }
+    }
+    assert!(cuts[2..].windows(2).all(|pair| pair[0].1 != pair[1].1));
+
+    // Cut 3 is packed, cut 2 is raw.
+    for (back, target) in [(2, 3), (1, 2)] {
+        session.rewind(back).unwrap();
+        assert_eq!(state(&mut session), cuts[target].0);
+        let shown = session.retained_picture().unwrap();
+        assert_eq!(shown.field.unwrap().end, cuts[target].0.0);
+        assert_eq!(shown.pixels, cuts[target].1.as_slice());
+    }
+    for cut in &cuts[3..] {
+        host_frame(&mut session);
+        assert_eq!((state(&mut session), pixels(&session)), *cut);
+    }
+    // The cut at power-on has no picture.
+    session.rewind(session.rewind_available()).unwrap();
+    assert!(session.retained_picture().is_none());
 }
 
 #[test]

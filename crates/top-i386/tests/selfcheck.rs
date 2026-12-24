@@ -178,6 +178,7 @@ fn run(cpu: &mut Cpu, board: &mut Board) -> Result<(), String> {
         board.calls = 0;
         let event = cpu.step(&mut Port::new(board), false);
         board.longest = board.longest.max(board.calls);
+        assert!(cpu.valid(), "step {step}");
         match event {
             Event::Instruction if cpu.registers == before => {
                 return Err(format!("jump to itself after {step} steps"));

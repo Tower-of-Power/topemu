@@ -9,39 +9,44 @@ use crate::{Accessory, Board, CdBramError, InputEvent, PortId, SubmitError, Syst
 impl System<S32xCd> {
     #[must_use]
     pub fn x32cd_board(&self) -> Board {
-        self.machine.sys.md.md_board()
+        self.machine().md.md_board()
     }
 
     #[must_use]
     pub fn export_cd_bram(&self) -> &[u8] {
-        self.machine.sys.expansion.island.export_bram()
+        self.machine().expansion.island.export_bram()
     }
 
     #[must_use]
     pub const fn cd_bram_generation(&self) -> u64 {
-        self.machine.sys.expansion.island.bram_generation()
+        self.machine().expansion.island.bram_generation()
     }
 
     /// # Errors
     /// Refuses a length other than 8,192 bytes.
-    pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
-        self.machine.sys.expansion.island.import_bram(bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), crate::EditError<CdBramError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.expansion
+                .island
+                .import_bram(bytes)
+                .map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     #[must_use]
     pub fn video_field_rows(&self, parity: crate::av::Parity) -> (u16, u16) {
-        self.machine.sys.md.video_field_rows_at(parity)
+        self.machine().md.video_field_rows_at(parity)
     }
 
     #[must_use]
     pub fn video_active_area(&self) -> (core::ops::Range<u16>, u16) {
-        self.machine.sys.md.video_active_area_at()
+        self.machine().md.video_active_area_at()
     }
 
     pub fn set_audio_mix(&mut self, mix: crate::MdAudioMix) {
-        self.machine.sys.md.set_audio_mix(mix);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_audio_mix(mix));
     }
 
     /// The board whose analogue output filter this machine models
@@ -51,7 +56,7 @@ impl System<S32xCd> {
     /// existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
-        self.machine.sys.md.board_filter()
+        self.machine().md.board_filter()
     }
 
     /// Select the board output filter between two runs. A new value drops
@@ -59,46 +64,42 @@ impl System<S32xCd> {
     /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
     /// console.
     pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
-        self.machine.sys.md.set_board_filter(board);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_board_filter(board));
     }
 
     #[must_use]
     pub fn video_hacks(&self) -> VideoHacks {
-        self.machine.sys.md.video_hacks_at()
+        self.machine().md.video_hacks_at()
     }
 
     pub fn take_video_hack_firings(&mut self) -> crate::VideoHackFirings {
-        self.machine.sys.md.take_video_hack_firings_at()
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.take_video_hack_firings_at())
     }
 
     #[must_use]
     pub fn multitap_bus(&self) -> (bool, usize) {
-        self.machine
-            .sys
-            .md
-            .multitap_bus_at(self.next_md_tick().edge)
+        self.machine().md.multitap_bus_at(self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn accessory(&self, port: PortId) -> Accessory {
-        self.machine
-            .sys
+        self.machine()
             .md
             .accessory_at(port, self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn keyboard_capacity(&self, port: PortId) -> usize {
-        self.machine
-            .sys
+        self.machine()
             .md
             .keyboard_capacity_at(port, self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn pad_buttons(&self, port: PortId) -> Option<u16> {
-        self.machine
-            .sys
+        self.machine()
             .md
             .pad_buttons_at(port, self.next_md_tick().edge)
     }
@@ -108,12 +109,11 @@ impl System<S32xCd> {
     pub fn submit_soft_reset(&mut self) -> Result<(), SubmitError> {
         let edge = self.next_md_tick().edge;
         // Same front-panel pulse as the standalone Mega CD.
-        self.machine
-            .sys
-            .md
-            .queue_soft_reset(edge, 132 * u64::from(top_time::M68000_TICKS))?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
-        Ok(())
+        let pulse = 132 * u64::from(top_time::M68000_TICKS);
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.md.queue_soft_reset(edge, pulse),
+        )
     }
 
     /// Host source ID for diagnostics from the CD Sub domain.
@@ -129,25 +129,25 @@ impl System<S32xCd> {
 
     #[must_use]
     pub const fn x32cd_profile(&self) -> Profile {
-        self.machine.sys.config.profile
+        self.machine().config.profile
     }
 
     #[must_use]
     pub const fn x32cd_identity(&self) -> ([u8; 16], [u8; 32]) {
         (
-            self.machine.configuration_fingerprint(),
-            self.machine.sys.config.cd.disc_set_digest(),
+            self.state().configuration_fingerprint(),
+            self.machine().config.cd.disc_set_digest(),
         )
     }
 
     #[must_use]
     pub fn audio_position(&self) -> u64 {
-        self.machine.sys.md.audio_position()
+        self.machine().md.audio_position()
     }
 
     #[must_use]
     pub fn sh_retirements(&self) -> [u64; 2] {
-        self.machine.sys.slot.island.retirements()
+        self.machine().slot.island.retirements()
     }
 
     /// Submit input at the first MD edge at or after the canonical cut.
@@ -163,15 +163,16 @@ impl System<S32xCd> {
         if at.edge == u64::MAX {
             return Err(SubmitError::Invalid);
         }
-        self.machine.sys.md.queue_input(at.edge, port, event)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| m.md.queue_input(at.edge, port, event),
+        )
     }
 
     /// Tray, selected index and ordered set size at the current cut.
     #[must_use]
     pub fn x32cd_media(&self) -> (bool, Option<u32>, u32) {
-        let m = &self.machine.sys;
+        let m = self.machine();
         (
             m.expansion.island.tray_open(),
             m.expansion.island.disc_index(),
@@ -181,62 +182,58 @@ impl System<S32xCd> {
 
     pub fn set_x32cd_tray(&mut self, open: bool) {
         let at = self.cut();
-        let m = &mut self.machine.sys;
-        m.expansion
-            .island
-            .set_tray(&m.config.cd, &mut m.md, at, open);
+        self.access(&crate::md::OWNER_KEY).drive(|m| {
+            m.expansion
+                .island
+                .set_tray(&m.config.cd, &mut m.md, at, open);
+        });
     }
 
     /// # Errors
     /// Refuses a closed tray or a member outside the admitted set.
     pub fn select_x32cd_disc(&mut self, index: Option<u32>) -> Result<(), SubmitError> {
-        let m = &mut self.machine.sys;
-        m.expansion.island.select_disc(&m.config.cd, index)
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.expansion.island.select_disc(&m.config.cd, index))
     }
 
     pub fn measure_x32cd_sectors(&mut self, enabled: bool) {
-        self.machine.sys.expansion.island.measure_sectors(enabled);
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.expansion.island.measure_sectors(enabled));
     }
 
     pub fn drain_x32cd_sector_reads(&mut self, visit: impl FnMut(i32)) -> u64 {
-        self.machine.sys.expansion.island.drain_sector_reads(visit)
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.expansion.island.drain_sector_reads(visit))
     }
 
     /// Live PCB battery bytes.
     #[must_use]
     pub fn x32cd_pcb_battery(&self) -> Option<&[u8]> {
-        let cart = self.machine.sys.md.pcb_ram_cart()?;
+        let cart = self.machine().md.pcb_ram_cart()?;
         Some(cart.sram.bytes())
     }
 
     /// Live Mega `EverDrive` PRO battery bytes.
     #[must_use]
     pub fn x32cd_pro_battery(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .md
-            .pro()
-            .map(crate::x32::pro::Cart::battery)
+        self.machine().md.pro().map(crate::x32::pro::Cart::battery)
     }
 
     /// Drain dirty pages in the mounted PRO battery span.
     pub fn take_x32cd_pro_writes(&mut self) -> BTreeSet<usize> {
-        self.machine
-            .sys
-            .md
-            .pro_mut()
-            .map(crate::x32::pro::Cart::take_written)
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.pro_mut().map(crate::x32::pro::Cart::take_written))
             .unwrap_or_default()
     }
 
     /// Drain physical 4 KiB pages written by the guest since the last drain.
     /// Snapshot restoration itself is never reported as a battery write.
     pub fn take_x32cd_pcb_writes(&mut self) -> BTreeSet<usize> {
-        self.machine
-            .sys
-            .md
-            .pcb_ram_cart_mut()
-            .map(|cart| core::mem::take(&mut cart.written_pages))
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| {
+                m.md.pcb_ram_cart_mut()
+                    .map(|cart| core::mem::take(&mut cart.written_pages))
+            })
             .unwrap_or_default()
     }
 }

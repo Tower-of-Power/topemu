@@ -65,7 +65,7 @@ fn reslot(bindings: &mut [input::Binding], before: &[Option<u8>], after: &[Optio
 }
 
 /// The physical control a `RetroPad` position is, for glyph badges.
-const fn pad_control(button: input::Button) -> PadControl {
+pub(super) const fn pad_control(button: input::Button) -> PadControl {
     match button {
         input::Button::B => PadControl::South,
         input::Button::A => PadControl::East,
@@ -291,7 +291,10 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 /// its session declares its devices, and the runtime binds them (ADR-0065).
 /// Until the pages of declared controls come, nothing here shows or edits them.
 pub(super) const fn has_layout(family: top_content::Family) -> bool {
-    !matches!(family, top_content::Family::Intellivision)
+    !matches!(
+        family,
+        top_content::Family::Intellivision | top_content::Family::VirtualBoy
+    )
 }
 
 const fn input_layout(family: top_content::Family) -> Layout {
@@ -302,8 +305,10 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the Intellivision has no layout of its own ([`has_layout`]).
-        top_content::Family::Gamecom | top_content::Family::Intellivision => Layout::Gamecom,
+        // Borrowed: the last two have no layout of their own ([`has_layout`]).
+        top_content::Family::Gamecom
+        | top_content::Family::Intellivision
+        | top_content::Family::VirtualBoy => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -560,7 +565,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The binding row waiting for a press, on the living room's
     /// Controllers screen while it is in front, else in the settings
     /// window.
-    fn controls_capturing(&self) -> Option<BindingTarget> {
+    pub(super) fn controls_capturing(&self) -> Option<BindingTarget> {
         if self.living_room_controls() {
             self.shell.living_room.capturing()
         } else {
@@ -618,7 +623,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Says `note` where the controls are shown.
-    fn say_controls_note(&mut self, note: impl Into<String>) {
+    pub(super) fn say_controls_note(&mut self, note: impl Into<String>) {
         if self.living_room_controls() {
             self.shell.living_room.controls_note(note);
         } else {
@@ -629,6 +634,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// A binding row waits for the next key or controller button: give it
     /// the first one pressed. Returns whether one was.
     pub(super) fn take_capture(&mut self, pressed: &[Control]) -> bool {
+        let moved = self.declared_move();
+        // Only the rows of declared controls take the triggers and the stick
+        // buttons.
+        let basic: Vec<Control>;
+        let pressed = if pressed.is_empty() || self.declared_scope().is_some() {
+            pressed
+        } else {
+            basic = pressed
+                .iter()
+                .copied()
+                .filter(
+                    |control| !matches!(control, Control::Gamepad(_, button) if !button.is_basic()),
+                )
+                .collect();
+            &basic
+        };
         if self.settings_window.capturing_rewind_controller() {
             return self.capture_rewind_controller(pressed);
         }
@@ -640,11 +661,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.cancel_controls_capture(t!("controls-guided-cancelled"));
             return true;
         }
-        match (self.controls_capturing(), pressed.first()) {
-            (Some(target), Some(&control)) => {
+        match (self.controls_capturing(), pressed.first(), moved) {
+            (Some(target), Some(&control), _) => {
                 self.capture(target, control);
                 true
             }
+            (Some(target), None, Some(by)) => self.capture_declared(target, by),
             _ => self.test_press(pressed),
         }
     }
@@ -714,7 +736,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed
     }
 
-    fn pad_title(&self, slot: u8) -> String {
+    pub(super) fn pad_title(&self, slot: u8) -> String {
         self.known_pads.get(&slot).map_or_else(
             || t!("controls-pad-controller", number = usize::from(slot) + 1),
             AssignedPad::title,
@@ -724,6 +746,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Give controller `slot` to the player on `port`; the player who had
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
+        if let Some(outcome) = self.assign_declared(port, slot) {
+            return outcome;
+        }
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
         self.assign_pad_in(layout, game.as_deref(), port, slot)
@@ -812,6 +837,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (UX-D3): each of the first two ports with pad or key rows, and the
     /// controller its pad rows name.
     pub(super) fn living_room_players(&self) -> Vec<PlayerCard> {
+        if let Some(scope) = self.declared_running() {
+            return self.declared_players(&scope);
+        }
         let Some((layout, game)) = self.running_bindings() else {
             return Vec::new();
         };
@@ -835,9 +863,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The living room's "Use this controller": the connected controller
     /// `device` goes to the running game's player on `port`, at once.
     pub(super) fn living_room_assign(&mut self, port: usize, device: PadDeviceId) {
-        let Some((layout, game)) = self.running_bindings() else {
-            return;
-        };
         let Some(slot) = self
             .known_pads
             .values()
@@ -846,16 +871,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         else {
             return;
         };
-        let note = self.assign_pad_in(layout, game.as_deref(), port, slot);
+        let note = if let Some(scope) = self.declared_running() {
+            self.assign_declared_in(&scope, port, slot)
+        } else if let Some((layout, game)) = self.running_bindings() {
+            self.assign_pad_in(layout, game.as_deref(), port, slot)
+        } else {
+            return;
+        };
         self.diagnostic(format_args!("Living room: {note}"));
     }
 
     /// The living room's "Swap with …" for the running game.
     pub(super) fn living_room_swap(&mut self, a: usize, b: usize) {
-        let Some((layout, game)) = self.running_bindings() else {
+        let note = if let Some(scope) = self.declared_running() {
+            self.swap_declared(&scope, a, b)
+        } else if let Some((layout, game)) = self.running_bindings() {
+            self.swap_players_in(layout, game.as_deref(), a, b)
+        } else {
             return;
         };
-        let note = self.swap_players_in(layout, game.as_deref(), a, b);
         self.diagnostic(format_args!("Living room: {note}"));
     }
 
@@ -939,7 +973,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.say_controls_note(note);
     }
     /// The hotkey this key also triggers, by the shell's table.
-    fn hotkey(&self, usage: u16) -> Option<&'static str> {
+    pub(super) fn hotkey(&self, usage: u16) -> Option<&'static str> {
         let key = ui_key_for_usage(usage)?;
         self.shell
             .hotkeys
@@ -1121,6 +1155,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Builds player cards, bindings, and peripheral picks.
     pub(super) fn controls_page(&self) -> ControlsPage {
+        if let Some(page) = self.declared_page() {
+            return page;
+        }
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
@@ -1229,7 +1266,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
             ),
         };
-        if selected_system == Some(System::Intellivision) && layout != Layout::Libretro {
+        if matches!(
+            selected_system,
+            Some(System::Intellivision | System::VirtualBoy)
+        ) && layout != Layout::Libretro
+        {
             page.ports.clear();
             return page;
         }
@@ -1576,6 +1617,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (Q74). In a game's settings the change becomes that game's override.
     pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
         self.controls_conflict = None;
+        if self.capture_declared(target, input::edit::HostMove::Control(control)) {
+            return;
+        }
         if target.port == top_ui::settings::PROFILE_BINDINGS {
             self.capture_profile(target.row, control);
             return;
@@ -1736,6 +1780,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let layout = self.selected_layout();
         if !matches!(edit, BindingEdit::ResolveConflict(_)) {
             self.controls_conflict = None;
+        }
+        if self.declared_edit(&edit) {
+            return;
         }
         if self.tdo_bindings(game.as_deref()) && self.reset_tdo_binding(&edit, game.as_deref()) {
             return;
