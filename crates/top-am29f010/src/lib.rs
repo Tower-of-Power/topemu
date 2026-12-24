@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! AMD Am29F010: 128 KiB of 5 V flash memory in eight equal sectors.
+//! AMD `Am29F010`: 128 KiB of 5 V flash memory in eight equal sectors.
 //!
 //! # Used in
 //!
@@ -83,9 +83,9 @@
 //!
 //! # References
 //!
-//! 1. AMD, *Am29F010B, 1 Megabit (128 K x 8-bit) CMOS 5.0 Volt-only, Uniform
+//! 1. AMD, *`Am29F010B`, 1 Megabit (128 K x 8-bit) CMOS 5.0 Volt-only, Uniform
 //!    Sector Flash Memory*, data sheet 22336, revision C, 28 November 2000,
-//!    pages 9 to 18, 24 and 28; the same tables in the sheet of the Am29F010A.
+//!    pages 9 to 18, 24 and 28; the same tables in the sheet of the `Am29F010A`.
 //! 2. MAME, `src/devices/machine/intelfsh.cpp:268-269, 880-1080`.
 
 #![no_std]
@@ -95,6 +95,8 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 
 /// Bytes in the array.
 pub const BYTES: usize = 0x2_0000;
+/// Address bits that the chip has.
+const ADDRESS: u32 = 0x1_FFFF;
 /// Bytes in a sector.
 pub const SECTOR_BYTES: usize = 0x4000;
 /// What an erased byte holds.
@@ -225,7 +227,7 @@ impl State {
 
 /// The sector of an address, as a set of one.
 const fn sector(address: u32) -> u8 {
-    1 << (address as usize % BYTES / SECTOR_BYTES)
+    1 << ((address & ADDRESS) as usize / SECTOR_BYTES)
 }
 
 /// The chip.
@@ -241,7 +243,8 @@ impl Flash {
     #[must_use]
     pub fn new(array: MemId, microsecond: u64) -> Self {
         let mut array = MemBlock::new(array, MemClass::Durable, BYTES);
-        array.fill(0, BYTES, ERASED);
+        let filled = array.fill(0, BYTES, ERASED);
+        debug_assert!(filled, "the block has the size of the chip");
         Self {
             state: State::new(),
             array,
@@ -301,7 +304,8 @@ impl Flash {
                 };
                 let at = state.address as usize;
                 let old = self.array.get(at).unwrap_or(ERASED);
-                self.array.set(at, old & state.value);
+                let stored = self.array.set(at, old & state.value);
+                debug_assert!(stored, "the address is inside the chip");
             }
             Work::Wait => {
                 state.work = Work::Erase;
@@ -312,7 +316,9 @@ impl Flash {
                 let sectors = core::mem::take(&mut state.sectors);
                 for index in 0..BYTES / SECTOR_BYTES {
                     if sectors >> index & 1 != 0 {
-                        self.array.fill(index * SECTOR_BYTES, SECTOR_BYTES, ERASED);
+                        let at = index * SECTOR_BYTES;
+                        let erased = self.array.fill(at, SECTOR_BYTES, ERASED);
+                        debug_assert!(erased, "the sector is inside the chip");
                     }
                 }
             }
@@ -344,7 +350,9 @@ impl Flash {
         if state.suspended && sector(address) & state.sectors != 0 {
             return 0x80 | u8::from(state.toggle) << 6;
         }
-        self.array.get(address as usize % BYTES).unwrap_or(ERASED)
+        self.array
+            .get((address & ADDRESS) as usize)
+            .unwrap_or(ERASED)
     }
 
     /// Writes at tick `now`, to which the chip has run.
@@ -411,7 +419,7 @@ impl Flash {
     }
 
     fn program(&mut self, now: u64, address: u32, value: u8) {
-        let address = address % BYTES as u32;
+        let address = address & ADDRESS;
         self.state.identify = false;
         if self.state.suspended && sector(address) & self.state.sectors != 0 {
             return;

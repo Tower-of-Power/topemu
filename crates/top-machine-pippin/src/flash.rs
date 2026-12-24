@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The flash storage of the board (crate note 30): an Am29F010 with one byte
+//! The flash storage of the board (crate note 30): an `Am29F010` with one byte
 //! in the top lane of each word.
 //!
 //! # Wires

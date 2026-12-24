@@ -62,7 +62,8 @@ fn marked() -> Bench {
     let mut bench = Bench::new();
     for sector in 0..BYTES / SECTOR_BYTES {
         for at in [0, SECTOR_BYTES - 1] {
-            bench.chip.array_mut().set(sector * SECTOR_BYTES + at, 0);
+            let array = bench.chip.array_mut();
+            assert!(array.set(sector * SECTOR_BYTES + at, 0));
         }
     }
     bench
