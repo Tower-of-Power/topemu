@@ -111,7 +111,10 @@ impl Cuda {
                     }
                 }
             }
-            SET_TIME => self.seconds.now = long,
+            SET_TIME => {
+                self.seconds.now = long;
+                self.seconds.writes = self.seconds.writes.wrapping_add(1);
+            }
             SET_POWER_UP_TIME => self.seconds.alarm = long,
             FILE_SERVER => self.file_server = first != 0,
             SET_POLL_PERIOD => self.polling.period = first,
