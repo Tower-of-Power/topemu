@@ -3299,6 +3299,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-brew"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-bus"
 version = "0.1.0"
 dependencies = [

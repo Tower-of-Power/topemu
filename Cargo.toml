@@ -30,6 +30,7 @@ members = [
     "crates/top-mld",
     "crates/top-a2600",
     "crates/top-tdo",
+    "crates/top-brew",
     "crates/top-a5200",
     "crates/top-a8",
     "crates/top-machine-a8",
