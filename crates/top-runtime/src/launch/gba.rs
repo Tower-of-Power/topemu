@@ -20,10 +20,11 @@ use top_content::{
     gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
 use top_core::gba::{
-    BiosImage, GBA_BEHAVIOR_EPOCH, GbaCheatError, GbaConsole, GbaTimebase, InputError,
+    BiosImage, GBA_BEHAVIOR_EPOCH, GbaCheatError, GbaConsole, GbaCut, GbaTimebase, InputError,
     cart::RtcSeed, resolve_gba_firmware,
 };
 pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
+use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, resolve};
 use top_host_api::{
     AchievementMemory, AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
     FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
@@ -37,7 +38,7 @@ use top_session::{
     gba::{
         GbaCartInputs, GbaClaimError, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
         cards::Swipe,
-        saves::{GbaSaveKey, GbaSaves, RtcTrailer, rtc_seed},
+        saves::{CLOCK_ROLE, GbaSaveKey, GbaSaves, RtcTrailer, cold_clock},
     },
 };
 
@@ -62,6 +63,9 @@ pub const GBA_SAVE_TYPE_KEY: &str = "gba.save_type";
 pub const GBA_CLOCK_KEY: &str = "gba.clock";
 /// Clock start time (`host`, `fixed`).
 pub const GBA_RTC_KEY: &str = "gba.rtc";
+/// The start of a clock under the option `fixed`: 2000-01-01 00:00:00,
+/// identical on every launch and never stored.
+pub const GBA_FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 /// Developer log ports (`off`, `on`), part of the machine identity.
 pub const GBA_LOG_PORTS_KEY: &str = "gba.log_ports";
 /// Screen model (`agb`, `ags001`, `ags101`, `oxy`, `gbp`).
@@ -70,6 +74,7 @@ pub const GBA_SCREEN_KEY: &str = "gba.screen";
 pub const GBA_BLEND_KEY: &str = "gba.blend";
 
 /// Edges in one 280,896-cycle field.
+const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(GbaTimebase::TICKS_PER_SECOND).unwrap();
 const FIELD_EDGES: u64 = 280_896 * GbaTimebase::MASTER_CYCLE;
 /// Bytes of the cartridge clock record.
 const RTC_RECORD: usize = 16;
@@ -431,21 +436,25 @@ fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
     })
 }
 
-/// The cold clock of one board, and whether its record is stored: a board
-/// without a clock and a fixed clock keep nothing.
+/// The cold clock of one board, and the host time of the start if its record
+/// is stored: a board without a clock and a fixed clock keep nothing.
 fn seed_clock(
-    start: GbaClockStart,
+    choice: ClockChoice,
     has_clock: bool,
     key: &GbaSaveKey,
     record: Option<&[u8]>,
-) -> io::Result<(RtcSeed, bool)> {
+) -> io::Result<(RtcSeed, Option<u64>)> {
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
-    let GbaClockStart::Host { utc_offset_seconds } = start else {
-        return Ok((RtcSeed::default(), false));
-    };
     if !has_clock {
-        return Ok((RtcSeed::default(), false));
+        return Ok((RtcSeed::default(), None));
     }
+    let utc = match choice {
+        ClockChoice::Fixed(date) => return Ok((RtcSeed::from_civil(date), None)),
+        ClockChoice::Host(host) => host.utc,
+        ClockChoice::Entered(_) => {
+            now_unix_seconds().ok_or_else(|| invalid("The host clock is before 1970.".into()))?
+        }
+    };
     let stored = record
         .map(|bytes| {
             <[u8; RTC_RECORD]>::try_from(bytes)
@@ -459,9 +468,15 @@ fn seed_clock(
                 })
         })
         .transpose()?;
-    let now = now_unix_seconds().ok_or_else(|| invalid("The host clock is before 1970.".into()))?;
-    let (seed, _) = rtc_seed(stored.as_ref(), now, utc_offset_seconds);
-    Ok((seed, true))
+    // A record without a possible calendar counts as none.
+    let kept = stored.and_then(|record| Some((record.clock()?, record.unix_seconds)));
+    let rows: Vec<_> = kept
+        .iter()
+        .map(|&(_, stamp)| (CLOCK_ROLE, Some(stamp)))
+        .collect();
+    let (start, _) =
+        resolve(choice, &rows).map_err(|twice| invalid(format!("Two clocks: {}.", twice.0)))?;
+    Ok((cold_clock(&start, kept.map(|(clock, _)| clock)), Some(utc)))
 }
 
 /// Identify the board of an effective (patched) image.
@@ -520,26 +535,43 @@ pub fn board_label(profile: &BoardProfile) -> String {
     label
 }
 
-/// Where a cartridge clock starts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum GbaClockStart {
-    /// 2000-01-01 00:00:00, identical on every launch and never stored.
-    #[default]
-    Fixed,
-    /// The stored clock advanced by the elapsed host time, or the host's
-    /// local time for a game without a record.
-    Host { utc_offset_seconds: i64 },
-}
-
 /// Everything a launch needs besides the image and its stored files.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GbaLaunchParams {
     pub bios: ResolvedGbaBios,
     pub overrides: Overrides,
-    pub clock: GbaClockStart,
+    /// Where a cartridge clock starts.
+    pub clock: ClockChoice,
     pub presentation: GbaPresentation,
     /// Mount the developer log ports ([`GbaSession::launch_with_log_ports`]).
     pub log_ports: bool,
+}
+
+/// The stored record of a running cartridge clock.
+struct ClockRecord {
+    /// Counts the writes.
+    id: u64,
+    /// The chip takes no date from the guest, so the base stays at the start.
+    base: ClockBase,
+}
+
+impl ClockRecord {
+    fn new(utc: u64, cut: GbaCut) -> Self {
+        Self {
+            id: 0,
+            base: ClockBase::new(utc, cut.into(), 0),
+        }
+    }
+
+    /// The record of `clock` at `cut`, written now.
+    fn encode(&self, clock: RtcSeed, cut: GbaCut) -> Option<[u8; RTC_RECORD]> {
+        Some(self.encode_at(clock, cut, now_unix_seconds()?))
+    }
+
+    fn encode_at(&self, clock: RtcSeed, cut: GbaCut, utc: u64) -> [u8; RTC_RECORD] {
+        let stamp = self.base.stamp(utc, cut.into(), TICKS_PER_SECOND);
+        RtcTrailer::capture(clock, stamp).encode()
+    }
 }
 
 /// The runtime session: the machine, its battery and its clock record.
@@ -552,8 +584,8 @@ pub struct GbaDesktop {
     queued_cheats: Option<Program>,
     /// The host's cheat list, in effect or waiting.
     cheats: Program,
-    /// Write identity of the clock record; `None` when nothing is stored.
-    clock_record: Option<u64>,
+    /// `None` when nothing is stored.
+    clock_record: Option<ClockRecord>,
 }
 
 impl GbaDesktop {
@@ -582,8 +614,7 @@ impl GbaDesktop {
                     .map_err(|error| invalid(format!("Cannot use the save file {name}: {error:?}")))
             })
             .transpose()?;
-        let (clock, stored_clock) = seed_clock(params.clock, has_clock, &key, rtc)?;
-        let clock_record = stored_clock.then_some(0);
+        let (clock, clock_utc) = seed_clock(params.clock, has_clock, &key, rtc)?;
         let launch = if params.log_ports {
             GbaSession::launch_with_log_ports
         } else {
@@ -604,6 +635,7 @@ impl GbaDesktop {
         )
         .map(Box::new)
         .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        let clock_record = clock_utc.map(|utc| ClockRecord::new(utc, session.cut()));
         let mut desktop = Self {
             session,
             saves,
@@ -883,7 +915,7 @@ impl RuntimeSession for GbaDesktop {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        NonZeroU64::new(GbaTimebase::TICKS_PER_SECOND).unwrap_or(NonZeroU64::MIN)
+        TICKS_PER_SECOND
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
@@ -947,16 +979,17 @@ impl RuntimeSession for GbaDesktop {
         if !force {
             return None;
         }
-        let id = self.clock_record.as_mut()?;
+        let record = self.clock_record.as_mut()?;
         let (_, clock) = self.session.confirmed_save()?;
-        let record = RtcTrailer::capture(clock?, now_unix_seconds()?).encode();
-        *id += 1;
-        Some((*id, record.to_vec()))
+        let bytes = record.encode(clock?, self.session.cut())?;
+        record.id += 1;
+        Some((record.id, bytes.to_vec()))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use top_host_api::clock::HostInstant;
     use top_session::gba::cards::CardFormat;
 
     use super::*;
@@ -979,7 +1012,7 @@ mod tests {
         rom
     }
 
-    fn params(overrides: Overrides, clock: GbaClockStart) -> GbaLaunchParams {
+    fn params(overrides: Overrides, clock: ClockChoice) -> GbaLaunchParams {
         let dir = Path::new("/nonexistent");
         GbaLaunchParams {
             bios: resolve_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None, dir)
@@ -1111,7 +1144,7 @@ mod tests {
     #[test]
     fn a_save_of_the_wrong_size_refuses_and_an_untouched_game_writes_nothing() {
         let rom = image(b"SRAM_V113");
-        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let fixed = params(Overrides::default(), GBA_FIXED_CLOCK);
         assert!(GbaDesktop::open(fixed.clone(), rom.clone(), Some(&[0; 100]), None).is_err());
         let mut desktop = GbaDesktop::open(fixed, rom, None, None).unwrap();
         assert_eq!(desktop.save_ram_write(), None);
@@ -1133,7 +1166,7 @@ mod tests {
             0xeaff_fffb, // B to the ADD
         ];
         let rom = code.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let fixed = params(Overrides::default(), GBA_FIXED_CLOCK);
         let mut desktop = GbaDesktop::open(fixed, rom, None, None).unwrap();
         let cut = desktop.session().cut();
         let target = top_core::gba::GbaCut::new(cut.edge() + 200_000 * GbaTimebase::MASTER_CYCLE);
@@ -1171,7 +1204,7 @@ mod tests {
 
     #[test]
     fn hardcore_needs_the_stock_intro_and_achievements_read_the_work_ram() {
-        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let fixed = params(Overrides::default(), GBA_FIXED_CLOCK);
         let mut desktop = GbaDesktop::open(fixed, image(b"SRAM_V113"), None, None).unwrap();
         // The open BIOS in these parameters never qualifies.
         assert!(desktop.session().claim_refusal().is_some());
@@ -1193,7 +1226,7 @@ mod tests {
     #[test]
     fn a_cheat_list_toggled_twice_before_a_field_keeps_the_newest() {
         use top_cheats::{Kind, gba::decode_list};
-        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        let fixed = params(Overrides::default(), GBA_FIXED_CLOCK);
         let mut desktop = GbaDesktop::open(fixed, image(b"SRAM_V113"), None, None).unwrap();
         // Nothing over nothing leaves the cold boot alone.
         desktop.set_gba_cheats(&Program::default()).unwrap();
@@ -1218,7 +1251,7 @@ mod tests {
             .remove(0);
         let strips = [strip.swipe().clone()];
         let rom = image(b"SRAM_V113");
-        let plain = params(Overrides::default(), GbaClockStart::Fixed);
+        let plain = params(Overrides::default(), GBA_FIXED_CLOCK);
         let mut desktop = GbaDesktop::open(plain, rom, None, None).unwrap();
         assert_eq!(
             desktop.swipe_gba_cards(&strips),
@@ -1231,7 +1264,7 @@ mod tests {
         let mut rom = vec![0; 0x80_0000];
         rom[0xb2] = 0x96;
         let mut desktop =
-            GbaDesktop::open(params(reader, GbaClockStart::Fixed), rom, None, None).unwrap();
+            GbaDesktop::open(params(reader, GBA_FIXED_CLOCK), rom, None, None).unwrap();
         assert_eq!(desktop.swipe_gba_cards(&strips), Ok(()));
     }
 
@@ -1242,15 +1275,38 @@ mod tests {
         card
     }
 
+    const fn host_at(utc: u64) -> ClockChoice {
+        ClockChoice::Host(HostInstant {
+            utc,
+            offset_seconds: 0,
+        })
+    }
+
+    #[test]
+    fn a_pause_is_made_up_for_at_the_next_start() {
+        const START: u64 = 1_709_211_909;
+        let at = |seconds: u64| GbaCut::new(seconds * GbaTimebase::TICKS_PER_SECOND);
+        let key = resolve_pak(image(b"SRAM_V113").into(), Overrides::default())
+            .unwrap()
+            .save_key();
+        let start = |utc, record: Option<&[u8]>| seed_clock(host_at(utc), true, &key, record);
+        let (clock, utc) = start(START, None).unwrap();
+        let record = ClockRecord::new(utc.unwrap(), at(0));
+        // Ten minutes of play and two hours of pause.
+        let closed = START + 600 + 7200;
+        let bytes = record.encode_at(clock.advanced_by(600), at(600), closed);
+        let (next, _) = start(closed + 50, Some(&bytes)).unwrap();
+        assert_eq!(next, clock.advanced_by(600 + 7200 + 50));
+        // Fast-forward: the clock is ahead, and it does not go back.
+        let bytes = record.encode_at(clock.advanced_by(600), at(600), START + 60);
+        let (next, _) = start(START + 60, Some(&bytes)).unwrap();
+        assert_eq!(next, clock.advanced_by(600));
+    }
+
     #[test]
     fn a_host_clock_is_recorded_at_a_commit_only() {
         let chosen = overrides(None, Some("on"));
-        let host = params(
-            chosen,
-            GbaClockStart::Host {
-                utc_offset_seconds: 0,
-            },
-        );
+        let host = params(chosen, host_at(1_709_211_909));
         let mut desktop = GbaDesktop::open(host.clone(), image(b"SRAM_V113"), None, None).unwrap();
         assert_eq!(desktop.gba_rtc_write(false), None);
         let (_, record) = desktop.gba_rtc_write(true).unwrap();

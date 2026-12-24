@@ -5,7 +5,7 @@ use alloc::{vec, vec::Vec};
 
 use top_bus::Size;
 use top_state::{MemId, Stateful};
-use top_time::GbaTimebase;
+use top_time::{GbaTimebase, civil::CivilTime};
 
 use super::*;
 use crate::gba::ports::{DmaFraming, PakSequence, PakWindow, RumbleTransition, SensorSample, U12};
@@ -682,7 +682,16 @@ fn rtc_rolls_over_with_emulated_time_only() {
 #[test]
 fn rtc_calendar_arithmetic() {
     // 2000-01-01 was a Saturday, 2024-02-29 a Thursday.
-    let thursday = RtcSeed::from_unix(1_709_211_909);
+    let date = |seconds| RtcSeed::from_civil(CivilTime::new(seconds).unwrap());
+    assert_eq!(date(0), RtcSeed::default());
+    assert_eq!(date(946_684_800), RtcSeed::default());
+    // 2101-03-01, a Tuesday, at 00:00:01.
+    let far = date(4_139_078_401);
+    assert_eq!(
+        (far.year, far.month, far.day, far.weekday, far.second),
+        (1, 3, 1, 2, 1)
+    );
+    let thursday = date(1_709_211_909);
     assert_eq!(
         thursday,
         RtcSeed {

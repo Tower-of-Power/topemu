@@ -17,7 +17,7 @@ use std::{
 
 use top_content::{Source, gba::ImageKind};
 use top_gfx::{FrameRef, PixelFormat, Ratio};
-use top_host_api::{HostEvent, HostEventKind};
+use top_host_api::{HostEvent, HostEventKind, clock::HostInstant};
 use top_i18n::t;
 use top_platform_sdl::{RenderEvent, SdlAudio, Window};
 use top_runtime::{
@@ -748,10 +748,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         &self,
         seat: usize,
         bios_dir: &std::path::Path,
+        now: HostInstant,
     ) -> io::Result<GbaLinkSeatLaunch> {
         let config = &self.config.settings;
         let Some(path) = &self.gba_link.seats[seat].cart else {
-            let params = crate::launch::gba::link_params(config, None, bios_dir)?;
+            let params = crate::launch::gba::link_params(config, None, bios_dir, now)?;
             return Ok(GbaLinkSeatLaunch { params, rom: None });
         };
         let (image, source) = crate::launch::read(&Source::file(path))?;
@@ -759,7 +760,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return Err(io::Error::other(t!("gba-link-multiboot")));
         }
         let key = crate::game_key(&image);
-        let params = crate::launch::gba::link_params(config, Some(&key), bios_dir)?;
+        let params = crate::launch::gba::link_params(config, Some(&key), bios_dir, now)?;
         Ok(GbaLinkSeatLaunch {
             params,
             rom: Some(image),
@@ -771,9 +772,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let bios_dir = self.folders.path(DataFolder::Bios, &self.config.settings);
         let saves_dir = self.folders.path(DataFolder::Saves, &self.config.settings);
         fs::create_dir_all(&saves_dir)?;
+        let now = top_platform_sdl::local_clock()?.instant();
         let launches = (0..count)
             .map(|seat| {
-                self.gba_link_seat(seat, &bios_dir).map_err(|error| {
+                self.gba_link_seat(seat, &bios_dir, now).map_err(|error| {
                     let console = t!("gba-link-console", number = seat + 1);
                     io::Error::new(error.kind(), format!("{console}: {error}"))
                 })
