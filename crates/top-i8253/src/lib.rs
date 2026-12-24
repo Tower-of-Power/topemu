@@ -51,12 +51,20 @@
 //!    reloads the full count, including pending writes. Even counts
 //!    decrement by two. With an odd reload the first decrement is one
 //!    when high and three when low, then two thereafter. This gives
-//!    (N+1)/2 high and (N-1)/2 low. \[1] mode 3, Fig. 7, p. 6-216.
+//!    (N+1)/2 high and (N-1)/2 low. The alternate printing's diagram
+//!    labels elapsed pulse positions with a 4, 3, 2, 1 countdown. The
+//!    live register follows the decrement-by-two prose (inferred reading
+//!    of the diagram). \[1] order 231306-001 p. 2-18 and alternate p. 6-217.
 //! 6. Mode 4 is armed by a completed write, including during counting.
 //!    The next pulse loads the count and at zero OUT strobes low for one
-//!    pulse. GATE pauses decrementing. Transfer with GATE low and strobe
-//!    recovery on the next pulse regardless of GATE are inferred from
-//!    \[2] pp. 15–16. \[1] mode 4 and pp. 6-216–6-217.
+//!    pulse. GATE pauses decrementing. On the first pulse after GATE
+//!    rises, the paused count is held, as shown in the second mode 4
+//!    trace on p. 6-217. Page 6-216 describes both keeping the current
+//!    period and restarting after a rewrite. This model takes the next-CLK
+//!    restart specified in order 231306-001 p. 2-18 (inferred resolution).
+//!    Transfer with GATE low and strobe recovery on the next pulse
+//!    regardless of GATE are inferred from \[2] pp. 15–16.
+//!    \[1] mode 4 and pp. 6-216–6-217.
 //! 7. Mode 5 transfers the latest complete count on the pulse after a
 //!    GATE rise and strobes low for one pulse at zero. A new trigger
 //!    restarts the delay. Deferring writes until a trigger and wrapping
@@ -71,10 +79,13 @@
 //!    (inferred, \[1] pp. 6-215, 6-218–6-219; \[2] pp. 4, 17).
 //!    Power-on is unprogrammed with GATE and OUT low; control reads
 //!    return 0xff and reserved selects and unprogrammed writes are ignored.
-//!    Writes during a half-read word are ignored; a latch takes effect at
-//!    the current read byte. Invalid BCD digits contribute their face
-//!    value modulo 10,000. Mode 2 count 1 is treated as 2, and mode 3
-//!    count 1 has a zero-length low phase. An unarmed GATE trigger has
+//!    For interleaved data accesses the read and write byte positions are
+//!    independent, and a latch takes effect at the current read byte.
+//!    A new mode control word clears the live count and drops an unread
+//!    latch (inferred, \[1] p. 6-215; \[2] p. 4).
+//!    Invalid BCD digits contribute their face value modulo 10,000.
+//!    Mode 2 count 1 is treated as 2, and mode 3 count 1 has a
+//!    zero-length low phase. An unarmed GATE trigger has
 //!    no effect. A trigger pulse in modes 1, 2, 3 and 5 is remembered until
 //!    CLK even if GATE falls in the meantime (inferred from \[2] p. 17).
 //!    A periodic load can transfer with GATE low (inferred, \[1] p. 6-216).
@@ -83,19 +94,23 @@
 //!
 //! - Actual 8253 behaviour for the inferred single-byte fill, GATE-low
 //!   transfers, mode 0 first-byte OUT clearing, mode 4 strobe recovery,
-//!   mode 5 active rewrites, and
-//!   post-terminal wrapping in modes 1, 4 and 5 needs hardware confirmation.
+//!   mode 5 active rewrites, and post-terminal wrapping in modes 1, 4
+//!   and 5 needs hardware confirmation.
 //! - Repeated latch commands, the power-on state, reserved bus operations,
-//!   interrupted read sequences, malformed BCD, periodic count 1 and
-//!   unarmed or sub-clock GATE pulses need hardware confirmation.
+//!   interleaved bus operations, control-word clearing of the live count
+//!   and unread latch, malformed BCD, periodic count 1 and unarmed or
+//!   sub-clock GATE pulses need hardware confirmation.
+//! - The mode 3 figure labels and conflicting mode 4 rewrite text need
+//!   hardware confirmation.
 //! - Electrical setup/hold violations and propagation delays are outside
 //!   the whole-pulse interface.
 //!
 //! # References
 //!
 //! - \[1] Intel, *8253/8253-5 Programmable Interval Timer*, Peripheral
-//!   Components handbook, Volume II (1988), pp. 2-15–2-23; alternate
-//!   printing pp. 6-213–6-223, with timing diagrams on p. 6-217.
+//!   Components handbook, Volume II (1988), order 231306-001 (November
+//!   1986), pp. 2-15–2-23. Alternate printing pp. 6-213–6-223, with
+//!   timing diagrams on p. 6-217.
 //! - \[2] Intel, *8254 Programmable Interval Timer*, order 231164,
 //!   pp. 4, 7, 11–17. Used only where the 8253 sheet leaves a detail open.
 
@@ -193,6 +208,15 @@ enum Phase {
 pod_enum!(Phase: u8 { Idle = 0, Counting = 1, Strobe = 2, Wrap = 3 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pending {
+    None = 0,
+    Load = 1,
+    Resume = 2,
+}
+
+pod_enum!(Pending: u8 { None = 0, Load = 1, Resume = 2 });
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Base {
     Binary = 0,
     Decimal = 1,
@@ -240,7 +264,7 @@ struct Counter {
     reload: u32,
     count: u32,
     active_reload: u32,
-    load_pending: bool,
+    pending: Pending,
     bus: Bus,
 }
 
@@ -253,7 +277,7 @@ pod_struct!(Counter {
     6 => reload: u32 => 0..65537,
     7 => count: u32 => 0..65537,
     8 => active_reload: u32 => 0..65537,
-    9 => load_pending: bool,
+    9 => pending: Pending,
     10 => bus: Bus,
 });
 
@@ -267,7 +291,7 @@ impl Counter {
         reload: 0,
         count: 0,
         active_reload: 0,
-        load_pending: false,
+        pending: Pending::None,
         bus: Bus::RESET,
     };
 
@@ -276,6 +300,64 @@ impl Counter {
             Base::Binary => 65_536,
             Base::Decimal => 10_000,
         }
+    }
+
+    fn valid(self) -> bool {
+        let modulus = self.modulus();
+        if self.count > modulus || self.reload > modulus || self.active_reload > modulus {
+            return false;
+        }
+        if self.bus.access == Access::Latch {
+            return self
+                == Self {
+                    gate: self.gate,
+                    ..Self::RESET
+                };
+        }
+        if self.bus.access != Access::Word
+            && (self.bus.read_high || self.bus.write_high || self.bus.low_byte != 0)
+        {
+            return false;
+        }
+        if self.base == Base::Decimal
+            && (0..4).any(|digit| (self.bus.read_latch >> (4 * digit)) & DIGIT_MASK > 9)
+        {
+            return false;
+        }
+        if self.mode == Mode::Rate && (self.reload == 1 || self.active_reload == 1) {
+            return false;
+        }
+        let pending_valid = match self.pending {
+            Pending::None => true,
+            Pending::Load => self.reload != 0,
+            Pending::Resume => {
+                self.mode == Mode::SoftwareStrobe && self.phase == Phase::Counting && self.gate
+            }
+        };
+        pending_valid
+            && match self.phase {
+                Phase::Idle => {
+                    !self.mode.periodic() || self.reload == 0 || self.pending == Pending::Load
+                }
+                Phase::Counting => {
+                    self.count != 0 && self.count <= self.active_reload && self.reload != 0
+                }
+                Phase::Strobe => {
+                    matches!(self.mode, Mode::SoftwareStrobe | Mode::HardwareStrobe)
+                        && self.count == 0
+                        && !self.out
+                        && self.reload != 0
+                        && self.active_reload != 0
+                }
+                Phase::Wrap => {
+                    !self.mode.periodic()
+                        && (self.out
+                            || (self.mode == Mode::Interrupt && self.pending == Pending::Load))
+                        && self.reload != 0
+                        && self.active_reload != 0
+                        && self.count < modulus
+                }
+            }
     }
 
     fn program(&mut self, word: u8) {
@@ -306,9 +388,6 @@ impl Counter {
     }
 
     fn write(&mut self, value: u8) {
-        if self.bus.read_high {
-            return;
-        }
         let raw = match self.bus.access {
             Access::Latch => return,
             Access::Low => u16::from(value),
@@ -323,7 +402,7 @@ impl Counter {
                 if self.mode == Mode::Interrupt {
                     self.out = false;
                     self.phase = Phase::Idle;
-                    self.load_pending = false;
+                    self.pending = Pending::None;
                 }
                 return;
             }
@@ -344,7 +423,7 @@ impl Counter {
             self.out = false;
         }
         if self.mode.software_started() || (self.mode.periodic() && self.phase == Phase::Idle) {
-            self.load_pending = true;
+            self.pending = Pending::Load;
         }
     }
 
@@ -390,19 +469,31 @@ impl Counter {
 
     fn set_gate(&mut self, level: bool) {
         if level && !self.gate && self.reload != 0 {
-            self.load_pending |= match self.mode {
-                Mode::OneShot | Mode::Rate | Mode::Square | Mode::HardwareStrobe => true,
-                Mode::Interrupt | Mode::SoftwareStrobe => false,
-            };
+            match self.mode {
+                Mode::OneShot | Mode::Rate | Mode::Square | Mode::HardwareStrobe => {
+                    self.pending = Pending::Load;
+                }
+                Mode::SoftwareStrobe
+                    if self.phase == Phase::Counting && self.pending == Pending::None =>
+                {
+                    self.pending = Pending::Resume;
+                }
+                Mode::Interrupt | Mode::SoftwareStrobe => (),
+            }
         }
-        if !level && self.mode.periodic() {
-            self.out = true;
+        if !level {
+            if self.pending == Pending::Resume {
+                self.pending = Pending::None;
+            }
+            if self.mode.periodic() {
+                self.out = true;
+            }
         }
         self.gate = level;
     }
 
     fn load(&mut self) {
-        self.load_pending = false;
+        self.pending = Pending::None;
         self.count = self.reload;
         self.active_reload = self.reload;
         self.phase = Phase::Counting;
@@ -410,7 +501,12 @@ impl Counter {
 
     // Distance to the next load, terminal event, or end of a strobe.
     fn boundary(self) -> Option<u32> {
-        if self.load_pending || self.phase == Phase::Strobe {
+        // An invalid zero reload must never start an endless sequence of
+        // periodic boundaries that cannot be skipped by whole periods.
+        if self.mode.periodic() && self.reload == 0 {
+            return None;
+        }
+        if self.pending != Pending::None || self.phase == Phase::Strobe {
             return Some(1);
         }
         if self.phase != Phase::Counting || (self.mode.level_gated() && !self.gate) {
@@ -444,7 +540,7 @@ impl Counter {
             Phase::Wrap => {
                 let modulus = self.modulus();
                 let elapsed = u32::try_from(pulses % u64::from(modulus)).unwrap_or_default();
-                self.count = (self.count + modulus - elapsed) % modulus;
+                self.count = (self.count % modulus + modulus - elapsed) % modulus;
             }
             Phase::Counting => {
                 let elapsed = u32::try_from(pulses).unwrap_or(u32::MAX);
@@ -469,10 +565,17 @@ impl Counter {
 
     // Consume a boundary, including the final pulse of the current run.
     fn cross(&mut self) {
-        if self.load_pending {
-            self.load();
-            self.out = !matches!(self.mode, Mode::Interrupt | Mode::OneShot);
-            return;
+        match self.pending {
+            Pending::Load => {
+                self.load();
+                self.out = !matches!(self.mode, Mode::Interrupt | Mode::OneShot);
+                return;
+            }
+            Pending::Resume => {
+                self.pending = Pending::None;
+                return;
+            }
+            Pending::None => (),
         }
         if self.phase == Phase::Strobe {
             self.out = true;
@@ -514,7 +617,7 @@ impl Counter {
             // period returns OUT and the counting element to the same state.
             if self.mode.periodic()
                 && self.gate
-                && !self.load_pending
+                && self.pending == Pending::None
                 && self.phase == Phase::Counting
                 && self.active_reload == self.reload
                 && self.reload != 0
@@ -594,6 +697,12 @@ impl I8253 {
         Self {
             counters: [Counter::RESET; 3],
         }
+    }
+
+    /// Check cross-field invariants after decoding a saved chip state.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.counters.iter().all(|counter| counter.valid())
     }
 
     /// Write to a counter data port or the control register, using A1:A0.

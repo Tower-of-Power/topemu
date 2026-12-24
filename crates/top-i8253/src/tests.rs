@@ -42,6 +42,8 @@ fn six_waveforms_from_intels_timing_diagrams() {
         (2, 4, &[1, 1, 1, 0, 1, 1, 1, 0, 1]),
         (3, 4, &[1, 1, 0, 0, 1, 1, 0, 0, 1]),
         (3, 5, &[1, 1, 1, 0, 0, 1, 1, 1, 0, 0]),
+        (6, 4, &[1, 1, 1, 0, 1, 1, 1, 0, 1]),
+        (7, 5, &[1, 1, 1, 0, 0, 1, 1, 1, 0, 0]),
         (4, 4, &[1, 1, 1, 1, 0, 1, 1]),
         (5, 4, &[1, 1, 1, 1, 0, 1, 1]),
     ];
@@ -69,6 +71,9 @@ fn gate_diagrams_pause_restart_and_retrigger() {
     trace(&mut strobe, &[1, 1]);
     assert_eq!(read_word(&mut strobe, 0), 4);
     strobe.set_gate(0, true);
+    assert_eq!(strobe.next_edge(0), Some(5));
+    trace(&mut strobe, &[1]);
+    assert_eq!(read_word(&mut strobe, 0), 4);
     trace(&mut strobe, &[1, 1, 1, 0]);
     strobe.set_gate(0, false);
     trace(&mut strobe, &[1]);
@@ -294,9 +299,6 @@ fn power_on_and_unspecified_accesses_are_deterministic() {
     let mut malformed = setup(0, true, 0x000a);
     let _ = malformed.clock(0, 1);
     assert_eq!(read_word(&mut malformed, 0), 0x0010);
-    assert_eq!(malformed.read(0), 0x10);
-    malformed.write(0, 1);
-    assert_eq!(malformed.read(0), 0);
     assert_eq!(malformed.next_edge(0), Some(10));
 
     let mut rate = setup(2, false, 1);
@@ -357,4 +359,181 @@ fn one_shot_and_strobe_counters_wrap_without_repeating_the_pulse() {
     paused_strobe.set_gate(0, true);
     trace(&mut paused_strobe, &[1]);
     assert_eq!(read_word(&mut paused_strobe, 0), 0xffff);
+}
+
+#[test]
+fn interleaved_bus_operations_keep_separate_byte_positions() {
+    let mut chip = setup(2, false, 0x1234);
+    trace(&mut chip, &[1]);
+    chip.write(0, 0x78);
+    assert_eq!(chip.read(0), 0x34);
+    chip.write(0, 0x56);
+    assert_eq!(chip.read(0), 0x12);
+    chip.set_gate(0, false);
+    chip.set_gate(0, true);
+    trace(&mut chip, &[1]);
+    assert_eq!(read_word(&mut chip, 0), 0x5678);
+}
+
+#[test]
+fn reprogramming_clears_the_live_count_and_latch_with_gate_low() {
+    let mut chip = setup(0, false, 0x1234);
+    trace(&mut chip, &[0, 0]);
+    chip.set_gate(0, false);
+    chip.write(3, 0);
+    assert_eq!(chip.read(0), 0x33);
+    assert_eq!(chip.peek(0), 0x12);
+    program(&mut chip, 0, 4, 3, true);
+    assert!(chip.output(0));
+    assert_eq!(read_word(&mut chip, 0), 0);
+    write_word(&mut chip, 0, 2);
+    trace(&mut chip, &[1, 1, 1]);
+    assert_eq!(read_word(&mut chip, 0), 2);
+    assert_eq!(chip.next_edge(0), None);
+    assert!(chip.valid());
+}
+
+#[test]
+fn bulk_with_a_pending_rewrite_matches_single_pulses() {
+    for mode in 0..=5 {
+        for bcd in [false, true] {
+            let mut initial = setup(mode, bcd, 7);
+            trace(&mut initial, &[u8::from(mode != 0 && mode != 1); 2]);
+            write_word(&mut initial, 0, 4);
+            for pulses in [1, 3, 8, 321] {
+                let mut bulk = initial;
+                let mut single = initial;
+                let mut edges = bulk.clock(0, pulses);
+                for offset in 1..=pulses {
+                    for edge in single.clock(0, 1) {
+                        assert_eq!(
+                            edges.next(),
+                            Some(Edge {
+                                offset,
+                                level: edge.level
+                            })
+                        );
+                    }
+                }
+                assert_eq!(edges.next(), None);
+                assert_eq!(bulk, single, "mode={mode} bcd={bcd} pulses={pulses}");
+            }
+        }
+    }
+}
+
+#[test]
+fn state_validation_refuses_impossible_counts_and_bus_positions() {
+    let mut state = setup(2, true, 4);
+    let _ = state.clock(0, 1);
+    assert!(state.valid());
+    for corrupt in [
+        Counter {
+            reload: 0,
+            ..state.counters[0]
+        },
+        Counter {
+            count: 10_001,
+            ..state.counters[0]
+        },
+        Counter {
+            active_reload: 10_001,
+            ..state.counters[0]
+        },
+        Counter {
+            reload: 10_001,
+            ..state.counters[0]
+        },
+    ] {
+        let mut bad = state;
+        bad.counters[0] = corrupt;
+        assert!(!bad.valid());
+        let _ = bad.clock(0, u64::MAX);
+    }
+    let mut unprogrammed = I8253::new();
+    unprogrammed.counters[0].bus.latched = true;
+    assert!(!unprogrammed.valid());
+
+    let bus = &mut state.counters[0].bus;
+    bus.access = Access::High;
+    bus.read_high = true;
+    assert!(!state.valid());
+    state.counters[0].bus.read_high = false;
+    state.counters[0].bus.write_high = true;
+    assert!(!state.valid());
+    state.counters[0].bus.write_high = false;
+    state.counters[0].bus.latched = true;
+    state.counters[0].bus.read_latch = 0x000a;
+    assert!(!state.valid());
+}
+
+#[test]
+fn state_round_trip_preserves_a_paused_count_and_in_flight_bus_accesses() {
+    use top_state::{Pod, Put};
+
+    struct Buffer<'a>(&'a mut [u8]);
+    impl Put for Buffer<'_> {
+        fn put(&mut self, bytes: &[u8]) {
+            let (dst, rest) = core::mem::take(&mut self.0).split_at_mut(bytes.len());
+            dst.copy_from_slice(bytes);
+            self.0 = rest;
+        }
+    }
+
+    let mut chip = setup(4, true, 0x0153);
+    let _ = chip.clock(0, 4);
+    chip.write(3, 0);
+    chip.write(0, 0x11);
+    assert_eq!(chip.read(0), 0x50);
+    chip.set_gate(0, false);
+    chip.set_gate(0, true);
+
+    let mut bytes = [0; I8253::FILE_LEN];
+    chip.put_file(&mut Buffer(&mut bytes));
+    let mut restored = I8253::new();
+    restored
+        .get_file(&mut bytes.as_slice())
+        .expect("decode chip state");
+    assert!(restored.valid());
+    assert_eq!(restored, chip);
+    assert_eq!(restored.peek(0), 1);
+    assert_eq!(restored.next_edge(0), Some(151));
+}
+
+#[test]
+fn long_mixed_run_preserves_state_invariants() {
+    let mut chip = I8253::new();
+    let mut sequence = 0x1234_5678_u32;
+    for _ in 0..20_000 {
+        sequence = sequence.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [options, selector, argument, operation] = sequence.to_le_bytes();
+        let port = selector % 3;
+        let channel = usize::from(port);
+        match operation % 10 {
+            0 => program(
+                &mut chip,
+                port,
+                argument % 8,
+                (options % 3) + 1,
+                selector & 4 != 0,
+            ),
+            1 => chip.write(3, port << 6),
+            2 => {
+                let _ = chip.read(port);
+            }
+            3 => chip.write(port, argument),
+            4 => chip.set_gate(channel, options & 4 != 0),
+            5 => write_word(&mut chip, port, u16::from_le_bytes([options, selector])),
+            6 => {
+                let _ = chip.clock(channel, 1);
+            }
+            7 | 8 => {
+                let _ = chip.clock(channel, u64::from(argument));
+            }
+            _ => {
+                let _ = chip.clock(channel, u64::MAX - u64::from(argument));
+            }
+        }
+        assert!(chip.valid(), "{chip:?}");
+    }
 }
