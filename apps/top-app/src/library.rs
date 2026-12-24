@@ -30,6 +30,7 @@
 //! Starting a file whose system the scan could not settle records the system
 //! it ran as (`library-meta.toml`), and the file is listed there from then
 //! on, including one the scan had left out.
+pub(crate) mod built_in;
 mod cache;
 mod scanner;
 

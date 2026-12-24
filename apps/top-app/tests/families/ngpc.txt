@@ -1,0 +1,7 @@
+family ngpc snk.ngpc layout=NeoGeoPocket recording=ngpc disc=ngpc
+files ngpc old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system snk.ngpc "SNK - Neo Geo Pocket Color" "Pocket Color" NGPC d078a4 catalog
+page snk.ngpc shader.snk.ngpc layout=NeoGeoPocket console=Shared_with_Neo_Geo_Pocket_and_Pocket_Color. controls=Shared_with_Neo_Geo_Pocket_and_Pocket_Color. enhanced-psg=false
+options snk.ngpc ngp.model=auto ngp.rtc=host ngp.hle_bios=off ngp.lcd.grid=off ngp.lcd.ghosting=off ngp.factory=keep ngp.run_ahead=0 shader=off
+bios snk.ngpc ngpc_bios
+bios-row ngpc_bios "Neo Geo Pocket Color BIOS"

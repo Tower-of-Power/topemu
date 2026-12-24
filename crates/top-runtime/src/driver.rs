@@ -1254,6 +1254,9 @@ impl Driver<'_> {
             Command::Odyssey2Keyboard(keys) => {
                 self.update_input(|input| input.set_odyssey2_keys(keys));
             }
+            Command::PanelKeys { path, down } => {
+                self.update_input(|input| input.set_panel_keys(path, down));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -3809,6 +3812,8 @@ mod cheat_tests;
 mod history_bench;
 #[cfg(test)]
 mod movie_tests;
+#[cfg(test)]
+mod pacing_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

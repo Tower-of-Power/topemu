@@ -501,162 +501,166 @@ mod tests {
 
     #[test]
     fn a_latency_change_reopens_the_output_under_a_running_game_stream() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let headless = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let attempts = || top_platform_sdl::device_creation_attempts()[1];
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let (mut game, mut device) = audio.ensure_output().unwrap().stream().unwrap();
-        // The runtime's consumer, installed as a running game installs it.
-        let (_editor, consumer) = EditorAudio::spawn(MasterVolume::default()).unwrap();
-        device.start(consumer);
-        let first = audio.output().unwrap().device_id();
-        let before = attempts();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let headless = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let attempts = || top_platform_sdl::device_creation_attempts()[1];
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let (mut game, mut device) = audio.ensure_output().unwrap().stream().unwrap();
+            // The runtime's consumer, installed as a running game installs it.
+            let (_editor, consumer) = EditorAudio::spawn(MasterVolume::default()).unwrap();
+            device.start(consumer);
+            let first = audio.output().unwrap().device_id();
+            let before = attempts();
 
-        let wanted = choice("", 960);
-        audio.reopen(&mut [&mut game], wanted.clone()).unwrap();
-        // One new device; the game's stream and runtime device stay live.
-        assert_eq!(attempts(), before + 1);
-        assert_eq!(audio.choice, wanted.choice);
-        assert_ne!(audio.output().unwrap().device_id(), first);
-        assert!(!game.is_suspended());
-        assert!(!game.is_paused());
-        assert!(game.retained_output().is_some());
-        assert!(audio.take_notices().is_empty());
+            let wanted = choice("", 960);
+            audio.reopen(&mut [&mut game], wanted.clone()).unwrap();
+            // One new device; the game's stream and runtime device stay live.
+            assert_eq!(attempts(), before + 1);
+            assert_eq!(audio.choice, wanted.choice);
+            assert_ne!(audio.output().unwrap().device_id(), first);
+            assert!(!game.is_suspended());
+            assert!(!game.is_paused());
+            assert!(game.retained_output().is_some());
+            assert!(audio.take_notices().is_empty());
 
-        // Back to automatic: again live.
-        audio.reopen(&mut [&mut game], Wanted::default()).unwrap();
-        assert_eq!(attempts(), before + 2);
-        assert!(!game.is_suspended());
-        drop(device);
-        drop(game);
-        audio.shutdown();
-        assert_eq!(headless.open_windows(), 0);
+            // Back to automatic: again live.
+            audio.reopen(&mut [&mut game], Wanted::default()).unwrap();
+            assert_eq!(attempts(), before + 2);
+            assert!(!game.is_suspended());
+            drop(device);
+            drop(game);
+            audio.shutdown();
+            assert_eq!(headless.open_windows(), 0);
+        });
     }
 
     #[test]
     fn a_missing_or_unplugged_device_falls_back_to_the_default_with_a_notice() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let headless = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let headless = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
 
-        // Chosen but not connected: the default opens instead.
-        audio
-            .reopen(&mut [&mut game], choice("Unplugged USB DAC", 0))
-            .unwrap();
-        assert!(audio.choice.device.is_empty());
-        let notices = audio.take_notices();
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains("Unplugged USB DAC"), "{}", notices[0]);
-        assert!(notices[0].contains("system default"), "{}", notices[0]);
-        assert!(!game.is_suspended());
+            // Chosen but not connected: the default opens instead.
+            audio
+                .reopen(&mut [&mut game], choice("Unplugged USB DAC", 0))
+                .unwrap();
+            assert!(audio.choice.device.is_empty());
+            let notices = audio.take_notices();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("Unplugged USB DAC"), "{}", notices[0]);
+            assert!(notices[0].contains("system default"), "{}", notices[0]);
+            assert!(!game.is_suspended());
 
-        // Removal of another device changes nothing.
-        let open = audio.output().unwrap().device_id();
-        assert!(!audio.device_removed(0, &mut [&mut game]).unwrap());
-        assert_eq!(audio.output().unwrap().device_id(), open);
-        assert!(audio.take_notices().is_empty());
+            // Removal of another device changes nothing.
+            let open = audio.output().unwrap().device_id();
+            assert!(!audio.device_removed(0, &mut [&mut game]).unwrap());
+            assert_eq!(audio.output().unwrap().device_id(), open);
+            assert!(audio.take_notices().is_empty());
 
-        // Removal of the open device: the game moves to a new default output.
-        audio.choice.device = "Headphones".into();
-        assert!(audio.device_removed(open, &mut [&mut game]).unwrap());
-        assert!(audio.choice.device.is_empty());
-        let notices = audio.take_notices();
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(
-            notices[0].contains("Headphones was disconnected"),
-            "{}",
-            notices[0]
-        );
-        assert_ne!(audio.output().unwrap().device_id(), open);
-        assert!(!game.is_suspended());
-        assert!(!game.is_paused());
-        drop(game);
-        audio.shutdown();
-        assert_eq!(headless.open_windows(), 0);
+            // Removal of the open device: the game moves to a new default output.
+            audio.choice.device = "Headphones".into();
+            assert!(audio.device_removed(open, &mut [&mut game]).unwrap());
+            assert!(audio.choice.device.is_empty());
+            let notices = audio.take_notices();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(
+                notices[0].contains("Headphones was disconnected"),
+                "{}",
+                notices[0]
+            );
+            assert_ne!(audio.output().unwrap().device_id(), open);
+            assert!(!game.is_suspended());
+            assert!(!game.is_paused());
+            drop(game);
+            audio.shutdown();
+            assert_eq!(headless.open_windows(), 0);
+        });
     }
 
     #[test]
     fn an_output_change_during_music_waits_until_music_closes() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let headless = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
-        let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
-        audio
-            .enter_editor(Some(&mut game), MasterVolume::default())
-            .unwrap();
-        assert!(game.is_paused());
-        let open = audio.output().unwrap().device_id();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let headless = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+            let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
+            audio
+                .enter_editor(Some(&mut game), MasterVolume::default())
+                .unwrap();
+            assert!(game.is_paused());
+            let open = audio.output().unwrap().device_id();
 
-        audio.reopen(&mut [&mut game], choice("", 1920)).unwrap();
-        assert_eq!(audio.pending, Some(choice("", 1920)));
-        assert_eq!(audio.output().unwrap().device_id(), open);
-        assert_eq!(audio.take_notices().len(), 1);
-        assert!(game.is_paused());
+            audio.reopen(&mut [&mut game], choice("", 1920)).unwrap();
+            assert_eq!(audio.pending, Some(choice("", 1920)));
+            assert_eq!(audio.output().unwrap().device_id(), open);
+            assert_eq!(audio.take_notices().len(), 1);
+            assert!(game.is_paused());
 
-        audio.leave_editor(Some(&mut game)).unwrap();
-        assert!(audio.pending.is_none());
-        assert_eq!(audio.choice.sample_frames, 1920);
-        assert_ne!(audio.output().unwrap().device_id(), open);
-        assert!(!game.is_paused());
-        assert!(!game.is_suspended());
-        drop(game);
-        audio.shutdown();
-        assert_eq!(headless.open_windows(), 0);
+            audio.leave_editor(Some(&mut game)).unwrap();
+            assert!(audio.pending.is_none());
+            assert_eq!(audio.choice.sample_frames, 1920);
+            assert_ne!(audio.output().unwrap().device_id(), open);
+            assert!(!game.is_paused());
+            assert!(!game.is_suspended());
+            drop(game);
+            audio.shutdown();
+            assert_eq!(headless.open_windows(), 0);
+        });
     }
 
     #[test]
     fn editor_handover_pauses_the_game_and_reuses_the_logical_device() {
-        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
-        let headless = top_platform_sdl::init_headless().unwrap();
-        let sdl = top_platform_sdl::init().unwrap();
-        let subsystem = sdl.audio().unwrap();
-        let attempts = || top_platform_sdl::device_creation_attempts()[1];
-        let before = attempts();
-        let mut audio = DesktopAudio::new(Ok(subsystem));
-        let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
+        crate::sdl_tests::on_sdl_thread(|| {
+            let headless = top_platform_sdl::init_headless().unwrap();
+            let sdl = top_platform_sdl::init().unwrap();
+            let subsystem = sdl.audio().unwrap();
+            let attempts = || top_platform_sdl::device_creation_attempts()[1];
+            let before = attempts();
+            let mut audio = DesktopAudio::new(Ok(subsystem));
+            let (mut game, _device) = audio.ensure_output().unwrap().stream().unwrap();
 
-        let editor = audio
-            .enter_editor(Some(&mut game), MasterVolume::default())
-            .unwrap();
-        assert!(game.is_paused());
-        editor.set_loop(true).unwrap();
-        let log = Arc::new(EventLog::default());
-        editor
-            .play(EditorGeneration::new(log, false, 1_000).unwrap(), 10)
-            .unwrap();
-        editor.seek(50).unwrap();
-        editor.stop().unwrap();
-        audio.leave_editor(Some(&mut game)).unwrap();
-        assert!(!game.is_paused());
-        assert_eq!(attempts(), before + 1);
+            let editor = audio
+                .enter_editor(Some(&mut game), MasterVolume::default())
+                .unwrap();
+            assert!(game.is_paused());
+            editor.set_loop(true).unwrap();
+            let log = Arc::new(EventLog::default());
+            editor
+                .play(EditorGeneration::new(log, false, 1_000).unwrap(), 10)
+                .unwrap();
+            editor.seek(50).unwrap();
+            editor.stop().unwrap();
+            audio.leave_editor(Some(&mut game)).unwrap();
+            assert!(!game.is_paused());
+            assert_eq!(attempts(), before + 1);
 
-        audio
-            .enter_editor(Some(&mut game), MasterVolume::default())
-            .unwrap();
-        audio.output = None; // Simulate invalidating the cached device.
-        audio.leave_editor(Some(&mut game)).unwrap();
-        assert!(!game.is_paused());
-        assert_eq!(attempts(), before + 2);
-
-        audio.output = None;
-        audio.subsystem = Err("injected device open failure".into());
-        assert!(
             audio
                 .enter_editor(Some(&mut game), MasterVolume::default())
-                .is_err()
-        );
-        assert!(!game.is_paused());
-        assert_eq!(attempts(), before + 2);
+                .unwrap();
+            audio.output = None; // Simulate invalidating the cached device.
+            audio.leave_editor(Some(&mut game)).unwrap();
+            assert!(!game.is_paused());
+            assert_eq!(attempts(), before + 2);
 
-        audio
-            .enter_editor(Some(&mut game), MasterVolume::default())
-            .unwrap();
-        audio.shutdown();
-        assert!(game.is_paused());
-        assert_eq!(headless.open_windows(), 0);
+            audio.output = None;
+            audio.subsystem = Err("injected device open failure".into());
+            assert!(
+                audio
+                    .enter_editor(Some(&mut game), MasterVolume::default())
+                    .is_err()
+            );
+            assert!(!game.is_paused());
+            assert_eq!(attempts(), before + 2);
+
+            audio
+                .enter_editor(Some(&mut game), MasterVolume::default())
+                .unwrap();
+            audio.shutdown();
+            assert!(game.is_paused());
+            assert_eq!(headless.open_windows(), 0);
+        });
     }
 }

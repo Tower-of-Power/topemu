@@ -233,7 +233,7 @@ No kernel gap; opens when SOC2, PIC1 and DMA1 are closed.
 | 70 | PAD2: mouse | S | PAD1 |
 | 71 | KEY1: keyboard controller | M | SOC2, IRQ1 |
 | 72 | KEY2: keyboard key map and repeat | S | KEY1 |
-| 73 | SER1: serial port wiring | S | UART1, IRQ1 |
+| 73 | SER1: the console has no serial port: open ports, no interrupt 2 | S | IRQ1 |
 | 74 | BOOT1: firmware manifest per model: roles, byte order, part hashes, optional parts | M | SOC1 |
 | 75 | FW1: research: does the free system ROM start on the console map | S | BOOT1 |
 
@@ -310,7 +310,7 @@ outside the workspace. The INT0 tickets make them members.
 1. **Processor size.** The 386 is the largest part of the plan: 21 of the 39 tickets in milestone 1 are processor tickets. Mitigation: both public suites run without the console, so the processor can be proven before anything else exists.
 2. **Unknown use of paging, virtual 8086 mode and tasks** (U-4700). Mitigation: everything is planned; the census only changes the order.
 3. **One source for console timing.** The tests and the reference emulator share an author. No run log is published (U-4718). Mitigation: the ranges are the contract and stay labelled `single-source`; other claims need a second voice.
-4. **Firmware.** Nothing boots without the user's ROM set, and the free replacement may not fit the console (U-4717). Continuous integration can therefore cover only the processor and the chips.
+4. **Firmware.** Nothing boots without the user's ROM set, and the free replacement does not fit the console as published (U-4717). Continuous integration can therefore cover only the processor and the chips.
 5. **CD command set** is not in the databook. Two independent emulators agree on the codes; four commands stay unexplained (U-4709) and seek times are fitted (U-4708).
 6. **Compatibility is not documented.** There is no public list of titles that run on the console, so failures cannot be told from hardware limits without the reference emulator.
 7. **Speed.** A 16 MHz 386 with a device catch-up on every access may be slow in the exact profile. PERF1 decides; no figure is claimed before it.

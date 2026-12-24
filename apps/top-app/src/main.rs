@@ -18,6 +18,8 @@ mod pack;
 mod pairing;
 mod patch_text;
 mod presenter;
+#[cfg(test)]
+mod sdl_tests;
 mod shading;
 #[cfg(all(test, target_os = "linux"))]
 mod shading_bench;
@@ -697,8 +699,7 @@ fn native(
 }
 
 fn game_key(rom: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(rom))
+    top_runtime::content_key::image(rom)
 }
 
 fn mdplus_firmware(value: Option<&str>) -> io::Result<top_session::MegaSdFirmware> {
@@ -708,11 +709,6 @@ fn mdplus_firmware(value: Option<&str>) -> io::Result<top_session::MegaSdFirmwar
         _ => Err(io::Error::other("MegaSD firmware must be 1.03 or 1.04.")),
     }
 }
-
-/// SDL initialization, driver hints and device counters are process-wide.
-/// Hold this until every SDL handle owned by the test has been dropped.
-#[cfg(test)]
-static SDL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod cli_tests {

@@ -120,6 +120,10 @@ pub struct CartridgeDetails {
     pub sgb_enhanced: bool,
     pub recent_only: bool,
     pub missing: bool,
+    /// The title is in the build and has no file (ADR-0066 rule B2). The
+    /// commands that need a file are absent. Those are all the menus hold
+    /// today, so the menus are absent too.
+    pub built_in: bool,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
     pub disc_target: Option<DiscTargetChoice>,
@@ -161,7 +165,7 @@ pub struct Game {
 
 impl Game {
     pub(crate) fn supports_game_gear_link(&self) -> bool {
-        self.catalogue_system == System::GameGear
+        self.catalogue_system == System::GameGear && !self.details.built_in
     }
 
     pub(crate) fn has_mega_cd_pairing(&self) -> bool {
@@ -172,6 +176,9 @@ impl Game {
     }
 
     fn supports_companion_disc(&self) -> bool {
+        if self.details.built_in {
+            return false;
+        }
         self.has_mega_cd_pairing()
             || self.catalogue_system == System::S32x
             || (self.catalogue_system == System::MegaDrive
@@ -1778,6 +1785,9 @@ impl GameList {
             }
             if self.launching == Some(*id) {
                 draw_launching(ui, &response, &game.title);
+            }
+            if game.details.built_in {
+                return response;
             }
             design::context_menu(&response, |ui| {
                 if removable && remove_recent_button(ui) {

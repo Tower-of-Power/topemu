@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 use top_core::intv::{Contacts, LEFT, Model, RIGHT, VideoStandard};
-use top_host_api::{ControlError, DeviceInput, DevicePath};
+use top_host_api::{ControlError, DeviceInput, DevicePath, keys::KeySet};
 
 use super::*;
 
@@ -276,6 +276,87 @@ fn a_device_sample_is_checked_and_leaves_the_keys() {
     assert_eq!(state(&session), input);
     event(&mut session, hand(0, [127, 0], 1)).unwrap();
     assert_eq!(session.system().machine().board().controllers[LEFT], held);
+}
+
+#[test]
+fn both_key_events_hold_the_same_keys() {
+    let mut session = session();
+    run(&mut session);
+    for port in 0..2 {
+        let path = DevicePath::port(port);
+        // Every key, and every pair of keys.
+        for (first, second) in (0..12_u8).flat_map(|first| (first..12).map(move |key| (first, key)))
+        {
+            // The disc and a button stay as they are.
+            event(&mut session, hand(port, [90, 90], 1)).unwrap();
+            let held = session.device_state(path);
+            let down = KeySet::EMPTY.with(first).with(second);
+            event(&mut session, HostEventKind::Keys { path, down }).unwrap();
+            assert_eq!(session.key_state(path), Some(down));
+            let declared = session.state_hash().unwrap();
+            let none = KeySet::EMPTY;
+            event(&mut session, HostEventKind::Keys { path, down: none }).unwrap();
+            assert_ne!(session.state_hash().unwrap(), declared);
+
+            let mut rows = [0; 4];
+            for key in [first, second] {
+                rows[usize::from(key / 3)] |= 1 << (key % 3);
+            }
+            event(&mut session, HostEventKind::AtariKeypad { port, rows }).unwrap();
+            assert_eq!(session.state_hash().unwrap(), declared, "{first}, {second}");
+            assert_eq!(session.device_state(path), held);
+
+            // The declared event replaces what the older one held.
+            let rows = [7; 4];
+            event(&mut session, HostEventKind::AtariKeypad { port, rows }).unwrap();
+            assert_ne!(session.state_hash().unwrap(), declared);
+            event(&mut session, HostEventKind::Keys { path, down }).unwrap();
+            assert_eq!(session.state_hash().unwrap(), declared, "{first}, {second}");
+        }
+    }
+}
+
+#[test]
+fn a_set_of_keys_is_checked_and_comes_back_with_a_state() {
+    let mut session = session();
+    run(&mut session);
+    let path = DevicePath::port(1);
+    let keys = |path, down| HostEventKind::Keys { path, down };
+    let down = KeySet::EMPTY.with(9).with(11);
+    event(&mut session, keys(path, down)).unwrap();
+    run(&mut session);
+    // Clear and Enter, ORed by the machine.
+    assert_eq!(seen(&session), [0, 0x88 | 0x28]);
+
+    let cut = session.cut();
+    let later = Time {
+        edge: cut.edge + 1,
+        ..cut
+    };
+    for (kind, at, error) in [
+        (keys(path, down.with(12)), cut, EventError::Refused),
+        (keys(path, down), later, EventError::Refused),
+        (
+            keys(DevicePath::port(2), down),
+            cut,
+            EventError::Unsupported,
+        ),
+        (
+            keys(DevicePath::CONSOLE, down),
+            cut,
+            EventError::Unsupported,
+        ),
+    ] {
+        let at = Some(at);
+        assert_eq!(session.push_event(HostEvent { at, kind }), Err(error));
+    }
+    assert_eq!(session.key_state(path), Some(down));
+
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    event(&mut session, keys(path, KeySet::EMPTY)).unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert_eq!(session.key_state(path), Some(down));
+    assert_eq!(session.key_state(DevicePath::port(0)), Some(KeySet::EMPTY));
 }
 
 #[test]

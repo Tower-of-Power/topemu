@@ -2,7 +2,7 @@
 //! Interrupt lines \[1, section 6]: two 8259 controllers in cascade and the
 //! latch of the vertical interrupt.
 
-use top_i8259::{Acknowledge, I8259, Role, acknowledge_cascade};
+use top_i8259::{Acknowledge, I8259, Role, first_cascade_pulse, second_cascade_pulse};
 use top_state::Pod;
 
 use crate::timers::{ChannelTimers, IntervalTimer};
@@ -19,13 +19,12 @@ const OPEN_VECTOR: u8 = 0xff;
 
 /// Lines that follow the level of one source. Line 0 has
 /// [`Interrupts::set_timers`] and line 11 [`Interrupts::raise_vertical`].
-/// Lines 3, 8, 12 and those of the expansion bus exist and stay low.
+/// Lines 2 (quirk 88), 3, 8, 12 and those of the expansion bus exist and stay
+/// low.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     /// Keyboard controller.
     Keyboard = 1,
-    /// Serial port.
-    Serial = 2,
     /// Floppy controller.
     Floppy = 6,
     /// CD controller.
@@ -84,13 +83,21 @@ impl Interrupts {
         self.master.int_output()
     }
 
-    /// The processor accepts the request. Returns the vector.
-    pub fn acknowledge(&mut self) -> u8 {
-        match acknowledge_cascade(&mut self.master, &mut self.slave, CASCADE) {
+    /// First acknowledge cycle of the processor: freezes the request. The
+    /// byte on the bus does not count.
+    pub fn first_acknowledge(&mut self) {
+        first_cascade_pulse(&mut self.master, &mut self.slave, CASCADE);
+    }
+
+    /// Second acknowledge cycle: the vector of the request that
+    /// [`Self::first_acknowledge`] froze, and the automatic end of interrupt.
+    pub fn second_acknowledge(&mut self) -> u8 {
+        match second_cascade_pulse(&mut self.master, &mut self.slave, CASCADE) {
             Acknowledge::Vector(vector) => vector,
-            Acknowledge::Slave(_) | Acknowledge::Initializing | Acknowledge::Mcs80Mode => {
-                OPEN_VECTOR
-            }
+            Acknowledge::Slave(_)
+            | Acknowledge::NotStarted
+            | Acknowledge::Initializing
+            | Acknowledge::Mcs80Mode => OPEN_VECTOR,
         }
     }
 

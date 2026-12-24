@@ -5,25 +5,42 @@
 use alloc::vec::Vec;
 
 use crate::consts::tex_param;
-use crate::interpolate::Interpolator;
+use crate::fixed::{COORD_POWER, LOG_BITS, UNIT_BITS, log2, rounded, scaled};
+use crate::interpolate::Slopes;
 use crate::real::Wide;
-use crate::state::F;
 use crate::texture::{Image, Texture};
 
-/// A level of detail (λ), in units of 2^-48.
+/// A level of detail (λ), in units of 2^-8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Lod(i64);
 
+/// Fraction bits of a level of detail and of a filter weight.
+const FILTER_BITS: u32 = 8;
+/// A whole filter weight.
+const WHOLE: i64 = 1 << FILTER_BITS;
+
 impl Lod {
     /// One level.
-    const ONE: i64 = 1 << 48;
+    const ONE: i64 = WHOLE;
     const HALF: i64 = Self::ONE / 2;
     /// What points and point sprites have: one texel for one pixel.
     pub const ZERO: Self = Self(0);
+    /// A texture that stands still.
+    const LOWEST: Self = Self(i64::MIN);
 
     /// `⌈self - 1/2⌉` for a value above one half: the nearest level, the lower of two.
     const fn nearest(self) -> i64 {
-        (self.0 - Self::HALF + Self::ONE - 1) >> 48
+        (self.0 - Self::HALF + Self::ONE - 1) >> FILTER_BITS
+    }
+
+    /// From the square of the scale factor.
+    pub(crate) fn from_square(square: Wide) -> Self {
+        if Wide::ZERO.is_below(square) {
+            // log2 of the root is half the logarithm.
+            Self(rounded(square.log2_q48() >> 1, 48 - FILTER_BITS))
+        } else {
+            Self::LOWEST
+        }
     }
 }
 
@@ -98,94 +115,111 @@ impl<'a> Sampler<'a> {
         self.levels[0].base
     }
 
-    /// The level of detail of `unit` at a fragment of a polygon (equation 3.14).
+    /// Width and height of level 0.
+    pub(crate) fn size(&self) -> [i64; 2] {
+        let base = self.levels[0];
+        [base.width, base.height].map(|size| i64::try_from(size).unwrap_or(1))
+    }
+
+    /// The level of detail at a fragment of a polygon (equation 3.14).
     #[must_use]
-    pub fn lod(
-        &self,
-        interpolator: &Interpolator,
-        weights: [i128; 3],
-        steps: &[[i128; 3]; 2],
-        unit: usize,
-    ) -> Lod {
-        let size = [self.levels[0].width, self.levels[0].height]
-            .map(|size| Wide::from_int(i64::try_from(size).unwrap_or(1)));
-        let [x, y] = interpolator.slopes(weights, steps, unit).map(|[s, t]| {
-            let (u, v) = (s.times(size[0]), t.times(size[1]));
-            u.times(u).plus(v.times(v))
+    pub(crate) fn lod(&self, slopes: &Slopes) -> Lod {
+        self.level(slopes, i64::max)
+    }
+
+    /// The level of detail at a fragment of a line (equation 3.15). The coordinates change only
+    /// along the line, so the two squares add up to that of the change along it.
+    #[must_use]
+    pub(crate) fn line_lod(&self, slopes: &Slopes) -> Lod {
+        self.level(slopes, |x, y| x + y)
+    }
+
+    /// `join` makes one number of the squares of how many texels go by from one pixel to the
+    /// next, along x and along y.
+    fn level(&self, slopes: &Slopes, join: impl Fn(i64, i64) -> i64) -> Lod {
+        let size = self.size();
+        let texels = slopes
+            .steps
+            .map(|step| [0, 1].map(|i| step[i].abs() * size[i]));
+        let largest = texels.iter().flatten().max().copied().unwrap_or(0);
+        if largest == 0 {
+            return Lod::LOWEST;
+        }
+        // The largest gets 30 bits.
+        let power = i32::try_from(largest.leading_zeros()).unwrap_or(0) - 34;
+        let [x, y] = texels.map(|step| {
+            let [u, v] = step.map(|texels| scaled(texels, power));
+            u * u + v * v
         });
-        let square = if x.is_below(y) { y } else { x };
-        if Wide::ZERO.is_below(square) {
-            // log2 of the root is half the logarithm.
-            Lod(square.log2_q48() >> 1)
-        } else {
-            Lod(i64::MIN)
+        let log = (log2(join(x, y)) >> 1) - (i64::from(power) << LOG_BITS) + slopes.log;
+        Lod(rounded(log, LOG_BITS - FILTER_BITS))
+    }
+
+    /// The filtered texel at (s, t): red, green, blue and alpha as [`Image::texels`] has them, in
+    /// the formats of [`crate::fixed`].
+    #[must_use]
+    pub fn sample(&self, coord: [i64; 2], lod: Lod) -> [i64; 4] {
+        let last = self.levels.len() - 1;
+        let level = |level: i64| usize::try_from(level).unwrap_or(0).min(last);
+        let alone = |level: usize, linear: bool| {
+            self.filter(level, coord, linear)
+                .map(|value| rounded(value, FILTER_BITS))
+        };
+        if lod <= self.switch {
+            return alone(0, self.mag_linear);
+        }
+        match self.mipmaps {
+            Mipmaps::None => alone(0, self.min_linear),
+            Mipmaps::Nearest => alone(level(lod.nearest().max(0)), self.min_linear),
+            Mipmaps::Linear => {
+                let lower = level(lod.0 >> FILTER_BITS);
+                if lower == last {
+                    return alone(lower, self.min_linear);
+                }
+                let near = self.filter(lower, coord, self.min_linear);
+                let far = self.filter(lower + 1, coord, self.min_linear);
+                let part = lod.0 & (Lod::ONE - 1);
+                core::array::from_fn(|i| rounded(lerp(near[i], far[i], part), 2 * FILTER_BITS))
+            }
         }
     }
 
-    /// The filtered texel at (s, t): red, green, blue and alpha as [`Image::texels`] has them.
-    #[must_use]
-    pub fn sample(&self, coord: [F; 2], lod: Lod) -> [F; 4] {
-        let coord = coord.map(Wide::from);
-        let last = self.levels.len() - 1;
-        let level = |level: i64| usize::try_from(level).unwrap_or(0).min(last);
-        let value = if lod <= self.switch {
-            self.filter(0, coord, self.mag_linear)
-        } else {
-            match self.mipmaps {
-                Mipmaps::None => self.filter(0, coord, self.min_linear),
-                Mipmaps::Nearest => {
-                    self.filter(level(lod.nearest().max(0)), coord, self.min_linear)
-                }
-                Mipmaps::Linear => {
-                    let lower = level(lod.0 >> 48);
-                    let near = self.filter(lower, coord, self.min_linear);
-                    if lower == last {
-                        near
-                    } else {
-                        let far = self.filter(lower + 1, coord, self.min_linear);
-                        let part = Wide::from_int(lod.0 & (Lod::ONE - 1))
-                            .divided_by(Wide::from_int(Lod::ONE));
-                        core::array::from_fn(|i| lerp(near[i], far[i], part))
-                    }
-                }
-            }
-        };
-        value.map(Wide::round)
-    }
-
-    /// One level at (s, t), by the nearest texel or the four around the point.
-    fn filter(&self, level: usize, coord: [Wide; 2], linear: bool) -> [Wide; 4] {
+    /// One level at (s, t), by the nearest texel or the four around the point. The components
+    /// have [`FILTER_BITS`] more fraction bits than [`crate::fixed::ONE`].
+    fn filter(&self, level: usize, coord: [i64; 2], linear: bool) -> [i64; 4] {
         let image = self.levels[level];
         let size = [image.width, image.height];
-        let place =
-            |axis: usize| coord[axis].times(Wide::from_int(i64::try_from(size[axis]).unwrap_or(1)));
+        // Sides are powers of two (§3.7.1).
+        let place = |axis: usize| {
+            let bits = size[axis].max(1).ilog2() + FILTER_BITS;
+            scaled(coord[axis], i32::try_from(bits).unwrap_or(0) - COORD_POWER)
+        };
         let texel = |column: i64, row: i64| {
             let x = wrap(column, size[0], self.repeat[0]);
             let y = wrap(row, size[1], self.repeat[1]);
-            let texel = image.texels[y * image.width + x];
-            texel.map(|value| Wide::from_int(value.into()))
+            image.texels[y * image.width + x].map(i64::from)
         };
         let value = if linear {
-            let half = Wide::ONE.divided_by(Wide::from_int(2));
-            let (column, across) = place(0).minus(half).floor();
-            let (row, up) = place(1).minus(half).floor();
-            let [right, above] = [column, row].map(|index| index.saturating_add(1));
-            let (a, b) = (texel(column, row), texel(right, row));
-            let (c, d) = (texel(column, above), texel(right, above));
+            let places = [0, 1].map(|axis| place(axis) - WHOLE / 2);
+            let [column, row] = places.map(|place| place >> FILTER_BITS);
+            let [across, up] = places.map(|place| place & (WHOLE - 1));
+            let (a, b) = (texel(column, row), texel(column + 1, row));
+            let (c, d) = (texel(column, row + 1), texel(column + 1, row + 1));
             core::array::from_fn(|i| lerp(lerp(a[i], b[i], across), lerp(c[i], d[i], across), up))
         } else {
-            texel(place(0).floor().0, place(1).floor().0)
+            texel(place(0) >> FILTER_BITS, place(1) >> FILTER_BITS)
+                .map(|value| value * WHOLE * WHOLE)
         };
         core::array::from_fn(|i| {
             let full = (1_i64 << image.bits[i]) - 1;
-            value[i].divided_by(Wide::from_int(full))
+            ((value[i] << (UNIT_BITS - FILTER_BITS)) + full / 2) / full
         })
     }
 }
 
-/// `(1 - part) · a + part · b`, and exactly `a` when they are equal.
-fn lerp(a: Wide, b: Wide, part: Wide) -> Wide {
-    a.plus(part.times(b.minus(a)))
+/// `(1 - part) · a + part · b`, times [`WHOLE`].
+fn lerp(a: i64, b: i64, part: i64) -> i64 {
+    a * (WHOLE - part) + b * part
 }
 
 #[cfg(test)]

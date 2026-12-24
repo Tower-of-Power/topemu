@@ -18,6 +18,10 @@ pub const CONFIG: Config = Config {
 const SLOT_CLOCKS: u64 = 6;
 /// Slots in one output sample.
 const SAMPLE_SLOTS: u8 = 24;
+/// Chip clocks in one output sample.
+const SAMPLE_CLOCKS: u64 = SLOT_CLOCKS * SAMPLE_SLOTS as u64;
+/// Samples in one count of timer B.
+const TIMER_B_SAMPLES: u64 = 16;
 /// The chip crate counts in ticks of another board's clock. Only the number of
 /// them in one chip clock matters here.
 const CLOCK_TICKS: u64 = SLOT_TICKS as u64 / SLOT_CLOCKS;
@@ -98,6 +102,38 @@ impl Fm {
         self.chip.irq()
     }
 
+    /// A time before which [`Self::interrupt`] stays as it is, if no write comes.
+    /// It can be earlier than the change, but always comes after the last
+    /// [`Self::advance`]. None while only a write can change the level.
+    #[must_use]
+    pub fn next_event(&self) -> Option<u64> {
+        const CLEAR_FLAGS: u8 = 0x30;
+        let state = self.chip.state();
+        let control = state.timer_control;
+        let written =
+            state.host.address_strobe || state.host.data_strobe || control & CLEAR_FLAGS != 0;
+        // Clocks that surely pass before the chip changes the output.
+        let clocks = if written {
+            0
+        } else if self.interrupt() {
+            return None;
+        } else {
+            let fast = state.test21 & 4 != 0;
+            // Samples until each timer has its last count behind it.
+            let a = 0x400 - u64::from(state.timer_a.count);
+            let b = (0x100 - u64::from(state.timer_b.count)) * TIMER_B_SAMPLES
+                - u64::from(state.b_divider);
+            let (timer_a, timer_b) = (&state.timer_a, &state.timer_b);
+            let ends = [timer_a, timer_b].map(|timer| fast || timer.carry || timer.reload);
+            let a = samples_left(control, timer_a.running, ends[0], a);
+            let b = samples_left(control >> 1, timer_b.running, ends[1], b);
+            let samples = a.into_iter().chain(b).min()?;
+            samples * SAMPLE_CLOCKS
+        };
+        let slot = SLOT_CLOCKS - u64::from(state.remainder) / CLOCK_TICKS;
+        (self.board.clocks + clocks.max(slot)).checked_mul(SOUND)
+    }
+
     /// Read a port. `04D8h` gives the live status and latches it; the other
     /// three give the latch.
     pub fn read(&mut self, port: u16) -> u8 {
@@ -162,6 +198,22 @@ impl Fm {
         self.chip.load_scalars(chip);
         self.board = *board;
         Ok(())
+    }
+}
+
+/// Whole samples that surely pass before a timer raises its flag. `control` has
+/// the load bit of the timer in bit 0 and its enable bit in bit 2; `now` says
+/// that it can count or end in any slot. None if it raises no flag.
+const fn samples_left(control: u8, running: bool, now: bool, samples: u64) -> Option<u64> {
+    if control & 4 == 0 {
+        None
+    } else if now || control & 1 != 0 && !running {
+        Some(0)
+    } else if running {
+        // The first of them may be about to end.
+        Some(samples - 1)
+    } else {
+        None
     }
 }
 

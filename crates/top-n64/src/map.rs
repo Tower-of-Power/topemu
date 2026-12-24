@@ -50,23 +50,103 @@ pub enum Region {
     PifReserved,
     /// The upper cartridge-bus range, domain 1.
     CartridgeBus,
-    /// No device answers, and the processor waits for ever.
+    /// A gap between the devices of the companion chip.
     Unmapped,
+    /// Left to a second device on the processor's bus, which the console does
+    /// not have.
+    External,
 }
 
-impl Region {
-    /// Whether the processor gets an answer. Only main memory does cached
-    /// requests, and only the RDRAM range answers a 64-bit read with both
-    /// words; anywhere else either stops the processor for good
-    /// (`doc-verified` \[1], *Memory map*).
+/// A request of the processor, by how the companion chip treats it. The
+/// discriminant is a saved value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Request {
+    /// 1, 2 or 4 bytes.
+    Read = 1,
+    /// 8 bytes, which take two words on the bus.
+    WideRead = 2,
+    /// 1 to 8 bytes.
+    Write = 3,
+    LineRead = 4,
+    LineWrite = 5,
+}
+
+impl Request {
+    /// The request of a saved value.
     #[must_use]
-    pub const fn answers(self, cached: bool, wide_read: bool) -> bool {
-        match self {
-            Self::Unmapped => false,
-            Self::Rdram => true,
-            Self::RdramRegisters => !cached,
-            _ => !cached && !wide_read,
+    pub const fn from_saved(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Read),
+            2 => Some(Self::WideRead),
+            3 => Some(Self::Write),
+            4 => Some(Self::LineRead),
+            5 => Some(Self::LineWrite),
+            _ => None,
         }
+    }
+
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// Requests of a device that ignores the size of an access.
+const WORDS: u8 = Request::Read.bit() | Request::Write.bit();
+/// Requests of a device that also sends the second word of a 64-bit read.
+const DOUBLE: u8 = WORDS | Request::WideRead.bit();
+/// Requests of main memory.
+const ALL: u8 = DOUBLE | Request::LineRead.bit() | Request::LineWrite.bit();
+
+/// The requests that each region answers, in the order of [`Region`]. Any
+/// other one stops the processor for good.
+///
+/// All rows are `doc-verified` \[1], *Memory map*, from these statements:
+///
+/// - only main memory does cached requests, "all the other address ranges"
+///   stop the processor;
+/// - in the ranges of the companion chip, the serial bus and the cartridge
+///   bus a 64-bit read stops it, and a 64-bit write stores its upper half;
+/// - in the ranges marked *Unmapped* any access stops it.
+///
+/// \[7] agrees for a 64-bit read of signal processor memory
+/// (`sp_memory/mod.rs`) and for a 64-bit and a cached read of the cartridge
+/// (`cart_memory/mod.rs`). An address without a device on the cartridge bus
+/// does not stop the processor, see [`crate::pi::open_bus`].
+pub const ANSWERS: [(Region, u8); 23] = [
+    (Region::Rdram, ALL),
+    // The page compares it with main memory and names no limit but caching.
+    (Region::RdramRegisters, DOUBLE),
+    (Region::SpMemory, WORDS),
+    (Region::SpRegisters, WORDS),
+    (Region::SpProgramCounter, WORDS),
+    (Region::DpCommand, WORDS),
+    (Region::DpSpan, WORDS),
+    (Region::Mi, WORDS),
+    (Region::Vi, WORDS),
+    (Region::Ai, WORDS),
+    (Region::Pi, WORDS),
+    (Region::Ri, WORDS),
+    (Region::Si, WORDS),
+    (Region::DiskDrive, WORDS),
+    (Region::DiskRom, WORDS),
+    (Region::CartridgeSave, WORDS),
+    (Region::CartridgeRom, WORDS),
+    (Region::PifRom, WORDS),
+    (Region::PifRam, WORDS),
+    // Forwarded like the rest of the serial bus; the word read is not known.
+    (Region::PifReserved, WORDS),
+    (Region::CartridgeBus, WORDS),
+    (Region::Unmapped, 0),
+    // The page says two things about writes here: U-5161.
+    (Region::External, 0),
+];
+
+impl Region {
+    /// Whether the processor gets an answer to a request, see [`ANSWERS`].
+    #[must_use]
+    pub const fn answers(self, request: Request) -> bool {
+        ANSWERS[self as usize].1 & request.bit() != 0
     }
 }
 
@@ -102,6 +182,7 @@ pub const fn decode(address: u32) -> Region {
         0x1fc0_07c0..=0x1fc0_07ff => Region::PifRam,
         0x1fc0_0800..=0x1fcf_ffff => Region::PifReserved,
         0x1fd0_0000..=0x7fff_ffff => Region::CartridgeBus,
+        0x8000_0000..=0xffff_ffff => Region::External,
         _ => Region::Unmapped,
     }
 }

@@ -12,6 +12,7 @@
 //!      the first one in the upper two bits.
 //!    - 3, command: the words of one command, eight bytes each. The first
 //!      word tells their number.
+//!    - 4, noise: the three registers of [`Noise`], four bytes each.
 //! 3. The capture starts with the texture memory and with commands that set
 //!    the attribute registers. The pipeline's leftovers of the pixel before
 //!    are not kept: the first pixel after the start can differ in a mode that
@@ -20,10 +21,14 @@
 //!    list, with the contents from before that command. So it stands in front
 //!    of the command. Processors can change memory between two lists; that is
 //!    why a new list records all its blocks again.
+//! 5. The noise is recorded in front of a command when it is not what the
+//!    command before left: at the start, and when a machine has added the
+//!    clocks in between.
 
 use crate::command::{MAX_WORDS, Opcode};
 use crate::framebuffer::Dram;
 use crate::load::TextureSource;
+use crate::noise::Noise;
 use crate::pipeline::Pipeline;
 use crate::state::{Attributes, TMEM_BYTES};
 use alloc::vec;
@@ -31,11 +36,12 @@ use alloc::vec::Vec;
 
 const MAGIC: [u8; 4] = *b"TRDP";
 /// Version of the format.
-pub const CAPTURE_VERSION: u8 = 1;
+pub const CAPTURE_VERSION: u8 = 2;
 
 const TEXTURE_MEMORY: u8 = 1;
 const BLOCK: u8 = 2;
 const COMMAND: u8 = 3;
+const NOISE: u8 = 4;
 
 /// Blocks of eight bytes in the address space of the chip.
 const BLOCKS: usize = 0x100_0000 / 8;
@@ -46,6 +52,8 @@ pub struct Capture {
     bytes: Vec<u8>,
     /// One bit for each block recorded in this list.
     seen: Vec<u64>,
+    /// The noise after the last command (rule 5).
+    noise: Option<Noise>,
 }
 
 /// The attribute registers as commands (rule 3).
@@ -85,6 +93,7 @@ impl Capture {
         let mut out = Self {
             bytes: Vec::new(),
             seen: vec![0; BLOCKS / 64],
+            noise: None,
         };
         out.bytes.extend_from_slice(&MAGIC);
         out.bytes
@@ -116,12 +125,20 @@ impl Capture {
         words: &[u64],
         memory: &mut impl Dram,
     ) -> u32 {
+        let noise = pipeline.rasterizer.noise;
+        if self.noise != Some(noise) {
+            self.bytes.push(NOISE);
+            for register in noise.registers() {
+                self.bytes.extend_from_slice(&register.to_be_bytes());
+            }
+        }
         let mut watch = Watch {
             capture: self,
             memory,
         };
         let clocks = pipeline.execute(words, &mut watch);
         self.command(words);
+        self.noise = Some(pipeline.rasterizer.noise);
         clocks
     }
 
@@ -198,6 +215,7 @@ pub enum Record<'a> {
         words: [u64; MAX_WORDS],
         length: usize,
     },
+    Noise(Noise),
 }
 
 /// Why a capture cannot be read.
@@ -268,6 +286,13 @@ impl<'a> Records<'a> {
                 }
                 Ok(Record::Command { words, length })
             }
+            NOISE => {
+                let mut registers = [0; 3];
+                for register in &mut registers {
+                    *register = u32::from_be_bytes(*self.take()?);
+                }
+                Ok(Record::Noise(Noise::from_registers(registers)))
+            }
             other => Err(CaptureError::Kind(other)),
         }
     }
@@ -312,6 +337,7 @@ pub fn replay(
             Record::Command { words, length } => {
                 clocks += pipeline.execute(&words[..length], memory);
             }
+            Record::Noise(noise) => pipeline.rasterizer.noise = noise,
         }
     }
     Ok(clocks)

@@ -1,0 +1,3 @@
+firmware mega_cd_europe 131072
+firmware mega_cd_japan 131072
+firmware mega_cd_usa 131072

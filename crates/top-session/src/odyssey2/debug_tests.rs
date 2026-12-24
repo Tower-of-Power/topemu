@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: MPL-2.0
+use core::num::NonZeroU64;
+
+use top_core::odyssey2::{CHARACTER_ROM_LEN, CharacterRom, FIRMWARE_LEN, Model};
+use top_host_api::{
+    CoreSession, FrameOutputs, PcmBatch, ResetKind, RunControl, RunOutcome, VideoOut,
+};
+
+use super::*;
+use crate::odyssey2::Odyssey2Boot;
+
+/// Calls a subroutine that counts in R5, and counts in R4.
+fn session() -> Odyssey2Session {
+    let mut firmware = Box::new([0; FIRMWARE_LEN]);
+    firmware[..2].copy_from_slice(&[0x04, 0x10]); // $000: JMP $010
+    firmware[0x10..0x15].copy_from_slice(&[
+        0x14, 0x20, // $010: CALL $020
+        0x1c, // $012: INC R4
+        0x04, 0x10, // $013: JMP $010
+    ]);
+    firmware[0x20..0x22].copy_from_slice(&[0x1d, 0x83]); // $020: INC R5; RET
+    Odyssey2Session::boot(
+        Odyssey2Boot {
+            model: Model::Odyssey2,
+            firmware,
+            characters: CharacterRom([0; CHARACTER_ROM_LEN]),
+            cartridge: None,
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+struct Sound(usize);
+
+impl top_host_api::AudioSink for Sound {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.0 += batch.frames.len();
+    }
+}
+
+struct NoEffects;
+
+impl top_host_api::EffectSink for NoEffects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+/// Run and return the stop, if one came, and the number of sound frames.
+fn run(session: &mut Odyssey2Session) -> (Option<StopReason>, usize) {
+    let mut sound = Sound(0);
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: top_host_api::ExecutionPhase::Retained,
+    };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut sound,
+        effects: &mut NoEffects,
+    };
+    let stop = match session.run_frame(control, &mut out) {
+        RunOutcome::FrameDone => None,
+        RunOutcome::Stopped(stop) => Some(stop),
+    };
+    (stop, sound.0)
+}
+
+fn stop(session: &mut Odyssey2Session) -> StopReason {
+    run(session).0.expect("a stop")
+}
+
+fn breakpoint(pc: u32) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Instruction { pc },
+    }
+}
+
+fn watch(space: Space, address: u64, kind: AccessKind) -> Rule {
+    Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space_id(space)),
+            addresses: address..=address,
+            kind,
+            lanes: 1,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+fn pc(session: &Odyssey2Session) -> u16 {
+    session.machine().cpu().registers().pc
+}
+
+/// R4 and R5 of the program.
+fn counts(session: &Odyssey2Session) -> [u8; 2] {
+    let ram = &session.machine().cpu().registers().ram;
+    [ram[4], ram[5]]
+}
+
+#[test]
+fn a_breakpoint_stops_before_the_instruction_each_time() {
+    let mut session = session();
+    let id = session.set_rule(breakpoint(0x012)).unwrap();
+    for round in 0..3 {
+        let reason = stop(&mut session);
+        assert!(!reason.field_finalized);
+        assert_eq!(reason.stops.len(), 1);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert_eq!(
+            reason.stops[0].detail,
+            StopDetail::Instruction { pc: 0x012 }
+        );
+        assert_eq!(reason.stops[0].location.as_ref().unwrap().pc, 0x012);
+        assert_eq!(counts(&session), [round, round + 1]);
+    }
+    let status = session.rule_status(id).unwrap();
+    assert_eq!([status.matches, status.actions], [3, 3]);
+    assert_eq!(session.rule_hits().len(), 3);
+}
+
+#[test]
+fn a_field_with_stops_equals_a_field_without() {
+    let mut plain = session();
+    let mut stopped = session();
+    let id = stopped.set_rule(breakpoint(0x020)).unwrap();
+    for _ in 0..5 {
+        assert!(!stop(&mut stopped).field_finalized);
+        assert!(Probe::field(&stopped).is_none());
+    }
+    stopped.clear_rule(id).unwrap();
+    assert!(!stopped.armed());
+    for _ in 0..2 {
+        let (none, frames) = run(&mut plain);
+        assert!(none.is_none());
+        assert_eq!(run(&mut stopped), (None, frames));
+        assert_eq!(plain.cut(), stopped.cut());
+        assert_eq!(counts(&plain), counts(&stopped));
+        assert_eq!(plain.digests, stopped.digests);
+        let field = Probe::field(&stopped).unwrap();
+        assert_eq!(field.codes, Probe::field(&plain).unwrap().codes);
+    }
+    assert!(plain.digests.is_some());
+}
+
+#[test]
+fn a_watchpoint_reports_the_access_after_it() {
+    let mut session = session();
+    let rule = watch(Space::Internal, 4, AccessKind::Write);
+    session.set_rule(rule).unwrap();
+    for value in 1..4 {
+        let reason = stop(&mut session);
+        assert!(matches!(
+            reason.stops[0].detail,
+            StopDetail::Access { address: 4, kind: AccessKind::Write, value: Some(seen), .. }
+                if seen == u64::from(value)
+        ));
+        assert_eq!(counts(&session)[0], value);
+    }
+}
+
+#[test]
+fn a_rule_can_act_once() {
+    let mut session = session();
+    let once = RuleOptions {
+        once: true,
+        ..RuleOptions::default()
+    };
+    let id = session
+        .set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(0x012),
+                options: once,
+            },
+        })
+        .unwrap();
+    stop(&mut session);
+    assert!(session.rule_status(id).unwrap().disabled);
+    assert!(run(&mut session).0.is_none());
+}
+
+#[test]
+fn steps_go_over_into_and_out_of_a_call() {
+    let mut session = session();
+    let step = |session: &mut Odyssey2Session, unit| {
+        let id = session.step(unit).unwrap();
+        let reason = stop(session);
+        assert!(!reason.step_pending);
+        assert_eq!(reason.stops.len(), 1);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert_eq!(reason.stops[0].detail, StopDetail::Step(unit));
+        assert!(!session.armed());
+        pc(session)
+    };
+    let into = StepUnit::Instruction { master: CPU };
+    let over = StepUnit::Over { master: CPU };
+    let out = StepUnit::Out { master: CPU };
+    assert_eq!(step(&mut session, into), 0x010);
+    assert_eq!(step(&mut session, over), 0x012);
+    assert_eq!(counts(&session), [0, 1]);
+    assert_eq!(step(&mut session, over), 0x013);
+    assert_eq!(step(&mut session, into), 0x010);
+    assert_eq!(step(&mut session, into), 0x020);
+    assert_eq!(step(&mut session, out), 0x012);
+    let to = StepUnit::RunTo {
+        master: CPU,
+        pc: 0x021,
+    };
+    assert_eq!(step(&mut session, to), 0x021);
+    assert_eq!(counts(&session), [2, 3]);
+}
+
+#[test]
+fn line_and_field_steps_end_on_the_raster() {
+    let mut session = session();
+    let mut line = session.beam().unwrap().line;
+    for _ in 0..4 {
+        session.step(StepUnit::Line).unwrap();
+        assert!(!stop(&mut session).field_finalized);
+        let beam = session.beam().unwrap();
+        assert_eq!(beam.line, line + 1);
+        line = beam.line;
+    }
+    let end = session.field_target().unwrap().target;
+    session.step(StepUnit::Field).unwrap();
+    let reason = stop(&mut session);
+    assert!(reason.field_finalized);
+    assert_eq!([reason.cut, session.cut()], [end; 2]);
+    assert!(Probe::field(&session).is_some());
+}
+
+#[test]
+fn a_step_without_a_goal_ends() {
+    let mut session = session();
+    let unit = StepUnit::RunTo {
+        master: CPU,
+        pc: 0x3ff,
+    };
+    session.step(unit).unwrap();
+    for _ in 1..STEP_FIELDS {
+        assert!(run(&mut session).0.is_none());
+    }
+    let reason = stop(&mut session);
+    assert!(reason.field_finalized);
+    assert!(matches!(
+        reason.stops[0].detail,
+        StopDetail::StepLimit {
+            fields: STEP_FIELDS,
+            ..
+        }
+    ));
+    assert!(!session.armed());
+}
+
+#[test]
+fn a_reset_keeps_the_rules_and_drops_the_open_field() {
+    let mut session = session();
+    let id = session.set_rule(breakpoint(0x012)).unwrap();
+    stop(&mut session);
+    assert!(session.partial.is_some());
+    session.step(StepUnit::Field).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert!(session.partial.is_none());
+    assert!(session.rule_hits().is_empty());
+    assert_eq!(session.rules().len(), 1);
+    let reason = stop(&mut session);
+    assert!(!reason.step_pending);
+    assert_eq!(reason.stops[0].rule_id, id);
+    assert_eq!(counts(&session), [0, 1]);
+}
+
+#[test]
+fn what_the_machine_cannot_report_is_refused() {
+    let mut session = session();
+    let mut refuse = |rule| session.set_rule(rule).unwrap_err();
+    assert_eq!(refuse(breakpoint(0x1000)), DebugError::InvalidTarget);
+    let reads = watch(Space::Internal, 4, AccessKind::Read);
+    assert_eq!(refuse(reads), DebugError::Unsupported);
+    let outside = watch(Space::External, 0x80, AccessKind::Write);
+    assert_eq!(refuse(outside), DebugError::InvalidTarget);
+    let hidden = watch(Space::Stack, 0, AccessKind::Write);
+    assert_eq!(refuse(hidden), DebugError::InvalidTarget);
+    let mut before = watch(Space::Video, 0, AccessKind::Write);
+    let RuleSelector::Access { phase, .. } = &mut before.selector else {
+        unreachable!();
+    };
+    *phase = AccessPhase::Pre;
+    assert_eq!(refuse(before), DebugError::Unsupported);
+    assert_eq!(session.clear_rule(99), Err(DebugError::UnknownRule));
+    assert!(!session.armed());
+}
+
+#[test]
+fn both_memories_can_be_edited_and_read() {
+    let mut session = session();
+    for space in session.editable_spaces() {
+        let end = session.memory_len(space).unwrap();
+        session.edit_memory(space, end - 2, &[0xa5, 0x5a]).unwrap();
+        let mut seen = [0; 2];
+        session.peek(space, end - 2, &mut seen).unwrap();
+        assert_eq!(seen, [0xa5, 0x5a]);
+        assert_eq!(
+            session.edit_memory(space, end - 1, &[0, 0]),
+            Err(DebugError::InvalidTarget)
+        );
+        assert!(session.peek(space, end - 1, &mut seen).is_err());
+    }
+    let program = space_id(Space::Program);
+    assert_eq!(
+        session.edit_memory(program, 0, &[0]),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn registers_change_between_two_instructions() {
+    let mut session = session();
+    session.set_rule(breakpoint(0x012)).unwrap();
+    stop(&mut session);
+    let poke = |name, value| RegisterPoke {
+        master: CPU,
+        name,
+        value,
+    };
+    session
+        .poke_registers(&[poke("A", 0x42), poke("R4", 7), poke("PC", 0x013)])
+        .unwrap();
+    let shown = session.registers(CPU).unwrap();
+    let value = |name| shown.iter().find(|r| r.name == name).unwrap().value;
+    assert_eq!(["A", "R4", "PC"].map(value), [0x42, 7, 0x013]);
+    assert_eq!(
+        session.poke_registers(&[poke("A", 0x100)]),
+        Err(DebugError::InvalidTarget)
+    );
+    // The increment was skipped.
+    stop(&mut session);
+    assert_eq!(counts(&session)[0], 7);
+}
+
+#[test]
+fn a_listing_follows_the_code() {
+    let session = session();
+    let rows = session.listing(CPU, 0x010, 3).unwrap();
+    let addresses: Vec<_> = rows.iter().map(|row| row.pc).collect();
+    assert_eq!(addresses, [0x010, 0x012, 0x013]);
+    assert_eq!(rows[0].bytes, [0x14, 0x20]);
+    for row in rows {
+        let text = session.disassemble(CPU, row.pc, &row.bytes);
+        assert_eq!(text.as_deref(), Some(row.text.as_str()));
+    }
+}

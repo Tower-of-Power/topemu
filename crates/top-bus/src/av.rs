@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod draw;
+mod frame_step;
 pub mod jag;
 pub mod md_layers;
 pub mod md_raster;
 pub mod pcfx;
 mod views;
 
+pub use frame_step::ends_frame_step;
 pub use views::{FrameSet, ViewId, ViewSet, ViewWriter, assert_forwards_views};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -513,7 +515,7 @@ pub enum SourceId {
     /// (ADR-0054).
     CdiMcd212 = 30,
     /// Apple Pippin video controller, after its colour table, as RGB888
-    /// (ADR-0058 §5).
+    /// (ADR-0058 §3).
     PippinVideo = 34,
 }
 

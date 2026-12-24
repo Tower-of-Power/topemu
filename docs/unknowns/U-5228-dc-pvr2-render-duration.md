@@ -11,6 +11,6 @@ filed_from: "[hardware research](../research/dc/README.md)"
 
 - **Question** — The delay from the start-render write to the end-of-ISP, end-of-TSP and end-of-video interrupts as a function of the scene (tiles, lists, fragments), and whether a second start-render during a render is queued, ignored or restarts.
 - **Why it matters** — Programs pace themselves on these interrupts, and a render that ends too early or too late changes which frame is shown.
-- **What the references say** — The system architecture document names the three interrupts and their order, not their timing.
+- **What the references say** — The system architecture document names the three interrupts, not their timing. It says that a start before the end-of-TSP interrupt needs a CORE reset (§8.4.2), not what happens without one.
 - **How it could be settled** — Timing probes on a console with scenes of known size; the reference emulator's model as contract meanwhile.
-- **Current implementation choice** — None. `top-holly` has no render hand-over yet.
+- **Current implementation choice** — The board gives the three times when it starts a render (`crates/top-holly/src/render.rs`); no board code exists yet. A start before the end of the TSP does nothing. A CORE reset ends the render without interrupts.

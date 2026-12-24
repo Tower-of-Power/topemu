@@ -267,6 +267,7 @@ impl ViewRequest {
                 .cpus
                 .then(|| probe.odyssey_ext()?.odyssey_signals().ok())
                 .flatten(),
+            captured: true,
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
             trace_cpu_choices: probe.trace_cpu_choices(),
@@ -407,6 +408,8 @@ pub struct View {
     /// `Some` when the session can report each element of a block repeat, and whether that is on.
     iterations: Option<bool>,
     odyssey: Option<OdysseySignalView>,
+    /// The session answered. A default view stands for one that has not.
+    pub(super) captured: bool,
     /// Whether Step field is a real command. Captured with the view the desktop paints.
     steps_fields: bool,
     /// CPUs the trace and coverage panels may record. The desktop paints this snapshot.

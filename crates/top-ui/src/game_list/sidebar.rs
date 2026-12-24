@@ -62,6 +62,12 @@ impl Tab {
         Self::Cheats,
         Self::Hacks,
     ];
+    /// Whether the tab has something to say about the game. Music and ROM
+    /// hacks both come from its file.
+    const fn applies(self, game: &super::Game) -> bool {
+        !(game.details.built_in && matches!(self, Self::Soundtrack | Self::Hacks))
+    }
+
     /// A stable key for the tab's widget id: the id must not follow the
     /// translated label (ADR-0023), and these are the ids English builds
     /// always used.

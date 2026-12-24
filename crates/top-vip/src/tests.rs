@@ -284,14 +284,13 @@ fn scan_out_reads_the_table_downwards() {
         assert_eq!(column.right, index >= 384);
         assert_eq!(usize::from(column.x), index % 384);
         let expected = if column.right { 1 } else { 176 - column.x / 4 };
-        assert_eq!(column.light[0], expected);
-        assert_eq!(column.light[5], expected);
-        assert_eq!(column.light[1], 0);
+        let light = column.light();
+        assert_eq!([light[0], light[5], light[1]], [expected, expected, 0]);
     }
     // LOCK keeps the first entry for the whole picture.
     vip.write(at(0x22), control | display::LOCK);
     let mut last = 0;
-    vip.run(LEFT_END, |column| last = column.light[0]);
+    vip.run(LEFT_END, |column| last = column.light()[0]);
     assert_eq!(last, 176);
 }
 
