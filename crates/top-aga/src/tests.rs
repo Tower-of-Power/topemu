@@ -154,3 +154,18 @@ fn palette_loads_both_halves() {
     assert_eq!(palette.rgb(32), 0x00FF_FFFF);
     assert_eq!(palette.rgb(0), 0);
 }
+
+/// The four results the manual prints for one pattern (\[1] chapter 6,
+/// "Area Fill Mode").
+#[test]
+fn fill_gives_the_words_printed_in_the_manual() {
+    let pattern = 0b0010_0100_0001_1000;
+    for (carry, exclusive, expected) in [
+        (false, false, 0b0011_1100_0001_1000),
+        (false, true, 0b0001_1100_0000_1000),
+        (true, false, 0b1110_0111_1111_1111),
+        (true, true, 0b1110_0011_1111_0111),
+    ] {
+        assert_eq!(fill(pattern, carry, exclusive).0, expected);
+    }
+}

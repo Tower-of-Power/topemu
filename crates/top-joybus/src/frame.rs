@@ -25,13 +25,23 @@ pub mod marker {
     pub const LENGTH: u8 = 0x3f;
     /// Receive-length flag written by the PIF: no device answered.
     pub const NO_DEVICE: u8 = 0x80;
-    /// Receive-length flag written by the PIF: wrong number of bytes.
-    pub const LENGTH_ERROR: u8 = 0x40;
+    /// Receive-length flag written by the PIF: the device did not send the
+    /// number of bytes asked for in time. Devices also stay silent on
+    /// commands they do not know.
+    pub const TIMEOUT: u8 = 0x40;
+    /// Transmit-length flag, read when the frame runs: do not run this
+    /// transfer.
+    pub const SKIP_FLAG: u8 = 0x80;
+    /// Transmit-length flag, read when the frame runs: reset the device.
+    pub const RESET_FLAG: u8 = 0x40;
 }
 
 /// Where one channel's transfer sits in PIF RAM.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Transfer {
+    /// Offset of the transmit-length byte, whose two flags are read each
+    /// time the frame runs.
+    pub send_length_at: u8,
     /// Offset of the receive-length byte, where the PIF writes error flags.
     pub receive_length_at: u8,
     /// Offset of the first byte to send (the command).
@@ -51,7 +61,7 @@ pub struct Frame {
 }
 
 /// Parses the frame in PIF RAM. Parsing stops at the end marker, after the
-/// last channel, or at the first transfer that does not fit (U-5168).
+/// last channel, or at the first transfer that does not fit (quirk 4).
 #[must_use]
 pub fn parse(ram: &[u8; PIF_RAM_BYTES]) -> Frame {
     let mut frame = Frame::default();
@@ -87,6 +97,7 @@ pub fn parse(ram: &[u8; PIF_RAM_BYTES]) -> Frame {
             break;
         }
         frame.transfers[channel] = Some(Transfer {
+            send_length_at: offset as u8,
             receive_length_at: receive_length_at as u8,
             send_at: send_at as u8,
             send_bytes: send_bytes as u8,

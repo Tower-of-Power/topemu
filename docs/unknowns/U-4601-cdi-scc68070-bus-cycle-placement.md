@@ -28,9 +28,8 @@ found.
 
 ## Current behaviour
 
-Not implemented. Plan decision D7: accesses are issued in documented order from the start of the
-instruction's time, with the memory wait added per access; to be registered as a hack when the
-engine lands.
+The machine starts with the MC68000's times and bus sequence. The clock totals of the chip are
+item P6 of the `top-scc68070` header, for a processor profile in `top-m68000`.
 
 ## How to resolve
 

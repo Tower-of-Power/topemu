@@ -5,8 +5,7 @@
 //!
 //! Philips CD-i players, which hold their non-volatile memory and calendar
 //! clock in an 8 KB timekeeper RAM of this class (the part per model and
-//! its address are [U-4671]). Not wired into a machine yet: this crate is
-//! outside the workspace until the family is integrated.
+//! its address are [U-4671]). Not wired into a machine yet.
 //!
 //! ## Overview
 //!
@@ -75,13 +74,19 @@
 //!
 //! ## References
 //!
-//! - \[1] STMicroelectronics, *M48T08, M48T08Y, M48T18: 5 V, 64 Kbit (8 Kb
+//! - \[1] `STMicroelectronics`, *M48T08, M48T08Y, M48T18: 5 V, 64 Kbit (8 Kb
 //!   x 8) TIMEKEEPER SRAM*, Doc ID 2411 rev 11, June 2011.
 //!
 //! [U-4671]: ../../../docs/unknowns/U-4671-cdi-nvram-address.md
 //! [U-4674]: ../../../docs/unknowns/U-4674-cdi-m48t08-clock-details.md
 
-use top_state::pod_struct;
+#![no_std]
+#![forbid(unsafe_code)]
+
+#[cfg(test)]
+mod tests;
+
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
 /// Bytes of the memory array, clock cells included.
 pub const SIZE: usize = 0x2000;
@@ -138,17 +143,8 @@ pod_struct!(Time {
 });
 
 impl Default for Time {
-    /// First of January of year 00, midnight, day 1.
     fn default() -> Self {
-        Self {
-            seconds: 0,
-            minutes: 0,
-            hours: 0,
-            day: 1,
-            date: 1,
-            month: 1,
-            year: 0,
-        }
+        Self::MIDNIGHT
     }
 }
 
@@ -187,6 +183,17 @@ pub const fn last_date(month: u8, year: u8) -> u8 {
 }
 
 impl Time {
+    /// First of January of year 00, midnight, day 1.
+    pub const MIDNIGHT: Self = Self {
+        seconds: 0,
+        minutes: 0,
+        hours: 0,
+        day: 1,
+        date: 1,
+        month: 1,
+        year: 0,
+    };
+
     /// Advances the counters by one second.
     pub fn advance(&mut self) {
         let (seconds, carry) = bcd_next(self.seconds, 0x00, 0x59);
@@ -221,10 +228,15 @@ impl Time {
     }
 }
 
+/// The array in the save state. Durable: it is the battery file.
+const RAM: MemId = MemId {
+    path: *b"M48T",
+    key: 1,
+};
+
 /// The memory array and the clock.
-#[derive(Clone, Debug)]
 pub struct M48t08 {
-    ram: Box<[u8; SIZE]>,
+    ram: MemBlock,
     counters: Time,
 }
 
@@ -240,24 +252,25 @@ impl M48t08 {
     #[must_use]
     pub fn new() -> Self {
         let mut chip = Self {
-            ram: Box::new([0; SIZE]),
-            counters: Time::default(),
+            ram: MemBlock::new(RAM, MemClass::Durable, SIZE),
+            counters: Time::MIDNIGHT,
         };
         chip.update_cells();
-        chip.ram[SECONDS] |= SECONDS_STOP;
+        chip.put(SECONDS, SECONDS_STOP);
         chip
     }
 
     /// The whole array, for the battery file.
     #[must_use]
-    pub fn contents(&self) -> &[u8; SIZE] {
-        &self.ram
+    pub fn contents(&self) -> &[u8] {
+        self.ram.bytes()
     }
 
     /// Replaces the array from a battery file and loads the counters from
     /// its time cells.
     pub fn restore(&mut self, contents: &[u8; SIZE]) {
-        *self.ram = *contents;
+        let stored = self.ram.write(0, contents);
+        debug_assert!(stored);
         self.load_counters();
     }
 
@@ -279,15 +292,15 @@ impl M48t08 {
     /// Reads a byte. The address wraps at the array size.
     #[must_use]
     pub fn read(&self, address: u16) -> u8 {
-        self.ram[usize::from(address) & (SIZE - 1)]
+        self.cell(usize::from(address) & (SIZE - 1))
     }
 
     /// Writes a byte. Clearing W loads the counters from the time cells
     /// (quirk 2).
     pub fn write(&mut self, address: u16, value: u8) {
         let index = usize::from(address) & (SIZE - 1);
-        let was_writing = self.ram[CONTROL] & CONTROL_WRITE != 0;
-        self.ram[index] = value;
+        let was_writing = self.cell(CONTROL) & CONTROL_WRITE != 0;
+        self.put(index, value);
         if index == CONTROL && was_writing && value & CONTROL_WRITE == 0 {
             self.load_counters();
         }
@@ -296,13 +309,13 @@ impl M48t08 {
     /// True while R or W halts the update of the cells (quirks 1 and 2).
     #[must_use]
     pub fn halted(&self) -> bool {
-        self.ram[CONTROL] & (CONTROL_WRITE | CONTROL_READ) != 0
+        self.cell(CONTROL) & (CONTROL_WRITE | CONTROL_READ) != 0
     }
 
     /// True while the oscillator is stopped (quirk 3).
     #[must_use]
     pub fn stopped(&self) -> bool {
-        self.ram[SECONDS] & SECONDS_STOP != 0
+        self.cell(SECONDS) & SECONDS_STOP != 0
     }
 
     /// One second of emulated time.
@@ -316,26 +329,74 @@ impl M48t08 {
         }
     }
 
+    fn cell(&self, index: usize) -> u8 {
+        self.ram.bytes()[index & (SIZE - 1)]
+    }
+
+    fn put(&mut self, index: usize, value: u8) {
+        let stored = self.ram.set(index & (SIZE - 1), value);
+        debug_assert!(stored);
+    }
+
     fn load_counters(&mut self) {
         self.counters = Time {
-            seconds: self.ram[SECONDS] & SECONDS_MASK,
-            minutes: self.ram[MINUTES] & MINUTES_MASK,
-            hours: self.ram[HOURS] & HOURS_MASK,
-            day: self.ram[DAY] & DAY_MASK,
-            date: self.ram[DATE] & DATE_MASK,
-            month: self.ram[MONTH] & MONTH_MASK,
-            year: self.ram[YEAR],
+            seconds: self.cell(SECONDS) & SECONDS_MASK,
+            minutes: self.cell(MINUTES) & MINUTES_MASK,
+            hours: self.cell(HOURS) & HOURS_MASK,
+            day: self.cell(DAY) & DAY_MASK,
+            date: self.cell(DATE) & DATE_MASK,
+            month: self.cell(MONTH) & MONTH_MASK,
+            year: self.cell(YEAR),
         };
     }
 
     fn update_cells(&mut self) {
         let time = self.counters;
-        self.ram[SECONDS] = (self.ram[SECONDS] & SECONDS_STOP) | time.seconds;
-        self.ram[MINUTES] = time.minutes;
-        self.ram[HOURS] = time.hours;
-        self.ram[DAY] = (self.ram[DAY] & DAY_FREQUENCY_TEST) | time.day;
-        self.ram[DATE] = time.date;
-        self.ram[MONTH] = time.month;
-        self.ram[YEAR] = time.year;
+        let stop = self.cell(SECONDS) & SECONDS_STOP;
+        let test = self.cell(DAY) & DAY_FREQUENCY_TEST;
+        self.put(SECONDS, stop | time.seconds);
+        self.put(MINUTES, time.minutes);
+        self.put(HOURS, time.hours);
+        self.put(DAY, test | time.day);
+        self.put(DATE, time.date);
+        self.put(MONTH, time.month);
+        self.put(YEAR, time.year);
     }
+}
+
+impl Stateful for M48t08 {
+    type Scalars = Time;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"M48T";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.counters;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.counters = *source;
+    }
+
+    fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
+        let fields = [
+            (st.seconds, SECONDS_MASK),
+            (st.minutes, MINUTES_MASK),
+            (st.hours, HOURS_MASK),
+            (st.day, DAY_MASK),
+            (st.date, DATE_MASK),
+            (st.month, MONTH_MASK),
+        ];
+        if fields.iter().all(|&(value, mask)| value & !mask == 0) {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    ordered_blocks!(ram => RAM);
 }

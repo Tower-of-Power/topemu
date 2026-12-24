@@ -3189,6 +3189,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-aga"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-agb-ppu"
 version = "0.1.0"
 dependencies = [
@@ -3260,6 +3267,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-arm-v6"
+version = "0.1.0"
 
 [[package]]
 name = "top-audio"
@@ -3675,6 +3686,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-i8244"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-intv"
 version = "0.1.0"
 dependencies = [
@@ -3693,6 +3711,13 @@ dependencies = [
 
 [[package]]
 name = "top-jerry"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-joybus"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -3773,6 +3798,13 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-bus",
+ "top-state",
+]
+
+[[package]]
+name = "top-m48t08"
+version = "0.1.0"
+dependencies = [
  "top-state",
 ]
 
@@ -3864,12 +3896,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-wswan"
+version = "0.1.0"
+dependencies = [
+ "top-v30mz",
+ "top-wswan",
+]
+
+[[package]]
 name = "top-madam"
 version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-maple"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4086,6 +4133,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-paula"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-pce"
 version = "0.1.0"
 dependencies = [
@@ -4168,6 +4222,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-psx"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4258,6 +4319,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-scc68070"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-scsp"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-scu"
 version = "0.1.0"
 dependencies = [
@@ -4308,6 +4383,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-sh7750"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4374,6 +4456,10 @@ dependencies = [
  "top-upd77c25",
  "top-w65c816",
 ]
+
+[[package]]
+name = "top-softfloat"
+version = "0.1.0"
 
 [[package]]
 name = "top-sound-rig"
@@ -4539,6 +4625,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-v30mz"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-v810"
 version = "0.1.0"
 dependencies = [
@@ -4552,6 +4645,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-vdp2"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4597,6 +4697,13 @@ version = "0.1.0"
 dependencies = [
  "top-host-api",
  "top-time",
+]
+
+[[package]]
+name = "top-wswan"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

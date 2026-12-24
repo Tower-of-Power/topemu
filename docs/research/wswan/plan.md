@@ -5,8 +5,10 @@ Research: [README.md](README.md). Scope: WonderSwan, WonderSwan Color and
 SwanCrystal consoles with their cartridges; the Pocket Challenge V2 as an
 optional last step.
 
-No GitHub issue exists yet for the tickets below; the architecture guardian
-creates the epic and the issues from this file.
+Epic: #2951. Issues exist for milestone 1 (processor and chip base: REF,
+SPEC-CPU, INT0, CPU1 to CPU6, CPU-DIS, CPU-T, SOC1, IRQ1, TMR1). The epic
+lists the later milestones; their tickets become issues when they open. INT0 is
+split into one issue per crate; its numbers come with the integration ADR.
 
 ## 1. Decisions
 

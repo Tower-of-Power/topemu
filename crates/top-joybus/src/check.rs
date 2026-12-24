@@ -31,6 +31,11 @@ pub fn address_valid(word: u16) -> bool {
     u16::from(address_check(word)) == word & 0x1f
 }
 
+/// Check byte a controller answers when no pak is present or the address
+/// check was wrong: the complement of the check of the 32 zero bytes it sends
+/// (`doc-verified` \[1]). A write answers the complement of the right check.
+pub const NO_PAK_CRC: u8 = 0xff;
+
 /// CRC-8 of pak data: polynomial `0x85`, seed 0, most significant bit
 /// first (quirk 2).
 #[must_use]

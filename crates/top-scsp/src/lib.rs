@@ -38,7 +38,7 @@
 //! 0A  bit 14 LPSLNK, bits 13..10 KRS, bits 9..5 DL, bits 4..0 RR
 //! 0C  bit 9 STWINH, bit 8 SDIR, bits 7..0 TL
 //! 0E  bits 15..12 MDL, bits 11..6 MDXSL, bits 5..0 MDYSL
-//! 10  bits 14..11 OCT, bits 10..0 FNS
+//! 10  bits 14..11 OCT, bits 9..0 FNS
 //! 12  bit 15 LFORE, bits 14..10 LFOF, bits 9..8 PLFOWS, bits 7..5 PLFOS,
 //!     bits 4..3 ALFOWS, bits 2..0 ALFOS
 //! 14  bits 6..3 ISEL, bits 2..0 IMXL
@@ -55,11 +55,18 @@
 //! 424  SCILV0  426  SCILV1  428  SCILV2 (interrupt level bits)
 //! 42A  MCIEB  42C  MCIPD  42E  MCIRE (main processor interrupts)
 //!
+//! Sound stack:
+//! 600  SOUS, 64 words: two generations of the 32 slot outputs
+//!
 //! DSP, from 700h:
 //! 700  COEF, 64 words (13 bits used)   780  MADRS, 32 words
 //! 800  MPRO, 128 steps of 4 words      C00  TEMP, 128 entries of 2 words
 //! E00  MEMS, 32 entries of 2 words     E80  MIXS, 16 entries of 2 words
 //! EC0  EFREG, 16 words                 EE0  EXTS, 2 words
+//!
+//! MPRO word 0 holds program bits 63..48. In TEMP, MEMS and MIXS the low part
+//! comes first: bits 7..0 of a 24-bit value in the first word and bits 23..8
+//! in the second; for the 20-bit MIXS, bits 3..0 and then bits 19..4.
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -105,9 +112,8 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *SCSP User's Manual*: register map, slot, DSP, timer and
-//!    interrupt chapters. Page numbers are owed (research ticket R-01 in
-//!    `docs/research/saturn/plan.md`).
+//! 1. Sega, *SCSP User's Manual*, document ST-077-R2-052594: register map,
+//!    slot, DSP, timer and interrupt chapters.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §6.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -116,9 +122,8 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::vec;
 
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
 
 /// Number of slots.
 pub const SLOTS: usize = 32;
@@ -157,6 +162,8 @@ pub mod reg {
     pub const MCIEB: u32 = 0x42A;
     pub const MCIPD: u32 = 0x42C;
     pub const MCIRE: u32 = 0x42E;
+    /// The sound stack.
+    pub const SOUS: u32 = 0x600;
     pub const COEF: u32 = 0x700;
     pub const MADRS: u32 = 0x780;
     pub const MPRO: u32 = 0x800;
@@ -290,7 +297,8 @@ impl SlotRegisters {
         self.words[6] & 0xFF
     }
 
-    /// Octave, a signed 4-bit value, and frequency number, 11 bits.
+    /// Octave, a signed 4-bit value, and frequency number, 10 bits.
+    /// Official \[1].
     #[must_use]
     pub const fn pitch(&self) -> (i8, u16) {
         let octave = ((self.words[8] >> 11) & 0xF).to_be_bytes()[1];
@@ -300,7 +308,7 @@ impl SlotRegisters {
         } else {
             octave | 0xF0
         }]);
-        (signed, self.words[8] & 0x7FF)
+        (signed, self.words[8] & 0x3FF)
     }
 
     /// Direct send level (3 bits) and pan (5 bits), effect send level and pan.
@@ -407,12 +415,13 @@ pub enum Target {
     Slot(usize, usize),
     /// Index into the common registers.
     Common(usize),
+    /// Index into the sound stack.
+    Stack(usize),
     Coef(usize),
     Madrs(usize),
     /// Step and word within the step.
     Mpro(usize, usize),
-    /// Entry and half (0 = low word, 1 = high word); the layout of the two
-    /// halves is part of U-4843.
+    /// Entry and half (0 = low part, 1 = high part).
     Temp(usize, usize),
     Mems(usize, usize),
     Mixs(usize, usize),
@@ -436,6 +445,7 @@ pub const fn target(offset: u32) -> Target {
             }
         }
         0x400..=0x42F => Target::Common(word - 0x200),
+        0x600..=0x67F => Target::Stack(word - 0x300),
         0x700..=0x77F => Target::Coef(word - 0x380),
         0x780..=0x7BF => Target::Madrs(word - 0x3C0),
         0x800..=0xBFF => Target::Mpro((word - 0x400) / 4, (word - 0x400) % 4),
@@ -450,15 +460,19 @@ pub const fn target(offset: u32) -> Target {
 
 /// Board identity of the fitted SCSP. Nothing varies between consoles that
 /// this model knows of.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Config;
 
+const SOUND_RAM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 1,
+};
+
 /// The SCSP.
-#[derive(Clone, Debug)]
 pub struct Scsp {
     config: Config,
     state: Box<ScspState>,
-    sound_ram: Box<[u8]>,
+    sound_ram: MemBlock,
 }
 
 impl Scsp {
@@ -470,7 +484,7 @@ impl Scsp {
         Self {
             config,
             state: Box::new(ScspState::power_on()),
-            sound_ram: vec![0; SOUND_RAM_BYTES].into_boxed_slice(),
+            sound_ram: MemBlock::new(SOUND_RAM_ID, MemClass::Volatile, SOUND_RAM_BYTES),
         }
     }
 
@@ -481,15 +495,21 @@ impl Scsp {
 
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
-        &self.sound_ram
+        self.sound_ram.bytes()
     }
 
-    pub fn sound_ram_mut(&mut self) -> &mut [u8] {
-        &mut self.sound_ram
+    /// Store `bytes` at byte address `address`, wrapped into sound RAM. The bus
+    /// writes one, two or four bytes at an aligned address, which never cross
+    /// the end; a longer range that would is refused and returns `false`.
+    #[must_use = "a refused write is a core bug"]
+    pub fn write_sound_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        self.sound_ram
+            .write((address as usize) & (SOUND_RAM_BYTES - 1), bytes)
     }
 
     /// Word write of a slot or common register, or of a DSP coefficient,
-    /// address or program word. Writes to the DSP work memories (TEMP, MEMS,
+    /// address or program word. Writes to the sound stack and to the DSP work
+    /// memories (TEMP, MEMS,
     /// MIXS, EFREG, EXTS) and the side effects of the common registers
     /// (key-on execute, timers, interrupt reset, DMA start) are not modelled
     /// yet (tickets SCSP-02, SCSP-07, SCSP-08, SCSP-09): the value is stored
@@ -504,6 +524,7 @@ impl Scsp {
             Target::Mpro(step, word) => s.mpro[step][word] = value,
             Target::Efreg(_)
             | Target::Exts(_)
+            | Target::Stack(_)
             | Target::Temp(..)
             | Target::Mems(..)
             | Target::Mixs(..)
@@ -511,8 +532,8 @@ impl Scsp {
         }
     }
 
-    /// Word read of a plain register. The DSP work memories and offsets
-    /// with no register return `None` (U-4801, U-4843).
+    /// Word read of a plain register. The sound stack, the DSP work memories
+    /// and offsets with no register return `None` (U-4801, U-4843).
     #[must_use]
     pub fn read(&self, offset: u32) -> Option<u16> {
         let s = &*self.state;
@@ -524,7 +545,11 @@ impl Scsp {
             Target::Mpro(step, word) => Some(s.mpro[step][word]),
             Target::Efreg(index) => Some(u16::from_be_bytes(s.efreg[index].to_be_bytes())),
             Target::Exts(index) => Some(u16::from_be_bytes(s.exts[index].to_be_bytes())),
-            Target::Temp(..) | Target::Mems(..) | Target::Mixs(..) | Target::None => None,
+            Target::Stack(_)
+            | Target::Temp(..)
+            | Target::Mems(..)
+            | Target::Mixs(..)
+            | Target::None => None,
         }
     }
 }
@@ -553,4 +578,9 @@ impl Stateful for Scsp {
         // needs range checks joins with ticket SCSP-02.
         Ok(())
     }
+
+    ordered_blocks!(sound_ram => SOUND_RAM_ID);
 }
+
+#[cfg(test)]
+mod tests;

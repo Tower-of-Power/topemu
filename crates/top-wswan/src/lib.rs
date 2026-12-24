@@ -108,7 +108,7 @@
 //!
 //! # References
 //!
-//! 1. `WSdev` wiki, "SoC", <https://ws.nesdev.org/wiki/SoC>
+//! 1. `WSdev` wiki, "`SoC`", <https://ws.nesdev.org/wiki/SoC>
 //! 2. `WSdev` wiki, "Timing", <https://ws.nesdev.org/wiki/Timing>
 //! 3. `WSdev` wiki, "Memory map", <https://ws.nesdev.org/wiki/Memory_map>
 //! 4. `WSdev` wiki, "I/O port map", <https://ws.nesdev.org/wiki/I/O_port_map>
@@ -161,6 +161,9 @@ pub mod system;
 pub mod timer;
 pub mod timing;
 pub mod video;
+
+#[cfg(test)]
+mod tests;
 
 pub use model::Model;
 
