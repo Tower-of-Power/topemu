@@ -24,7 +24,8 @@
 //! 3. A pixel has 5 or 8 bits for each channel and a coverage of 3 bits. In
 //!    the 16-bit format the coverage is the low bit of the halfword and its
 //!    two ninth bits; in the 32-bit format it is the top of the last byte.
-//!    The two modes without anti-aliasing take every pixel as covered.
+//!    The two modes without anti-aliasing take every pixel as covered
+//!    (`reference`).
 //! 4. Anti-aliasing changes a pixel that is not fully covered. Of itself,
 //!    twice, and of the fully covered ones among six neighbours it takes the
 //!    second lowest and the second highest value. It adds what they are above
@@ -35,7 +36,8 @@
 //! 6. The divot filter takes the median of three pixels in a row, for each
 //!    channel, if one of them is not fully covered (`doc-verified` \[3]).
 //! 7. The scaler mixes two pixels of two rows with weights of 5 bits, first
-//!    down and then across. The replicate mode takes the first pixel.
+//!    down and then across. The replicate mode takes the first pixel
+//!    (`reference`).
 //! 8. When a row is shown for more than one line, the line before the next
 //!    row appears has not all rows that filters 4 and 5 need for the lower of
 //!    its two rows: they use the row itself instead of the one below
@@ -43,17 +45,17 @@
 //! 9. Gamma is twice the integer square root of the value times 64. Its
 //!    dither puts noise in the six bits below the value first. Dither without
 //!    gamma adds noise to the lowest bit (`reference`). The generator of the
-//!    noise is not known (U-5140).
+//!    noise is not known (U-5170).
 //! 10. In replicate mode with a scale of 0.5 or less and an active area that
 //!     starts early, the interface repeats the first pixels of the row, with
 //!     garbage after each copy (`doc-verified` \[3] for 16 bits, 64 pixels
-//!     and dot 128; `reference` for 32 bits, 32 pixels and dot 64). The
-//!     garbage is black here.
+//!     and a start before dot 128; `reference` for 32 bits, 32 pixels and a
+//!     start before dot 64). The garbage is black here.
 //!
 //! The memory is read at the start of the line, a choice of this model. With
 //! interlaced output both fields use the same line numbers for the active
-//! area (U-5162). The
-//! wrong pictures of scales above the documented range are U-5155.
+//! area (U-5162). The wrong pictures of scales above the documented range are
+//! U-5155.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -94,8 +96,8 @@ struct Pixel {
 pub struct Scan {
     /// Vertical position in the frame buffer, with 10 fraction bits.
     pub position: u32,
-    /// Bit 1: the line before this one showed the same row as this one. Bit
-    /// 0: the one before that (rule 8).
+    /// Bit 1: the next line shows the same row as this one. Bit 0: this line
+    /// is the last of several with one row (rule 8).
     pub repeats: u8,
     pub noise: u32,
 }
