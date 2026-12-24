@@ -427,7 +427,7 @@ impl Board {
             dram: BANK_IDS.map(|id| MemBlock::new(id, MemClass::Volatile, BANK_BYTES)),
             video: Mcd212::new(),
             cdic: Cdic::new(),
-            drive: Drive::EMPTY,
+            drive: Drive::new(DiscSet::default()),
             battery: M48t08::new(),
             chip: on_chip_at_reset(),
             slave: SlaveUnit {
@@ -470,9 +470,9 @@ impl Board {
         &self.cdic
     }
 
-    /// Closes the drive with the first disc of a title in it, or with none,
+    /// Closes the drive with the first disc of the set in it, if it has one,
     /// before the first tick.
-    pub fn load_discs(&mut self, discs: Option<DiscSet>) {
+    pub fn load_discs(&mut self, discs: DiscSet) {
         self.drive = Drive::new(discs);
     }
 

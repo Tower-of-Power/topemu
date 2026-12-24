@@ -12,6 +12,7 @@ use top_bus::{
     av::{FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_core::{Play, RunOutcome, System};
+use top_disc::DiscSet;
 use top_m68000::Scc68070Scalars;
 use top_mcd212::regs::Channel;
 use top_state::{
@@ -38,7 +39,7 @@ pub(crate) fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
         battery: None,
         now: CivilTime::Y2000,
         away: None,
-        discs: None,
+        discs: DiscSet::default(),
         pointers: [true, false],
     }
 }

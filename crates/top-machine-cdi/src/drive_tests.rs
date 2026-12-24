@@ -101,8 +101,8 @@ fn changed(disc: &CdMedia, change: impl Fn(&mut CdSector)) -> CdMedia {
     pressed(disc.tracks(), sectors.into())
 }
 
-fn set(discs: &[&CdMedia]) -> Option<DiscSet> {
-    DiscSet::new(discs.iter().map(|&disc| disc.clone()).collect())
+fn set(discs: &[&CdMedia]) -> DiscSet {
+    DiscSet::new(discs.iter().map(|&disc| disc.clone()).collect()).unwrap_or_default()
 }
 
 /// A program that gives the CDIC one read command and sleeps.
@@ -117,7 +117,7 @@ fn reads(code: u8, from: u32) -> Vec<u8> {
         .rom()
 }
 
-fn player(instance: u64, rom: Vec<u8>, discs: Option<DiscSet>) -> Player {
+fn player(instance: u64, rom: Vec<u8>, discs: DiscSet) -> Player {
     let launch = Launch {
         discs,
         ..launch(HZ50, &rom.into())
@@ -181,8 +181,8 @@ fn no_sector_comes_from_outside_the_disc() {
     assert_eq!(words(&inside, DATA_BUFFER_0, 4), [0; 4]);
 
     for (discs, code, from) in [
-        (None, command::READ_MODE_1, PROGRAM),
-        (None, command::READ_CONTENTS, 0),
+        (set(&[]), command::READ_MODE_1, PROGRAM),
+        (set(&[]), command::READ_CONTENTS, 0),
         (set(&[&disc]), command::READ_MODE_1, last + 1),
     ] {
         let mut outside = player(2, reads(code, from), discs);
@@ -365,7 +365,7 @@ fn the_slave_reports_the_kind_of_disc() {
     let data = listing(&[(true, [0, 2, 0])], [5, 0, 0]);
     let asked = 3 * CdiTimebase::TICKS_PER_SECOND / 10;
     for (discs, kind, value) in [
-        (None, Disc::None, 0),
+        (set(&[]), Disc::None, 0),
         (set(&[&audio]), Disc::AudioOnly, 1),
         (set(&[&data]), Disc::WithData, 2),
     ] {
@@ -480,7 +480,7 @@ fn a_failed_read_stops_the_kernel_before_its_tick_and_can_be_tried_again() {
 #[test]
 fn only_a_machine_with_a_disc_can_stop() {
     let disc = disc(0, 2, 0);
-    for (discs, stops) in [(None, false), (set(&[&disc]), true)] {
+    for (discs, stops) in [(set(&[]), false), (set(&[&disc]), true)] {
         let player = player(1, reads(command::STOP, 0), discs);
         assert_eq!(
             <Cdi as top_core::Composition>::device_can_stop(player.machine()),

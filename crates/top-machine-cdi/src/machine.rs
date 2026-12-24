@@ -61,8 +61,8 @@ pub struct Launch<'a> {
     /// `None` it takes `now` instead. Means nothing without `battery`.
     pub away: Option<u64>,
     /// The discs of the title. The first one is in the drive, whose tray is
-    /// closed; `None` leaves it empty.
-    pub discs: Option<DiscSet>,
+    /// closed; an empty set leaves it empty.
+    pub discs: DiscSet,
     /// The sockets that have a pointing device.
     pub pointers: [bool; 2],
 }
@@ -228,8 +228,12 @@ impl Machine {
         {
             board.connect_pointer(port, connected);
         }
-        let discs = launch.discs.as_ref().map_or(&[][..], DiscSet::discs);
-        let params = Parameters::new(config, board.system_rom(), discs, Processor::CHUNK)?;
+        let params = Parameters::new(
+            config,
+            board.system_rom(),
+            launch.discs.discs(),
+            Processor::CHUNK,
+        )?;
         board.load_discs(launch.discs);
         Ok(Self {
             params,

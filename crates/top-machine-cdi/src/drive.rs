@@ -43,7 +43,7 @@ impl Tray {
 }
 
 pub(crate) struct Drive {
-    discs: Option<DiscSet>,
+    discs: DiscSet,
     pub(crate) tray: Tray,
 }
 
@@ -65,31 +65,23 @@ impl Loaded {
 }
 
 impl Drive {
-    pub(crate) const EMPTY: Self = Self {
-        discs: None,
-        tray: Tray {
-            open: false,
-            disc: None,
-        },
-    };
-
-    /// A closed drive with the first disc in it.
-    pub(crate) fn new(discs: Option<DiscSet>) -> Self {
+    /// A closed drive with the first disc in it, if the set has one.
+    pub(crate) fn new(discs: DiscSet) -> Self {
         let tray = Tray {
             open: false,
-            disc: discs.as_ref().map(|_| 0),
+            disc: discs.disc(0).map(|_| 0),
         };
         Self { discs, tray }
     }
 
-    pub(crate) const fn has_media(&self) -> bool {
-        self.discs.is_some()
+    pub(crate) fn has_media(&self) -> bool {
+        !self.discs.discs().is_empty()
     }
 
     /// The disc that the drive can read.
     fn loaded(&self) -> Option<&CdMedia> {
         let disc = self.tray.disc.filter(|_| !self.tray.open)?;
-        self.discs.as_ref()?.disc(disc)
+        self.discs.disc(disc)
     }
 
     pub(crate) fn status(&self) -> Disc {
