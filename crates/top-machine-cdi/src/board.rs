@@ -4,15 +4,16 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
 
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
 use top_cdi::{
     board::{self, InterruptInput},
     firmware::SYSTEM_ROM_BYTES,
-    slave::{self, Action, Disc, Player, Slave},
+    slave::{self, Action, Player, Slave},
 };
-use top_cdic::Cdic;
+use top_cdic::{Cdic, Playback};
+use top_disc::{DiscSet, MediaFault};
 use top_m48t08::M48t08;
 use top_mcd212::{
     Mcd212,
@@ -30,6 +31,8 @@ use top_scc68070::{
 };
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
+
+use crate::drive::{Drive, Loaded};
 
 /// Bytes of one DRAM bank.
 pub const BANK_BYTES: usize = board::DRAM_BANK_BYTES as usize;
@@ -83,6 +86,9 @@ pub enum LaunchError {
     NoSystemRom,
     /// A system ROM has 512 KiB.
     SystemRomSize(usize),
+    /// The disc at this position of the set has no track, or no canonical
+    /// fingerprint to tell its states by.
+    Disc(usize),
 }
 
 /// The two sockets for pointing devices.
@@ -327,6 +333,7 @@ pub struct Board {
     pub(crate) dram: [MemBlock; 2],
     pub(crate) video: Mcd212,
     pub(crate) cdic: Cdic,
+    pub(crate) drive: Drive,
     pub(crate) battery: M48t08,
     pub(crate) chip: Peripherals,
     pub(crate) slave: SlaveUnit,
@@ -420,6 +427,7 @@ impl Board {
             dram: BANK_IDS.map(|id| MemBlock::new(id, MemClass::Volatile, BANK_BYTES)),
             video: Mcd212::new(),
             cdic: Cdic::new(),
+            drive: Drive::new(DiscSet::default()),
             battery: M48t08::new(),
             chip: on_chip_at_reset(),
             slave: SlaveUnit {
@@ -460,6 +468,12 @@ impl Board {
     #[must_use]
     pub const fn disc_interface(&self) -> &Cdic {
         &self.cdic
+    }
+
+    /// Closes the drive with the first disc of the set in it, if it has one,
+    /// before the first tick.
+    pub fn load_discs(&mut self, discs: DiscSet) {
+        self.drive = Drive::new(discs);
     }
 
     /// The battery RAM and calendar, to read the battery file.
@@ -532,7 +546,7 @@ impl Board {
         [
             self.next_line(),
             (at.timer + 1) * self.timebase().timer_tick(),
-            (at.sector + 1) * CdiTimebase::DISC_SECTOR,
+            self.next_sector(),
             (at.poll + 1) * POLL_PERIOD,
             (at.second + 1) * SECOND,
             self.next_serial().unwrap_or(u64::MAX),
@@ -568,6 +582,23 @@ impl Board {
         next_line(self.timebase(), &self.video, self.wires.at.video)
     }
 
+    /// Tick of the next sector period of the CDIC.
+    pub(crate) const fn next_sector(&self) -> u64 {
+        (self.wires.at.sector + 1) * CdiTimebase::DISC_SECTOR
+    }
+
+    /// Reads the sector that the CDIC takes at [`Self::next_sector`]. It
+    /// changes nothing, so a run that ends here can go on later.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failure of the host to read its media.
+    pub(crate) fn read_disc(&self) -> Result<Option<Box<Loaded>>, MediaFault> {
+        self.cdic
+            .next_request()
+            .map_or(Ok(None), |request| self.drive.read(request))
+    }
+
     fn next_answer(&self) -> Option<u64> {
         next_answer(&self.slave.messages, self.wires.at.slave)
     }
@@ -577,8 +608,9 @@ impl Board {
     }
 
     /// Runs every device event that falls on this tick, in the order of
-    /// tie revision 1. No event may lie before it.
-    pub(crate) fn run_devices(&mut self, at: u64, sink: &mut impl Sink) {
+    /// tie revision 1. No event may lie before it. `sector` is what
+    /// [`Self::read_disc`] gave, if this is the end of a sector period.
+    pub(crate) fn run_devices(&mut self, at: u64, sector: Option<&Loaded>, sink: &mut impl Sink) {
         if self.next_line() == at {
             self.sync_video(at, sink);
         }
@@ -589,13 +621,9 @@ impl Board {
         if self.next_serial() == Some(at) {
             self.sync_serial(at);
         }
-        if (self.wires.at.sector + 1) * CdiTimebase::DISC_SECTOR == at {
+        if self.next_sector() == at {
             self.wires.at.sector += 1;
-            // There is no disc: a sector the chip asks for never comes. A
-            // sound map still runs, and moves the decoder's predictors.
-            if let Some(audio) = self.cdic.tick().audio {
-                self.cdic.decode(audio, &mut [[0; 2]; top_cdic::MAX_FRAMES]);
-            }
+            self.run_disc(sector);
         }
         if self.next_answer() == Some(at) {
             self.sync_slave(at);
@@ -612,6 +640,23 @@ impl Board {
             self.wires.release = None;
             self.wires.reset.level = 0;
             self.wires.reset.released = Some(at);
+        }
+    }
+
+    /// One sector period of the CDIC. Nothing is heard yet, but every sound
+    /// sector moves the decoder's predictors.
+    fn run_disc(&mut self, sector: Option<&Loaded>) {
+        let map = self.cdic.tick().audio;
+        let decode = |cdic: &mut Cdic, audio| {
+            cdic.decode(audio, &mut [[0; 2]; top_cdic::MAX_FRAMES]);
+        };
+        if let Some(audio) = map {
+            decode(&mut self.cdic, audio);
+        }
+        if let Some(sector) = sector
+            && let Playback::Adpcm(audio) = self.cdic.deliver(sector.sector())
+        {
+            decode(&mut self.cdic, audio);
         }
     }
 
@@ -996,7 +1041,7 @@ impl Board {
             board::Device::Slave { channel: Some(_) } => {
                 self.sync_slave(at);
                 let player = Player {
-                    disc: Disc::None,
+                    disc: self.drive.status(),
                     sixty_hertz: self.config.standard == CdiStandard::Hz60,
                     test_plug: false,
                 };

@@ -4048,6 +4048,7 @@ dependencies = [
  "top-cdi",
  "top-cdic",
  "top-core",
+ "top-disc",
  "top-m48t08",
  "top-m68000",
  "top-mcd212",

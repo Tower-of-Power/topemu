@@ -17,9 +17,9 @@
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
 //! kernel. That profile still runs as a plain 68000: the addresses above
 //! 16 MiB, with them the devices on the chip, and the long exception frame
-//! come with the next steps of #3384. **Not written yet:** sound,
-//! and everything that needs a disc or a cartridge. No system ROM has been
-//! run on it. State files work, but none is meant to last: the processor's
+//! come with the next steps of #3384. **Not written yet:** sound, a
+//! change of disc while the player is on, CD-i Ready discs, and everything
+//! that needs a cartridge. No system ROM has been run on it. State files work, but none is meant to last: the processor's
 //! behaviour, and with it what its chunk means, still changes until #3384 is
 //! done.
 //!
@@ -91,6 +91,33 @@
 //!     system software makes of a year after 1999 is U-4677. None of this is
 //!     part of the launch identity: the standard and the system ROM are.
 //!
+//! 14. **Drive.** The CDIC asks for a sector at the end of each of the 75
+//!     periods in a second. The board reads it from the host first: if that
+//!     fails, the run stops at the cut of that tick, nothing of the tick has
+//!     happened, and the next run asks again. Outside the disc, with the tray
+//!     open and without a disc, no sector comes and the CDIC goes on waiting
+//!     (`choice`, U-4678). The time to the first sector is quirk 4 of
+//!     `top-cdic`. Every frame is delivered as it is on the disc, whatever
+//!     kind the command asked for, as in the reference \[1]. The samples of an
+//!     audio frame are words with the high byte first (`inferred` from the
+//!     same reference). R to W reach the chip only from a frame that has any
+//!     of them set (`choice`, U-4678).
+//! 15. **Table of contents.** Lead-in frames are not in a disc image. The
+//!     board builds their Q channel from the tracks: each entry in three
+//!     frames, first the audio tracks, then `$A0`, `$A1` and `$A2`. CD-i
+//!     tracks are not listed: `$A0` gives the number after the last of them
+//!     and disc type `$10`, and `$A1` the last audio track, or the same number
+//!     as `$A0` without one. `official` \[4] §2.5 and figures II.2 and II.4. A disc of
+//!     another type lists all its tracks. When the importer does not know the
+//!     type, a data track in front means CD-i (`choice`). The entry follows
+//!     from the time asked for, which is also the running time, and the main
+//!     channel is zero (`choice`, U-4678).
+//! 16. **Discs in the state.** The launch takes the discs of a title and closes
+//!     the tray on the first. A state holds the tray and the position of its
+//!     disc, never a byte of the disc. The list of media holds the system ROM
+//!     and then every disc of the set by its fingerprint, so a state goes with
+//!     the set and not with the disc that was in the drive.
+//!
 //! ## Known unknowns
 //!
 //! - U-4601 — where a bus cycle falls inside an instruction.
@@ -101,6 +128,7 @@
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
+//! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
 //!
 //! ## References
 //!
@@ -114,11 +142,16 @@
 //!   1993, §5.6, §7, §8.3, §9.
 //! - \[3] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
+//! - \[4] *CD-i Full Functional Specification* (Green Book), chapter II.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod drive;
+#[cfg(test)]
+mod drive_tests;
 mod machine;
 #[cfg(test)]
 mod machine_tests;
@@ -131,6 +164,7 @@ mod state;
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use drive::Tray;
 pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
