@@ -116,6 +116,7 @@ members = [
     "crates/top-huc6272",
     "crates/top-huc6273",
     "crates/top-cortexm",
+    "crates/top-i386",
     "crates/top-v30mz",
     "crates/top-wswan",
     "crates/top-machine-wswan",
