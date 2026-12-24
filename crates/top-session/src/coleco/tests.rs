@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 use top_core::coleco::{BoardProfile, Model};
-use top_host_api::{ControlError, DeviceInput, DevicePath, controls::DeviceControls};
+use top_host_api::{ControlError, DeviceInput, DevicePath, controls::DeviceControls, keys::KeySet};
 
 use super::*;
 
@@ -360,8 +360,10 @@ fn a_state_continues_the_run_it_was_saved_in() {
 fn a_loaded_state_brings_its_held_contacts() {
     let mut session = session(VideoStandard::Ntsc);
     let held = sample((1 << 4) | 1, [0; 2]);
-    let rows = [0, 0b010, 0, 0];
-    event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    // Both keypads, of two kinds of unit, beside the held stick.
+    session.set_device(0, COLECO_SUPER_ACTION).unwrap();
+    event(&mut session, keys(0, KeySet::EMPTY.with(5))).unwrap();
+    event(&mut session, keys(1, KeySet::EMPTY.with(11))).unwrap();
     event(&mut session, device(0, held)).unwrap();
     run(&mut session);
     // Queued on the other connector and not yet made.
@@ -374,10 +376,110 @@ fn a_loaded_state_brings_its_held_contacts() {
     let path = DevicePath::port(0);
     assert_eq!(other.device_state(path), Some(held));
     assert_eq!(other.device_state(DevicePath::port(1)), Some(queued));
+    assert_eq!(other.key_state(path), Some(KeySet::EMPTY.with(5)));
+    assert_eq!(
+        other.key_state(DevicePath::port(1)),
+        Some(KeySet::EMPTY.with(11))
+    );
     // A new sample keeps the key that the state holds.
     event(&mut other, device(0, DeviceInput::default())).unwrap();
     run(&mut other);
     assert_eq!(ports(&other), [0x7f, 0x7f, 0x73]);
+}
+
+fn keys(port: u32, down: KeySet) -> HostEventKind {
+    HostEventKind::Keys {
+        path: DevicePath::port(port),
+        down,
+    }
+}
+
+#[test]
+fn both_keypad_events_reach_the_same_state_for_every_key_and_pair() {
+    // By code: the row and column of the older event.
+    let place = |code: u8| match code {
+        0 => (3, 1),
+        10 => (3, 0),
+        11 => (3, 2),
+        digit => (usize::from(digit - 1) / 3, (digit - 1) % 3),
+    };
+    let mut new = session(VideoStandard::Ntsc);
+    let mut old = session(VideoStandard::Ntsc);
+    let mut codes = Vec::new();
+    for (first, second) in (0..12).flat_map(|a| (a..12).map(move |b| (a, b))) {
+        let down = KeySet::EMPTY.with(first).with(second);
+        let mut rows = [0; 4];
+        for code in [first, second] {
+            let (row, column) = place(code);
+            rows[row] |= 1 << column;
+        }
+        event(&mut new, keys(0, down)).unwrap();
+        event(&mut old, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+        assert_eq!(new.key_state(DevicePath::port(0)), Some(down));
+        run(&mut new);
+        run(&mut old);
+        assert_eq!(new.state_hash().unwrap(), old.state_hash().unwrap());
+        if first == second {
+            codes.push(ports(&new)[2] & 0x0f);
+        } else if (first, second) == (1, 2) {
+            // The machine's answer to two keys: 1 and 2 read as 7.
+            assert_eq!(ports(&new)[2], 0x75);
+        }
+    }
+    // The code table of top-coleco, by key.
+    assert_eq!(codes, [10, 13, 7, 12, 2, 3, 14, 5, 1, 11, 9, 6]);
+
+    // The last event wins, whichever it is.
+    let rows = [1, 0, 0, 0];
+    event(&mut new, keys(0, KeySet::EMPTY.with(9))).unwrap();
+    event(&mut new, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    assert_eq!(
+        new.key_state(DevicePath::port(0)),
+        Some(KeySet::EMPTY.with(1))
+    );
+    event(&mut new, keys(0, KeySet::EMPTY)).unwrap();
+    assert_eq!(new.key_state(DevicePath::port(0)), Some(KeySet::EMPTY));
+}
+
+#[test]
+fn the_keys_follow_the_unit_and_a_bad_set_changes_nothing() {
+    for pad in [&HAND_KEYS, &SUPER_ACTION_KEYS, &ROLLER_KEYS] {
+        assert_eq!(pad.validate(), Ok(()), "{}", pad.key);
+    }
+    let mut session = session(VideoStandard::Ntsc);
+    let name = |session: &ColecoSession, port| {
+        let path = DevicePath::port(port);
+        session.keys(path).map(|pad| pad.key)
+    };
+    for (id, one) in [
+        (COLECO_NONE, None),
+        (COLECO_DRIVING, None),
+        (COLECO_HAND, Some("coleco-hand")),
+        (COLECO_SUPER_ACTION, Some("coleco-super-action")),
+        (COLECO_ROLLER, Some("coleco-roller")),
+    ] {
+        session.set_device(0, id).unwrap();
+        assert_eq!(name(&session, 0), one);
+        assert_eq!(name(&session, 1), Some("coleco-hand"));
+        let path = DevicePath::port(0);
+        assert_eq!(session.key_state(path), one.map(|_| KeySet::EMPTY));
+        let press = keys(0, KeySet::EMPTY.with(5));
+        if one.is_some() {
+            event(&mut session, press).unwrap();
+            event(&mut session, keys(0, KeySet::EMPTY)).unwrap();
+        } else {
+            assert_eq!(event(&mut session, press), Err(EventError::Unsupported));
+        }
+        run(&mut session);
+    }
+    let before = session.state_hash().unwrap();
+    let unknown = keys(0, KeySet::EMPTY.with(1).with(12));
+    assert_eq!(event(&mut session, unknown), Err(EventError::Refused));
+    assert_eq!(
+        event(&mut session, keys(2, KeySet::EMPTY)),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(session.state_hash().unwrap(), before);
 }
 
 #[test]

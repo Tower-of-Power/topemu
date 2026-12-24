@@ -2,8 +2,9 @@
 //! Host events to controller changes.
 //!
 //! Every unit has a declaration ([`devices`](super::devices)) and takes the
-//! `Device` event of ADR-0065, not `Pad`. The keypads arrive as `AtariKeypad`
-//! until the shared keys of ADR-0067 exist. Both act at the cut.
+//! `Device` event of ADR-0065, not `Pad`. The keypads take `Keys`
+//! ([`keys`](super::keys), ADR-0067) and the older `AtariKeypad`; both write
+//! the same held keys and the last event wins. Everything acts at the cut.
 //!
 //! The machine holds the contacts, so this module keeps no copy: a loaded
 //! state answers with its own.
@@ -22,12 +23,15 @@ use top_core::{
 };
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, HostEventKind,
-    PortDevice as HostDevice, PortSet, Time, controls::admit_device,
+    PortDevice as HostDevice, PortSet, Time,
+    controls::admit_device,
+    keys::{DeviceKeys, KeySet, admit_keys},
 };
 
 use super::{
     ColecoSession,
     devices::{self, bit},
+    keys,
 };
 
 pub const COLECO_NONE: u32 = ControllerKind::Empty as u32;
@@ -84,8 +88,24 @@ pub(super) fn released(system: &System<Coleco>) -> ControllerBay {
     }
 }
 
-/// Rows `1 2 3`, `4 5 6`, `7 8 9`, `* 0 #` with the left column in bit 0.
-const KEYS: [[Key; 3]; 4] = [
+/// Every key, at the place of its declared code.
+const KEYS: [Key; 12] = [
+    Key::Digit0,
+    Key::Digit1,
+    Key::Digit2,
+    Key::Digit3,
+    Key::Digit4,
+    Key::Digit5,
+    Key::Digit6,
+    Key::Digit7,
+    Key::Digit8,
+    Key::Digit9,
+    Key::Star,
+    Key::Hash,
+];
+
+/// The rows of `AtariKeypad`, with the left column in bit 0.
+const ROWS: [[Key; 3]; 4] = [
     [Key::Digit1, Key::Digit2, Key::Digit3],
     [Key::Digit4, Key::Digit5, Key::Digit6],
     [Key::Digit7, Key::Digit8, Key::Digit9],
@@ -145,7 +165,23 @@ impl ColecoSession {
                 admit_device(&*self, self.cut(), at, path, &input)?;
                 self.sample(port(path.port)?, &input)
             }
-            HostEventKind::AtariKeypad { port: index, rows } => self.keypad(at, port(index)?, rows),
+            HostEventKind::Keys { path, down } => {
+                admit_keys(&*self, self.cut(), at, path, &down)?;
+                self.hold_keys(port(path.port)?, down)
+            }
+            HostEventKind::AtariKeypad { port: index, rows } => {
+                let mut down = KeySet::EMPTY;
+                for (row, keys) in rows.into_iter().zip(ROWS) {
+                    for (column, key) in keys.into_iter().enumerate() {
+                        if row & (1 << column) != 0 {
+                            down = down.with(key as u8);
+                        }
+                    }
+                }
+                let path = DevicePath::port(index);
+                admit_keys(&*self, self.cut(), at, path, &down)?;
+                self.hold_keys(port(index)?, down)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -162,43 +198,14 @@ impl ColecoSession {
         self.push(at, &changes)
     }
 
-    fn keypad(
-        &mut self,
-        at: Option<Time>,
-        connector: ControllerPort,
-        rows: [u8; 4],
-    ) -> Result<(), EventError> {
-        let cut = self.cut();
-        if let Some(at) = at.filter(|at| *at != cut) {
-            return Err(if at.domain == cut.domain && at.edge < cut.edge {
-                EventError::Past
-            } else {
-                EventError::Refused
-            });
-        }
-        if matches!(
-            self.system.coleco_controller(connector),
-            ControllerKind::Empty | ControllerKind::Driving
-        ) {
-            return Err(EventError::Unsupported);
-        }
+    /// Hold exactly these keys. The unit makes their code (ADR-0067 §3).
+    fn hold_keys(&mut self, connector: ControllerPort, down: KeySet) -> Result<(), EventError> {
+        let at = self.cut();
         let mut levels = self.system.coleco_contacts(connector);
-        for (row, keys) in rows.into_iter().zip(KEYS) {
-            for (column, key) in keys.into_iter().enumerate() {
-                levels.hand.set_key(key, row & (1 << column) != 0);
-            }
+        for key in KEYS {
+            levels.hand.set_key(key, down.contains(key as u8));
         }
-        self.push(cut, &[(cut, connector, ControllerChange::Levels(levels))])
-    }
-
-    /// Press the reset button at a tick and hold it for one field: the host
-    /// reports a press, not how long it lasts.
-    pub(super) fn press_reset(&mut self, at: Option<Time>) -> Result<(), EventError> {
-        let at = at.unwrap_or(self.cut());
-        let mut up = at;
-        up.edge = up.edge.saturating_add(self.video().field_ticks());
-        let result = self.system.coleco_push_reset(&[(at, true), (up, false)]);
-        self.refusal(at, result)
+        self.push(at, &[(at, connector, ControllerChange::Levels(levels))])
     }
 
     /// Press the reset button at a tick and hold it for one field: the host
@@ -309,5 +316,26 @@ impl PortSet for ColecoSession {
             actions: actions(&self.system.coleco_contacts(connector)),
             ..DeviceInput::default()
         })
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        let unit = self.controls(path)?;
+        [
+            &keys::HAND_KEYS,
+            &keys::SUPER_ACTION_KEYS,
+            &keys::ROLLER_KEYS,
+        ]
+        .into_iter()
+        .find(|keys| keys.key == unit.key)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let hand = self.system.coleco_contacts(port(path.port).ok()?).hand;
+        Some(
+            KEYS.into_iter()
+                .filter(|&key| hand.key(key))
+                .fold(KeySet::EMPTY, |down, key| down.with(key as u8)),
+        )
     }
 }
