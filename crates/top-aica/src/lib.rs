@@ -63,6 +63,8 @@
 //! - U-5251: what the ARM7DI does here on a data abort or an address
 //!   exception (nothing on the board can abort).
 //! - U-5252: the exact envelope, filter and ADPCM arithmetic.
+//! - U-5253: read-back of write-only registers, and details of the ARM's
+//!   interrupt request.
 //!
 //! ## References
 //!
@@ -82,10 +84,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod arm_bus;
 pub mod common;
 pub mod slot;
 
-pub use common::{CommonRegs, Interrupt};
+pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use common::{CommonRegs, Effect, Interrupt};
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 
 /// Output sample rate in hertz.
