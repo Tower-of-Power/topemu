@@ -5677,18 +5677,21 @@ fn the_keypad_is_in_the_game_menu_of_an_atari_5200_game_only() {
 /// The Atari 5200 keypad window with a game's own key names.
 #[test]
 fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
-    use top_host_api::a5200::Key as PadKey;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
+    use top_host_api::{DevicePath, KeySet, a5200::Key as PadKey};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(false);
     let model = KeypadModel {
-        kind: KeypadKind::Atari5200,
-        ports: &[0, 1],
+        devices: &[
+            (DevicePath::port(0), &top_session::A5200_KEYPAD),
+            (DevicePath::port(1), &top_session::A5200_KEYPAD),
+        ],
         labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
         picture: None,
         picture_problem: None,
+        calibrate: true,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -5708,10 +5711,13 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         actions,
         [
             KeypadAction::Keys {
-                port: 0,
-                keys: PadKey::Hash.mask().into()
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY.with(PadKey::Hash as u8)
             },
-            KeypadAction::Keys { port: 0, keys: 0 },
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY
+            },
         ]
     );
     assert!(keypad.is_open(), "a pointer leaves the keypad open");
@@ -5719,19 +5725,19 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
 
 #[test]
 fn a_controller_presses_one_key_and_closes_the_keypad() {
-    use top_host_api::a5200::Key as PadKey;
+    use top_host_api::{DevicePath, KeySet, a5200::Key as PadKey};
     use top_ui::PadAction;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(true);
     let model = KeypadModel {
-        kind: KeypadKind::Atari5200,
-        ports: &[0],
+        devices: &[(DevicePath::port(0), &top_session::A5200_KEYPAD)],
         labels: None,
         picture: None,
         picture_problem: None,
+        calibrate: true,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -5748,10 +5754,13 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         actions,
         [
             KeypadAction::Keys {
-                port: 0,
-                keys: PadKey::Two.mask().into()
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY.with(PadKey::Two as u8)
             },
-            KeypadAction::Keys { port: 0, keys: 0 },
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY
+            },
             KeypadAction::Close,
         ]
     );
@@ -6444,11 +6453,385 @@ fn jaguar_bios_settings_and_controls_screens() {
     }
 }
 
+/// The panels of the three families that have one.
+const PANELS: [&top_host_api::DeviceKeys; 3] = [
+    &top_session::A5200_KEYPAD,
+    &top_session::jag::KEYPAD,
+    &top_session::odyssey2::KEYBOARD,
+];
+
+/// A keyboard wider than those, with Shift on two caps.
+const WIDE_KEYBOARD: top_host_api::DeviceKeys = {
+    use top_host_api::{
+        DeviceKeys,
+        controls::Hint,
+        keys::{Cap, KeySize, KeySpec},
+    };
+    const fn cap(mark: &'static str, code: u8, width: u8) -> Cap {
+        Cap::Key { mark, code, width }
+    }
+    const fn key(code: u8, key: &'static str, modifier: bool) -> KeySpec {
+        KeySpec {
+            code,
+            key,
+            label: key,
+            usage: [0; 2],
+            hint: Hint::None,
+            quick: false,
+            modifier,
+        }
+    }
+    DeviceKeys {
+        key: "test-keyboard",
+        size: KeySize::Wide,
+        rows: &[
+            &[
+                cap("A", 0, 20),
+                cap("B", 100, 20),
+                Cap::Gap { width: 2 },
+                cap("C", 255, 20),
+            ],
+            &[
+                cap("SHIFT", 200, 8),
+                Cap::Gap { width: 46 },
+                cap("SHIFT", 200, 8),
+            ],
+        ],
+        keys: &[
+            key(200, "shift", true),
+            key(0, "a", false),
+            key(100, "b", false),
+            key(255, "c", false),
+        ],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    }
+};
+
+/// Every cap of a panel as `(row, column, mark, code)`, in reading order.
+fn caps(
+    keys: &'static top_host_api::DeviceKeys,
+) -> impl Iterator<Item = (usize, usize, &'static str, u8)> {
+    keys.rows.iter().enumerate().flat_map(|(row, caps)| {
+        caps.iter()
+            .filter_map(|cap| match *cap {
+                top_host_api::keys::Cap::Key { mark, code, .. } => Some((mark, code)),
+                top_host_api::keys::Cap::Gap { .. } => None,
+            })
+            .enumerate()
+            .map(move |(column, (mark, code))| (row, column, mark, code))
+    })
+}
+
+/// The caps on screen, in reading order: name and bounds in points.
+fn caps_on_screen(
+    shown: &State,
+    keys: &'static top_host_api::DeviceKeys,
+) -> Vec<(String, egui::Rect)> {
+    let marks: std::collections::BTreeSet<_> = caps(keys).map(|(_, _, mark, _)| mark).collect();
+    let mut buttons: Vec<_> = shown
+        .tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Button)
+        .filter_map(|(_, node)| {
+            let name = node.label().filter(|name| marks.contains(name))?;
+            let bounds = node.bounds()?;
+            #[allow(clippy::cast_possible_truncation)]
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            Some((name.to_owned(), rect))
+        })
+        .collect();
+    buttons.sort_by(|(_, one), (_, other)| {
+        (one.top(), one.left())
+            .partial_cmp(&(other.top(), other.left()))
+            .unwrap()
+    });
+    buttons
+}
+
+fn keys_held(codes: &[u8]) -> top_ui::keypad::KeypadAction {
+    top_ui::keypad::KeypadAction::Keys {
+        path: top_host_api::DevicePath::port(0),
+        keys: codes
+            .iter()
+            .fold(top_host_api::KeySet::EMPTY, |set, &code| set.with(code)),
+    }
+}
+
+/// An open panel of one device, and what it asked for since the last look.
+struct Panel {
+    gallery: Gallery,
+    keypad: top_ui::keypad::Keypad,
+    devices: [(top_host_api::DevicePath, &'static top_host_api::DeviceKeys); 1],
+    actions: Vec<top_ui::keypad::KeypadAction>,
+}
+
+impl Panel {
+    fn new(
+        keys: &'static top_host_api::DeviceKeys,
+        takes_pad: bool,
+        window: Option<[u32; 2]>,
+    ) -> Self {
+        let mut panel = Self {
+            gallery: Gallery {
+                window,
+                ..gallery()
+            },
+            keypad: top_ui::keypad::Keypad::default(),
+            devices: [(top_host_api::DevicePath::port(0), keys)],
+            actions: Vec::new(),
+        };
+        panel.keypad.open(takes_pad);
+        panel.pass([]);
+        panel
+    }
+
+    fn pass(&mut self, events: impl IntoIterator<Item = UiEvent>) -> State {
+        let Self {
+            gallery,
+            keypad,
+            devices,
+            actions,
+        } = self;
+        gallery.page(events, |ui| {
+            actions.extend(keypad.show(
+                ui.ctx(),
+                &top_ui::keypad::KeypadModel {
+                    devices,
+                    labels: None,
+                    picture: None,
+                    picture_problem: None,
+                    calibrate: false,
+                },
+            ));
+        })
+    }
+
+    fn pointer(&mut self, at: egui::Pos2, pressed: bool) {
+        self.pass([UiEvent::PointerButton {
+            pos: [at.x * SCALE, at.y * SCALE],
+            button: top_ui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn taken(&mut self) -> Vec<top_ui::keypad::KeypadAction> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+#[test]
+fn a_mouse_presses_every_key_of_every_panel() {
+    for keys in PANELS {
+        let mut panel = Panel::new(keys, false, None);
+        let shown = panel.pass([]);
+        let on_screen = caps_on_screen(&shown, keys);
+        assert_eq!(
+            on_screen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            caps(keys).map(|(_, _, mark, _)| mark).collect::<Vec<_>>(),
+            "{}",
+            keys.key
+        );
+        for ((name, rect), (_, _, _, code)) in on_screen.into_iter().zip(caps(keys)) {
+            panel.pass([UiEvent::PointerMoved([
+                rect.center().x * SCALE,
+                rect.center().y * SCALE,
+            ])]);
+            panel.pointer(rect.center(), true);
+            assert_eq!(panel.taken(), [keys_held(&[code])], "{} {name}", keys.key);
+            // Held for as long as the button is.
+            panel.pass([]);
+            assert_eq!(panel.taken(), []);
+            panel.pointer(rect.center(), false);
+            assert_eq!(panel.taken(), [keys_held(&[])], "{} {name}", keys.key);
+        }
+        assert!(panel.keypad.is_open());
+    }
+}
+
+#[test]
+fn a_controller_presses_every_key_of_every_panel() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    for keys in PANELS {
+        for (row, column, mark, code) in caps(keys) {
+            let mut panel = Panel::new(keys, true, None);
+            for step in std::iter::repeat_n(PadAction::Down, row)
+                .chain(std::iter::repeat_n(PadAction::Right, column))
+            {
+                panel.pass([pad_press(step)]);
+            }
+            assert_eq!(panel.taken(), []);
+            panel.pass([pad_press(PadAction::Confirm)]);
+            assert_eq!(
+                panel.taken(),
+                [keys_held(&[code]), keys_held(&[]), KeypadAction::Close],
+                "{} {mark}",
+                keys.key
+            );
+            assert!(!panel.keypad.is_open());
+        }
+    }
+}
+
+/// Shift by a controller waits for the next key, and that key closes the
+/// window.
+#[test]
+fn a_controller_holds_a_modifier_for_the_next_key() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    assert_eq!(WIDE_KEYBOARD.validate(), Ok(()));
+    let mut panel = Panel::new(&WIDE_KEYBOARD, true, None);
+    panel.pass([pad_press(PadAction::Down)]);
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[200])]);
+    assert!(panel.keypad.is_open());
+    panel.pass([pad_press(PadAction::Up)]);
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(
+        panel.taken(),
+        [keys_held(&[0, 200]), keys_held(&[]), KeypadAction::Close]
+    );
+}
+
+/// The keys of a wide keyboard get narrower with the window, but not too
+/// narrow for a finger. Below that the keyboard scrolls, and a controller's
+/// selection stays in sight.
+#[test]
+fn a_wide_keyboard_fits_a_narrow_window() {
+    let keys = &top_session::odyssey2::KEYBOARD;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let window = |points: f32| Some([(points * SCALE) as u32, (600. * SCALE) as u32]);
+
+    let mut panel = Panel::new(keys, false, window(560.));
+    let shown = panel.pass([]);
+    let on_screen = caps_on_screen(&shown, keys);
+    assert_eq!(on_screen.len(), 49);
+    for (name, rect) in on_screen {
+        assert!((44. ..56.).contains(&rect.width()), "{name} {rect:?}");
+        assert!(rect.left() >= 0. && rect.right() <= 560., "{name} {rect:?}");
+    }
+
+    let mut panel = Panel::new(keys, true, window(320.));
+    for _ in 0..9 {
+        panel.pass([pad_press(top_ui::PadAction::Right)]);
+    }
+    // The scroll is animated.
+    let mut shown = panel.pass([]);
+    for _ in 0..60 {
+        shown = panel.pass([]);
+    }
+    let on_screen = caps_on_screen(&shown, keys);
+    let (_, last) = on_screen.iter().find(|(name, _)| name == "0").unwrap();
+    assert!((last.width() - 44.).abs() < 0.1, "{last:?}");
+    assert!(last.left() >= 0. && last.right() <= 320., "{last:?}");
+}
+
+/// A controller's first press that closes is the last one the window takes.
+#[test]
+fn nothing_is_pressed_after_the_press_that_closes() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([pad_press(PadAction::Back), pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [KeypadAction::Close]);
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([PadAction::Confirm, PadAction::Right, PadAction::Confirm].map(pad_press));
+    assert_eq!(
+        panel.taken(),
+        [keys_held(&[0]), keys_held(&[]), KeypadAction::Close]
+    );
+}
+
+/// A device that goes away with a key held is told that the key is up.
+#[test]
+fn a_device_that_leaves_lets_its_keys_go() {
+    use top_ui::keypad::{KeypadAction, KeypadModel};
+
+    let mut panel = Panel::new(&WIDE_KEYBOARD, true, None);
+    panel.pass([pad_press(top_ui::PadAction::Down)]);
+    panel.pass([pad_press(top_ui::PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[200])]);
+    let Panel {
+        gallery, keypad, ..
+    } = &mut panel;
+    let mut actions = Vec::new();
+    gallery.page([], |ui| {
+        actions.extend(keypad.show(
+            ui.ctx(),
+            &KeypadModel {
+                devices: &[],
+                labels: None,
+                picture: None,
+                picture_problem: None,
+                calibrate: false,
+            },
+        ));
+    });
+    assert_eq!(actions, [keys_held(&[]), KeypadAction::Close]);
+    assert!(!keypad.is_open());
+}
+
+/// Two devices of different kinds share the window, and choosing one lets the
+/// keys of the other go.
+#[test]
+fn the_window_offers_the_keys_of_the_chosen_device() {
+    use top_host_api::{DevicePath, KeySet};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(false);
+    let model = KeypadModel {
+        devices: &[
+            (DevicePath::port(0), &WIDE_KEYBOARD),
+            (DevicePath::CONSOLE, &top_session::jag::KEYPAD),
+        ],
+        labels: None,
+        picture: None,
+        picture_problem: None,
+        calibrate: false,
+    };
+    let mut actions = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| actions.extend(keypad.show(ui.ctx(), &model));
+    gallery.page([], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    assert!(shown.find(Role::Button, "#").is_none());
+    // A click leaves Shift held.
+    gallery.page([shown.click(Role::Button, "SHIFT")], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    gallery.page([shown.click(Role::Button, "Console")], &mut draw);
+    gallery.page([], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    assert!(shown.find(Role::Button, "SHIFT").is_none());
+    gallery.page([shown.click(Role::Button, "#")], &mut draw);
+    let console = |keys| KeypadAction::Keys {
+        path: DevicePath::CONSOLE,
+        keys,
+    };
+    assert_eq!(
+        actions,
+        [
+            keys_held(&[200]),
+            keys_held(&[]),
+            console(KeySet::EMPTY.with(11)),
+            console(KeySet::EMPTY),
+        ]
+    );
+}
+
 /// The Jaguar keypad: neutral, with a player's overlay picture, and with a
 /// picture that cannot be read.
 #[test]
 fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
-    use top_ui::keypad::{Keypad, KeypadKind, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadModel};
 
     // GOLDEN: `design-jaguar-keypad.png`, `design-jaguar-keypad-overlay.png`
     // and `design-jaguar-keypad-problem.png` via TOP_UI_DUMP. Not stored in
@@ -6478,11 +6861,11 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
             actions.extend(keypad.show(
                 ui.ctx(),
                 &KeypadModel {
-                    kind: KeypadKind::Jaguar,
-                    ports: &[0],
+                    devices: &[(top_host_api::DevicePath::port(0), &top_session::jag::KEYPAD)],
                     labels: None,
                     picture: picture.as_ref(),
                     picture_problem: problem,
+                    calibrate: false,
                 },
             ));
         };
