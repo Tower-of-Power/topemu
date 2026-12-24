@@ -87,6 +87,18 @@ const SUM_PEAK: i64 =
 /// but stays below twice its input.
 const FILTER_PEAK: i64 = 0x1_0000 << FRACTION;
 
+/// Hold a filter value in its bound. Only a state file that no program wrote
+/// can bring one there.
+const fn bounded(value: i64) -> i64 {
+    if value > FILTER_PEAK {
+        FILTER_PEAK
+    } else if value < -FILTER_PEAK {
+        -FILTER_PEAK
+    } else {
+        value
+    }
+}
+
 /// Low-pass filter behind the PCM converter, two poles: 12 dB per octave from
 /// about 4 kHz, `official` \[1]. That it is flat up to there (Butterworth) is a
 /// `choice`; \[3]\[4] use one pole.
@@ -115,7 +127,7 @@ impl LowPass {
         let sum = Self::INPUT * (input + 2 * self.input[0] + self.input[1])
             - Self::OUTPUT[0] * self.output[0]
             - Self::OUTPUT[1] * self.output[1];
-        let output = (sum + (1 << (Self::SCALE - 1))) >> Self::SCALE;
+        let output = bounded((sum + (1 << (Self::SCALE - 1))) >> Self::SCALE);
         self.input = [input, self.input[0]];
         self.output = [output, self.output[0]];
         output
@@ -166,6 +178,9 @@ pub struct MixerState {
     /// The constant part that the AC coupling removes.
     #[id(11)]
     coupling: [i64; 2],
+    /// Ticks of the pair in progress in which the gates let PCM pass.
+    #[id(12)]
+    pcm_open: i64,
 }
 
 /// Where the sources of the board put their levels while
@@ -229,6 +244,9 @@ impl Sources<'_> {
         self.pcm(time, state.pcm);
         self.cd(time, state.cd);
         self.set_buzzer(time, state.buzzer);
+        if self.state.gates & GATE_PCM != 0 && self.state.output & OUTPUT_OPEN != 0 {
+            self.state.pcm_open += signed(time - state.now);
+        }
         self.state.now = time;
     }
 }
@@ -317,24 +335,22 @@ impl Mixer {
     }
 
     /// Close the pair in progress. The PCM gate acts behind the filter
-    /// (\[3]\[4]), so a change of it counts from the pair in which it falls.
+    /// (\[3]\[4]), so the filtered level counts for the time it was open.
     fn end_pair(&mut self) -> [i16; 2] {
         const ONE: i64 = 1 << FRACTION;
         let state = &mut self.state;
-        let pcm_open = state.gates & GATE_PCM != 0 && state.output & OUTPUT_OPEN != 0;
         let pair = core::array::from_fn(|side| {
             let pcm = state.low_pass[side].step(state.pcm_area[side] * ONE / PAIR_TICKS);
             let mut sum = state.area[side] / (PAIR_TICKS * (UNIT / ONE));
-            if pcm_open {
-                sum += pcm * PCM_LEVEL.numerator / PCM_LEVEL.divisor;
-            }
+            sum += pcm * PCM_LEVEL.numerator * state.pcm_open / (PCM_LEVEL.divisor * PAIR_TICKS);
             let constant = &mut state.coupling[side];
-            *constant += (sum - *constant) / COUPLING;
+            *constant = bounded(*constant + (sum - *constant) / COUPLING);
             let level = (sum - *constant + ONE / 2) >> FRACTION;
             level.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
         });
         state.pcm_area = [0; 2];
         state.area = [0; 2];
+        state.pcm_open = 0;
         pair
     }
 
@@ -404,6 +420,7 @@ impl Mixer {
         if state.now != now
             || state.gates & !(GATE_FM | GATE_PCM) != 0
             || !(-1..=1).contains(&state.buzzer)
+            || !(0..=elapsed).contains(&state.pcm_open)
             || state
                 .fm
                 .iter()

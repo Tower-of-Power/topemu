@@ -130,22 +130,45 @@ fn each_gate_silences_only_its_own_source() {
 
 #[test]
 fn a_gate_acts_from_its_write_on() {
-    let mut mixer = open(0, OPEN);
-    let mut pairs = Vec::new();
-    let mut run = |mixer: &mut Mixer, now| {
-        mixer.advance(
-            now,
-            |_, sources| {
-                let start = sources.state.now;
-                sources.fm(start, [300; 2]);
-            },
-            |_, pair| pairs.push(pair[0]),
-        );
+    // Levels of the last pair: the gate is open in all of it, closes or opens
+    // after a quarter of it, or is closed in all of it.
+    let last = |held: Held, port, gate: u8, before: bool, after: bool| {
+        let mut mixer = open(BOTH, OPEN);
+        let value = |open| if open { gate } else { 0 };
+        let mut pairs = play(&mut mixer, held, 40);
+        // A closed gate in the pairs before changes the coupling only.
+        for (time, open) in [(PAIR / 4, before), (PAIR, after)] {
+            mixer.write(port, value(open));
+            let end = 40 * PAIR + time;
+            mixer.advance(end, |_, _| {}, |_, pair| pairs.push(pair));
+        }
+        assert_eq!(pairs.len(), 41);
+        i32::from(pairs[40][0])
     };
-    run(&mut mixer, PAIR / 4);
-    mixer.write(GATES, GATE_FM);
-    run(&mut mixer, PAIR);
-    assert_eq!(pairs, [coupled(1200)]);
+    let cases = [
+        (FM, GATES, GATE_FM),
+        (PCM, GATES, GATE_PCM),
+        (FM, OUTPUT, OPEN),
+        (PCM, OUTPUT, OPEN),
+        (CD, OUTPUT, OPEN),
+        (BUZZER, OUTPUT, OPEN),
+    ];
+    for (held, port, gate) in cases {
+        let open = last(held, port, gate, true, true);
+        let closed = last(held, port, gate, false, false);
+        let level = open - closed;
+        assert!(level > 900, "{level}");
+        let first_part = last(held, port, gate, true, false) - closed;
+        let last_part = last(held, port, gate, false, true) - closed;
+        assert!(
+            (first_part - level / 4).abs() <= 2,
+            "{first_part} of {level}"
+        );
+        assert!(
+            (last_part - level * 3 / 4).abs() <= 2,
+            "{last_part} of {level}"
+        );
+    }
 }
 
 #[test]
@@ -397,6 +420,10 @@ fn states_that_cannot_happen_are_refused() {
         MixerState { gates: 4, ..good },
         MixerState { buzzer: 2, ..good },
         MixerState {
+            pcm_open: 101,
+            ..good
+        },
+        MixerState {
             fm: [0, FM_PEAK + 1],
             ..good
         },
@@ -418,5 +445,28 @@ fn states_that_cannot_happen_are_refused() {
         },
     ] {
         assert!(refused(&volumes, &state, board.now), "{state:?}");
+    }
+}
+
+#[test]
+fn an_accepted_state_leads_to_accepted_states() {
+    let filter = LowPass {
+        input: [FILTER_PEAK, -FILTER_PEAK],
+        output: [FILTER_PEAK, -FILTER_PEAK],
+    };
+    let state = MixerState {
+        low_pass: [filter; 2],
+        coupling: [FILTER_PEAK; 2],
+        output: OPEN,
+        gates: BOTH,
+        ..MixerState::default()
+    };
+    let volumes = [VolumeState::default(); 2];
+    let mut mixer = Mixer::new();
+    mixer.restore(&volumes, &state, 0).unwrap();
+    for _ in 0..100 {
+        play(&mut mixer, CD, 1);
+        let state = *mixer.state();
+        mixer.restore(&volumes, &state, state.now).unwrap();
     }
 }
