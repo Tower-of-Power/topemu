@@ -11,17 +11,17 @@ use top_core::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind, run::StopWorkspace,
 };
 use top_machine_a8::{
-    A8, A8Ext, BoardProfile, Config, ConsoleInput, ConsoleKey, Machine, Model, RomImages,
-    VideoStandard,
+    A8, A8Ext, BoardProfile, Config, ConsoleInput, ConsoleKey, ControllerChange, ControllerInput,
+    ControllerKind, KeyboardInput, Machine, MatrixKey, Model, Paddle, RomImages, VideoStandard,
 };
-use top_state::Slot;
+use top_state::{Slot, StateHash};
 use top_time::Time;
 
 const END: u64 = 160_001;
 
 // Start in the OS mapping, write the RAM beneath the built-in game, then
 // select the game and point ANTIC at the mapped window.
-fn program() -> RomImages {
+fn program(extra_writes: &[(u16, u8)]) -> RomImages {
     let mut os = vec![0xea; 0x4000];
     let mut code = vec![0x78]; // SEI
     for (address, value) in [
@@ -42,8 +42,12 @@ fn program() -> RomImages {
         (0xd403, 0x30),
         (0xd400, 0x22),
         (0xd01f, 0x08), // Enable the console speaker source.
-        (0x0080, 0x42), // Completion marker.
-    ] {
+    ]
+    .into_iter()
+    .chain(extra_writes.iter().copied())
+    .chain([(0x0080, 0x42)])
+    // Completion marker and clear Z for the loop.
+    {
         let [lo, hi] = address.to_le_bytes();
         code.extend([0xa9, value, 0x8d, lo, hi]); // LDA #value / STA address
     }
@@ -58,12 +62,16 @@ fn program() -> RomImages {
 }
 
 fn system(instance: u64, standard: VideoStandard) -> System<A8> {
+    boot(instance, standard, program(&[]))
+}
+
+fn boot(instance: u64, standard: VideoStandard, rom: RomImages) -> System<A8> {
     let mut config = Config {
         profile: BoardProfile::new(Model::Xegs, standard, None).unwrap(),
         ..Config::default()
     };
     config.power.profile = top_state::file::FillProfile::Zeros;
-    A8::power_on(config, program(), NonZeroU64::new(instance).unwrap()).unwrap()
+    A8::power_on(config, rom, NonZeroU64::new(instance).unwrap()).unwrap()
 }
 
 fn run(
@@ -80,6 +88,11 @@ fn run(
 
 fn peek(machine: &System<A8>, address: u16) -> u8 {
     machine.machine().peek(machine.cut().edge, address).value
+}
+
+fn state_hash(machine: &mut System<A8>) -> StateHash {
+    let (mut scratch, mut cache) = machine.hash_tools();
+    machine.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -192,6 +205,140 @@ fn continuous_split_and_restored_mid_cycle_have_equal_raster_pcm_and_state() {
         let (mut scratch, mut cache) = split.hash_tools();
         assert_eq!(split.state_hash(&mut scratch, &mut cache), Ok(hash));
         assert_eq!(peek(&split, 0xd01f) & 1, 0);
+    }
+}
+
+struct Eager;
+
+impl Observer for Eager {
+    type Reason = core::convert::Infallible;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for Eager {
+    type Mark = ();
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+#[test]
+fn batched_audio_matches_odd_cuts_and_observation_with_live_inputs() {
+    for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let change = standard.field_ticks() / 2 + 1;
+        let end = change + 490_001;
+        let rig = |instance| {
+            let mut machine = boot(
+                instance,
+                standard,
+                program(&[
+                    (0xd20f, 3),    // Enable keyboard scanning.
+                    (0xd20e, 0x40), // Enable keyboard IRQ.
+                    (0xd208, 0x40), // Fast channel 1.
+                    (0xd200, 127),
+                    (0xd201, 0xaf),
+                    (0xd209, 0),
+                    (0xd20b, 0), // Start a slow POT scan.
+                ]),
+            );
+            for (tick, input) in [
+                (700, KeyboardInput::Connected(true)),
+                (
+                    701,
+                    KeyboardInput::Key {
+                        key: MatrixKey::A,
+                        pressed: true,
+                    },
+                ),
+                (
+                    change,
+                    KeyboardInput::Key {
+                        key: MatrixKey::A,
+                        pressed: false,
+                    },
+                ),
+                (
+                    change + 2,
+                    KeyboardInput::Key {
+                        key: MatrixKey::C,
+                        pressed: true,
+                    },
+                ),
+                (change + 333, KeyboardInput::Connected(false)),
+                (change + 2_179, KeyboardInput::Connected(true)),
+            ] {
+                machine.a8_keyboard(Time::md(tick), input).unwrap();
+            }
+            for (tick, device) in [
+                (0, ControllerChange::attach(ControllerKind::Paddles)),
+                (
+                    1,
+                    ControllerChange::paddles(
+                        [Paddle {
+                            position: 228,
+                            pressed: false,
+                        }; 2],
+                    ),
+                ),
+                (
+                    change,
+                    ControllerChange::paddles(
+                        [Paddle {
+                            position: 107,
+                            pressed: false,
+                        }; 2],
+                    ),
+                ),
+            ] {
+                machine
+                    .a8_controller(
+                        Time::md(tick),
+                        ControllerInput {
+                            port: 0,
+                            change: device,
+                        },
+                    )
+                    .unwrap();
+            }
+            console_events(&mut machine);
+            (machine.slot(), machine, Capture::default())
+        };
+        let (mut recovery, mut play, mut expected) = rig(1);
+        run(&mut play, &mut recovery, end, &mut expected);
+        assert!(!expected.raster.is_empty());
+        assert!(expected.pcm.iter().any(|(_, frame)| *frame != [0; 2]));
+        let hash = state_hash(&mut play);
+
+        let (mut recovery, mut split, mut output) = rig(2);
+        for tick in (1..change).step_by(4_006) {
+            run(&mut split, &mut recovery, tick, &mut output);
+        }
+        run(&mut split, &mut recovery, change, &mut output);
+        assert_ne!(
+            peek(&split, 0xd208) & 3,
+            0,
+            "POT scan still tracking at the input change"
+        );
+        for tick in (change + 2..end).step_by(2_002).chain([end]) {
+            run(&mut split, &mut recovery, tick, &mut output);
+        }
+        assert_eq!(output, expected);
+        assert_eq!(state_hash(&mut split), hash);
+
+        let (mut recovery, mut observed, mut output) = rig(3);
+        let mut inspect = Inspect::trace(Eager, TableKind::Exact);
+        let target = Time::md(end);
+        assert_eq!(
+            observed.run_a8_with_output(&mut inspect, target, &mut recovery, &mut output),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(output, expected);
+        assert_eq!(state_hash(&mut observed), hash);
     }
 }
 

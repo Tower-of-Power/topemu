@@ -294,17 +294,6 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn begin_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
-        if self.inputs.next() == at {
-            self.output
-                .audio
-                .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
-                    output.pcm(index, pcm);
-                });
-        }
-    }
-
-    #[inline]
     fn after_transfer(&mut self, _: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
         if core::mem::take(&mut self.publish_pins) {
             self.publish_mapping();
@@ -436,6 +425,12 @@ impl Board for Machine {
         self.pokey.clock_half(|code| self.keyboard.scan(code));
     }
 
+    fn can_defer_audio(&self) -> bool {
+        // POKEY's span ends before a keyboard tap. POT inputs change on
+        // settled scheduler edges and the external serial pins are fixed.
+        true
+    }
+
     fn audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
         self.output.audio.clock_at_rate(
             grid(self.profile().video()),
@@ -451,11 +446,14 @@ impl Board for Machine {
         clocks: u16,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        // This board clocks the keyboard and serial pins eagerly. The batch
-        // path would receive a single constant POKEY pin level.
-        for half in 0..clocks {
-            self.audio_edge(first + u64::from(half) * COLOUR_TICKS, output);
-        }
+        self.output.audio.clock_constant_at_rate(
+            grid(self.profile().video()),
+            first,
+            COLOUR_TICKS,
+            clocks,
+            self.pokey.audio().mixed,
+            |index, pcm| output.pcm(index, pcm),
+        );
     }
 
     fn pack_colour(colour: ColourClock) -> PixelCode {
