@@ -189,10 +189,10 @@ order at known clocks, but the length of the step is known only when it has run.
 4. The field boundary is the tick of rule 2. Consecutive fields are as far apart
    as the program makes them: one frame of 159 lines by default. A last-line
    register of 0 gives a field per line, 12,000 a second. What the hardware shows
-   then is unknown (U-4364). The machine delivers them all. Until #3230 decides
-   otherwise, the session presents the last field delivered in a host frame and
-   counts the others as delivered but not shown. Which one is shown changes
-   neither the state, nor a digest, nor a movie.
+   then is unknown (U-4364). The machine delivers them all. How the
+   session joins short fields into one frame step, and which picture that step
+   shows, is [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md)
+   §12: guest time decides, never the display.
 5. The panel icons are never drawn into the picture. They are status for the
    interface (#3258).
 6. Sound leaves the machine as signed stereo pairs at 48 kHz. Each native
