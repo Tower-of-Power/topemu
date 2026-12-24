@@ -108,7 +108,7 @@ fn copper_protected_registers() {
 fn fixed_slots_of_a_line() {
     assert_eq!(fixed_slot(0x01), Some(FixedSlot::Refresh));
     assert_eq!(fixed_slot(0xE2), Some(FixedSlot::Refresh));
-    assert_eq!(fixed_slot(0x09), Some(FixedSlot::Disk));
+    assert_eq!(fixed_slot(0x09), Some(FixedSlot::Disk(1)));
     assert_eq!(fixed_slot(0x0F), Some(FixedSlot::Audio(1)));
     assert_eq!(fixed_slot(0x15), Some(FixedSlot::Sprite(0, false)));
     assert_eq!(fixed_slot(0x33), Some(FixedSlot::Sprite(7, true)));

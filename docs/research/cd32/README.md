@@ -84,7 +84,7 @@ Alice (Commodore 8374) replaces Agnus: beam counters, DMA slot allocation, the C
 | Blitter | Four channels, 256 minterms, area / line / fill modes, 16-bit barrel shifters, first and last word masks; ECS-size registers `BLTSIZV`/`BLTSIZH`; the per-combination cycle sequence is documented by community diagrams | official [R1 ch. 6]; cycle sequences: consensus [R8] |
 | Composite / S-Video / RF | Output connectors of the console; no analogue RGB connector on the stock unit | consensus [R6][R7] |
 
-Accuracy on this machine lives in the DMA slot arbitration (who gets each colour clock: refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU) and in the pipeline delays from a register write to its visible effect. R1 documents the register set and the slot map for OCS; R2 documents the AGA additions as register semantics only. The AGA fetch-mode slot patterns and the Lisa pipeline delays are not in an official document (U-4901, U-4902).
+Accuracy on this machine lives in the DMA slot arbitration (who gets each colour clock: refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU) and in the pipeline delays from a register write to its visible effect. R1 documents the register set and the slot map for OCS; R2 documents the AGA additions as register semantics only. The AGA fetch-mode slot patterns and the Lisa pipeline delays are not in an official document (U-4901, U-4902); the slot patterns two independent implementations agree on are in the header of `crates/top-aga/src/slot.rs`, and the delays of one emulator in that of `crates/top-aga/src/lisa.rs`.
 
 ### Audio: Paula
 
@@ -224,7 +224,7 @@ Filed as unknown files when the code that depends on them is written (the number
 
 | Number | Question |
 | --- | --- |
-| U-4901 | Bit-plane DMA slot pattern for each `FMODE` value and resolution |
+| U-4901 | Hardware evidence for the bit-plane DMA slot pattern of each `FMODE` value and resolution |
 | U-4902 | Lisa pipeline delays from a register write to the visible pixel (colour, `BPLCON`, sprite position) |
 | U-4903 | Which `INTREQ` bit and level the Akiko interrupt uses |
 | U-4904 | Level of the CD audio mute bit, and the unused CIA inputs |

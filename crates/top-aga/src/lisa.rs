@@ -37,8 +37,56 @@
 //!    and `EXTBLKEN` have no effect, but a write still stores them
 //!    ([`effective_bplcon3`]). (Official \[2].)
 //! 7. Reset sets `PF2OF` to 3 and both sprite banks to 1. (Official \[2].)
-//! 8. The delay from a write to the first pixel that shows it is
-//!    `U-4902`.
+//! 8. A colour entry shows each half as soon as it is written: between the
+//!    write of the high half and the write of the low half the entry has
+//!    the doubled colour of quirk 3. A colour write uses the `BPLCON2` and
+//!    `BPLCON3` of the colour clock before it, so a bank or `LOCT` change
+//!    in the preceding slot already counts. (Single source \[9]
+//!    `drawing.cpp:3812-3846, 4027-4045, 5468-5489`.)
+//!
+//! # Delay from a register write to the picture
+//!
+//! In super-high-resolution pixels. Zero is the pixel at which the
+//! horizontal counter, in low-resolution pixels, is `2c - 6`, where `c` is
+//! the colour clock of the slot that carries the write. The zero point is
+//! derived here from the counter reset by the line strobe in slot `$01`; it
+//! only serves to keep every delay positive.
+//!
+//! ```text
+//! delay  register                    what changes
+//!  6     BPLCON4 ESPRM, OSPRM        sprite colour bank
+//!  6     SPRxDATA, SPRxDATB          the pattern a later match loads
+//!  8     BPL1DAT                     sprites are allowed on this line
+//! 10     COLORxx                     the entry
+//! 14     SPRxPOS, SPRxCTL            position; CTL also disarms
+//! 14     BPLCON4 BPLAM               exclusive-or of the pixel value
+//! 14     FMODE                       sprite width; for bit planes the width
+//!                                    waits for the next BPL1DAT
+//! 14     BPL1DAT                     bit planes are allowed on this line
+//! 16     SPRxDATA                    arms the sprite
+//! 16     BPL1DAT                     copies all planes to the holding
+//!                                    registers that the shifters load from
+//! 16     BPLCON0, 1, 2, 3            resolution, planes, scroll, priority,
+//!                                    playfield offset, border
+//! 16     DIWSTRT, DIWSTOP, DIWHIGH   window comparison values
+//! 18     BPLCON0, BPLCON2            extra-half-brite on or off
+//! ```
+//!
+//! The shifters load from the holding registers when the low bits of the
+//! counter equal the scroll value, and the picture shows the loaded pixel
+//! one low-resolution pixel later. Check of the table against the manual:
+//! a fetch from `DDFSTRT` = `$38` writes `BPL1DAT` in slot `$3F`, so the
+//! copy is at counter `$7C`, the load without scroll at `$80` and the first
+//! pixel at `$81`, which is the normal `DIWSTRT` of \[1].
+//!
+//! (Single source \[9] `drawing.cpp:3303-3400, 3503-3580, 3942-4125,
+//! 4224-4435, 5468-5516, 7074-7240`. \[11] `denise.v` gives every register
+//! the same delay, except one more low-resolution pixel for `BPLCON4`, and
+//! marks that one as unverified.)
+//!
+//! # Known unknowns
+//!
+//! - `U-4902`: no hardware measurement backs the delays.
 //!
 //! References are numbered in the crate header.
 
