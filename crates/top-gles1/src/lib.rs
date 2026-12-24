@@ -22,7 +22,8 @@
 //!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
 //!   gives window coordinates, facing and culling.
 //! - Rasterisation: [`raster`] finds the pixels of a polygon and [`interpolate`] the values at
-//!   each of them.
+//!   each of them. [`sample`] filters a texture and [`environment`] combines it with the
+//!   fragment's colour.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -92,6 +93,13 @@
 //!     sub-image of another type is rounded to them. An image without data holds zeros. All
 //!     images together are limited to the machine's memory, counted as the program gave them,
 //!     and apart from the buffer objects ([`limits::BUFFER_BYTES`]).
+//! 24. The level of detail is the ideal one of equation 3.14, from exact derivatives at the
+//!     centre of each pixel, with 48 fraction bits. Filter weights are not reduced: a sample
+//!     is computed in binary64 and rounded once.
+//! 25. The result of each texture unit is clamped to [0, 1] and rounded to binary32 before the
+//!     next unit. `DECAL` with a base format of alpha or luminance, which the specification
+//!     leaves undefined, passes the incoming colour through. So does a unit whose combiner
+//!     names, through the crossbar, a unit without a usable texture.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -107,10 +115,9 @@
 //!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
 //! - O5. Closed: rule 22.
 //! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
-//! - O7. Level of detail: the function that stands for the ideal scale factor, bounded by
-//!   the larger and the sum of the two axis maxima (§3.7.7, equation 3.15).
-//! - O8. Texture filtering: the precision of the interpolation weights (equation 3.18), and
-//!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
+//! - O7. Closed: rule 24. Lines (equation 3.15) come with the lines.
+//! - O8. Closed: rule 24. Mipmap generation has no filter here, because the console has none
+//!   (rule 5).
 //! - O9. Closed: rule 23.
 //! - O10. Closed: rules 4 and 18.
 //! - O11. Colour: the width of the components before the framebuffer, at least the
@@ -164,6 +171,7 @@ pub mod client;
 pub mod clip;
 pub mod consts;
 pub mod egl;
+pub mod environment;
 mod fog;
 pub mod interpolate;
 pub mod light;
@@ -173,6 +181,7 @@ mod names;
 pub mod parameter;
 pub mod raster;
 mod real;
+pub mod sample;
 pub mod set;
 pub mod state;
 pub mod texture;
