@@ -125,3 +125,29 @@ debug-odyssey2-video-interrupt = 映像割り込み: { $enabled } · 要求: { $
 debug-odyssey2-in-service = 割り込みを処理中です。
 # Context: Odyssey² debugger, processor page, the two output ports in hexadecimal. $pins has the levels on the pins of port 2, where the keyboard answers. Room: a line.
 debug-odyssey2-ports = ポート 1: { $port1 } · ポート 2: { $port2 } · ポート 2 の端子: { $pins }
+# Context: Odyssey² debugger, tab for the objects in the picture and the writes to the video chip. Room: ~16 characters.
+debug-odyssey2-picture = 画面
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, button that starts keeping the writes. Room: ~24 characters.
+debug-odyssey2-log-start = 記録を開始
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, button that stops keeping the writes and discards them. Room: ~24 characters.
+debug-odyssey2-log-stop = 記録を停止
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, shown while no writes are kept. Room: a line.
+debug-odyssey2-log-off = 記録を開始して 1 フレーム実行すると、オブジェクトとレジスターへの書き込みが表示されます。
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, legend: the colour of places where two or more objects lie on each other. Room: ~24 characters.
+debug-odyssey2-overlap = 重なり
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, the place under the mouse pointer. $line counts lines from the top, $dot is the pixel from the left, $objects lists the objects there or is a dash. Room: a line.
+debug-odyssey2-place = ライン { $line }、ドット { $dot }: { $objects }
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, heading over the list of register writes in one frame. $count is their number. Room: ~32 characters.
+debug-odyssey2-writes = レジスターへの書き込み: { $count }
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the line of the picture. Room: ~10 characters.
+debug-odyssey2-write-line = ライン
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the pixel on the line. Room: ~10 characters.
+debug-odyssey2-write-dot = ドット
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the address of the register. Room: ~12 characters.
+debug-odyssey2-write-register = レジスター
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the value written. Room: ~10 characters.
+debug-odyssey2-write-value = 値
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the address of the instruction that wrote. Room: ~12 characters.
+debug-odyssey2-write-from = 命令
+# Context: Odyssey² debugger, page of the picture and the writes to the video chip, after a write that had no effect, because the chip locks the registers of what it is showing. Room: ~32 characters.
+debug-odyssey2-write-ignored = 無視: 表示中は変更不可

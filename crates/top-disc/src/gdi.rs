@@ -32,9 +32,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::CdMedia;
 use crate::FAD_OFFSET;
-use crate::import::{ImportError, finish_media, place_tracks, read_raw_track};
+use crate::import::{
+    BuiltTrack, ImportError, cook_mode1, finish_media, media_layout, place_tracks,
+    raw_track_sector, read_raw_track, track_subcode,
+};
+use crate::{CdMedia, CdSector, CdTrack};
 
 /// Opens a GDI list whose track files are already in memory.
 ///
@@ -44,6 +47,33 @@ pub fn open_gdi(
     list: &[u8],
     mut file: impl FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<CdMedia, ImportError> {
+    let parsed = parse_gdi(list)?;
+    let mut lengths = Vec::new();
+    let mut payloads = Vec::new();
+    for track in &parsed {
+        let bytes = file(&track.name).ok_or(ImportError::Payload)?;
+        let stored = read_raw_track(
+            &bytes,
+            track.offset,
+            track.sector_size,
+            track.data,
+            track.index_one()?,
+        )?;
+        lengths.push(u32::try_from(stored.len()).map_err(|_| ImportError::Payload)?);
+        payloads.push(stored);
+    }
+    let mut tracks = place_gdi(&parsed, &lengths)?;
+    for (track, stored) in tracks.iter_mut().zip(payloads) {
+        track.stored = stored;
+    }
+    finish_media(&tracks)
+}
+
+/// Parse GDI rows in track-number order for a caller that supplies file I/O.
+///
+/// # Errors
+/// Refuses malformed rows and missing or duplicate track numbers.
+pub fn parse_gdi(list: &[u8]) -> Result<Vec<GdiTrack>, ImportError> {
     let text = core::str::from_utf8(list).map_err(|_| ImportError::Format)?;
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let count: usize = lines
@@ -69,42 +99,73 @@ pub fn open_gdi(
         }
     }
 
-    let mut index_ones = Vec::new();
-    let mut lengths = Vec::new();
-    let mut data = Vec::new();
-    let mut payloads = Vec::new();
-    for track in &parsed {
-        let bytes = file(&track.name).ok_or(ImportError::Payload)?;
-        let index_one = track
-            .lba
-            .checked_add(FAD_OFFSET)
-            .ok_or(ImportError::Track)?;
-        let stored = read_raw_track(
-            &bytes,
-            track.offset,
-            track.sector_size,
-            track.data,
-            index_one,
-        )?;
-        lengths.push(u32::try_from(stored.len()).map_err(|_| ImportError::Payload)?);
-        index_ones.push(index_one);
-        data.push(track.data);
-        payloads.push(stored);
-    }
-    let mut tracks = place_tracks(&index_ones, &lengths, &data)?;
-    for (track, stored) in tracks.iter_mut().zip(payloads) {
-        track.stored = stored;
-    }
-    finish_media(&tracks)
+    Ok(parsed)
 }
 
-struct GdiTrack {
+/// One parsed GDI track descriptor.
+pub struct GdiTrack {
     number: u8,
     lba: u32,
     data: bool,
-    sector_size: u32,
-    name: String,
-    offset: usize,
+    /// Bytes per stored sector.
+    pub sector_size: u32,
+    /// Member name as written in the descriptor.
+    pub name: String,
+    /// Byte offset of INDEX 01 within the member.
+    pub offset: usize,
+}
+
+impl GdiTrack {
+    fn index_one(&self) -> Result<u32, ImportError> {
+        self.lba.checked_add(FAD_OFFSET).ok_or(ImportError::Track)
+    }
+}
+
+fn place_gdi(tracks: &[GdiTrack], lengths: &[u32]) -> Result<Vec<BuiltTrack>, ImportError> {
+    let indices = tracks
+        .iter()
+        .map(GdiTrack::index_one)
+        .collect::<Result<Vec<_>, _>>()?;
+    let data: Vec<_> = tracks.iter().map(|track| track.data).collect();
+    place_tracks(&indices, lengths, &data)
+}
+
+/// Admit the GDI layout from its rows and the sector count of each program.
+///
+/// The returned media has no sectors attached.
+///
+/// # Errors
+/// Refuses counts or extents that do not make a valid GD-ROM layout.
+pub fn gdi_layout(tracks: &[GdiTrack], lengths: &[u32]) -> Result<CdMedia, ImportError> {
+    if tracks
+        .iter()
+        .any(|track| !track.data && track.sector_size != 2352)
+    {
+        return Err(ImportError::Payload);
+    }
+    media_layout(&place_gdi(tracks, lengths)?)
+}
+
+/// Normalize a GDI frame. A missing payload denotes a virtual pregap.
+///
+/// # Errors
+/// Refuses the wrong payload width or a payload outside the stored program.
+pub fn gdi_sector(
+    track: CdTrack,
+    number: u8,
+    absolute: u32,
+    payload: Option<&[u8]>,
+) -> Result<CdSector, ImportError> {
+    let raw = match (absolute < track.index_one, payload) {
+        (true, None) if track.data => cook_mode1(&[0; 2048], absolute)?,
+        (true, None) => [0; 2352],
+        (false, Some(bytes)) => raw_track_sector(bytes, track.data, absolute)?,
+        _ => return Err(ImportError::Payload),
+    };
+    Ok(CdSector {
+        raw,
+        subcode: track_subcode(track.data, track.index_one, number, absolute),
+    })
 }
 
 fn parse_line(line: &str) -> Result<GdiTrack, ImportError> {

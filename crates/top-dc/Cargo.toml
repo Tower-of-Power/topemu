@@ -13,13 +13,15 @@ workspace = true
 [dependencies]
 top-aica = { path = "../top-aica" }
 top-arm = { path = "../top-arm" }
+top-gdrom = { path = "../top-gdrom" }
 top-holly = { path = "../top-holly" }
 top-pvr2 = { path = "../top-pvr2" }
 top-state = { path = "../top-state" }
 
 [dev-dependencies]
+top-disc = { path = "../top-disc" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-aica", "top-arm", "top-holly", "top-pvr2"]
+deps = ["top-aica", "top-arm", "top-disc", "top-gdrom", "top-holly", "top-pvr2"]
