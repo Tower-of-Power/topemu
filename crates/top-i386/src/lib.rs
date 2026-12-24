@@ -3,7 +3,8 @@
 //!
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
-//! **State.** The crate holds the data model and the decoder; execution
+//! **State.** The crate holds the data model, the decoder and the executor of
+//! moves, arithmetic, stack and control flow; the rest of the instructions
 //! arrives with the CPU tickets of `docs/research/marty/plan.md`.
 //!
 //! # Overview
@@ -28,6 +29,7 @@
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
 //! | [`mod@decode`] | instruction decoder |
+//! | [`mod@execute`] | execution of one instruction |
 //! | [timing] | instruction clocks, bus and prefetch |
 //!
 //! # Register map
@@ -487,6 +489,7 @@ mod bus;
 pub mod decode;
 pub mod descriptor;
 pub mod exception;
+pub mod execute;
 pub mod fetch;
 pub mod paging;
 pub mod regs;
@@ -497,5 +500,6 @@ pub use access::{Fault, Intent, Port};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
 pub use decode::{Instruction, Source, Stop, decode};
 pub use exception::Exception;
+pub use execute::{Step, step};
 pub use fetch::fetch;
 pub use regs::{Mode, Registers, Seg, Segment};

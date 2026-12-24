@@ -115,14 +115,21 @@ impl Registers {
         }))
     }
 
-    /// Load a segment register as real mode does.
-    pub const fn load_real(&mut self, seg: Seg, selector: u16) {
-        let segment = &mut self.seg[seg as usize];
+    /// The segment register that a load gives in real mode.
+    #[must_use]
+    pub const fn real_segment(&self, seg: Seg, selector: u16) -> Segment {
+        let mut segment = self.seg[seg as usize];
         segment.selector = selector;
         segment.base = (selector as u32) << 4;
         if matches!(seg, Seg::Cs) {
             segment.access = REAL_ACCESS;
         }
+        segment
+    }
+
+    /// Load a segment register as real mode does.
+    pub const fn load_real(&mut self, seg: Seg, selector: u16) {
+        self.seg[seg as usize] = self.real_segment(seg, selector);
     }
 
     /// General register or part of one, by its 3-bit field. The value is
