@@ -66,9 +66,8 @@
 //! Every scalar offset was checked against \[3] with no difference, except
 //! `SPG_WIDTH` and `TA_OL_POINTERS`, which \[3] does not declare.
 
+use top_pvr2_format::{bit, bits};
 use top_state::Pod;
-
-use crate::{bit, bits};
 
 /// Physical address of the first CORE register.
 pub const BASE: u32 = 0x005F_8000;
@@ -522,7 +521,7 @@ impl FpuParamCfg {
     }
 
     /// Bit 21: region array entries have six words (type 2) instead of five
-    /// (type 1). See `region.rs`.
+    /// (type 1). See `region.rs` of `top-pvr2-format`.
     #[must_use]
     pub const fn region_header_type2(self) -> bool {
         bit(self.0, 21)
@@ -966,7 +965,7 @@ pub struct TaAllocCtrl(pub u32);
 
 impl TaAllocCtrl {
     /// Bit position of the two-bit size field of a list type, indexed by the
-    /// list type number of `ta::ListType`.
+    /// list type number of `top_pvr2_format::param::ListType`.
     pub const FIELD_SHIFT: [u32; 5] = [0, 4, 8, 12, 16];
 
     /// Size in 32-bit words of one object pointer block of list type `list`
