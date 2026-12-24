@@ -5,10 +5,12 @@
 Checks workspace dependencies, state invariants and the hack registry.
 See docs/process/HACKS.md. Standard library only.
 
-Register families, chips and machines at the end of their Cargo.toml under
-[package.metadata.top-arch], with layer = "family", "chip" or "machine".
-The optional deps list names allowed workspace edges beyond the foundation.
-Families may list only foundation crates, chips, top-audio or top-laseractive.
+Register families, chips, libraries and machines at the end of their Cargo.toml
+under [package.metadata.top-arch], with layer = "family", "chip", "library" or
+"machine". The optional deps list names allowed workspace edges beyond the
+foundation.
+Libraries and chips may list only foundation crates and libraries.
+Families may list only foundation crates, libraries, chips or top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
 Entries become allowed workspace edges like deps. Only families have this key.
@@ -17,11 +19,22 @@ Machines may also list top-core and family crates.
 Other crates are registered in ALLOWED_WORKSPACE_DEPS.
 
 Crate rules (the effective core layer and workspace edges are derived per run):
-  * Chip crates depend only on the foundation crates and never on
-    each other. Dev-dependencies and build-dependencies count exactly
+  * A library is shared, pure code below the chips: data formats, parsers,
+    decoders, arithmetic. It depends only on the foundation crates and on
+    other libraries. It owns no clock or time domain, implements no bus,
+    takes no observer or tap, and names no chip, family or machine. It may
+    define plain state types that a chip embeds in its own saved state. The
+    lint checks the dependencies and the core-layer rules; review checks
+    the rest.
+  * Chip crates depend only on the foundation crates and libraries, and
+    never on each other. That includes a chip that contains another chip (a
+    sound chip hosting a CPU core, a processor built on another processor's
+    core): the library layer does not cover it, on purpose. The family
+    composes the two, or the shared part moves into a library.
+    Dev-dependencies and build-dependencies count exactly
     like normal dependencies (ADR-0004 section 11: a chip crate cannot
     carry a JSON dependency even as a dev-dependency).
-  * Everything up to and including top-core, plus machines and the
+  * Everything up to and including top-core, libraries included, plus machines and the
     top-systems facade, is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
@@ -154,7 +167,7 @@ RESERVED_CHIPS = {
 }
 
 # Core layer: no_std, no unsafe, no std-only dependencies.
-SHARED_HARDWARE = {"top-audio", "top-laseractive"}
+SHARED_HARDWARE = {"top-audio"}
 ASSEMBLY_CRATES = {"top-systems"}
 BASE_CORE_LAYER = FOUNDATION | SHARED_HARDWARE | ASSEMBLY_CRATES | {"top-core", "top-sound-rig"}
 
@@ -237,8 +250,6 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Reads the container only: no kernel, session or family (ADR-0042 2.14).
     "top-movie": {"top-host-api", "top-workbench"},
     "top-music-cli": {"top-music"},
-    # Player shared by the Sega PAC and the NEC PAC, above the disc contract.
-    "top-laseractive": FOUNDATION | {"top-disc"},
     "top-core": FOUNDATION | SHARED_HARDWARE,
     "top-systems": FOUNDATION | {"top-core"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
@@ -697,8 +708,8 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             errors.append(f"{label} must be a table")
             continue
         layer = declaration.get("layer")
-        if layer not in ("chip", "family", "machine"):
-            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family' or 'machine'")
+        if layer not in ("chip", "family", "library", "machine"):
+            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family', 'library' or 'machine'")
             continue
         keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
         for key in sorted(declaration.keys() - keys):
@@ -722,19 +733,22 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             contains[name] = set(contained)
 
     chips = RESERVED_CHIPS | {name for name, (layer, _, _) in declarations.items() if layer == "chip"}
+    libraries = {name for name, (layer, _, _) in declarations.items() if layer == "library"}
     families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
     machines = {name for name, (layer, _, _) in declarations.items() if layer == "machine"}
-    family_deps = FOUNDATION | chips | SHARED_HARDWARE
+    library_deps = FOUNDATION | libraries
+    family_deps = library_deps | chips | SHARED_HARDWARE
     machine_deps = family_deps | families | {"top-core"}
     layer_deps = {
-        "chip": (FOUNDATION, "foundation crates"),
-        "family": (family_deps, "foundation crates, chips, top-audio or top-laseractive"),
-        "machine": (machine_deps, "top-core, foundation crates, chips, families, top-audio or top-laseractive"),
+        "library": (library_deps, "foundation crates or libraries"),
+        "chip": (library_deps, "foundation crates or libraries"),
+        "family": (family_deps, "foundation crates, libraries, chips or top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families or top-audio"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
-    allowed["top-core"] = allowed["top-core"] | chips | families
+    allowed["top-core"] = allowed["top-core"] | libraries | chips | families
     allowed["top-systems"] = allowed["top-systems"] | machines
-    allowed["top-vectors"] = allowed["top-vectors"] | chips
+    allowed["top-vectors"] = allowed["top-vectors"] | libraries | chips
     allowed.update({name: set(FOUNDATION) for name in RESERVED_CHIPS})
     for name, (layer, deps, foundation) in declarations.items():
         path = packages[name][0]
@@ -763,7 +777,7 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         contains[name] = contained & families - {name}
         allowed[name] |= contains[name]
     check_containment_cycles(contains, errors)
-    return ArchitectureRules(chips, BASE_CORE_LAYER | chips | families | machines, allowed)
+    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | machines, allowed)
 
 
 def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None = None) -> dict[str, set[str]]:
@@ -782,7 +796,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
         if package not in rules.allowed_workspace_deps:
             errors.append(
                 f"{rel}: crate '{package}' is not registered in "
-                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; register a family, chip or machine "
+                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; register a family, chip, library or machine "
                 "with [package.metadata.top-arch] in its Cargo.toml"
             )
             continue
@@ -805,7 +819,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
             for dep in sorted(workspace & rules.chip_crates):
                 errors.append(
                     f"{rel}: chip crate '{package}' may not depend on chip "
-                    f"crate '{dep}' (chips depend only on top-time/top-state/top-bus)"
+                    f"crate '{dep}' (chips depend only on foundation crates and libraries)"
                 )
         if package in rules.core_layer:
             allowed_external = set(ALLOWED_EXTERNAL_DEPS)
