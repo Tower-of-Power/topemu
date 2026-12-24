@@ -329,7 +329,7 @@ fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
         (0xF2E0_0000, Unit::PciSpecial),
         (IO_BASE + 0x1_0000, Unit::Scsi),
         (IO_BASE + 0x1_3000, Unit::Serial),
-        (IO_BASE + 0x1_4010, Unit::Audio),
+        (IO_BASE + 0x1_4050, Unit::Audio),
         (IO_BASE + 0x1_6000, Unit::Via),
         (IO_BASE + 0x1_8030, Unit::ScsiFast),
         (IO_BASE + 0x1_D000, Unit::ChipSelect(4)),
@@ -454,6 +454,7 @@ fn the_machine_stops_at_the_horizon() {
     machine.clock = last - 3;
     let now = machine.now().edge;
     machine.board.desktop.skip_to(now);
+    machine.board.sound.skip_to(now);
     assert_eq!(machine.run(100), Err(Stop::Horizon));
     assert_eq!(machine.clock(), last);
     assert_eq!(machine.cpu().reg.pc, RESET);

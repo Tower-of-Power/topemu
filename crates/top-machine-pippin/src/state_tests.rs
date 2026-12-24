@@ -63,6 +63,8 @@ fn every_instance_is_registered_in_path_order() {
             ([5, 1, 0, 0], *b"PNCU"),
             ([6, 1, 0, 0], *b"PNPT"),
             ([6, 2, 0, 0], *b"PNPT"),
+            ([7, 0, 0, 0], *b"PNAC"),
+            ([11, 0, 0, 0], *b"PNAP"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -157,11 +159,21 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    let ahead = |s: &mut Scalars| (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
+    let ahead = |s: &mut Scalars| {
+        (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
+        s.sound.frame = 1;
+    };
     assert_eq!(check(CORE, ahead), Ok(()));
-    // The VIA with the Cuda, and the disc, have run to the cut.
-    assert!(check(CORE, |s| (s.board.clock, s.cuda.at) = (1, CORE)).is_err());
-    assert!(check(CORE, |s| (s.board.clock, s.scsi.at) = (1, CORE)).is_err());
+    // The VIA with the Cuda, the disc and the sound have run to the cut.
+    let behind: [fn(&mut Scalars); 3] =
+        [|s| s.cuda.at = 0, |s| s.scsi.at = 0, |s| s.sound.frame = 0];
+    for change in behind {
+        let mut scalars = machine.scalars();
+        ahead(&mut scalars);
+        change(&mut scalars);
+        let checked = Machine::validate_cut(&scalars, &machine.params, Time::pippin(CORE));
+        assert!(checked.is_err());
+    }
     assert!(check(0, |s| s.scsi.at = 1).is_err());
     assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());

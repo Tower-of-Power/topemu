@@ -93,12 +93,17 @@ fn execute<X: Exec>(
         exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
         exec.note_commit(CPU, machine.now().edge);
         machine.board.picture.deliver(sink);
+        machine.board.sound.deliver(sink, false);
     }
     if result.is_ok() {
         // The edges since the start of the last part.
         machine.board.settle(target);
+        machine.board.sound.finish(target);
+    } else {
+        machine.board.sound.finish(machine.now().edge);
     }
     machine.board.picture.deliver(sink);
+    machine.board.sound.deliver(sink, true);
     machine.board.picture.wanted = false;
     result
 }
@@ -173,8 +178,8 @@ pub trait PippinExt {
     fn pippin_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
 
     /// Runs to the exclusive target, rounded up to a core clock, and gives
-    /// the picture to `output` (crate notes 12 to 14). After a refusal it has
-    /// the lines before the refused part.
+    /// the picture and the sound to `output` (crate notes 12 to 14 and 27 to
+    /// 29). After a refusal it has what came before the refused part.
     fn run_pippin_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
