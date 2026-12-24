@@ -7,9 +7,9 @@
 //!
 //! # Rules
 //!
-//! 1. **Memory.** Sound RAM from 0, the registers of the SCSP from 10_0000h.
+//! 1. **Memory.** Sound RAM from 0, the registers of the SCSP from `10_0000h`.
 //!    The rest of the first MiB reads 0 and takes no write. Nothing answers
-//!    from 20_0000h up: the access never ends, and only a reset helps.
+//!    from `20_0000h` up: the access never ends, and only a reset helps.
 //! 2. **Time.** An access takes six clocks, which is two waits, and carries out
 //!    its effect at its start. What the other owners of the sound RAM take away
 //!    is not counted (U-4844).
@@ -40,7 +40,8 @@ use top_time::{ClockDef, DomainId, Ratio, SaturnTimebase};
 
 /// The number of the processor on its own bus.
 const MASTER: MasterId = 0;
-const RAM_BYTES: u32 = top_scsp::SOUND_RAM_BYTES as u32;
+const RAM_BYTES: u32 = 0x8_0000;
+const _: () = assert!(RAM_BYTES as usize == top_scsp::SOUND_RAM_BYTES);
 const REGISTERS: u32 = 0x10_0000;
 /// The first address that nothing answers.
 const SILENCE: u32 = 0x20_0000;
