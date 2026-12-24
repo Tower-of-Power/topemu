@@ -100,6 +100,8 @@ pub const HAM: u16 = 0x0800;
 pub const DPF: u16 = 0x0400;
 /// `BPLCON0`: super-high resolution.
 pub const SHRES: u16 = 0x0040;
+/// `BPLCON0`: ultra-high resolution, which no part of the console uses.
+pub const UHRES: u16 = 0x0080;
 /// `BPLCON0`: the fourth plane-count bit (eight planes).
 pub const BPU3: u16 = 0x0010;
 /// `BPLCON0`: interlace.
