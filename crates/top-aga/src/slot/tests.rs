@@ -9,17 +9,31 @@ use std::vec::Vec;
 
 use super::*;
 use crate::lisa::{BPAGEM, BPL32};
+use crate::planes::{Control, PlaneDma};
 
 const ALL: u16 = DMAEN | BPLEN | COPEN | BLTEN | SPREN | DSKEN | 0x000F;
 const LORES: u16 = 0;
 
-/// The owners of a PAL line with every fixed channel busy.
-fn line(dmacon: u16, window: Option<Window>, planes: u8, base: Requests) -> Vec<Owner> {
+/// The owners of a PAL line in low resolution, with a fetch between
+/// `window` when there is one.
+fn line(dmacon: u16, window: Option<(u16, u16)>, planes: u8, base: Requests) -> Vec<Owner> {
     let mut allocator = Allocator::default();
-    (0..227_u8)
+    let mut dma = PlaneDma::default();
+    let (start, stop) = window.unwrap_or_default();
+    let control = Control {
+        pattern: Pattern::new(LORES, 0),
+        planes,
+        start,
+        stop,
+        dma: true,
+        window: window.is_some(),
+        unlimited: false,
+    };
+    (0..227)
         .map(|clock| {
-            let fetch = window.map_or(Fetch::Idle, |window| window.at(clock, planes));
-            allocator.grant(clock, dmacon, Requests { fetch, ..base })
+            let slot = Slot::short(clock);
+            let fetch = dma.advance(slot, control).fetch;
+            allocator.grant(slot, dmacon, Requests { fetch, ..base })
         })
         .collect()
 }
@@ -33,8 +47,8 @@ fn busy() -> Requests {
     }
 }
 
-fn normal() -> Option<Window> {
-    Window::new(Pattern::new(LORES, 0), 0x38, 0xD0)
+fn normal() -> Option<(u16, u16)> {
+    Some((0x38, 0xD0))
 }
 
 fn count(line: &[Owner], wanted: impl Fn(&Owner) -> bool) -> usize {
@@ -109,7 +123,7 @@ fn the_copper_takes_free_even_clocks_only() {
     let owners = line(ALL, normal(), 6, requests);
     for (clock, owner) in owners.iter().enumerate() {
         if *owner == Owner::Copper {
-            assert_eq!(clock % 2, 0);
+            assert!(clock % 2 == 0 || clock == 0xE1);
         }
     }
     // Two of the four even clocks of a six-plane block are left.
@@ -121,8 +135,7 @@ fn the_copper_takes_free_even_clocks_only() {
 #[test]
 fn an_early_fetch_costs_sprites_even_in_unused_clocks() {
     let sprites = |start| {
-        let window = Window::new(Pattern::new(LORES, 0), start, 0xD0);
-        count(&line(ALL, window, 1, busy()), |o| {
+        count(&line(ALL, Some((start, 0xD0)), 1, busy()), |o| {
             matches!(o, Owner::Sprite(..))
         })
     };
@@ -170,17 +183,23 @@ fn clocks_lost_to_any_user_count_as_waiting() {
         ..requests
     };
     for _ in 0..5 {
-        assert_eq!(allocator.grant(0x40, ALL, fetching), Owner::Plane(0));
+        assert_eq!(
+            allocator.grant(Slot::short(0x40), ALL, fetching),
+            Owner::Plane(0)
+        );
     }
-    assert_eq!(allocator.grant(0x40, ALL, requests), Owner::Processor);
+    assert_eq!(
+        allocator.grant(Slot::short(0x40), ALL, requests),
+        Owner::Processor
+    );
     assert_eq!(allocator.waited, 0);
-    allocator.grant(0x40, ALL, requests);
+    allocator.grant(Slot::short(0x40), ALL, requests);
     assert_eq!(allocator.waited, 1);
     let quiet = Requests {
         processor: false,
         ..requests
     };
-    allocator.grant(0x40, ALL, quiet);
+    allocator.grant(Slot::short(0x40), ALL, quiet);
     assert_eq!(allocator.waited, 0);
 }
 
@@ -221,49 +240,36 @@ fn every_pattern_matches_the_table() {
 }
 
 #[test]
-fn every_width_moves_the_same_picture() {
-    // A 320-pixel line in low resolution, 640 in high: the words of one
-    // plane are pixels / 16 whatever the fetch width. Longer units need an
-    // earlier stop.
-    let wide = BPL32 | BPAGEM;
-    for (bplcon0, fmode, start, stop, words) in [
-        (LORES, 0, 0x38, 0xD0, 20),
-        (LORES, BPL32, 0x38, 0xC8, 20),
-        (LORES, wide, 0x38, 0xB8, 20),
-        (HIRES, 0, 0x3C, 0xD4, 40),
-        (HIRES, BPL32, 0x3C, 0xD4, 40),
-        (HIRES, wide, 0x3C, 0xCC, 40),
-    ] {
-        let window = Window::new(Pattern::new(bplcon0, fmode), start, stop).unwrap();
-        let slots = (0..227)
-            .filter(|&clock| window.at(clock, 1) == Fetch::Plane(0))
-            .count();
-        assert_eq!(slots * usize::from(words_per_slot(fmode)), words);
-    }
-}
-
-#[test]
-fn the_fetch_stops_after_the_unit_that_follows_the_stop() {
-    let end = |fmode, start, stop| {
-        Window::new(Pattern::new(LORES, fmode), start, stop)
-            .unwrap()
-            .end
+fn the_copper_loses_the_slot_where_a_short_line_wraps() {
+    let turn = |clock, long_line| copper_turn(Slot { clock, long_line }, ALL, busy());
+    let short: Vec<_> = (0xDD..=0xE2).map(|clock| turn(clock, false)).collect();
+    assert_eq!(
+        short,
+        [
+            CopperTurn::None,
+            CopperTurn::Open,
+            CopperTurn::None,
+            CopperTurn::Lost,
+            CopperTurn::Open,
+            CopperTurn::None,
+        ]
+    );
+    let long: Vec<_> = (0xDF..=0xE3).map(|clock| turn(clock, true)).collect();
+    assert_eq!(
+        long,
+        [
+            CopperTurn::None,
+            CopperTurn::Open,
+            CopperTurn::None,
+            CopperTurn::Open,
+            CopperTurn::None,
+        ]
+    );
+    let requests = Requests {
+        copper: true,
+        blitter: BlitterRequest::Access,
+        ..Requests::default()
     };
-    assert_eq!(end(0, 0x38, 0xD0), 0xD8);
-    // A stop inside a unit lets that unit finish and adds one.
-    assert_eq!(end(0, 0x38, 0xD4), 0xE0);
-    // The hardware limit does the same when the stop is later or missing.
-    assert_eq!(end(0, 0x38, 0xF0), 0xE0);
-    assert_eq!(end(0, 0x38, 0x20), 0xE0);
-    // A wide unit runs to its end, and the last one fetches for 8 clocks.
-    assert_eq!(end(BPL32 | BPAGEM, 0x38, 0xD0), 0xE0);
-    assert_eq!(end(BPL32 | BPAGEM, 0x38, 0xB8), 0xC0);
-}
-
-#[test]
-fn the_fetch_starts_inside_the_hardware_limits() {
-    let pattern = Pattern::new(LORES, 0);
-    assert_eq!(Window::new(pattern, 0x10, 0xD0).unwrap().start, 0x18);
-    assert_eq!(Window::new(pattern, 0x3B, 0xD0).unwrap().start, 0x3A);
-    assert_eq!(Window::new(pattern, 0xD8, 0xD0), None);
+    let owners = line(ALL, None, 0, requests);
+    assert_eq!(print(&owners[0xDD..]), "BL CO BL CX CO RF");
 }
