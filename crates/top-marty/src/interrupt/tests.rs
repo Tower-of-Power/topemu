@@ -3,6 +3,14 @@ use super::*;
 use crate::clock::{MICROSECOND, TIMER};
 use crate::timers::{ChannelTimers, IntervalTimer};
 
+impl Interrupts {
+    /// Both acknowledge cycles with nothing between them.
+    pub(crate) fn acknowledge(&mut self) -> u8 {
+        self.first_acknowledge();
+        self.second_acknowledge()
+    }
+}
+
 /// Edge mode, vectors `40h` and `48h`, everything unmasked.
 fn started() -> Interrupts {
     let mut lines = Interrupts::new();
@@ -230,4 +238,43 @@ fn line_0_stays_high_until_every_timer_is_clear() {
             assert_eq!(again.read(0x0000) == 1, step == 2, "{order:?}");
         }
     }
+}
+
+#[test]
+fn a_request_between_the_acknowledge_cycles_waits() {
+    let mut lines = started();
+    lines.set_line(Line::Sound, true);
+    lines.first_acknowledge();
+    assert!(!lines.request());
+    let mut saved = lines;
+    for lines in [&mut lines, &mut saved] {
+        assert!(lines.valid());
+        // One line of each controller, both better than the frozen one.
+        lines.set_line(Line::Cd, true);
+        lines.set_line(Line::Keyboard, true);
+        assert_eq!(lines.second_acknowledge(), 0x4d);
+        assert_eq!(lines.acknowledge(), 0x41);
+        lines.write(0x0000, 0x20);
+        lines.write(0x0000, 0x20);
+        assert_eq!(lines.acknowledge(), 0x49);
+    }
+}
+
+#[test]
+fn a_waiting_slave_line_returns_at_the_automatic_end() {
+    let mut lines = Interrupts::new();
+    for (port, vector, wiring) in [(0x0000, 0x40, 0x80), (0x0010, 0x48, 0x07)] {
+        lines.write(port, 0x11);
+        for value in [vector, wiring, 0x03, 0x00] {
+            lines.write(port | 2, value);
+        }
+    }
+    lines.set_line(Line::Cd, true);
+    lines.set_line(Line::Sound, true);
+    lines.first_acknowledge();
+    assert!(!lines.request());
+    assert_eq!(lines.second_acknowledge(), 0x49);
+    assert!(lines.request());
+    assert_eq!(lines.acknowledge(), 0x4d);
+    assert!(!lines.request());
 }
