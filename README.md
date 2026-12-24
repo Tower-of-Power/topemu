@@ -16,6 +16,7 @@ covers these systems:
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
+| Coleco | ColecoVision |
 | Magnavox | Odyssey (1972) |
 | Mattel | Intellivision, Intellivision II |
 | Tiger | Game.com, Game.com Pocket Pro |
@@ -23,7 +24,8 @@ covers these systems:
 Being listed does not mean that every game runs. The
 [compatibility pages](docs/compatibility/README.md) record what has been
 tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com,
-Intellivision and Virtual Boy have yet to be verified with real software.
+Intellivision, Virtual Boy and ColecoVision have yet to be verified with real
+software.
 
 ## Build from source
 

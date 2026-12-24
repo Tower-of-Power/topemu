@@ -161,7 +161,7 @@ pod_struct!(Intc {
     1 => icr: u32,
     2 => ipr: [u32; 3],
     3 => sources: u32,
-    4 => irl: u32,
+    4 => irl: u32 => 0..16,
     5 => nmi_pin: u32,
     6 => nmi_pending: u32,
 });

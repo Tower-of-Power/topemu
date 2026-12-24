@@ -104,7 +104,7 @@ impl Status {
 /// is on the line, and the buffer counts as full until then. A second write
 /// before that replaces the byte and starts over. Both are the behaviour of
 /// the reference emulator, `single-source (Mesen2)` (U-4378).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Port {
     /// Bits 7 and 6 of the last write to port `0xB3`.
     #[id(1)]
@@ -120,6 +120,23 @@ pub struct Port {
     /// Bit 0: a received byte waits. Bit 1: overrun. As in port `0xB3`.
     #[id(5)]
     receive_status: u8,
+}
+
+impl Default for Port {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Port {
+    /// Off, with nothing in either buffer.
+    pub const POWER_ON: Self = Self {
+        control: 0,
+        send_buffer: 0,
+        send_clocks: 0,
+        receive_buffer: 0,
+        receive_status: 0,
+    };
 }
 
 const RECEIVED: u8 = 0x01;

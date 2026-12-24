@@ -10,9 +10,9 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU16, NonZeroU64};
 
 use top_core::{
-    Play, Slot, System, av,
+    Slot, System, av,
     intv::{
-        BoardProfile, Cartridge, FIELD_LINES, FIRST_RASTER, Firmware, Intellivision,
+        BoardProfile, Cartridge, FIELD_LINES, FIRST_RASTER, FieldTarget, Firmware, Intellivision,
         IntellivisionExt, LINE_CODES, Machine, Model, PowerOnError,
     },
 };
@@ -21,7 +21,7 @@ use top_host_api::{
     FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
     MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
     PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -32,6 +32,7 @@ use crate::{
     video::STIC_NTSC,
 };
 
+mod debug;
 mod input;
 mod keys;
 #[cfg(test)]
@@ -58,7 +59,7 @@ const ASPECT: Ratio = Ratio {
 };
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -135,6 +136,9 @@ pub struct IntvSession {
     surface: Surface,
     /// Whether the surface holds a field of the present timeline.
     shown: bool,
+    /// The field that a debugger stop interrupted, and its picture so far.
+    partial: Option<(FieldTarget, av::FieldPrefix)>,
+    debugger: debug::Debugger,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
     model: Model,
@@ -170,6 +174,8 @@ impl IntvSession {
             capture: Capture::with_capacity(lines, lines, lines * LINE_CODES),
             surface,
             shown: false,
+            partial: None,
+            debugger: debug::Debugger::default(),
             digests: None,
             devices: input::devices(),
             model: profile.model,
@@ -212,36 +218,57 @@ impl IntvSession {
         Some(self.surface.frame(info))
     }
 
-    /// Run to the next field boundary. A field entered at a restored cut
-    /// that is not a boundary comes out incomplete.
-    fn run_field(&mut self) -> Result<(), top_host_api::StopReason> {
+    /// The field that is open, or the next one.
+    fn field_target(&self) -> Option<FieldTarget> {
+        self.partial
+            .map(|(field, _)| field)
+            .or_else(|| self.system.intv_field_target())
+    }
+
+    /// Run to the next field boundary, or to an earlier stop of the debugger.
+    /// A stop at the boundary itself is returned with a finished field. A
+    /// field entered at a restored cut that is not a boundary comes out
+    /// incomplete.
+    fn run_field(&mut self) -> Result<Option<StopReason>, StopReason> {
         let from = self.cut();
-        self.digests = None;
-        self.capture.view = None;
-        self.shown = false;
-        let Some(field) = self.system.intv_field_target() else {
+        let open = self.partial.take();
+        if open.is_none() {
+            self.digests = None;
+            self.capture.view = None;
+            self.shown = false;
+        }
+        let field = open.map(|(field, _)| field);
+        let Some(field) = field.or_else(|| self.system.intv_field_target()) else {
             return Err(stopped(from, from));
         };
         let pcm = &mut self.capture.pcm;
-        pcm.first = self.system.intv_audio_position();
-        pcm.frames.clear();
-        pcm.complete = true;
+        if open.is_none() {
+            pcm.first = self.system.intv_audio_position();
+            pcm.frames.clear();
+            pcm.complete = true;
+        }
         let mut writer = av::FieldWriter::new(
             &mut self.capture.lines,
             &mut self.capture.spans,
             &mut self.capture.codes,
         );
-        let outcome = self.system.run_intv_with_output(
-            &mut Play,
-            field.target,
+        if let Some((_, prefix)) = open {
+            writer.resume(prefix);
+        }
+        let result = debug::play(
+            &mut self.system,
+            &mut self.debugger,
+            &field,
             &mut self.recovery,
-            &mut av::AvSink {
-                video: &mut writer,
-                audio: pcm,
-            },
+            &mut writer,
+            pcm,
         );
-        if outcome != top_core::RunOutcome::Reached(field.target) {
-            return Err(stopped(self.system.cut(), field.target));
+        let mut stop = result.err();
+        if self.system.cut() != field.target {
+            self.partial = Some((field, writer.prefix()));
+            let mut stop = stop.unwrap_or_else(|| stopped(self.system.cut(), field.target));
+            self.locate(&mut stop);
+            return Err(stop);
         }
         let Some(captured) = self.system.intv_finish_field(field, writer) else {
             return Err(stopped(self.system.cut(), field.target));
@@ -256,13 +283,20 @@ impl IntvSession {
         self.capture.projected.clear();
         let info = crate::project(&captured, &mut self.capture.projected);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
-        Ok(())
+        self.debugger.expire_step(field.target, &mut stop);
+        if let Some(stop) = &mut stop {
+            stop.field_finalized = true;
+            self.locate(stop);
+        }
+        Ok(stop)
     }
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.capture.view = None;
         self.shown = false;
+        self.partial = None;
+        self.debugger.timeline_changed();
         self.digests = None;
         self.surface.clear();
     }
@@ -404,9 +438,10 @@ impl CoreSession for IntvSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        if let Err(stop) = self.run_field() {
-            return RunOutcome::Stopped(stop);
-        }
+        let stop = match self.run_field() {
+            Ok(stop) => stop,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         let shown = ctl.phase != ExecutionPhase::Speculative;
         if ctl.video
             && shown
@@ -425,7 +460,7 @@ impl CoreSession for IntvSession {
         out.video = self
             .retained_picture()
             .map_or(VideoOut::None, VideoOut::Software);
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -465,7 +500,7 @@ impl CoreSession for IntvSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

@@ -30,7 +30,7 @@
 
 use top_pvr2_format::region::{RegionControl, RegionEntry};
 
-use crate::frame::write_tile;
+use crate::frame::{into, store_tile};
 use crate::isp::{PIXELS, Tile};
 use crate::scene::{Regions, Registers, Snapshot};
 use crate::shade::Accumulators;
@@ -188,9 +188,23 @@ impl Canvas {
 ///
 /// When a memory is shorter than 8 MiB.
 pub fn collect(snapshot: &Snapshot<'_>, canvases: &mut [Canvas], memory: &mut [u8]) {
+    collect_with(snapshot, canvases, &mut into(memory));
+}
+
+/// Like [`collect`], for a memory that keeps track of its changes: `store`
+/// gets the place of some bytes in the memory, and the bytes.
+///
+/// # Panics
+///
+/// When the memory of the snapshot is shorter than 8 MiB.
+pub fn collect_with(
+    snapshot: &Snapshot<'_>,
+    canvases: &mut [Canvas],
+    store: &mut impl FnMut(usize, &[u8]),
+) {
     for canvas in canvases {
         while let Some(control) = canvas.picture.take() {
-            write_tile(&snapshot.registers, control, &canvas.buffers, memory);
+            store_tile(&snapshot.registers, control, &canvas.buffers, store);
             canvas.draw(snapshot);
         }
     }

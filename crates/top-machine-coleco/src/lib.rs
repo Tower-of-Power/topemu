@@ -95,6 +95,8 @@ mod machine;
 mod output;
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod program_tests;
 mod reset;
 mod run;
 #[cfg(test)]
