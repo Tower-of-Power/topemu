@@ -156,7 +156,7 @@ fn the_roller_controller_has_the_hand_controllers_controls_and_two_axes() {
     let (hand, ball) = ROLLER.controls.split_at(HAND.controls.len());
     assert_eq!(hand, HAND.controls);
     assert_eq!(ball.len(), 2);
-    assert_eq!(slots(&HAND), []);
+    assert!(slots(&HAND).is_empty());
     assert_eq!(slots(&ROLLER), [0, 1]);
 }
 
