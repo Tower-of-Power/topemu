@@ -19,7 +19,7 @@ Programs wait for the end-of-DMA and end-of-list interrupts. An instantaneous tr
 
 ## What the references say
 
-- Sega, *Dreamcast / Dev.Box System Architecture*, DMA section: describes the registers and the on-demand transfer mode (official); no cycle counts recalled.
+- Sega, *Dreamcast / Dev.Box System Architecture*, DMA section: describes the registers and the on-demand transfer mode (official). `SB_C2DMAXL` sets bursts of 128, 256 or 1024 bytes, `SB_C2DPRYC` how many requests of the tile accelerator go before one of the root bus, and `SB_BAVLWC` how many clocks the root bus waits. It gives no cycle counts.
 - Hitachi, *SH7750 Series Hardware Manual*, DMAC section: gives the bus cycle of a DDT-mode transfer (official).
 
 ## How it could be settled
@@ -28,4 +28,4 @@ Hardware timing with the processor's timer unit around transfers of several size
 
 ## Current implementation choice
 
-The processor side is `top_sh7750::dmac`, which gives one 32-byte unit per request and leaves the time to its owner. Nothing charges the time yet; `sb::TaDma` only stores the registers.
+The processor side is `top_sh7750::dmac`, the Holly side `top_holly::ta_dma`. Both move one 32-byte unit per request and leave the time to their owner. Nothing charges the time yet.

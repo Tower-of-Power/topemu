@@ -9,7 +9,7 @@ use top_holly::core_regs::{
     LAST_SCALAR, PalRamCtrl, PaletteFormat, REGISTERS, SIZE, SPG_HBLANK, SPG_LOAD, SpgPair,
     TA_OL_POINTERS, TaAllocCtrl, TaGlobTileClip, VoControl, register,
 };
-use top_holly::sb::{self, Ch2Target, Interrupts, Level, TaDma, error, external, normal};
+use top_holly::sb::{self, Interrupts, Level, error, external, normal};
 
 #[test]
 fn documented_offsets() {
@@ -161,20 +161,4 @@ fn levels_match_the_processor_codes() {
         assert_eq!(level.intevt(), 0x200 + 0x20 * level.irl_code());
         assert_eq!(level.priority(), 15 - level.irl_code());
     }
-}
-
-#[test]
-fn channel_2_destinations() {
-    let target = |c2d_stat| {
-        TaDma {
-            c2d_stat,
-            ..TaDma::default()
-        }
-        .target()
-    };
-    assert_eq!(target(0x1000_0000), Ch2Target::Polygon);
-    assert_eq!(target(0x107F_FFE0), Ch2Target::Polygon);
-    assert_eq!(target(0x1080_0000), Ch2Target::YuvConverter);
-    assert_eq!(target(0x1100_0000), Ch2Target::Texture);
-    assert_eq!(target(0x11FF_FFE0), Ch2Target::Texture);
 }
