@@ -181,7 +181,9 @@ impl Context {
         slope
             .times(Wide::from(self.raster.polygon_offset_factor))
             .times(Wide::from_int(DEPTH_ONE))
-            .plus(Wide::from(self.raster.polygon_offset_units).times(Wide::from_int(1 << DEPTH_BITS)))
+            .plus(
+                Wide::from(self.raster.polygon_offset_units).times(Wide::from_int(1 << DEPTH_BITS)),
+            )
             .to_int()
             .clamp(-LIMIT, LIMIT)
     }

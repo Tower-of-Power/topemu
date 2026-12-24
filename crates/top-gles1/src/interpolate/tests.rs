@@ -139,7 +139,11 @@ fn q_below_zero_at_a_corner_does_not_disturb_the_rest() {
     }
     let interpolator = new(&corners, [0.0; 3], true);
     for weights in [[1, 0, 0], [3, 1, 0], [100, 99, 0], [0, 40, 41]] {
-        assert_near(interpolator.at(weights).tex_coord[0][0], place(1, 2), 1 << 12);
+        assert_near(
+            interpolator.at(weights).tex_coord[0][0],
+            place(1, 2),
+            1 << 12,
+        );
     }
     // Where Q is zero there is a value too.
     let _ = interpolator.at([1, 1, 0]);
@@ -171,13 +175,8 @@ fn numbers_out_of_all_proportion_do_not_overflow() {
 fn a_unit_without_a_texture_has_no_coordinates() {
     let corners = [corner(1.0, 0.5), corner(1.0, 0.5), corner(1.0, 0.5)];
     let steps = [[0; 3]; 2];
-    let interpolator = Interpolator::new(
-        corners.each_ref(),
-        [F_ZERO; 3],
-        true,
-        &steps,
-        [false, true],
-    );
+    let interpolator =
+        Interpolator::new(corners.each_ref(), [F_ZERO; 3], true, &steps, [false, true]);
     assert_eq!(interpolator.at([1, 2, 1]).tex_coord[0], [0; 2]);
     assert!(interpolator.slopes([1, 2, 1], [0; 2], 0).is_none());
 }

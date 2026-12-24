@@ -151,8 +151,7 @@ pub fn smooth(
     // Everything below is in halves of a sub-pixel unit. A place is near enough when its
     // distance from the line, times the length, is at most this.
     let reach = (width * width * length).isqrt();
-    let relative =
-        |place: [i64; 2]| [0, 1].map(|i| place[i] - 2 * segment.origin[i]);
+    let relative = |place: [i64; 2]| [0, 1].map(|i| place[i] - 2 * segment.origin[i]);
     let across = |place| {
         let [x, y] = relative(place);
         (x * dy - y * dx).abs()

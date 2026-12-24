@@ -104,24 +104,26 @@ impl SlopeSetup {
             }
         });
         let origin = [s, t].map(|values| values[nearest].divided_by(q[nearest]));
-        let from_origin = [(s, origin[0]), (t, origin[1])].map(|(values, origin)| {
-            over_w([0, 1, 2].map(|i| values[i].minus(origin.times(q[i]))))
-        });
+        let from_origin = [(s, origin[0]), (t, origin[1])]
+            .map(|(values, origin)| over_w([0, 1, 2].map(|i| values[i].minus(origin.times(q[i])))));
         let along = |values: &[Wide; 3], step: &[i64; 3]| {
             sum([0, 1, 2].map(|i| values[i].times(Wide::from_int(step[i]))))
         };
         let st_steps = steps.map(|step| from_origin.map(|values| along(&values, &step)));
-        let distances = [(s, origin[0]), (t, origin[1])].map(|(values, origin)| {
-            [0, 1, 2].map(|i| values[i].divided_by(q[i]).minus(origin))
-        });
-        let reach = distances
+        let distances = [(s, origin[0]), (t, origin[1])]
+            .map(|(values, origin)| [0, 1, 2].map(|i| values[i].divided_by(q[i]).minus(origin)));
+        let furthest = distances
             .into_iter()
             .flatten()
             .filter(|distance| !distance.is_zero())
             .map(Wide::exponent)
-            .max()
-            .map_or(0, |exponent| (exponent + 1).clamp(-64, 64));
-        let q_steps = steps.map(|step| along(&part, &step).scaled(reach));
+            .max();
+        let reach = furthest.map_or(0, |exponent| (exponent + 1).clamp(-64, 64));
+        let q_steps = steps.map(|step| match furthest {
+            Some(_) => along(&part, &step).scaled(reach),
+            // Coordinates that are the same everywhere do not change.
+            None => Wide::ZERO,
+        });
         let power = fitting_power(st_steps.into_iter().flatten().chain(q_steps));
         let q_power = fitting_power(part);
         Self {

@@ -203,9 +203,12 @@ impl Context {
 
     /// `glViewport`. A larger width or height becomes [`MAX_VIEWPORT`] (crate header, rule 7).
     pub fn viewport(&mut self, x: i32, y: i32, width: i32, height: i32) {
-        self.apply(rectangle(x, y, width, height), |c, [x, y, width, height]| {
-            c.raster.viewport = [x, y, width.min(MAX_VIEWPORT), height.min(MAX_VIEWPORT)];
-        });
+        self.apply(
+            rectangle(x, y, width, height),
+            |c, [x, y, width, height]| {
+                c.raster.viewport = [x, y, width.min(MAX_VIEWPORT), height.min(MAX_VIEWPORT)];
+            },
+        );
     }
 
     /// `glDepthRange`. Near may be larger than far.

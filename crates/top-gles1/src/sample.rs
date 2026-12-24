@@ -207,7 +207,8 @@ impl<'a> Sampler<'a> {
             let (c, d) = (texel(column, row + 1), texel(column + 1, row + 1));
             core::array::from_fn(|i| lerp(lerp(a[i], b[i], across), lerp(c[i], d[i], across), up))
         } else {
-            texel(place(0) >> FILTER_BITS, place(1) >> FILTER_BITS).map(|value| value * WHOLE * WHOLE)
+            texel(place(0) >> FILTER_BITS, place(1) >> FILTER_BITS)
+                .map(|value| value * WHOLE * WHOLE)
         };
         core::array::from_fn(|i| {
             let full = (1_i64 << image.bits[i]) - 1;
