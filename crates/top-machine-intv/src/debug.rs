@@ -30,13 +30,14 @@
 //! reads.
 
 use alloc::vec::Vec;
+use core::fmt;
 
 use top_bus::{CycleKind, Observer, ProbeEvent, Size, av::Retain};
 use top_core::{
     Exec, Execution, Inspect, Rewind, RuleMatch, RunFault,
     run::{Pass, StopPlan},
 };
-use top_cp1610::{Activity, Flow, Phase};
+use top_cp1610::{Activity, Flow, Mode, Op, Phase, decode, disassemble};
 use top_intv::profile::NTSC_TICKS_PER_CYCLE;
 use top_time::Time;
 
@@ -52,7 +53,107 @@ pub const CPU: u8 = 0;
 /// Event address of a change of the call depth, past the last bus address.
 pub const FLOW: u32 = 0x1_0000;
 
+/// An instruction in memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Instruction {
+    address: u16,
+    words: [u16; 3],
+    /// Behind `SDBD`.
+    double: bool,
+}
+
+/// Whether the word reads an operand from the words behind it, two of them
+/// after `SDBD`.
+fn takes_double(word: u16) -> bool {
+    let mode = Mode::Indirect(7);
+    matches!(decode(word), Op::Memory { mode: found, .. } if found == mode)
+}
+
+impl Instruction {
+    /// The instruction in `words`, which has to be complete. An immediate
+    /// operand of two words is one behind `SDBD`.
+    #[must_use]
+    pub fn from_words(address: u16, words: &[u16]) -> Option<Self> {
+        let mut own = [0; 3];
+        for (own, word) in own.iter_mut().zip(words) {
+            *own = *word;
+        }
+        let instruction = Self {
+            address,
+            words: own,
+            double: words.len() > 2 && takes_double(own[0]),
+        };
+        (instruction.len() <= words.len()).then_some(instruction)
+    }
+
+    #[must_use]
+    pub const fn address(&self) -> u16 {
+        self.address
+    }
+
+    /// The words it occupies.
+    #[must_use]
+    pub fn words(&self) -> &[u16] {
+        &self.words[..self.len()]
+    }
+
+    fn len(&self) -> usize {
+        let extra = self.double && takes_double(self.words[0]);
+        usize::from(decode(self.words[0]).length()) + usize::from(extra)
+    }
+
+    /// `JSR` with any of its registers.
+    #[must_use]
+    pub fn is_call(&self) -> bool {
+        decode(self.words[0]) == Op::Jump && (self.words[1] >> 8) & 3 != 3
+    }
+}
+
+impl fmt::Display for Instruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        disassemble(f, self.address, self.words, self.double).map(|_| ())
+    }
+}
+
 impl Machine {
+    /// Whether the next cycle starts an instruction.
+    #[must_use]
+    pub fn starts_instruction(&self) -> bool {
+        self.between_instructions()
+            && self.cpu().upcoming(self.board().lines()) == Activity::Instruction
+    }
+
+    fn decoded(&self, address: u16, double: bool) -> Instruction {
+        Instruction {
+            address,
+            words: [0, 1, 2].map(|word| self.board().peek(address.wrapping_add(word))),
+            double,
+        }
+    }
+
+    /// The instruction at `address`. Whether it is behind `SDBD` comes from
+    /// the processor when it is about to run there. Elsewhere it is a guess
+    /// from the word before, unless that is an operand of the word before it.
+    #[must_use]
+    pub fn instruction_at(&self, address: u16) -> Instruction {
+        let registers = self.cpu().registers();
+        let double = if self.between_instructions() && registers.r[top_cp1610::PC] == address {
+            registers.double_byte
+        } else {
+            let before = |words: u16| decode(self.board().peek(address.wrapping_sub(words)));
+            before(1) == Op::Sdbd && before(2).length() == 1
+        };
+        self.decoded(address, double)
+    }
+
+    /// The instruction behind another in memory.
+    #[must_use]
+    pub fn instruction_after(&self, instruction: &Instruction) -> Instruction {
+        let length = u16::try_from(instruction.len()).unwrap_or(1);
+        let double = decode(instruction.words[0]) == Op::Sdbd;
+        self.decoded(instruction.address.wrapping_add(length), double)
+    }
+
     /// Whether the processor is between two instructions. The next cycle may
     /// also start an interrupt entry or a bus release.
     #[must_use]

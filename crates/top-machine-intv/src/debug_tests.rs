@@ -3,7 +3,7 @@
 //! `$1029`: it counts at `$0200`, copies the count to `$9000` and reads the
 //! left hand controller at `$01FF`. Its interrupt handler is at `$1004`.
 
-use alloc::{vec, vec::Vec};
+use alloc::{string::ToString, vec, vec::Vec};
 
 use top_bus::{
     Apply, CycleKind, Event, Observer, ProbeEvent,
@@ -424,4 +424,34 @@ fn cartridge_words_have_a_position_in_the_image() {
     let board = container.machine().board();
     let offset = board.cartridge_offset(0x9010).unwrap();
     assert_eq!(board.cartridge_offset(0x9000), Some(offset - 0x10));
+}
+
+#[test]
+fn an_immediate_operand_is_longer_behind_sdbd() {
+    let mut run = Run::new(Want::Pc(0x102f));
+    let machine = run.system.machine();
+    let short = machine.instruction_at(0x1022);
+    assert_eq!(
+        (short.to_string().as_str(), short.words().len()),
+        ("MVII #$0038, R1", 2)
+    );
+    let prefix = machine.instruction_at(0x102e);
+    let long = machine.instruction_after(&prefix);
+    assert_eq!(
+        (prefix.to_string().as_str(), long.address()),
+        ("SDBD", 0x102f)
+    );
+    assert_eq!(
+        (long.to_string().as_str(), long.words().len()),
+        ("MVII #$9000, R4", 3)
+    );
+    assert_eq!(machine.instruction_at(0x102f), long);
+    assert_eq!(machine.instruction_after(&long).address(), 0x1032);
+    // At the program counter the latch of the processor decides.
+    run.to(1_000);
+    let mut registers = *run.system.machine().cpu().registers();
+    assert_eq!(run.system.machine().instruction_at(0x102f), long);
+    registers.double_byte = false;
+    run.system.intv_edit_registers(&registers).unwrap();
+    assert_eq!(run.system.machine().instruction_at(0x102f).words().len(), 2);
 }
