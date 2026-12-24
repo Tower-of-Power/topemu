@@ -16,7 +16,7 @@
 //! commands and their results (plan decision D8). Official \[1].
 //!
 //! Clocks: a 4 MHz resonator for the program and a 32,768 Hz crystal for the
-//! real-time clock. Reading of \[1], page owed.
+//! real-time clock. Reading of \[2].
 //!
 //! ## Register / port map
 //!
@@ -39,10 +39,15 @@
 //! 7F      EXLE           bit 0 port 1, bit 1 port 2: pin 6 of the port
 //!                        latches the VDP2 counters (light gun)
 //!
-//! SR  bit 7  1 (fixed)                 bit 6  PDL: first peripheral data pass
+//! SR with a peripheral data pass:
+//!     bit 7  1                         bit 6  PDL: first peripheral data pass
 //!     bit 5  NPE: more peripheral data remains
-//!     bit 4  RESB: reset button state at the last INTBACK
+//!     bit 4  RESB: reset button is on
 //!     bits 3..2  port 2 mode           bits 1..0  port 1 mode
+//! SR with the status block:
+//!     bit 7  0                         bit 6  1
+//!     bit 5  PDE: peripheral data follows
+//!     bit 4  RESB                      bits 3..0 not defined
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -50,9 +55,10 @@
 //! 1. **Command handshake.** Software waits for SF = 0, writes SF = 1, the
 //!    parameters and then COMREG. The SMPC runs the command, writes the
 //!    results, echoes the command code in OREG31 and clears SF. Official \[1].
-//! 2. **Durations.** \[1] gives each command a time range, not a value, and
-//!    restricts several commands to a window after V-blank-in: U-4850. This
-//!    crate carries a duration table supplied by the board.
+//! 2. **Durations.** \[1] table 2.1, p. 12, gives each command a maximum,
+//!    see [`MAXIMUM_MICROSECONDS`], and restricts several commands to a
+//!    window of the frame. The actual times are U-4850, so this crate carries
+//!    a duration table supplied by the board.
 //! 3. **Reset-class commands.** MSHON, SSHON, SSHOFF, SNDON, SNDOFF, CDON,
 //!    CDOFF and SYSRES change reset lines; the board performs the effect.
 //!    Official \[1].
@@ -60,22 +66,25 @@
 //!    video chips, the SCU and the SCSP, switch the clock generator and end
 //!    with an NMI on the master SH-2. Official \[1]; the settling time is
 //!    U-4851 (filed with the board).
-//! 5. **INTBACK.** IREG0 selects the status block, IREG1 the peripheral
-//!    options (port modes, optimisation, peripheral data enable) and IREG2
-//!    must be `F0h`. The status block is: OREG0 flags (bit 7 SETTIME was never
-//!    done, bit 6 reset button masked), OREG1..7 the clock in BCD (year
-//!    high, year low, weekday and month, day, hour, minute, second), OREG8
-//!    the cartridge code, OREG9 the area code, OREG10 and OREG11 system
-//!    status, OREG12..15 the battery-kept memory. Peripheral data then
-//!    follows in passes of at most 32 bytes, each ending with the system
-//!    manager interrupt; software asks for the next pass by writing the
-//!    continue bit (IREG0 bit 7) or stops with the break bit (bit 6).
-//!    Official \[1], field positions to be confirmed with the page open.
+//! 5. **INTBACK.** IREG0 selects the status block. IREG1 holds the
+//!    peripheral options: bits 7..6 port 2 mode and bits 5..4 port 1 mode (0
+//!    up to 15 bytes per peripheral, 1 up to 255, 3 none), bit 3 PEN
+//!    (peripheral data wanted), bit 1 OPE (0 = optimised timing). IREG2 must
+//!    be `F0h`. The status block is: OREG0 flags (bit 7 SETTIME was done,
+//!    bit 6 the reset button is disabled), OREG1..7 the clock (year high and
+//!    low in BCD, weekday with Sunday 0 and month in hexadecimal, day, hour,
+//!    minute and second in BCD), OREG8 the cartridge code, OREG9 the area
+//!    code, OREG10 (bit 6 DOTSEL, 1 = 352-dot clock; bit 3 MSHNMI, bit 1
+//!    SYSRES, bit 0 SNDRES; bits 5, 4 and 2 read 1), OREG11 (bit 6 CDRES),
+//!    OREG12..15 the battery-kept memory. Peripheral data then follows in
+//!    passes of at most 32 bytes, each ending with the system manager
+//!    interrupt; a pass may overwrite OREG31. Software asks for the next pass
+//!    by changing the value of the continue bit (IREG0 bit 7) or stops by
+//!    writing the break bit (bit 6). Official \[1].
 //! 6. **Peripheral data format.** Per port: one byte with the multitap
 //!    type in the high nibble and the connector count in the low nibble,
 //!    then per peripheral one byte with the type in the high nibble and the
-//!    data size in the low nibble, then the data. Official \[1]; identifier
-//!    values are confirmed in research ticket R-09.
+//!    data size in the low nibble, then the data. Official \[1].
 //! 7. **Area codes.** 1 Japan, 2 Asia NTSC, 4 North America, 5 Central and
 //!    South America NTSC, 6 Korea, A Asia PAL, C Europe PAL, D Central and
 //!    South America PAL. Official \[1].
@@ -89,15 +98,14 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *SMPC User's Manual*: register map, command reference, INTBACK
-//!    and peripheral data chapters. Page numbers are owed (research ticket
-//!    R-01 in `docs/research/saturn/plan.md`).
+//! 1. Sega, *SMPC User's Manual*, document ST-169-R1-072694: register map,
+//!    command reference, INTBACK and peripheral data chapters.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §7 and §10.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
 /// Register offsets from the SMPC base.
 pub mod reg {
@@ -120,8 +128,19 @@ pub mod reg {
 pub const IREGS: usize = 7;
 /// Number of output registers.
 pub const OREGS: usize = 32;
+/// IREG0 bit 7 during INTBACK: a change of its value asks for the next pass.
+const INTBACK_CONTINUE: u8 = 0x80;
+/// IREG0 bit 6 during INTBACK: writing 1 ends the command.
+const INTBACK_BREAK: u8 = 0x40;
 /// Largest peripheral data pass, in bytes.
 pub const PASS_BYTES: usize = 32;
+
+/// The longest time each command may take, in microseconds, in the order of
+/// [`Command::ALL`]. The entries of 100,000 stand for "100 ms + a", where \[1]
+/// leaves the addition open. Official \[1] table 2.1, p. 12.
+pub const MAXIMUM_MICROSECONDS: [u32; 16] = [
+    30, 30, 30, 30, 30, 40, 40, 100_000, 100_000, 100_000, 320_000, 70, 40, 30, 30, 30,
+];
 
 /// Command codes. Official \[1].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,6 +265,27 @@ pub enum Effect {
     SystemManagerInterrupt,
 }
 
+/// What the SMPC sees of the board when a command ends.
+#[allow(clippy::struct_excessive_bools, reason = "independent signals")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Inputs<'a> {
+    /// The reset button is held.
+    pub reset_button: bool,
+    /// The system clock is the 352-dot one (DOTSEL).
+    pub dots_352: bool,
+    /// The sound processor is held in reset (SNDRES).
+    pub sound_reset: bool,
+    /// The CD block is held in reset (CDRES).
+    pub cd_reset: bool,
+    /// Cartridge code, 2 bits.
+    pub cartridge: u8,
+    /// Peripheral data of port 1 and port 2: the port status byte, then
+    /// identifier and data of each peripheral (quirk 6). Its length must
+    /// respect the port modes in IREG1, except mode 3, which drops the port
+    /// here.
+    pub ports: [&'a [u8]; 2],
+}
+
 /// Board identity of the fitted SMPC.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -279,7 +319,8 @@ pub struct SmpcState {
     pub reset_enabled: bool,
     /// SETTIME has been done since the battery was fitted.
     pub clock_set: bool,
-    /// The clock as INTBACK reports it: seven BCD bytes, year high first.
+    /// The clock as INTBACK reports it in OREG1 to OREG7, year high first:
+    /// BCD, except the third byte, which holds weekday and month.
     pub clock: [u8; 7],
     /// 32,768 Hz periods since the clock last advanced one second.
     pub clock_phase: u16,
@@ -322,7 +363,7 @@ impl SmpcState {
             ireg: [0; IREGS],
             oreg: [0; OREGS],
             comreg: 0,
-            sr: 0x80,
+            sr: 0,
             busy: false,
             pdr: [0; 2],
             ddr: [0; 2],
@@ -388,9 +429,24 @@ impl Smpc {
     pub fn write(&mut self, offset: u32, value: u8) {
         let s = &mut self.state;
         match offset {
-            0x01..=0x0D if offset & 1 == 1 => s.ireg[((offset - reg::IREG0) / 2) as usize] = value,
+            0x01..=0x0D if offset & 1 == 1 => {
+                let index = ((offset - reg::IREG0) / 2) as usize;
+                let changed = s.ireg[index] ^ value;
+                s.ireg[index] = value;
+                if index == 0 && s.intback_open {
+                    if value & INTBACK_BREAK != 0 {
+                        s.intback_open = false;
+                        s.busy = false;
+                        s.remaining = 0;
+                    } else if changed & INTBACK_CONTINUE != 0 {
+                        s.remaining = self.config.durations[Command::Intback.index()].max(1);
+                    }
+                }
+            }
             reg::COMREG => {
                 s.comreg = value;
+                s.intback_open = false;
+                s.intback_sent = 0;
                 s.remaining = Command::from_code(value)
                     .map_or(1, |command| self.config.durations[command.index()].max(1));
             }
@@ -405,14 +461,61 @@ impl Smpc {
         }
     }
 
+    /// One step of INTBACK ends (quirk 5): the status block when IREG0 asked
+    /// for it and no step came before, otherwise a peripheral data pass.
+    /// Without either request the command only ends, a case \[1] leaves out.
+    fn intback(s: &mut SmpcState, area: Area, inputs: &Inputs<'_>) -> Effect {
+        let peripheral_data = s.ireg[1] & 0x08 != 0;
+        let reset_button = u8::from(inputs.reset_button) << 4;
+        if !s.intback_open {
+            s.oreg[OREGS - 1] = s.comreg;
+            if s.ireg[0] & 1 != 0 {
+                s.oreg[0] = u8::from(s.clock_set) << 7 | u8::from(!s.reset_enabled) << 6;
+                s.oreg[1..8].copy_from_slice(&s.clock);
+                s.oreg[8] = inputs.cartridge & 3;
+                s.oreg[9] = area as u8;
+                s.oreg[10] = 0x34 | u8::from(inputs.dots_352) << 6 | u8::from(inputs.sound_reset);
+                s.oreg[11] = u8::from(inputs.cd_reset) << 6;
+                s.oreg[12..16].copy_from_slice(&s.memory);
+                s.sr = 0x40 | u8::from(peripheral_data) << 5 | reset_button;
+                s.intback_open = peripheral_data;
+                s.busy = peripheral_data;
+                return Effect::SystemManagerInterrupt;
+            }
+            if !peripheral_data {
+                s.busy = false;
+                return Effect::None;
+            }
+        }
+        // IREG1 bits 7..4 are the port modes in the order of SR bits 3..0.
+        let modes = s.ireg[1] >> 4;
+        let port = |number: usize| -> &[u8] {
+            if (modes >> (2 * number)) & 3 == 3 {
+                &[]
+            } else {
+                inputs.ports[number]
+            }
+        };
+        let sent = usize::from(s.intback_sent);
+        let mut left = port(0).iter().chain(port(1)).skip(sent);
+        for (slot, byte) in s.oreg.iter_mut().zip(left.by_ref()) {
+            *slot = *byte;
+        }
+        // `zip` takes a slot before it asks for a byte, so nothing is lost.
+        let more = left.next().is_some();
+        s.sr = 0x80 | u8::from(sent == 0) << 6 | u8::from(more) << 5 | reset_button | modes;
+        s.intback_sent = if more { s.intback_sent + 32 } else { 0 };
+        s.intback_open = more;
+        s.busy = more;
+        Effect::SystemManagerInterrupt
+    }
+
     /// Advance by `periods` SMPC clock periods. Returns the effect of a
     /// command that ended in the interval.
     ///
-    /// Only the commands whose result is fully given by \[1] complete here.
-    /// INTBACK, SETTIME and the clock tick are plan tickets SMPC-04 and
-    /// SMPC-05: until then INTBACK and SETTIME end with the command echo in
-    /// OREG31 and nothing else, neither a status block nor peripheral data.
-    pub fn advance(&mut self, periods: u32) -> Effect {
+    /// SETTIME and the clock tick are plan ticket SMPC-05: until then SETTIME
+    /// ends with the command echo in OREG31 and nothing else.
+    pub fn advance(&mut self, periods: u32, inputs: &Inputs<'_>) -> Effect {
         let s = &mut self.state;
         if s.remaining == 0 {
             return Effect::None;
@@ -420,6 +523,9 @@ impl Smpc {
         s.remaining = s.remaining.saturating_sub(periods);
         if s.remaining != 0 {
             return Effect::None;
+        }
+        if s.comreg == Command::Intback as u8 {
+            return Self::intback(s, self.config.area, inputs);
         }
         s.oreg[OREGS - 1] = s.comreg;
         s.busy = false;
@@ -450,6 +556,7 @@ impl Smpc {
                 s.memory = [s.ireg[0], s.ireg[1], s.ireg[2], s.ireg[3]];
                 Effect::None
             }
+            // INTBACK took its own path above.
             Command::Settime | Command::Intback => Effect::None,
         }
     }
@@ -476,15 +583,17 @@ impl Stateful for Smpc {
 
     fn validate(st: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ports_fit = st.pdr.iter().chain(&st.ddr).all(|byte| byte & 0x80 == 0);
-        if ports_fit
-            && st.iosel <= 3
-            && st.exle <= 3
-            && st.sr & 0x80 != 0
-            && st.clock_phase < 32_768
-        {
+        if ports_fit && st.iosel <= 3 && st.exle <= 3 && st.clock_phase < 32_768 {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
         }
     }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 }
+
+#[cfg(test)]
+mod tests;

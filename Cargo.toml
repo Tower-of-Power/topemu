@@ -142,6 +142,7 @@ members = [
     "tools/compat-sweep",
     "tools/top-movie",
     "tools/top-music-cli",
+    "crates/top-smpc",
 ]
 # Crates are created only when their first code lands (Fable review §5);
 # Register new family and chip crates in their own manifests.
