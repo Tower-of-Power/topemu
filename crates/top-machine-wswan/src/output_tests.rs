@@ -121,7 +121,7 @@ fn output_is_the_picture_and_sound_of_the_plain_loop() {
         assert_eq!(fields, 2);
         assert_eq!(sink.first, Some(0));
         let doubled: Vec<_> = samples.iter().flat_map(|&sample| [sample; 2]).collect();
-        assert!(sink.pcm == doubled);
+        assert_eq!(sink.pcm, doubled);
         assert!(doubled.iter().any(|&frame| frame != doubled[0]));
         // Two frames of 318 samples, less the open window.
         assert!((1_268..=1_272).contains(&doubled.len()));
@@ -319,7 +319,7 @@ fn a_very_long_step_delivers_everything() {
     assert!(clocks > 0x3_0000, "{clocks}");
     assert_eq!(seen.samples, machine.board.next_sample());
     assert!(clocks / 128 - seen.samples <= 1);
-    let expected: Vec<_> = (0..)
+    let expected: Vec<_> = (0..20)
         .map(|field| 145 * 256 + field * 159 * 256)
         .take_while(|&end| end <= clocks)
         .collect();
