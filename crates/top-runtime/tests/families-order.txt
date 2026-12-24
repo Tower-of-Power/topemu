@@ -58,6 +58,8 @@ firmware gamecom-system
 firmware odyssey2-firmware
 firmware odyssey2-c52-firmware
 firmware odyssey2-characters
+firmware odyssey2-voice-processor
+firmware odyssey2-voice-speech
 profile md3
 profile md6
 profile team-player

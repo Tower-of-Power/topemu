@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `top-arm-v6` — the `ARMv5TE` and `ARMv6` additions over the `ARMv4T` core of `top-arm`.
+//! The `ARMv5TE` and `ARMv6` additions over the `ARMv4T` core of this crate.
 //!
 //! # Overview
 //!
 //! The Zeebo's application processor is an ARM11 core (`ARMv6`, Thumb, DSP extensions, no
-//! VFP; `docs/research/zeebo/README.md` §2.1 and §6). `top-arm` implements `ARMv4T`. This
-//! crate holds what the two later generations add, in a form that needs no CPU state:
+//! VFP; `docs/research/zeebo/README.md` §2.1 and §6). `ArmCore<V6>` is the interpreter of
+//! this crate at that level (ADR-0072 §2). This module holds what the two later generations
+//! add. All of it except `exec` is pure and needs no CPU state:
 //!
 //! - [`psr`]: the status-register fields that did not exist in `ARMv4T`.
 //! - [`decode`]: one row per added instruction (mask, value, first architecture level).
@@ -15,9 +16,8 @@
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
 //! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
 //!
-//! It is a staging crate. Plan decision D3 puts these levels inside `top-arm` behind an
-//! architecture-level parameter (ticket A-01, KERNEL-GAP 4); until the guardian schedules
-//! that, nothing here is wired to a CPU.
+//! - `exec`: the added instructions on the core. The `ARMv5TE` ones run; the `ARMv6` ones
+//!   are decoded and still take the undefined trap (ADR-0072, step 5).
 //!
 //! # Numbered quirks
 //!
@@ -39,7 +39,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5401: core revision. The `ARMv6K` rows are marked [`decode::Level::V6K`] and stay
+//! - U-5401: core revision. The `ARMv6K` rows are marked [`V6K`](crate::Arch::V6K) and stay
 //!   undefined unless the profile enables them.
 //! - U-5400: whether an applet runs privileged. `CPS`, `SETEND`, `SRS` and `RFE` are listed
 //!   for decode but have no semantics here.
@@ -59,22 +59,15 @@
 //!   programmer's model.
 //! - `docs/research/zeebo/README.md` §6; `docs/research/zeebo/plan.md` D3, D4, phase A.
 
-#![no_std]
-#![forbid(unsafe_code)]
-#![deny(clippy::float_arithmetic)]
 #![allow(
     clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::many_single_char_names,
-    reason = "register arithmetic masks and reinterprets 32-bit words on purpose; \
-              operand names follow the instruction formats"
+    reason = "the pure functions are `const`, where `From` cannot be called"
 )]
 
 pub mod bits;
 pub mod decode;
 pub mod disasm;
+mod exec;
 pub mod mul;
 pub mod psr;
 pub mod sat;

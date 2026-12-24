@@ -10,21 +10,22 @@
 //! The renderer works with the floating-point unit of the host, so the machine
 //! runs under [`FloatMode`] (ADR-0068 §2.3).
 //!
-//! There is no disc yet.
+//! The set of discs is that of the title. The lid of the drive opens and closes
+//! at a cut, and a disc can be changed while it is open.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_core::{
     Play, Slot, System, av,
-    dc::{Broadcast, Cable, Dc, DcExt, Machine, PowerOnError, Setup},
+    dc::{Broadcast, Cable, Dc, DcExt, LidAction, Machine, PowerOnError, Setup},
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
+    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 use top_time::DcTimebase;
@@ -308,6 +309,13 @@ const fn check_context(context: StateContext) -> Result<(), StateError> {
     }
 }
 
+const fn event_error(error: ControlError) -> EventError {
+    match error {
+        ControlError::Unsupported | ControlError::Invalid => EventError::Unsupported,
+        ControlError::Refused => EventError::Refused,
+    }
+}
+
 impl CoreSession for DcSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -339,7 +347,7 @@ impl CoreSession for DcSession {
     }
 
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        Some(self)
     }
 
     fn memory(&self) -> &dyn MemoryMap {
@@ -364,6 +372,8 @@ impl CoreSession for DcSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::DiscEjected(ejected) => self.set_ejected(ejected).map_err(event_error),
+            HostEventKind::DiscIndex(index) => self.set_image_index(index).map_err(event_error),
             _ => Err(EventError::Unsupported),
         }
     }
@@ -433,6 +443,49 @@ impl CoreSession for DcSession {
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
+    }
+}
+
+impl DcSession {
+    fn move_lid(&mut self, action: LidAction) -> Result<(), ControlError> {
+        self.system
+            .dc_move_lid(action)
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(ControlError::Refused)
+    }
+}
+
+impl MediaControl for DcSession {
+    fn ejected(&self) -> bool {
+        self.system.machine().lid().0
+    }
+
+    fn image_count(&self) -> u32 {
+        u32::try_from(self.system.machine().disc_count()).unwrap_or(u32::MAX)
+    }
+
+    fn image_index(&self) -> u32 {
+        self.system.machine().lid().1.map_or(0, u32::from)
+    }
+
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {
+        self.move_lid(if ejected {
+            LidAction::Open
+        } else {
+            LidAction::Close
+        })
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        let disc = u8::try_from(index)
+            .ok()
+            .filter(|_| index < self.image_count())
+            .ok_or(ControlError::Invalid)?;
+        if self.system.machine().lid().1 == Some(disc) {
+            return Ok(());
+        }
+        self.move_lid(LidAction::Insert(disc))
     }
 }
 
