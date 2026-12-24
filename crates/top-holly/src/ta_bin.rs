@@ -108,7 +108,7 @@ use crate::core_regs::{
 };
 use crate::sb::{Interrupts, error};
 use crate::ta::{InputState, Parameter, UNIT_WORDS};
-use crate::vram::{self, Path, SIZE};
+use crate::vram::{self, Path, SIZE, TextureMemory};
 
 /// End of an object list.
 const END_MARK: u32 = 0xF000_0000;
@@ -207,6 +207,7 @@ struct Output {
     previous: Option<TileRect>,
     /// Vertices per piece, set by the group bit.
     #[id(7)]
+    #[range(3..9)]
     group_vertices: u32,
     #[id(8)]
     shape: Shape,
@@ -215,9 +216,11 @@ struct Output {
     #[id(10)]
     header: [u32; 5],
     #[id(11)]
+    #[range(0..6)]
     header_words: u32,
     /// Words after X, Y and Z of a stored vertex.
     #[id(12)]
+    #[range(0..9)]
     extra_words: u32,
     /// Shadow and skip fields of the object entries.
     #[id(13)]
@@ -260,15 +263,15 @@ impl Output {
 }
 
 /// The parts of the chip that the tile accelerator writes to.
-struct Target<'a> {
+struct Target<'a, M: TextureMemory + ?Sized> {
     regs: &'a mut CoreRegs,
-    memory: &'a mut [u8],
+    memory: &'a mut M,
     irq: &'a mut Interrupts,
 }
 
-impl Target<'_> {
+impl<M: TextureMemory + ?Sized> Target<'_, M> {
     fn load(&self, address: u32) -> u32 {
-        u32::from_le_bytes(vram::read(self.memory, Path::Narrow, address))
+        u32::from_le_bytes(vram::read(self.memory.bytes(), Path::Narrow, address))
     }
 
     fn store(&mut self, address: u32, word: u32) {
@@ -460,14 +463,19 @@ fn inside(rect: TileRect, x: u32, y: u32) -> bool {
 
 impl Output {
     /// Raises the illegal parameter interrupt and forgets the strip.
-    fn illegal(&mut self, to: &mut Target) {
+    fn illegal(&mut self, to: &mut Target<'_, impl TextureMemory + ?Sized>) {
         to.irq.raise_error(error::TA_ILLEGAL_PARAMETER);
         self.count = 0;
         self.odd = false;
         self.in_strip = false;
     }
 
-    fn take(&mut self, parameter: Parameter, input: &InputState, to: &mut Target) {
+    fn take(
+        &mut self,
+        parameter: Parameter,
+        input: &InputState,
+        to: &mut Target<'_, impl TextureMemory + ?Sized>,
+    ) {
         match parameter {
             Parameter::EndOfList(_) => {
                 if self.in_strip {
@@ -506,7 +514,11 @@ impl Output {
 
     /// Common part of the global parameters. False when the parameter comes
     /// inside a strip (quirk 12).
-    fn global(&mut self, input: &InputState, to: &mut Target) -> bool {
+    fn global(
+        &mut self,
+        input: &InputState,
+        to: &mut Target<'_, impl TextureMemory + ?Sized>,
+    ) -> bool {
         if self.in_strip {
             if self.count >= 2 {
                 let last = self.vertices[self.count as usize - 1];
@@ -525,7 +537,7 @@ impl Output {
     }
 
     /// Sets up the tiles of a list (quirk 1).
-    fn open(&mut self, list: ListType, to: &mut Target) {
+    fn open(&mut self, list: ListType, to: &mut Target<'_, impl TextureMemory + ?Sized>) {
         let (columns, rows, alloc) = (to.columns(), to.rows(), to.alloc());
         let first = to.regs.read(TA_OL_BASE) & BLOCK_ADDRESS;
         let limit = to.regs.read(TA_OL_LIMIT) & BLOCK_ADDRESS;
@@ -626,7 +638,13 @@ impl Output {
         self.faces = [global.base, global.offset];
     }
 
-    fn vertex(&mut self, kind: VertexKind, words: &[u32; 16], input: &InputState, to: &mut Target) {
+    fn vertex(
+        &mut self,
+        kind: VertexKind,
+        words: &[u32; 16],
+        input: &InputState,
+        to: &mut Target<'_, impl TextureMemory + ?Sized>,
+    ) {
         let last = Pcw(words[0]).end_of_strip();
         self.in_strip = !last;
         match self.shape {
@@ -673,7 +691,7 @@ impl Output {
             Colour::Absent => 1,
             _ => 2,
         };
-        let skip = self.extra_words as usize / two;
+        let skip = (self.extra_words as usize / two).min(4);
         for volume in 0..two {
             let [u, v] = vertex.uv[volume];
             let (base_face, offset_face) = if two == 2 {
@@ -741,7 +759,7 @@ impl Output {
     }
 
     /// Stores one piece and enters it into the lists of its tiles.
-    fn finish(&mut self, user_clip: TileRect, to: &mut Target) {
+    fn finish(&mut self, user_clip: TileRect, to: &mut Target<'_, impl TextureMemory + ?Sized>) {
         let count = self.count as usize;
         let grid = TileRect {
             x_min: 0,
@@ -821,7 +839,13 @@ impl Output {
 
     /// Adds one entry to the list of a tile. With `grow` the count of the last
     /// entry may go up instead (quirk 3).
-    fn enter(&mut self, tile: u32, entry: u32, grow: bool, to: &mut Target) {
+    fn enter(
+        &mut self,
+        tile: u32,
+        entry: u32,
+        grow: bool,
+        to: &mut Target<'_, impl TextureMemory + ?Sized>,
+    ) {
         let Some(slot) = self.slots.get_mut(tile as usize) else {
             return;
         };
@@ -830,9 +854,10 @@ impl Output {
         }
         let (mut address, mut index) = (*slot & WORD_ADDRESS, *slot >> 24);
         if grow && index > 0 {
-            let last = to.load(address - 4);
+            let before = address.wrapping_sub(4) & WORD_ADDRESS;
+            let last = to.load(before);
             if (last ^ entry) & SAME_ARRAY == 0 && last & COUNT != COUNT {
-                to.store(address - 4, last + ONE_MORE);
+                to.store(before, last + ONE_MORE);
                 return;
             }
         }
@@ -891,6 +916,13 @@ impl TileAccelerator {
         }
     }
 
+    /// Whether the strip has room for its next vertex. A saved state is checked
+    /// with it.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.output.count < self.output.group_vertices
+    }
+
     /// The input stage.
     #[must_use]
     pub const fn input(&self) -> &InputState {
@@ -924,11 +956,11 @@ impl TileAccelerator {
     /// # Panics
     ///
     /// When `memory` is shorter than [`SIZE`].
-    pub fn feed(
+    pub fn feed<M: TextureMemory + ?Sized>(
         &mut self,
         unit: &[u32; UNIT_WORDS],
         regs: &mut CoreRegs,
-        memory: &mut [u8],
+        memory: &mut M,
         irq: &mut Interrupts,
     ) {
         if self.output.gate == Gate::NextFrame {

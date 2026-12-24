@@ -4106,12 +4106,17 @@ dependencies = [
 name = "top-machine-dc"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-aica",
+ "top-arm",
+ "top-core",
  "top-dc",
  "top-gdrom",
  "top-holly",
  "top-maple",
  "top-pvr2",
  "top-sh7750",
+ "top-state",
  "top-time",
 ]
 
