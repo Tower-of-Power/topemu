@@ -184,9 +184,7 @@
 //!     4 selects 2,328 bytes from offset 24 (`single-source (Mednafen)`; the
 //!     document gives no use). A Form 1 sector that fails its check code is
 //!     corrected first. A sector the program does not take is lost to the
-//!     next. Real-time audio sectors go to the sound path and give no response
-//!     when mode bit 6 is set; that path is not written yet. Audio sectors
-//!     are heard, not delivered, if mode bit 0 is set, and passed over if not.
+//!     next. Audio sectors are heard, not delivered, if mode bit 0 is set, and passed over if not.
 //!     The commands are refused with error `0x40` for a disc without the
 //!     licence of the console unless mode bit 0 is set.
 //! 24. **Playing.** With mode bit 2, reports of eight bytes come when the
@@ -219,6 +217,37 @@
 //!     The document has the error arrive twice on a disc with one session;
 //!     here it comes once (U-4547).
 //!
+//! ## Compressed audio
+//!
+//! The coding itself is in `top_xa_adpcm`.
+//!
+//! 28. **Which sectors.** With mode bit 6, a Mode 2 sector whose submode has
+//!     the audio and the real-time bits goes to the decoder and gives no
+//!     response. With mode bit 3 as well, the decoder takes only the file and
+//!     channel of the filter command, and the other such sectors are lost.
+//!     The document also withholds them from the program when bit 3 is set
+//!     alone; both reference emulators deliver them then, and so does this
+//!     crate (`consensus`). Without the filter every such sector is played.
+//!     DuckStation keeps to the file and channel it met first \[4]; Mednafen
+//!     gave that up because it silences some programs, and is followed here.
+//! 29. **Decoding.** A sector is decoded when it leaves the pipe of note 21,
+//!     and dropped if the one before it still plays. At the right spacing on
+//!     the disc the one before ends at the same moment. Of the coding byte
+//!     only bits 0, 2 and 4 count: stereo, half rate and eight bits
+//!     (`single-source (Mednafen)`). Emphasis has no effect (U-4548). The
+//!     decoder starts from silence after a seek, a stop or an initialisation.
+//! 30. **Rate.** The chip brings 37.8 kHz to 44.1 kHz with a filter over 25
+//!     samples that rings at edges and lowers the level by a tenth \[3]. The
+//!     document prints its seven tables. Three pairs of them are mirror
+//!     images, but for one step in two small values of one pair; those are
+//!     taken as equal here, as Mednafen does. The same tables at half the step serve 18.9 kHz
+//!     (`single-source (Mednafen)`, U-4548). The volumes apply after it. The
+//!     shared `top_xa_adpcm::resample` is an ideal filter for another console
+//!     and is not used.
+//! 31. **Muting.** The mute command silences all disc audio and ADPCTL bit 0
+//!     only compressed audio. The decoder goes on in both cases, and status
+//!     bit 2 is set while a compressed sector plays.
+//!
 //! # Known unknowns
 //!
 //! - U-4543: what the result queue returns after an acknowledge drained it.
@@ -226,6 +255,7 @@
 //! - U-4545: the spread of the response times.
 //! - U-4546: which commands fail without a disc.
 //! - U-4547: what follows a failed GetQ or session command.
+//! - U-4548: emphasis, and the filter at 18.9 kHz.
 //! - U-4540, U-4542: seek and spin-up times. U-4541: sub-CPU versions.
 //!
 //! # References
@@ -234,7 +264,13 @@
 //!    <https://psx-spx.consoledev.net/cdromdrive/>. Community hardware
 //!    specification, read in full for this crate. Confidence: high.
 //! 2. Mednafen `psx`:
-//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cdc.c:699-737,1123-2965`.
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cdc.c:699-1100,1123-2965`.
+//!    Read for behaviour.
+//! 3. psx-spx, "CDROM File Formats", section "25-point Zigzag Interpolation",
+//!    <https://psx-spx.consoledev.net/cdromformat/>. Confidence: high at
+//!    37.8 kHz.
+//! 4. DuckStation:
+//!    `ref: duckstation@abd559435e2cedd56b5b3e19bedab70222207afd:src/core/cdrom.cpp:3719-3727,3817-4010`.
 //!    Read for behaviour.
 
 #![no_std]
@@ -253,6 +289,7 @@ mod command;
 mod controller;
 mod drive;
 mod sectors;
+mod sound;
 
 pub use cdc::{Cdc, Request, Snapshot};
 pub use command::{Command, Interrupt};
@@ -268,7 +305,7 @@ pub const PARAMETER_SIZE: usize = 16;
 pub const RESULT_SIZE: usize = 16;
 /// Revision of the behaviour this crate implements. A stored state with
 /// another revision is refused.
-pub const BEHAVIOUR_REV: u16 = 2;
+pub const BEHAVIOUR_REV: u16 = 3;
 
 /// Bits of the status byte most responses start with.
 pub mod stat {

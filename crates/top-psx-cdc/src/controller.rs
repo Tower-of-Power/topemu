@@ -10,6 +10,7 @@ use crate::{
     drive::{DriveState, FIRST_FRAME, Loaded, Motion, Search, Settings, bcd, msf, period},
     error, mode,
     sectors::SectorMemory,
+    sound::DiscSound,
     stat,
 };
 
@@ -382,7 +383,21 @@ impl Controller {
         memory: &mut SectorMemory,
         disc: Option<Loaded<'_>>,
     ) {
-        let settings = Settings { mode: self.s.mode };
+        self.advance(clocks, host, memory, disc);
+        host.set_adpcm_busy(self.drive.sound.decoder_busy());
+    }
+
+    fn advance(
+        &mut self,
+        clocks: u32,
+        host: &mut Cdc,
+        memory: &mut SectorMemory,
+        disc: Option<Loaded<'_>>,
+    ) {
+        let settings = Settings {
+            mode: self.s.mode,
+            filter: self.s.filter,
+        };
         let disc = disc.filter(|_| !self.s.lid_open);
         let starting = self.drive.spin_up > 0;
         if let Some(event) = self.drive.step(clocks, settings, host, memory, disc) {
@@ -434,9 +449,11 @@ impl Controller {
     }
 
     /// The next stereo pair of the disc for the sound unit, at 44.1 kHz.
-    pub fn sample(&mut self, host: &Cdc, memory: &SectorMemory) -> [i16; 2] {
-        let pair = self.drive.pair(memory);
-        if self.s.muted {
+    pub fn sample(&mut self, host: &mut Cdc, memory: &SectorMemory) -> [i16; 2] {
+        let decoded = self.drive.sound.decoder_busy();
+        let pair = self.drive.sound.pair(memory);
+        host.set_adpcm_busy(self.drive.sound.decoder_busy());
+        if self.s.muted || decoded && host.adpcm_muted() {
             return [0; 2];
         }
         let [left, right] = pair.map(i32::from);
@@ -636,7 +653,7 @@ impl Controller {
         }
         host.withdraw();
         self.s.report = 0;
-        self.drive.audio_left = 0;
+        self.drive.sound = DiscSound::SILENT;
         let clocks = self.drive.seek_clocks(FIRST_FRAME, self.s.mode);
         let by_header = self.drive.by_header;
         self.drive
@@ -777,7 +794,7 @@ impl Controller {
         };
         self.s.position_new = false;
         self.drive.track = track;
-        self.drive.audio_left = 0;
+        self.drive.sound = DiscSound::SILENT;
         self.drive.header_valid = false;
         self.drive.report_tens = 0xff;
         self.send_head(target, false, Motion::Playing, 0);
@@ -801,7 +818,7 @@ impl Controller {
             drive.head
         };
         host.withdraw();
-        self.drive.audio_left = 0;
+        self.drive.sound = DiscSound::SILENT;
         self.drive.header_valid = false;
         self.send_head(target, true, Motion::Reading, period(self.s.mode));
     }

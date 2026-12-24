@@ -290,7 +290,7 @@ macro_rules! instances {
         $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 1_u16);
         $visit!(spu, top_psx_spu::State, [3, 0, 0, 0], *b"PXSP", 1_u16);
         $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 2_u16);
-        $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 1_u16);
+        $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);
         $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 1_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
         $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
