@@ -3927,3 +3927,5 @@ mod pause_tests;
 mod repeat_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(test)]
+mod slot_tests;
