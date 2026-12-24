@@ -10,6 +10,7 @@
 //! This cut holds the state only: [`consts`] (the enumerant values used by the state),
 //! [`limits`] (what this machine's implementation offered) and [`state`] (every table of
 //! the specification's state chapter as a savestate structure with its initial value).
+//! [`atitc`] decodes the vendor's compressed texture blocks.
 //! [`client`] holds the vertex array state and [`egl`] the surface and context state.
 //! [`set`] holds the setters that only check and store, and the error flag; [`matrix`] the
 //! matrix stacks and commands. The other entry points, the transform and the rasteriser do
@@ -85,8 +86,8 @@
 //!
 //! - U-5431: what the console's graphics core does for each open rule above. Nothing in this
 //!   cut depends on it.
-//! - The vendor compressed texture format is named in the guide but its bit layout was not
-//!   sourced in this session; no constant for it is defined (ticket R-17).
+//! - The vendor's compressed texture formats are decoded as the vendor's own tool does
+//!   ([`atitc`]). Whether the graphics core rounds in the same way is part of U-5431.
 //! - The console's maximum viewport size (rule 7) is not documented.
 //! - Which state queries the console answers ("some", per the guide) is not listed.
 //!
@@ -98,7 +99,7 @@
 //! - Khronos Group, `gl.h` for OpenGL ES 1.1 (public header: enumerant values).
 //! - Khronos Group, *Native Platform Graphics Interface* (EGL) 1.1.02: §3.1 (errors).
 //! - Khronos extension registry: `OES_draw_texture`, `OES_matrix_palette`,
-//!   `OES_point_sprite`, `OES_point_size_array`.
+//!   `OES_point_sprite`, `OES_point_size_array`, `AMD_compressed_ATC_texture`.
 //! - `docs/research/zeebo/README.md` §2.4, §2.5; `docs/research/zeebo/plan.md` D8, phase G.
 
 #![no_std]
@@ -113,6 +114,7 @@
     reason = "surface dimensions are small positive constants stored in the signed fields of the specification"
 )]
 
+pub mod atitc;
 pub mod client;
 pub mod consts;
 pub mod egl;
