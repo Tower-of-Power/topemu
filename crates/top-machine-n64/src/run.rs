@@ -65,6 +65,20 @@ impl N64 {
         Self::start(Machine::new(launch)?, instance)
     }
 
+    /// Switches the console off and on, with everything left plugged in.
+    ///
+    /// # Errors
+    /// As [`N64::power_on`].
+    pub fn power_cycle(
+        system: &System<Self>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        let before = system.machine();
+        let mut machine = Machine::new(before.launch())?;
+        machine.keep_plugs(before);
+        Self::start(machine, instance)
+    }
+
     fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, LaunchError> {
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(LaunchError::State)?;
@@ -196,6 +210,13 @@ pub trait N64Ext {
     /// video registers. `None` at the end of emulated time.
     fn n64_field_candidate(&self) -> Option<Time>;
 
+    /// Whether a field ends at this cut.
+    fn n64_field_ends(&self) -> bool;
+
+    /// The index of the first sound frame that a run from this cut gives
+    /// (crate note 10).
+    fn n64_audio_position(&self) -> u64;
+
     /// The field that ends at this cut, with the lines that `writer` has
     /// captured. `None` if no field ends here, because the program changed the
     /// video registers during the run.
@@ -317,6 +338,15 @@ impl N64Ext for System<N64> {
         let machine = self.machine();
         let end = Time::n64(machine.field_end(self.cut().edge + 1));
         machine.time().is_live(end).then_some(end)
+    }
+
+    fn n64_field_ends(&self) -> bool {
+        let cut = self.cut().edge;
+        self.machine().field_end(cut) == cut
+    }
+
+    fn n64_audio_position(&self) -> u64 {
+        self.cut().edge / self.machine().time().host_sample()
     }
 
     fn n64_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
