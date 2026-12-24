@@ -189,6 +189,7 @@ members = [
     "crates/top-scsp",
     "crates/top-cdblock",
     "crates/top-saturn",
+    "crates/top-vdp1",
 ]
 # Crates are created only when their first code lands (Fable review §5);
 # Register new family and chip crates in their own manifests.
