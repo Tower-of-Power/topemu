@@ -16,14 +16,14 @@ use crate::{disc_target::tests::cue, folders::Folders, load_error::tests::synthe
 use top_content::DiscFamily;
 use top_ui::settings::DataFolder;
 
-struct Player {
+pub(super) struct Player {
     dir: tempfile::TempDir,
-    folders: Folders,
-    config: Config,
+    pub(super) folders: Folders,
+    pub(super) config: Config,
 }
 
 impl Player {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::load(dir.path().join("data"), dir.path().join("legacy")).unwrap();
         let config = folders.start().unwrap().0.settings.clone();
@@ -34,13 +34,13 @@ impl Player {
         }
     }
 
-    fn file(&self, name: &str, bytes: &[u8]) -> Source {
+    pub(super) fn file(&self, name: &str, bytes: &[u8]) -> Source {
         let path = self.dir.path().join(name);
         fs::write(&path, bytes).unwrap();
         Source::file(path)
     }
 
-    fn stage(&self, source: &Source) -> Result<Staged, Refusal> {
+    pub(super) fn stage(&self, source: &Source) -> Result<Staged, Refusal> {
         stage_game(&self.config, &self.folders, source, None)
     }
 
@@ -96,7 +96,7 @@ fn hex(text: &str, prefix: &str, digits: usize) -> bool {
 
 /// `region` is the high digit of the last header byte: 4 is Master System, 6 is
 /// Game Gear.
-fn sega_8bit(region: u8) -> Vec<u8> {
+pub(super) fn sega_8bit(region: u8) -> Vec<u8> {
     let mut rom = vec![0; 0x8000];
     rom[0] = 0x76;
     rom[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
@@ -104,7 +104,7 @@ fn sega_8bit(region: u8) -> Vec<u8> {
     rom
 }
 
-fn game_boy(colour: u8) -> Vec<u8> {
+pub(super) fn game_boy(colour: u8) -> Vec<u8> {
     const LOGO: [u8; 48] = [
         0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c, 0x00,
         0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e, 0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd,
@@ -121,7 +121,7 @@ fn game_boy(colour: u8) -> Vec<u8> {
     rom
 }
 
-fn snes() -> Vec<u8> {
+pub(super) fn snes() -> Vec<u8> {
     let mut rom = vec![0; 0x8000];
     rom[..2].copy_from_slice(&[0x78, 0xdb]);
     rom[0x7fc0..0x7fd5].copy_from_slice(b"TOPEMU IDENTITY TEST ");
@@ -133,7 +133,7 @@ fn snes() -> Vec<u8> {
     rom
 }
 
-fn nes() -> Vec<u8> {
+pub(super) fn nes() -> Vec<u8> {
     let mut rom = vec![0xea; 16 + 0x4000 + 0x2000];
     rom[..16].copy_from_slice(b"NES\x1a\x01\x01\x00\x08\0\0\0\0\0\0\0\0");
     rom[16..19].copy_from_slice(&[0x4c, 0x00, 0xc0]);

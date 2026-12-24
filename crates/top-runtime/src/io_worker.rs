@@ -532,6 +532,9 @@ pub fn save_error_path(error: &io::Error) -> Option<&Path> {
 }
 
 #[cfg(test)]
+mod pins;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
