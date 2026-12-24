@@ -63,6 +63,7 @@ members = [
     "crates/top-libretro-host",
     "crates/top-rcheevos",
     "crates/top-achievements",
+    "crates/top-akiko",
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
     "crates/top-workbench",
