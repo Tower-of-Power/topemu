@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn a_host_pad_drives_both_direction_pads_without_a_table_here() {
         let mut session = boot(rom(), None, []).unwrap();
-        let mut hold = |held| {
+        let mut press = |held| {
             let mut input = Input::new(held, Vec::new());
             input.observe_declared(&declared_devices(session.ports()));
             let cut = session.cut();
@@ -115,7 +115,7 @@ mod tests {
             (Button::Start, 3),
         ] {
             let held = Held(vec![Control::Gamepad(0, button)], [0; 4]);
-            assert_eq!(hold(held), 1 << bit);
+            assert_eq!(press(held), 1 << bit);
         }
         // The right stick: left x, left y, right x, right y.
         let end = i16::MAX;
@@ -125,7 +125,7 @@ mod tests {
             ([0, 0, -end, 0], 18),
             ([0, 0, end, 0], 19),
         ] {
-            assert_eq!(hold(Held(Vec::new(), stick)), 1 << bit);
+            assert_eq!(press(Held(Vec::new(), stick)), 1 << bit);
         }
     }
 }
