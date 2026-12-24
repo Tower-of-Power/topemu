@@ -2,7 +2,7 @@
 # Mattel Intellivision: plan
 
 - **Date:** 2026-12-23
-- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4311 used).
+- **Slug:** `intv`. Unknown range U-4300..U-4359 (U-4300..U-4313 used).
 - **Status:** plan r1, epic #2861. The first milestone (chips, board and
   cartridge files) has one issue per ticket; later milestones are a
   checklist in the epic and become issues when they open. Ticket E0 was
