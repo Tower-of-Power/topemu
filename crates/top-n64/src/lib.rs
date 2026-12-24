@@ -15,7 +15,8 @@
 //! (PIF). The PIF microcontroller holds the boot ROM, checks the cartridge's
 //! lockout chip (CIC) and runs the joybus \[1]\[2].
 //!
-//! This crate holds the physical memory map and its decode, the clock tree
+//! This crate holds the [`board`] that joins the devices, the physical
+//! memory map and its decode, the clock tree
 //! as exact rationals, the interrupt controller, the audio, peripheral and
 //! serial interfaces with their transfers, the line counter of the video
 //! interface, the PIF command bits and the CIC seeds. The transfers run when
@@ -133,6 +134,7 @@
 extern crate alloc;
 
 pub mod ai;
+pub mod board;
 pub mod clock;
 pub mod map;
 pub mod mi;

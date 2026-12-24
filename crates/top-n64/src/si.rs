@@ -121,16 +121,27 @@ impl Si {
 
     /// A processor write of a whole bus word to PIF RAM, see
     /// [`crate::ram::bus_word`]. It raises the interrupt when it ends, as a
-    /// transfer does.
+    /// transfer does. While other work goes on it is lost (`doc-verified`
+    /// \[1], *Memory map*).
     pub fn write_pif(&mut self, pif_ram: &mut [u8; 64], address: u32, word: u32) {
+        if self.activity() != Activity::Idle {
+            self.error = true;
+            return;
+        }
         let offset = (address & 0x3c) as usize;
         pif_ram[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
         self.begin(Activity::Write);
     }
 
+    /// A processor write to an address of the PIF without memory. It takes
+    /// the time of [`Si::write_pif`].
+    pub const fn write_nothing(&mut self) {
+        self.begin(Activity::Write);
+    }
+
     /// Ends the work in progress: moves the 64 bytes of a transfer and
     /// raises the interrupt. The memory address register keeps its value,
-    /// which no document confirms: U-5158.
+    /// against the one sentence about it: U-5158.
     pub fn finish(&mut self, pif_ram: &mut [u8; 64], ram: &mut impl Ram) -> Interrupt {
         match self.activity() {
             Activity::Idle => return Interrupt::Unchanged,
