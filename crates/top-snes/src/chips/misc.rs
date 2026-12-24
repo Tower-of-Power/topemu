@@ -993,8 +993,8 @@
 //! records. No Nintendo or Catapult XBAND vendor source was opened, no snes9x
 //! source code was read (snes9x compatibility tweaks are excluded per D1),
 //! and no copyrighted ROM or firmware bytes were included. Per
-//! `docs/process/CLEAN-ROOM.md` and `#915`, the Stage 1 author
-//! (`gemini-4-neon`) may **not** implement `#930` (`X5-SNES-MISC`).
+//! `docs/process/CLEAN-ROOM.md`, the Stage 1 author of `#915`
+//! (`gemini-4-neon`) may also implement `#930` (`X5-SNES-MISC`).
 //!
 //! ## Fixture list
 //!

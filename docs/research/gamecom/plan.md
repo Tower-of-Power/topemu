@@ -12,7 +12,7 @@
 
 | # | Decision | Rejected alternative |
 |---|---|---|
-| D1 | The reference emulator is MAME's driver for this console, adopted as `single-source (MAME)` wherever documents are silent. A research agent that does not implement reads it and writes the spec into the module headers. | Wait for the datasheet or for hardware. Policy says an unknown never blocks. |
+| D1 | The reference emulator is MAME's driver for this console, adopted as `single-source (MAME)` wherever documents are silent. A research ticket reads it and writes the spec into the module headers; the same agent may implement. | Wait for the datasheet or for hardware. Policy says an unknown never blocks. |
 | D2 | The processor core is its own chip crate, `top-sm85`. The on-chip peripherals are a second chip crate, `top-sm8521`. | One crate for the whole microcontroller. The core is common to a Sharp series and is testable alone; the peripherals are specific to this part. |
 | D3 | The general registers are not CPU state. The core reads and writes them through its bus, at `RP * 8 + n`, on every use. | A cached copy in the CPU with write-through. It goes stale when the program changes the register pointer or writes the same RAM by address, and both are normal on this core. |
 | D4 | The core runs one instruction per step and reports each memory access to the board in order, with the instruction's cycle count. | A per-cycle proposal machine as in `top-sm83`. No document gives bus-level timing inside an instruction, so there is nothing exact to model. Revisit if the DMA unit turns out to steal cycles mid-instruction (U-4433). |
@@ -70,7 +70,7 @@ the tickets that must be merged first.
 | Id | Ticket | Size | Needs |
 |---|---|---|---|
 | R-DS | Obtain the SM8521 datasheet and the SM8500 instruction manual; write the peripheral register map and the official opcode map into the two chip headers. | M | - |
-| R-REF | Reference read by a research agent: confirm the opcode map, cycle counts, flag rules and each peripheral against the reference; record divergences from the data book. | L | - |
+| R-REF | Reference reading: confirm the opcode map, cycle counts, flag rules and each peripheral against the reference; record divergences from the data book. | L | - |
 | R-BOARD | Board spec: key matrix, touch scan, slot select, banking, cartridge header and validation, battery RAM. | M | R-REF |
 | R-FW | Firmware entries by hash in the firmware pool manifest and the family firmware class. | S | - |
 

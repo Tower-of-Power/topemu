@@ -758,9 +758,9 @@
 //! wholly in our own words with zero copied code or emulator-only identifiers.
 //! No vendor source was opened and no ROM, BIOS, firmware, or memory dump was
 //! inspected. Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author
-//! (`gemini-4-neon`) **may NOT implement `#871`, `#876`, or `#878`**; those
-//! Stage 2 implementation issues must be executed by a separate clean-room
-//! agent working strictly from this specification and the test fixtures.
+//! (`gemini-4-neon`) may also implement `#871`, `#876`, or `#878`. Those
+//! Stage 2 implementations are written from this specification and the test
+//! fixtures, and copy no reference code.
 //!
 //! [adr0004]: ../../../docs/adr/0004-cpu-core-form.md
 //! [clean-room]: ../../../docs/process/CLEAN-ROOM.md

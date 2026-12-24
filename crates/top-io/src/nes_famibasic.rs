@@ -522,9 +522,9 @@
 //! and Famicom 3D System (`HVC-031` / `HVC-032`) from public `NESdev`
 //! documentation, pinned emulator sources (`Mesen2@b9fa69dd`,
 //! `ares@f14ca405`), and `TopEmu` repository boundaries. Zero original or leaked
-//! vendor source exposure. This Stage 1 researcher must hand implementation of
-//! `#863` and `#864` to an independent Stage 2 implementer working strictly
-//! from this specification and tests.
+//! vendor source exposure. This Stage 1 researcher may also implement `#863`
+//! and `#864`. The implementation is written from this specification and
+//! tests, and copies no reference code.
 //!
 //! The Stage 2 implementation fits the keyboard and deck on the RF and AV
 //! Famicom profiles. The current timing-only Dendy profile declares no DA-15

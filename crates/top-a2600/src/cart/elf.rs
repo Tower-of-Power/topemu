@@ -3,8 +3,8 @@
 //! of #425). The Cortex-M core it runs on is specified in the header of the `top-cortexm` crate.
 //!
 //! **Status.** Implemented by #425 from this header, the `top-cortexm` header, ADR-0020 and
-//! tests; no emulator's source was opened. The specification was written by another agent,
-//! which implements neither #425 nor #1147. The module holds the loader (`load`), the host
+//! tests; no emulator's source was opened. The specification was written by another agent.
+//! The module holds the loader (`load`), the host
 //! functions (`host`), the transaction queue (`queue`) and the running cartridge (`run`); the
 //! board glue is in `tier1/elfboard.rs`. The "Implementation notes" section before the known
 //! unknowns records every place where this header left a choice.
@@ -56,7 +56,7 @@
 //! vendor source" rules of the clean-room policy: its facts are `official (vendor source)` for
 //! what the hardware's code does, no text, identifier table or binary of it is reproduced, and
 //! the function names and symbol names below are the public ABI that ELF images link against.
-//! The agent that wrote this header has read all three and implements neither #425 nor #1147.
+//! The agent that wrote this header has read all three.
 //! No ELF image, ROM or firmware binary was fetched or written to the repository. The 6502
 //! opcode bytes used below are facts of the NMOS 6502 instruction set.
 //!

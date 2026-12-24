@@ -32,8 +32,8 @@ so its firmware was not analysed.
 
 ## How it could be settled
 
-Analyse a C019156A image (SHA-1 `1d2a3f00109d75d2d79fecb565775eb95b7d04d5`) on the
-research side, or run the two cartridges and the three reported failures against it.
+Analyse a C019156A image (SHA-1 `1d2a3f00109d75d2d79fecb565775eb95b7d04d5`),
+or run the two cartridges and the three reported failures against it.
 
 ## Current implementation choice
 

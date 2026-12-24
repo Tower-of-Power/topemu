@@ -224,8 +224,8 @@ Named from their documentation only. None was opened.
 | QEMU (`ppc`) | GPL-2.0 | PowerPC instruction and MMU semantics across many processors | Comparison for the core; it has no Pippin board |
 | SheepShaver, PearPC | GPL-2.0 | — | Not hardware-level for this generation. Not used |
 
-The reference is read by a research agent, never by an implementer
-([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). The author of this note and of
+Anyone may read the reference to learn, implementers included, and no code is
+copied ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). The author of this note and of
 the phase-3 skeleton has not read any of them.
 
 ## 6. Cost against value, stated plainly

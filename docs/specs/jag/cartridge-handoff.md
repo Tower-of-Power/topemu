@@ -4,7 +4,7 @@ This spec is a staging document for #791, cut J1. The state it describes is made
 
 # Spec — jag/boot: cartridge header and hand-over state
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). It says what a Jaguar console ROM reads from a
 cartridge and what the machine looks like at the first cartridge instruction. The goal is an open
 console ROM that starts cartridges.
