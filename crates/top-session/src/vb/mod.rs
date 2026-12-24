@@ -35,6 +35,7 @@ mod present;
 mod saves;
 #[cfg(test)]
 mod tests;
+mod video_view;
 
 pub use input::{PAD, VB_PAD};
 pub use present::{

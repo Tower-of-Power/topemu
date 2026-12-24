@@ -44,6 +44,8 @@ use top_vip::Target;
 
 pub use top_v810::{Nvc, NvcCpu};
 pub use top_vb::map::ADDRESS_MASK;
+/// The video chip, for a view of its memory and registers.
+pub use top_vip as vip;
 
 use crate::{
     VirtualBoy,
