@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0054 — CD-i family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/cdi/plan.md) (decisions D1 to D18), [research note](../research/cdi/README.md), [processor profile design](../research/cdi/m68000-68070-profile.md) (accepted), the specifications in `crates/top-scc68070`, `crates/top-mcd212`, `crates/top-cdic`, `crates/top-m48t08`, `crates/top-xa-adpcm` and `crates/top-cdi`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0028](0028-snes-family.md), [ADR-0045](0045-colecovision-family.md), [ADR-0048](0048-odyssey2-family.md), epic #2801
@@ -48,8 +48,8 @@ while the MMU is on (P9), and the vectors of on-chip interrupts (P12).
 
 ### 2. Time
 
-Append `DomainId::Cdi`, with the next free number at rebase. The grid has one
-rate for both television standards: **423,360,000,000 ticks per second**
+Append `DomainId::Cdi = 21`. The grid has one rate for both television
+standards: **423,360,000,000 ticks per second**
 (`CdiTimebase::TICKS_PER_SECOND`).
 
 | Edge or interval, in ticks | 50 Hz | 60 Hz |
@@ -89,8 +89,9 @@ Rules:
    rational remainder, as for The Voice in ADR-0048.
 5. **Crystal values.** The 60 Hz value is inferred from the colour television
    line rate; the datasheet prints 30.2097 MHz and a measurement gives
-   30.2098 MHz (U-4670). A corrected value needs a new behaviour epoch, and a
-   new grid if it does not divide this one.
+   30.2098 MHz (U-4670). A corrected value needs a new behaviour epoch. A
+   corrected crystal that does not divide this grid is a new `DomainId`, not a
+   change of this one.
 
 **No existing domain fits.** The smallest rate that has both video crystals and
 44,100 Hz as whole divisors is 211,680,000,000. The rates in `top-time` are
@@ -103,9 +104,10 @@ the second CDIC clock whole.
 1. The machine tag is `CDI1`.
 2. The lock file is `schemas/cdi.lock`. The first saved layout creates it, and
    its rows are append-only.
-3. Chunk tags of the board start with `CI`; no lock file has such a tag. The
-   three chips that only this family uses keep the tags in their crates, `M212`,
-   `CDIC` and `M48T`, in the same lock file. `SC70` is in `shared.lock`.
+3. Chunk tags of the board start with `CI`. The three chips that only this
+   family uses keep the tags in their crates, `M212`, `CDIC` and `M48T`, in the
+   same lock file. No lock file on main has any of these. `CD00` (Mega CD)
+   exists, and `CDIC` does not collide with it. `SC70` is in `shared.lock`.
 4. The behaviour epoch starts at 1.
 5. Append one video source, `SourceId::CdiMcd212`, in
    `crates/top-bus/src/av.rs`, with the next free number at rebase. Its samples
@@ -137,7 +139,9 @@ The processor and the DMA channels drive the board, one bus cycle per step.
    on-chip timers and serial devices, CDIC and drive, SLAVE, cartridge, calendar,
    DMA requests, interrupt controller, DMA cycle, processor cycle.
    A cause therefore comes before the request it raises, and a request before
-   the processor that samples it.
+   the processor that samples it. This order is *tie revision 1* in the machine
+   identity; a change is a new revision with a new behaviour epoch, never an
+   edit of this list.
 5. A state is cut between steps. An instruction or a DMA operation may be open
    at the cut; its registers are part of the state.
 
@@ -178,12 +182,16 @@ such as a stack that grows on demand. Evidence that players do not do so:
 The middle column of the first row is `inferred`; no CD-i program was
 disassembled for it.
 
-**When to lift the deferral:** at the first of these, each logged by the
-machine with the program counter:
+**When to lift the deferral:** at the first of these:
 
 1. `RTE` from format `F` with the rerun bit asking for a rerun (the profile
    already logs it);
 2. a write that turns the MMU on, followed by a bus error raised by the MMU.
+
+The machine reports both events through its diagnostic channel with the program
+counter and the tick, in every build. They change nothing in the run. When
+either comes from real firmware, the log line goes to the architecture guardian,
+who lifts the deferral.
 
 An MMU that is turned on and never faults does not need P4.
 

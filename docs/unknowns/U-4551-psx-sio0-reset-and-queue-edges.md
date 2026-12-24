@@ -13,4 +13,4 @@ filed_from: "[controller port specification](../../crates/top-psx/src/sio0.rs)"
 - **Why it matters** — The firmware driver writes every register after a reset and does not read the timer. Hardware tests may.
 - **What the references say** — The community hardware specification says the reset bit resets "most registers" to zero without a list. It marks the timer field of the status with a question mark, as a 15 to 21 bit timer that counts down at the system clock (`doc (psx-spx)`).
 - **How it could be settled** — A hardware test that writes every register, sets the reset bit and reads them back; and one that reads the status on consecutive clocks.
-- **Current implementation choice** — A reset clears every register and flag and ignores the other bits of the same write. The timer field reads zero.
+- **Current implementation choice** — A reset clears every register and flag and ignores the other bits of the same write. The timer counts down at the system clock from half the bit time; a reload value of zero stops it.

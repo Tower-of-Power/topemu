@@ -299,8 +299,7 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     /// Read an operand from the I/O space, cut into cycles as in memory.
-    pub fn input(&mut self, first: u16, width: Width) -> u32 {
-        let address = u32::from(first);
+    pub fn input(&mut self, address: u32, width: Width) -> u32 {
         let mut value = 0;
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
@@ -314,8 +313,7 @@ impl<'a, B: Bus> Port<'a, B> {
     }
 
     /// Write an operand to the I/O space.
-    pub fn output(&mut self, first: u16, value: u32, width: Width) {
-        let address = u32::from(first);
+    pub fn output(&mut self, address: u32, value: u32, width: Width) {
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let part = value >> (8 * cycle.address.wrapping_sub(address));

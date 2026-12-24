@@ -30,18 +30,14 @@
 //! 4. **Byte access to the video chip.** A byte read takes its lane of
 //!    the halfword. A byte write to chip memory changes one byte. A byte
 //!    write to a chip register reaches both lanes (`top_vip`, behaviour 7).
-//!    The chip then takes 16 bits of the processor register, and `top-v810`
-//!    hands out 8 of them, so the high half is zero here (plan K5).
+//!    The chip then takes 16 bits of the processor register, which
+//!    `top_v810::Core::store_register` gives.
 //! 5. **Board registers** answer on the lowest byte lane of their
 //!    four-byte slot; the other lanes read zero. The documentation calls
 //!    their value undefined; zero is the project choice.
 //!
 //! ## What is not written yet
 //!
-//! - The processor profile. `top-v810` is the PC-FX profile today: its
-//!   identification register and the six instructions this console adds
-//!   are missing (plan K5, tickets VB-CPU1 and VB-CPU2). Until then this
-//!   machine cannot run console software.
 //! - The picture as a kernel output (plan D3, K1, K2; ticket VB-MACH2).
 //!   The machine hands out the columns and the sound samples of the chips
 //!   through [`machine::Output`].

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0027 — Atari Lynx family
 
-- Status: Proposed for acceptance with `#388`, before `I-LYNX-PLUMB` (`#389`) and `I-LYNX-CORE1` (`#393`).
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date: 2026-12-20
 - Scope: **M-LYNX** epic ([#370]), covering Atari Lynx I and Atari Lynx II ("Hayato") as a native TopEmu system family (`System<Lynx>` and `System<LynxLink>`), shared crate contracts, and implementation gates (`#389`..`#455`, `#727`).
 - Basis: [M-LYNX plan r2] D1–D17, [ADR-0002], [ADR-0003], [ADR-0004], [ADR-0005], [ADR-0006], [ADR-0013], [ADR-0015] (`System<GgPair>` link precedent), [ADR-0016] (single-domain local `Timebase` precedent), [ADR-0019], [ADR-0020], [ADR-0021], and [ADR-0025].
@@ -573,6 +573,25 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 - **Silent guessing on unlisted `512 KiB` `.lyx` images or silent HLE boot fallback:** Silently mis-banked *Alpine Games* dumps or unrequested boot-ROM bypasses violate D6, D7, and ADR-0005 integrity; explicit ambiguity reporting, explicit HLE boot selection, and registered BLL/Epyx hack gates make every assumption visible and auditable.
 
 ---
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #388 and 30 of the 31
+implementation issues are closed; #446 and the epic #370 stay open. The
+numbers and names this record reserves were compared with `main` at
+`c7d4a85c1`. The design was not read again line by line. The notes say
+where the text and the code differ today; in each of them the code and the
+lock file are the later word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Lynx = 9` (the text expected 8 or the
+   next free value), `SourceId::LynxLcd = 9`, `GuestCpu::M65SC02 = 5`.
+2. `SUZY` and `LXCT` are at version 2 in `schemas/lynx.lock`.
+3. There is no `top-audio::lynx`. The mixer is in
+   `crates/top-lynx/src/audio.rs` and the stems are in `top-sound-rig`.
+4. The direct-load workaround that the text leaves as `HACK-NNNN` is
+   HACK-0029.
+5. Still open: the optional boot without the boot ROM (#446), the libretro
+   core (#275) and the unknowns of §12.5.
 
 [#370]: https://github.com/Tower-of-Power/topemu/issues/370
 [M-LYNX plan r2]: https://plans.paulo.dev/p/m-lynx-atari-lynx-138d033b

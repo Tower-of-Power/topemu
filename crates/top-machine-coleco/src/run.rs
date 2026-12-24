@@ -8,18 +8,18 @@ use core::num::NonZeroU64;
 
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, EdgeRule, Event, Filter, Finish,
-    Limit, Master, ProbeEvent, Receiver, Receiving, RecordPhase, Reservation, SampleAt, SourceId,
-    Stop, Timing, Transaction,
+    Limit, Master, Observer, ProbeEvent, Receiver, Receiving, RecordPhase, Reservation, SampleAt,
+    SourceId, Stop, Timing, Transaction, av::FrameSink,
 };
 use top_coleco::{
     io::{self, PortWrite},
     timing,
 };
 use top_core::{
-    ArbiterId, Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System,
-    TableKind,
+    ArbiterId, Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind,
+    RunOutcome, System, TableKind,
 };
-use top_state::{Pod, StateError, Synced, xxh64};
+use top_state::{Pod, Slot, StateError, Synced, xxh64};
 use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, Ratio, Time};
 use top_z80::{Z80, Z80Inputs};
 
@@ -27,6 +27,7 @@ use crate::{
     Cartridge, Config, LaunchError,
     board::{Board, CPU, CPU_CONFIG, INT_PULSE_TICKS},
     machine::{Firmware, Machine},
+    output::{Batches, BoardSink},
     state::Scalars,
 };
 
@@ -202,14 +203,15 @@ impl Wires {
     }
 }
 
-struct CpuBus<'a, 'e, X: Exec> {
+struct CpuBus<'a, 'e, X: Exec, O: BoardSink> {
     board: &'a mut Board,
+    output: &'a mut O,
     wires: &'a mut Wires,
     exec: &'a mut Execution<'e, X>,
     at: u64,
 }
 
-impl<X: Exec> CpuBus<'_, '_, X> {
+impl<X: Exec, O: BoardSink> CpuBus<'_, '_, X, O> {
     fn apply_effect(&mut self) {
         let req = *self.wires.transaction.req();
         let at = self.at;
@@ -225,11 +227,11 @@ impl<X: Exec> CpuBus<'_, '_, X> {
             }
             (Target::Port, false) => self
                 .board
-                .drive_port(at, port(&req), |_| {})
+                .drive_port(at, port(&req), self.output)
                 .expect(ordered),
             (Target::Port, true) => {
                 self.board
-                    .write_port(at, port(&req), byte, |_| {})
+                    .write_port(at, port(&req), byte, self.output)
                     .expect(ordered);
                 Some(byte)
             }
@@ -322,7 +324,7 @@ impl<X: Exec> CpuBus<'_, '_, X> {
     }
 }
 
-impl<X: Exec> Bus for CpuBus<'_, '_, X> {
+impl<X: Exec, O: BoardSink> Bus for CpuBus<'_, '_, X, O> {
     const OBSERVED: bool = X::OBSERVED;
     const COUNT_STEPS: bool = X::COUNTED;
 
@@ -440,10 +442,11 @@ impl<X: Exec> Bus for CpuBus<'_, '_, X> {
 
 impl Machine {
     /// Run from the published cut to the exclusive target of the pass.
-    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>) {
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl BoardSink) {
         let target = exec.target();
         let mut bus = CpuBus {
             board: &mut self.board,
+            output,
             wires: &mut self.wires,
             exec,
             at: 0,
@@ -464,7 +467,7 @@ impl Machine {
                 }
                 bus.at = at;
                 bus.board
-                    .advance_video(at, |_| {})
+                    .advance_video(at, bus.output)
                     .expect("video chip driven in order");
                 bus.settle_nmi();
             }
@@ -482,7 +485,7 @@ impl Machine {
             }
         }
         // Sound events at the cut stay pending, like every other.
-        self.board.advance_sound(target);
+        bus.board.advance_sound(target, bus.output);
     }
 
     /// Put an interrupt level changed by the host at a cut on its line.
@@ -496,6 +499,45 @@ impl Machine {
     pub const fn resource_table() -> &'static ResourceTable {
         &TABLE
     }
+}
+
+/// Run to an exclusive target and deliver the output of the interval.
+pub(crate) fn run_with_output<X: Exec>(
+    system: &mut System<Coleco>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    if Coleco::reference_bounds(system.machine(), from, target).is_none() {
+        return RunOutcome::InvalidTarget;
+    }
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(output);
+    pass.machine_mut().advance(&mut run, &mut batches);
+    batches.finish();
+    let cut = Time::md(run.stop_at());
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
 }
 
 /// The static `ColecoVision` composition.
@@ -549,7 +591,7 @@ impl Composition for Coleco {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        machine.advance(exec);
+        machine.advance(exec, &mut ());
     }
 }
 

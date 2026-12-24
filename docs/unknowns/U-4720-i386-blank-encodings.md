@@ -19,4 +19,4 @@ No source says what a mode field other than 11 does in `MOV` with special regist
 
 **How it could be settled** — A test program on the console or on another 80386SX, with a published log.
 
-**Current implementation choice** — The behaviour of the 386EX. The mode field is ignored in `MOV` with special registers. An undefined opcode is reported before later bytes are read.
+**Current implementation choice** — The behaviour of the 386EX. The mode field is ignored in `MOV` with special registers. An undefined opcode is reported before later bytes are read. The state load of `0F07h` is not implemented: it reports a missing instruction.

@@ -366,6 +366,27 @@ fn lcd_timing() {
     assert_eq!((lcd.until_blank(), lcd.advance(10_000_000)), (None, 0));
 }
 
+/// The lines that began come out the same for one call and for many.
+#[test]
+fn lcd_lines_begun() {
+    let mut lcd = LcdControl::default();
+    lcd.horizontal = 0x07;
+    lcd.vertical = 0x27;
+    let mut pieces = lcd;
+    let ticks = 640 * 207 * 2 + 300;
+    lcd.advance(ticks);
+    let whole: Vec<_> = lcd.begun(ticks).collect();
+    let expected: Vec<_> = (1..=414).map(|line| (640 * line, line % 207)).collect();
+    assert_eq!(whole, expected);
+    let mut parts = Vec::new();
+    for start in (0..ticks).step_by(20) {
+        pieces.advance(20);
+        parts.extend(pieces.begun(20).map(|(at, line)| (start + at, line)));
+    }
+    assert_eq!(parts, expected);
+    assert_eq!(pieces.begun(0).count(), 0);
+}
+
 /// Quirk 9: 8 KiB pages in four windows.
 #[test]
 fn mmu_windows() {

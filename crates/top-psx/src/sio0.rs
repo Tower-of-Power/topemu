@@ -15,17 +15,15 @@
 //! say; that line can raise an interrupt. Received bytes go to a queue of
 //! eight \[1].
 //!
-//! This module is the register side and the byte-level steps of a
-//! transfer. It has no clock: the board calls [`ControllerPort::start`]
-//! when it is ready to shift, waits eight times
-//! [`ControllerPort::clocks_per_bit`], exchanges the byte with the
-//! attached device and calls [`ControllerPort::finish`]. The devices and
-//! the acknowledge timing are later tickets (U-4550).
+//! The board calls [`ControllerPort::start`] after each register write and
+//! after each byte, passes time with [`ControllerPort::step`], and when that
+//! reports the end of a byte it asks the attached device for its answer and
+//! calls [`ControllerPort::finish`]. The devices drive the acknowledge line
+//! and own its timing (U-4550).
 //!
 //! Evidence label: `doc (psx-spx)` is the community hardware
 //! specification \[1], read in full for this module. Lines marked
-//! `choice` are this module's reading where the document is silent. No
-//! emulator source was consulted.
+//! `choice` are this module's reading where the document is silent.
 //!
 //! # Register / port map
 //!
@@ -100,11 +98,18 @@
 //! 5. **Bit rate.** One bit takes the reload value times the factor, with
 //!    the lowest bit cleared and a minimum of one, in system clocks. The
 //!    usual reload value `0x0088` with factor 1 gives 136 clocks per bit.
+//!    A byte takes eight bits from its start; the bit time is read once, at
+//!    the start (`choice`).
 //! 6. **Interrupt.** Status bit 9 is set while an enabled condition holds
 //!    and stays set until control bit 4 is written. If the condition
 //!    still holds at that moment the bit is set again at once. The
 //!    interrupt controller sees the bit as an edge.
-//! 7. **Settings in use.** Every documented device expects 8-bit
+//! 7. **Bit timer.** A 21-bit timer in the status counts down on every
+//!    clock. It is loaded with half the bit time when the baud rate is
+//!    written and when it reaches zero. A reload value of zero stops it
+//!    (`choice`, U-4551). A byte does not wait for it (`choice`, as in the
+//!    reference emulator \[2]).
+//! 8. **Settings in use.** Every documented device expects 8-bit
 //!    characters, no parity and the clock high when idle.
 //!
 //! # Known unknowns
@@ -120,6 +125,9 @@
 //!    hardware specification. Confidence: high for the register layout;
 //!    medium for the transmit flag sequence, which the document describes
 //!    from observation.
+//! 2. Mednafen `psx`:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/frontio.c:785-828`.
+//!    Read for behaviour.
 
 use top_state::pod_struct;
 
@@ -187,6 +195,10 @@ pub struct ControllerPort {
     mode: u16,
     control: u16,
     baud: u16,
+    /// The bit timer (note 7).
+    timer: u32,
+    /// Clocks until the byte that is shifting has ended.
+    left: u32,
 }
 
 pod_struct!(ControllerPort {
@@ -194,6 +206,7 @@ pod_struct!(ControllerPort {
     4 => transmit_ready: bool, 5 => transmit_idle: bool, 6 => shifting: bool,
     7 => receive: [u8; RECEIVE_SIZE], 8 => receive_count: u8, 9 => acknowledge: bool,
     10 => request: bool, 11 => mode: u16, 12 => control: u16, 13 => baud: u16,
+    14 => timer: u32 => 0 .. 0x20_0000, 15 => left: u32,
 });
 
 impl Default for ControllerPort {
@@ -221,6 +234,8 @@ impl ControllerPort {
             mode: 0,
             control: 0,
             baud: 0,
+            timer: 0,
+            left: 0,
         }
     }
 
@@ -254,8 +269,7 @@ impl ControllerPort {
         self.transmit_idle = false;
     }
 
-    /// A read of the status register. The timer field reads as zero: the
-    /// baud rate timer is not run here (U-4551).
+    /// A read of the status register.
     #[must_use]
     pub fn read_status(&self) -> u32 {
         u32::from(self.transmit_ready)
@@ -263,6 +277,7 @@ impl ControllerPort {
             | (u32::from(self.transmit_idle) << 2)
             | (u32::from(self.acknowledge) << 7)
             | (u32::from(self.request) << 9)
+            | (self.timer << 11)
     }
 
     /// A read of the mode register.
@@ -311,6 +326,7 @@ impl ControllerPort {
     /// A write to the baud rate register.
     pub const fn write_baud(&mut self, value: u16) {
         self.baud = value;
+        self.timer = self.reload();
     }
 
     /// The reload factor the mode register selects.
@@ -321,6 +337,34 @@ impl ControllerPort {
             3 => 64,
             _ => 1,
         }
+    }
+
+    /// The value the bit timer starts from (note 7).
+    const fn reload(&self) -> u32 {
+        (self.baud as u32 * self.factor()) >> 1
+    }
+
+    /// System clocks until the byte that is shifting ends, if there is one.
+    #[must_use]
+    pub const fn wait(&self) -> Option<u32> {
+        if self.shifting { Some(self.left) } else { None }
+    }
+
+    /// Lets time pass. Returns `true` when a byte has ended; the board then
+    /// calls [`ControllerPort::finish`]. A step must not be longer than
+    /// [`ControllerPort::wait`].
+    #[must_use]
+    pub const fn step(&mut self, clocks: u32) -> bool {
+        let reload = self.reload();
+        if clocks < self.timer {
+            self.timer -= clocks;
+        } else if reload > 0 {
+            self.timer = reload - (clocks - self.timer) % reload;
+        } else {
+            self.timer = 0;
+        }
+        self.left = self.left.saturating_sub(clocks);
+        self.shifting && self.left == 0
     }
 
     /// System clocks one bit takes (note 5).
@@ -358,6 +402,7 @@ impl ControllerPort {
         self.transmit_waiting = false;
         self.transmit_latched = false;
         self.shifting = true;
+        self.left = self.clocks_per_bit() * 8;
         self.transmit_ready = true;
         self.update_request();
         Some(self.transmit)

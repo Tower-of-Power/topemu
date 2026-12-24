@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0029 — NES / Famicom family
 
-- Status: Proposed (for `#516`, before `#531` plumbing and core bring-up)
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date: 2026-12-20
-- Deciders: project owner or delegated orchestrator (pending cross-family review)
+- Deciders: project owner or delegated orchestrator (review recorded at the end)
 - Scope: **M-NES** epic (`#353`), covering the NES, Famicom, Dendy, and Famicom Disk System (`HVC-022`) family (`System<Nes>`), shared crate contracts, and implementation gates (`#531` onward). Nintendo Vs. System (`#315`) and PlayChoice-10 (`#316`) are deferred and refused with typed diagnostics.
 - Basis: M-NES plan r2 (D1–D10, review blockers 1–11), [ADR-0002], [ADR-0003], [ADR-0004], [ADR-0005], [ADR-0006], [ADR-0011], [ADR-0013], [ADR-0015] (A-SG compatibility-exception policy), [ADR-0016] (single-domain `Timebase` and `t−1 / t / t+1` witness table), [ADR-0025], [ADR-0027], and [ADR-0028].
 - Stage-1 behavioural specs (hardware authority for the Stage-2 implementation, written under the [clean-room policy]):
@@ -485,6 +485,33 @@ Open unknowns record hardware questions awaiting silicon or logic-analyzer confi
 | `U-1400`–`U-1405` | Shared NMOS 6502 / Ricoh (`top-6502`) | [U-1400], [U-1401], [U-1402], [U-1403], [U-1404], [U-1405] |
 
 ---
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #516, the epic #353 and all 27
+implementation issues are closed. The numbers and names this record
+reserves were compared with `main` at `c7d4a85c1`. The design was not read
+again line by line. The notes say where the text and the code differ
+today; in each of them the code and the lock file are the later word, and
+none changes the decision.
+
+1. The numbers are final: `DomainId::Nes = 12`, `SourceId::NesPpu = 12` and
+   `NesApu = 13` (the text does not name the second), `GuestCpu::Rp2a03 = 8`
+   and `Rp2a07 = 9`.
+2. The chunks `NEXP` and `NFDS` were never created. The state of the
+   expansion sound and of the disk system is saved in `NESC`. `NESK`, the
+   Family BASIC keyboard, exists and is not in the text. The behaviour epoch
+   is 19; `schemas/nes.lock` is the authority for chunk versions.
+3. There is no `top-audio::nes`. The mixer and the resampler are in
+   `top-apu`.
+4. VRC6, Namco 163, MMC5 and disk system sound are in
+   `crates/top-cart/src/nes/`. VRC7 and Sunsoft 5B sound, the processor glue,
+   the console profiles, the controllers, NSF and Game Genie are in
+   `top-nes`.
+5. The performance budget of §10 is not met. It stays open in #1557. The Vs.
+   System (#315) and PlayChoice-10 (#316) stay deferred.
+6. The matrix row for #617 says four matched scenes and §10.1 lists five. The
+   two were not reconciled here.
 
 [ADR-0002]: 0002-timebase-and-scheduling.md
 [ADR-0003]: 0003-state-model.md

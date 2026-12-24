@@ -11,8 +11,7 @@
 //!
 //! `I386_FILTER=<name>` runs only the files that start with this name. The
 //! report has one line for each file, which is one opcode with its prefixes:
-//! passed, failed, and missing: not implemented yet or known not to work. Only
-//! the opcodes and vectors listed here may be missing. With
+//! passed, failed, and skipped: the vectors listed here as known not to work. With
 //! `I386_EVERY=1` it also lists every failure, not only the first.
 //!
 //! # What a vector compares
@@ -40,12 +39,12 @@ use top_i386::regs::{FLAGS_DEFINED, gpr};
 use top_i386::{Bus, Cpu, Event, Port, Purpose, Reply, Seg};
 use top_x86::{AF, CF, OF, PF, SF, ZF};
 
-/// Vectors that their author has withdrawn. They count as not implemented.
+/// Vectors that their author has withdrawn. They count as skipped.
 const REVOKED: [&str; 1] = ["8abbbc61a5866292b0bc816660d7b334bea7962a"];
 
 /// Repeated instructions that overwrite themselves: file and index. The
 /// processor still runs the bytes that it had fetched before, which needs the
-/// prefetch queue (U-4728). They count as not implemented.
+/// prefetch queue (U-4728). They count as skipped.
 const PREFETCHED: [(&str, u32); 4] = [
     ("67A5", 442),
     ("6766A5", 442),
@@ -77,9 +76,6 @@ const UNDEFINED: &[(&str, u32)] = &[
 const MULTIPLY: u32 = SF | ZF | AF | PF;
 const SCAN: u32 = OF | SF | AF | PF | CF;
 const DIVIDE: u32 = OF | SF | ZF | AF | PF | CF;
-
-/// Opcodes that the crate does not execute yet, by file name: `CLTS`, `WAIT`.
-const MISSING: [&str; 2] = ["0F06", "9B"];
 
 const HLT: u8 = 0xf4;
 
@@ -325,8 +321,6 @@ enum Verdict {
     Passed,
     /// Known not to work: [`REVOKED`] and [`PREFETCHED`].
     Skipped,
-    /// The crate reports that it does not execute the instruction.
-    Missing,
     Failed(String),
 }
 
@@ -421,7 +415,7 @@ fn check(board: &mut Board, test: &[u8], undefined: u32) -> Verdict {
         write!(report, " cycles {:x?}, not {recorded:x?};", board.cycles).unwrap();
     }
     if missing {
-        Verdict::Missing
+        Verdict::Failed(format!("{}: not executed", word(test)))
     } else if report.is_empty() {
         Verdict::Passed
     } else {
@@ -470,7 +464,7 @@ fn memory(
     }
 }
 
-/// Passed, failed and missing vectors of a file, and the first failure.
+/// Passed, failed and skipped vectors of a file, and the first failure.
 fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3], String) {
     let opcode = name.trim_start_matches("67").trim_start_matches("66");
     let undefined = UNDEFINED
@@ -488,12 +482,6 @@ fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3
         } else {
             check(board, content, undefined)
         };
-        let verdict = match verdict {
-            Verdict::Missing if !MISSING.contains(&opcode) => {
-                Verdict::Failed(format!("{}: not executed", word(content)))
-            }
-            other => other,
-        };
         match verdict {
             Verdict::Passed => counts[0] += 1,
             Verdict::Failed(text) => {
@@ -505,7 +493,7 @@ fn run(board: &mut Board, name: &str, content: &[u8], every: bool) -> ([usize; 3
                 }
                 counts[1] += 1;
             }
-            Verdict::Skipped | Verdict::Missing => counts[2] += 1,
+            Verdict::Skipped => counts[2] += 1,
         }
     }
     assert_ne!(counts, [0; 3], "{name} has no vectors");
@@ -555,15 +543,15 @@ fn real_mode_vectors() {
     let mut total = [0; 3];
     println!(
         "{:12} {:>7} {:>7} {:>7}",
-        "opcode", "passed", "failed", "missing"
+        "opcode", "passed", "failed", "skipped"
     );
-    for (name, ([passed, failed, missing], example)) in &results {
-        println!("{name:12} {passed:7} {failed:7} {missing:7}  {example}");
-        for (sum, count) in total.iter_mut().zip([passed, failed, missing]) {
+    for (name, ([passed, failed, skipped], example)) in &results {
+        println!("{name:12} {passed:7} {failed:7} {skipped:7}  {example}");
+        for (sum, count) in total.iter_mut().zip([passed, failed, skipped]) {
             *sum += count;
         }
     }
-    let [passed, failed, missing] = total;
-    println!("{:12} {passed:7} {failed:7} {missing:7}", "total");
+    let [passed, failed, skipped] = total;
+    println!("{:12} {passed:7} {failed:7} {skipped:7}", "total");
     assert_eq!(failed, 0, "vectors failed");
 }

@@ -5,17 +5,23 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 
-use top_core::System;
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
+use top_core::{Exec, Rewind, RunOutcome, System};
 use top_state::{
-    Scratch, StateError,
+    Scratch, Slot, StateError,
     file::{self, Directory, LoadReport, MediaPolicy},
 };
+use top_time::Time;
 use top_z80::{Registers, Z80};
 
 use crate::{
-    Cartridge, Coleco, Config, ControllerBay, ControllerPort, LaunchError,
+    Cartridge, Coleco, Config, ControllerBay, ControllerPort, FieldTarget, LaunchError,
     board::{Board, CPU_CONFIG},
-    run::{Wires, owner::KEY},
+    output,
+    run::{self, Wires, owner::KEY},
     state::Parameters,
 };
 
@@ -79,6 +85,30 @@ pub trait ColecoExt {
     /// Refuses a provisional machine.
     fn coleco_turn(&mut self, connector: ControllerPort, forward: bool) -> Result<(), StateError>;
 
+    /// Run to an exclusive target, delivering the picture and the 48 kHz
+    /// sound of the interval.
+    fn run_coleco_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The next field boundary after the published cut, unless it lies
+    /// beyond the last tick this board can represent.
+    fn coleco_field_target(&self) -> Option<FieldTarget>;
+
+    /// Close the raster of a field that has been run to its target. A field
+    /// entered part way, a gap or a short arena marks it incomplete.
+    fn coleco_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -128,6 +158,31 @@ impl ColecoExt for System<Coleco> {
             machine.settle_host(at);
             Ok(())
         })
+    }
+
+    fn run_coleco_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run::run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn coleco_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn coleco_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
     }
 
     fn coleco_file_requirements(
