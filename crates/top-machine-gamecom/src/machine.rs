@@ -12,6 +12,8 @@ use top_gamecom::{
 use top_sm8521::lcd::{COLUMNS, ROWS};
 use top_time::Time;
 
+use crate::state::Parameters;
+
 /// Ticks of the machine in one main-oscillator period.
 pub const TICKS_PER_PERIOD: u64 = 2;
 /// Ticks in one second: twice the main oscillator (U-4420).
@@ -57,15 +59,19 @@ pub trait Sink {
     }
 }
 
+/// A receiver of nothing.
+impl Sink for () {
+    fn column(&mut self, _: u64, _: usize, _: &[u8; ROWS]) {}
+}
+
 /// A Game.com or a Pocket Pro.
-#[derive(Clone, Debug)]
 pub struct Machine {
-    model: Model,
-    board: Board,
+    pub(crate) params: Parameters,
+    pub(crate) board: Board,
     /// Ticks since power-on, at a step boundary.
-    now: u64,
+    pub(crate) now: u64,
     /// The sound level the sink was last given.
-    level: u16,
+    pub(crate) level: u16,
 }
 
 impl Machine {
@@ -75,6 +81,7 @@ impl Machine {
     /// Refuses a firmware image of the wrong length and a cartridge in a
     /// slot that the model does not have.
     pub fn new(model: Model, media: Media) -> Result<Self, LaunchError> {
+        let params = Parameters::new(model, &media);
         let mut board = Board::new(model, media.internal_rom, media.system_rom)
             .map_err(LaunchError::Firmware)?;
         for (slot, cartridge) in (0..).zip(media.cartridges) {
@@ -83,7 +90,7 @@ impl Machine {
             }
         }
         Ok(Self {
-            model,
+            params,
             board,
             now: 0,
             level: 0,
@@ -93,7 +100,7 @@ impl Machine {
     /// The model.
     #[must_use]
     pub const fn model(&self) -> Model {
-        self.model
+        self.params.model()
     }
 
     /// The board, to look at.
@@ -129,14 +136,23 @@ impl Machine {
         sink: &mut (impl Sink + ?Sized),
     ) -> Result<(), Unsupported> {
         while self.now < tick {
-            let left = (tick - self.now).div_ceil(TICKS_PER_PERIOD);
-            self.step(u32::try_from(left).unwrap_or(u32::MAX), sink)?;
+            self.step(self.budget(tick), sink)?;
         }
         Ok(())
     }
 
+    /// Main-oscillator periods from now to a later tick, rounded up.
+    pub(crate) fn budget(&self, tick: u64) -> u32 {
+        let left = (tick - self.now).div_ceil(TICKS_PER_PERIOD);
+        u32::try_from(left).unwrap_or(u32::MAX)
+    }
+
     /// Runs one step of the board and gives what it put out.
-    fn step(&mut self, budget: u32, sink: &mut (impl Sink + ?Sized)) -> Result<(), Unsupported> {
+    pub(crate) fn step(
+        &mut self,
+        budget: u32,
+        sink: &mut (impl Sink + ?Sized),
+    ) -> Result<(), Unsupported> {
         let start = self.now;
         let elapsed = self.board.step(budget)?;
         self.now = start + TICKS_PER_PERIOD * u64::from(elapsed.periods);
@@ -167,7 +183,7 @@ impl Machine {
             }
             let column = line as usize;
             if line < lcd.lines() && column < COLUMNS {
-                sink.column(at, column, &lcd.column(&memory.video, column));
+                sink.column(at, column, &lcd.column(memory.video.bytes(), column));
             }
         }
         Ok(())

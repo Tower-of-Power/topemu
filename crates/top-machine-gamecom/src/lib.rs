@@ -30,11 +30,21 @@
 //! 6. **Unknown instruction.** The console stops at an instruction that no
 //!    source explains and reports it (U-4422).
 //!
+//!    In a kernel run the machine stays at the tick where the instruction
+//!    would start, and the outcome is unknown hardware.
+//! 7. **State.** A cut is exclusive. The instruction that starts before it
+//!    runs to its end, so the machine can be ahead of its cut by less than
+//!    the longest instruction. Unit paths are those of ADR-0052 §3 and the
+//!    layouts are in `schemas/gamecom.lock`. A cartridge is plain ROM and
+//!    the serial connector has nothing on it, so they save nothing.
+//! 8. **Power-on.** All memory starts at zero, so that a run is
+//!    reproducible.
+//!
 //! # Not here yet
 //!
-//! The kernel composition: state adapters and `schemas/gamecom.lock`, the
-//! kernel's picture and sound streams, input events and launch by digest.
-//! This crate's run loop is the reference they are checked against.
+//! Host input at a chosen tick, debugger stops and bus events, 48 kHz
+//! sound, and keeping the extended RAM between sessions. The caller checks
+//! the firmware digests.
 //!
 //! # Known unknowns
 //!
@@ -54,15 +64,24 @@
 extern crate alloc;
 
 mod machine;
-
+mod run;
+#[cfg(test)]
+mod run_tests;
+mod state;
 #[cfg(test)]
 mod tests;
 
 pub use machine::{LaunchError, Machine, Media, Sink, TICKS_PER_PERIOD, TICKS_PER_SECOND};
+pub use run::{Gamecom, GamecomExt, PowerOnError};
+pub use state::{Parameters, Scalars};
 pub use top_gamecom::{
+    MACHINE_TAG,
     board::{FirmwareError, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
     profile::{FIRMWARE, Model},
 };
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
+
+/// First behaviour profile of the console (ADR-0052 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

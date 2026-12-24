@@ -39,7 +39,7 @@ pub trait DmaBus {
 }
 
 /// The registers `0034h..003Dh`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Dma {
     /// DMC: start, directions, transfer mode and overwrite.
     #[id(1)]
@@ -63,6 +63,19 @@ pub struct Dma {
     /// destination page.
     #[id(7)]
     pub pages: u8,
+}
+
+impl Dma {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        source: [0; 2],
+        size: [0; 2],
+        destination: [0; 2],
+        palette: 0,
+        bank: 0,
+        pages: 0,
+    };
 }
 
 /// One end of a copy: where a block lies in a space.

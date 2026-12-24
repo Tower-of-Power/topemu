@@ -142,7 +142,7 @@ fn keys_do_not_share_bits() {
     assert_eq!(all.count_ones(), 12);
     let inputs = Inputs {
         keys: Key::Menu.mask(),
-        ..Inputs::default()
+        ..Inputs::NONE
     };
     assert!(inputs.held(Key::Menu));
     assert!(!inputs.held(Key::Pause));
@@ -153,9 +153,9 @@ fn keys_do_not_share_bits() {
 fn sense_lines() {
     let keys = |held: &[Key]| Inputs {
         keys: held.iter().fold(0, |bits, key| bits | key.mask()),
-        ..Inputs::default()
+        ..Inputs::NONE
     };
-    assert_eq!(sense(0x7fff, Inputs::default()), 0x3ff);
+    assert_eq!(sense(0x7fff, Inputs::NONE), 0x3ff);
     assert_eq!(sense(0x7fff, keys(&[Key::Up, Key::C])), 0x1fe);
     assert_eq!(sense(0x7fff, keys(&[Key::A])), 0x37f);
     // D and power answer only while nothing is selected.
@@ -278,16 +278,16 @@ fn program_reads_the_banked_windows() {
     let cartridge = Cartridge::new(rom.into_boxed_slice()).unwrap();
     assert!(board.set_cartridge(0, Some(cartridge)));
     assert!(!board.set_cartridge(2, None));
-    board.memory.video[0] = 0x99;
+    assert!(board.memory.video.set(0, 0x99));
     steps(&mut board, 2);
-    assert_eq!(board.memory.ram[1], 5);
+    assert_eq!(board.memory.ram.bytes()[1], 5);
     steps(&mut board, 4);
-    assert_eq!(board.memory.ram[1], 0x77);
+    assert_eq!(board.memory.ram.bytes()[1], 0x77);
     // The second slot is empty.
     steps(&mut board, 2);
-    assert_eq!(board.memory.ram[1], 0xff);
+    assert_eq!(board.memory.ram.bytes()[1], 0xff);
     steps(&mut board, 1);
-    assert_eq!(board.memory.ram[1], 0);
+    assert_eq!(board.memory.ram.bytes()[1], 0);
 }
 
 /// The register window moved over `0010h` reaches RAM, not the ports.
@@ -297,7 +297,7 @@ fn registers_do_not_reach_the_register_file() {
     let program = [set(0x1e, 0x10).as_slice(), &[0xc4, 0x12]].concat();
     let mut board = console(&program, &[]);
     steps(&mut board, 2);
-    assert_eq!(board.memory.ram[0x14], 0x12);
+    assert_eq!(board.memory.ram.bytes()[0x14], 0x12);
     assert_eq!(board.memory.registers.read(0x14), 0xff);
 }
 
@@ -340,10 +340,10 @@ fn halt_until_a_timer_interrupt() {
     assert_eq!(board.memory.registers.read(0x12), 0x40);
     steps(&mut board, 1);
     assert_eq!(board.memory.registers.read(0x12), 0);
-    assert_eq!(board.memory.ram[0x91], 0x22);
-    assert_eq!(board.memory.ram[0x90], 0);
+    assert_eq!(board.memory.ram.bytes()[0x91], 0x22);
+    assert_eq!(board.memory.ram.bytes()[0x90], 0);
     steps(&mut board, 2);
-    assert_eq!(board.memory.ram[0x90], 0x11);
+    assert_eq!(board.memory.ram.bytes()[0x90], 0x11);
 }
 
 /// Quirk 9: a copy waits for HALT, and its request wakes the core.
@@ -361,14 +361,14 @@ fn copy_runs_in_halt() {
     .concat();
     let mut board = console(&program, &[]);
     steps(&mut board, 6);
-    assert_eq!(board.memory.video[0], 0);
+    assert_eq!(board.memory.video.bytes()[0], 0);
     assert_eq!(steps(&mut board, 1), 0);
     // Page 1 of 16 KiB is page 2 of 8 KiB.
-    assert_eq!(board.memory.video[0], 2);
+    assert_eq!(board.memory.video.bytes()[0], 2);
     assert_eq!(board.memory.registers.read(0x34), 0x03);
     // PS1 bit 0 is clear, so the core wakes and goes on.
     steps(&mut board, 1);
-    assert_eq!(board.memory.ram[0x90], 0x11);
+    assert_eq!(board.memory.ram.bytes()[0x90], 0x11);
 }
 
 /// U-4422: an instruction without a source stops the console.
@@ -399,7 +399,7 @@ fn stop_changes_the_clock() {
     assert_eq!(steps(&mut board, 2), 2 * slow);
     steps(&mut board, 1);
     assert_eq!(steps(&mut board, 1), slow / 16);
-    assert_eq!(board.memory.ram[0x90], 2);
+    assert_eq!(board.memory.ram.bytes()[0x90], 2);
 }
 
 /// STOP proper: the main oscillator and its timers stand still, the clock
@@ -434,7 +434,7 @@ fn stop_until_the_clock_timer() {
     assert_eq!(board.memory.registers.timers[0], timer);
     assert_eq!(steps(&mut board, 1), 1 << 15);
     steps(&mut board, 1);
-    assert_eq!(board.memory.ram[0x90], 0x11);
+    assert_eq!(board.memory.ram.bytes()[0x90], 0x11);
 }
 
 /// The watchdog overflows after 256 counts and resets the chip, or takes
@@ -456,7 +456,7 @@ fn watchdog_expiry() {
     steps(&mut board, 2);
     board.step(4_000_000).unwrap();
     steps(&mut board, 1);
-    assert_eq!(board.memory.ram[0x91], 0x22);
+    assert_eq!(board.memory.ram.bytes()[0x91], 0x22);
 }
 
 /// A write to MMU0 puts external memory over the internal ROM.
@@ -489,5 +489,5 @@ fn one_lcd_interrupt_per_picture() {
     let picture = steps(&mut board, 3);
     assert!(picture.abs_diff(207 * 640) < 64, "{picture}");
     steps(&mut board, 1);
-    assert_eq!(board.memory.ram[0x90], 0x11);
+    assert_eq!(board.memory.ram.bytes()[0x90], 0x11);
 }

@@ -31,6 +31,7 @@ psg-coverage = ["top-core/psg-coverage"]
 top-core = { path = "../top-core", default-features = false }
 top-machine-a8 = { path = "../top-machine-a8" }
 top-machine-coleco = { path = "../top-machine-coleco" }
+top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 

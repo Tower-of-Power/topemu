@@ -28,7 +28,7 @@ const CENTRE: i32 = 0x100;
 pub const MAX_LEVEL: u16 = 510;
 
 /// One wave channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 struct Wave {
     #[id(1)]
     running: bool,
@@ -42,6 +42,16 @@ struct Wave {
     /// or when the time constant holds the channel.
     #[id(4)]
     wait: u32,
+}
+
+impl Wave {
+    /// The state after a hardware reset.
+    const RESET: Self = Self {
+        running: false,
+        position: 0,
+        sample: 0,
+        wait: 0,
+    };
 }
 
 impl Wave {
@@ -61,7 +71,7 @@ impl Wave {
 }
 
 /// The state of the generator beside its registers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Sound {
     #[id(1)]
     waves: [Wave; 2],
@@ -79,10 +89,29 @@ pub struct Sound {
 }
 
 impl Sound {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        waves: [Wave::RESET; 2],
+        control: 0,
+        levels: [0; 2],
+        direct: 0,
+        output: 0,
+    };
+}
+
+impl Sound {
     /// The output level now, from 0 volts to the reference voltage.
     #[must_use]
     pub const fn output(&self) -> u16 {
         self.output
+    }
+
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.waves.iter().all(|wave| {
+            wave.position < SAMPLES && (-8..8).contains(&wave.sample) && wave.wait < 0x0fff
+        }) && self.levels.iter().all(|&level| level < 32)
+            && self.output == self.mix()
     }
 
     /// The level that the latched registers and the samples give.
@@ -165,7 +194,7 @@ impl Sound {
         for (channel, wave) in self.waves.iter_mut().enumerate() {
             let enable = MASTER | (1 << channel);
             if self.control & enable != enable {
-                *wave = Wave::default();
+                *wave = Wave::RESET;
             } else if !wave.running {
                 wave.running = true;
                 wave.load(channel, cells);

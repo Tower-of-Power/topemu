@@ -38,7 +38,7 @@ pub enum Expiry {
     Interrupt,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Watchdog {
     #[id(1)]
     control: u8,
@@ -56,6 +56,17 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        count: 0,
+        main_phase: 0,
+        sub_phase: 0,
+        expired: false,
+    };
+}
+
+impl Watchdog {
     /// WDTC as it reads.
     #[must_use]
     pub const fn control(&self) -> u8 {
@@ -66,6 +77,13 @@ impl Watchdog {
     #[must_use]
     pub const fn count(&self) -> u8 {
         self.count
+    }
+
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) const fn is_valid(&self) -> bool {
+        self.control & !WATCHDOG_KEPT == 0
+            && self.main_phase < MAIN_WRAP
+            && self.sub_phase < SUB_WRAP
     }
 
     /// Write WDTC.

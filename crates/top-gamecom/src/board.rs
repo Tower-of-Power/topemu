@@ -2,7 +2,7 @@
 //! The core, its peripherals and the memories on one bus (crate header,
 //! memory map and quirks 2, 8 and 9).
 
-use alloc::{boxed::Box, vec};
+use alloc::boxed::Box;
 
 use top_sm85::{Access, Bus, Layout, Sm85, Standby, Step};
 use top_sm8521::{
@@ -11,6 +11,7 @@ use top_sm8521::{
     interrupt::Source,
     watchdog::Expiry,
 };
+use top_state::{MemBlock, MemClass, MemId};
 
 use crate::{
     cartridge::Cartridge,
@@ -30,20 +31,25 @@ const OPEN: u8 = 0;
 /// reference does \[11].
 const TRAP_CYCLES: u32 = 2;
 
-fn zeroed<const N: usize>() -> Box<[u8; N]> {
-    let Ok(array) = vec![0; N].into_boxed_slice().try_into() else {
-        unreachable!("the slice was made with N bytes")
-    };
-    array
+/// The path of the memories in a saved state (ADR-0052 §3).
+const PATH: [u8; 4] = [0; 4];
+
+const fn id(key: u8) -> MemId {
+    MemId { path: PATH, key }
+}
+
+/// Write a byte that the address decoder keeps inside the block.
+fn store(block: &mut MemBlock, index: usize, value: u8) {
+    let written = block.set(index, value);
+    debug_assert!(written);
 }
 
 /// Everything the core reaches through its bus.
-#[derive(Clone, Debug)]
 pub struct Memory {
     pub registers: RegisterFile,
-    pub ram: Box<[u8; INTERNAL_RAM_LEN]>,
-    pub video: Box<[u8; VIDEO_RAM_LEN]>,
-    pub extended: Box<[u8; EXTENDED_RAM_LEN]>,
+    pub ram: MemBlock,
+    pub video: MemBlock,
+    pub extended: MemBlock,
     /// What the host holds now.
     pub inputs: Inputs,
     model: Model,
@@ -53,6 +59,20 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// Visit the three memories in saved order.
+    pub fn blocks(&self, f: &mut impl FnMut(&MemBlock)) {
+        f(&self.ram);
+        f(&self.video);
+        f(&self.extended);
+    }
+
+    /// Visit the three memories in saved order, to restore them.
+    pub fn blocks_mut(&mut self, f: &mut impl FnMut(&mut MemBlock)) {
+        f(&mut self.ram);
+        f(&mut self.video);
+        f(&mut self.extended);
+    }
+
     /// The cartridge that port P3 selects, if a slot is selected and
     /// holds one.
     #[must_use]
@@ -103,7 +123,7 @@ impl Bus for Memory {
             Region::Internal if index < FILE_LEN && access != Access::Register => {
                 self.register(address)
             }
-            Region::Internal if index < INTERNAL_RAM_LEN => self.ram[index],
+            Region::Internal if index < INTERNAL_RAM_LEN => self.ram.bytes()[index],
             // The core cannot read video RAM; one title depends on it [11].
             Region::Internal | Region::VideoRam => OPEN,
             Region::InternalRom | Region::Window(_) => self
@@ -113,7 +133,7 @@ impl Bus for Memory {
                 .map_or(self.internal_rom[index % INTERNAL_ROM_LEN], |external| {
                     self.external(external)
                 }),
-            Region::Extended => self.extended[index % EXTENDED_RAM_LEN],
+            Region::Extended => self.extended.bytes()[index % EXTENDED_RAM_LEN],
         }
     }
 
@@ -123,10 +143,14 @@ impl Bus for Memory {
             Region::Internal if index < FILE_LEN && access != Access::Register => {
                 self.registers.write(address, value);
             }
-            Region::Internal if index < INTERNAL_RAM_LEN => self.ram[index] = value,
+            Region::Internal if index < INTERNAL_RAM_LEN => store(&mut self.ram, index, value),
             Region::Internal | Region::InternalRom | Region::Window(_) => {}
-            Region::VideoRam => self.video[usize::from(address - VIDEO_RAM_START)] = value,
-            Region::Extended => self.extended[index % EXTENDED_RAM_LEN] = value,
+            Region::VideoRam => store(
+                &mut self.video,
+                usize::from(address - VIDEO_RAM_START),
+                value,
+            ),
+            Region::Extended => store(&mut self.extended, index % EXTENDED_RAM_LEN, value),
         }
     }
 }
@@ -136,8 +160,8 @@ impl DmaBus for Memory {
     fn read(&mut self, space: Space, offset: u32) -> u8 {
         let offset = offset as usize;
         match space {
-            Space::VideoRam => self.video[offset % VIDEO_RAM_LEN],
-            Space::ExtendedRam => self.extended[offset % EXTENDED_RAM_LEN],
+            Space::VideoRam => self.video.bytes()[offset % VIDEO_RAM_LEN],
+            Space::ExtendedRam => self.extended.bytes()[offset % EXTENDED_RAM_LEN],
             Space::External => self.external(offset),
         }
     }
@@ -145,8 +169,8 @@ impl DmaBus for Memory {
     fn write(&mut self, space: Space, offset: u32, value: u8) {
         let offset = offset as usize;
         match space {
-            Space::VideoRam => self.video[offset % VIDEO_RAM_LEN] = value,
-            Space::ExtendedRam => self.extended[offset % EXTENDED_RAM_LEN] = value,
+            Space::VideoRam => store(&mut self.video, offset % VIDEO_RAM_LEN, value),
+            Space::ExtendedRam => store(&mut self.extended, offset % EXTENDED_RAM_LEN, value),
             Space::External => {}
         }
     }
@@ -179,7 +203,6 @@ pub enum FirmwareError {
 }
 
 /// The console without its picture and sound output.
-#[derive(Clone, Debug)]
 pub struct Board {
     pub cpu: Sm85,
     pub memory: Memory,
@@ -207,11 +230,12 @@ impl Board {
         Ok(Self {
             cpu: Sm85::new(Layout::SM8500_SERIES),
             memory: Memory {
-                registers: RegisterFile::default(),
-                ram: zeroed(),
-                video: zeroed(),
-                extended: zeroed(),
-                inputs: Inputs::default(),
+                registers: RegisterFile::reset(),
+                ram: MemBlock::new(id(1), MemClass::Volatile, INTERNAL_RAM_LEN),
+                video: MemBlock::new(id(2), MemClass::Volatile, VIDEO_RAM_LEN),
+                // The cell keeps it (quirk 7).
+                extended: MemBlock::new(id(3), MemClass::Durable, EXTENDED_RAM_LEN),
+                inputs: Inputs::NONE,
                 model,
                 internal_rom,
                 system_rom,
@@ -234,7 +258,7 @@ impl Board {
     /// content.
     pub fn reset(&mut self) {
         self.cpu.reset();
-        self.memory.registers = RegisterFile::default();
+        self.memory.registers = RegisterFile::reset();
     }
 
     /// Accept a request, then run one instruction, one block copy, or a

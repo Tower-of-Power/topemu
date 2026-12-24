@@ -27,7 +27,7 @@ pub const fn prescale(control: u8) -> u32 {
 }
 
 /// One of the two 8-bit timers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Timer {
     /// The control register.
     #[id(1)]
@@ -44,6 +44,16 @@ pub struct Timer {
 }
 
 impl Timer {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        limit: 0,
+        count: 0,
+        phase: 0,
+    };
+}
+
+impl Timer {
     /// Write the control register. This restarts the count.
     pub fn write_control(&mut self, value: u8) {
         self.control = value;
@@ -55,6 +65,11 @@ impl Timer {
     pub fn write_limit(&mut self, value: u8) {
         self.limit = value;
         self.count = 0;
+    }
+
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) const fn is_valid(self) -> bool {
+        (self.count as u32) < self.period() && self.phase < prescale(self.control)
     }
 
     /// Counts until the limit from zero. A limit of zero matches on
@@ -99,7 +114,7 @@ const FREE_RUNNING: u32 = 128;
 
 /// The clock timer: a seconds counter from the sub oscillator that
 /// requests an interrupt each second or each minute.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct ClockTimer {
     /// Bits 7..6 of the register: run and unit.
     #[id(1)]
@@ -113,6 +128,28 @@ pub struct ClockTimer {
 }
 
 impl ClockTimer {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        seconds: 0,
+        phase: 0,
+    };
+}
+
+impl ClockTimer {
+    /// Whether a restored state is one the hardware can be in.
+    pub(crate) const fn is_valid(self) -> bool {
+        let limit = if self.control & CLOCK_RUN == 0 {
+            FREE_RUNNING
+        } else {
+            SECOND
+        };
+        self.control & !(CLOCK_RUN | CLOCK_MINUTES) == 0
+            && self.seconds < 60
+            && (self.control & CLOCK_RUN != 0 || self.seconds == 0)
+            && self.phase < limit
+    }
+
     /// The register as it reads: the count is in bits 5..0.
     #[must_use]
     pub const fn read(self) -> u8 {

@@ -50,7 +50,7 @@ pub const STYLUS_DOWN: u8 = 1;
 /// The fields are the project's light-gun pointer (`x`, `y`, `offscreen`,
 /// `buttons`), so that one host mapping can feed light guns, tablets and
 /// this panel (plan, KERNEL-GAP 1). `x` and `y` are picture pixels.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Pointer {
     #[id(1)]
     pub x: u16,
@@ -60,6 +60,16 @@ pub struct Pointer {
     pub offscreen: bool,
     #[id(4)]
     pub buttons: u8,
+}
+
+impl Pointer {
+    /// No stylus on the panel.
+    pub const NONE: Self = Self {
+        x: 0,
+        y: 0,
+        offscreen: false,
+        buttons: 0,
+    };
 }
 
 /// One zone of the touch grid.
@@ -90,13 +100,21 @@ pub const fn zone(pointer: Pointer) -> Option<Zone> {
 }
 
 /// The inputs the host holds for the console.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Inputs {
     /// One bit per [`Key`], set while the key is held.
     #[id(1)]
     pub keys: u16,
     #[id(2)]
     pub pointer: Pointer,
+}
+
+impl Inputs {
+    /// Nothing held and no stylus.
+    pub const NONE: Self = Self {
+        keys: 0,
+        pointer: Pointer::NONE,
+    };
 }
 
 impl Inputs {

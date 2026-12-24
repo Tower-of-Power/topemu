@@ -38,7 +38,8 @@ fn reset_selects_the_slowest_main_clock() {
 /// \[2] p. 19: the selection counts at STOP, with bit 7 set.
 #[test]
 fn clock_changes_at_stop() {
-    let mut clock = ClockControl::default();
+    let mut clock = ClockControl::reset();
+    clock.warm_up = 0;
     clock.register = 0x20;
     assert!(!clock.stop());
     assert_eq!(clock.ticks(), 32);
@@ -110,7 +111,7 @@ fn sources() {
 /// Acceptance needs the request, its enable bit, the level and PS1 I.
 #[test]
 fn acceptance() {
-    let mut control = InterruptControl::default();
+    let mut control = InterruptControl::RESET;
     control.raise(Source::Timer1);
     control.raise(Source::Lcd);
     assert_eq!(control.accepted(0, 1), None);
@@ -135,7 +136,7 @@ fn prescaler_table() {
 /// The timer gives the same result however the time is divided.
 #[test]
 fn timer_is_exact() {
-    let mut whole = Timer::default();
+    let mut whole = Timer::RESET;
     whole.write_limit(5);
     whole.write_control(TIMER_RUN | 1);
     let mut pieces = whole;
@@ -152,7 +153,7 @@ fn timer_is_exact() {
 
 #[test]
 fn stopped_timer_does_nothing() {
-    let mut timer = Timer::default();
+    let mut timer = Timer::RESET;
     timer.write_limit(1);
     assert_eq!((timer.advance(100_000), timer.until_match()), (0, None));
 }
@@ -161,7 +162,7 @@ fn stopped_timer_does_nothing() {
 /// for each time round.
 #[test]
 fn clock_timer() {
-    let mut clock = ClockTimer::default();
+    let mut clock = ClockTimer::RESET;
     // The count is read only.
     clock.write(CLOCK_RUN | 0x3f);
     assert_eq!(clock.read(), CLOCK_RUN);
@@ -183,7 +184,7 @@ fn clock_timer() {
 /// Quirk 17: 256 counts, an overflow of either kind, and the clear bit.
 #[test]
 fn watchdog() {
-    let mut dog = Watchdog::default();
+    let mut dog = Watchdog::RESET;
     assert_eq!(dog.control(), 0x38);
     dog.write_control(WATCHDOG_RUN);
     dog.advance(100 * 8192 + 5, 0);
@@ -214,7 +215,7 @@ fn port_directions() {
     assert_eq!(port::outputs(control), 0xf0);
     assert_eq!(port::level(0b0101_0101, control), 0b0101_1111);
     assert_eq!(port::read(0b0101_0101, control, 0b0011_0110), 0b0101_0110);
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     file.write(0x16, 0x0f);
     assert_eq!((file.read(0x16), file.read_port(2, 0x12)), (0xff, 0x12));
     file.write(0x22, 0xaa);
@@ -237,7 +238,7 @@ fn loop_back(uart: &mut Uart, matches: u32) -> Vec<u32> {
 fn uart_loop_back() {
     let bit = u32::from(MATCHES_PER_BIT);
     for format in 0..8 {
-        let mut uart = Uart::default();
+        let mut uart = Uart::RESET;
         uart.write_control(TRANSMIT | RECEIVE | format);
         for value in [0x00, 0x5a, 0x80, 0xff] {
             uart.write_data(value);
@@ -271,7 +272,7 @@ fn uart_errors() {
     let mut frame = [false; 11];
     frame[1] = true;
     frame[10] = true;
-    let mut uart = Uart::default();
+    let mut uart = Uart::RESET;
     uart.write_control(RECEIVE | ODD);
     bits(&mut uart, &frame);
     assert_eq!(uart.status(), TRANSMIT_EMPTY | RECEIVE_FULL);
@@ -297,7 +298,7 @@ fn uart_errors() {
 /// interrupt.
 #[test]
 fn uart_through_the_registers() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     for (address, value) in [(0x51, 3), (0x50, 0x80), (0x2e, 0x14), (0x2b, 0x55)] {
         file.write(address, value);
     }
@@ -323,23 +324,23 @@ fn lcd_column() {
     let mut ram = video_ram();
     ram[COLUMN_LEN] = 0b00_01_10_11;
     ram[0x2000 + COLUMN_LEN + 39] = 0b11_00_00_01;
-    let mut lcd = LcdControl::default();
+    let mut lcd = LcdControl::RESET;
     lcd.control = DISPLAY_ON | 0x30;
-    assert_eq!(lcd.column(&ram, 0), [0; 160]);
-    assert_eq!(lcd.column(&ram, 1)[..5], [0, 2, 3, 4, 0]);
+    assert_eq!(lcd.column(ram.as_slice(), 0), [0; 160]);
+    assert_eq!(lcd.column(ram.as_slice(), 1)[..5], [0, 2, 3, 4, 0]);
     lcd.control |= NORMALLY_BLACK;
-    assert_eq!(lcd.column(&ram, 1)[..5], [4, 2, 1, 0, 4]);
+    assert_eq!(lcd.column(ram.as_slice(), 1)[..5], [4, 2, 1, 0, 4]);
     lcd.control = DISPLAY_ON | SECOND_PAGE;
-    assert_eq!(lcd.column(&ram, 1)[156..], [4, 0, 0, 1]);
+    assert_eq!(lcd.column(ram.as_slice(), 1)[156..], [4, 0, 0, 1]);
     lcd.control = SECOND_PAGE;
-    assert_eq!(lcd.column(&ram, 1), [4; 160]);
+    assert_eq!(lcd.column(ram.as_slice(), 1), [4; 160]);
 }
 
 /// Quirk 19: the formula of \[2] pp. 37, 38 at the values that software is
 /// known to write \[4], and at the other end of the range.
 #[test]
 fn lcd_timing() {
-    let mut lcd = LcdControl::default();
+    let mut lcd = LcdControl::RESET;
     lcd.horizontal = 0x07;
     lcd.vertical = 0x27;
     assert_eq!(
@@ -369,7 +370,7 @@ fn lcd_timing() {
 /// The lines that began come out the same for one call and for many.
 #[test]
 fn lcd_lines_begun() {
-    let mut lcd = LcdControl::default();
+    let mut lcd = LcdControl::RESET;
     lcd.horizontal = 0x07;
     lcd.vertical = 0x27;
     let mut pieces = lcd;
@@ -481,7 +482,7 @@ fn dma_directions_and_palette() {
         destination: [0, 2],
         // Swap values 1 and 2.
         palette: 0b11_01_10_00,
-        ..Dma::default()
+        ..Dma::RESET
     };
     assert_eq!(dma.run(&mut memory, 40), Some(4));
     assert_eq!(memory.video[80], 0b10_11_00_00);
@@ -500,7 +501,7 @@ fn dma_wraps_inside_the_page() {
         destination: [0, 1],
         palette: PLAIN,
         pages: 1,
-        ..Dma::default()
+        ..Dma::RESET
     };
     dma.run(&mut memory, 40);
     assert_eq!(memory.video[40], 0b00_10_00_00);
@@ -516,7 +517,7 @@ fn dma_extended_ram() {
         source: [0, 2],
         destination: [4, 1],
         palette: PLAIN,
-        ..Dma::default()
+        ..Dma::RESET
     };
     dma.run(&mut memory, 40);
     assert_eq!(memory.video[41], 0b10_00_00_00);
@@ -531,7 +532,7 @@ fn dma_extended_ram() {
 /// that it can.
 #[test]
 fn register_file() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     for register in REGISTERS.iter().chain(&TIMER_REGISTERS) {
         let address = u16::from(register.address);
         assert_eq!(file.read(address), register.reset, "{}", register.name);
@@ -570,7 +571,7 @@ fn register_file() {
 /// Quirk 13: the sub oscillator loses no time when the divider changes.
 #[test]
 fn time_base_is_exact() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     file.write(0x54, CLOCK_RUN);
     file.write(0x11, 0x10);
     let mut total = 0;
@@ -595,7 +596,7 @@ fn time_base_is_exact() {
 /// With the main oscillator stopped, only the clock timer goes on.
 #[test]
 fn sub_oscillator_alone() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     for (address, value) in [
         (0x10, 0xff),
         (0x11, 0xff),
@@ -624,7 +625,7 @@ fn dma_overlap() {
         size: [2, 0],
         destination: [1, 0],
         palette: PLAIN,
-        ..Dma::default()
+        ..Dma::RESET
     };
     dma.run(&mut memory, 40);
     assert_eq!(memory.video[0], 0b01_01_01_01);
@@ -683,7 +684,7 @@ fn dma_page_crossing() {
             destination,
             palette: PLAIN,
             bank: 1,
-            ..Dma::default()
+            ..Dma::RESET
         };
         dma.run(&mut memory, 40);
         assert_eq!(memory.space(to.0)[to.1], 0b10_00_00_00, "{mode:02x}");
@@ -706,7 +707,7 @@ fn changes(file: &mut RegisterFile, ticks: u32, piece: u32) -> Vec<(u32, u16)> {
 /// signed samples, and silence when the channel is switched off.
 #[test]
 fn wave_channels() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     // Samples 1, 2 .. 15, 0 and again; the second channel holds -1.
     for index in 0..16u16 {
         let low = u8::try_from(2 * index + 1).unwrap() & 15;
@@ -746,7 +747,7 @@ fn wave_channels() {
 #[test]
 fn mixer_limits() {
     for (wave, level) in [(0x77, MAX_LEVEL), (0x88, 0)] {
-        let mut file = RegisterFile::default();
+        let mut file = RegisterFile::reset();
         for (address, value) in [(0x60, wave), (0x70, wave), (0x42, 31), (0x44, 31)] {
             file.write(address, value);
         }
@@ -760,7 +761,7 @@ fn mixer_limits() {
 /// and only while the register is heard.
 #[test]
 fn dac_writes() {
-    let mut file = RegisterFile::default();
+    let mut file = RegisterFile::reset();
     let mut heard = Vec::new();
     let mut now = 0;
     for (control, value, ticks) in [

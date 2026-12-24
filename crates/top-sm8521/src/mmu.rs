@@ -11,13 +11,21 @@ pub const PAGE_LEN: usize = 0x2000;
 /// MMU0..MMU4. MMU1..MMU4 give the 8 KiB page of the windows at `2000h`,
 /// `4000h`, `6000h` and `8000h`. A write to MMU0 replaces the internal ROM
 /// at `1000h..1FFFh` with the upper half of its page until the next reset.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Mmu {
     #[id(1)]
     pub registers: [u8; 5],
     /// MMU0 was written: the internal ROM is off.
     #[id(2)]
     pub external_boot: bool,
+}
+
+impl Mmu {
+    /// The state after a hardware reset.
+    pub const RESET: Self = Self {
+        registers: [0; 5],
+        external_boot: false,
+    };
 }
 
 impl Mmu {
