@@ -1,6 +1,6 @@
 # m68000 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 c77af52b9d6b047f
+behaviour_rev 2 dbaa9306a5547d6e
 AbcdPreStep1Idle 2 a2229d5553da4a08
 AbcdPreStep2ReadByte 2 801de563d6d8a22a
 AbcdPreStep3ReadByte 2 81605564ac656c58
@@ -1126,7 +1126,7 @@ UnlkStep2ReadLow 2 ed64543942fcdc6a
 UnlkStep3Fetch 2 011bbddd8d167e7e
 # scc68070 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 3 c9a898b2717a1824
+behaviour_rev 4 eff8e0d491de1650
 ChkShortFrameIr 1 70ad0192fea145e7
 ChkShortFramePcLow 1 e77fd07a20d6c436
 ClrAddressFetch 1 7598d24343c3acc2
@@ -1136,6 +1136,42 @@ DivsWaitIdle 1 dfd726cd6fb8c54c
 DivuShortFrameIr 1 af34e74afec15b8f
 DivuShortFramePcLow 1 113554d278cb397e
 DivuWaitIdle 1 78d8eef20e2db85e
+EntryAddressErrorFormatFrameIr 1 9743de2638121ff0
+EntryAddressErrorInternalAFrameIr 1 7f37e7c8aa95940b
+EntryAddressErrorInternalBFrameIr 1 1e6e52ce1342d087
+EntryAddressErrorInternalCFrameIr 1 e573208660f01c9b
+EntryAddressErrorLatchIdle 1 6ab2b6e86c67b983
+EntryAddressErrorLongFrameAddrHigh 1 79b9c9435d02eaf7
+EntryAddressErrorLongFrameAddrLow 1 0c388fb77905be65
+EntryAddressErrorLongFramePcHigh 1 3c315b17d875e8fc
+EntryAddressErrorLongFramePcLow 1 57c3461352a2b0ac
+EntryAddressErrorLongFrameSr 1 4b8abc9fe0f017bd
+EntryAddressErrorLongFrameSsw 1 07b1c2e998445523
+EntryAddressErrorMaskFrameIr 1 3fcb0298368e8034
+EntryAddressErrorOpcodeFrameIr 1 f301aa6a20523200
+EntryAddressErrorQueueFrameIr 1 e25e20ff65751abe
+EntryAddressErrorReadHighFrameIr 1 0217bd78a9e100b3
+EntryAddressErrorReadLowFrameIr 1 a6f9751bb503a509
+EntryAddressErrorWriteHighFrameIr 1 6e159a483d109379
+EntryAddressErrorWriteLowFrameIr 1 ca9e84fd44afbae9
+EntryBusErrorFormatFrameIr 1 048d089547c717b6
+EntryBusErrorInternalAFrameIr 1 162f6a17c290f319
+EntryBusErrorInternalBFrameIr 1 87cb8a86d9dc5c35
+EntryBusErrorInternalCFrameIr 1 56c79cb0d12352a9
+EntryBusErrorLatchIdle 1 2d2e79b5ee5ff67b
+EntryBusErrorLongFrameAddrHigh 1 9b99f3ea504a4021
+EntryBusErrorLongFrameAddrLow 1 e3076c8a45ec924f
+EntryBusErrorLongFramePcHigh 1 83a5fdaffecaffd2
+EntryBusErrorLongFramePcLow 1 2394d0ba88b3cd0a
+EntryBusErrorLongFrameSr 1 e7afa3b98b81a2db
+EntryBusErrorLongFrameSsw 1 496253b4dfc95b2d
+EntryBusErrorMaskFrameIr 1 d0b2d0744140437a
+EntryBusErrorOpcodeFrameIr 1 01fa0c288d57b856
+EntryBusErrorQueueFrameIr 1 270c29134c9fd09c
+EntryBusErrorReadHighFrameIr 1 eaeb264124ccefc9
+EntryBusErrorReadLowFrameIr 1 ff0adca5347a0f4f
+EntryBusErrorWriteHighFrameIr 1 ddadac399af2e2bf
+EntryBusErrorWriteLowFrameIr 1 79ee49fc77d0e9c7
 EntryChkNegativeShortFrameIr 1 bb0a0b6264df49b2
 EntryChkNegativeShortFramePcLow 1 37e2ea15145393df
 EntryChkUpperShortFrameIr 1 d0d5cb4a1480198b
@@ -1172,10 +1208,15 @@ RteErrorIdle 1 f7be57652d2e4af4
 RteErrorVectorHigh 1 48e3039486c4ca2e
 RteErrorVectorLow 1 e6e480c08b059671
 RteFormatSupervisorReadWord 1 a45f54dde68aae31
+RteLongIdleSelectFormatErrorOrFormatShortLongRerunOrLongReturn 1 4079ca94a5f4c055
 RteRaiseIdle 1 8e16083eff288184
+RteRerunIdleSelectLongRerunLongReturn 1 0b8ddbd072a7b08f
 RteReturnFetch 1 d360ed3b63597d72
+RteReturnLongFetch 1 bc370c7722b67d56
 RteShortFrameIr 1 2f5af44475411916
 RteShortFramePcLow 1 1accbd097c42297b
+RteSkipSupervisorReadWord 1 a4ffb0405de8ec83
+RteSpecialSupervisorReadWord 1 ea0f8b4b61d9db2b
 TrapShortFrameIr 1 e44a3258d14b6526
 TrapShortFramePcLow 1 dcb7b9b9bbd155eb
 TrapvShortFrameIr 1 e63fe75badbc4570

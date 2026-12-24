@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The session with small programs of our own.
+
+use top_core::dc::{ConsoleProfile, ConsoleRegion, ControllerCondition};
+use top_host_api::{DeviceInput, DevicePath};
+use top_state::file::{FillProfile, PowerOn};
+use top_time::civil::CivilTime;
+
+use super::*;
+
+const RETAIN: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+const RED: u32 = 0x00f8_0000;
+const GREEN: u32 = 0x0000_fc00;
+const BORDER: u32 = 0x0012_3456;
+const REGS: u32 = 0xA05F_8000;
+
+/// Two fields of a raster register.
+const fn pair(high: u32, low: u32) -> u32 {
+    (high << 16) | low
+}
+
+/// `FB_R_SIZE`: the modulus, the lines and the words of a line, less one.
+const fn size(modulus: u32, lines: u32, words: u32) -> u32 {
+    (modulus << 20) | (lines << 10) | words
+}
+
+/// Load, control, HBLANK and VBLANK of the sync generator, `VO_STARTX`,
+/// `VO_STARTY`, `VO_CONTROL`, `FB_R_SIZE` and `FB_R_CTRL`.
+type Mode = [u32; 9];
+const VGA: Mode = [
+    0x020C_0359,
+    0x100,
+    pair(126, 837),
+    pair(36, 516),
+    172,
+    pair(40, 40),
+    0x0016_0000,
+    size(1, 479, 319),
+    0x0080_0005,
+];
+const NTSC: Mode = [
+    0x020C_0359,
+    0x150,
+    pair(126, 837),
+    pair(36, 516),
+    164,
+    pair(18, 18),
+    0x0016_0000,
+    size(321, 239, 319),
+    0x0000_0005,
+];
+const PAL: Mode = [
+    0x0270_035F,
+    0x190,
+    pair(141, 843),
+    pair(44, 620),
+    174,
+    pair(45, 45),
+    0x0016_0000,
+    size(321, 239, 319),
+    0x0000_0005,
+];
+const OFFSETS: [u32; 9] = [
+    0x0D8, 0x0D0, 0x0D4, 0x0DC, 0x0EC, 0x0F0, 0x0E8, 0x05C, 0x044,
+];
+
+/// Stores longwords, then sleeps.
+fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
+    const POOL: usize = 0x200;
+    let mut rom = vec![0; 0x20_0000];
+    let mut code = Vec::new();
+    for (n, &(address, value)) in stores.iter().enumerate() {
+        for (register, word) in [(0, value), (1, address)] {
+            let place = POOL + 8 * n + 4 * register;
+            rom[place..place + 4].copy_from_slice(&word.to_le_bytes());
+            let base = ((2 * code.len()) & !3) + 4;
+            let distance = u16::try_from((place - base) / 4).unwrap();
+            code.push(0xD000 | u16::try_from(register).unwrap() << 8 | distance);
+        }
+        code.push(0x2102); // mov.l r0,@r1
+    }
+    code.extend([0x001B, 0xAFFD, 0x0009]); // sleep; bra to it; nop
+    assert!(2 * code.len() <= POOL);
+    for (bytes, word) in rom.chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    rom.into()
+}
+
+/// The first two lines of the frame buffer begin red and green, in this mode.
+fn stripes(mode: Mode) -> Box<[u8]> {
+    let mut stores = vec![
+        (0xA500_0000, 0xF800_F800),
+        (0xA500_0500, 0x07E0_07E0),
+        (REGS + 0x050, 0),
+        (REGS + 0x054, 0x500),
+        (REGS + 0x040, BORDER),
+    ];
+    stores.extend(OFFSETS.map(|offset| REGS + offset).into_iter().zip(mode));
+    program(&stores)
+}
+
+fn setup(profile: ConsoleProfile, boot: Box<[u8]>) -> Setup {
+    Setup {
+        profile,
+        boot,
+        flash: None,
+        date: CivilTime::Y2000,
+        power: PowerOn {
+            seed: 0,
+            profile: FillProfile::Zeros,
+        },
+    }
+}
+
+fn with(profile: ConsoleProfile, mode: Mode) -> DcSession {
+    DcSession::boot(setup(profile, stripes(mode)), NonZeroU64::MIN).unwrap()
+}
+
+fn vga() -> DcSession {
+    let profile = ConsoleProfile {
+        cable: Cable::Vga,
+        ..ConsoleProfile::default()
+    };
+    with(profile, VGA)
+}
+
+struct Heard(u64, usize);
+
+impl top_host_api::AudioSink for Heard {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.0 = batch.first;
+        self.1 += batch.frames.len();
+    }
+}
+
+struct NoEffects;
+
+impl top_host_api::EffectSink for NoEffects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+/// A picture as colours.
+#[derive(Debug, Eq, PartialEq)]
+struct Shown {
+    width: usize,
+    height: usize,
+    words: Vec<u32>,
+}
+
+impl Shown {
+    fn at(&self, x: usize, y: usize) -> u32 {
+        self.words[y * self.width + x]
+    }
+}
+
+fn run(session: &mut DcSession) -> (Shown, Heard) {
+    let mut heard = Heard(0, 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut heard,
+        effects: &mut NoEffects,
+    };
+    let outcome = session.run_frame(RETAIN, &mut out);
+    assert!(matches!(outcome, RunOutcome::FrameDone), "{outcome:?}");
+    let VideoOut::Software(frame) = out.video else {
+        panic!("no picture");
+    };
+    assert_eq!(frame.pitch, frame.width * 4);
+    let words = frame.pixels.chunks_exact(4);
+    let shown = Shown {
+        width: frame.width as usize,
+        height: frame.height as usize,
+        words: words
+            .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+            .collect(),
+    };
+    assert_eq!(shown.words.len(), shown.width * shown.height);
+    (shown, heard)
+}
+
+/// The picture after some fields. The program sets the mode in the first one.
+fn after(session: &mut DcSession, fields: usize) -> Shown {
+    for _ in 1..fields {
+        run(session);
+    }
+    run(session).0
+}
+
+fn event(session: &mut DcSession, kind: HostEventKind) -> Result<(), EventError> {
+    session.push_event(HostEvent { at: None, kind })
+}
+
+fn device(port: u32, input: DeviceInput) -> HostEventKind {
+    HostEventKind::Device {
+        path: DevicePath::port(port),
+        input,
+    }
+}
+
+#[test]
+fn a_vga_field_is_a_frame_with_its_sound() {
+    let mut session = vga();
+    let mut next = 0;
+    for index in 0..4 {
+        let (shown, heard) = run(&mut session);
+        assert_eq!(heard.0, next);
+        next += heard.1 as u64;
+        if index > 1 {
+            // 48,000 frames in a second of 59.94 fields.
+            assert!((800..=802).contains(&heard.1), "{}", heard.1);
+            assert!(session.digests().is_some());
+            assert_eq!((shown.width, shown.height), (640, 480));
+            assert_eq!([0, 1, 2].map(|x| shown.at(x, 0)), [RED, RED, 0]);
+            assert_eq!([0, 1, 2].map(|x| shown.at(x, 1)), [GREEN, GREEN, 0]);
+            assert_eq!(
+                [(0, 2), (639, 0), (639, 479)].map(|(x, y)| shown.at(x, y)),
+                [0; 3]
+            );
+        }
+    }
+    let info = session.av_info();
+    assert_eq!((info.width, info.height), (640, 480));
+    let fps = info.fps.numerator * 1_000 / info.fps.denominator.get();
+    assert_eq!(fps, 59_940);
+}
+
+/// Each field brings half of the lines, and the other half stays.
+#[test]
+fn interlaced_fields_are_woven() {
+    let mut session = with(ConsoleProfile::default(), NTSC);
+    after(&mut session, 3);
+    for _ in 0..3 {
+        let (shown, _) = run(&mut session);
+        assert_eq!((shown.width, shown.height), (640, 480));
+        assert_eq!([0, 1, 2].map(|y| shown.at(0, y)), [RED, GREEN, 0]);
+        assert_eq!(shown.at(2, 0), 0);
+    }
+}
+
+#[test]
+fn a_european_console_shows_more_lines_with_the_border() {
+    let profile = ConsoleProfile::retail(ConsoleRegion::Europe);
+    let mut session = with(profile, PAL);
+    let shown = after(&mut session, 5);
+    assert_eq!((shown.width, shown.height), (640, 576));
+    // The picture begins 23 lines of a field after the window.
+    let rows = [0, 45, 46, 47, 48, 525, 526, 575].map(|y| shown.at(0, y));
+    let expected = [BORDER, BORDER, RED, GREEN, 0, 0, BORDER, BORDER];
+    assert_eq!(rows, expected);
+    let fps = session.av_info().fps;
+    assert_eq!(fps.numerator * 1_000 / fps.denominator.get(), 50_000);
+}
+
+#[test]
+fn wide_pixels_give_a_small_picture() {
+    let mut mode = NTSC;
+    // Not interlaced, 320 pixels of two clocks in a line.
+    mode[0] = pair(262, 857);
+    mode[1] = 0x140;
+    mode[3] = pair(18, 258);
+    mode[6] |= 0x100;
+    mode[7] = size(161, 239, 159);
+    let shown = after(&mut with(ConsoleProfile::default(), mode), 3);
+    assert_eq!((shown.width, shown.height), (320, 240));
+    assert_eq!(
+        [(0, 0), (1, 0), (2, 0)].map(|(x, y)| shown.at(x, y)),
+        [RED, RED, 0]
+    );
+    // 159 + 161 words from a line to the next: 0x500 bytes.
+    assert_eq!([1, 2].map(|y| shown.at(0, y)), [GREEN, 0]);
+}
+
+#[test]
+fn the_controllers_are_declared_devices() {
+    let mut session = vga();
+    assert_eq!(
+        [0, 1, 4].map(|port| session.device(port)),
+        [Some(1), Some(0), None]
+    );
+    assert_eq!(session.controls(DevicePath::port(0)), Some(&CONTROLS));
+    assert_eq!(session.controls(DevicePath::port(1)), None);
+    assert_eq!(session.controls(DevicePath::CONSOLE), None);
+    let mut input = session.device_state(DevicePath::port(0)).unwrap();
+    assert_eq!(input.axes[..4], [128, 128, 0, 0]);
+    input.actions = 1;
+    input.axes[3] = 200;
+    assert_eq!(
+        event(&mut session, device(1, input)),
+        Err(EventError::Unsupported)
+    );
+    session.set_device(1, CONTROLLER).unwrap();
+    assert!(session.set_device(1, 2).is_err());
+    assert!(session.set_device(4, EMPTY).is_err());
+    event(&mut session, device(1, input)).unwrap();
+    let machine = session.system().machine();
+    let condition = machine.controller(1).unwrap();
+    assert_eq!(condition.buttons, !ControllerCondition::A);
+    assert_eq!(condition.triggers, [200, 0]);
+    assert_eq!(machine.controller(0), Some(ControllerCondition::idle()));
+
+    let state = session.save_bytes(StateContext::File).unwrap();
+    session.set_device(1, EMPTY).unwrap();
+    assert_eq!(session.device_state(DevicePath::port(1)), None);
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.device_state(DevicePath::port(1)), Some(input));
+    // A position that the stick does not have.
+    input.axes[0] = 256;
+    assert!(event(&mut session, device(1, input)).is_err());
+}
+
+#[test]
+fn the_switch_keeps_what_the_battery_and_the_flash_hold() {
+    let mut boot = setup(ConsoleProfile::default(), stripes(VGA));
+    let flash: Vec<u8> = (0..0x2_0000_u32).map(|n| n.to_le_bytes()[0]).collect();
+    boot.flash = Some(flash.clone().into());
+    let mut session = DcSession::boot(boot, NonZeroU64::MIN).unwrap();
+    session.set_device(2, CONTROLLER).unwrap();
+    let first = after(&mut session, 2);
+    // A bit more than a second.
+    after(&mut session, 60);
+    let date = session.system().machine().board().clock.date();
+    assert_eq!(date, CivilTime::new(CivilTime::Y2000.seconds() + 1));
+
+    let reset = HostEventKind::Reset(ResetKind::Soft);
+    assert_eq!(event(&mut session, reset), Err(EventError::Unsupported));
+    event(&mut session, HostEventKind::Reset(ResetKind::PowerOn)).unwrap();
+    assert_eq!(session.cut(), Time::dc(0));
+    assert_eq!(session.retained_picture(), None);
+    assert_eq!(session.flash(), flash);
+    assert_eq!(session.system().machine().board().clock.date(), date);
+    assert_eq!(
+        [0, 1, 2].map(|port| session.device(port)),
+        [Some(1), Some(0), Some(1)]
+    );
+    assert_eq!(after(&mut session, 2), first);
+}
+
+#[test]
+fn a_loaded_state_goes_on_as_before() {
+    let mut session = vga();
+    after(&mut session, 2);
+    let state = session.save_bytes(StateContext::File).unwrap();
+    let hash = session.state_hash().unwrap();
+    let picture = run(&mut session).0;
+    let digests = session.digests().unwrap();
+
+    let mut other = vga();
+    other.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(other.retained_picture(), None);
+    assert_eq!(other.state_hash().unwrap(), hash);
+    assert_eq!(run(&mut other).0, picture);
+    assert_eq!(other.digests(), Some(digests));
+
+    assert!(other.load_bytes(StateContext::File, &state[1..]).is_err());
+    let half = &state[..state.len() / 2];
+    assert!(other.load_bytes(StateContext::File, half).is_err());
+    assert_eq!(
+        other.load_bytes(StateContext::Netplay, &state),
+        Err(StateError::Unsupported)
+    );
+    // Another cable is another console.
+    let mut tv = with(ConsoleProfile::default(), VGA);
+    assert_eq!(
+        tv.load_bytes(StateContext::File, &state),
+        Err(StateError::Incompatible)
+    );
+}
+
+#[test]
+fn input_acts_at_the_cut_only() {
+    let mut session = vga();
+    run(&mut session);
+    let input = session.device_state(DevicePath::port(0)).unwrap();
+    let at = |edge| HostEvent {
+        at: Some(Time::dc(edge)),
+        kind: device(0, input),
+    };
+    let cut = session.cut().edge;
+    assert_eq!(session.push_event(at(cut - 1)), Err(EventError::Past));
+    assert_eq!(session.push_event(at(cut + 1)), Err(EventError::Refused));
+    session.push_event(at(cut)).unwrap();
+}
+
+#[test]
+fn a_boot_rom_of_another_size_is_refused() {
+    let boot = setup(ConsoleProfile::default(), vec![0; 16].into());
+    let error = DcSession::boot(boot, NonZeroU64::MIN).err().unwrap();
+    assert!(matches!(error, BootError::Machine(PowerOnError::Build(_))));
+}

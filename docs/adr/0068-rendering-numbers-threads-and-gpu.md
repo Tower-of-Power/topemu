@@ -259,8 +259,11 @@ runtime can all name that crate. It has no host type in it.
 pub trait Workers: Sync {
     /// A hint for how many jobs are worth making. Never part of a result.
     fn width(&self) -> usize;
-    fn run(&self, jobs: &mut [&mut (dyn FnMut() + Send)]);
+    fn run(&self, jobs: &mut [&mut Job<'_>]);
 }
+
+/// One piece of a batch.
+pub type Job<'a> = dyn FnMut() + Send + 'a;
 
 /// In place, in order. The default everywhere.
 pub struct Serial;
@@ -279,6 +282,18 @@ pub struct Serial;
   `&dyn Workers`, of the run call of the families that have jobs, with one
   dynamic call for a batch. This ADR gets a dated line that says so. No other
   rule changes in either case.
+  *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
+  sizes of `top-run` and `top-bench` before and after it (7db6b345d against
+  46135a408) are owed with step 6. They were not a
+  condition of the merge, by decision of the guardian. The source says that no
+  existing family changes: `Exec` has one new default method that no family
+  calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
+  the lint refuses both uses without a row in `render_jobs`. A surprise in the
+  sizes reverts the step that caused it.
+  No family has render jobs yet either. That a family with jobs ships two copies
+  and not three stays **UNVERIFIED** until the first one, the Nintendo 64. Its
+  first pull request with a job carries the symbol sizes that prove it, as a
+  condition of the merge.
 - **W3. What a job may capture.** Shared references to frozen input, and one
   exclusive reference to its own output and scratch. No observer, no sink, no
   machine, no executor, nothing from the host. A job starts no other job.
@@ -601,13 +616,13 @@ Each step is one or more small pull requests and leaves main green.
 | --- | --- | --- |
 | 1 | `top-hostfloat` with the soft fallback, the lint table, the vectors and the pinned digest | §2.4 on both hosts. If it fails, N2 falls and step 4 does not start |
 | 2 | The canary and the refusal in the session, tested with an injected failure | F2 and F3 |
-| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family; the code size of an existing one is equal and no third copy ships. This decides between the two forms of W2 |
+| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family, shown from the source (W2, 2026-12-24). The sizes are measured with step 6, and the copies of a family with jobs with step 8 |
 | 4 | `Real` points at `H32` | the tests of `top-pvr2` pass; the ones that look at NaN payloads, if any, say so |
 | 5 | Dreamcast tiles as jobs over a snapshot, at crate level | §3.5 without a machine. It is the easiest split, so it tests the trait |
 | 5z | The integer fragment rule of the Zeebo, before #3876 | equal coverage before and after; the new values are numbered rules. Independent of steps 1 to 5 |
-| 6 | The pool in `top-runtime`, the two candidates measured, the bench and run-ahead on it | P1 to P3, and what a batch costs |
+| 6 | The pool in `top-runtime`, the two candidates measured, the bench and run-ahead on it | P1 to P3, and what a batch costs. Also the release sizes owed by step 3: equal for every existing family (W2) |
 | 7 | PlayStation: queue, settle points, bands | §3.5 with a machine, a test for each settle point of Q3 |
-| 8 | Nintendo 64: line rules, queue, bands | the same, and the captures of `top-rdp` |
+| 8 | Nintendo 64: line rules, queue, bands | the same, and the captures of `top-rdp`. **Merge condition** of the first pull request with a job: symbol sizes that show two shipped copies of the family and not three (W2) |
 | 9 | Saturn: VDP1 bands, VDP2 lines | the same |
 | 10 | `RenderJob`, the observer hook and the comparison tool of M4, with two software engines | the tool finds a planted difference of one bit |
 | 11 | Dreamcast: overlap (§3.3) | equal bytes with delays in the job and in the processor; the cost of the snapshot |
@@ -618,6 +633,54 @@ Each step is one or more small pull requests and leaves main green.
 Steps 5z, 7, 8 and 9 do not depend on each other. Steps 7 to 9 need step 3. Steps
 12 to 14 need step 10. Step 14 does not start before 12 has run for a stated time
 without a difference; the guardian states it then.
+
+### 7.1 Next step: the plan of step 6
+
+*2026-12-24. Steps 1 to 3 are on main (#3964, #4027, #4111). Step 6 has not
+started: it waits until work on this ADR goes on. The guardian agreed to this
+plan.*
+
+1. **Files.** New in `top-runtime`: `render_pool.rs`, its tests, and an example
+   for the measurement. Edited: `lib.rs`, `Cargo.toml` and the lint rows of the
+   crate. The driver, the session trait, the family table and the bench do not
+   change.
+2. **Interface.** `render_pool() -> &'static dyn Workers`: one pool for the
+   process, created at first use. Its width is the number of host threads less
+   one, and at least 1.
+   **Condition:** only launch code calls `render_pool()`. Sessions, machine
+   crates and everything under `top-core` receive a `&'static dyn Workers` as a
+   parameter. A lint row or a test pins this, so an application can pass another
+   pool to a bench later.
+3. **What a family writes.** Its session takes the executor when it is built and
+   runs `WithWorkers { exec: Play, workers }`. Its launch file passes
+   `render_pool()`. The command line, MCP and libretro pass `Serial` (P4).
+4. **Bench and run-ahead.** Nothing more is handed over. Every seat and every
+   hidden frame reaches the pool through its session (P2, P3).
+5. **Determinism.** `run` returns when every job has ended, so the join is inside
+   the call. The core sees no order, time or thread. The caller merges in band
+   order (W4). Only `width` differs between hosts, and no byte follows it (W5).
+6. **Candidates.** `std::thread::scope` for each batch, and `rayon` (P5). In both
+   the caller takes jobs from the same list as the helpers (P1).
+7. **The risk.** The end of a `rayon` scope should also wait for helpers that have
+   not started. If the workers are busy with another seat, this seat would wait for
+   them, against P1. This is read from its interface and **UNVERIFIED**. The
+   fourth test below decides whether `rayon` is allowed at all. The cost decides
+   only between candidates that pass. `std::thread::scope` starts threads for every
+   batch, which is its cost.
+8. **Tests.**
+   - every job runs once, with 1, 2 and 16 jobs
+   - two callers use the pool at the same time
+   - jobs with delays from a fixed seed give the bytes of `Serial`
+   - a batch ends while the batch of another seat holds every worker
+   - a panic reaches the caller after the other jobs have ended, and the pool
+     still works
+9. **Measurement.** The cost of an empty batch and the smallest job worth
+   splitting (O4), for the candidates that pass, in a release build on a quiet
+   machine.
+10. **The owed sizes** (W2) are built in the same release slot: `top-run` and
+    `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
+    symbol. Neither program calls the pool in step 6. The report starts with the
+    families whose run functions are present in each binary.
 
 ## Consequences
 

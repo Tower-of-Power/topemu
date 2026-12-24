@@ -11,8 +11,9 @@
 //!    processor at the start of the step and the record of the step.
 //! 3. **Derived.** The next wake of the board and the next end of a line are not
 //!    saved. They follow from the devices.
-//! 4. **Media.** The drives of this machine are empty, so a state with a disk in
-//!    the drive is refused.
+//! 4. **Media.** A state with a floppy in the drive needs the same floppy there,
+//!    and one with an empty drive needs an empty one. The rules are in
+//!    [`disk`](crate::disk).
 
 use sha2::{Digest, Sha256};
 use top_core::{Resource, ResourceTable};
@@ -22,7 +23,7 @@ use top_marty::bus::Bus;
 use top_marty::card::CardSlot;
 use top_marty::cd::Cd;
 use top_marty::dma::Dma;
-use top_marty::floppy::{Floppy, Medium as Disk};
+use top_marty::floppy::Floppy;
 use top_marty::fm::{Fm, FmState};
 use top_marty::interrupt::Interrupts;
 use top_marty::keyboard::{Keyboard, KeyboardPort, Registers};
@@ -48,12 +49,14 @@ use top_time::{MartyTimebase, Time};
 
 use crate::BEHAVIOUR_EPOCH;
 use crate::board::Launch;
+use crate::disk::DiskScalars;
 use crate::machine::Machine;
 use crate::step::State as Steps;
-use crate::video::LINES;
+use crate::video::{Given, LINES};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
-const POSITIONAL_REVISION: u16 = 1;
+/// 2: the floppy and the block of its writes.
+const POSITIONAL_REVISION: u16 = 2;
 const WIRING: &[u8] = b"FM Towns Marty; i386SX 16 MHz, 2 MiB main memory, 512 KiB video memory, \
     YM3438, RF5C68, two MB87078, CD, floppy, IC card slot";
 
@@ -107,6 +110,17 @@ impl Parameters {
             power,
             tables,
             fingerprint,
+        }
+    }
+
+    /// A copy that outlives a mutable borrow of the machine.
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            images: self.images.each_ref().map(|image| Medium {
+                hash: image.hash,
+                len: image.len,
+            }),
+            ..*self
         }
     }
 
@@ -171,6 +185,8 @@ struct VideoScalars {
     line: u32,
     #[id(6)]
     clock: u32,
+    #[id(7)]
+    given: Given,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -235,6 +251,8 @@ pub struct Scalars {
     card: CardSlot,
     #[id(22)]
     rtc: Rtc,
+    #[id(23)]
+    disk: DiskScalars,
 }
 
 macro_rules! instances {
@@ -245,7 +263,7 @@ macro_rules! instances {
         $visit!(interrupts, Interrupts, [2, 0, 0, 0], *b"MTIC", 1_u16);
         $visit!(timers, TimerScalars, [3, 0, 0, 0], *b"MTTM", 1_u16);
         $visit!(dma, Dma, [4, 0, 0, 0], *b"MTDM", 1_u16);
-        $visit!(video, VideoScalars, [5, 0, 0, 0], *b"MTVD", 1_u16);
+        $visit!(video, VideoScalars, [5, 0, 0, 0], *b"MTVD", 2_u16);
         $visit!(sprites, Sprites, [5, 1, 0, 0], *b"MTSP", 1_u16);
         $visit!(sound, SoundScalars, [6, 0, 0, 0], *b"MTSN", 1_u16);
         $visit!(opn2, Opn2State, [6, 1, 0, 0], Opn2::CHUNK, Opn2::VERSION);
@@ -266,6 +284,7 @@ macro_rules! instances {
         );
         $visit!(cd, Cd, [7, 0, 0, 0], *b"MTCD", 1_u16);
         $visit!(floppy, Floppy, [8, 0, 0, 0], *b"MTFD", 1_u16);
+        $visit!(disk, DiskScalars, [8, 1, 0, 0], *b"MTDK", 1_u16);
         $visit!(pads, PadScalars, [9, 0, 0, 0], *b"MTPO", 1_u16);
         $visit!(unit1, UnitState, [9, 1, 0, 0], *b"MTPU", 1_u16);
         $visit!(unit2, UnitState, [9, 2, 0, 0], *b"MTPU", 1_u16);
@@ -288,12 +307,13 @@ impl BoardScalars {
 }
 
 impl VideoScalars {
-    fn validate(&self) -> Result<(), StateError> {
+    fn validate(&self, now: u64) -> Result<(), StateError> {
         self.crtc.validate()?;
         self.output.validate()?;
         self.planes.validate()?;
         self.mask.validate()?;
-        require(self.line <= LINES)
+        require(self.line <= LINES && self.crtc.has_clock(self.clock))?;
+        require(self.given.valid(now))
     }
 }
 
@@ -349,6 +369,7 @@ impl Machine {
                 mask: video.mask,
                 line: video.drawn.line,
                 clock: video.drawn.clock,
+                given: video.given,
             },
             sprites: video.sprites,
             sound: SoundScalars {
@@ -361,6 +382,7 @@ impl Machine {
             volume1: volumes[1],
             cd: board.cd,
             floppy: board.floppy,
+            disk: board.disk.scalars(),
             pads: PadScalars {
                 output: board.pads.output(),
             },
@@ -425,8 +447,10 @@ impl Stateful for Machine {
             line: s.video.line,
             clock: s.video.clock,
         };
+        board.video.given = s.video.given;
         board.cd = s.cd;
         board.floppy = s.floppy;
+        board.disk.restore(&s.disk);
         board.pads.restore(s.pads.output);
         board.card = s.card;
         board.rtc = s.rtc;
@@ -449,7 +473,7 @@ impl Stateful for Machine {
         s.timers.channels.validate(now)?;
         s.timers.interval.validate(now)?;
         require(s.dma.valid())?;
-        s.video.validate()?;
+        s.video.validate(now)?;
         s.sprites.validate(now)?;
         Mixer::validate(&[s.volume0, s.volume1], &s.sound.mixer, now)?;
         Fm::validate(&s.opn2, &s.sound.fm, now)?;
@@ -458,6 +482,7 @@ impl Stateful for Machine {
         // The mixer has the levels of every source until now.
         require(s.cd.heard() == now)?;
         s.floppy.validate(now)?;
+        s.disk.validate()?;
         s.unit1.unit(now)?;
         s.unit2.unit(now)?;
         KeyboardPort::from_state(&s.keyboard_port, s.keyboard.as_ref(), now)?;
@@ -471,7 +496,7 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        require(s.floppy.medium() == Disk::None)
+        require(self.board.disk.takes(&s.floppy, &s.disk))
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -479,6 +504,7 @@ impl Stateful for Machine {
         f(self.steps.record());
         f(&self.board.video.vram);
         f(self.board.pcm.wave());
+        f(self.board.disk.place.block());
         let kept = self.board.memory.battery_backed();
         kept.into_iter().for_each(f);
     }
@@ -489,6 +515,7 @@ impl Stateful for Machine {
         f(self.steps.record_mut());
         f(&mut self.board.video.vram);
         f(self.board.pcm.wave_mut());
+        f(self.board.disk.place.block_mut());
         let kept = self.board.memory.battery_backed_mut();
         kept.into_iter().for_each(f);
     }

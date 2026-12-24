@@ -13,6 +13,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Game Gear | [No sweep yet](game-gear.md) |
 | NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 | Super Nintendo / Super Famicom | [No sweep yet](snes.md) |
+| PlayStation | [No sweep yet](playstation.md) |
 | Virtual Boy | [No sweep yet](virtual-boy.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |
 | Atari 5200 | [No sweep yet](atari-5200.md) |
@@ -21,6 +22,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Game Boy Advance | [No sweep yet](gba.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 | Neo Geo (AES / MVS) | [No sweep yet; per-revision qualification](neo-geo.md) |
+| ColecoVision | [No sweep yet](coleco.md) |
 | Mattel Intellivision | [No sweep yet](intellivision.md) |
 | Tiger Game.com | [No sweep yet](gamecom.md) |
 | Magnavox Odyssey (1972) | [Does not apply: no programs](magnavox-odyssey.md) |

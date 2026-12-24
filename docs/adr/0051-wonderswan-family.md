@@ -89,9 +89,11 @@ line, field and rate constants are Neo Geo Pocket values. The WonderSwan's are i
    so it has the standalone chunk `V30M` and its row goes in
    `schemas/shared.lock`, as for the SM85CPU and the V810.
 4. The behaviour epoch starts at 1.
-5. Append one video source, `SourceId::WswanLcd = 35`, with the layout
+5. Append one video source, `SourceId::WswanLcd = 38`, with the layout
    **`Native`**: the 12-bit colour `0x0RGB` in bits 0 to 11, as in the source
-   itself. Sound needs no source id.
+   itself. Sound needs no source id. *Note of 2026-12-24: this record first said
+   35, which the Dreamcast took on main before the WonderSwan's picture did.
+   Nothing was recorded with the old number.*
 6. The state names the model, the boot ROM, or its absence, the cartridge ROM and
    the cartridge board. A load on another one is refused. ROM bytes are launch
    media: a state holds their hash and not their contents.

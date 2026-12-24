@@ -87,17 +87,19 @@ fn every_target_gives_the_same_calls() {
     for first in 101..=190 {
         for second in first..=190 {
             let (mut steps, mut log) = (adder(3, 0), Log::default());
+            let mut from = 0;
             for target in [first, second] {
                 if steps.boundary().is_none_or(|boundary| boundary < target) {
-                    let progress = steps.run(true, 0, target, &mut log).unwrap();
+                    let progress = steps.run(true, from, target, &mut log).unwrap();
                     let before = CALLS.iter().filter(|(_, at)| *at < target).count();
                     assert_eq!(log.0, CALLS[..before], "{first} {second}");
                     assert_eq!(progress == Progress::Open, target < 190);
                 }
+                from = target;
             }
             if steps.boundary().is_none() {
                 // The level is that of the start of the step.
-                let progress = steps.run(false, 0, 1000, &mut log);
+                let progress = steps.run(false, from, 1000, &mut log);
                 assert_eq!(progress, Ok(Progress::Complete(true)));
             }
             assert_eq!(log.0, CALLS);
@@ -131,7 +133,7 @@ fn an_open_step_goes_on_from_its_state() {
     assert!(second.record_mut().write(0, first.record().bytes()));
     assert_eq!(second.state().validate::<Adder>(), Ok(()));
     let done = Ok(Progress::Complete(true));
-    assert_eq!(second.run(false, 0, 190, &mut log), done);
+    assert_eq!(second.run(false, 150, 190, &mut log), done);
     assert_eq!(log.0, CALLS);
     assert_eq!(second.processor().sum, 1 + 2 + 3);
 }
@@ -181,8 +183,8 @@ fn waits_have_a_limit() {
     for wait in [LONGEST_WAIT / 2 + 1, u32::MAX] {
         let mut steps = adder(2, 0);
         // The second run finds it in the record.
-        for _ in 0..2 {
-            let found = steps.run(false, 0, u64::MAX, &mut Slow(wait));
+        for from in [0, u64::MAX] {
+            let found = steps.run(false, from, u64::MAX, &mut Slow(wait));
             assert_eq!(found, Err(Defect::Wait));
         }
     }
@@ -254,6 +256,30 @@ fn a_call_missing_from_the_record_does_not_reach_the_board() {
 }
 
 #[test]
+fn a_recorded_call_that_the_board_has_not_reached_is_a_defect() {
+    // The second call is at 140, without a delay and with a wait of one clock.
+    // Byte 5 of a call is the low one of its delay.
+    for (from, delay, fits) in [
+        (150, 0, true),
+        (141, 0, true),
+        (140, 0, false),
+        (151, 1, true),
+        (150, 1, false),
+        (1000, 2, false),
+    ] {
+        let (mut steps, mut log) = (adder(3, 0), Log::default());
+        steps.run(false, 0, 150, &mut log).unwrap();
+        assert!(steps.record_mut().set(Call::SIZE + 5, delay));
+        let found = steps.run(false, from, 1000, &mut log);
+        assert_eq!(found.is_ok(), fits, "{from} {delay}");
+        if !fits {
+            assert_eq!(found, Err(Defect::Mismatch));
+            assert_eq!(log.0, CALLS[..2]);
+        }
+    }
+}
+
+#[test]
 fn a_call_that_differs_from_its_record_is_a_defect() {
     // Byte 0 is the kind of the first call and byte 1 the clock.
     for byte in [0, 1] {
@@ -261,7 +287,7 @@ fn a_call_that_differs_from_its_record_is_a_defect() {
         steps.run(false, 0, 150, &mut log).unwrap();
         assert!(steps.record_mut().set(byte, 9));
         for _ in 0..2 {
-            let found = steps.run(false, 0, 1000, &mut log);
+            let found = steps.run(false, 150, 1000, &mut log);
             assert_eq!(found, Err(Defect::Mismatch));
             assert_eq!(log.0, CALLS[..2]);
         }
@@ -272,7 +298,7 @@ fn a_call_that_differs_from_its_record_is_a_defect() {
     let mut processor = *steps.processor();
     processor.calls = 1;
     steps.restore(processor, steps.state());
-    assert_eq!(steps.run(false, 0, 1000, &mut log), Err(Defect::Mismatch));
+    assert_eq!(steps.run(false, 150, 1000, &mut log), Err(Defect::Mismatch));
 }
 
 #[test]
@@ -280,8 +306,8 @@ fn a_step_that_is_too_long_does_not_reach_the_board() {
     let (mut steps, mut log) = (adder(4, 0), Log::default());
     assert!(steps.run(false, 0, 1000, &mut log).is_ok());
     let (mut steps, mut log) = (adder(5, 0), Log::default());
-    for _ in 0..2 {
-        assert_eq!(steps.run(false, 0, 1000, &mut log), Err(Defect::TooLong));
+    for from in [0, 1000] {
+        assert_eq!(steps.run(false, from, 1000, &mut log), Err(Defect::TooLong));
         assert_eq!(log.0.len(), 4);
     }
 }

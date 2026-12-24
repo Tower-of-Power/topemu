@@ -111,7 +111,7 @@ fn output_is_the_picture_and_sound_of_the_plain_loop() {
                 let picture = plain.board.picture.bytes().chunks_exact(2);
                 let codes = picture
                     .map(|word| {
-                        PixelCode(0x2300_0000 | u32::from(word[0]) << 8 | u32::from(word[1]))
+                        PixelCode(0x2600_0000 | u32::from(word[0]) << 8 | u32::from(word[1]))
                     })
                     .collect::<Vec<_>>();
                 assert!(sink.fields[fields].codes == codes, "field {fields}");
@@ -218,7 +218,7 @@ fn a_field_end_behind_the_cut_still_stops_the_run() {
 
 #[test]
 fn short_frames_and_a_dark_panel() {
-    let white = PixelCode(0x2300_0FFF);
+    let white = PixelCode(0x2600_0FFF);
     // The darkest shade behind everything, then a frame of 101 lines.
     let dark = [(0x1C, 0xFF), (0x1D, 0xFF), (0x1E, 0xFF), (0x1F, 0xFF)];
     let on = [(0x14, 0x01)];
@@ -232,7 +232,7 @@ fn short_frames_and_a_dark_panel() {
     assert_eq!(field.origins.len(), ROWS);
     assert!(field.origins.is_sorted());
     let (shown, rest) = field.codes.split_at(100 * ROW_DOTS);
-    assert!(shown.iter().all(|&code| code == PixelCode(0x2300_0000)));
+    assert!(shown.iter().all(|&code| code == PixelCode(0x2600_0000)));
     assert!(rest.iter().all(|&code| code == white));
 
     // A panel that is off, and a last line of 255.

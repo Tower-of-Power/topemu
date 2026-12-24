@@ -33,7 +33,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
-    drive::{Drive, Loaded},
+    drive::{Drive, Loaded, Tray},
     sound::Sound,
 };
 
@@ -451,6 +451,17 @@ impl Board {
         })
     }
 
+    /// See [`crate::Machine::power_cycled`].
+    pub(crate) fn power_cycled(&self) -> Result<Self, LaunchError> {
+        let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
+        board.battery = self.battery.power_cycled();
+        board.drive = self.drive.power_cycled();
+        for (new, old) in board.pointers.iter_mut().zip(&self.pointers) {
+            new.connected = old.connected;
+        }
+        Ok(board)
+    }
+
     #[must_use]
     pub const fn config(&self) -> Config {
         self.config
@@ -488,6 +499,18 @@ impl Board {
     }
 
     /// The battery RAM and calendar, to read the battery file.
+    /// The tray, and which disc of the set is in it.
+    #[must_use]
+    pub const fn tray(&self) -> Tray {
+        self.drive.tray
+    }
+
+    /// Discs of the set.
+    #[must_use]
+    pub fn disc_count(&self) -> usize {
+        self.drive.count()
+    }
+
     #[must_use]
     pub const fn battery(&self) -> &M48t08 {
         &self.battery

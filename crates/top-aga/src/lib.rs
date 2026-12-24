@@ -129,6 +129,7 @@ pub mod dma;
 pub mod interrupts;
 pub mod joy;
 pub mod late;
+pub mod light_pen;
 pub mod lisa;
 pub mod planes;
 pub mod regs;

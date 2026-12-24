@@ -29,6 +29,7 @@ use top_time::{CdiStandard, CdiTimebase, ClockDef, DomainId, Ratio, Time, civil:
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
     board::{Board, Config, LaunchError, PointerPort, Sink},
+    drive::Tray,
     run::{CPU, advance, resource_table},
     state::Scalars,
 };
@@ -242,6 +243,21 @@ impl Machine {
         })
     }
 
+    /// The same player with the same discs, switched off and on. The battery
+    /// RAM and its clock go on, the first disc is back in the drive, and the
+    /// pointing devices stay in their sockets.
+    ///
+    /// # Errors
+    ///
+    /// None that [`Self::new`] did not give.
+    pub fn power_cycled(&self) -> Result<Self, LaunchError> {
+        Ok(Self {
+            params: self.params.clone(),
+            cpu: Processor::power_on(processor(self.params.config), REGISTERS, 0),
+            board: self.board.power_cycled()?,
+        })
+    }
+
     #[must_use]
     pub const fn processor(&self) -> &Processor {
         &self.cpu
@@ -344,6 +360,31 @@ pub trait CdiExt {
     where
         X::Obs: Rewind;
 
+    /// Movement since the last call, and the buttons that are down, of the
+    /// pointing device in a socket.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn cdi_move_pointer(
+        &mut self,
+        port: PointerPort,
+        by: [i16; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError>;
+
+    /// Moves the tray or changes the disc in it (note 18 of the crate
+    /// header). Takes any tray that a cut can have. That another disc needs an
+    /// open tray is for the caller to see to.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a disc that is not in the set, and a provisional machine.
+    fn cdi_set_tray(&mut self, tray: Tray) -> Result<(), StateError>;
+
+    /// Index of the next sample of the 48 kHz grid.
+    fn cdi_audio_position(&self) -> u64;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -429,6 +470,32 @@ impl CdiExt for System<Cdi> {
             cut,
             fault,
         })
+    }
+
+    fn cdi_move_pointer(
+        &mut self,
+        port: PointerPort,
+        [dx, dy]: [i16; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.board.move_pointer(port, dx, dy, buttons);
+            Ok(())
+        })
+    }
+
+    fn cdi_set_tray(&mut self, tray: Tray) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            if !tray.is_valid(machine.params.discs) {
+                return Err(StateError::InvalidScalar);
+            }
+            machine.board.drive.tray = tray;
+            Ok(())
+        })
+    }
+
+    fn cdi_audio_position(&self) -> u64 {
+        self.machine().board.sound.state.next
     }
 
     fn cdi_file_requirements(

@@ -3641,6 +3641,9 @@ version = "0.1.0"
 [[package]]
 name = "top-floppy"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gamecom"
@@ -4109,6 +4112,8 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arm",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-dc",
  "top-gdrom",
@@ -4154,6 +4159,7 @@ name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-disc",
  "top-floppy",
@@ -4256,8 +4262,10 @@ dependencies = [
 name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-bus",
  "top-cdblock",
+ "top-core",
  "top-m68000",
  "top-saturn",
  "top-scsp",
@@ -4590,6 +4598,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4937,6 +4946,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
  "sha1",
  "sha2 0.10.9",
  "top-cheats",
@@ -5148,19 +5158,24 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-marty",
  "top-machine-n64",
  "top-machine-odyssey",
  "top-machine-odyssey2",
  "top-machine-pippin",
  "top-machine-psx",
+ "top-machine-saturn",
  "top-machine-tdo",
  "top-machine-vb",
  "top-machine-wswan",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
