@@ -67,7 +67,7 @@ use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Register
 use crate::table::Map;
 
 /// Busy bit of a task state segment, in the access byte.
-const BUSY: u8 = 2;
+pub(super) const BUSY: u8 = 2;
 /// Bits of `CR0` that `LMSW` can set and clear.
 const STATUS_WORD: u32 = CR0_MP | CR0_EM | CR0_TS;
 const CR0_WRITABLE: u32 = CR0_PE | STATUS_WORD | CR0_ET | CR0_PG;
@@ -172,7 +172,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
     }
 
-    fn load_local_table(&mut self, selector: Selector) -> Checked<()> {
+    /// Load `LDTR`.
+    pub(super) fn load_local_table(&mut self, selector: Selector) -> Checked<()> {
         if selector.is_null() {
             let table = &mut self.registers.ldtr;
             table.selector = selector.0;
@@ -201,7 +202,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     /// Entry of the global table. The null selector has none.
-    fn global(&mut self, selector: Selector) -> Checked<Option<(u32, Descriptor)>> {
+    pub(super) fn global(&mut self, selector: Selector) -> Checked<Option<(u32, Descriptor)>> {
         if selector.is_null() || selector.local() {
             return Ok(None);
         }

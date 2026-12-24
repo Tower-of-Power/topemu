@@ -31,7 +31,7 @@
 //!    16-bit stack too. A 16-bit gate pushes the same values in
 //!    16-bit slots, without `VM` (`inferred`, U-4734).
 //!
-//! Task gates belong to the task switch and report [`super::Step::Missing`].
+//! A task gate goes on in `task.rs`.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
@@ -39,14 +39,15 @@
 use top_x86::Width;
 
 use super::far::{Stack, check, enter, width};
+use super::segment::with_external;
+use super::task::{Cause, Switch};
 use super::{Checked, Effect, Execution, Exit, Step};
 use crate::access::{Fault, Port};
 use crate::bus::Bus;
-use crate::census::Feature;
 #[cfg(feature = "census")]
 use crate::census::{Far, Note};
 use crate::decode::Instruction;
-use crate::descriptor::{Descriptor, Kind};
+use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::{Exception, gate_error};
 use crate::regs::{IF, Mode, NT, RF, Registers, Seg, TF, VM, gpr};
 use crate::translate::Tlb;
@@ -67,15 +68,32 @@ pub(crate) struct Call {
     pub instruction: Option<Instruction>,
 }
 
-/// Deliver an event through the interrupt table of protected mode. Any result
-/// but [`Step::Done`] changes no
-/// register but `CR2`, by a page fault.
+impl Call {
+    /// `RF` in the saved flags of an exception that returns to its instruction.
+    fn restart_flag(&self) -> u32 {
+        if self.fault.is_some_and(|fault| fault.exception.restarts()) {
+            RF
+        } else {
+            0
+        }
+    }
+
+    /// Error code for the handler.
+    fn error(&self) -> Option<u16> {
+        let fault = self.fault?;
+        fault.exception.has_error_code().then_some(fault.code)
+    }
+}
+
+/// Deliver an event through the interrupt table of protected mode. A fault
+/// changes no register but `CR2`, unless the effect is
+/// [`Effect::TaskSwitch`]: then it belongs to the new task.
 pub(crate) fn call<B: Bus>(
     registers: &mut Registers,
     tlb: &mut Tlb,
     port: &mut Port<'_, B>,
     call: &Call,
-) -> Step {
+) -> (Step, Effect) {
     let mut execution = Execution {
         registers,
         tlb,
@@ -83,7 +101,7 @@ pub(crate) fn call<B: Bus>(
         instruction: Instruction::NONE,
         effect: Effect::None,
     };
-    match execution.gate(call) {
+    let step = match execution.gate(call) {
         Ok(()) => Step::Done,
         Err(Exit::Fault(fault)) => Step::Fault(fault),
         Err(Exit::Interrupt { vector, next }) => Step::Interrupt {
@@ -93,7 +111,8 @@ pub(crate) fn call<B: Bus>(
             instruction: Instruction::NONE,
         },
         Err(Exit::Missing(feature)) => Step::Missing(feature),
-    }
+    };
+    (step, execution.effect)
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -104,21 +123,12 @@ impl<B: Bus> Execution<'_, '_, B> {
         let (wide, cleared) = match descriptor.kind() {
             Kind::InterruptGate { wide } => (wide, IF | TF | NT),
             Kind::TrapGate { wide } => (wide, TF | NT),
-            _ => return Err(Exit::Missing(Feature::TaskSwitch)),
+            _ => return self.task_gate(call, descriptor.gate().selector),
         };
         let size = width(wide);
         let gate = descriptor.gate();
 
-        let external = |exit| match exit {
-            // The code of a page fault has other bits.
-            Exit::Fault(Fault { exception, code }) if exception != Exception::PageFault => {
-                Exit::Fault(Fault {
-                    exception,
-                    code: code | u16::from(call.external),
-                })
-            }
-            other => other,
-        };
+        let external = |exit| with_external(exit, call.external);
         let refuse = |passed, exception| check(passed, exception, gate.selector).map_err(external);
         let code = self.far_entry(gate.selector).map_err(external)?;
         let target = code.descriptor;
@@ -147,12 +157,6 @@ impl<B: Bus> Execution<'_, '_, B> {
             (None, Stack { segment, pointer })
         };
         let top = stack.pointer;
-        let restart = if call.fault.is_some_and(|fault| fault.exception.restarts()) {
-            RF
-        } else {
-            0
-        };
-        let error = call.fault.filter(|fault| fault.exception.has_error_code());
         // In the order of the pushes.
         let selector = |seg: Seg| u32::from(old.seg[seg as usize].selector);
         let values = [
@@ -162,17 +166,17 @@ impl<B: Bus> Execution<'_, '_, B> {
             selector(Seg::Es),
             selector(Seg::Ss),
             old.gpr[gpr::ESP],
-            old.eflags | restart,
+            old.eflags | call.restart_flag(),
             selector(Seg::Cs),
             call.next,
-            error.map_or(0, |fault| fault.code.into()),
+            call.error().map_or(0, u32::from),
         ];
         let first = match (from_virtual, inner) {
             (true, _) => 0,
             (false, true) => 4,
             (false, false) => 6,
         };
-        let last = if error.is_some() { 10 } else { 9 };
+        let last = if call.error().is_some() { 10 } else { 9 };
         let mut slots = [0; 10];
         for slot in &mut slots[first..last] {
             *slot = stack.push_slot(size)?;
@@ -205,6 +209,18 @@ impl<B: Bus> Execution<'_, '_, B> {
             Note::Far(kind, inner)
         });
         Ok(())
+    }
+
+    /// Enter the task of a gate.
+    fn task_gate(&mut self, call: &Call, selector: Selector) -> Checked<()> {
+        let switch = Switch {
+            cause: Cause::Interrupt,
+            next: call.next,
+            flags: call.restart_flag(),
+            error: call.error(),
+            external: call.external,
+        };
+        self.switch_task(selector, &switch)
     }
 
     /// Checked entry of the interrupt table.

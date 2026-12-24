@@ -7,8 +7,8 @@
 //! the processor around it ([`Cpu`]) with interrupts and exceptions. In
 //! protected mode it loads segments and the system registers, runs far jumps,
 //! calls and returns between privilege levels, enters interrupt and trap gates,
-//! and translates addresses through page tables. It runs virtual 8086 mode and
-//! asks the port permission bitmap. Task switches, debug and test registers and
+//! switches tasks, and translates addresses through page tables. It runs virtual
+//! 8086 mode and asks the port permission bitmap. Debug and test registers and
 //! instruction clocks arrive with the CPU tickets of
 //! `docs/research/marty/plan.md`; until then such an instruction reports
 //! [`Event::Missing`]. The optional `census` feature records processor use
@@ -194,7 +194,8 @@
 //!     available, whereas a backlink return requires busy. Early faults
 //!     are in the old task. Save the outgoing state in its TSS, update
 //!     busy/backlink state, load TR, set CR0.TS and load incoming state
-//!     including CR3 for a 386 TSS. JMP and IRET release the old busy
+//!     including CR3 for a 386 TSS
+//!     with paging on. JMP and IRET release the old busy
 //!     bit; nested entries keep it set. Validate incoming LDTR, then
 //!     CS, SS and data selectors and finally the entry offset in the
 //!     new context. INT/exception delivery and nested IRET do not use
@@ -466,6 +467,7 @@
 //!   page table bits.
 //! - U-4734 covers 16-bit gates out of virtual 8086 mode and the end of the port
 //!   permission bitmap.
+//! - U-4735 covers the edges of a task switch.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result

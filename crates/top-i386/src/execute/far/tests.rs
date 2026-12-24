@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::execute::Step;
 use crate::execute::bench::{Bench, CODE, DATA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, TSS, at};
 
 use crate::regs::{IF, IOPL, Mode, RF};
@@ -328,17 +327,6 @@ fn the_task_must_hold_the_stack_of_the_level() {
     let mut b = inner(false, true, 0, 0);
     b.r.tr.access = 0;
     fails(b, TASK, 0x48);
-}
-
-#[test]
-fn a_task_switch_is_still_missing() {
-    for kind in [0x85, 0x81, 0x89] {
-        let mut b = transfer(true, GATE, 0, CODE_SEGMENT);
-        b.gate(ENTRY, TARGET, 0, kind, 0);
-        let before = b.r;
-        assert_eq!(b.step(), Step::Missing(Feature::TaskSwitch));
-        assert_eq!(b.r, before);
-    }
 }
 
 /// A far return at a level, with a frame of 16-bit slots.
