@@ -214,6 +214,10 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
+# ADR-0071 H8: top-session packs the rewind history with lz4_flex's block
+# functions and asks for no default feature, but the host's 7z reader turns
+# `std` and `frame` (which brings twox-hash) on for the whole build.
+HISTORY_CODEC = {("top-session", "lz4_flex", "0.14.2"), ("top-session", "twox-hash", "2.1.5")}
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
@@ -1195,9 +1199,11 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             # (Eq, Hash and PartialEq implementations with no std requirement).
             libc_no_std = (dep_name == "libc" and packages[dep_id]["version"] == "0.2.191"
                            and features <= {"default", "std", "extra_traits"})
-            if "std" in features and not libc_no_std:
+            history_codec = (name, dep_name, packages[dep_id]["version"]) in HISTORY_CODEC
+            if "std" in features and not (libc_no_std or history_codec):
                 errors.append(f"'{name}' resolves '{dep_name}' with the std feature")
-            if dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST:
+            if (dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST
+                    and not history_codec):
                 errors.append(f"'{name}' may not resolve external dependency '{dep_name}'")
             # A proc-macro and a build script run on the build host. What
             # they depend on does not link into the pure crate.

@@ -4941,6 +4941,7 @@ dependencies = [
 name = "top-session"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
  "sha1",
  "sha2 0.10.9",
  "top-cheats",

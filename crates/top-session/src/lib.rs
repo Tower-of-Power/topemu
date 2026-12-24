@@ -120,6 +120,7 @@ pub mod psx;
 pub use psx::PsxSession;
 pub mod vb;
 pub use vb::VbSession;
+mod history;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
