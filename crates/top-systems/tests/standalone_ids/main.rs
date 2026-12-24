@@ -6,3 +6,4 @@ mod a8;
 mod common;
 mod odyssey2;
 mod tdo;
+mod vb;
