@@ -3,8 +3,8 @@
 //!
 //! Used in: FM Towns Marty, Marty 2, Car Marty.
 //!
-//! **State.** The crate holds the clock grid, the memory and I/O decoders and
-//! the firmware layout. The devices arrive with the tickets of
+//! **State.** The crate holds the clock grid, the memories with their map, the
+//! I/O decoder and the firmware layout. The devices arrive with the tickets of
 //! `docs/research/marty/plan.md`.
 //!
 //! # Overview
@@ -22,6 +22,7 @@
 //! |---|---|
 //! | [`clock`] | tick grid, periods, exact divider |
 //! | [`map`] | physical memory map and its switches |
+//! | [`memory`] | memories, firmware windows, protections, bus cycles |
 //! | [`port`] | owner of each I/O port |
 //! | [`firmware`] | parts, packagings, digests |
 //!
@@ -59,6 +60,20 @@
 //! 9. **FM-R registers** answer at `CFF80h` in memory and at ports `FF80h` and
 //!    up. `consensus` \[3]\[4].
 //!
+//! 10. **Interrupt vector protection.** While port `0020h` bit 7 is set, the
+//!     bytes `08h`-`0Bh` ignore processor and DMA writes. The other byte of a
+//!     word or doubleword that crosses their edge is written.
+//!     `single-source (FMT)`.
+//! 11. **Text window.** `C8000h`-`CAFFFh` is the start of the sprite memory.
+//!     With `CFF99h` bit 0 set, `CA000h` shows the 8x8 font (`3D000h` in the
+//!     font ROM), `CB000h` the 8x16 font (`3D800h`), and `C9000h`-`C9FFFh`
+//!     reads as ones; writes still reach the sprite memory and set the flag of
+//!     port `05C8h`. `single-source (Geartowns)`.
+//! 12. **Wave memory lane.** The window at `F80000h` is on the low byte lane:
+//!     a word cycle moves the even byte only. `single-source (FMT)`. The high
+//!     byte of a word read is `00h`, `single-source (Geartowns)`; the test
+//!     also accepts `88h`.
+//!
 //! # Known unknowns
 //!
 //! - U-4711: memory expansion.
@@ -72,10 +87,13 @@
 //!
 //! 1. Project research, `docs/research/marty/README.md`.
 //! 2. `fmtowns-tests`, commit `248c37a0`: `disc1-cpu-board/t12_memory.c`,
+//!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
+//!    `disc5-pass-fail/c313_irq.c`,
 //!    `disc2-video/t21_sync.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`.
+//!    `system/io.cpp`, the text window of `video.cpp`, the wave window of
+//!    `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
@@ -93,7 +111,10 @@
     reason = "address and register fields are fixed bit patterns"
 )]
 
+extern crate alloc;
+
 pub mod clock;
 pub mod firmware;
 pub mod map;
+pub mod memory;
 pub mod port;
