@@ -19,7 +19,7 @@
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
 //! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
 //! modules in it, the interrupt controller ([`intc`]) and the timers
-//! ([`tmu`]) work. The next steps are listed at the end of this header.
+//! ([`tmu`]) work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -209,6 +209,7 @@
 pub mod bus;
 pub mod cpu;
 pub mod decode;
+pub mod disasm;
 pub mod exception;
 pub mod fpu;
 pub mod intc;
@@ -221,6 +222,7 @@ pub mod tmu;
 pub use bus::{Bus, CacheOp, Fault};
 pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
+pub use disasm::{Disassembly, FpuMode};
 pub use exception::{Exception, Interrupt, Vector};
 pub use intc::Intc;
 pub use regs::Registers;
