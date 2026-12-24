@@ -306,6 +306,10 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
             | Form::TestImm8
             | Form::TestImmZ
     );
+    // An opcode that no field makes lockable is refused before its `ModRM`.
+    if prefixes.lock && !(0..8).any(|field| lockable(map, opcode, field)) {
+        return Err(Stop::Undefined);
+    }
     let modrm_byte = if has_modrm {
         Some(reader.byte()?)
     } else {
@@ -481,7 +485,8 @@ mod tests {
             &[0xf0, 0x0f, 0xa3, 0x08],
             // The field is enough: the address bytes are missing.
             &[0xc7, 0x8e],
-            &[0xf0, 0x8b, 0x86],
+            &[0xf0, 0x81, 0xbe],
+            &[0xf0, 0x8b],
         ] {
             assert_eq!(run(bytes, false), Err(Stop::Undefined));
         }
