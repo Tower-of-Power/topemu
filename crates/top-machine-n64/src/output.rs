@@ -3,7 +3,8 @@
 
 #![allow(
     clippy::cast_possible_truncation,
-    reason = "an average of 16-bit values has 16 bits"
+    clippy::cast_possible_wrap,
+    reason = "an average of 16-bit values has 16 bits, and a sample is short"
 )]
 
 use alloc::vec::Vec;
@@ -153,14 +154,14 @@ impl Converter {
         while self.time < tick {
             let end = (self.time / period + 1) * period;
             let until = end.min(tick);
-            let ticks = (until - self.time).cast_signed();
+            let ticks = (until - self.time) as i64;
             for (area, side) in self.area.iter_mut().zip(sides(self.held)) {
                 *area += i64::from(side) * ticks;
             }
             self.time = until;
             if until == end {
                 let area = core::mem::take(&mut self.area);
-                let frame = area.map(|area| (area / period.cast_signed()) as i16);
+                let frame = area.map(|area| (area / period as i64) as i16);
                 picture.sound(end / period - 1, frame);
             }
         }
@@ -172,7 +173,7 @@ impl Converter {
     }
 
     pub(crate) fn is_valid(&self, time: N64Timebase) -> bool {
-        let open = (self.time % time.host_sample()).cast_signed();
+        let open = (self.time % time.host_sample()) as i64;
         self.area
             .iter()
             .all(|area| (-0x8000 * open..=0x7fff * open).contains(area))

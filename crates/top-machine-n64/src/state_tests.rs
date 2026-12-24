@@ -89,13 +89,14 @@ fn the_launch_is_part_of_the_identity() {
 
 #[test]
 fn what_does_not_start() {
+    use crate::LaunchError::{Boot, CartridgeSize};
+    use top_n64::boot::Refusal;
+
     let refusal = |change: fn(&mut Launch)| {
         let mut launch = launch();
         change(&mut launch);
         Machine::new(launch).err()
     };
-    use crate::LaunchError::{Boot, CartridgeSize};
-    use top_n64::boot::Refusal;
     assert_eq!(refusal(|_| {}), None);
     assert_eq!(
         refusal(|launch| launch.chip = None),

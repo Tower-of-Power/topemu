@@ -237,7 +237,7 @@ impl Machine {
         let port = Plugs::port(path)?;
         let controller = self.plugs.controllers[port].as_mut().ok_or(PathError)?;
         controller.buttons = buttons;
-        [controller.stick_x, controller.stick_y] = stick.map(i8::cast_unsigned);
+        [controller.stick_x, controller.stick_y] = stick.map(|axis| axis.to_ne_bytes()[0]);
         Ok(())
     }
 

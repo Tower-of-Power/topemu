@@ -81,7 +81,7 @@ impl Program {
         image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
         image[BOOT_CODE_OFFSET..][..code.len()].copy_from_slice(&code);
         for (at, byte) in image[0x1000..].iter_mut().enumerate() {
-            *byte = (at * 7 >> 2).to_le_bytes()[0];
+            *byte = ((at * 7) >> 2).to_le_bytes()[0];
         }
         image
     }
@@ -164,7 +164,7 @@ pub(crate) fn busy() -> Program {
     let list = [
         0x2d00_0000,
         320 << 14 | 240 << 2,
-        0x3f18_0000 | 319,
+        0x3f18_0000 | 0x13f,
         FRAME_BUFFER,
         0x2f30_0000,
         0,

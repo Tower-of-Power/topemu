@@ -210,10 +210,10 @@ fn a_console_without_a_picture_has_fields() {
     let mut program = Program::default();
     program.idle();
     let mut system = system(&program);
-    run_field(&mut system, 263, FIELD.cast_unsigned());
+    run_field(&mut system, 263, FIELD.unsigned_abs());
     let count = |system: &System<N64>| system.machine().cpu().cp0.count;
     let before = count(&system);
-    run_field(&mut system, 263, FIELD.cast_unsigned());
+    run_field(&mut system, 263, FIELD.unsigned_abs());
     // The register counts every 5,712 ticks, and a division has 69 clocks.
     let counted = i64::from(count(&system).wrapping_sub(before));
     assert!((counted - FIELD / 5_712).abs() < 70, "{counted}");
@@ -245,7 +245,7 @@ fn a_stopped_processor_keeps_the_picture() {
     };
     assert_eq!(stop.address, 0x0490_0000);
     run_to(&mut system, end.edge);
-    run_field(&mut system, 263, FIELD.cast_unsigned());
+    run_field(&mut system, 263, FIELD.unsigned_abs());
 }
 
 #[test]

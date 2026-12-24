@@ -50,11 +50,11 @@ pub(crate) struct PakState {
 }
 
 impl PakState {
-    pub(crate) const fn is_valid(&self) -> bool {
+    pub(crate) const fn is_valid(self) -> bool {
         self.kind <= kind::RUMBLE
     }
 
-    pub(crate) const fn motor(&self) -> bool {
+    pub(crate) const fn motor(self) -> bool {
         self.kind == kind::RUMBLE && self.rumble.motor
     }
 }

@@ -510,7 +510,7 @@ impl Stateful for Machine {
             && s.audio.converter.is_valid(params.time())
             && [s.pak_one, s.pak_two, s.pak_three, s.pak_four]
                 .iter()
-                .all(PakState::is_valid)
+                .all(|pak| pak.is_valid())
         {
             Ok(())
         } else {
