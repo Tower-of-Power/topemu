@@ -115,6 +115,8 @@ const MINUTE: u8 = 0x08;
 const FREQUENCY: u8 = 0x02;
 const WRITABLE: u8 = HOUR_24 | ALARM | MINUTE | FREQUENCY;
 
+const TICK_RATE_LIMIT: u64 = 1 << 32;
+
 const COMMAND: u8 = 0;
 const READ: u8 = 1;
 const WRITE: u8 = 2;
@@ -145,10 +147,10 @@ enum Interrupt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct S3511a {
     #[id(1)]
-    #[range(1..(u32::MAX as u64 + 1))]
+    #[range(1..TICK_RATE_LIMIT)]
     ticks_per_second: u64,
     #[id(2)]
-    #[range(0..(u32::MAX as u64 + 1))]
+    #[range(0..TICK_RATE_LIMIT)]
     phase: u64,
     #[id(3)]
     calendar: Calendar,
@@ -157,19 +159,23 @@ pub struct S3511a {
     #[id(5)]
     int_register: u16,
     #[id(6)]
-    test: bool,
+    supply: VoltageDetector,
     #[id(7)]
-    voltage_low: bool,
-    #[id(8)]
-    sampling: bool,
-    #[id(9)]
     irq_latch: bool,
-    #[id(10)]
+    #[id(8)]
     minute_carry: bool,
-    #[id(11)]
+    #[id(9)]
     steady_low: bool,
-    #[id(12)]
+    #[id(10)]
     serial: Serial,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct VoltageDetector {
+    #[id(1)]
+    below_threshold: bool,
+    #[id(2)]
+    sampling: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -218,9 +224,10 @@ impl S3511a {
             calendar: Calendar::RESET,
             status: POWER | FREQUENCY,
             int_register: 0x8000,
-            test: false,
-            voltage_low: false,
-            sampling: false,
+            supply: VoltageDetector {
+                below_threshold: false,
+                sampling: false,
+            },
             irq_latch: false,
             minute_carry: false,
             steady_low: false,
@@ -231,7 +238,7 @@ impl S3511a {
     /// Set whether the supply is below the voltage detector's threshold.
     /// Detection occurs during subsequent advancement of emulated time.
     pub const fn set_voltage_low(&mut self, below_threshold: bool) {
-        self.voltage_low = below_threshold;
+        self.supply.below_threshold = below_threshold;
     }
 
     /// Advance the oscillator and calendar by ticks on the owner's grid.
@@ -245,9 +252,9 @@ impl S3511a {
     }
 
     fn second_carry(&mut self) {
-        if self.sampling {
-            self.status = (self.status & !POWER) | (u8::from(self.voltage_low) << 7);
-            self.sampling = !self.voltage_low;
+        if self.supply.sampling {
+            self.status = (self.status & !POWER) | (u8::from(self.supply.below_threshold) << 7);
+            self.supply.sampling = !self.supply.below_threshold;
         }
         self.minute_carry = self.calendar.tick();
         if self.calendar.second == 0x30 {
@@ -401,7 +408,7 @@ impl S3511a {
             (3, _) => 24,
             (4, false) => 16,
             (6 | 7, false) => {
-                self.test = command == 0x6c;
+                self.calendar.test = command == 0x6c;
                 return;
             }
             _ => return,
@@ -417,10 +424,10 @@ impl S3511a {
         match self.serial.command {
             0x63 => {
                 self.serial.data[0] = self.status;
-                self.sampling = true;
+                self.supply.sampling = true;
             }
             0x65 | 0x67 => {
-                self.serial.data = self.calendar.bytes(self.is_24_hour(), self.test);
+                self.serial.data = self.calendar.bytes(self.is_24_hour());
                 if self.serial.command == 0x67 {
                     self.serial.data.copy_within(4..7, 0);
                 }
@@ -454,8 +461,7 @@ impl S3511a {
         self.calendar = Calendar::RESET;
         self.status = 0;
         self.int_register = 0;
-        self.test = false;
-        self.sampling = true;
+        self.supply.sampling = true;
         self.irq_latch = false;
         self.minute_carry = false;
         self.steady_low = false;

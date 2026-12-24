@@ -25,6 +25,8 @@ pub(super) struct Calendar {
     #[id(7)]
     #[range(0..128)]
     pub(super) second: u8,
+    #[id(8)]
+    pub(super) test: bool,
 }
 
 impl Calendar {
@@ -36,6 +38,7 @@ impl Calendar {
         hour: 0,
         minute: 0,
         second: 0,
+        test: false,
     };
 
     const fn days_in_month(self) -> u8 {
@@ -108,7 +111,7 @@ impl Calendar {
         bcd(self.minute)
     }
 
-    pub(super) const fn bytes(self, hour_24: bool, test: bool) -> [u8; 7] {
+    pub(super) const fn bytes(self, hour_24: bool) -> [u8; 7] {
         [
             bcd(self.year),
             bcd(self.month),
@@ -116,7 +119,7 @@ impl Calendar {
             self.weekday,
             self.hour_byte(hour_24),
             self.minute_byte(),
-            self.second | if test { 0x80 } else { 0 },
+            self.second | if self.test { 0x80 } else { 0 },
         ]
     }
 }
