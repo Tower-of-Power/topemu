@@ -392,11 +392,12 @@ fn settings_pages_are_built_only_for_an_open_window() {
         assert_eq!(app.settings_page_builds.get(), 0);
         assert_eq!(frame.repaint_after, Duration::ZERO);
         app.config.settings.vsync = vsync;
-        assert!(dialog(&pass(&mut app, Vec::new()).0));
+        // egui measures a new window on this pass and shows it on the next.
+        pass(&mut app, Vec::new());
         assert_eq!(app.settings_page_builds.get(), 1);
         assert_eq!(app.settings_pages().video.vsync, vsync);
         app.settings_page_builds.set(0);
-        pass(&mut app, Vec::new());
+        assert!(dialog(&pass(&mut app, Vec::new()).0));
         assert_eq!(app.settings_page_builds.get(), 1, "rows stay live");
 
         pass(&mut app, escape());
