@@ -83,7 +83,8 @@ fn spin_up(machine: &mut Machine) {
     disc.drive
         .run(2 * top_scsi_cdrom::CLOCK_HZ, inside)
         .unwrap();
-    disc.plan();
+    // The controller sees the lines of the drive.
+    disc.run(disc.at).unwrap();
 }
 
 fn read(machine: &mut Machine, register: Register) -> u8 {
@@ -135,6 +136,7 @@ fn start_with(discs: DiscSet) -> Machine {
 
 /// Runs until the controller reports, and takes the report. With `cuts`,
 /// every device comes to the present moment after each part, as at a cut.
+#[track_caller]
 fn wait(machine: &mut Machine, cuts: bool) -> u8 {
     let end = machine.clock() + 1_000_000;
     loop {
@@ -147,13 +149,19 @@ fn wait(machine: &mut Machine, cuts: bool) -> u8 {
             let now = machine.now().edge;
             machine.settle(now).unwrap();
         }
-        assert!(machine.clock() < end, "the controller does not report");
+        assert!(
+            machine.clock() < end,
+            "no report: {:?}, {:?}",
+            machine.board.disc.mesh,
+            machine.board.disc.drive.view()
+        );
     }
     let report = read(machine, Register::Interrupt);
     write(machine, Register::Interrupt, report);
     report
 }
 
+#[track_caller]
 fn step(machine: &mut Machine, sequence: u8, cuts: bool) {
     write(machine, Register::Sequence, sequence);
     assert_eq!(wait(machine, cuts), interrupt::DONE, "{sequence:#04x}");
@@ -175,6 +183,7 @@ fn output(machine: &mut Machine, sequence: u8, bytes: &[u8], cuts: bool) {
 }
 
 /// Selects the drive and sends a command.
+#[track_caller]
 fn command(machine: &mut Machine, block: &[u8], cuts: bool) {
     step(machine, 1, cuts);
     write(machine, Register::Destination, NUMBER);
@@ -184,6 +193,7 @@ fn command(machine: &mut Machine, block: &[u8], cuts: bool) {
 }
 
 /// Takes the status, and lets the bus go after the last message.
+#[track_caller]
 fn finish(machine: &mut Machine, cuts: bool) -> u8 {
     count(machine, 1);
     step(machine, 4, cuts);
@@ -193,6 +203,7 @@ fn finish(machine: &mut Machine, cuts: bool) -> u8 {
 }
 
 /// Takes the last message and lets the bus go.
+#[track_caller]
 fn leave(machine: &mut Machine, cuts: bool) {
     count(machine, 1);
     step(machine, 8, cuts);
@@ -213,6 +224,7 @@ fn sense(machine: &mut Machine) -> [u8; 3] {
 
 /// A command without data. Returns its status, with the sense data if there
 /// are any.
+#[track_caller]
 fn plain(machine: &mut Machine, block: [u8; 6]) -> Result<(), [u8; 3]> {
     command(machine, &block, false);
     if finish(machine, false) == GOOD {
@@ -223,6 +235,7 @@ fn plain(machine: &mut Machine, block: [u8; 6]) -> Result<(), [u8; 3]> {
 }
 
 /// Brings the head to a sector and reads it through channel 10.
+#[track_caller]
 fn read_sector(machine: &mut Machine, sector: u8, cuts: bool) {
     command(machine, &seek(sector), cuts);
     // The wait for the status hands over the last byte of the command. The
@@ -349,6 +362,23 @@ fn the_user_changes_the_disc() {
     machine.reset();
     assert_eq!(machine.board.disc.tray(), tray);
     assert_eq!(tray.disc(), Some(1));
+}
+
+#[test]
+fn the_tray_opens_during_a_read() {
+    let mut machine = start_with(set(vec![disc(0x40)]));
+    assert_eq!(plain(&mut machine, TEST_UNIT_READY), Err([6, 0x29, 0]));
+    command(&mut machine, &read_one(3), false);
+    count(&mut machine, 16);
+    write(&mut machine, Register::Sequence, 6);
+    machine.run(20_000).unwrap();
+    assert!(!machine.board.disc.mesh.interrupt());
+    assert_eq!(machine.board.move_tray(LidAction::Open), Ok(()));
+    // The drive goes on to its status, which is another phase.
+    let report = interrupt::DONE | interrupt::EXCEPTION;
+    assert_eq!(wait(&mut machine, false), report);
+    assert_eq!(finish(&mut machine, false), CHECK);
+    assert_eq!(sense(&mut machine), [6, 0x28, 0]);
 }
 
 #[test]

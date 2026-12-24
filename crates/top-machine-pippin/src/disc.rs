@@ -176,6 +176,8 @@ impl Disc {
             return Err(TrayError::Locked);
         }
         self.apply(action).map_err(TrayError::Disc)?;
+        // The controller sees that the drive has ended a read.
+        self.mesh.run(0, &mut self.drive);
         self.plan();
         Ok(())
     }
