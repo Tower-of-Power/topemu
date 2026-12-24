@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The processor and the board, stepped one instruction at a time.
+//! The processor and the board, stepped one machine cycle at a time.
 
-use top_cp1610::{Cpu, Event, Step};
+use top_cp1610::{Cpu, Event};
 use top_intv::profile::{BoardProfile, LaunchError};
 
 use crate::{Board, Cartridge, Firmware};
 
-/// An Intellivision at an instruction boundary.
+/// An Intellivision at the start of a machine cycle.
 #[derive(Clone, Debug)]
 pub struct Machine {
     cpu: Cpu,
@@ -14,7 +14,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Powers the machine on and runs the reset entry.
+    /// Powers the machine on, at the start of the reset sequence.
     ///
     /// # Errors
     /// Refuses a profile that cannot run yet and firmware of the wrong size.
@@ -35,21 +35,23 @@ impl Machine {
     /// Memories, video registers and the cartridge keep their contents.
     pub fn reset(&mut self) {
         self.board.arm_reset();
-        self.cpu.reset(&mut self.board);
+        self.cpu.reset();
     }
 
-    /// Runs one instruction, one interrupt entry, or one bus request to its
-    /// end.
-    pub fn step(&mut self) -> Step {
+    /// Runs one machine cycle (ADR-0050 §4). Returns what the processor
+    /// finished in it, if anything.
+    pub fn cycle(&mut self) -> Option<Event> {
         let lines = self.board.lines();
-        let step = self.cpu.step(&mut self.board, lines);
-        if step.event == Event::BusGranted {
-            return Step {
-                cycles: self.board.grant_bus(),
-                ..step
-            };
+        self.cpu.cycle(&mut self.board, lines)
+    }
+
+    /// Runs to the next instruction boundary.
+    pub fn step(&mut self) -> Event {
+        loop {
+            if let Some(event) = self.cycle() {
+                return event;
+            }
         }
-        step
     }
 
     /// The processor.
