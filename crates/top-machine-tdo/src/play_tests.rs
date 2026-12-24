@@ -534,7 +534,8 @@ fn same_with_a_cut(prepare: impl Fn(&mut TdoMachine, u64)) {
                     run_to(&mut sys, edge);
                     assert_eq!(sys.machine().bus.audio.dspp_next_tick, edge);
                 }
-                run_to(&mut sys, edge + 30 * u64::from(sys.tdo_timebase().dspp()));
+                let end = edge + 30 * u64::from(sys.tdo_timebase().dspp());
+                run_to(&mut sys, end);
                 digest(&sys)
             });
             assert_eq!(straight, split, "{execution:?}, {ticks} ticks ahead");
