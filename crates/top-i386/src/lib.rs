@@ -10,9 +10,8 @@
 //! switches tasks, and translates addresses through page tables. It runs virtual
 //! 8086 mode and asks the port permission bitmap. The breakpoint registers and
 //! the test registers of the translation cache work. Instructions take the
-//! clocks of the data sheet. The prefetch queue arrives with its ticket of
-//! `docs/research/marty/plan.md`. The optional `census` feature records processor use
-//! through [`Port::counted`].
+//! clocks of the data sheet and share the bus with a prefetch queue. The
+//! optional `census` feature records processor use through [`Port::counted`].
 //!
 //! # Overview
 //!
@@ -36,11 +35,12 @@
 //! | [`exception`] | vectors, error codes, double-fault rule |
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
 //! | [`mod@fetch`] | instruction fetch through the code segment |
+//! | `prefetch` | prefetch queue, time of the decoder |
 //! | [`mod@decode`] | instruction decoder |
 //! | [`Cpu`] | interrupts, exceptions, single step, halt, shutdown |
 //! | `execute` | execution of one instruction |
 //! | [`disasm`] | text of one instruction |
-//! | [timing] | instruction clocks, bus and prefetch |
+//! | [timing] | instruction clocks |
 //!
 //! # Register map
 //!
@@ -472,6 +472,8 @@
 //! - U-4735 covers the edges of a task switch.
 //! - U-4736 covers data breakpoints outside the plain case, general detect and
 //!   the undefined settings of the debug and test registers.
+//! - U-4737 covers the prefetch queue, the decoder and posted writes, whose
+//!   clocks come from a 386EX.
 //! - SX-only results for undefined fields, simultaneous fault precedence
 //!   where the manuals disagree, and board response to untrapped ESC
 //!   remain unmeasured. The conflicting virtual 8086 trap IF result
@@ -526,6 +528,7 @@ pub mod exception;
 mod execute;
 pub mod fetch;
 pub mod paging;
+mod prefetch;
 pub mod regs;
 pub mod table;
 pub mod timing;

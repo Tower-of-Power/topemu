@@ -242,11 +242,10 @@ fn the_executor_takes_the_clocks_of_the_table() {
                     let extra = [0, splits.largest, splits.total][usize::from(clocks.stars)];
                     let count =
                         u32::from(constant) + u32::from(clocks.each) * units(&e) + 2 * extra;
-                    let bus = 2 * b.ram.accesses as u32;
-                    assert_eq!(clock, count.max(bus), "{} {protected} {i:?}", row.name);
-                    if bus > count && !slow.contains(&row.name) {
-                        assert_eq!(plain[0], 0x66, "{}", row.name);
-                        slow.push(row.name);
+                    assert!(clock >= count, "{} {protected} {i:?}", row.name);
+                    let more = (row.name, clock - count);
+                    if more.1 > 0 && !slow.contains(&more) {
+                        slow.push(more);
                     }
                     reached[usize::from(protected)][index_of(row)] = true;
                 }
@@ -272,18 +271,9 @@ fn the_executor_takes_the_clocks_of_the_table() {
     }
 }
 
-/// Counts that are too short for the bus cycles of a doubleword.
-const SLOW: &[&str] = &[
-    "PUSH r",
-    "PUSHA",
-    "POPA",
-    "PUSH imm",
-    "MOV r/m, r",
-    "POP r/m",
-    "MOVS",
-    "MOV r/m, imm",
-    "DEC r/m",
-];
+/// Counts that are too short for the bus cycles of a doubleword, and the clocks
+/// they miss. The end of a write is not part of them.
+const SLOW: &[(&str, u32)] = &[("PUSHA", 12), ("POPA", 9), ("MOV r, r/m", 1), ("LEAVE", 1)];
 
 /// Rows in real and in protected mode that tests with literal numbers cover:
 /// here, and in the modules of the strings, the far transfers and the gates.
@@ -347,8 +337,9 @@ fn real(code: &[u8], bx: u32, operand: u32) -> u32 {
 #[test]
 fn extra_bus_cycles_of_starred_counts() {
     for (code, real, protected) in [
-        // MOV AX, [101h] has its star in protected mode only.
-        (&[0x8b, 0x06, 1, 1][..], 4, 6),
+        // MOV AX, [101h] has its star in protected mode only. The count of 4
+        // is too short for one clock and two cycles.
+        (&[0x8b, 0x06, 1, 1][..], 5, 6),
         // CMP [101h], AX: a read.
         (&[0x39, 0x06, 1, 1], 7, 7),
         // ADD [m], AX and EAX: a read and a write.
@@ -358,8 +349,8 @@ fn extra_bus_cycles_of_starred_counts() {
         (&[0x66, 0x01, 0x06, 1, 1], 15, 15),
         // AND word [101h], 0 has a second star in protected mode.
         (&[0x81, 0x26, 1, 1, 0, 0], 9, 11),
-        // DEC [101h] has no star.
-        (&[0xff, 0x0e, 1, 1], 8, 8),
+        // DEC [101h] has no star, and the count of 6 covers its read.
+        (&[0xff, 0x0e, 1, 1], 6, 6),
     ] {
         assert_eq!(Bench::new(code).clocks(), real, "{code:x?}");
         assert_eq!(Bench::protected(code, 0).clocks(), protected, "{code:x?}");
@@ -421,6 +412,7 @@ fn each_element_of_a_repeated_string_pays_its_part() {
         b.r.gpr[gpr::ECX] = count;
         let mut cpu = Cpu::reset();
         cpu.registers = b.r;
+        cpu.warm(&mut b.ram);
         for clocks in expected {
             let mut port = Port::new(&mut b.ram);
             cpu.step(&mut port, false);
@@ -428,12 +420,14 @@ fn each_element_of_a_repeated_string_pays_its_part() {
         }
         assert_eq!(cpu.registers.eip, START + code.len() as u32);
     };
-    // REP MOVSW, and MOVSD: two operands of two cycles.
+    // REP MOVSW, and MOVSD: two operands of two cycles. An element goes on
+    // when its write has begun.
     run(&[0xf3, 0xa5], false, 3, &[4, 4, 11]);
     run(&[0xf3, 0xa5], false, 0, &[7]);
     run(&[0xf3, 0x66, 0xa5], true, 2, &[8, 15]);
-    // Real mode has one star: 7+6n, though the bus needs 8 for the first.
-    run(&[0xf3, 0x66, 0xa5], false, 2, &[8, 11]);
+    // Real mode has one star: 7+6n. But the bus needs 8 clocks for an element,
+    // so the second waits 2 for the write of the first.
+    run(&[0xf3, 0x66, 0xa5], false, 2, &[6, 2 + 13]);
     // REPNE CMPSB ends at once: the elements are equal.
     run(&[0xf2, 0xa6], false, 5, &[14]);
 }

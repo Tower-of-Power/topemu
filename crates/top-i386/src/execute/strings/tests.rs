@@ -694,6 +694,7 @@ fn a_repeated_port_string_pays_for_the_bitmap_once() {
     b.r.gpr[gpr::ECX] = 3;
     let mut cpu = Cpu::reset();
     cpu.registers = b.r;
+    cpu.warm(&mut b.ram);
     let clocks = [(); 3].map(|()| {
         let mut port = Port::new(&mut b.ram);
         cpu.step(&mut port, false);

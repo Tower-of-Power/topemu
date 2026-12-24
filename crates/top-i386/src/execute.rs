@@ -47,8 +47,6 @@ mod strings;
 mod system;
 mod task;
 
-use core::mem;
-
 use top_x86::{CF, OF, PF, SF, Width, ZF};
 
 use crate::access::{Fault, Intent, Mark, Port, Span};
@@ -59,8 +57,9 @@ use crate::census::Note;
 use crate::debug::hits;
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
-use crate::fetch::fetch;
+use crate::fetch::{fetch, restart};
 use crate::paging::Access;
+use crate::prefetch::{LEAD_ENTRY, LEAD_RETURN, LEAD_TRANSFER};
 use crate::regs::{Mode, Registers, Seg};
 use crate::table::Map;
 use crate::timing::{self, Case, Source};
@@ -173,6 +172,26 @@ struct Execution<'a, 'b, B: Bus> {
     more: bool,
 }
 
+/// Clocks by which an address delays the first data cycle.
+fn late(instruction: &Instruction) -> u32 {
+    match instruction.modrm.map(|modrm| modrm.place) {
+        Some(Place::Memory(address)) => address.two_registers().into(),
+        _ => 0,
+    }
+}
+
+/// Whether the instruction is certain to leave the current stream of code: a
+/// transfer without a condition, `LOOP`, or a software interrupt.
+fn leaves(instruction: &Instruction) -> bool {
+    match (instruction.map, instruction.opcode) {
+        (Map::One, 0x9a | 0xc2 | 0xc3 | 0xca..=0xcd | 0xcf | 0xe0..=0xe2 | 0xe8..=0xeb | 0xf1) => {
+            true
+        }
+        (Map::One, 0xff) => instruction.modrm.is_some_and(|m| matches!(m.field, 2..=5)),
+        _ => false,
+    }
+}
+
 /// Fetch and execute the instruction at `CS:EIP`. The effect counts for
 /// [`Step::Done`]; of the others, [`Effect::EndNmi`] and
 /// [`Effect::TaskSwitch`] count for a fault too. The last part names the data
@@ -182,14 +201,12 @@ pub(crate) fn step<B: Bus>(
     tlb: &mut Tlb,
     port: &mut Port<'_, B>,
 ) -> (Step, Effect, u32) {
-    let follows = mem::take(&mut port.follows);
     let instruction = match fetch(registers, tlb, port) {
         Ok(instruction) => instruction,
         Err(fault) => return (Step::Fault(fault), Effect::None, 0),
     };
-    if follows {
-        port.aside(|port| port.idle(instruction.components.into()));
-    }
+    let end = registers.code().wrapping_add(instruction.length.into());
+    port.begin(end, late(&instruction), leaves(&instruction));
     let mark = port.mark();
     let protected = registers.mode() == Mode::Protected;
     #[cfg(feature = "census")]
@@ -217,7 +234,8 @@ pub(crate) fn step<B: Bus>(
     }
     let step = match result {
         Ok(()) => {
-            execution.settle(mark, protected);
+            let lead = execution.settle(mark, protected);
+            execution.go_on(lead);
             #[cfg(feature = "census")]
             execution
                 .port
@@ -308,11 +326,21 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
     }
 
+    /// The queue after a complete instruction. `lead` is that of a transfer.
+    fn go_on(&mut self, lead: Option<u32>) {
+        if let Some(lead) = lead {
+            restart(self.registers, self.tlb, self.port, lead);
+        } else if !self.more
+            && let Some(queue) = &mut self.port.queue
+        {
+            queue.release();
+        }
+    }
+
     /// Let the clocks of the instruction pass that its bus cycles did not use.
-    fn settle(&mut self, mark: Mark, protected: bool) {
-        let Some(clocks) = timing::instruction(&self.instruction, self.case, protected) else {
-            return;
-        };
+    /// Returns when a transfer starts to fetch, in clocks before now.
+    fn settle(&mut self, mark: Mark, protected: bool) -> Option<u32> {
+        let clocks = timing::instruction(&self.instruction, self.case, protected)?;
         let mut count = clocks.variable(self.units, self.port.splits());
         if !self.more {
             count += clocks.constant(&self.instruction);
@@ -321,7 +349,17 @@ impl<B: Bus> Execution<'_, '_, B> {
             self.port.spent = self.port.used(mark).saturating_sub(count);
         }
         self.port.settle(mark, count);
-        self.port.follows = clocks.next;
+        if clocks.next {
+            Some(LEAD_TRANSFER)
+        } else if matches!(self.case, Case::Switch(..) | Case::Outer) {
+            Some(LEAD_ENTRY)
+        } else {
+            self.returns().then_some(LEAD_RETURN)
+        }
+    }
+
+    fn returns(&self) -> bool {
+        self.instruction.map == Map::One && self.instruction.opcode == 0xcf
     }
 
     /// Whether the instruction keeps the bus from its first access to its last.

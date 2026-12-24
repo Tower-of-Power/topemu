@@ -139,6 +139,12 @@ impl Tlb {
         self.entries[Self::set(linear)].iter().position(matches)
     }
 
+    /// Frame of a page that can be read without a walk or a fault.
+    pub(crate) fn peek(&self, linear: u32, user: bool) -> Option<u32> {
+        let Entry { tag, frame } = self.entries[Self::set(linear)][self.find(linear)?];
+        (!user || tag & TAG_USER != 0).then_some(frame)
+    }
+
     /// Store a translation. The entry of the same page, if any, goes.
     fn insert(&mut self, linear: u32, entry: Entry) {
         let set = Self::set(linear);

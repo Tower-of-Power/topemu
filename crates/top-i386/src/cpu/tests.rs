@@ -783,22 +783,27 @@ fn clocks_of_a_real_mode_entry() {
         let mut m = Machine::with_flags(code, IF | OF);
         m.cpu.registers.gpr[gpr::EAX] = 5;
         m.line = line;
+        m.cpu.warm(&mut m.ram);
         assert_eq!(clocks(&mut m), count, "{code:x?}");
     }
 }
 
 #[test]
 fn a_transfer_pays_for_the_components_of_the_next_instruction() {
-    // JMP $+2; ADD word [100h], 1234h with opcode, ModRM, address, immediate
+    // JMP $+2; ADD word [100h], 1234h with opcode, ModRM, address, immediate.
+    // The bus brings the sixth byte one clock too late for the `m` of 4.
     let code = &[0xeb, 0, 0x81, 0x06, 0, 1, 0x34, 0x12, 0x90];
     let mut m = Machine::new(code);
-    assert_eq!([(); 3].map(|()| clocks(&mut m)), [7, 4 + 7, 3]);
+    m.cpu.warm(&mut m.ram);
+    assert_eq!([(); 3].map(|()| clocks(&mut m)), [7, 5 + 7, 3]);
     // An interrupt behind the jump does not pay, nor does the handler. Its
-    // IRET is no such transfer.
+    // IRET has no `m`, but the queue is empty behind it.
     let mut m = Machine::with_flags(code, IF);
+    m.cpu.warm(&mut m.ram);
     assert_eq!(clocks(&mut m), 7);
+    // The acknowledge waits one clock for a fetch that has begun.
     m.line = true;
-    assert_eq!(clocks(&mut m), 8 + 33);
+    assert_eq!(clocks(&mut m), 1 + 8 + 33);
     m.line = false;
-    assert_eq!([(); 2].map(|()| clocks(&mut m)), [24, 7]);
+    assert_eq!([(); 2].map(|()| clocks(&mut m)), [24, 8 + 7]);
 }

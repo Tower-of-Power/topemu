@@ -47,6 +47,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             0xf4 => {
                 require(self.registers.cpl() == 0)?;
                 self.effect = Effect::Halt;
+                self.port.stop(self.port.clock() + 2);
             }
             opcode @ (0xfa | 0xfb) => {
                 require(self.registers.cpl() <= self.registers.iopl())?;
