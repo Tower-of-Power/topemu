@@ -1,0 +1,105 @@
+family jag "Jaguar" frame-cut=1
+picker jag "Jaguar"
+layout jag_bindings game_jag_bindings ports=2
+default jag_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default jag_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default jag_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default jag_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default jag_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default jag_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default jag_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default jag_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default jag_bindings 08 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default jag_bindings 09 {"control":{"Key":4},"port":"One","button":"A"}
+default jag_bindings 10 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default jag_bindings 11 {"control":{"Key":22},"port":"One","button":"B"}
+default jag_bindings 12 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default jag_bindings 13 {"control":{"Key":7},"port":"One","button":"Y"}
+default jag_bindings 14 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default jag_bindings 15 {"control":{"Key":21},"port":"One","button":"Select"}
+default jag_bindings 16 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default jag_bindings 17 {"control":{"Key":40},"port":"One","button":"Start"}
+default jag_bindings 18 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default jag_bindings 19 {"control":{"Key":12},"port":"Two","button":"Up"}
+default jag_bindings 20 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default jag_bindings 21 {"control":{"Key":14},"port":"Two","button":"Down"}
+default jag_bindings 22 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default jag_bindings 23 {"control":{"Key":13},"port":"Two","button":"Left"}
+default jag_bindings 24 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default jag_bindings 25 {"control":{"Key":15},"port":"Two","button":"Right"}
+default jag_bindings 26 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default jag_bindings 27 {"control":{"Key":17},"port":"Two","button":"A"}
+default jag_bindings 28 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default jag_bindings 29 {"control":{"Key":16},"port":"Two","button":"B"}
+default jag_bindings 30 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default jag_bindings 31 {"control":{"Key":54},"port":"Two","button":"Y"}
+default jag_bindings 32 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default jag_bindings 33 {"control":{"Key":28},"port":"Two","button":"Select"}
+default jag_bindings 34 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default jag_bindings 35 {"control":{"Key":24},"port":"Two","button":"Start"}
+profile jag-keypad "Jaguar keypad" 16:Keypad_1:30 17:Keypad_2:31 18:Keypad_3:32 19:Keypad_4:33 20:Keypad_5:34 21:Keypad_6:35 22:Keypad_7:36 23:Keypad_8:37 24:Keypad_9:38 25:Keypad_*:47 26:Keypad_0:39 27:Keypad_#:48
+mark jag 32768 1024:0404040400802000
+mark jag-program 32768 0:601b00000040 22:00004000
+detect game.j64 auto - | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk cart-a52 cart-a8 gba ngp ngpc jag jag-program zip | jag Extension
+detect game.j64 auto - | md 32x | jag Extension conflict
+detect game.j64 auto - | lynx bll | lynx Header conflict
+detect game.j64 auto - | a78 | a78 Header conflict
+detect game.j64 auto - | gamecom | gamecom Header conflict
+detect game.j64 auto jag | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk cart-a52 cart-a8 gba ngp ngpc jag jag-program zip | jag Extension
+detect game.j64 auto jag | md 32x | jag Extension conflict
+detect game.j64 auto jag | lynx bll | lynx Header conflict
+detect game.j64 auto jag | a78 | a78 Header conflict
+detect game.j64 auto jag | gamecom | gamecom Header conflict
+detect game.j64 jag - | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp ngpc jag jag-program gamecom zip | jag Explicit
+detect game.j64 jag - | md 32x a78 | jag Explicit conflict
+detect game.j64 jag jag | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp ngpc jag jag-program gamecom zip | jag Explicit
+detect game.j64 jag jag | md 32x a78 | jag Explicit conflict
+detect game.jag auto - | plain varied small md vectors 32x sms gg tmr gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 cart-a8 gba ngp ngpc gamecom zip | refused Foreign(NotJaguar)
+detect game.jag auto - | jag jag-program | jag Extension
+detect game.abs auto - | plain varied small md vectors 32x sms gg tmr gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 cart-a8 gba ngp ngpc gamecom zip | refused Foreign(NotJaguar)
+detect game.abs auto - | jag jag-program | jag Extension
+detect game.cof auto - | plain varied small md vectors 32x sms gg tmr gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 cart-a8 gba ngp ngpc gamecom zip | refused Foreign(NotJaguar)
+detect game.cof auto - | jag jag-program | jag Extension
+detect game.bin auto jag | plain varied small tmr jag jag-program | jag Declaration
+detect game.bin auto jag | md vectors | refused Ambiguous { first: Jaguar, second: MegaDrive }
+detect game.bin auto jag | 32x | 32x Header
+detect game.bin auto jag | sms | refused Ambiguous { first: Jaguar, second: MasterSystem }
+detect game.bin auto jag | gg | refused Ambiguous { first: Jaguar, second: GameGear }
+detect game.bin auto jag | gb | refused Ambiguous { first: Jaguar, second: GameBoy }
+detect game.bin auto jag | gbc | refused Ambiguous { first: Jaguar, second: GameBoyColor }
+detect game.bin auto jag | nes unif | refused Ambiguous { first: Jaguar, second: Nes }
+detect game.bin auto jag | fds quick-disk | refused Ambiguous { first: Jaguar, second: Fds }
+detect game.bin auto jag | lynx bll | lynx Header conflict
+detect game.bin auto jag | a78 | a78 Header conflict
+detect game.bin auto jag | cart-a52 | refused Ambiguous { first: Atari5200, second: Jaguar }
+detect game.bin auto jag | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Jaguar }
+detect game.bin auto jag | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto jag | ngp | ngp Header
+detect game.bin auto jag | ngpc | ngpc Header
+detect game.bin auto jag | gamecom | gamecom Header conflict
+detect game.bin auto jag | zip | refused Foreign(Archive("ZIP"))
+detect game.bin jag - | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp ngpc jag jag-program gamecom zip | jag Explicit
+detect game.bin jag - | md 32x a78 | jag Explicit conflict
+detect game.bin jag jag | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp ngpc jag jag-program gamecom zip | jag Explicit
+detect game.bin jag jag | md 32x a78 | jag Explicit conflict
+detect game.rom auto - | plain small tmr | refused Foreign(NotCartridge)
+detect game.rom auto - | varied | refused AmbiguousAtari
+detect game.rom auto - | md | md Header
+detect game.rom auto - | vectors | md Vectors
+detect game.rom auto - | 32x | 32x Header
+detect game.rom auto - | sms | sms Header
+detect game.rom auto - | gg | gg Header
+detect game.rom auto - | gb | gb Header
+detect game.rom auto - | gbc | gbc Header
+detect game.rom auto - | nes unif | nes Header
+detect game.rom auto - | fds quick-disk | fds Header
+detect game.rom auto - | lynx bll | lynx Header
+detect game.rom auto - | a78 | a78 Header
+detect game.rom auto - | cart-a52 | a52 Header
+detect game.rom auto - | cart-a8 | a8 Header
+detect game.rom auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.rom auto - | ngp | ngp Header
+detect game.rom auto - | ngpc | ngpc Header
+detect game.rom auto - | jag jag-program | jag Header
+detect game.rom auto - | gamecom | gamecom Header
+detect game.rom auto - | zip | refused Foreign(Archive("ZIP"))

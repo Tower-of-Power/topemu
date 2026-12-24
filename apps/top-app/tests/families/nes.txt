@@ -1,0 +1,6 @@
+family nes nintendo.nes layout=Nes recording=nes disc=nes
+files nes data/Saves/nes-<key>.sav data/States/nes-<key>.slot1.state
+system nintendo.nes "Nintendo - NES / Famicom" "NES / Famicom" NES bc6666 catalog
+page nintendo.nes shader.nintendo.nes layout=Nes console=Shared_with_NES_/_Famicom_and_Famicom_Disk_System. controls=Shared_with_NES_/_Famicom_and_Famicom_Disk_System. enhanced-psg=false
+options nintendo.nes nes.region=auto nes.console=auto nes.power_on_ram=zero nes.run_ahead=0 nes.palette=auto nes.overscan_crop=ntsc-8 nes.3d=off nes.ntsc_filter=off nes.aspect=native nes.port1=pad nes.port2=pad nes.expansion_audio_mod=off nes.sprite_limit_removal=off shader=off
+bios nintendo.nes

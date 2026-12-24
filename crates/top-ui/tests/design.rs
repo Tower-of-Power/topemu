@@ -476,7 +476,7 @@ fn settings_window_opens_from_the_toolbar() {
     let model = SettingsModel {
         options: &options,
         running_options: None,
-        systems: &top_ui::game_list::System::CATALOG,
+        systems: top_ui::game_list::System::CATALOG,
         game_system: None,
         video: Some(&video),
         audio_output: Some(&output),

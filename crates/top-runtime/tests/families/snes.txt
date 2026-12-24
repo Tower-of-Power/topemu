@@ -1,0 +1,174 @@
+family snes "Super Nintendo" frame-cut=1
+picker snes "Super Nintendo"
+firmware snes-sgb-bios 262144
+firmware snes-sgb2-bios 524288
+firmware snes-smp-ipl 64
+layout snes_bindings game_snes_bindings ports=2
+default snes_bindings 00 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default snes_bindings 01 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default snes_bindings 02 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default snes_bindings 03 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default snes_bindings 04 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default snes_bindings 05 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default snes_bindings 06 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default snes_bindings 07 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default snes_bindings 08 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default snes_bindings 09 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default snes_bindings 10 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default snes_bindings 11 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default snes_bindings 12 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default snes_bindings 13 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default snes_bindings 14 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default snes_bindings 15 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default snes_bindings 16 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default snes_bindings 17 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default snes_bindings 18 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default snes_bindings 19 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default snes_bindings 20 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default snes_bindings 21 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default snes_bindings 22 {"control":{"Gamepad":[1,"L"]},"port":"Two","button":"L"}
+default snes_bindings 23 {"control":{"Gamepad":[1,"R"]},"port":"Two","button":"R"}
+default snes_bindings 24 {"control":{"Key":82},"port":"One","button":"Up"}
+default snes_bindings 25 {"control":{"Key":81},"port":"One","button":"Down"}
+default snes_bindings 26 {"control":{"Key":80},"port":"One","button":"Left"}
+default snes_bindings 27 {"control":{"Key":79},"port":"One","button":"Right"}
+default snes_bindings 28 {"control":{"Key":4},"port":"One","button":"Y"}
+default snes_bindings 29 {"control":{"Key":22},"port":"One","button":"B"}
+default snes_bindings 30 {"control":{"Key":7},"port":"One","button":"A"}
+default snes_bindings 31 {"control":{"Key":20},"port":"One","button":"L"}
+default snes_bindings 32 {"control":{"Key":26},"port":"One","button":"X"}
+default snes_bindings 33 {"control":{"Key":8},"port":"One","button":"R"}
+default snes_bindings 34 {"control":{"Key":40},"port":"One","button":"Start"}
+default snes_bindings 35 {"control":{"Key":21},"port":"One","button":"Select"}
+profile snes-multitap "Super Multitap (Players 2–5)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:B:- 1:Y:- 8:A:- 9:X:- 10:L:- 11:R:- 3:Start:- 2:Select:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 16:B:- 17:Y:- 24:A:- 25:X:- 26:L:- 27:R:- 19:Start:- 18:Select:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 32:B:- 33:Y:- 40:A:- 41:X:- 42:L:- 43:R:- 35:Start:- 34:Select:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 48:B:- 49:Y:- 56:A:- 57:X:- 58:L:- 59:R:- 51:Start:- 50:Select:-
+profile snes-pad "SNES Controller" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:B:- 1:Y:- 8:A:- 9:X:- 10:L:- 11:R:- 3:Start:- 2:Select:-
+detect game.sfc auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | snes Extension
+detect game.sfc auto - | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.sfc auto - | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.sfc auto - | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.sfc auto - | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.sfc auto - | gb | gb Header conflict
+detect game.sfc auto - | gbc | gbc Header conflict
+detect game.sfc auto - | nes unif | nes Header conflict
+detect game.sfc auto - | fds quick-disk | fds Header conflict
+detect game.sfc auto - | lynx bll | lynx Header conflict
+detect game.sfc auto - | a78 | a78 Header conflict
+detect game.sfc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sfc auto - | ngp | ngp Header
+detect game.sfc auto - | ngpc | ngpc Header
+detect game.sfc auto - | gamecom | gamecom Header conflict
+detect game.sfc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.sfc auto snes | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | snes Extension
+detect game.sfc auto snes | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.sfc auto snes | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.sfc auto snes | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.sfc auto snes | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.sfc auto snes | gb | refused Ambiguous { first: Snes, second: GameBoy }
+detect game.sfc auto snes | gbc | refused Ambiguous { first: Snes, second: GameBoyColor }
+detect game.sfc auto snes | nes unif | refused Ambiguous { first: Snes, second: Nes }
+detect game.sfc auto snes | fds quick-disk | refused Ambiguous { first: Snes, second: Fds }
+detect game.sfc auto snes | lynx bll | lynx Header conflict
+detect game.sfc auto snes | a78 | a78 Header conflict
+detect game.sfc auto snes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sfc auto snes | ngp | ngp Header
+detect game.sfc auto snes | ngpc | ngpc Header
+detect game.sfc auto snes | gamecom | gamecom Header conflict
+detect game.sfc auto snes | zip | refused Foreign(Archive("ZIP"))
+detect game.sfc snes - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | snes Explicit
+detect game.sfc snes - | md 32x sms gg a78 | snes Explicit conflict
+detect game.sfc snes - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sfc snes - | nes | refused Foreign(OtherSystem("NES"))
+detect game.sfc snes - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sfc snes - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sfc snes - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sfc snes - | zip | refused Foreign(Archive("ZIP"))
+detect game.sfc snes snes | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | snes Explicit
+detect game.sfc snes snes | md 32x sms gg a78 | snes Explicit conflict
+detect game.sfc snes snes | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.sfc snes snes | nes | refused Foreign(OtherSystem("NES"))
+detect game.sfc snes snes | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.sfc snes snes | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.sfc snes snes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.sfc snes snes | zip | refused Foreign(Archive("ZIP"))
+detect game.smc auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | snes Extension
+detect game.smc auto - | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.smc auto - | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.smc auto - | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.smc auto - | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.smc auto - | gb | gb Header conflict
+detect game.smc auto - | gbc | gbc Header conflict
+detect game.smc auto - | nes unif | nes Header conflict
+detect game.smc auto - | fds quick-disk | fds Header conflict
+detect game.smc auto - | lynx bll | lynx Header conflict
+detect game.smc auto - | a78 | a78 Header conflict
+detect game.smc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.smc auto - | ngp | ngp Header
+detect game.smc auto - | ngpc | ngpc Header
+detect game.smc auto - | gamecom | gamecom Header conflict
+detect game.smc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.swc auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | snes Extension
+detect game.swc auto - | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.swc auto - | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.swc auto - | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.swc auto - | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.swc auto - | gb | gb Header conflict
+detect game.swc auto - | gbc | gbc Header conflict
+detect game.swc auto - | nes unif | nes Header conflict
+detect game.swc auto - | fds quick-disk | fds Header conflict
+detect game.swc auto - | lynx bll | lynx Header conflict
+detect game.swc auto - | a78 | a78 Header conflict
+detect game.swc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.swc auto - | ngp | ngp Header
+detect game.swc auto - | ngpc | ngpc Header
+detect game.swc auto - | gamecom | gamecom Header conflict
+detect game.swc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.fig auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | snes Extension
+detect game.fig auto - | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.fig auto - | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.fig auto - | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.fig auto - | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.fig auto - | gb | gb Header conflict
+detect game.fig auto - | gbc | gbc Header conflict
+detect game.fig auto - | nes unif | nes Header conflict
+detect game.fig auto - | fds quick-disk | fds Header conflict
+detect game.fig auto - | lynx bll | lynx Header conflict
+detect game.fig auto - | a78 | a78 Header conflict
+detect game.fig auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.fig auto - | ngp | ngp Header
+detect game.fig auto - | ngpc | ngpc Header
+detect game.fig auto - | gamecom | gamecom Header conflict
+detect game.fig auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto snes | plain varied small vectors tmr jag jag-program | snes Declaration
+detect game.bin auto snes | md | refused Ambiguous { first: Snes, second: MegaDrive }
+detect game.bin auto snes | 32x | refused Ambiguous { first: Snes, second: S32x }
+detect game.bin auto snes | sms | refused Ambiguous { first: Snes, second: MasterSystem }
+detect game.bin auto snes | gg | refused Ambiguous { first: Snes, second: GameGear }
+detect game.bin auto snes | gb | refused Ambiguous { first: Snes, second: GameBoy }
+detect game.bin auto snes | gbc | refused Ambiguous { first: Snes, second: GameBoyColor }
+detect game.bin auto snes | nes unif | refused Ambiguous { first: Snes, second: Nes }
+detect game.bin auto snes | fds quick-disk | refused Ambiguous { first: Snes, second: Fds }
+detect game.bin auto snes | lynx bll | lynx Header conflict
+detect game.bin auto snes | a78 | a78 Header conflict
+detect game.bin auto snes | cart-a52 | refused Ambiguous { first: Atari5200, second: Snes }
+detect game.bin auto snes | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Snes }
+detect game.bin auto snes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto snes | ngp | ngp Header
+detect game.bin auto snes | ngpc | ngpc Header
+detect game.bin auto snes | gamecom | gamecom Header conflict
+detect game.bin auto snes | zip | refused Foreign(Archive("ZIP"))
+detect game.bin snes - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | snes Explicit
+detect game.bin snes - | md 32x sms gg a78 | snes Explicit conflict
+detect game.bin snes - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin snes - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin snes - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin snes - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin snes - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin snes - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin snes snes | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | snes Explicit
+detect game.bin snes snes | md 32x sms gg a78 | snes Explicit conflict
+detect game.bin snes snes | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin snes snes | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin snes snes | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin snes snes | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin snes snes | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin snes snes | zip | refused Foreign(Archive("ZIP"))
