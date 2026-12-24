@@ -63,14 +63,16 @@
 //!    See inferred poll details below.
 //! 6. The 8086 sequence resolves and enters service at the first INTA
 //!    pulse, then supplies (ICW2 & F8h) OR the line number on the second.
-//!    AEOI ends service at the second pulse and can rotate priority.
-//!    Without an eligible request, the sequence signals IR7 on the vector
-//!    and cascade lines without entering service. The MCS-80/85 sequence
+//!    A request that arrives between the pulses waits, and does not change
+//!    the vector. AEOI ends service at the second pulse and can rotate
+//!    priority. Without an eligible request at the first pulse, the sequence
+//!    signals IR7 on the vector and cascade lines without entering service. The MCS-80/85 sequence
 //!    (CALL opcode and address over three pulses) is outside this model.
 //!    \[1] pp. 7–10, 15, 18.
 //! 7. A cascade master uses ICW3 as a bitmap and delegates the vector on
 //!    a marked line. A slave matches its ICW3 ID against the cascade
-//!    selection. Buffered mode takes the role from ICW4 M/S, otherwise
+//!    selection, which the master drives from the end of the first pulse.
+//!    Buffered mode takes the role from ICW4 M/S, otherwise
 //!    the role comes from SP. The master's SFNM allows a repeat on an
 //!    in-service cascade line if no higher ISR bit blocks it, with the
 //!    slave resolving its own priorities. Software ends slave service
@@ -97,10 +99,13 @@
 //!   keep blocking lower priorities in special mask mode. A rotating
 //!   nonspecific EOI with no eligible ISR bit leaves priority in place.
 //! - INTA timing (\[1] p. 7): the interval for INT to reassert is
-//!   unspecified. The two pulses are atomic in this model, and the
-//!   caller observes the settled output (inferred). A board propagates
-//!   the INT drop and then the settled level to downstream inputs. The
-//!   buffered enable pin and bus timing are outside this interface.
+//!   unspecified. INT falls with the first pulse here and rises again as
+//!   soon as another request qualifies, which with AEOI can be at the
+//!   second pulse (inferred). A slave takes its own request into service at
+//!   the first pulse too, although the master selects it only at the end of
+//!   that pulse (inferred). A second pulse without a first one supplies
+//!   nothing, and ICW1 between the pulses cancels the first (inferred).
+//!   The buffered enable pin and bus timing are outside this interface.
 //!
 //! ## References
 //!
@@ -178,6 +183,19 @@ enum Poll {
 
 pod_enum!(Poll: u8 { Idle = 0, Frozen = 1, Reselect = 2 });
 
+/// What the first INTA pulse left for the second one (quirk 6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Inta {
+    /// No first pulse is waiting for its second.
+    Idle = 0,
+    /// No request was eligible: IR7 is signalled without service.
+    Default = 1,
+    /// `inta_line` entered service.
+    Served = 2,
+}
+
+pod_enum!(Inta: u8 { Idle = 0, Default = 1, Served = 2 });
+
 /// Board wiring of SP when ICW4 selects non-buffered operation (quirk 7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
@@ -189,13 +207,15 @@ pub enum Role {
 
 pod_enum!(Role: u8 { Master = 0, Slave = 1 });
 
-/// Result of the two-pulse INTA sequence (quirks 6–7).
+/// Answer to the second INTA pulse (quirks 6–7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Acknowledge {
     /// Interrupt vector byte supplied by this controller.
     Vector(u8),
     /// The addressed slave supplies the vector byte.
     Slave(u8),
+    /// No first pulse came before this one.
+    NotStarted,
     /// The controller has yet to complete initialization.
     Initializing,
     /// The controller is programmed for the MCS-80/85 sequence.
@@ -222,6 +242,8 @@ pub struct I8259 {
     poll: Poll,
     poll_line: u8,
     poll_new_edges: u8,
+    inta: Inta,
+    inta_line: u8,
 }
 
 pod_struct!(I8259 {
@@ -242,6 +264,8 @@ pod_struct!(I8259 {
     15 => poll: Poll,
     16 => poll_line: u8,
     17 => poll_new_edges: u8,
+    18 => inta: Inta,
+    19 => inta_line: u8,
 });
 
 impl I8259 {
@@ -260,6 +284,7 @@ impl I8259 {
             || self.poll_new_edges & !self.edges != 0
             || (self.poll != Poll::Frozen
                 && (self.poll_line != NO_LINE || self.poll_new_edges != 0))
+            || !self.inta_valid()
         {
             return false;
         }
@@ -269,7 +294,8 @@ impl I8259 {
             && !self.rotate_aeoi
             && !self.special_mask
             && self.status == StatusRead::Irr
-            && self.poll == Poll::Idle;
+            && self.poll == Poll::Idle
+            && self.inta == Inta::Idle;
         match self.init {
             Init::AwaitIcw1 => {
                 commands_idle && self.vector_base == 0 && self.icw1 == 0 && reset_slave_id
@@ -278,6 +304,14 @@ impl I8259 {
             Init::Icw3 => commands_idle && self.icw1 & ICW1_SINGLE == 0 && reset_slave_id,
             Init::Icw4 => commands_idle && self.icw1 & ICW1_NEEDS_ICW4 != 0,
             Init::Ready => true,
+        }
+    }
+
+    fn inta_valid(&self) -> bool {
+        match self.inta {
+            Inta::Idle => self.inta_line == NO_LINE,
+            Inta::Default => self.inta_line == LINE_MASK && self.icw4 & ICW4_8086 != 0,
+            Inta::Served => self.inta_line <= LINE_MASK && self.icw4 & ICW4_8086 != 0,
         }
     }
 
@@ -302,6 +336,8 @@ impl I8259 {
             poll: Poll::Idle,
             poll_line: NO_LINE,
             poll_new_edges: 0,
+            inta: Inta::Idle,
+            inta_line: NO_LINE,
         }
     }
 
@@ -379,18 +415,18 @@ impl I8259 {
         self.request().is_some()
     }
 
-    /// Executes both INTA pulses, for a master or an already selected slave
-    /// (quirks 6–7). A board that wires INT to another chip must drive the
-    /// receiver low after a completed acknowledge, then drive the settled
-    /// level from [`Self::int_output`].
-    pub fn acknowledge(&mut self) -> Acknowledge {
-        if self.init != Init::Ready {
-            return Acknowledge::Initializing;
+    /// First INTA pulse, for a master or an already selected slave: freezes
+    /// the request and takes it into service (quirk 6). Returns the slave that
+    /// the cascade lines select for the second pulse, if any (quirk 7).
+    ///
+    /// INT can fall here and rise again at [`Self::second_pulse`], so a board
+    /// that wires it to another chip drives [`Self::int_output`] there after
+    /// each of the two.
+    pub fn first_pulse(&mut self) -> Option<u8> {
+        if self.init != Init::Ready || self.icw4 & ICW4_8086 == 0 {
+            return None;
         }
-        if self.icw4 & ICW4_8086 == 0 {
-            return Acknowledge::Mcs80Mode;
-        }
-        let line = if let Some(line) = self.request() {
+        if let Some(line) = self.request() {
             self.enter_service(line);
             if self.poll == Poll::Frozen && self.poll_line == line {
                 self.poll = Poll::Reselect;
@@ -399,13 +435,36 @@ impl I8259 {
             } else {
                 self.poll_new_edges &= !(1 << line);
             }
-            if self.icw4 & ICW4_AEOI != 0 {
-                self.end_service(line, self.rotate_aeoi);
-            }
-            line
+            self.inta = Inta::Served;
+            self.inta_line = line;
         } else {
-            LINE_MASK
-        };
+            self.inta = Inta::Default;
+            self.inta_line = LINE_MASK;
+        }
+        (self.slave_inputs() & (1 << self.inta_line) != 0).then_some(self.inta_line)
+    }
+
+    /// Second INTA pulse: supplies the vector of the request that
+    /// [`Self::first_pulse`] froze and does the automatic end of interrupt
+    /// (quirk 6).
+    pub fn second_pulse(&mut self) -> Acknowledge {
+        if self.init != Init::Ready {
+            return Acknowledge::Initializing;
+        }
+        if self.icw4 & ICW4_8086 == 0 {
+            return Acknowledge::Mcs80Mode;
+        }
+        let line = self.inta_line;
+        match self.inta {
+            Inta::Idle => return Acknowledge::NotStarted,
+            Inta::Default => {}
+            Inta::Served => {
+                if self.icw4 & ICW4_AEOI != 0 {
+                    self.end_service(line, self.rotate_aeoi);
+                }
+            }
+        }
+        self.clear_inta();
         if self.slave_inputs() & (1 << line) != 0 {
             Acknowledge::Slave(line)
         } else {
@@ -413,11 +472,11 @@ impl I8259 {
         }
     }
 
-    /// Executes INTA on a slave when its ID matches the board's cascade
-    /// selection (quirk 7).
-    pub fn acknowledge_slave(&mut self, id: u8) -> Option<Acknowledge> {
-        (self.role() == Role::Slave && self.icw1 & ICW1_SINGLE == 0 && self.icw3 & LINE_MASK == id)
-            .then(|| self.acknowledge())
+    /// Whether this chip is the slave with the given ID on the cascade lines
+    /// (quirk 7).
+    #[must_use]
+    pub fn selected_by(&self, id: u8) -> bool {
+        self.role() == Role::Slave && self.icw1 & ICW1_SINGLE == 0 && self.icw3 & LINE_MASK == id
     }
 
     fn start_initialization(&mut self, value: u8) {
@@ -432,6 +491,7 @@ impl I8259 {
         self.rotate_aeoi = false;
         self.status = StatusRead::Irr;
         self.clear_poll();
+        self.clear_inta();
         if value & ICW1_NEEDS_ICW4 == 0 {
             self.icw4 = 0;
         }
@@ -441,6 +501,11 @@ impl I8259 {
         self.poll = Poll::Idle;
         self.poll_line = NO_LINE;
         self.poll_new_edges = 0;
+    }
+
+    fn clear_inta(&mut self) {
+        self.inta = Inta::Idle;
+        self.inta_line = NO_LINE;
     }
 
     fn write_data(&mut self, value: u8) {
@@ -584,29 +649,35 @@ impl I8259 {
     }
 }
 
-/// Acknowledges a master and forwards any cascade selection to one slave.
+/// First INTA pulse on a master and one slave (quirks 6–7).
 /// `input` is the master input that the board wires to the slave's INT; the
-/// programmed cascade line can differ from it. For a completed slave
-/// acknowledge, that input gets the INT drop and then the settled level. The
-/// board drives it when the slave's INT changes at other times.
-/// A selection that the supplied slave cannot answer is returned as-is.
+/// programmed cascade line can differ from it. A selected slave takes its own
+/// request into service, and that input follows its INT down. The board drives
+/// it when the slave's INT changes at other times, also between the pulses.
 ///
 /// A master without a request still signals IR7 on the cascade lines
 /// (quirk 6), so a slave with that ID acknowledges its own request.
-pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259, input: u8) -> Acknowledge {
-    match master.acknowledge() {
-        Acknowledge::Slave(id) => {
-            let result = slave
-                .acknowledge_slave(id)
-                .unwrap_or(Acknowledge::Slave(id));
-            if matches!(result, Acknowledge::Vector(_)) {
-                master.set_line(input, false);
-                master.set_line(input, slave.int_output());
-            }
-            result
-        }
-        result @ (Acknowledge::Vector(_) | Acknowledge::Initializing | Acknowledge::Mcs80Mode) => {
-            result
-        }
+pub fn first_cascade_pulse(master: &mut I8259, slave: &mut I8259, input: u8) {
+    let selection = master.first_pulse();
+    if selection.is_some_and(|id| slave.selected_by(id)) {
+        slave.first_pulse();
+        master.set_line(input, slave.int_output());
+    }
+}
+
+/// Second INTA pulse on a master and one slave (quirks 6–7): the vector, and
+/// the automatic end of interrupt of each chip that is programmed for it.
+/// `input` then gets the slave's INT, which can rise here for a request that
+/// waited. A selection that the slave cannot answer is returned as-is.
+///
+/// The slave sees the pulse whatever the master answers, so a service that it
+/// began at the first pulse always ends as programmed.
+pub fn second_cascade_pulse(master: &mut I8259, slave: &mut I8259, input: u8) -> Acknowledge {
+    let answer = master.second_pulse();
+    let slave_answer = slave.second_pulse();
+    master.set_line(input, slave.int_output());
+    match answer {
+        Acknowledge::Slave(id) if slave.selected_by(id) => slave_answer,
+        _ => answer,
     }
 }
