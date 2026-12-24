@@ -45,7 +45,7 @@ use top_core::{
 use top_host_api::{FieldInfo, FrameRef, PcmBatch, PixelFormat, Ratio, Time, VideoStandard};
 use top_state::Xxh64;
 
-use crate::{FrameDigests, HostedRewindPicture};
+use crate::{FrameDigests, HostedRewindPicture, video::rgb888::Window};
 
 pub const TDO_RGB_REVISION: u8 = 2;
 
@@ -71,47 +71,12 @@ impl TdoPresentation {
     }
 
     pub(super) fn render(&mut self, field: &Field<'_>, dot: u64) {
-        let window = Window::new(field.info.standard);
+        let window = window(field.info.standard);
         let (width, height) = (window.width, window.height);
-        let pitch = width * 4;
         if self.image.width != width || self.image.height != height {
             self.image = new_image(width, height);
         }
-        let pitch = pitch as usize;
-        self.image.pixels.fill(0);
-        for line in field.lines {
-            let Some(row) = usize::from(line.raster)
-                .checked_sub(window.y)
-                .and_then(|row| self.image.pixels.chunks_exact_mut(pitch).nth(row))
-            else {
-                continue;
-            };
-            let first = line.first_span as usize;
-            let spans = field
-                .spans
-                .iter()
-                .skip(first)
-                .take(line.span_count as usize);
-            for span in spans {
-                let first = span.first as usize;
-                let Ok(column) = usize::try_from(span.start / dot) else {
-                    continue;
-                };
-                let hidden = window.x.saturating_sub(column);
-                let codes = field.codes.iter().skip(first);
-                let codes = codes.take(usize::from(span.count)).skip(hidden);
-                let columns = row.chunks_exact_mut(4);
-                let columns = columns.skip(column.saturating_sub(window.x));
-                for (pixel, code) in columns.zip(codes) {
-                    let rgb = if code.0 & 0x8000_0000 == 0 {
-                        code.0 & 0x00ff_ffff
-                    } else {
-                        0
-                    };
-                    pixel.copy_from_slice(&rgb.to_ne_bytes());
-                }
-            }
-        }
+        window.paint(field, dot, &mut self.image.pixels);
         self.info = Some(project(field.info));
     }
 }
@@ -139,31 +104,22 @@ impl super::TdoSession {
 }
 
 /// The active display inside the emitted raster (module header).
-struct Window {
-    x: usize,
-    y: usize,
-    width: u32,
-    height: u32,
-}
-
-impl Window {
-    const fn new(standard: VideoStandard) -> Self {
-        let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
-            (176, 24, 768, 288)
-        } else {
-            (140, 21, 640, 240)
-        };
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
+const fn window(standard: VideoStandard) -> Window {
+    let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
+        (176, 24, 768, 288)
+    } else {
+        (140, 21, 640, 240)
+    };
+    Window {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
 pub(super) fn dimensions(standard: VideoStandard) -> (u32, u32) {
-    let window = Window::new(standard);
+    let window = window(standard);
     (window.width, window.height)
 }
 

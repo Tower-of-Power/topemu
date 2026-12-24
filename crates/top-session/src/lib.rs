@@ -161,6 +161,8 @@ mod mdcd;
 pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
+pub mod n64;
+pub use n64::{N64Boot, N64BootError, N64Session};
 pub mod nes;
 pub mod odyssey;
 pub use odyssey::OdysseySession;

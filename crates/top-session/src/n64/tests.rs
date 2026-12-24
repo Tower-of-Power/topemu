@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The session with a small program of our own.
+
+use alloc::{vec, vec::Vec};
+
+use top_core::n64::{Boot, Cic, Pak, SaveKind, button};
+use top_host_api::{ControlError, DeviceInput, RumbleMotor, VideoStandard, controls::AXES};
+
+use super::*;
+
+const RETAIN: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+const PORT: DevicePath = DevicePath::port(0);
+const SOCKET: DevicePath = DevicePath {
+    port: 0,
+    sockets: [1, 0, 0],
+};
+
+/// The row of pixels that every line of the picture shows.
+const ROW: u32 = 0x10_0000;
+const ROW_PIXELS: u32 = 320;
+
+const T0: u32 = 8;
+const T1: u32 = 9;
+const T2: u32 = 10;
+
+/// Machine code that runs from the memory of the signal processor.
+struct Program(Vec<u32>);
+
+impl Program {
+    /// LUI and ORI.
+    fn load(&mut self, register: u32, value: u32) {
+        self.0.extend([
+            0x3c00_0000 | register << 16 | value >> 16,
+            0x3400_0000 | register << 21 | register << 16 | value & 0xffff,
+        ]);
+    }
+
+    /// Stores a word at a physical address, without the cache.
+    fn store(&mut self, address: u32, value: u32) {
+        self.load(T0, value);
+        self.load(T1, 0xa000_0000 | address);
+        self.0.push(0xad28_0000); // SW t0, 0(t1)
+    }
+
+    /// Switches the two modules of main memory on (`top_n64::rdram`).
+    fn memory(&mut self) {
+        self.store(0x0470_0008, 0);
+        self.store(0x0470_000c, 0x14);
+        // The delay register takes its first write as a repeated one.
+        self.store(0x0430_0000, 0x10f);
+        self.store(0x03f8_0008, 0x1808_2838);
+        // All go away, and each comes back to its place with its current.
+        self.store(0x03f8_0004, 0x8000_0000);
+        for index in 0..2 {
+            self.store(0x03f0_8004, index << 27);
+            self.store(0x03f0_000c + (index << 11), 0xc600_0000);
+        }
+    }
+
+    /// Writes the row: the number of a pixel is its colour.
+    fn row(&mut self) {
+        self.load(T0, 0);
+        self.load(T1, 0xa000_0000 | ROW);
+        self.load(T2, 0xa000_0000 | (ROW + 4 * ROW_PIXELS));
+        self.0.extend([
+            0xad28_0000, // SW t0, 0(t1)
+            0x2529_0004, // ADDIU t1, t1, 4
+            0x152a_fffd, // BNE t1, t2, to the store
+            0x2508_0100, // ADDIU t0, t0, 0x100
+        ]);
+    }
+
+    /// The picture of the development kit's 320 by 237 mode, with no step
+    /// from line to line.
+    fn video(&mut self) {
+        for (register, value) in [
+            (1, ROW),
+            (2, ROW_PIXELS),
+            (5, 0x03e5_2239),
+            (6, 525),
+            (7, 3093),
+            (8, 3093 << 16 | 3093),
+            (9, 108 << 16 | 748),
+            (10, 0x025 << 16 | 0x1ff),
+            (12, 0x200),
+            (13, 0),
+            (0, 0x303),
+        ] {
+            self.store(0x0440_0000 + 4 * register, value);
+        }
+    }
+
+    /// Writes 32 bytes to address 0xC000 of the pak in the first controller.
+    fn motor(&mut self, on: bool) {
+        let mut frame = [0; 64];
+        frame[..5].copy_from_slice(&[35, 1, 0x03, 0xc0, 0x1b]);
+        frame[5..37].fill(u8::from(on));
+        frame[37] = 0xff; // room for the answer
+        frame[38] = 0xfe; // the end
+        frame[63] = 1;
+        for (address, word) in (0x1fc0_07c0..).step_by(4).zip(frame.chunks_exact(4)) {
+            self.store(address, u32::from_be_bytes(word.try_into().unwrap()));
+            self.wait();
+        }
+        // The frame runs when the block is read.
+        self.store(0x0480_0000, 0x4000);
+        self.store(0x0480_0004, 0x1fc0_07c0);
+        self.wait();
+    }
+
+    /// Waits until the serial interface is ready.
+    fn wait(&mut self) {
+        self.load(T1, 0xa480_0018);
+        // LW t0, 0(t1); ANDI t0, t0, 3; BNE t0, r0, to the load; NOP
+        self.0.extend([0x8d28_0000, 0x3108_0003, 0x1500_fffd, 0]);
+    }
+
+    fn cartridge(mut self) -> Box<[u8]> {
+        // DDIV r0, t1; BEQ r0, r0, to the division; NOP
+        self.0.extend([0x0009_001e, 0x1000_fffe, 0]);
+        let mut image = vec![0; 0x2000].into_boxed_slice();
+        image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        assert!(self.0.len() <= 0x3f0);
+        for (bytes, word) in image[0x40..].chunks_exact_mut(4).zip(self.0) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+        image
+    }
+}
+
+fn boot(cartridge: Box<[u8]>) -> N64Boot {
+    N64Boot {
+        launch: Launch {
+            standard: Standard::Ntsc,
+            expansion_pak: false,
+            boot: Boot::Direct,
+            cartridge,
+            chip: Some(Cic::Nus6102),
+            save: SaveKind::Eeprom4k,
+        },
+        save: None,
+    }
+}
+
+/// A console that shows the row.
+fn session() -> N64Session {
+    let mut program = Program(Vec::new());
+    program.memory();
+    program.row();
+    program.video();
+    N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN).unwrap()
+}
+
+#[derive(Default)]
+struct Sound {
+    first: u64,
+    frames: Vec<[i16; 2]>,
+}
+
+impl top_host_api::AudioSink for Sound {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.first = batch.first;
+        self.frames.extend_from_slice(batch.frames);
+    }
+}
+
+struct NoEffects;
+
+impl top_host_api::EffectSink for NoEffects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+/// Run one field and return its pixels, with the sound.
+fn run(session: &mut N64Session) -> (Vec<u32>, Sound) {
+    let mut sound = Sound::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut sound,
+        effects: &mut NoEffects,
+    };
+    let outcome = session.run_frame(RETAIN, &mut out);
+    assert!(matches!(outcome, RunOutcome::FrameDone));
+    let VideoOut::Software(frame) = out.video else {
+        panic!("no picture");
+    };
+    assert_eq!([frame.width, frame.height, frame.pitch], [640, 240, 2560]);
+    let pixels = frame
+        .pixels
+        .chunks_exact(4)
+        .map(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()))
+        .collect();
+    (pixels, sound)
+}
+
+fn device(path: DevicePath, actions: u32, stick: [i32; 2]) -> HostEventKind {
+    let mut axes = [0; AXES];
+    axes[..2].copy_from_slice(&stick);
+    HostEventKind::Device {
+        path,
+        input: DeviceInput { actions, axes },
+    }
+}
+
+fn event(session: &mut N64Session, kind: HostEventKind) -> Result<(), EventError> {
+    session.push_event(HostEvent { at: None, kind })
+}
+
+#[test]
+fn a_field_has_its_picture_in_the_middle_and_its_sound() {
+    let mut session = session();
+    let (_, before) = run(&mut session);
+    // The program has changed the registers during the first fields.
+    let (_, middle) = run(&mut session);
+    let (pixels, sound) = run(&mut session);
+    assert_eq!(session.system().machine().stop(), None);
+
+    // Two dots for each pixel, without the black ones at the ends.
+    let expected: Vec<u32> = (0..640)
+        .map(|dot| if (8..633).contains(&dot) { dot / 2 } else { 0 })
+        .collect();
+    let lit: Vec<bool> = pixels
+        .chunks_exact(640)
+        .map(|row| {
+            let lit = row.iter().any(|pixel| *pixel != 0);
+            assert!(!lit || row == expected);
+            lit
+        })
+        .collect();
+    let above = lit.iter().take_while(|lit| !**lit).count();
+    let below = lit.iter().rev().take_while(|lit| !**lit).count();
+    assert_eq!(lit.iter().filter(|lit| **lit).count(), 237);
+    assert_eq!(above + below, 3);
+    assert!(above.abs_diff(below) == 1, "{above} and {below}");
+
+    // 263 lines of 3,094 video clocks are 802.3 frames.
+    assert!((802..=803).contains(&sound.frames.len()));
+    assert_eq!(before.first, 0);
+    assert_eq!(sound.first, middle.first + middle.frames.len() as u64);
+    assert!(session.digests().is_some());
+    let info = session.retained_picture().unwrap().field.unwrap();
+    assert!(info.complete && info.aligned);
+    assert_eq!(info.standard, VideoStandard::Ntsc);
+    assert_eq!(info.end, session.cut());
+}
+
+#[test]
+fn the_nominal_rate_is_that_of_the_standard() {
+    for (standard, height, millihertz) in [
+        (Standard::Ntsc, 240, 59_826),
+        (Standard::Pal, 288, 49_920),
+        (Standard::Mpal, 240, 59_837),
+    ] {
+        let mut boot = boot(Program(Vec::new()).cartridge());
+        boot.launch.standard = standard;
+        let session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+        let info = session.av_info();
+        assert_eq!([info.width, info.height], [640, height]);
+        let rate = info.fps.numerator * 1_000 / info.fps.denominator;
+        assert_eq!(rate, millihertz, "{standard:?}");
+    }
+}
+
+#[test]
+fn a_controller_takes_its_buttons_and_the_stick() {
+    let mut session = session();
+    assert_eq!(session.device(0), Some(N64_CONTROLLER));
+    assert_eq!(session.device(1), Some(N64_NOTHING));
+    assert_eq!(session.device(PORTS), None);
+    let kind = device(PORT, 1 | 1 << 16, [-85, -20]);
+    event(&mut session, kind).unwrap();
+    let controller = session.system().machine().controller(PORT).unwrap();
+    assert_eq!(controller.buttons, button::A | button::C_UP);
+    // Left and down.
+    assert_eq!([controller.stick_x, controller.stick_y], [0xab, 0xec]);
+    let state = session.device_state(PORT).unwrap();
+    assert_eq!(
+        (state.actions, &state.axes[..2]),
+        (0x1_0001, &[-85, -20][..])
+    );
+
+    // Nothing that is refused changes anything.
+    let pad = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    for (kind, error) in [
+        (pad, EventError::Unsupported),
+        (device(PORT, 0, [86, 0]), EventError::Refused),
+        (device(PORT, 1 << 9, [0; 2]), EventError::Refused),
+        (
+            device(DevicePath::port(1), 0, [0; 2]),
+            EventError::Unsupported,
+        ),
+        (device(SOCKET, 0, [0; 2]), EventError::Unsupported),
+        (
+            device(DevicePath::CONSOLE, 0, [0; 2]),
+            EventError::Unsupported,
+        ),
+    ] {
+        assert_eq!(event(&mut session, kind), Err(error));
+    }
+    assert_eq!(session.device_state(PORT), Some(state));
+    assert_eq!(session.set_device(0, 2), Err(ControlError::Invalid));
+    assert_eq!(session.set_device(PORTS, 1), Err(ControlError::Invalid));
+
+    // The same device again is no new device.
+    session.set_device(0, N64_CONTROLLER).unwrap();
+    assert_eq!(session.device_state(PORT), Some(state));
+    session.set_device(1, N64_CONTROLLER).unwrap();
+    event(&mut session, device(DevicePath::port(1), 1 << 3, [0; 2])).unwrap();
+    session.set_device(0, N64_NOTHING).unwrap();
+    assert!(session.controls(PORT).is_none() && session.device_state(PORT).is_none());
+    let second = session.device_state(DevicePath::port(1)).unwrap();
+    assert_eq!(second.actions, 1 << 3);
+}
+
+#[test]
+fn a_rumble_pak_moves_the_motor_of_its_port() {
+    let mut program = Program(Vec::new());
+    program.memory();
+    program.motor(true);
+    let boot = boot(program.cartridge());
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.levels(), Some(&[][..]));
+    assert_eq!(session.socket_devices(SOCKET).len(), 3);
+    assert!(session.set_pak(1, Some(Pak::Rumble)).is_err());
+    session.set_pak(0, Some(Pak::Rumble)).unwrap();
+    assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
+    let level = |strength| {
+        [Level::Rumble {
+            port: 0,
+            motor: RumbleMotor::Strong,
+            strength,
+        }]
+    };
+    assert_eq!(session.levels(), Some(&level(0)[..]));
+    run(&mut session);
+    assert_eq!(session.system().machine().stop(), None);
+    assert_eq!(session.levels(), Some(&level(u16::MAX)[..]));
+    let state = session.save_bytes(StateContext::File).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.levels(), Some(&level(0)[..]));
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.levels(), Some(&level(u16::MAX)[..]));
+    session.set_pak(0, None).unwrap();
+    assert_eq!(session.levels(), Some(&[][..]));
+}
+
+#[test]
+fn media_go_in_and_come_out() {
+    let cartridge = || Program(Vec::new()).cartridge();
+    let mut with_save = boot(cartridge());
+    with_save.save = Some(vec![7; 512]);
+    let mut session = N64Session::boot(with_save, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.cartridge_save(), [7; 512]);
+    let contents = Box::new([9; top_core::n64::CONTROLLER_PAK_BYTES]);
+    session.set_pak(0, Some(Pak::Memory(&contents))).unwrap();
+    assert_eq!(session.controller_pak(0), Some(&contents[..]));
+    // A pak without a motor declares nothing.
+    assert!(session.controls(SOCKET).is_none());
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.cartridge_save(), [7; 512]);
+    assert_eq!(session.controller_pak(0), Some(&contents[..]));
+
+    let mut wrong = boot(cartridge());
+    wrong.save = Some(vec![7; 511]);
+    assert_eq!(
+        N64Session::boot(wrong, NonZeroU64::MIN).err(),
+        Some(N64BootError::Save {
+            expected: 512,
+            found: 511
+        })
+    );
+    let mut short = boot(vec![0; 16].into());
+    short.launch.chip = None;
+    assert_eq!(
+        N64Session::boot(short, NonZeroU64::MIN).err(),
+        Some(N64BootError::Launch(LaunchError::CartridgeSize(16)))
+    );
+}
+
+#[test]
+fn a_state_continues_the_run_it_was_saved_in() {
+    let mut session = session();
+    let kind = device(PORT, 1 << 3, [40, 0]);
+    event(&mut session, kind).unwrap();
+    run(&mut session);
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    event(&mut session, device(PORT, 0, [0; 2])).unwrap();
+    let after = run(&mut session);
+    let changed = session.state_hash().unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert!(session.retained_picture().is_none());
+    assert_eq!(session.device_state(PORT).unwrap().actions, 1 << 3);
+    event(&mut session, device(PORT, 0, [0; 2])).unwrap();
+    let again = run(&mut session);
+    assert_eq!(session.state_hash().unwrap(), changed);
+    assert!(again.0 == after.0 && again.1.frames == after.1.frames);
+
+    // A damaged file leaves the machine alone.
+    let mut damaged = bytes.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert!(session.load_bytes(StateContext::File, &damaged).is_err());
+    assert_eq!(session.state_hash().unwrap(), changed);
+}
+
+/// The boot ROM is a program of our own.
+#[test]
+fn only_a_console_with_a_boot_rom_has_a_reset_button() {
+    let mut without = session();
+    assert_eq!(without.reset(ResetKind::Soft), Err(EventError::Refused));
+    run(&mut without);
+    without.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(without.cut().edge, 0);
+    assert!(without.retained_picture().is_none());
+
+    let mut with = boot(Program(Vec::new()).cartridge());
+    with.launch.boot = Boot::Rom(Box::new([0; 1984]));
+    let mut session = N64Session::boot(with, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.controls(DevicePath::CONSOLE), Some(&CONSOLE));
+    let press = device(DevicePath::CONSOLE, 1 << 16, [0; 2]);
+    event(&mut session, press).unwrap();
+    let state = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(state.actions, 1 << 16);
+    session.reset(ResetKind::Soft).unwrap();
+    let state = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(state.actions, 0);
+}
