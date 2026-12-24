@@ -429,8 +429,8 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u
         }
         Family::MasterSystem => ("a.sms", cart::sega_8bit(4)),
         Family::GameGear => ("a.gg", cart::sega_8bit(6)),
-        Family::Sg1000 => ("a.sg", vec![0x76; 0x2000]),
-        Family::Sc3000 => ("a.sc", vec![0x76; 0x2000]),
+        Family::Sg1000 => ("a.sg", vec![0; 0x8000]),
+        Family::Sc3000 => ("a.sc", vec![0; 0x4000]),
         Family::Atari2600 => ("a.a26", vec![0xea; 0x1000]),
         Family::Atari5200 => ("a.a52", vec![0xea; 0x8000]),
         Family::Atari7800 => ("a.a78", cart::atari_7800()),

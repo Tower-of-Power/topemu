@@ -912,6 +912,7 @@ fn slot(key: &str) -> Option<Slot> {
 }
 
 pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) -> bool {
+    use top_content::firmware::gb::Role;
     use top_ui::game_list::System;
     match system {
         System::MegaDrive => matches!(slot(key), Some(Slot::Tmss | Slot::Svp)),
@@ -956,13 +957,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
                 || key == Slot::Sgb2Bios.key()
                 || matches!(
                     gb::bios_role(key),
-                    Some(
-                        top_content::firmware::gb::Role::Dmg
-                            | top_content::firmware::gb::Role::Mgb
-                            | top_content::firmware::gb::Role::Dmg0
-                            | top_content::firmware::gb::Role::Sgb
-                            | top_content::firmware::gb::Role::Sgb2
-                    )
+                    Some(Role::Dmg | Role::Mgb | Role::Dmg0 | Role::Sgb | Role::Sgb2)
                 )
         }
         System::GameBoyColor => {
@@ -970,13 +965,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
                 || key == Slot::Sgb2Bios.key()
                 || matches!(
                     gb::bios_role(key),
-                    Some(
-                        top_content::firmware::gb::Role::Cgb
-                            | top_content::firmware::gb::Role::Agb
-                            | top_content::firmware::gb::Role::Cgb0
-                            | top_content::firmware::gb::Role::Sgb
-                            | top_content::firmware::gb::Role::Sgb2
-                    )
+                    Some(Role::Cgb | Role::Agb | Role::Cgb0 | Role::Sgb | Role::Sgb2)
                 )
         }
         System::NeoGeo => neogeo::bios_role(key).is_some(),
