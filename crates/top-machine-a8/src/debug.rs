@@ -157,7 +157,7 @@ impl Machine {
     #[must_use]
     pub fn backing(&self, address: u16) -> Option<CycleBacking> {
         let (space, offset, bank) = match self.board.decode(address) {
-            Region::Ram(offset) => (RAM, u32::try_from(offset).ok()?, 0),
+            Region::Ram(offset) => (RAM, u32::from(offset), 0),
             Region::Os(offset) | Region::SelfTest(offset) => (OS, u32::from(offset), 0),
             Region::Basic(offset) => (BASIC, u32::from(offset), 0),
             Region::Game(offset) => (GAME, u32::from(offset), 0),

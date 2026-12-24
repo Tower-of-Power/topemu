@@ -32,7 +32,7 @@ pub enum Io {
 /// a write. Read drive and write acceptance are properties of the device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
-    Ram(usize),
+    Ram(u16),
     Os(u16),
     SelfTest(u16),
     Basic(u16),
@@ -134,8 +134,13 @@ impl Mmu {
 
     /// Decode from already published PORTB and cartridge claims. The CPU and
     /// ANTIC see the same map.
+    #[inline]
     #[must_use]
     pub fn decode(&self, address: u16, portb: u8, claims: Claims) -> Region {
+        // No select but DRAM answers below the self-test window.
+        if address < 0x5000 {
+            return Region::Ram(address);
+        }
         let os = portb & 1 != 0;
         let basic_selected = portb & 2 == 0;
         let self_test_selected = os && portb & 0x80 == 0;
@@ -157,7 +162,23 @@ impl Mmu {
             }
             0xc000..=0xcfff | 0xd800..=0xffff if os => Region::Os(address - 0xc000),
             0x5000..=0x57ff if self_test_selected => Region::SelfTest(address - 0x4000),
-            _ => Region::Ram(usize::from(address)),
+            _ => Region::Ram(address),
+        }
+    }
+
+    /// The byte a motherboard memory socket drives for a decoded select, or
+    /// `None` when the select belongs to a device.
+    #[inline]
+    #[must_use]
+    pub fn byte(&self, region: Region) -> Option<u8> {
+        match region {
+            Region::Os(offset) | Region::SelfTest(offset) => {
+                rom_byte(self.rom.os.as_deref(), offset)
+            }
+            Region::Basic(offset) => rom_byte(self.rom.basic.as_deref(), offset),
+            Region::Game(offset) => rom_byte(self.rom.game.as_deref(), offset),
+            Region::Ram(offset) => self.ram.get(usize::from(offset)),
+            Region::Cartridge(_) | Region::Io(_) => None,
         }
     }
 
@@ -165,27 +186,20 @@ impl Mmu {
     /// Other regions contribute no data from the memory sockets.
     #[must_use]
     pub fn peek(&self, region: Region) -> Driven {
-        let value = match region {
-            Region::Os(offset) | Region::SelfTest(offset) => {
-                rom_byte(self.rom.os.as_deref(), offset)
-            }
-            Region::Basic(offset) => rom_byte(self.rom.basic.as_deref(), offset),
-            Region::Game(offset) => rom_byte(self.rom.game.as_deref(), offset),
-            Region::Ram(offset) => self.ram.get(offset),
-            Region::Cartridge(_) | Region::Io(_) => None,
-        };
-        value.map_or(Driven::OPEN, Driven::byte)
+        self.byte(region).map_or(Driven::OPEN, Driven::byte)
     }
 
     /// Write only through a decoded RAM select.
+    #[inline]
     pub(crate) fn write(&mut self, region: Region, value: u8) {
         if let Region::Ram(offset) = region {
-            let written = self.ram.set(offset, value);
+            let written = self.ram.set(usize::from(offset), value);
             debug_assert!(written);
         }
     }
 }
 
+#[inline]
 fn rom_byte(image: Option<&[u8]>, offset: u16) -> Option<u8> {
     image?.get(usize::from(offset)).copied()
 }
@@ -236,13 +250,13 @@ mod tests {
         };
 
         for address in [0x0000, 0x3fff] {
-            check(address, Region::Ram(usize::from(address)));
+            check(address, Region::Ram(address));
         }
         for address in [0x4000, 0x4fff, 0x5000, 0x57ff, 0x5800, 0x7fff] {
             let expected = if self_test && (0x5000..=0x57ff).contains(&address) {
                 Region::SelfTest(0x1000 + (address & 0x07ff))
             } else {
-                Region::Ram(usize::from(address))
+                Region::Ram(address)
             };
             check(address, expected);
         }
@@ -252,7 +266,7 @@ mod tests {
                 if claims.rd4 {
                     Region::Cartridge(Select::Lower)
                 } else {
-                    Region::Ram(usize::from(address))
+                    Region::Ram(address)
                 },
             );
         }
@@ -264,7 +278,7 @@ mod tests {
             } else if game {
                 Region::Game(address & 0x1fff)
             } else {
-                Region::Ram(usize::from(address))
+                Region::Ram(address)
             };
             check(address, expected);
         }
@@ -274,7 +288,7 @@ mod tests {
                 if os {
                     Region::Os(address & 0x0fff)
                 } else {
-                    Region::Ram(usize::from(address))
+                    Region::Ram(address)
                 },
             );
         }
@@ -285,7 +299,7 @@ mod tests {
                 if os {
                     Region::Os(offset)
                 } else {
-                    Region::Ram(usize::from(address))
+                    Region::Ram(address)
                 },
             );
         }

@@ -221,7 +221,7 @@ impl A8Session {
             return writer_index(space, address).map(|_| (space, address));
         }
         match self.system.machine().region(u16::try_from(address).ok()?) {
-            Region::Ram(offset) => Some((DRAM, offset as u64)),
+            Region::Ram(offset) => Some((DRAM, u64::from(offset))),
             Region::Io(Io::Pia(_)) => Some((PIA_WRITES, address & 3)),
             _ => None,
         }

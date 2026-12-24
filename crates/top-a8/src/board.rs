@@ -183,6 +183,7 @@ impl Board {
     }
 
     /// The published mapping remains stable through the current strobe.
+    #[inline]
     #[must_use]
     pub fn decode(&self, address: u16) -> Region {
         self.mmu
@@ -203,6 +204,7 @@ impl Board {
 
     /// Read using the region selected for this edge, before publishing any
     /// pin changes from the transaction. Only a PIA read requests samples.
+    #[inline]
     pub fn read_selected(
         &mut self,
         edge: CartEdge,
@@ -210,6 +212,16 @@ impl Board {
         sample_pia: impl FnOnce() -> Samples,
         read_io: impl FnOnce(Io) -> Driven,
     ) -> BusSample {
+        // A memory socket drives all eight bits, so nothing of the retained
+        // bus shows through and no device has to be asked.
+        if let Some(value) = self.mmu.byte(region) {
+            self.state.main = value;
+            return BusSample {
+                region,
+                driven: Driven::byte(value),
+                value,
+            };
+        }
         let driven = match region {
             Region::Io(Io::Pia(rs)) => {
                 Driven::byte(self.pia.read(rs, edge.time.edge, sample_pia()))
@@ -217,7 +229,8 @@ impl Board {
             Region::Io(Io::Expansion) => Driven::OPEN,
             Region::Io(io) => read_io(io),
             Region::Cartridge(_) => self.primary.read(edge),
-            _ => self.mmu.peek(region),
+            // An empty firmware socket drives nothing.
+            _ => Driven::OPEN,
         };
         let sample = self.resolve(region, driven);
         if driven.mask != 0 {
@@ -236,6 +249,7 @@ impl Board {
 
     /// Write using the region selected for this edge, before publishing any
     /// pin changes from the transaction.
+    #[inline]
     pub fn write_selected(
         &mut self,
         edge: CartEdge,
