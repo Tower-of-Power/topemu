@@ -282,8 +282,15 @@ pub struct Serial;
   `&dyn Workers`, of the run call of the families that have jobs, with one
   dynamic call for a batch. This ADR gets a dated line that says so. No other
   rule changes in either case.
-  *Still open, 2026-12-24.* No family has render jobs yet, so step 3 can only show
-  that existing families do not change. That a family with jobs ships two copies
+  *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
+  sizes of `top-run` and `top-bench` before and after it (7db6b345d against
+  46135a408) are owed with step 6, which has the first caller. They were not a
+  condition of the merge, by decision of the guardian. The source says that no
+  existing family changes: `Exec` has one new default method that no family
+  calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
+  the lint refuses both uses without a row in `render_jobs`. A surprise in the
+  sizes reverts the step that caused it.
+  No family has render jobs yet either. That a family with jobs ships two copies
   and not three stays **UNVERIFIED** until the first one, the Nintendo 64. Its
   first pull request with a job carries the symbol sizes that prove it, as a
   condition of the merge.
@@ -609,11 +616,11 @@ Each step is one or more small pull requests and leaves main green.
 | --- | --- | --- |
 | 1 | `top-hostfloat` with the soft fallback, the lint table, the vectors and the pinned digest | §2.4 on both hosts. If it fails, N2 falls and step 4 does not start |
 | 2 | The canary and the refusal in the session, tested with an injected failure | F2 and F3 |
-| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family; the code size of an existing one is equal and no third copy ships. This decides between the two forms of W2, except for the copies of a family with jobs: see step 8 |
+| 3 | `top-bus::work`: `Workers`, `Serial`, the shuffling test executor, `WithWorkers`, the `dyn` rows | nothing changes for any family, shown from the source (W2, 2026-12-24). The sizes are measured with step 6, and the copies of a family with jobs with step 8 |
 | 4 | `Real` points at `H32` | the tests of `top-pvr2` pass; the ones that look at NaN payloads, if any, say so |
 | 5 | Dreamcast tiles as jobs over a snapshot, at crate level | §3.5 without a machine. It is the easiest split, so it tests the trait |
 | 5z | The integer fragment rule of the Zeebo, before #3876 | equal coverage before and after; the new values are numbered rules. Independent of steps 1 to 5 |
-| 6 | The pool in `top-runtime`, the two candidates measured, the bench and run-ahead on it | P1 to P3, and what a batch costs |
+| 6 | The pool in `top-runtime`, the two candidates measured, the bench and run-ahead on it | P1 to P3, and what a batch costs. Also the release sizes owed by step 3: equal for every existing family (W2) |
 | 7 | PlayStation: queue, settle points, bands | §3.5 with a machine, a test for each settle point of Q3 |
 | 8 | Nintendo 64: line rules, queue, bands | the same, and the captures of `top-rdp`. **Merge condition** of the first pull request with a job: symbol sizes that show two shipped copies of the family and not three (W2) |
 | 9 | Saturn: VDP1 bands, VDP2 lines | the same |
