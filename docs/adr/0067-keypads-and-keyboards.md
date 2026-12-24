@@ -172,6 +172,10 @@ pub trait PortSet {
   undeclared code; a key without a cap; a code or a name twice; a name that is all
   digits or one of the words of §7; a stroke with an undeclared code; and one host
   key as the default of two keys. A test runs it over every declaration.
+  *Added 2026-12-24, with step 3:* the check on main also refuses a `tap` of 0
+  fields; a cap or a gap of width 0; a `hint` other than `Hint::None` or a pad
+  button up to 15; a modifier after an ordinary key; a stroke held with a key that
+  is not a modifier; and two strokes for one character.
 - K8. **A check against the desktop's defaults** refuses a quick key whose default
   is also a default shortcut or a default pad key of the same system. It is a test
   in `apps/top-app`, the lowest crate that sees both tables: the shortcuts are in
