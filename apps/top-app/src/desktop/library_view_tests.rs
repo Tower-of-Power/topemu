@@ -1231,7 +1231,9 @@ fn the_settings_of_a_card_open_from_the_library() {
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     assert_eq!(app.game_system(&key), Some(System::Odyssey));
     assert_eq!(app.selected_settings_system(), Some(System::Odyssey));
-    assert!(app.controls_page().ports.is_empty());
+    let page = app.controls_page();
+    let ports: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(ports, ["Player 1", "Player 2", "Console"]);
     pass(&mut app, Vec::new());
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
