@@ -287,7 +287,7 @@ impl Machine {
         self.cpu.cached_word(address).or_else(|| {
             let (space, offset) = storage(address)?;
             // No code runs from the scratchpad.
-            let at = Some(offset as usize).filter(|_| space != Space::Scratchpad)?;
+            let at = (space != Space::Scratchpad).then_some(offset as usize)?;
             let bytes = self.board.memory(space).get(at..at + 4)?;
             Some(u32::from_le_bytes(bytes.try_into().ok()?))
         })
@@ -400,7 +400,7 @@ impl Machine {
         if !interrupted {
             report(EXECUTED, Size::Long, step.word, CycleKind::Fetch);
         }
-        for moved in moved {
+        if let Some(moved) = moved {
             let kind = if moved.write {
                 CycleKind::Write
             } else {
