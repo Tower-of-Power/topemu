@@ -10,17 +10,18 @@
 //!
 //! # Status
 //!
-//! Exact interpreter core without the FPU vector and table instructions, the
-//! MMU, the caches and most on-chip modules. [`cpu::Cpu::step`] runs the
-//! integer, transfer, branch, system control and scalar FPU instructions
+//! The whole chip as an exact interpreter ([`chip::Sh7750`]). A step counts the
+//! issue rates of the manual ([`timing`]); the caches have no lines
+//! ([`cache`]). [`cpu::Cpu::step`]
+//! runs the integer, transfer, branch, system control and FPU instructions
 //! with delay slots, exceptions and interrupt acceptance, against the
-//! [`bus::Bus`] trait. The parts are the register model ([`regs`]), the
+//! [`bus::Bus`] trait; [`chip`] is the memory system behind it, with the
+//! address map, the TLBs ([`mmu`]) and the on-chip modules. The parts are the register model ([`regs`]), the
 //! exception model ([`exception`]), the decode table ([`mod@decode`]), the
 //! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
-//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; of the
-//! modules in it, the interrupt controller ([`intc`]), the timers ([`tmu`]),
-//! the DMA controller ([`dmac`]), the serial port with FIFOs ([`scif`]) and
-//! the user break controller ([`ubc`]) work. [`disasm`] prints instructions. The next steps are listed at the end of this header.
+//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; each
+//! block in it but the H-UDI has a module here. [`disasm`] prints
+//! instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -165,14 +166,13 @@
 //! - U-5206 — MACH after a saturated MAC.W or MAC.L.
 //! - U-5208 — the operand ranges that trap before the result is known.
 //! - U-5204 — which timing details a program can see.
+//! - U-5210 — details of the TLB replacement.
+//! - U-5211 — accesses that the manual does not define.
 //!
-//! # Next steps (in order)
+//! # Next steps
 //!
-//! 1. Count the cycles of a step from [`timing`].
-//! 2. The P0–P4 address decode with the on-chip register window, the store
-//!    queues and the MMU behind [`bus::Bus`].
-//! 3. The cached interpreter and the recompilers are foundation work and stay
-//!    outside this crate's exact reference.
+//! The cached interpreter and the recompilers are foundation work and stay
+//! outside this crate's exact reference.
 //!
 //! # References
 //!
@@ -207,6 +207,7 @@
 pub mod bsc;
 pub mod bus;
 pub mod cache;
+pub mod chip;
 pub mod cpg;
 pub mod cpu;
 pub mod decode;
@@ -218,6 +219,7 @@ pub mod geometry;
 pub mod intc;
 pub mod isa;
 pub mod mem;
+pub mod mmu;
 pub mod peripherals;
 pub mod port;
 pub mod regs;
@@ -229,6 +231,7 @@ pub mod tmu;
 pub mod ubc;
 
 pub use bus::{Bus, CacheOp, Fault};
+pub use chip::{External, OnChip, Sh7750};
 pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
 pub use disasm::{Disassembly, FpuMode};
