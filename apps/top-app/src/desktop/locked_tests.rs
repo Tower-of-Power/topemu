@@ -68,6 +68,13 @@ fn locked_time_controls_reach_both_games() {
     let mut app = compared(&scratch);
     locked_command(&mut app, C::LockTime(true));
     let locked = |app: &Desktop| app.compare_model().unwrap().locked.unwrap();
+    // The bench starts paused, with both games at their power-on.
+    wait_for("both games to go on", || {
+        pump_compare(&mut app);
+        let model = app.compare_model().unwrap();
+        !model.locked.unwrap().paused
+            && model.sides.iter().all(|side| side.clock.unwrap() > Duration::from_millis(100))
+    });
 
     locked_command(&mut app, C::TogglePauseBoth);
     wait_for("the pause", || {
