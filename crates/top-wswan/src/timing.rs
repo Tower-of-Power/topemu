@@ -13,6 +13,9 @@ pub const CPU_HZ: u32 = MASTER_HZ / CPU_DIVIDER;
 
 /// Processor clocks per line.
 pub const CLOCKS_PER_LINE: u32 = 256;
+/// Clock of a line at which the horizontal blank starts and the horizontal
+/// timer counts. `single-source (Mesen2)` (U-4363).
+pub const HBLANK_CLOCK: u32 = 224;
 /// Visible dots per line. The dot clock equals the processor clock.
 pub const VISIBLE_DOTS: u32 = 224;
 /// Lines per frame with the default value of the last-line port (158).

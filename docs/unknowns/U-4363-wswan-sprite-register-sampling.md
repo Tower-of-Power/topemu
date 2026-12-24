@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/video/sprite.rs)"
 
 **How it could be settled** — A test program that changes each register at a known line and reports which sprites appear, plus the sprite tests of the public FPGA core.
 
-**Current implementation choice** — `select_line` takes first and count as arguments, chooses nothing for a count of zero and wraps the slice at 128 entries. The board copies the whole table at the start of line 144 and still reads the first sprite and the count live; the latch, the word-by-word copy and the horizontal timer at clock 224 arrive with the dot-level video ticket.
+**Current implementation choice** — `select_line` takes first and count as arguments, chooses nothing for a count of zero and wraps the slice at 128 entries. The board copies the whole table at the start of line 144 and still reads the first sprite and the count live. The horizontal timer counts at clock 224. The latch of the count and the word-by-word copy arrive with the sprite ticket.

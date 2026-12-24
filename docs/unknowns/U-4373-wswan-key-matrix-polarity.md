@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/keys.rs)"
 
 **How it could be settled** — Any reference emulator trace of a button press, or the public test suite's input screen on hardware.
 
-**Current implementation choice** — `keys::MATRIX` and `PRESSED_READS_ONE` match the reference.
+**Current implementation choice** — `keys::MATRIX` and `PRESSED_READS_ONE` match the reference. The key interrupt does too, except that it looks at the button bits only: selecting another group with nothing pressed raises nothing here, while the reference compares the select bits as well.

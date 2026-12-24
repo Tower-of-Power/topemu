@@ -8,6 +8,7 @@ use std::{boxed::Box, vec, vec::Vec};
 
 use top_v30mz::Bus;
 use top_wswan::{
+    keys::{Button, Held},
     model::Model,
     timing,
     video::{LINE_DOTS, VideoMode},
@@ -250,14 +251,14 @@ fn timers_through_ports() {
         &mut board,
         &[(0xB2, 0xA0), (0xA4, 3), (0xA6, 2), (0xA2, 0x05)],
     );
-    board.begin_line();
+    board.horizontal_blank();
     assert_eq!(board.port_in(0xA8, 0), 2);
-    board.begin_line();
-    board.begin_line();
+    board.horizontal_blank();
+    board.horizontal_blank();
     assert_eq!(board.port_in(0xB4, 0), 0x80);
     board.port_out(0xB6, 0x80, 0);
     // To the second vertical blank.
-    for _ in 0..timing::LINES_PER_FRAME + 141 {
+    for _ in 0..timing::LINES_PER_FRAME + 144 {
         board.begin_line();
     }
     assert_eq!(board.line, 144);
@@ -359,4 +360,108 @@ fn serial_interrupt() {
     write_ports(&mut board, &[(0xB3, 0x00), (0xB6, 0xFF)]);
     assert_eq!(board.port_in(0xB4, 0), 0);
     assert_eq!(board.port_in(0xB1, 0), 0);
+}
+
+// --- Line events ---------------------------------------------------------
+
+/// The last line port sets the number of lines, and a frame that never
+/// reaches line 144 has no vertical blank.
+#[test]
+fn frame_length_register() {
+    for (last, lines, blanks) in [(158u8, 159, 1), (200, 201, 1), (144, 145, 1), (143, 144, 0)] {
+        let mut board = board(Model::Aswan);
+        write_ports(&mut board, &[(0x16, last), (0xB2, 0x40)]);
+        let (mut count, mut seen) = (0, 0);
+        loop {
+            board.begin_line();
+            count += 1;
+            if board.port_in(0xB4, 0) == 0x40 {
+                seen += 1;
+                board.port_out(0xB6, 0x40, 0);
+            }
+            if board.line == 0 {
+                break;
+            }
+        }
+        assert_eq!((count, seen), (lines, blanks), "last line {last}");
+    }
+}
+
+/// The horizontal timer counts once per line at clock 224, also in the lines
+/// a long DMA transfer runs over.
+#[test]
+fn horizontal_timer_position() {
+    // INC AX (1 clock); JMP back to it (4 clocks).
+    let mut machine = Machine::new(Model::Sphinx, cartridge(&[0x40, 0xEB, 0xFD], &[]), 0, None);
+    write_ports(
+        &mut machine.board,
+        &[(0xA4, 0xFF), (0xA5, 0x00), (0xA2, 0x01)],
+    );
+    while machine.line_clock < timing::HBLANK_CLOCK {
+        assert_eq!(machine.board.port_in(0xA8, 0), 0xFF);
+        machine.step();
+    }
+    assert_eq!(machine.board.port_in(0xA8, 0), 0xFE);
+    machine.run_line();
+    assert_eq!(machine.board.port_in(0xA8, 0), 0xFE);
+    // 1024 words: 2053 clocks, eight lines and five clocks.
+    write_ports(
+        &mut machine.board,
+        &[
+            (0x60, 0x80),
+            (0x42, 0x04),
+            (0x45, 0x40),
+            (0x47, 0x08),
+            (0xA0, 0x04),
+            (0x48, 0x80),
+        ],
+    );
+    let line = machine.board.line;
+    for _ in 0..9 {
+        machine.run_line();
+    }
+    assert_eq!(machine.board.line, line + 9);
+    assert_eq!(machine.board.port_in(0xA8, 0), 0xFE - 9);
+}
+
+/// A press raises the key interrupt once, at line 144; a held button and a
+/// button of a group that is not selected do not.
+#[test]
+fn key_interrupt() {
+    let mut board = board(Model::Aswan);
+    write_ports(&mut board, &[(0xB2, 0x02), (0xB5, 0x40)]);
+    let frame = |board: &mut Board, button: Option<Button>| {
+        board.held = Held::default();
+        if let Some(button) = button {
+            board.held.set(button, true);
+        }
+        for _ in 0..timing::LINES_PER_FRAME {
+            board.begin_line();
+        }
+        let raised = board.port_in(0xB4, 0) == 0x02;
+        board.port_out(0xB6, 0xFF, 0);
+        raised
+    };
+    assert!(!frame(&mut board, None));
+    assert!(frame(&mut board, Some(Button::A)));
+    assert!(!frame(&mut board, Some(Button::A)));
+    assert!(frame(&mut board, Some(Button::B)));
+    assert!(!frame(&mut board, None));
+    assert!(!frame(&mut board, Some(Button::X1)));
+}
+
+/// What the DMA ports keep of a write of all ones.
+#[test]
+fn dma_port_masks() {
+    let mut board = board(Model::Sphinx);
+    board.port_out(0x60, 0x80, 0);
+    let expected = [
+        0xFE, 0xFF, 0x0F, 0, 0xFE, 0xFF, 0xFE, 0xFF, 0x40, // general
+        0, 0xFF, 0xFF, 0x0F, 0, 0xFF, 0xFF, 0x0F, 0, 0xDF, 0, // sound
+    ];
+    for (index, expected) in (0x40u16..).zip(expected) {
+        let value = if index == 0x48 { 0x7F } else { 0xFF };
+        board.port_out(index, value, 0);
+        assert_eq!(board.port_in(index, 0), expected, "port {index:#04x}");
+    }
 }

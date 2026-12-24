@@ -36,12 +36,14 @@
 //!
 //! 1. **Line events.** At the start of each line the board advances the line
 //!    counter, raises the line-match interrupt when the counter equals port
-//!    `0x03`, and at line 144 raises the vertical blank interrupt and ticks
-//!    the vertical timer. The horizontal timer ticks once per line. The exact
-//!    clock of each event inside the line is not documented; all are placed
-//!    at the line boundary (U-4363).
-//! 2. **Frame length** is the constant 159 lines; the last-line register
-//!    (`0x16`) is stored and not applied (U-4364).
+//!    `0x03`, and at line 144 raises the vertical blank interrupt, ticks the
+//!    vertical timer and raises the key interrupt when a selected button was
+//!    pressed since the last check. The horizontal timer ticks at clock 224.
+//!    An event takes effect at the end of the processor step that reaches
+//!    it. `single-source (Mesen2)` (U-4363, U-4373).
+//! 2. **Frame length** follows the last-line register (`0x16`), 158 at
+//!    power-on. A frame that does not reach line 144 has no vertical blank,
+//!    vertical timer or key interrupt. `single-source (Mesen2)` (U-4364).
 //! 3. **Open bus.** An unmapped port reads `0x90` on the mono chip and on the
 //!    colour chips in mono mode. In colour mode it reads `0x00`. The ports
 //!    without a register are those of `top_wswan::map::soc_port_exists`, and
