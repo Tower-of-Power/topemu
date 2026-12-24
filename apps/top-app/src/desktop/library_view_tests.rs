@@ -1135,6 +1135,41 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     app.close().unwrap();
 }
 
+/// The start of the program lists every title of the build, and a scan keeps
+/// them beside the files.
+#[test]
+fn the_titles_of_the_build_are_listed_from_the_start() {
+    let scratch = Scratch::new("library-as-started");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    let declared: Vec<_> = crate::library::built_in::entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    let listed = |app: &Desktop| {
+        app.library
+            .built_in()
+            .iter()
+            .map(|(row, entry)| {
+                assert!(app.shell.library.tv_game(*row).is_some());
+                entry.id
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(!declared.is_empty());
+    assert_eq!(listed(&app), declared);
+
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    fs::write(roms.join("Loose.md"), synthetic_cartridge()).unwrap();
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    assert_eq!(listed(&app), declared);
+    let [(file, _)] = app.library.listed()[..] else {
+        panic!("one file");
+    };
+    assert!(app.shell.library.tv_game(file).is_some());
+}
+
 /// ADR-0066 step 5: the cards of the Odyssey start from the library with no
 /// folder of games. Each keeps its own states and refuses those of another.
 #[test]
