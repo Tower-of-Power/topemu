@@ -12,7 +12,7 @@
 //! | `Device` bits 0 and 8 | button 1 and button 2 |
 //!
 //! The machine holds the buttons, so `device_state` answers after a load.
-//! Movement that the player has not looked at yet is in the state too.
+//! Movement that the player has not looked at yet is a part of the state.
 //! Whether a socket has a device is chosen at launch.
 
 use alloc::vec::Vec;
@@ -88,7 +88,7 @@ const fn socket(port: u32) -> Option<PointerPort> {
 }
 
 fn counts(motion: i32) -> i16 {
-    motion.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+    i16::try_from(motion.clamp(i16::MIN.into(), i16::MAX.into())).unwrap_or_default()
 }
 
 impl CdiSession {

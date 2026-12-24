@@ -24,6 +24,11 @@ const ON: u16 = 0xc200;
 const SIXTY: u16 = 0x2000;
 const INTERLACE: u16 = 0x1000;
 
+fn halves(long: u32) -> [u16; 2] {
+    let [a, b, c, d] = long.to_be_bytes();
+    [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
+}
+
 /// Red at full level as the backdrop, then the display mode, then sleep.
 fn program(mode: u16) -> Arc<[u8]> {
     let mut words = vec![];
@@ -31,10 +36,11 @@ fn program(mode: u16) -> Arc<[u8]> {
     for (value, at) in [(0xd800_000c_u32, 0x400_u32), (0, 0x404)] {
         words.push(0x23fc);
         for long in [value, at] {
-            words.extend([(long >> 16) as u16, long as u16]);
+            words.extend(halves(long));
         }
     }
-    words.extend([0x33fc, mode, (DCR1 >> 16) as u16, DCR1 as u16]);
+    let [high, low] = halves(DCR1);
+    words.extend([0x33fc, mode, high, low]);
     words.extend([0x4e72, 0x2700]); // STOP #$2700
     let mut rom = vec![0; 512 * 1024];
     rom[..4].copy_from_slice(&0x8000_u32.to_be_bytes());
