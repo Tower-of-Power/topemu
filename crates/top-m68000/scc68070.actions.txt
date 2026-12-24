@@ -1,0 +1,4 @@
+# Actions that only the SCC68070 has: name, continuation revision, comma-separated Cond values
+# The rest are the MC68000's, with the revisions of actions.txt.
+# behaviour_rev <revision> [<new digest> <same-continuation reason>]
+behaviour_rev 1

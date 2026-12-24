@@ -226,6 +226,17 @@ impl Scanner {
         &self.built_in
     }
 
+    /// The declaration behind a locator of a title of the build.
+    pub(crate) fn declared(&self, locator: &Locator) -> Option<&built_in::Entry> {
+        let Locator::BuiltIn(id) = locator else {
+            return None;
+        };
+        self.built_in
+            .iter()
+            .map(|(_, entry)| entry)
+            .find(|entry| entry.id == *id)
+    }
+
     pub(crate) fn id_for(&mut self, source: &Source) -> GameId {
         let id = self.next_id();
         *self.ids.entry(source.clone()).or_insert(id)

@@ -23,6 +23,7 @@ use top_marty::{memory::Memory, pad::Unit};
 use top_state::MemId;
 
 use crate::board::{Board, Cycles, Launch, Sink};
+use crate::state::Parameters;
 use crate::step::{Defect, Progress, Steps};
 
 const RECORD: MemId = MemId {
@@ -41,10 +42,11 @@ pub enum Fault {
 
 /// An FM Towns Marty with empty drives, an empty card slot and no keyboard.
 pub struct Machine {
-    steps: Steps<Cpu>,
-    board: Board,
+    pub(crate) steps: Steps<Cpu>,
+    pub(crate) board: Board,
     /// Target of the last run.
-    reached: u64,
+    pub(crate) reached: u64,
+    pub(crate) params: Parameters,
 }
 
 impl Machine {
@@ -52,6 +54,7 @@ impl Machine {
     #[must_use]
     pub fn new(launch: Launch) -> Self {
         Self {
+            params: Parameters::new(&launch),
             steps: Steps::new(Cpu::reset(), 0, RECORD),
             board: Board::new(launch),
             reached: 0,
@@ -79,7 +82,7 @@ impl Machine {
                 board: &mut self.board,
                 sink,
             };
-            let progress = self.steps.run(level, target, &mut cycles);
+            let progress = self.steps.run(level, self.reached, target, &mut cycles);
             match progress.map_err(Fault::Defect)? {
                 Progress::Open => break,
                 Progress::Complete(Event::Instruction | Event::Interrupt(_)) => {}
@@ -138,4 +141,6 @@ impl Machine {
 }
 
 #[cfg(test)]
-mod tests;
+mod speed;
+#[cfg(test)]
+pub(crate) mod tests;

@@ -748,11 +748,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 game.refresh = true;
                 if let Some(error) = live_m92_error {
                     // The host can fail after the launch was logged as started.
-                    let path = game.source.path.clone();
-                    self.log_launch(format_args!(
-                        "Runtime stopped: {} kind=m92: {error}",
-                        path.display()
-                    ));
+                    let locator = game.locator.clone();
+                    self.log_launch(format_args!("Runtime stopped: {locator} kind=m92: {error}"));
                     self.notify(error, 6.);
                 }
                 if let Some(code @ (1 | 2)) = a7800_refusal {
@@ -886,6 +883,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::Intellivision
+                            | top_content::Family::VirtualBoy
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes

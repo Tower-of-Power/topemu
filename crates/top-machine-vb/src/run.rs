@@ -107,6 +107,37 @@ impl VirtualBoy {
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
         let pak = Pak::new(rom, ram_bytes, PAK_RAM).map_err(LaunchError::Pak)?;
+        Self::start(pak, instance)
+    }
+
+    /// As [`Self::power_on`], with the battery RAM a save file holds.
+    ///
+    /// # Errors
+    /// Also refuses a file that is not as long as the RAM.
+    pub fn power_on_saved(
+        rom: Box<[u8]>,
+        ram_bytes: Option<usize>,
+        saved: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        let mut pak = Pak::new(rom, ram_bytes, PAK_RAM).map_err(LaunchError::Pak)?;
+        pak.load_ram(saved).map_err(LaunchError::Pak)?;
+        Self::start(pak, instance)
+    }
+
+    /// Switch the console off and on with the pak left in. The battery RAM
+    /// keeps its contents.
+    ///
+    /// # Errors
+    /// See [`Self::power_on`].
+    pub fn power_cycle(
+        system: &System<Self>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        Self::start(system.machine().parts().pak.replugged(), instance)
+    }
+
+    fn start(pak: Pak, instance: NonZeroU64) -> Result<System<Self>, LaunchError> {
         let machine = Machine::new(pak);
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(LaunchError::State)?;

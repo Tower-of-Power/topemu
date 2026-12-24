@@ -16,17 +16,19 @@
 //! 2. **Copy.** A step works on a copy. [`Steps::processor`] stays that of the
 //!    start until the step is complete.
 //! 3. **Record.** Each call that reaches the board is recorded: its kind, its
-//!    clock and the answer.
+//!    clock, how long it waited for the bus, and the answer.
 //! 4. **Target.** The first call at or after the target does not reach the
 //!    board, and neither does any call behind it. They are answered with
 //!    zeros, so that the attempt is the same on every host.
+//!    A call can also find the bus taken: [`Board::grant`] gives the tick at
+//!    which it gets it, which is then the one that counts.
 //! 5. **Open.** The step is then open, and also if it ends behind the target.
 //!    The next run makes it again from the start: the recorded calls are
 //!    answered from the record, and the others go to the board.
 //! 6. **Defects.** The same answers lead to the same calls. A call whose kind or
 //!    clock differs from its record is a defect, and so are a step with more
-//!    calls than the processor promises, a call that goes back in time, and
-//!    waits that no board can mean. Space and time are checked before a call
+//!    calls than the processor promises, a call that goes back in time, a new
+//!    call at a tick that the board has passed in an earlier run, and waits that no board can mean. Space and time are checked before a call
 //!    reaches the board. The step stays open, and each further run finds the
 //!    defect again.
 //! 7. **State.** Between two runs the state is the processor, [`State`] and
@@ -53,6 +55,14 @@ pub struct Answer {
 
 /// The board, as a processor sees it.
 pub trait Board<A> {
+    /// Find when a call that comes at `at` can reach the board: then, or whole
+    /// clocks later if something else has the bus. None if that is not before
+    /// `target`, or not known yet. The next run then asks again, and finds the
+    /// same.
+    fn grant(&mut self, _access: A, at: u64, _target: u64) -> Option<u64> {
+        Some(at)
+    }
+
     /// Do what the processor asks for, at a tick.
     fn call(&mut self, access: A, at: u64) -> Answer;
 }
@@ -88,26 +98,32 @@ pub trait Processor: Copy {
 struct Call {
     kind: u8,
     clock: u32,
+    /// Clocks until the board granted the call. The wait has them too.
+    delay: u32,
     answer: Answer,
 }
 
 impl Call {
-    /// Bytes of a call in the memory block: kind, clock, value and wait, each
-    /// with its low byte first.
-    const SIZE: usize = 11;
+    /// Bytes of a call in the memory block: kind, clock, delay, value and wait,
+    /// each with its low byte first.
+    const SIZE: usize = 15;
 
     fn to_bytes(self) -> [u8; Self::SIZE] {
         let [c0, c1, c2, c3] = self.clock.to_le_bytes();
+        let [d0, d1, d2, d3] = self.delay.to_le_bytes();
         let [v0, v1] = self.answer.value.to_le_bytes();
         let [w0, w1, w2, w3] = self.answer.wait.to_le_bytes();
-        [self.kind, c0, c1, c2, c3, v0, v1, w0, w1, w2, w3]
+        [
+            self.kind, c0, c1, c2, c3, d0, d1, d2, d3, v0, v1, w0, w1, w2, w3,
+        ]
     }
 
     fn from_bytes(bytes: [u8; Self::SIZE]) -> Self {
-        let [kind, c0, c1, c2, c3, v0, v1, w0, w1, w2, w3] = bytes;
+        let [kind, c0, c1, c2, c3, d0, d1, d2, d3, v0, v1, w0, w1, w2, w3] = bytes;
         Self {
             kind,
             clock: u32::from_le_bytes([c0, c1, c2, c3]),
+            delay: u32::from_le_bytes([d0, d1, d2, d3]),
             answer: Answer {
                 value: u16::from_le_bytes([v0, v1]),
                 wait: u32::from_le_bytes([w0, w1, w2, w3]),
@@ -128,7 +144,8 @@ pub enum Defect {
     Mismatch,
     /// The step has more calls than [`Processor::LONGEST_STEP`].
     TooLong,
-    /// A call is before the one that came before it.
+    /// A call is before the one that came before it, or a call that is not in
+    /// the record is at a tick that the board has passed.
     Backwards,
     /// The board added more clocks to the step than it can.
     Wait,
@@ -152,6 +169,8 @@ pub struct Attempt<'a, B> {
     capacity: usize,
     start: u64,
     clock: u64,
+    /// Target of the run before: the board has passed every earlier tick.
+    from: u64,
     target: u64,
     /// Tick of the last call that reached the board, or the boundary before
     /// the step.
@@ -181,7 +200,7 @@ impl<B> Attempt<'_, B> {
                 return self.defect(Defect::Mismatch);
             }
             self.repeated += 1;
-            return self.answer(call.answer, at);
+            return self.answer(call.answer, position(at, call.delay, self.clock));
         }
         if at >= self.target {
             self.stop = Some(Stop::Target);
@@ -190,13 +209,24 @@ impl<B> Attempt<'_, B> {
         if self.calls.len() == self.capacity {
             return self.defect(Defect::TooLong);
         }
-        let answer = self.board.call(access, at);
+        let granted = self.board.grant(access, at, self.target);
+        let Some(granted) = granted.filter(|granted| *granted < self.target) else {
+            self.stop = Some(Stop::Target);
+            return Answer::default();
+        };
+        if granted < self.from {
+            return self.defect(Defect::Backwards);
+        }
+        let delay = u32::try_from((granted - at) / self.clock).unwrap_or(u32::MAX);
+        let mut answer = self.board.call(access, granted);
+        answer.wait = answer.wait.saturating_add(delay);
         self.calls.push(Call {
             kind,
             clock,
+            delay,
             answer,
         });
-        self.answer(answer, at)
+        self.answer(answer, granted)
     }
 
     /// Pass the answer to the call at a tick on.
@@ -262,6 +292,20 @@ impl State {
             && usize::from(self.recorded) <= P::LONGEST_STEP
             && (self.open || closed);
         valid.then_some(()).ok_or(StateError::InvalidScalar)
+    }
+
+    /// Whether a run to `target` can end like this, with a first step at tick 0
+    /// of the grid. An open step began before the target. Otherwise the
+    /// processor is at the target, or it rests until its first clock behind it.
+    #[must_use]
+    pub const fn fits<P: Processor>(&self, target: u64) -> bool {
+        let boundary = self.boundary;
+        self.start % P::CLOCK == 0
+            && if self.open {
+                boundary < target
+            } else {
+                boundary >= target && boundary - target < P::CLOCK
+            }
     }
 }
 
@@ -330,13 +374,15 @@ impl<P: Processor> Steps<P> {
     }
 
     /// Run the open step, or a new one with this level of the interrupt input.
-    /// The boundary of a new step must be before the target.
+    /// The boundary of a new step must be before the target. `from` is the target
+    /// of the run before.
     ///
     /// # Errors
     /// The processor broke a promise. The board has seen the calls until then.
     pub fn run<B: Board<P::Access>>(
         &mut self,
         level: bool,
+        from: u64,
         target: u64,
         board: &mut B,
     ) -> Result<Progress<P::Event>, Defect> {
@@ -356,6 +402,7 @@ impl<P: Processor> Steps<P> {
             capacity: P::LONGEST_STEP,
             start: self.state.start,
             clock: P::CLOCK,
+            from,
             target,
             last: self.state.boundary,
             waits: 0,

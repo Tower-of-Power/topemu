@@ -48,7 +48,7 @@
 //! | Pregap stored | `PGTYPE` starting with `V` means `PREGAP` frames are stored at the start of the track's `FRAMES` (they are part of the file). They become the track's INDEX 00 interval. G `cdd.c:549–557`. |
 //! | Pregap not stored | Any other `PGTYPE` means `PREGAP` frames are a virtual gap that occupies disc time but no CHD units. Synthesize it as DC does for a CUE `PREGAP` (silence or a generated data sector, per track type). |
 //! | `POSTGAP` | Virtual frames after the track, like CUE `POSTGAP`. G `cdd.c:563`. |
-//! | Track types | `MODE1_RAW` (2,352), `MODE1` (2,048 cooked; synthesize sync/header/EDC/ECC), `AUDIO`. `MODE2_RAW`, `MODE2_FORM1/2` and others are refused in M2 (DC refuses Mode 2 today). |
+//! | Track types | `MODE1_RAW` (2,352), `MODE1` (2,048 cooked; synthesize sync/header/EDC/ECC), `AUDIO`. `MODE2_RAW` (2,352; the form is read from each sector). `MODE2`, `MODE2_FORM1/2`, `MODE2_FORM_MIX` and others lack sync and header and are refused. |
 //! | Audio byte order | **Big-endian** 16-bit samples in CHD, little-endian in BIN. Normalize to the canonical little-endian layout. G `cdd.c:1517–1540` (CHD, "big-endian") versus `:1655–1690` (BIN). |
 //! | Subcode | `SUBTYPE:NONE` (the Redump case) means the 96 bytes are absent or zero. Synthesize P/Q with DC `pq-position-v1` exactly as for CUE+BIN. `RW` or `RW_RAW` means the CHD carries subcode. The two layouts are uncited (U-0571). R–W come from the file, converted to the packed form DC uses. P/Q (and CONTROL) come from the file only when the stored Q passes its CRC-16; otherwise keep the synthesized P/Q. Record the provenance. |
 //! | Control flags | CHT2 has no PRE/DCP/4CH field. CONTROL is data (4) for data tracks and 0 for audio unless the CHD's own subcode Q says otherwise. A CUE with `FLAGS PRE` and its CHD conversion therefore differ in identity. That is correct: the information is lost in the container. |
@@ -134,6 +134,8 @@ enum Main {
     Raw,
     Cooked,
     Audio,
+    // Last: the discriminants are part of the identity cache key.
+    Mode2Raw,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
@@ -560,6 +562,7 @@ fn parse_track(
         number,
         control: if data { 4 } else { 0 },
         data,
+        mode2: matches!(main, Main::Mode2Raw),
         start,
         index_one,
         indices,
@@ -631,10 +634,11 @@ fn main_type(path: &Path, value: &str) -> Result<Main, DiscError> {
     match value {
         "MODE1_RAW" => Ok(Main::Raw),
         "MODE1" => Ok(Main::Cooked),
+        "MODE2_RAW" => Ok(Main::Mode2Raw),
         "AUDIO" => Ok(Main::Audio),
         _ => Err(invalid(
             path,
-            format!("unsupported CHD track type {value}; Mode 2 is not supported"),
+            format!("unsupported CHD track type {value}; Mode 2 needs MODE2_RAW"),
         )),
     }
 }
@@ -861,7 +865,9 @@ impl Source {
             let bytes = self.hunk(frame, unit)?;
             let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize;
             match main {
-                Main::Raw | Main::Audio => raw = raw_bin(&bytes[at..at + SECTOR], main),
+                Main::Raw | Main::Mode2Raw | Main::Audio => {
+                    raw = raw_bin(&bytes[at..at + SECTOR], main);
+                }
                 Main::Cooked => {
                     raw = coding::cook_mode1(&bytes[at..at + 2048], frame)
                         .map_err(|e| self.fault(frame, e))?;
@@ -878,7 +884,7 @@ impl Source {
                 subcode = merge_sub(&subcode, &packed);
             }
         } else if t.data {
-            raw = coding::virtual_data(frame).map_err(|e| self.fault(frame, e))?;
+            raw = coding::virtual_data(frame, t.mode2).map_err(|e| self.fault(frame, e))?;
         }
         let evidence = SectorEvidence {
             main: main_ev,
@@ -1119,7 +1125,11 @@ fn hash_source(
             hasher.push(&frame.raw, sector_evidence.main);
         }
         if frame.kind == SectorKind::Mode1
-            && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
+            && let Some(note) = coding::header_anomaly(
+                &frame.raw,
+                absolute,
+                source.built.track_at(absolute).is_some_and(|t| t.mode2),
+            )?
         {
             anomalies.push(note);
         }
@@ -1160,7 +1170,7 @@ fn chd_manifest(
         "lossless integer CD decoding; PCM sample byte swap only; no resampling";
     manifest.provenance.decoder_features =
         "std,want_subcode,want_raw_data_sector,verify_block_crc; default-features=false";
-    manifest.provenance.decoder_options = "CD v5; parent/Mode 2 refused; hunk CRC verified";
+    manifest.provenance.decoder_options = "CD v5; parent refused; hunk CRC verified";
     manifest.provenance.subcode_policy = if source
         .tracks
         .iter()
@@ -1295,7 +1305,7 @@ pub(super) fn probe(
         let frame = source
             .frame(at)
             .map_err(|error| family::read_error(&error))?;
-        family::mode1_payload(at, &frame)
+        family::data_payload(at, &frame)
     })?;
     Ok((evidence, None, None))
 }

@@ -2,10 +2,6 @@
 //! Composition of two eyes into one picture (ADR-0063 §2.4). [`EyeHistory`]
 //! pairs the alternate fields of shutter glasses. [`light`] takes both eyes
 //! of a machine that shows them in one frame.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Virtual Boy session is the first user")
-)]
 pub(crate) mod light;
 
 use alloc::vec::Vec;
@@ -13,7 +9,9 @@ use top_core::sms::ShutterEye;
 
 use super::{PIXEL_BYTES, RasterOrder, Surface};
 
-/// An eye four fields back can still be paired with the current picture.
+/// An eye four fields back can still be paired with the current picture. A
+/// picture of that age can also stand for the fields that a one-eye view
+/// leaves out.
 const MAX_EYE_AGE_FIELDS: u64 = 4;
 
 #[derive(Clone, Copy)]
@@ -95,12 +93,42 @@ pub(crate) struct EyeHistory {
     layout: Option<Layout>,
     left: EyePicture,
     right: EyePicture,
+    /// The last field handed to the host that the chosen eye sees.
+    shown: Option<u64>,
 }
 
 impl EyeHistory {
+    /// Start a new timeline: no pair, and no picture that the host can repeat.
     pub(crate) fn clear(&mut self) {
+        self.forget_pair();
+        self.forget_shown();
+    }
+
+    pub(crate) fn forget_pair(&mut self) {
         self.left.index = None;
         self.right.index = None;
+    }
+
+    pub(crate) fn forget_shown(&mut self) {
+        self.shown = None;
+    }
+
+    /// Note that the host gets the picture of field `index`.
+    pub(crate) fn note_shown(&mut self, index: u64) {
+        self.shown = Some(index);
+    }
+
+    pub(crate) const fn has_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// Whether the picture that the host holds is recent enough to stand for
+    /// field `index`. A program can stay on one eye, or write the shutter's
+    /// mirrored WRAM addresses for another reason; the picture must not freeze.
+    pub(crate) fn can_repeat(&self, index: u64) -> bool {
+        self.shown
+            .and_then(|shown| index.checked_sub(shown))
+            .is_some_and(|age| age <= MAX_EYE_AGE_FIELDS)
     }
 
     pub(crate) fn present(
@@ -198,7 +226,7 @@ impl EyeHistory {
     /// Save a raw field and report whether the opposite eye is recent.
     fn remember(&mut self, pixels: &[u8], layout: Layout, index: u64, eye: ShutterEye) -> bool {
         if self.layout.as_ref() != Some(&layout) {
-            self.clear();
+            self.forget_pair();
             self.layout = Some(layout);
         }
 

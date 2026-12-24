@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MPL-2.0
+/// A family with two ports and a knob on the console, which no session here
+/// has: the page opens without one.
+mod declared_double {
+    use top_host_api::{
+        DeviceControls, DevicePath,
+        controls::{Axis, ControlKind, ControlSpec, Hint, Rest, Side},
+    };
+    use top_runtime::family::{DeviceDecl, FamilyRuntime, PortDecl};
+
+    const fn control(
+        key: &'static str,
+        label: &'static str,
+        kind: ControlKind,
+        hint: Hint,
+    ) -> ControlSpec {
+        ControlSpec {
+            key,
+            label,
+            kind,
+            hint,
+        }
+    }
+
+    const fn axis(slot: u8, rest: Rest) -> ControlKind {
+        ControlKind::Absolute {
+            slot,
+            low: 0,
+            high: 255,
+            rest,
+        }
+    }
+
+    const HAND: DeviceControls = DeviceControls {
+        key: "double-hand",
+        controls: &[
+            control(
+                "fire",
+                "Fire",
+                ControlKind::Action {
+                    bit: 0,
+                    latching: false,
+                },
+                Hint::Pad(0),
+            ),
+            control(
+                "tilt",
+                "Tilt",
+                axis(0, Rest::Springs(128)),
+                Hint::Stick {
+                    index: 0,
+                    axis: Axis::X,
+                },
+            ),
+            control(
+                "gas",
+                "Gas",
+                axis(1, Rest::Springs(0)),
+                Hint::Trigger(Side::Right),
+            ),
+        ],
+        motors: &[],
+    };
+
+    const WHEEL: DeviceControls = DeviceControls {
+        key: "double-wheel",
+        controls: &[control(
+            "turn",
+            "Wheel",
+            ControlKind::Relative {
+                slot: 0,
+                per_turn: 60,
+            },
+            Hint::Spin,
+        )],
+        motors: &[],
+    };
+
+    const CASE: DeviceControls = DeviceControls {
+        key: "double-case",
+        controls: &[control("speed", "Speed", axis(0, Rest::Stays), Hint::Knob)],
+        motors: &[],
+    };
+
+    const fn device(
+        id: u32,
+        label: &'static str,
+        controls: Option<&'static DeviceControls>,
+    ) -> DeviceDecl {
+        DeviceDecl {
+            id,
+            label,
+            controls,
+            keys: None,
+        }
+    }
+
+    const DEVICES: &[DeviceDecl] = &[
+        device(1, "Hand controller", Some(&HAND)),
+        DeviceDecl {
+            id: 2,
+            label: "Steering wheel",
+            controls: Some(&WHEEL),
+            keys: Some(&top_session::A5200_KEYPAD),
+        },
+        device(0, "Nothing", None),
+    ];
+
+    pub const PORTS: &[PortDecl] = &[
+        PortDecl {
+            path: DevicePath::CONSOLE,
+            label: "Console",
+            devices: &[DeviceDecl {
+                id: 0,
+                label: "Console",
+                controls: Some(&CASE),
+                keys: None,
+            }],
+        },
+        PortDecl {
+            path: DevicePath::port(1),
+            label: "Port 2",
+            devices: DEVICES,
+        },
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "Port 1",
+            devices: DEVICES,
+        },
+        PortDecl {
+            path: DevicePath::port(2),
+            label: "Card slot",
+            devices: &[DeviceDecl {
+                id: 3,
+                label: "Card",
+                controls: None,
+                keys: None,
+            }],
+        },
+    ];
+
+    struct Double;
+
+    impl FamilyRuntime for Double {
+        fn ports(&self) -> &'static [PortDecl] {
+            PORTS
+        }
+    }
+
+    /// The double in the place of a family that has a page of its own.
+    pub static FAMILIES: &[(top_content::Family, &dyn FamilyRuntime)] =
+        &[(top_content::Family::Odyssey2, &Double)];
+}
+
+/// Open the global Controls page of a system.
+fn open_system_controls<I: input::InputProvider + Clone + 'static>(
+    app: &mut Desktop<I>,
+    system: top_ui::game_list::System,
+) {
+    let input = top_ui::UiInput {
+        size: [400, 300],
+        scale: 1.,
+        time: 0.,
+        focused: true,
+    };
+    let mut frame = UiBridge::default().run(input, [], |ui| {
+        let opener = ui.button("Settings");
+        app.settings_window.open_controls_for(&opener, system);
+    });
+    frame.textures.clear();
+}
+
+/// A desktop whose Controls page edits the double, for every game.
+fn declared_desktop(root: &std::path::Path) -> Desktop {
+    use top_ui::game_list::System;
+    let mut app = desktop(root);
+    open_system_controls(&mut app, System::Odyssey2);
+    assert_eq!(app.selected_settings_system(), Some(System::Odyssey2));
+    app.families = declared_double::FAMILIES;
+    app
+}
+
+fn declared_row(app: &Desktop, port: usize, row: usize) -> top_ui::settings::BindingRow {
+    app.controls_page().ports[port].rows[row].clone()
+}
+
+#[test]
+fn a_declared_page_opens_without_a_game_and_other_pages_stay() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-page");
+    let mut app = declared_desktop(&scratch.0.join("config"));
+    assert!(app.game.is_none());
+    let page = app.controls_page();
+    let titles: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(titles, ["Port 1", "Port 2", "Console"]);
+    let actions = |port: usize| -> Vec<_> {
+        page.ports[port]
+            .rows
+            .iter()
+            .map(|row| row.action.as_str())
+            .collect()
+    };
+    assert_eq!(actions(0), ["Fire", "Tilt: left", "Tilt: right", "Gas"]);
+    assert_eq!(actions(2), ["Speed: counterclockwise", "Speed: clockwise"]);
+    // The defaults of the runtime, each with the player of its port.
+    let left = &page.ports[0].rows[1];
+    let controller = left.controller.as_deref().unwrap();
+    assert!(
+        controller.contains("Controller 1 left stick: left"),
+        "{controller}"
+    );
+    assert!(controller.contains("D-pad left"), "{controller}");
+    assert!(left.keyboard.is_some() && left.analog);
+    let second = page.ports[1].rows[1].controller.as_deref().unwrap();
+    assert!(second.contains("Controller 2 left stick: left"), "{second}");
+    // The console's knob starts without a source.
+    assert_eq!(page.ports[2].rows[0].controller, None);
+    let slots: Vec<_> = page
+        .players
+        .iter()
+        .map(|card| (card.port, card.slot))
+        .collect();
+    assert_eq!(slots, [(0, Some(0)), (1, Some(1))]);
+
+    open_system_controls(&mut app, System::MegaDrive);
+    let page = app.controls_page();
+    assert_eq!(page.ports[0].rows.len(), crate::library::ROWS.len());
+    assert!(
+        page.ports
+            .iter()
+            .all(|port| port.rows.iter().all(|row| !row.analog))
+    );
+}
+
+#[test]
+fn the_intellivision_page_shows_both_hand_controllers() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-intv");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Intellivision);
+    let page = app.controls_page();
+    let titles: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(titles, ["Left controller", "Right controller"]);
+    for port in &page.ports {
+        // Two ways for each axis of the disc, and three buttons.
+        assert_eq!(port.rows.len(), 7);
+        assert!(port.rows.iter().all(|row| row.controller.is_some()));
+    }
+    let up = &page.ports[0].rows[2];
+    assert_eq!(up.action, "Disc up and down: up");
+    assert!(up.controller.as_deref().unwrap().contains("D-pad up"));
+}
+
+#[test]
+fn a_declared_row_takes_a_stick_a_key_and_a_stick_button() {
+    use top_host_api::controls::{Axis, Side};
+    use top_runtime::input::{Button, edit::HostMove};
+    let scratch = Scratch::new("declared-capture");
+    let mut app = declared_desktop(&scratch.0.join("config"));
+    let push = |positive| HostMove::Stick {
+        slot: 0,
+        stick: Side::Right,
+        axis: Axis::Y,
+        positive,
+    };
+    let at = |port, row| BindingTarget { port, row };
+    // Tilt left, by the right stick pushed down: the axis is inverted.
+    assert!(app.capture_declared(at(0, 1), push(true)));
+    let shown = |app: &Desktop, row| declared_row(app, 0, row).controller.unwrap();
+    assert!(shown(&app, 1).contains("right stick: down"));
+    assert!(shown(&app, 2).contains("right stick: up"));
+    assert!(!shown(&app, 1).contains("left stick"));
+    assert!(shown(&app, 1).contains("D-pad left"), "the buttons stay");
+
+    let stored = &app.config.settings.options["input.double-hand.0.tilt"];
+    assert!(
+        stored.contains("Stick") && stored.contains(r#""invert":true"#),
+        "{stored}"
+    );
+    let runtime = crate::desktop::input_profiles::bindings(&app.config.settings, "any");
+    assert!(
+        runtime
+            .declared
+            .row(top_host_api::DevicePath::port(0), "double-hand", "tilt")
+            .is_some_and(|row| !row.is_empty()),
+        "the running game reads the same row"
+    );
+
+    app.capture(at(0, 0), Control::Gamepad(0, Button::R3));
+    assert_eq!(shown(&app, 0), "Controller 1 Right stick");
+    app.capture(at(0, 0), Control::Key(0x04));
+    app.capture(at(0, 1), Control::Key(0x04));
+    let fire = declared_row(&app, 0, 0);
+    assert!(fire.warning.unwrap().contains("Tilt: left"));
+    // Escape and Tab change nothing; Delete clears.
+    let before = app.config.settings.options.clone();
+    app.capture(at(0, 0), Control::Key(0x29));
+    app.capture(at(0, 0), Control::Key(0x2b));
+    assert_eq!(app.config.settings.options, before);
+    app.capture(at(0, 0), Control::Key(0x4c));
+    let fire = declared_row(&app, 0, 0);
+    assert_eq!((fire.keyboard, fire.controller), (None, None));
+    assert_eq!(
+        app.config.settings.options["input.double-hand.0.fire"],
+        "null"
+    );
+
+    app.binding_edit(BindingEdit::Reset(0));
+    assert!(
+        app.config
+            .settings
+            .options
+            .keys()
+            .all(|key| !key.starts_with("input.double-hand"))
+    );
+    assert!(shown(&app, 1).contains("left stick: left"));
+}
+
+#[test]
+fn a_game_keeps_its_own_declared_rows() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-game");
+    let mut app = desktop(&scratch.0.join("config"));
+    let id = app.library.insert(listed_row(System::Odyssey2).unwrap());
+    let key = "0".repeat(64);
+    open_listed_settings(&mut app, id, &key);
+    app.families = declared_double::FAMILIES;
+    assert_eq!(app.controls_page().ports.len(), 3);
+    assert!(declared_row(&app, 0, 0).overrides.is_none());
+
+    let target = BindingTarget { port: 0, row: 0 };
+    app.capture(target, Control::Key(0x05));
+    assert!(declared_row(&app, 0, 0).overrides.is_some());
+    let own = |app: &Desktop| app.config.settings.game_options.contains_key(&key);
+    assert!(own(&app));
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.double-hand.0.fire")
+    );
+    app.binding_edit(BindingEdit::UseGlobal(target));
+    assert!(declared_row(&app, 0, 0).overrides.is_none() && !own(&app));
+
+    app.capture(target, Control::Key(0x05));
+    app.binding_edit(BindingEdit::ResetGame);
+    assert!(!own(&app));
+}
+
+#[test]
+fn a_declared_port_shows_another_device_and_another_controller() {
+    let scratch = Scratch::new("declared-devices");
+    let mut app = declared_desktop(&scratch.0.join("config"));
+    let catalog = app.controls_page().catalog;
+    let choices: Vec<_> = catalog
+        .choices
+        .iter()
+        .map(|choice| (choice.name, choice.ports))
+        .collect();
+    assert_eq!(
+        choices,
+        [("Steering wheel", &[0][..]), ("Steering wheel", &[1][..])]
+    );
+    app.binding_edit(BindingEdit::SelectPeripheral {
+        port: 1,
+        choice: Some(1),
+    });
+    let page = app.controls_page();
+    assert_eq!(page.catalog.port, 1);
+    let wheel = page.catalog.selected.unwrap();
+    assert_eq!(wheel.rows.len(), 2);
+    assert_eq!(wheel.rows[1].action, "Wheel: clockwise");
+    let target = BindingTarget {
+        port: top_ui::settings::PROFILE_BINDINGS,
+        row: 0,
+    };
+    app.capture(target, Control::Key(0x06));
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.double-wheel.1.turn")
+    );
+
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let page = app.controls_page();
+    let slots: Vec<_> = page.players.iter().map(|card| card.slot).collect();
+    assert_eq!(slots, [Some(1), Some(0)]);
+    let fire = page.ports[0].rows[0].controller.as_deref().unwrap();
+    assert!(fire.contains("Controller 2"), "{fire}");
+    // The other device of the port goes to the same controller.
+    let wheel = page.catalog.selected.unwrap();
+    let turn = wheel.rows[0].controller.as_deref().unwrap();
+    assert!(turn.contains("Controller 1"), "{turn}");
+}
+
+/// The whole path of a stick: it moves while a row waits, the row takes it,
+/// and the next row waits for a move of its own.
+#[test]
+fn a_guided_setup_takes_sticks_triggers_and_stick_buttons() {
+    use std::sync::{Arc, Mutex};
+    use top_runtime::input::{Button, Sticks, Triggers};
+    use top_ui::game_list::System;
+    #[derive(Clone, Default)]
+    struct Pads(Arc<Mutex<(Sticks, Triggers)>>);
+    impl input::InputProvider for Pads {
+        fn poll(&mut self, _: u64, _: &mut dyn FnMut(input::ControlChange)) {}
+        fn raw_sticks(&mut self) -> Sticks {
+            self.0.lock().unwrap().0
+        }
+        fn raw_triggers(&mut self) -> Triggers {
+            self.0.lock().unwrap().1
+        }
+    }
+    let scratch = Scratch::new("declared-guided");
+    let pads = Pads::default();
+    let mut app = desktop_with_input(&scratch.0.join("config"), pads.clone());
+    open_system_controls(&mut app, System::Odyssey2);
+    app.families = declared_double::FAMILIES;
+    let rows = app.controls_page().ports[0].rows.clone();
+    app.settings_window.start_guided_setup(0, &rows);
+    let waiting = |app: &Desktop<Pads>| app.settings_window.capturing().map(|target| target.row);
+
+    assert!(!app.take_capture(&[]));
+    assert!(app.take_capture(&[Control::Gamepad(0, Button::L3)]));
+    assert_eq!(waiting(&app), Some(1));
+    pads.0.lock().unwrap().0[0][2] = i16::MIN;
+    assert!(app.take_capture(&[]));
+    assert_eq!(waiting(&app), Some(2));
+    // It is still held: that is no answer to the next row.
+    assert!(!app.take_capture(&[]));
+    pads.0.lock().unwrap().0[0][2] = 0;
+    assert!(!app.take_capture(&[]));
+    pads.0.lock().unwrap().0[0][2] = i16::MAX;
+    assert!(app.take_capture(&[]));
+    pads.0.lock().unwrap().1[0][1] = i16::MAX;
+    assert!(app.take_capture(&[]));
+    assert_eq!(waiting(&app), None);
+
+    let rows = app.controls_page().ports[0].rows.clone();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| row.controller.as_deref().unwrap())
+        .collect();
+    assert_eq!(shown[0], "Controller 1 Left stick");
+    assert!(shown[1].contains("right stick: left"), "{shown:?}");
+    assert!(shown[2].contains("right stick: right"), "{shown:?}");
+    assert!(shown[3].contains("right trigger"), "{shown:?}");
+
+    // An older page does not take the new buttons.
+    open_system_controls(&mut app, System::MegaDrive);
+    let rows = app.controls_page().ports[0].rows.clone();
+    app.settings_window.start_guided_setup(0, &rows);
+    let first = waiting(&app);
+    assert!(!app.take_capture(&[Control::Gamepad(0, Button::L3)]));
+    assert_eq!(waiting(&app), first);
+}
+
+#[test]
+fn the_panel_has_the_keys_of_the_devices_plugged_in() {
+    use top_host_api::DevicePath;
+    let paths = |devices| -> Vec<_> {
+        declared_controls::plugged_keys(declared_double::PORTS, devices)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    };
+    let (one, two) = (DevicePath::port(0), DevicePath::port(1));
+    assert_eq!(paths([Some(2), Some(2)]), [one, two]);
+    assert_eq!(paths([Some(1), Some(2)]), [two]);
+    assert_eq!(paths([Some(0), None]), []);
+}
+
+#[test]
+fn the_keys_of_a_second_pad_are_no_default_shortcut() {
+    use top_ui::{Modifiers, shell::KeyboardShortcut};
+    let shortcuts = top_ui::shell::Hotkeys::default();
+    for usage in input::SECOND_PAD_KEYS {
+        let key = top_platform_sdl::ui_key_for_usage(usage).unwrap();
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            assert_eq!(
+                shortcuts.action(KeyboardShortcut::new(modifiers, key)),
+                None
+            );
+        }
+    }
+}

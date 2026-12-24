@@ -89,7 +89,7 @@ fn every_target_gives_the_same_calls() {
             let (mut steps, mut log) = (adder(3, 0), Log::default());
             for target in [first, second] {
                 if steps.boundary().is_none_or(|boundary| boundary < target) {
-                    let progress = steps.run(true, target, &mut log).unwrap();
+                    let progress = steps.run(true, 0, target, &mut log).unwrap();
                     let before = CALLS.iter().filter(|(_, at)| *at < target).count();
                     assert_eq!(log.0, CALLS[..before], "{first} {second}");
                     assert_eq!(progress == Progress::Open, target < 190);
@@ -97,7 +97,7 @@ fn every_target_gives_the_same_calls() {
             }
             if steps.boundary().is_none() {
                 // The level is that of the start of the step.
-                let progress = steps.run(false, 1000, &mut log);
+                let progress = steps.run(false, 0, 1000, &mut log);
                 assert_eq!(progress, Ok(Progress::Complete(true)));
             }
             assert_eq!(log.0, CALLS);
@@ -112,7 +112,7 @@ fn every_target_gives_the_same_calls() {
 fn an_open_step_keeps_the_processor_of_its_start() {
     let (mut steps, mut log) = (adder(3, 0), Log::default());
     let before = *steps.processor();
-    assert_eq!(steps.run(false, 150, &mut log), Ok(Progress::Open));
+    assert_eq!(steps.run(false, 0, 150, &mut log), Ok(Progress::Open));
     assert_eq!(*steps.processor(), before);
     assert_eq!(steps.processor_mut(), None);
     assert_eq!(steps.boundary(), None);
@@ -124,14 +124,14 @@ fn an_open_step_keeps_the_processor_of_its_start() {
 #[test]
 fn an_open_step_goes_on_from_its_state() {
     let (mut first, mut log) = (adder(3, 0), Log::default());
-    assert_eq!(first.run(true, 150, &mut log), Ok(Progress::Open));
+    assert_eq!(first.run(true, 0, 150, &mut log), Ok(Progress::Open));
 
     let mut second = adder(1, 0);
     second.restore(*first.processor(), first.state());
     assert!(second.record_mut().write(0, first.record().bytes()));
     assert_eq!(second.state().validate::<Adder>(), Ok(()));
     let done = Ok(Progress::Complete(true));
-    assert_eq!(second.run(false, 190, &mut log), done);
+    assert_eq!(second.run(false, 0, 190, &mut log), done);
     assert_eq!(log.0, CALLS);
     assert_eq!(second.processor().sum, 1 + 2 + 3);
 }
@@ -141,13 +141,13 @@ fn the_boundary_is_behind_the_last_call() {
     // The step ends 5 clocks after its last wait, or 5 before.
     for (tail, end, boundary) in [(5, 240, 240), (-5, 140, 170)] {
         let (mut steps, mut log) = (adder(3, tail), Log::default());
-        let progress = steps.run(false, 1000, &mut log);
+        let progress = steps.run(false, 0, 1000, &mut log);
         assert_eq!(progress, Ok(Progress::Complete(false)));
         assert_eq!(steps.boundary(), Some(boundary));
         // The next step starts at the end, and its calls behind the last one.
         assert_eq!(steps.state().start, end);
         log.0.clear();
-        steps.run(false, 1000, &mut log).unwrap();
+        steps.run(false, 0, 1000, &mut log).unwrap();
         assert_eq!(log.0[0].1, end.max(190) + CLOCK);
     }
 }
@@ -155,11 +155,11 @@ fn the_boundary_is_behind_the_last_call() {
 #[test]
 fn a_call_that_goes_back_does_not_reach_the_board() {
     let (mut steps, mut log) = (adder(3, -5), Log::default());
-    steps.run(false, 1000, &mut log).unwrap();
+    steps.run(false, 0, 1000, &mut log).unwrap();
     // The processor forgets the end of its last call, at 190.
     steps.processor_mut().unwrap().busy = 0;
     for _ in 0..2 {
-        let found = steps.run(false, 1000, &mut log);
+        let found = steps.run(false, 0, 1000, &mut log);
         assert_eq!(found, Err(Defect::Backwards));
         assert_eq!(log.0, CALLS);
     }
@@ -176,16 +176,81 @@ fn waits_have_a_limit() {
     }
     let mut steps = adder(2, 0);
     let done = Ok(Progress::Complete(false));
-    let found = steps.run(false, u64::MAX, &mut Slow(LONGEST_WAIT / 2));
+    let found = steps.run(false, 0, u64::MAX, &mut Slow(LONGEST_WAIT / 2));
     assert_eq!(found, done);
     for wait in [LONGEST_WAIT / 2 + 1, u32::MAX] {
         let mut steps = adder(2, 0);
         // The second run finds it in the record.
         for _ in 0..2 {
-            let found = steps.run(false, u64::MAX, &mut Slow(wait));
+            let found = steps.run(false, 0, u64::MAX, &mut Slow(wait));
             assert_eq!(found, Err(Defect::Wait));
         }
     }
+}
+
+/// The bus is taken until a tick.
+struct Taken {
+    until: u64,
+    log: Log,
+}
+
+impl Board<Ask> for Taken {
+    fn grant(&mut self, _: Ask, at: u64, target: u64) -> Option<u64> {
+        let free = self.until.saturating_sub(at).div_ceil(CLOCK) * CLOCK + at;
+        (free < target).then_some(free)
+    }
+
+    fn call(&mut self, access: Ask, at: u64) -> Answer {
+        self.log.call(access, at)
+    }
+}
+
+#[test]
+fn a_call_waits_until_the_bus_is_free() {
+    // The second call comes at 140 and gets the bus at 230.
+    let calls = [(0, 110), (1, 230), (2, 260)];
+    for target in 121..=280 {
+        let mut board = Taken {
+            until: 0,
+            log: Log::default(),
+        };
+        let mut steps = adder(3, 0);
+        // Only the first call is before the bus is taken.
+        let mut from = 0;
+        for target in [120, target, 280] {
+            if steps.boundary().is_none_or(|boundary| boundary < target) {
+                let open = steps.run(false, from, target, &mut board).unwrap() == Progress::Open;
+                assert_eq!(open, target < 280);
+            }
+            board.until = 225;
+            from = target;
+            let before = calls.iter().filter(|(_, at)| *at < target).count();
+            assert_eq!(board.log.0, calls[..before], "{target}");
+        }
+        assert_eq!(steps.boundary(), Some(280));
+    }
+    // A step can end before its last call reaches the board.
+    let mut board = Taken {
+        until: 225,
+        log: Log::default(),
+    };
+    let mut steps = adder(1, -20);
+    steps.run(false, 0, 1000, &mut board).unwrap();
+    assert_eq!((steps.state().start, steps.boundary()), (100, Some(230)));
+}
+
+#[test]
+fn a_call_missing_from_the_record_does_not_reach_the_board() {
+    let (mut steps, mut log) = (adder(3, 0), Log::default());
+    steps.run(false, 0, 150, &mut log).unwrap();
+    let state = State {
+        recorded: 1,
+        ..steps.state()
+    };
+    steps.restore(*steps.processor(), state);
+    let found = steps.run(false, 150, 1000, &mut log);
+    assert_eq!(found, Err(Defect::Backwards));
+    assert_eq!(log.0, CALLS[..2]);
 }
 
 #[test]
@@ -193,30 +258,30 @@ fn a_call_that_differs_from_its_record_is_a_defect() {
     // Byte 0 is the kind of the first call and byte 1 the clock.
     for byte in [0, 1] {
         let (mut steps, mut log) = (adder(3, 0), Log::default());
-        steps.run(false, 150, &mut log).unwrap();
+        steps.run(false, 0, 150, &mut log).unwrap();
         assert!(steps.record_mut().set(byte, 9));
         for _ in 0..2 {
-            let found = steps.run(false, 1000, &mut log);
+            let found = steps.run(false, 0, 1000, &mut log);
             assert_eq!(found, Err(Defect::Mismatch));
             assert_eq!(log.0, CALLS[..2]);
         }
     }
     // A step with fewer calls than its record.
     let (mut steps, mut log) = (adder(3, 0), Log::default());
-    steps.run(false, 150, &mut log).unwrap();
+    steps.run(false, 0, 150, &mut log).unwrap();
     let mut processor = *steps.processor();
     processor.calls = 1;
     steps.restore(processor, steps.state());
-    assert_eq!(steps.run(false, 1000, &mut log), Err(Defect::Mismatch));
+    assert_eq!(steps.run(false, 0, 1000, &mut log), Err(Defect::Mismatch));
 }
 
 #[test]
 fn a_step_that_is_too_long_does_not_reach_the_board() {
     let (mut steps, mut log) = (adder(4, 0), Log::default());
-    assert!(steps.run(false, 1000, &mut log).is_ok());
+    assert!(steps.run(false, 0, 1000, &mut log).is_ok());
     let (mut steps, mut log) = (adder(5, 0), Log::default());
     for _ in 0..2 {
-        assert_eq!(steps.run(false, 1000, &mut log), Err(Defect::TooLong));
+        assert_eq!(steps.run(false, 0, 1000, &mut log), Err(Defect::TooLong));
         assert_eq!(log.0.len(), 4);
     }
 }
@@ -233,6 +298,27 @@ fn a_rest_ends_on_a_clock() {
     steps.rest_until(u64::MAX);
     assert_eq!(steps.boundary(), Some(u64::MAX));
     assert_eq!(steps.processor().rested, u32::MAX);
+}
+
+#[test]
+fn a_state_fits_the_target_of_its_run() {
+    let clock = Adder::CLOCK;
+    let state = |clocks: u64, open| State {
+        open,
+        ..State::at(clocks * clock)
+    };
+    for (state, target, fits) in [
+        (state(3, false), 3 * clock, true),
+        (state(3, false), 2 * clock + 1, true),
+        (state(3, false), 2 * clock, false),
+        (state(3, false), 3 * clock + 1, false),
+        (state(3, true), 3 * clock + 1, true),
+        (state(3, true), 9 * clock, true),
+        (state(3, true), 3 * clock, false),
+        (State::at(3 * clock + 1), 3 * clock + 1, false),
+    ] {
+        assert_eq!(state.fits::<Adder>(target), fits, "{state:?} {target}");
+    }
 }
 
 #[test]

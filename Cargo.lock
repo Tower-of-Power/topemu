@@ -3216,6 +3216,7 @@ name = "top-aica"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3451,6 +3452,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-cart",
+ "top-disc",
  "top-floppy",
  "top-mmi-synth",
  "top-music",
@@ -4086,10 +4088,17 @@ dependencies = [
 name = "top-machine-marty"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
+ "top-disc",
+ "top-floppy",
  "top-i386",
  "top-marty",
+ "top-mb87078",
+ "top-opn2",
  "top-state",
  "top-time",
+ "top-upd71071",
 ]
 
 [[package]]
@@ -4124,6 +4133,7 @@ name = "top-machine-pippin"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-bus",
  "top-core",
  "top-pippin",
  "top-ppc",
@@ -4155,9 +4165,16 @@ name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-cdblock",
+ "top-saturn",
+ "top-scsp",
+ "top-scu",
  "top-sh7604",
+ "top-smpc",
  "top-state",
  "top-time",
+ "top-vdp1",
+ "top-vdp2",
 ]
 
 [[package]]
@@ -4241,6 +4258,7 @@ dependencies = [
  "top-msm58321",
  "top-opn2",
  "top-state",
+ "top-time",
  "top-upd71071",
 ]
 
@@ -4384,6 +4402,7 @@ name = "top-msm58321"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4413,6 +4432,7 @@ dependencies = [
 name = "top-n64"
 version = "0.1.0"
 dependencies = [
+ "top-joybus",
  "top-rdp",
  "top-rsp",
  "top-state",
@@ -4965,6 +4985,8 @@ dependencies = [
 name = "top-state"
 version = "0.1.0"
 dependencies = [
+ "lz4_flex",
+ "perf-event",
  "top-state-derive",
  "top-time",
 ]
