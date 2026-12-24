@@ -47,3 +47,38 @@ option-vb-tint = Bildfarbe
 option-vb-tint-red = Rot
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = Weiß
+
+## The debugger.
+
+# Context: Virtual Boy debugger, tab for the video chip. Room: ~16 characters.
+debug-vb-video = Videochip
+# Context: Virtual Boy debugger, video chip page, shown when there is no data yet. Room: a line.
+debug-vb-video-none = Der Videochip ist an dieser Stelle nicht verfügbar.
+# Context: Virtual Boy debugger, video chip page, choice of the picture on the page: the one for the left eye. Room: ~16 characters.
+debug-vb-eye-left = Linkes Auge
+# Context: Virtual Boy debugger, video chip page, choice of the picture on the page: the one for the right eye. Room: ~16 characters.
+debug-vb-eye-right = Rechtes Auge
+# Context: Virtual Boy debugger, video chip page, choice between the two pictures the chip keeps for an eye: the one on the display now. Room: ~20 characters.
+debug-vb-buffer-shown = Angezeigt
+# Context: Virtual Boy debugger, video chip page, choice between the two pictures the chip keeps for an eye: the one it draws now, to show it next. Room: ~20 characters.
+debug-vb-buffer-drawn = Nächstes Bild
+# Context: Virtual Boy debugger, video chip page, spoken name of the picture for one eye. Room: a line.
+debug-vb-picture = Bild für ein Auge
+# Context: Virtual Boy debugger, video chip page, heading over the color tables. Room: ~24 characters.
+debug-vb-palettes = Paletten
+# Context: Virtual Boy debugger, video chip page, heading over the list of the chip's registers. Room: ~24 characters.
+debug-vb-registers = Register
+# Context: Virtual Boy debugger, video chip page, heading over the table of worlds, the console's name for the 32 layers of the picture. Room: ~24 characters.
+debug-vb-worlds = Welten (Ebenen)
+# Context: Virtual Boy debugger, video chip page, heading over the list of objects, which are small movable pictures. The list has only those switched on; $count is how many. The chip has 1,024. Room: a line.
+debug-vb-objects = Eingeschaltete Objekte: { $count } von 1024
+# Context: Virtual Boy debugger, video chip page, one of the four groups of objects, $number is 0 to 3. The chip draws the objects of the group from number $first down to number $last. Room: a line.
+debug-vb-group = Gruppe { $number }: Objekte { $first } bis { $last }
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a plain background. Room: ~16 characters.
+debug-vb-mode-normal = Normal
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a background whose lines are each moved sideways. Room: ~16 characters.
+debug-vb-mode-h-bias = Zeilenversatz
+# Context: Virtual Boy debugger, video chip page, kind of a layer: a background that is turned, scaled or tilted. Room: ~16 characters.
+debug-vb-mode-affine = Affin
+# Context: Virtual Boy debugger, video chip page, kind of a layer: group $number of the objects, 0 to 3. Room: ~16 characters.
+debug-vb-mode-group = Objekte { $number }

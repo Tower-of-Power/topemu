@@ -59,6 +59,7 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod vb_video;
 mod watch_list;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
@@ -136,6 +137,8 @@ pub(super) enum Panel {
     Odyssey2Processor,
     /// The writes to the Odyssey² video chip and the objects in its picture.
     Odyssey2Picture,
+    /// The frame buffers, worlds, objects and registers of the Virtual Boy.
+    VbVideo,
     PceAudio,
     PceCd,
     PceTiming,
@@ -338,6 +341,7 @@ pub(super) enum Data {
         /// Stops before the next instruction, in its cartridge bank.
         rule: Option<top_host_api::Rule>,
     },
+    VbVideo(Option<Box<top_host_api::VbVideoView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -562,6 +566,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::Odyssey2Processor);
         panels.push(Panel::Odyssey2Video);
         panels.push(Panel::Odyssey2Picture);
+    }
+    if probe.vb_ext().is_some() {
+        panels.push(Panel::VbVideo);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -942,6 +949,7 @@ impl Request {
                     rule: odyssey2.odyssey2_bank_rule().ok(),
                 }
             }
+            Panel::VbVideo => Data::VbVideo(probe.vb_ext()?.vb_video().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -1448,6 +1456,7 @@ impl Tools {
                 (Panel::Odyssey2Processor, "debug-odyssey2-processor"),
                 (Panel::Odyssey2Video, "debug-odyssey2-video"),
                 (Panel::Odyssey2Picture, "debug-odyssey2-picture"),
+                (Panel::VbVideo, "debug-vb-video"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1824,6 +1833,10 @@ impl Tools {
             }
             (Panel::Odyssey2Video, Data::Odyssey2Video(view)) => {
                 odyssey2_video::show(ui, view.as_deref());
+                None
+            }
+            (Panel::VbVideo, Data::VbVideo(view)) => {
+                vb_video::show(ui, view.as_deref());
                 None
             }
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
