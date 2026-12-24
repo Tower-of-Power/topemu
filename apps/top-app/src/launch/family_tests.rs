@@ -71,8 +71,8 @@ fn an_odd_sized_cartridge_is_refused_before_the_firmware() {
 }
 
 /// Synthetic cartridges: the slots read no program here.
-const A: [u8; 0x8000] = [0xa1; 0x8000];
-const B: [u8; 0x8000] = [0xb2; 0x8000];
+static A: [u8; 0x8000] = [0xa1; 0x8000];
+static B: [u8; 0x8000] = [0xb2; 0x8000];
 
 fn attach(config: &mut Config, dir: &Path, first: &[u8], second: &[u8]) -> std::path::PathBuf {
     let path = dir.join("second.tgc");
