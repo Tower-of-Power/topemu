@@ -18,6 +18,9 @@
 //! 3. DAA/DAS correct the low digit by six and the high digit by 60h. The
 //!    high correction uses the original AL above 99h or old CF, per the
 //!    later manual \[2]. DAS also retains a borrow from the low correction.
+//!    The 1986 listing \[1] gives other results with CF clear: for DAA with AL
+//!    at FAh-FFh, and for DAS with AL at 9Ah-9Fh, or with AF set and AL at
+//!    00h-05h or A0h-A5h. That the SX follows the later manual is inferred.
 //!    SZP follow AL and OF is preserved (inferred) \[1, `DAA`, `DAS`].
 //! 4. AAA/AAS clear the high nibble of AL. A low-digit correction sets AF
 //!    and CF and adjusts AH by exactly one, independent of AL wrapping
