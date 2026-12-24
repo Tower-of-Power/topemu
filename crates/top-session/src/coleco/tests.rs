@@ -360,8 +360,10 @@ fn a_state_continues_the_run_it_was_saved_in() {
 fn a_loaded_state_brings_its_held_contacts() {
     let mut session = session(VideoStandard::Ntsc);
     let held = sample((1 << 4) | 1, [0; 2]);
-    let rows = [0, 0b010, 0, 0];
-    event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
+    // Both keypads, of two kinds of unit, beside the held stick.
+    session.set_device(0, COLECO_SUPER_ACTION).unwrap();
+    event(&mut session, keys(0, KeySet::EMPTY.with(5))).unwrap();
+    event(&mut session, keys(1, KeySet::EMPTY.with(11))).unwrap();
     event(&mut session, device(0, held)).unwrap();
     run(&mut session);
     // Queued on the other connector and not yet made.
@@ -375,6 +377,10 @@ fn a_loaded_state_brings_its_held_contacts() {
     assert_eq!(other.device_state(path), Some(held));
     assert_eq!(other.device_state(DevicePath::port(1)), Some(queued));
     assert_eq!(other.key_state(path), Some(KeySet::EMPTY.with(5)));
+    assert_eq!(
+        other.key_state(DevicePath::port(1)),
+        Some(KeySet::EMPTY.with(11))
+    );
     // A new sample keeps the key that the state holds.
     event(&mut other, device(0, DeviceInput::default())).unwrap();
     run(&mut other);
