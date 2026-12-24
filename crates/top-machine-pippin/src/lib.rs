@@ -80,6 +80,8 @@
 //!     [`Machine::program_clock`] stands in for the serial bus.
 //! 16. **Outputs.** The switch at the back stands at VGA. A scan mode for a
 //!     television stops the run with its name.
+//! 17. **Memory at power on.** Not known. Both memories take the fill of
+//!     ADR-0071 §2.2, which a seed decides, so that every start is the same.
 //!
 //! # How a run refuses
 //!

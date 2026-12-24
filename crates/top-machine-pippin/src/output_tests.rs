@@ -30,8 +30,8 @@ const FRAME: [(u32, u32); 6] = [
     (0x64, 6),
 ];
 
-/// Shows two rows of 8 pixels: colour 1 with one pixel of colour 2, then
-/// colour 2. The third row is memory at zero, colour 0.
+/// Shows three rows of 8 pixels: colour 1 with one pixel of colour 2, then
+/// colour 2, then colour 0.
 fn picture() -> Program {
     let mut program = Program::new();
     for (offset, value) in FRAME {
@@ -45,6 +45,8 @@ fn picture() -> Program {
         .store(FRAME_BUFFER + 4, 0x0101_0102)
         .store(FRAME_BUFFER + 16, 0x0202_0202)
         .store(FRAME_BUFFER + 20, 0x0202_0202)
+        .store(FRAME_BUFFER + 32, 0)
+        .store(FRAME_BUFFER + 36, 0)
         .store(VIDEO + 0x20, OUTPUT_ON);
     program
 }

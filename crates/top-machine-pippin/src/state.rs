@@ -25,11 +25,34 @@ const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, 1 MiB frame buffer, 4 MiB ROM, VGA output";
-/// Memory starts at zero.
+/// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
-    seed: 0,
-    profile: FillProfile::Zeros,
+    seed: file::DEFAULT_SEED,
+    profile: FillProfile::Seeded,
 };
+
+/// Fills a memory of 1 MiB or more as ADR-0071 §2.2 says: 64 bytes that
+/// differ for each page and repeat inside it.
+pub(crate) fn power_on(block: &mut MemBlock) {
+    let id = block.id();
+    for page in (0..block.len()).step_by(PAGE) {
+        let line: [u8; 64] = core::array::from_fn(|byte| {
+            let offset = (page + byte) as u64;
+            POWER.page_byte(id.path, BLOCK, u16::from(id.key), offset)
+        });
+        let filled = block.update(page, PAGE, |bytes| {
+            for part in bytes.chunks_exact_mut(line.len()) {
+                part.copy_from_slice(&line);
+            }
+        });
+        debug_assert!(filled, "a memory has whole pages");
+    }
+}
+
+/// The fill of a memory block, as against a scalar field (ADR-0003 §9).
+const BLOCK: u8 = 1;
+/// Bytes in a page of the fill.
+const PAGE: usize = 4_096;
 
 /// Clocks no part of a step reaches: room for the longest divide with the
 /// entry of an exception.

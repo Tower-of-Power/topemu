@@ -16,7 +16,7 @@ use crate::{
     PROCESSOR_REVISION,
     board::Board,
     reach::{Refusal, Refused},
-    state::Parameters,
+    state::{Parameters, power_on},
 };
 
 /// Clocks to enter an exception (crate note 3).
@@ -120,10 +120,12 @@ impl Machine {
         let unknown = BuildError::Memory { model, module_mib };
         let banks = model.banks(module_mib).ok_or(unknown)?;
         let params = Parameters::new(model, banks, &rom);
-        let memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
+        let mut memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
             MemoryError::RomSize => BuildError::RomSize,
             MemoryError::RamSize => unknown,
         })?;
+        power_on(memory.ram_mut());
+        power_on(memory.frame_buffer_mut());
         Ok(Self {
             params,
             cpu: Cpu::new(PROCESSOR_REVISION),

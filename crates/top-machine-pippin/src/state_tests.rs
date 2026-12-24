@@ -149,3 +149,19 @@ fn an_impossible_state_is_refused() {
     assert!(check(1, |s| s.board.clock = 1).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
 }
+
+/// The values are those of `top_state::file::PowerOn`, whose own tests pin
+/// them.
+#[test]
+fn memory_starts_with_the_fill_of_its_page() {
+    let machine = machine(0, 0);
+    let memory = machine.board.memory();
+    for block in [memory.ram(), memory.frame_buffer()] {
+        let id = block.id();
+        for offset in [0, 63, 64, 0x1001, block.len() - 1] {
+            let expected = POWER.page_byte(id.path, 1, 1, offset as u64);
+            assert_eq!(block.bytes()[offset], expected, "{offset:#x}");
+        }
+        assert_ne!(block.bytes()[..64], block.bytes()[PAGE..PAGE + 64]);
+    }
+}
