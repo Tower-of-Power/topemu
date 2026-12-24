@@ -218,11 +218,9 @@ pub fn store(unit: &VectorUnit, memory: &mut Memory, form: Form, word: u32, base
         }
         Form::Transpose => {
             let group = vt(word) as usize & !7;
-            // Half a turn when the window begins in the middle of a block.
-            let turn = window.start & 8;
             for index in 0..BYTES {
-                let source = group + (index / 2 + e / 2 + turn / 2) % 8;
-                memory[window.at(index)] = byte(&unit.registers[source], index + turn);
+                let source = group + (index / 2 + e / 2) % 8;
+                memory[window.at(index)] = byte(&unit.registers[source], index);
             }
         }
     }
