@@ -71,6 +71,7 @@ impl Ram {
     #[must_use]
     pub fn read_scratch(&self, offset: u16) -> u16 {
         self.scratch
+            .as_slice()
             .get(usize::from(offset))
             .map_or(FLOATING_BUS, |byte| u16::from(*byte))
     }
@@ -86,6 +87,7 @@ impl Ram {
     #[must_use]
     pub fn read_system(&self, offset: u16) -> u16 {
         self.system
+            .as_slice()
             .get(usize::from(offset))
             .copied()
             .unwrap_or(FLOATING_BUS)
@@ -104,7 +106,7 @@ impl Ram {
     pub fn background_row(&self, row: u8) -> [u16; 20] {
         let mut words = [0; 20];
         let start = usize::from(row) * 20;
-        if let Some(source) = self.system.get(start..start + 20) {
+        if let Some(source) = self.system.as_slice().get(start..start + 20) {
             words.copy_from_slice(source);
         }
         words

@@ -114,7 +114,7 @@ impl Contacts {
         if let Some(pattern) = self
             .disc
             .checked_sub(1)
-            .and_then(|index| DISC_PATTERNS.get(usize::from(index)))
+            .and_then(|index| DISC_PATTERNS.as_slice().get(usize::from(index)))
         {
             closed |= pattern;
         }
