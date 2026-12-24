@@ -5,11 +5,16 @@
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
+    System, TableKind,
 };
 use top_state::{
-    Scratch, StateError, Synced,
+    Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy, SessionChunk},
     xxh64,
 };
@@ -18,7 +23,8 @@ use top_wswan::{keys::Held, model::Model};
 
 use crate::{
     Cartridge,
-    machine::{Machine, TICKS_PER_CLOCK},
+    machine::Machine,
+    output::{self, Batches, Output},
     state::Scalars,
 };
 
@@ -79,6 +85,35 @@ impl Machine {
     pub const fn resource_table() -> &'static ResourceTable {
         &TABLE
     }
+
+    /// Runs steps up to the first boundary at or after the target of the
+    /// pass. With `field`, also up to the first end of a field after that
+    /// tick. Returns the cut the machine is at.
+    fn advance<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        field: Option<u64>,
+        output: &mut impl Output,
+    ) -> u64 {
+        let target = exec.target();
+        loop {
+            let end = self.field_start().edge;
+            if field.is_some_and(|from| end > from) {
+                return end.min(target);
+            }
+            if self.now().edge >= target {
+                return target;
+            }
+            let clocks = self.step_with(output);
+            self.board.drain_sound(output);
+            exec.count(|counters| {
+                let cpu = &mut counters.masters[usize::from(CPU)];
+                cpu.steps += 1;
+                cpu.cycles += u64::from(clocks);
+            });
+            exec.note_commit(CPU, self.now().edge);
+        }
+    }
 }
 
 impl Composition for Wswan {
@@ -98,21 +133,50 @@ impl Composition for Wswan {
             .then_some((from.edge, target.edge))
     }
 
-    /// Runs steps up to the first boundary at or after the target. The sound
-    /// samples of the run before are dropped.
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        machine.board.sound.clear_samples();
-        let target = exec.target();
-        while machine.clock() * TICKS_PER_CLOCK < target {
-            let clocks = machine.step();
-            exec.count(|counters| {
-                let cpu = &mut counters.masters[usize::from(CPU)];
-                cpu.steps += 1;
-                cpu.cycles += u64::from(clocks);
-            });
-            exec.note_commit(CPU, machine.clock() * TICKS_PER_CLOCK);
-        }
+        machine.advance(exec, None, &mut ());
     }
+}
+
+/// Runs to a target, or to the end of the first field after the cut, and
+/// delivers the output of the interval.
+fn run_with_output<X: Exec>(
+    system: &mut System<Wswan>,
+    exec: &mut X,
+    target: Time,
+    to_field: bool,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    if !valid_cut(target) || target.edge < from.edge {
+        return RunOutcome::InvalidTarget;
+    }
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(output);
+    let field = to_field.then_some(from.edge);
+    let cut = Time::ngp(pass.machine_mut().advance(&mut run, field, &mut batches));
+    batches.finish();
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
 }
 
 mod owner {
@@ -149,6 +213,37 @@ pub trait WswanExt {
     /// # Errors
     /// Refuses a provisional machine.
     fn wswan_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to `target` and delivers the fields and the sound of the
+    /// interval (behaviour 14 of the crate header). Stops of a debugger are
+    /// not supported yet.
+    fn run_wswan_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// As [`Self::run_wswan_with_output`], but stops at the end of the first
+    /// field after the cut if that comes before `limit`.
+    fn run_wswan_field<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// Closes the field that ends at the cut. `None` if none does.
+    fn wswan_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
+
+    /// Index of the next frame of the 48 kHz grid that a run delivers.
+    fn wswan_audio_position(&self) -> u64;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -212,6 +307,40 @@ impl WswanExt for System<Wswan> {
             machine.reset();
             Ok(())
         })
+    }
+
+    fn run_wswan_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, false, recovery, output)
+    }
+
+    fn run_wswan_field<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, limit, true, recovery, output)
+    }
+
+    fn wswan_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
+        output::finish_field(self, writer)
+    }
+
+    fn wswan_audio_position(&self) -> u64 {
+        output::audio_position(self)
     }
 
     fn wswan_file_requirements(

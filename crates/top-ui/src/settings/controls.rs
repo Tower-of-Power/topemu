@@ -39,6 +39,7 @@ pub struct PortBindings {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts of one row.
 pub struct BindingRow {
     /// The pad button's name: "Up", "A", "Start".
     pub action: String,
@@ -63,6 +64,8 @@ pub struct BindingRow {
     pub badge: Option<String>,
     /// The row also takes the move of a stick or a trigger.
     pub analog: bool,
+    /// The row offers the adjustments of its control.
+    pub adjust: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -106,6 +109,8 @@ pub enum BindingEdit {
     /// The player card of `port` configures the peripheral at this index in
     /// [`DeviceCatalog::choices`], or its port's own device (`None`).
     SelectPeripheral { port: usize, choice: Option<usize> },
+    /// Open the adjustments of this row's control.
+    Adjust(BindingTarget),
     /// Return the port at this index to its default bindings (global).
     Reset(usize),
     /// Drop one row's override for the game the window is open for.
@@ -623,7 +628,8 @@ impl State {
                     });
                 });
             }
-            let widths = columns(ui.available_width(), game);
+            let adjusts = bindings.rows.iter().any(|row| row.adjust);
+            let widths = columns(ui.available_width(), game, adjusts);
             header(ui, &widths, game);
             for (row, binding) in bindings.rows.iter().enumerate() {
                 let target = BindingTarget { port, row };
@@ -665,7 +671,7 @@ impl State {
         port: &str,
         binding: &BindingRow,
         target: BindingTarget,
-        widths: &[f32; 4],
+        widths: &[f32; 5],
         edits: &mut Vec<SettingsEdit>,
     ) -> egui::Response {
         let width: f32 = widths[..3].iter().sum();
@@ -709,6 +715,19 @@ impl State {
                     },
                 );
             }
+            if binding.adjust {
+                ui.add_space(6.);
+                let button = ui.button(top_i18n::t!("controls-adjust"));
+                let row = row_name(binding, port);
+                ui.ctx().accesskit_node_builder(button.id, |node| {
+                    node.set_label(top_i18n::t!("controls-adjust-for", row = row));
+                });
+                focus_ring(ui, &button);
+                if button.clicked() {
+                    self.leave();
+                    edits.push(SettingsEdit::Binding(BindingEdit::Adjust(target)));
+                }
+            }
         });
         response.expect("drawn")
     }
@@ -721,7 +740,7 @@ impl State {
         binding: &BindingRow,
         target: BindingTarget,
         width: f32,
-        widths: &[f32; 4],
+        widths: &[f32; 5],
     ) -> egui::Response {
         let (id, rect) = ui.allocate_space(vec2(width, 28.));
         let response = ui.interact(rect, id, Sense::click());
@@ -935,16 +954,17 @@ pub struct HotkeyRow {
     pub warning: Option<String>,
 }
 
-/// The button's name, the keys, the controller buttons, and in a game's
-/// settings where the row comes from.
-fn columns(width: f32, game: bool) -> [f32; 4] {
+/// The button's name, the keys, the controller buttons, in a game's settings
+/// where the row comes from, and the adjustments where a row has some.
+fn columns(width: f32, game: bool, adjusts: bool) -> [f32; 5] {
     let source = if game { 110. } else { 0. };
+    let adjust = if adjusts { 90. } else { 0. };
     let action = (width * 0.18).clamp(60., 100.);
-    let rest = (width - action - source).max(0.);
-    [action, rest * 0.45, rest * 0.55, source]
+    let rest = (width - action - source - adjust).max(0.);
+    [action, rest * 0.45, rest * 0.55, source, adjust]
 }
 
-fn header(ui: &mut Ui, widths: &[f32; 4], game: bool) {
+fn header(ui: &mut Ui, widths: &[f32; 5], game: bool) {
     // Painted at the rows' column edges, so each title sits over its column.
     let (_, rect) = ui.allocate_space(vec2(widths.iter().sum(), 20.));
     let titles = [

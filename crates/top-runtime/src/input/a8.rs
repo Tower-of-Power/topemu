@@ -549,7 +549,7 @@ pub(crate) mod tests {
         let mut bindings = DeclaredBindings::default();
         assert!(bindings.read(
             &option_key(DevicePath::port(1), "a8-paddles", "first-knob"),
-            r#"{"source":{"Controls":{"low":null,"high":{"Key":79}}},"sensitivity":600,"counts":true}"#,
+            r#"{"source":{"Controls":{"low":null,"high":{"Key":79}}},"counts":true}"#,
         ));
         input.declared.bind(&bindings);
         assert_eq!(sample(&mut input, &mut session, 1).len(), 2);

@@ -15,13 +15,19 @@
 //!    their dead zone, sensitivity and turn.
 //! 4. A trigger drives one way, so two triggers can share an axis. For a
 //!    button it is the pad button L2 or R2.
+//! 5. An adjustment is of the control, not of one source: it goes to all of
+//!    them. A plain key or button becomes a pair with one half when it needs a
+//!    speed or the other direction.
+
+use std::collections::BTreeSet;
 
 use super::{
-    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeviceControls,
-    DevicePath, HostSource, Rest, Side, Sticks, Triggers, defaults, first_of_kind, players,
+    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeclaredBindings,
+    DeviceControls, DevicePath, Host, HostSource, Reading, Rest, Side, Sticks, Triggers, defaults,
+    first_of_kind, players,
 };
 use crate::family::DeviceDecl;
-use top_host_api::controls::ControlSpec;
+use top_host_api::{TrackballInput, controls::ControlSpec};
 
 /// Travel that a stick or a trigger must have to be the answer to a row.
 const FAR: i32 = i16::MAX as i32 * 6 / 10;
@@ -212,12 +218,7 @@ pub fn clear(row: &mut Vec<HostSource>, way: Way) {
 pub fn assign(row: &mut Vec<HostSource>, kind: ControlKind, way: Way, by: HostMove) {
     let action = matches!(kind, ControlKind::Action { .. });
     let high = way == Way::High;
-    let analog = |source: &HostSource| {
-        matches!(source, HostSource::Axis(binding) if matches!(
-            binding.source,
-            AxisSource::Stick { .. } | AxisSource::Trigger { .. }
-        ))
-    };
+    let analog = |source: &HostSource| has_analog(std::slice::from_ref(source));
     let (source, positive) = match by {
         HostMove::Trigger { slot, side } if action => {
             let button = match side {
@@ -307,6 +308,175 @@ fn pair(row: &mut Vec<HostSource>, high_way: bool, control: Control) {
         (Some(control), None)
     };
     row.push(HostSource::Axis(AxisSource::Controls { low, high }.into()));
+}
+
+/// How the sources of a control move it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Adjustment {
+    /// Percent of travel.
+    pub dead_zone: u8,
+    /// Percent; 100 is the declared scale.
+    pub sensitivity: u16,
+    /// A stick turns the control instead of placing it.
+    pub turn: bool,
+}
+
+/// The adjustment of a row: that of its first stick or trigger, else of its
+/// first pair or mouse.
+#[must_use]
+pub fn adjustment(row: &[HostSource]) -> Adjustment {
+    let axes = || {
+        row.iter().filter_map(|source| match source {
+            HostSource::Axis(binding) => Some(binding),
+            HostSource::Control(_) => None,
+        })
+    };
+    let binding = axes()
+        .find(|binding| analog(binding))
+        .or_else(|| axes().next())
+        .copied()
+        .unwrap_or_default();
+    Adjustment {
+        dead_zone: binding.dead_zone,
+        sensitivity: binding.sensitivity,
+        turn: binding.turn,
+    }
+}
+
+const fn analog(binding: &AxisBinding) -> bool {
+    matches!(
+        binding.source,
+        AxisSource::Stick { .. } | AxisSource::Trigger { .. }
+    )
+}
+
+/// Whether a stick or a trigger drives the row, so that a dead zone matters.
+#[must_use]
+pub fn has_analog(row: &[HostSource]) -> bool {
+    row.iter()
+        .any(|source| matches!(source, HostSource::Axis(binding) if analog(binding)))
+}
+
+/// The first stick of a row, by controller and side.
+#[must_use]
+pub fn stick(row: &[HostSource]) -> Option<(u8, Side)> {
+    row.iter().find_map(|source| match source {
+        HostSource::Axis(AxisBinding {
+            source: AxisSource::Stick { slot, stick, .. },
+            ..
+        }) => Some((*slot, *stick)),
+        _ => None,
+    })
+}
+
+/// A plain key or button of an axis as a pair, which can be adjusted.
+fn pairs(row: &mut [HostSource]) {
+    for source in row {
+        if let HostSource::Control(control) = *source {
+            let high = Some(control);
+            *source = HostSource::Axis(AxisSource::Controls { low: None, high }.into());
+        }
+    }
+}
+
+/// Give every source of an axis the same adjustment.
+pub fn adjust(row: &mut [HostSource], to: Adjustment) {
+    if to.sensitivity != 100 {
+        pairs(row);
+    }
+    for source in row {
+        if let HostSource::Axis(binding) = source {
+            binding.dead_zone = to.dead_zone;
+            binding.sensitivity = to.sensitivity;
+            binding.turn = to.turn;
+        }
+    }
+}
+
+/// Exchange the two ways of an axis.
+pub fn reverse(row: &mut [HostSource]) {
+    pairs(row);
+    for source in row {
+        if let HostSource::Axis(binding) = source {
+            binding.invert = !binding.invert;
+        }
+    }
+}
+
+/// Where the sticks and the triggers of a row put its control now, from -1 to
+/// 1. Keys, buttons and the mouse are not looked at.
+#[must_use]
+pub fn reading(
+    row: &[HostSource],
+    kind: ControlKind,
+    sticks: Sticks,
+    triggers: Triggers,
+    bindings: &DeclaredBindings,
+) -> f64 {
+    let none = BTreeSet::new();
+    let host = Host {
+        pressed: &none,
+        edges: &none,
+        sticks,
+        triggers,
+        mouse: TrackballInput::default(),
+        calibrations: &bindings.1,
+    };
+    let mut furthest = 0.0_f64;
+    for source in row {
+        let HostSource::Axis(binding) = source else {
+            continue;
+        };
+        let value = match host.read(*source) {
+            // As the control takes it: released is one end.
+            Reading::Pull(value) if super::stays(kind) => {
+                value * 2.0 + if binding.invert { 1.0 } else { -1.0 }
+            }
+            Reading::Lean(value) | Reading::Pull(value) => value,
+            Reading::Held { .. } | Reading::Motion(_) => continue,
+        };
+        if value.abs() > furthest.abs() {
+            furthest = value;
+        }
+    }
+    furthest.clamp(-1.0, 1.0)
+}
+
+/// The middle of a control that stays, as its sources reach it.
+#[must_use]
+pub fn middle(low: i32, high: i32) -> i32 {
+    super::quantise(0.0, low, high, Rest::Stays)
+}
+
+/// The sticks and triggers past half their travel, for test mode.
+#[must_use]
+pub fn held(sticks: Sticks, triggers: Triggers) -> Vec<HostMove> {
+    const HALF: i32 = i16::MAX as i32 / 2;
+    let far = |value: i16| i32::from(value).abs() > HALF;
+    let sides = [Side::Left, Side::Right];
+    let mut found = Vec::new();
+    for (slot, pad) in (0..).zip(sticks) {
+        for (stick, pair) in sides.into_iter().zip(pad.chunks_exact(2)) {
+            for (axis, &value) in [Axis::X, Axis::Y].into_iter().zip(pair) {
+                if far(value) {
+                    found.push(HostMove::Stick {
+                        slot,
+                        stick,
+                        axis,
+                        positive: value > 0,
+                    });
+                }
+            }
+        }
+    }
+    for (slot, pad) in (0..).zip(triggers) {
+        for (side, value) in sides.into_iter().zip(pad) {
+            if far(value) {
+                found.push(HostMove::Trigger { slot, side });
+            }
+        }
+    }
+    found
 }
 
 impl HostSource {
@@ -580,6 +750,67 @@ mod tests {
             watch.moved(sticks, triggers),
             Some(pull(Side::Right)),
             "the trigger, not the one that rests half pulled"
+        );
+    }
+
+    #[test]
+    fn an_adjustment_goes_to_every_source() {
+        let mut row = vec![HostSource::Control(PAD)];
+        assign(&mut row, STICK, Way::High, push(Axis::X, true));
+        let to = Adjustment {
+            dead_zone: 30,
+            sensitivity: 50,
+            turn: true,
+        };
+        adjust(&mut row, to);
+        assert_eq!(adjustment(&row), to);
+        assert_eq!(adjustment(&row[..1]), to, "the button too");
+        assert_eq!(moves(&row, Way::High).len(), 2, "both still drive it");
+        assert_eq!(stick(&row), Some((0, Side::Left)));
+    }
+
+    #[test]
+    fn a_reversed_control_goes_the_other_way_with_every_source() {
+        let mut row = vec![HostSource::Control(PAD)];
+        assign(&mut row, STICK, Way::High, push(Axis::X, true));
+        let (low, high) = (moves(&row, Way::Low), moves(&row, Way::High));
+        reverse(&mut row);
+        assert_eq!(moves(&row, Way::Low), [high[0], push(Axis::X, true)]);
+        assert_eq!(
+            moves(&row, Way::High),
+            low.iter().map(|_| push(Axis::X, false)).collect::<Vec<_>>()
+        );
+        reverse(&mut row);
+        assert_eq!(moves(&row, Way::High), high);
+    }
+
+    #[test]
+    fn the_reading_is_the_place_that_the_control_takes() {
+        const KNOB: ControlKind = ControlKind::Absolute {
+            slot: 0,
+            low: 0,
+            high: 255,
+            rest: Rest::Stays,
+        };
+        let (mut stick, mut pedal) = (Vec::new(), Vec::new());
+        assign(&mut stick, STICK, Way::High, push(Axis::X, true));
+        assign(&mut pedal, PEDAL, Way::High, pull(Side::Right));
+        let none = DeclaredBindings::default();
+        let mut sticks = Sticks::default();
+        let mut triggers = Triggers::default();
+        let read = |row: &[HostSource], kind, sticks, triggers| {
+            reading(row, kind, sticks, triggers, &none)
+        };
+        let near = |value: f64, to: f64| assert!((value - to).abs() < 1e-4, "{value} {to}");
+        near(read(&stick, STICK, sticks, triggers), 0.0);
+        near(read(&pedal, KNOB, sticks, triggers), -1.0);
+        sticks[0][0] = i16::MAX;
+        triggers[0][1] = i16::MAX;
+        near(read(&stick, STICK, sticks, triggers), 1.0);
+        near(read(&pedal, PEDAL, sticks, triggers), 1.0);
+        assert_eq!(
+            held(sticks, triggers),
+            [push(Axis::X, true), pull(Side::Right)]
         );
     }
 }

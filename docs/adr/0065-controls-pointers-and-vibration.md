@@ -531,6 +531,25 @@ Note of 2026-12-24, on the page of step 4a:
 - The bar, the dial, the sensitivity and **Follow the stick** come with
   **Adjust** in step 4b.
 
+Note of 2026-12-24, on step 4b:
+
+- **Adjust** is on the first row of an axis and is for the whole control. A
+  knob has the same bar as a trigger, not a dial. A dead zone is round, so it
+  goes to both axes of a stick. The other changes go to one control.
+- The recorded travel of a stick belongs to the player's controller and is for
+  every game: `stick.<controller>.<left|right>.calibration`.
+- The **Console** panel is a window over the running game, opened from the
+  quick menu or the Game menu, where it is called "Console controls". It has
+  the latching switches of every device, and the knobs of the console itself. A
+  knob on a device in a port is in the player's hand and is not in it.
+- The panel sends `Command::SetControl` to the runtime, which puts the position
+  in the next sample. A movie holds the device event, as for a stick.
+- Test mode also lights the rows of the sticks and triggers that are held.
+- The status reports the device and the levels of eight ports, not two. A unit
+  in a socket is not in it: that comes with `Attach`, in step 9.
+- The Controllers screen of the living room has no **Adjust**. The settings
+  window has it.
+
 ### 12. The systems, written out
 
 Notation: `act` an action, `abs` an absolute axis, `rel` a relative one. `pad
@@ -546,10 +565,10 @@ named; a range marked * is not measured.
 | `odyssey-rifle`, port 2 | `trigger` act pad B; `pump` act pad A; `light` abs 0..65535 springs to 0, `Light` |
 
 The session calls `odyssey_set_knob`, `odyssey_set_reset`, `odyssey_set_speed`
-and `odyssey_set_center` with the values as they come. It calls
-`odyssey_rifle_trigger(light)` when `trigger` goes from off to on. *Still
-lacks:* the session itself, `device_state` over the positions the board holds,
-and the meaning of the light level (U-4248).
+and `odyssey_set_center` with the values as they come. It passes
+the three values of the rifle to `odyssey_set_rifle`, and the machine takes a
+shot when `trigger` goes from off to on. *Still lacks:* the meaning of the light
+level (U-4248).
 
 **ColecoVision** (`session/coleco/input.rs`)
 
@@ -601,8 +620,12 @@ of the same sides. `{ port: 2, sockets: [0, 0, 0] }` is the card in the
 console's own slot 1. The card sockets of a multitap on side 1 are
 `{ port: 2, sockets: [n, 0, 0] }`, n from 1 to 4. A card is never nested behind
 a pad on this console. The two card ports declare no controls, so the mapping
-page shows nothing for them. Until `Attach` (tag 43) is on main, a card goes in
-and out through the machine's own `psx_set_card`.
+page shows nothing for them. A card goes in with `Insert` (tag 46, ADR-0070
+§2.4): it has data, and a replay must see the same bytes, which the event names
+by their digest. It comes out with `Attach` (tag 43) and device 0. `Attach` has
+only a path and a device number, so it plugs a part without data, and device 0
+takes any part out. Until both are on main, the family places cards only before
+the first cut and offers no change during play.
 
 A pad behind a multitap is `{ port: 0, sockets: [n, 0, 0] }`. The small motor
 gives 0 or 65535; the large one its byte times 257. The light of the analogue
@@ -665,7 +688,7 @@ family records, plays or shows, except where the row says so.
 | 6 | Pointer: `PointerInput`, `ControlKind::Pointer` replaces `contact_pointer` and the device names for the families that move | The stylus tests and the gun tests unchanged |
 | 7 | The light probe (§4.2) | The same field and point give the same level in two window sizes |
 | 8 | Bench: routes by host player (§7) | A bench movie of today plays; with two pad families linked to one host player, the event bytes of each seat are the same before and after; one knob drives two seats |
-| 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
+| 9 | `Attach` with tag 43. The PlayStation needs it first, to take a memory card out; then the families with nested parts | Golden row, with device 0 on a card slot as one of its cases; a pak removed and inserted in a recorded movie |
 | 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
 
 Note of 2026-12-24: step 4 is two pull requests.

@@ -529,9 +529,12 @@ pub enum SourceId {
     /// FM Towns Marty output control, after its palettes, as RGB888
     /// (ADR-0055 §6).
     MartyVideo = 36,
+    /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
+    /// monochrome chip in all three components (ADR-0051 §3).
+    WswanLcd = 38,
 }
 
-const _: () = assert!(SourceId::MartyVideo as u8 <= 0x7f);
+const _: () = assert!(SourceId::WswanLcd as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -582,7 +585,8 @@ impl SourceId {
             | Self::GamecomLcd
             | Self::I8244
             | Self::Stic
-            | Self::ChannelfCells => PixelLayout::Native,
+            | Self::ChannelfCells
+            | Self::WswanLcd => PixelLayout::Native,
         }
     }
 }
@@ -1619,7 +1623,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 36] = [
+        const SOURCES: [SourceId; 37] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1656,6 +1660,7 @@ mod tests {
             SourceId::PippinVideo,
             SourceId::DcHolly,
             SourceId::MartyVideo,
+            SourceId::WswanLcd,
         ];
         const {
             let mut i = 0;
@@ -1668,7 +1673,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38
             ]
         );
     }
@@ -1709,6 +1714,7 @@ mod tests {
             (SourceId::DcHolly, 0xa300_0000),
             (SourceId::MartyVideo, 0x2412_3456),
             (SourceId::MartyVideo, 0xa400_0000),
+            (SourceId::WswanLcd, 0x2600_0fff),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

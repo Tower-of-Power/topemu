@@ -145,6 +145,10 @@ impl PathScalars {
 pub struct Sound {
     unit: CodecScalars,
     path: PathScalars,
+    /// What the drive gives out at the next edge that ends a step, once the
+    /// drive has come there. Not part of the state: a run uses it before it
+    /// ends.
+    disc: Option<[i16; 2]>,
     /// The last frames made, not handed out yet. Not part of the state: a run
     /// empties it before it ends.
     frames: Vec<[i16; 2]>,
@@ -155,6 +159,7 @@ impl Sound {
         Self {
             unit: CodecScalars::new(),
             path: PathScalars::new(),
+            disc: None,
             frames: Vec::new(),
         }
     }
@@ -171,7 +176,24 @@ impl Sound {
     /// Takes a state that the checks above have passed.
     pub(crate) fn load(&mut self, unit: &CodecScalars, path: &PathScalars) {
         (self.unit, self.path) = (*unit, *path);
+        self.disc = None;
         self.frames.clear();
+    }
+
+    /// The tick by `now` at which the sound of the disc is due.
+    pub(crate) fn disc_due(&self, now: u64) -> Option<u64> {
+        let edge = self.unit.edge;
+        let step = if edge % (2 * EDGE) == 0 {
+            edge
+        } else {
+            edge + EDGE
+        };
+        (step <= now && self.disc.is_none()).then_some(step)
+    }
+
+    /// Takes the sound of the disc at the tick of [`Self::disc_due`].
+    pub(crate) const fn hear_disc(&mut self, sample: [i16; 2]) {
+        self.disc = Some(sample);
     }
 
     /// Runs the codec to tick `now` and the edges on it.
@@ -190,15 +212,21 @@ impl Sound {
 
     /// One edge (crate notes 27 and 28).
     fn edge(&mut self) {
-        let Self { unit, path, .. } = self;
+        let Self {
+            unit, path, disc, ..
+        } = self;
         let number = unit.edge / EDGE;
         unit.edge += EDGE;
         let step = number % 2 == 0;
         if step {
             let [left, right] = path.first;
             let mean = |a: i16, b: i16| ((i32::from(a) + i32::from(b)) >> 1) as i16;
-            path.filter
-                .push([mean(left, unit.level[0]), mean(right, unit.level[1])]);
+            let codec = [mean(left, unit.level[0]), mean(right, unit.level[1])];
+            let disc = disc.take().unwrap_or_default();
+            path.filter.push([
+                codec[0].saturating_add(disc[0]),
+                codec[1].saturating_add(disc[1]),
+            ]);
         }
         if number % u64::from(unit.codec.sample_clocks() / EDGE_CLOCKS) == 0 {
             let sample = (unit.output.count == 4).then_some(unit.output.bytes);
@@ -267,6 +295,7 @@ impl Sound {
 
     /// The reset line of the board. The way to the host goes on.
     pub(crate) fn reset(&mut self) {
+        self.disc = None;
         self.unit = CodecScalars {
             edge: self.unit.edge,
             ..CodecScalars::new()

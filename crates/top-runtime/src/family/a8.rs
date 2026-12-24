@@ -100,7 +100,6 @@ impl FamilyRuntime for Atari8Bit {
                             low: Some(low),
                             high: Some(high),
                         },
-                        sensitivity: 600,
                         counts: true,
                         ..AxisBinding::default()
                     })
@@ -155,6 +154,28 @@ mod tests {
 
     use super::*;
     use crate::{family::check_ports, input::a8::tests::session};
+
+    /// The adjustment dialog sets one sensitivity for every source of a knob,
+    /// so the keys and the mouse start from the same one.
+    #[test]
+    fn a_paddle_starts_with_the_plain_sensitivity_on_every_source() {
+        for control in PADDLES.controls {
+            if !matches!(control.kind, ControlKind::Absolute { .. }) {
+                continue;
+            }
+            let row = Atari8Bit
+                .control_defaults(DevicePath::port(0), &PADDLES, control, true)
+                .unwrap();
+            assert_eq!(row.len(), 3, "the pad, the keys and the mouse");
+            for source in row {
+                let HostSource::Axis(binding) = source else {
+                    panic!("{source:?}");
+                };
+                assert!(binding.counts);
+                assert_eq!(binding.sensitivity, 100);
+            }
+        }
+    }
 
     #[test]
     fn both_ports_match_the_session_with_every_device() {

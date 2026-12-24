@@ -727,6 +727,10 @@ controls-row-tab = Tabは項目の移動に使うため、割り当てられま�
 controls-row-unbound = { $row }の割り当てを消去しました。
 # Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
 controls-row-bound = { $control }を{ $row }に割り当てました。
+# Context: Controls tab, button on the row of a stick, trigger or knob: opens its sensitivity, dead zone and direction. Room: ~10 characters.
+controls-adjust = 調整
+# Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
+controls-adjust-for = { $row }を調整
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = 既定に戻す
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

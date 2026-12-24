@@ -13,10 +13,11 @@ use top_host_api::{
 use top_i18n::t;
 use top_platform_sdl::key_label;
 use top_runtime::{
+    PortStatus,
     config::Config,
     family::{DeviceDecl, PortDecl},
     input::{
-        Control, DeclaredBindings, HostSource, InputProvider,
+        Button, Control, DeclaredBindings, HostSource, InputProvider,
         edit::{self, HostMove, MoveWatch, Way},
         option_key,
     },
@@ -33,6 +34,11 @@ use top_ui::{
 
 use super::{Desktop, controls::pad_control};
 use crate::library;
+
+mod panels;
+#[cfg(test)]
+pub(super) use panels::{AdjustActions, console_rows};
+pub(super) use panels::{Adjusting, console_command};
 
 /// The picker names its ports by reference.
 static SECTIONS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -79,13 +85,10 @@ const fn is_port(path: DevicePath) -> bool {
     path.port != DevicePath::CONSOLE.port && path.sockets[0] == 0
 }
 
-/// The place of the device in a port: the plugged one, else the first. Only the
-/// first two ports report theirs.
-fn plugged(port: &PortDecl, devices: [Option<u32>; 2]) -> usize {
-    is_port(port.path)
-        .then(|| usize::try_from(port.path.port).ok())
-        .flatten()
-        .and_then(|at| devices.get(at).copied().flatten())
+/// The place of the device in a port: the plugged one, else the first.
+fn plugged(port: &PortDecl, status: &PortStatus) -> usize {
+    status
+        .device(port.path)
         .and_then(|id| port.devices.iter().position(|device| device.id == id))
         .unwrap_or(0)
 }
@@ -96,14 +99,13 @@ fn order(path: DevicePath) -> (bool, u32, [u8; 3]) {
 }
 
 /// The devices with keys while a game runs, for the panel (ADR-0067 K9).
-/// `devices` are the ids in the first two ports.
 pub(super) fn plugged_keys(
     ports: &'static [PortDecl],
-    devices: [Option<u32>; 2],
+    status: &PortStatus,
 ) -> Vec<(DevicePath, &'static DeviceKeys)> {
     let mut found: Vec<_> = ports
         .iter()
-        .filter_map(|port| Some((port.path, port.devices.get(plugged(port, devices))?.keys?)))
+        .filter_map(|port| Some((port.path, port.devices.get(plugged(port, status))?.keys?)))
         .collect();
     found.sort_by_key(|&(path, _)| order(path));
     found
@@ -297,18 +299,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// The page's sections: the places that take a device with controls. A card
     /// slot has none.
     fn declared_sections(&self, scope: &Scope) -> Vec<Section> {
-        let devices = self.game.as_ref().filter(|_| scope.running).map_or_else(
+        let status = self.game.as_ref().filter(|_| scope.running).map_or_else(
             || {
+                let mut status = PortStatus::default();
                 if scope.system == System::Atari8Bit {
-                    crate::launch::a8::ports(&self.config.settings, scope.game.as_deref()).map(Some)
-                } else {
-                    [None; 2]
+                    // The devices that the settings put in the ports.
+                    let ports =
+                        crate::launch::a8::ports(&self.config.settings, scope.game.as_deref());
+                    for (place, id) in status.devices.iter_mut().zip(ports) {
+                        *place = Some(id);
+                    }
                 }
+                status
             },
-            |game| {
-                let status = game.core.runtime.status();
-                [status.port_one_device, status.port_two_device]
-            },
+            |game| game.core.runtime.status().ports,
         );
         let mut sections: Vec<_> = scope
             .ports
@@ -316,7 +320,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .filter(|port| port.devices.iter().any(|device| device.controls.is_some()))
             .map(|port| Section {
                 port,
-                device: plugged(port, devices),
+                device: plugged(port, &status),
             })
             .collect();
         sections.sort_by_key(|section| order(section.port.path));
@@ -400,6 +404,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let mut warnings = Vec::new();
                 let (mut pressed, mut badge) = (false, None);
                 for by in moves {
+                    pressed |= self.controls_moved.contains(by);
                     let HostMove::Control(host) = *by else {
                         continue;
                     };
@@ -453,6 +458,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     pressed,
                     badge,
                     analog: true,
+                    adjust: !matches!(
+                        control.kind,
+                        ControlKind::Action { .. } | ControlKind::Pointer { .. }
+                    ) && edit::ways(control.kind).first() == Some(way),
                     ..BindingRow::default()
                 }
             })
@@ -587,6 +596,37 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .moved(sticks, triggers)
     }
 
+    /// Test mode on a declared page: light the sticks and triggers that are
+    /// held. The last ones stay lit. Returns whether something changed.
+    pub(super) fn test_moves(&mut self, pressed: &[Control]) -> bool {
+        let moved = if self.declared_scope().is_some() {
+            let mut input = self.input.clone();
+            edit::held(input.raw_sticks(), input.raw_triggers())
+        } else {
+            Vec::new()
+        };
+        if moved == self.controls_moved || moved.is_empty() && pressed.is_empty() {
+            return false;
+        }
+        if pressed.is_empty() {
+            // A trigger is a button too, which was pressed a little earlier.
+            self.controls_lit.retain(|control| {
+                moved.iter().any(|by| match (*by, *control) {
+                    (HostMove::Trigger { slot, side }, Control::Gamepad(pad, button)) => {
+                        let same = match side {
+                            Side::Left => Button::L2,
+                            Side::Right => Button::R2,
+                        };
+                        slot == pad && button == same
+                    }
+                    _ => false,
+                })
+            });
+        }
+        self.controls_moved = moved;
+        true
+    }
+
     /// The answer to a waiting row. Returns whether the page is a declared
     /// one.
     pub(super) fn capture_declared(&mut self, target: BindingTarget, by: HostMove) -> bool {
@@ -677,6 +717,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         device,
                     });
             }
+            BindingEdit::Adjust(target) => self.open_adjust(&scope, target.port, target.row),
             BindingEdit::Reset(port) => self.forget_declared(&scope, port, None),
             BindingEdit::UseGlobal(target) => {
                 self.forget_declared(&scope, target.port, Some(target.row));

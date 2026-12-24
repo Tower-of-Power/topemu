@@ -469,6 +469,12 @@ impl Clio {
         }
     }
 
+    /// Whether the watchdog expires at the end of this field.
+    #[must_use]
+    pub const fn watchdog_due(&self) -> bool {
+        self.state.wdog_armed && (self.state.wdog_count == WDOG_EXPIRY - 1 || self.force_watchdog())
+    }
+
     fn step_watchdog(&mut self) -> bool {
         // Vertical-clocked counter (lib.rs:520) with a digital pin model pending U-1050.
         if !self.state.wdog_armed || self.state.wdog_count == WDOG_EXPIRY {

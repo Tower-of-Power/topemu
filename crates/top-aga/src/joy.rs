@@ -39,7 +39,7 @@ use top_state::pod_struct;
 pub const PINS_IDLE: u8 = 0x0F;
 
 /// The four counts.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JoyCounters {
     /// Horizontal and vertical count of port 0, then of port 1.
     pub counts: [u8; 4],
@@ -48,6 +48,17 @@ pub struct JoyCounters {
 pod_struct!(JoyCounters {
     1 => counts: [u8; 4],
 });
+
+impl JoyCounters {
+    /// The state after reset.
+    pub const RESET: Self = Self { counts: [0; 4] };
+}
+
+impl Default for JoyCounters {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl JoyCounters {
     /// The direction pins of `port` (0 or 1) are at `pins`, see

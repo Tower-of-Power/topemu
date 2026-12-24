@@ -107,8 +107,10 @@ impl PortSet for Machine {
     fn devices(&self, _: u32) -> &[PortDevice] {
         &[]
     }
-    fn device(&self, _: u32) -> Option<u32> {
-        None
+    fn device(&self, port: u32) -> Option<u32> {
+        self.devices
+            .contains_key(&DevicePath::port(port))
+            .then_some(port)
     }
     fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
         Err(ControlError::Unsupported)
@@ -736,4 +738,53 @@ fn a_second_pad_has_the_right_stick_and_free_keys() {
     for row in Layout::Libretro.defaults() {
         assert!(!SECOND_PAD_KEYS.map(Control::Key).contains(&row.control));
     }
+}
+
+#[test]
+fn a_panel_places_what_stays_and_nothing_else() {
+    const CONSOLE: DevicePath = DevicePath::CONSOLE;
+    let mut rig = Rig::new(&[(CONSOLE, &CASE)]);
+    rig.field();
+    rig.input.set_control(CONSOLE, "speed", 80);
+    rig.input.set_control(CONSOLE, "nothing", 5);
+    assert_eq!(rig.state().axes[0], 80);
+    assert!(rig.field().is_empty(), "it stays without another event");
+    rig.input.set_control(CONSOLE, "speed", 1_000);
+    assert_eq!(rig.state().axes[0], 100, "inside the range");
+
+    // A load goes before what was asked for the state that is gone.
+    rig.input.set_control(CONSOLE, "speed", 10);
+    rig.machine.devices.get_mut(&CONSOLE).unwrap().1.axes[0] = 40;
+    rig.input.loaded();
+    assert_eq!(rig.state().axes[0], 40);
+}
+
+#[test]
+fn a_recorded_travel_belongs_to_one_stick() {
+    let mut bindings = DeclaredBindings::default();
+    let record = "0,0,-16000,-16000,16000,16000";
+    assert!(bindings.read(&calibration_key(1, Side::Left), record));
+    assert!(!bindings.read(&calibration_key(1, Side::Right), "junk"));
+    assert!(!bindings.read("stick.9.left.calibration", record));
+    let shape = |slot, stick| bindings.1.of(slot, stick).shape([16_000, 0], 0)[0];
+    assert!((shape(1, Side::Left) - 1.0).abs() < 1e-3);
+    assert!(shape(1, Side::Right) < 0.5 && shape(0, Side::Left) < 0.5);
+}
+
+#[test]
+fn every_port_reports_its_device_and_its_levels() {
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &CASE), (DevicePath::port(3), &CASE)]);
+    rig.machine
+        .devices
+        .get_mut(&DevicePath::port(3))
+        .unwrap()
+        .1
+        .axes[0] = 7;
+    let status = crate::PortStatus::read(&rig.machine);
+    let speed = |path| status.levels(path).map(|levels| levels.axes[0]);
+    assert_eq!(speed(DevicePath::CONSOLE), Some(0));
+    assert_eq!(speed(DevicePath::port(3)), Some(7));
+    assert_eq!(speed(DevicePath::port(0)), None);
+    assert_eq!(status.device(DevicePath::CONSOLE), None);
+    assert_eq!(status.device(DevicePath::port(3)), Some(3));
 }

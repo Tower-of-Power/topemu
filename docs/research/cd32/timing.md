@@ -104,7 +104,7 @@ A transfer takes 3 clocks, and longer in steps of 1 clock until the board answer
 | Chip RAM | 32 bits | to the next colour clock boundary, then 4, then 4 for each denied colour clock, then 4 | single source, `custom.cpp:12952-13013`, `memory.cpp:2815-2819` |
 | Custom registers | 16 bits | as Chip RAM | single source, `memory.cpp:2820-2822` |
 | ROM | 16 bits | 3 | single source, `memory.cpp:2832-2838`; the word is "CD32 ROM is 16-bit" |
-| CIA | 8 bits | synchronised with the `E` clock, `U-4964` | see `crates/top-cia8520` |
+| CIA | 16 bits for the pair, 8 for each | synchronised with the `E` clock, `U-4964` | single source, `cia.cpp:2740-2793`; see `crates/top-cia8520` for the clocks |
 
 So a Chip RAM transfer that is never denied takes 8 to 11 clocks, not 3. This project's DMA slot allocator ([`slot.rs`](../../../crates/top-aga/src/slot.rs)) and the processor's side of it ([`access.rs`](../../../crates/top-aga/src/access.rs)) follow from that: the processor's request is active from the second colour clock of the transfer, and the colour clock it is granted is the last one.
 
