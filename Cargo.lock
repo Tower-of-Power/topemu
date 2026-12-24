@@ -4440,6 +4440,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sm8521"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-smpc"
 version = "0.1.0"
 dependencies = [
