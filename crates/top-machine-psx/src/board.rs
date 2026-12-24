@@ -291,6 +291,15 @@ impl Board {
         self.ram.bytes()
     }
 
+    pub(crate) fn firmware(&self) -> &[u8] {
+        &self.firmware
+    }
+
+    #[must_use]
+    pub const fn interrupts(&self) -> &InterruptController {
+        &self.interrupts
+    }
+
     #[must_use]
     pub const fn video_memory(&self) -> &VideoMemory {
         &self.video_memory

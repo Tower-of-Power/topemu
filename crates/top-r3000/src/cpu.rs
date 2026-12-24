@@ -245,6 +245,73 @@ impl Cpu {
         self.s.slot_taken = false;
     }
 
+    /// Whether the next instruction is in a delay slot, and whether the branch
+    /// before it was taken.
+    #[must_use]
+    pub const fn delay_slot(&self) -> Option<bool> {
+        if self.s.slot {
+            Some(self.s.slot_taken)
+        } else {
+            None
+        }
+    }
+
+    /// The load that the next instruction does not see yet (note 3).
+    #[must_use]
+    pub const fn load_in_flight(&self) -> Option<Load> {
+        self.s.load
+    }
+
+    /// Cycles until the multiply and divide unit is free (note 6).
+    #[must_use]
+    pub const fn multiply_cycles_left(&self) -> u32 {
+        self.s.muldiv_left
+    }
+
+    /// The cache control word (note 10).
+    #[must_use]
+    pub const fn cache_control(&self) -> u32 {
+        self.s.bcc
+    }
+
+    /// The word that a fetch from `address` finds in the instruction cache.
+    /// `None` if the fetch goes to the bus.
+    #[must_use]
+    pub fn cached_word(&self, address: u32) -> Option<u32> {
+        if icache::cached(address) && self.s.bcc & BCC_CACHE_ENABLE != 0 {
+            self.s.cache.lookup(address)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the next step enters the interrupt handler with the interrupt
+    /// line at `line` (note 7).
+    #[must_use]
+    pub const fn takes_interrupt(&self, line: bool) -> bool {
+        cop0::interrupt_pending_at(&self.s, line)
+    }
+
+    /// Replaces a general register, for a debugger. A load on its way to the
+    /// register is dropped. Register 0 stays zero.
+    pub fn set_register(&mut self, index: u8, value: u32) {
+        if self.s.load.is_some_and(|load| load.reg == index & 31) {
+            self.s.load = None;
+        }
+        self.set_reg(index, value);
+    }
+
+    /// Replaces `HI` and `LO`, for a debugger.
+    pub const fn set_hi_lo(&mut self, hi: u32, lo: u32) {
+        self.s.hi = hi;
+        self.s.lo = lo;
+    }
+
+    /// Writes a coprocessor-0 register as `MTC0` would, for a debugger.
+    pub const fn set_cop0(&mut self, index: u8, value: u32) {
+        cop0::write(&mut self.s, index, value);
+    }
+
     /// Sets the level of the external interrupt line (`CAUSE` bit 10).
     pub fn set_irq(&mut self, asserted: bool) {
         self.s.irq_line = asserted;

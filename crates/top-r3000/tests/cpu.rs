@@ -971,3 +971,26 @@ fn a_state_of_another_revision_is_refused() {
     assert!(cpu.restore(&other).is_err());
     assert_eq!(cpu, Cpu::new());
 }
+
+/// What a debugger reads and changes.
+#[test]
+fn a_debugger_sees_the_delays_and_edits_registers() {
+    // LW T0, 0(ZERO); B +1; ORI T1, ZERO, 5
+    let mut machine = Machine::new(&[i(0x23, 0, 8, 0), i(4, 0, 0, 1), ori(9, 0, 5)]);
+    machine.ram.set(0, 0x1234_5678);
+    machine.step();
+    let load = machine.cpu.load_in_flight().unwrap();
+    assert_eq!((load.register(), load.value()), (8, 0x1234_5678));
+    assert_eq!(machine.cpu.delay_slot(), None);
+    // The edit wins over the load.
+    machine.cpu.set_register(8, 7);
+    machine.cpu.set_register(0, 7);
+    assert_eq!(machine.cpu.load_in_flight(), None);
+    machine.step();
+    assert_eq!(machine.cpu.delay_slot(), Some(true));
+    assert_eq!((machine.reg(8), machine.reg(0)), (7, 0));
+
+    machine.cpu.set_cop0(12, cop0::SR_IEC | cop0::CAUSE_LINE);
+    assert!(machine.cpu.takes_interrupt(true));
+    assert!(!machine.cpu.takes_interrupt(false));
+}

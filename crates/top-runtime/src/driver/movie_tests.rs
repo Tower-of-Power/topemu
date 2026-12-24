@@ -18,6 +18,7 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod light;
 mod odyssey;
 
 struct Rig<'a> {

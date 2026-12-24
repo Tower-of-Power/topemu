@@ -4,7 +4,7 @@
 - Status: Accepted, except the parts marked **Open: Q-A**
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation. The parts marked **Open: Q-A** wait for the owner
-- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm-v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0066](0066-content-identity-and-media-list.md), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
+- Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm/src/v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0066](0066-content-identity-and-media-list.md), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
 
 ## Context
 
@@ -39,7 +39,7 @@ touches neither. The answer changes only the parts marked **Open: Q-A**.
 
 | Crate | Layer | Owns |
 | --- | --- | --- |
-| `top-arm` | chip | The processor. The architecture levels ARMv5TE and ARMv6 join it from `top-arm-v6` (#3408). |
+| `top-arm` | chip | The processor. The architecture levels ARMv5TE and ARMv6 are in its module `v6` (#3408, ADR-0072). |
 | `top-gles1` | chip | OpenGL ES 1.x and EGL: state, software renderer, surfaces. It knows no operating environment. |
 | `top-ima-adpcm`, `top-mpeg1-audio`, `top-smf` | library | Audio formats. |
 | `top-zeebo` | family | The hardware as a profile: inventory, clocks, field grid, display, gamepad. |

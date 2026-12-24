@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha256};
 use top_host_api::SaveId;
 use top_session::{
     WriteAck,
-    save_set::{DetachReason, SaveSet},
+    save_set::{DetachReason, SaveKey, SaveSet, Waiting},
 };
 
 use crate::{
@@ -236,7 +236,7 @@ impl Medium {
 /// with `RuntimeSession::take_save_store`.
 pub struct SaveStore {
     dir: PathBuf,
-    media: BTreeMap<SaveId, Medium>,
+    media: BTreeMap<SaveKey, Medium>,
 }
 
 impl SaveStore {
@@ -288,7 +288,7 @@ impl SaveStore {
             }
         }
         let detached = matches!(medium.lock, Lock::Taken).then_some(DetachReason::Locked);
-        self.media.insert(id, medium);
+        self.media.insert(id.into(), medium);
         Ok(Attached {
             memory,
             clock,
@@ -303,7 +303,7 @@ impl SaveStore {
     /// Reports a medium that is attached already, and one without a file.
     pub fn attach_without(&mut self, id: SaveId, files: &SaveFiles) -> io::Result<Attached> {
         let medium = self.medium(id, files)?;
-        self.media.insert(id, medium);
+        self.media.insert(id.into(), medium);
         Ok(Attached {
             detached: Some(DetachReason::Unfit),
             ..Attached::default()
@@ -311,7 +311,7 @@ impl SaveStore {
     }
 
     fn medium(&self, id: SaveId, files: &SaveFiles) -> io::Result<Medium> {
-        if self.media.contains_key(&id) {
+        if self.media.contains_key(&id.into()) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{id:?} is attached"),
@@ -330,7 +330,7 @@ impl SaveStore {
             .media
             .iter()
             .filter(|(_, medium)| medium.clock.is_some())
-            .map(|(&id, _)| id)
+            .map(|(&key, _)| key)
             .collect();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, replies) = mpsc::channel();
@@ -339,15 +339,15 @@ impl SaveStore {
             .name("top-save-media".into())
             .spawn(move || {
                 for job in inbox {
-                    let Job { id, write, .. } = job;
-                    let result = match self.media.get_mut(&id) {
+                    let Job { key, write, .. } = job;
+                    let result = match self.media.get_mut(&key) {
                         Some(medium) => medium.write(&job, &mut *replace),
                         None => Err(io::Error::new(
                             io::ErrorKind::NotFound,
-                            format!("{id:?} has no file"),
+                            format!("{key:?} has no file"),
                         )),
                     };
-                    if outbox.send(Done { id, write, result }).is_err() {
+                    if outbox.send(Done { key, write, result }).is_err() {
                         break;
                     }
                     core.unpark();
@@ -368,7 +368,7 @@ impl SaveStore {
 type Replace = dyn FnMut(&Path, &[u8]) -> io::Result<()> + Send;
 
 struct Job {
-    id: SaveId,
+    key: SaveKey,
     /// Number of the write in the set. `None` for a clock part alone. If that
     /// fails, the next one is made anew, because the time has moved on.
     write: Option<u64>,
@@ -378,7 +378,7 @@ struct Job {
 }
 
 struct Done {
-    id: SaveId,
+    key: SaveKey,
     write: Option<u64>,
     result: io::Result<Option<DetachReason>>,
 }
@@ -387,6 +387,8 @@ struct Wait {
     revision: u64,
     first: Duration,
     last: Duration,
+    /// A unit that left the machine is written at once (ADR-0070 B2).
+    out: bool,
 }
 
 struct Failed {
@@ -400,10 +402,10 @@ pub(crate) struct SaveMedia {
     replies: Receiver<Done>,
     join: thread::JoinHandle<()>,
     /// The media with a clock part in a file of its own.
-    clocks: Vec<SaveId>,
-    under_way: BTreeSet<SaveId>,
-    waits: BTreeMap<SaveId, Wait>,
-    failed: BTreeMap<SaveId, Failed>,
+    clocks: Vec<SaveKey>,
+    under_way: BTreeSet<SaveKey>,
+    waits: BTreeMap<SaveKey, Wait>,
+    failed: BTreeMap<SaveKey, Failed>,
 }
 
 impl SaveMedia {
@@ -431,35 +433,41 @@ impl SaveMedia {
         }
         let waiting = waiting(session);
         self.waits
-            .retain(|id, _| waiting.iter().any(|(other, _)| other == id));
-        for (id, revision) in waiting {
-            let wait = self.waits.entry(id).or_insert(Wait {
+            .retain(|key, _| waiting.iter().any(|waiting| waiting.key == *key));
+        for Waiting { key, revision, out } in waiting {
+            let wait = self.waits.entry(key).or_insert(Wait {
                 revision,
                 first: now,
                 last: now,
+                out,
             });
+            wait.out = out;
             if wait.revision != revision {
                 wait.revision = revision;
                 wait.last = now;
             }
-            if self.due(id).is_some_and(|due| now >= due) {
-                self.waits.remove(&id);
-                self.offer(session, id)?;
+            if self.due(key).is_some_and(|due| now >= due) {
+                self.waits.remove(&key);
+                self.offer(session, key)?;
             }
         }
         Ok(())
     }
 
-    fn due(&self, id: SaveId) -> Option<Duration> {
-        let wait = self.waits.get(&id)?;
-        let rested = (wait.last + REST).min(wait.first + LATEST);
-        let retry = self.failed.get(&id).map(|failed| failed.retry_at);
+    fn due(&self, key: SaveKey) -> Option<Duration> {
+        let wait = self.waits.get(&key)?;
+        let rested = if wait.out {
+            wait.first
+        } else {
+            (wait.last + REST).min(wait.first + LATEST)
+        };
+        let retry = self.failed.get(&key).map(|failed| failed.retry_at);
         Some(retry.map_or(rested, |retry| retry.max(rested)))
     }
 
     /// When to call [`Self::poll`] again if nothing else happens.
     pub(crate) fn deadline(&self) -> Option<Duration> {
-        self.waits.keys().filter_map(|&id| self.due(id)).min()
+        self.waits.keys().filter_map(|&key| self.due(key)).min()
     }
 
     /// How often the worst medium failed in a row.
@@ -494,15 +502,15 @@ impl SaveMedia {
             let _ = self.receive(session, now)?;
         }
         self.waits.clear();
-        for (id, _) in waiting(session) {
-            self.offer(session, id)?;
+        for Waiting { key, .. } in waiting(session) {
+            self.offer(session, key)?;
         }
-        for id in self.clocks.clone() {
+        for key in self.clocks.clone() {
             let attached = session
                 .saves()
-                .is_some_and(|set| set.image(id).is_some() && set.detached(id).is_none());
-            if attached && !self.under_way.contains(&id) {
-                self.send_clock(session, id)?;
+                .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
+            if attached && !self.under_way.contains(&key) {
+                self.send_clock(session, key)?;
             }
         }
         let mut result = Ok(());
@@ -512,7 +520,8 @@ impl SaveMedia {
         result
     }
 
-    /// Stops the thread. The writes under way are finished and answered.
+    /// Stops the thread. The writes under way are finished and answered. What
+    /// still waits is not written: [`Self::commit`] does that first.
     pub(crate) fn close(mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
         let mut result = Ok(());
         while !self.under_way.is_empty() {
@@ -527,13 +536,13 @@ impl SaveMedia {
         result.and(joined)
     }
 
-    fn offer(&mut self, session: &mut dyn RuntimeSession, id: SaveId) -> io::Result<()> {
-        let Some(offer) = session.saves().and_then(|set| set.offer(id)) else {
+    fn offer(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
+        let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
             return Ok(());
         };
-        let clock = self.clock(session, id);
+        let clock = self.clock(session, offer.key);
         self.send(Job {
-            id,
+            key: offer.key,
             write: Some(offer.write),
             memory: Some(offer.image),
             clock,
@@ -541,12 +550,12 @@ impl SaveMedia {
         })
     }
 
-    fn send_clock(&mut self, session: &mut dyn RuntimeSession, id: SaveId) -> io::Result<()> {
-        let Some(clock) = self.clock(session, id) else {
+    fn send_clock(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
+        let Some(clock) = self.clock(session, key) else {
             return Ok(());
         };
         self.send(Job {
-            id,
+            key,
             write: None,
             memory: None,
             clock: Some(clock),
@@ -554,17 +563,21 @@ impl SaveMedia {
         })
     }
 
-    fn clock(&self, session: &mut dyn RuntimeSession, id: SaveId) -> Option<Vec<u8>> {
+    fn clock(&self, session: &mut dyn RuntimeSession, key: SaveKey) -> Option<Vec<u8>> {
         self.clocks
-            .contains(&id)
-            .then(|| session.save_clock(id, utc()))
+            .contains(&key)
+            .then(|| match key {
+                SaveKey::Place(id) => session.save_clock(id, utc()),
+                // No family has a unit with a clock part yet.
+                SaveKey::Unit(_) => None,
+            })
             .flatten()
     }
 
     fn send(&mut self, job: Job) -> io::Result<()> {
-        let id = job.id;
+        let key = job.key;
         self.jobs.send(job).map_err(worker_gone)?;
-        self.under_way.insert(id);
+        self.under_way.insert(key);
         Ok(())
     }
 
@@ -587,28 +600,28 @@ impl SaveMedia {
     fn finish(
         &mut self,
         session: &mut dyn RuntimeSession,
-        Done { id, write, result }: Done,
+        Done { key, write, result }: Done,
         now: Duration,
     ) -> io::Result<()> {
-        self.under_way.remove(&id);
+        self.under_way.remove(&key);
         let set = session.saves();
         match result {
             Ok(why) => {
-                self.failed.remove(&id);
+                self.failed.remove(&key);
                 if let Some(set) = set {
                     if let Some(why) = why {
-                        set.detach(id, why);
+                        set.detach(key, why);
                     } else if let Some(write) = write {
-                        set.acknowledge(id, write, WriteAck::Complete);
+                        set.acknowledge(key, write, WriteAck::Complete);
                     }
                 }
                 Ok(())
             }
             Err(error) => {
                 if let (Some(set), Some(write)) = (set, write) {
-                    set.acknowledge(id, write, WriteAck::Incomplete);
+                    set.acknowledge(key, write, WriteAck::Incomplete);
                 }
-                let failed = self.failed.entry(id).or_insert(Failed {
+                let failed = self.failed.entry(key).or_insert(Failed {
                     times: 0,
                     retry_at: now,
                 });
@@ -621,7 +634,7 @@ impl SaveMedia {
     }
 }
 
-fn waiting(session: &mut dyn RuntimeSession) -> Vec<(SaveId, u64)> {
+fn waiting(session: &mut dyn RuntimeSession) -> Vec<Waiting> {
     session
         .saves()
         .map(|set| set.waiting().collect())

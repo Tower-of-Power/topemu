@@ -28,6 +28,13 @@ pub const A: u32 = 1 << 8;
 /// and E. Everything else needs a privileged mode.
 pub const USER_WRITE_MASK: u32 = 0xF800_0000 | GE_MASK | E;
 
+/// Bits of the CPSR a privileged `MSR` may write on `ARMv6`: those above, A, I, F and the
+/// mode. T and J change only with a branch.
+pub const PRIVILEGED_WRITE_MASK: u32 = USER_WRITE_MASK | 0x1DF;
+
+/// Bits of an SPSR that `MSR` may write on `ARMv6`: those above, T and J.
+pub const SAVED_WRITE_MASK: u32 = PRIVILEGED_WRITE_MASK | J | (1 << 5);
+
 /// The GE field of a status word, in bits 3:0.
 #[must_use]
 pub const fn ge(cpsr: u32) -> u8 {

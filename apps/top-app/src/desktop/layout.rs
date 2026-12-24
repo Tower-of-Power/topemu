@@ -674,10 +674,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             |hosted| hosted as &dyn top_host_api::OptionSet,
                         )
                     });
-                let scoped_bios = self
-                    .settings_window
-                    .selected_system()
-                    .map(|system| crate::bios::scoped_page(&self.bios.page, system));
+                let shown_bios = crate::bios::shown_page(
+                    &self.bios.page,
+                    self.settings_window.selected_system(),
+                    config,
+                );
                 let show_enhanced_psg = if self.settings_window.game().is_some() {
                     self.cartridge_page
                         .as_ref()
@@ -758,7 +759,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         running_game: self.game.as_ref().map(|game| game.key.as_str()),
                         integrity_mode: status.is_some_and(|status| status.integrity),
                         library: Some(&pages.library),
-                        bios: Some(scoped_bios.as_ref().unwrap_or(&self.bios.page)),
+                        bios: Some(&shown_bios),
                         folders: Some(&pages.locations),
                         controls: Some(&pages.controls),
                         hotkeys: Some(&pages.hotkeys),
