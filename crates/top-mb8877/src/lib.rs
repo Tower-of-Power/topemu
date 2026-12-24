@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fujitsu MB8877A floppy disk controller.
+//!
+//! ## Used in
+//!
+//! - Fujitsu FM Towns Marty (not wired into a machine yet).
+//!
+//! ## Overview
+//!
+//! The MB8877A uses a true-logic host data bus and controls drive motion,
+//! head load, and data requests. The board supplies CLK, selects the drive
+//! and side, and owns disk rotation. This model takes only controller clocks.
+//!
+//! ## Register map
+//!
+//! ```text
+//! A1:A0  Read               Write
+//! 00     Status             Command
+//! 01     Track              Track
+//! 10     Sector             Sector
+//! 11     Data               Data (seek target or transfer byte)
+//!
+//! Status   7         6           5           4          3    2          1     0
+//! I        Not ready Protected   Head loaded Seek error CRC  Track zero Index Busy
+//! II / III Not ready Protect(W)  Type/fault  RNF        CRC  Lost data  DRQ   Busy
+//! ```
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. Register selects use two address bits. While busy, only Force Interrupt
+//!    can replace the command. Track and sector writes while busy are ignored
+//!    (inferred from the write restrictions). Data access clears DRQ.
+//!    Status acknowledges INTRQ subject to rule 6. \[1] pp. 2, 4–5, 12–13.
+//! 2. Type I runs independently of READY. Seek moves toward the target in Data.
+//!    Step repeats the previous direction, and Step In/Out selects a direction.
+//!    The update flag applies to the single-step commands. Restore steps outward
+//!    until Track 0, then zeros Track. The 255-pulse restore limit, boundary
+//!    handling, and failed-restore register behavior are inferred.
+//!    \[1] pp. 2–3, 5–7. \[3] Type I Command Flow and Restore.
+//! 3. Normal step periods are 6,000, 12,000, 20,000 and 30,000 clocks.
+//!    Table 1 gives the same values for either density, with 1 MHz doubling
+//!    elapsed time. The first deadline includes 24 clocks of direction setup
+//!    (inferred use of the minimum). The model represents STEP edges as events.
+//!    Restore adds `RESTORE_OVERHEAD_CLOCKS` to the initial deadline,
+//!    single-source (FMT). \[1] pp. 6, 16. \[2] §9.2.
+//! 4. The h flag controls HLD at command start. Verify loads the head after
+//!    motion if needed, waits 30,000 clocks and waits for HLT. During the search,
+//!    the board supplies encountered ID fields. A CRC-valid matching track
+//!    succeeds. A bad CRC on a matching track is reported if verification fails.
+//!    Five new asserted INDEX edges without a match terminate with Seek Error.
+//!    Verify settle, matching, timeout and CRC handling are inferred.
+//!    \[1] pp. 2–3, 5–7. \[3] Head Positioning and Type I Commands.
+//! 5. Type I status exposes live drive inputs and HLD AND HLT. Transfer status
+//!    has independent result bits and mirrors DRQ instead of INDEX. All Type II
+//!    and III commands decode but immediately complete with RNF and INTRQ until
+//!    transfer support is added. This includes the track commands, whose
+//!    hardware status table reserves bit 4. \[1] pp. 6–7.
+//! 6. Force Interrupt aborts immediately and arms any combination of not-ready
+//!    to ready, ready to not-ready, index assertion, and immediate interrupt.
+//!    Zero flags cancel without interrupt. Edge sources rearm after a status read.
+//!    Immediate INTRQ remains asserted until D0. A force interrupt while idle
+//!    selects Type I status. While busy it preserves the interrupted status
+//!    layout. The mask lifetime, immediate latch and status layout are inferred
+//!    from the status-read exception and comparable part. \[1] pp. 2, 5–7.
+//!    \[3] Type IV Command.
+//!
+//! ## Known unknowns
+//!
+//! - Fujitsu's supplied scan omits command flowcharts. The 255-step limit,
+//!   five-index verify limit, track-zero boundary handling, failed-restore
+//!   register behavior, verify delay and CRC handling need silicon confirmation.
+//! - Exact first-step and completion latencies are unknown. This model uses
+//!   one direction setup interval and a full rate interval after every pulse.
+//! - The scan leaves writes during BUSY, Force Interrupt acknowledgement and
+//!   status selection under-specified. See rules 1 and 6 for the chosen behavior.
+//! - Power-on values are inferred idle defaults. Master-reset sequencing,
+//!   TEST timing, automatic idle head unload and STEP pulse width are unmodeled.
+//!
+//! ## References
+//!
+//! - \[1] Fujitsu Microelectronics, *MB8876A/MB8877A Floppy Disk
+//!   Formatter/Controller*, 18-page edition, FMI 7-82.
+//! - \[2] Project research, docs/research/marty/README.md, §9.2.
+//! - \[3] Western Digital, *FD179X-02 Floppy Disk Formatter/Controller Family*,
+//!   reproduced in the CCS 2422 manual, Appendix B. A comparable part used
+//!   to inform inferences where the Fujitsu sheet is silent.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+use top_state::{pod_enum, pod_struct};
+
+#[cfg(test)]
+mod tests;
+
+const HEAD_LOAD: u8 = 0x08;
+const VERIFY: u8 = 0x04;
+const UPDATE: u8 = 0x10;
+const RATE_MASK: u8 = 0x03;
+const FORCE_MASK: u8 = 0x0f;
+const FORCE_READY: u8 = 0x01;
+const FORCE_NOT_READY: u8 = 0x02;
+const FORCE_INDEX: u8 = 0x04;
+const FORCE_IMMEDIATE: u8 = 0x08;
+
+const NOT_READY: u8 = 0x80;
+const PROTECTED: u8 = 0x40;
+const HEAD_LOADED: u8 = 0x20;
+const SEEK_ERROR_OR_RNF: u8 = 0x10;
+const CRC_ERROR: u8 = 0x08;
+const TRACK_ZERO: u8 = 0x04;
+const INDEX_OR_DRQ: u8 = 0x02;
+const BUSY: u8 = 0x01;
+
+const STEP_PERIODS: [u32; 4] = [6_000, 12_000, 20_000, 30_000];
+const DIRECTION_SETUP_CLOCKS: u32 = 24;
+const VERIFY_SETTLE_CLOCKS: u32 = 30_000;
+const RESTORE_LIMIT: u8 = 255;
+const VERIFY_INDEX_LIMIT: u8 = 5;
+
+/// Additional initial Restore latency, in controller clocks (rule 3).
+pub const RESTORE_OVERHEAD_CLOCKS: u32 = 1_000;
+
+/// Host register selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Register {
+    /// Status on read, Command on write.
+    StatusCommand,
+    /// Track number.
+    Track,
+    /// Sector number.
+    Sector,
+    /// Seek target or transfer byte.
+    Data,
+}
+
+impl Register {
+    /// Decode the two register select pins.
+    #[must_use]
+    pub const fn from_select(select: u8) -> Self {
+        match (select & 2 != 0, select & 1 != 0) {
+            (false, false) => Self::StatusCommand,
+            (false, true) => Self::Track,
+            (true, false) => Self::Sector,
+            (true, true) => Self::Data,
+        }
+    }
+}
+
+/// Decoded command family. The raw register retains all flag bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Command {
+    /// Move outward until Track 0.
+    Restore,
+    /// Move to the track in the Data register.
+    Seek,
+    /// Step in the previous direction.
+    Step,
+    /// Step toward a higher cylinder.
+    StepIn,
+    /// Step toward a lower cylinder.
+    StepOut,
+    /// Read sector data.
+    ReadSector,
+    /// Write sector data.
+    WriteSector,
+    /// Read the next ID field.
+    ReadAddress,
+    /// Read one track.
+    ReadTrack,
+    /// Write one track.
+    WriteTrack,
+    /// Abort and select interrupt conditions.
+    ForceInterrupt,
+}
+
+impl Command {
+    /// Decode the opcode independently of its flags.
+    #[must_use]
+    pub const fn decode(value: u8) -> Self {
+        match value {
+            0x00..=0x0f => Self::Restore,
+            0x10..=0x1f => Self::Seek,
+            0x20..=0x3f => Self::Step,
+            0x40..=0x5f => Self::StepIn,
+            0x60..=0x7f => Self::StepOut,
+            0x80..=0x9f => Self::ReadSector,
+            0xa0..=0xbf => Self::WriteSector,
+            0xc0..=0xcf => Self::ReadAddress,
+            0xd0..=0xdf => Self::ForceInterrupt,
+            0xe0..=0xef => Self::ReadTrack,
+            0xf0..=0xff => Self::WriteTrack,
+        }
+    }
+}
+
+/// Drive signals normalized to their asserted state, including active-low pins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent drive input pins"
+)]
+pub struct DriveInputs {
+    /// The drive is ready.
+    pub ready: bool,
+    /// The index pulse is asserted.
+    pub index: bool,
+    /// The head is positioned at Track 0.
+    pub track_zero: bool,
+    /// The medium is write-protected.
+    pub write_protect: bool,
+    /// The drive confirms head engagement (HLT).
+    pub head_engaged: bool,
+}
+
+pod_struct!(DriveInputs {
+    1 => ready: bool,
+    2 => index: bool,
+    3 => track_zero: bool,
+    4 => write_protect: bool,
+    5 => head_engaged: bool,
+});
+
+/// Direction driven on DIRC and carried by STEP events.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    /// Toward higher tracks (DIRC high).
+    In = 1,
+    /// Toward Track 0 (DIRC low).
+    Out = 2,
+}
+
+pod_enum!(Direction: u8 { In = 1, Out = 2 });
+
+/// Equally spaced STEP edges produced during a single clock call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Steps {
+    /// Direction of every edge in the batch.
+    pub direction: Direction,
+    /// Number of edges.
+    pub count: u8,
+    /// Clocks from the start of the call to the first edge.
+    pub first_clock: u32,
+    /// Clocks between consecutive edges.
+    pub period: u32,
+}
+
+/// The portion of an encountered disk ID needed for Type I verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrackId {
+    /// Track byte in the ID field.
+    pub track: u8,
+    /// The ID field passed its CRC check.
+    pub crc_valid: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Phase {
+    #[default]
+    Idle = 1,
+    Move,
+    FinishStep,
+    Settle,
+    WaitHead,
+    Verify,
+}
+
+impl Phase {
+    const fn timed(self) -> bool {
+        match self {
+            Self::Move | Self::FinishStep | Self::Settle => true,
+            Self::Idle | Self::WaitHead | Self::Verify => false,
+        }
+    }
+}
+
+pod_enum!(Phase: u8 {
+    Idle = 1, Move = 2, FinishStep = 3, Settle = 4, WaitHead = 5, Verify = 6
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StatusLayout {
+    Motion = 1,
+    Transfer = 2,
+}
+
+pod_enum!(StatusLayout: u8 { Motion = 1, Transfer = 2 });
+
+/// Complete serializable controller state, including inputs and pending work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mb8877 {
+    command: u8,
+    track: u8,
+    sector: u8,
+    data: u8,
+    inputs: DriveInputs,
+    phase: Phase,
+    remaining: u32,
+    direction: Direction,
+    head_load: bool,
+    intrq: bool,
+    drq: bool,
+    status_layout: StatusLayout,
+    result: u8,
+    force: u8,
+    target: u8,
+    restore_steps: u8,
+    verify_indices: u8,
+}
+
+pod_struct!(Mb8877 {
+    1 => command: u8,
+    2 => track: u8,
+    3 => sector: u8,
+    4 => data: u8,
+    5 => inputs: DriveInputs,
+    6 => phase: Phase,
+    7 => remaining: u32,
+    8 => direction: Direction,
+    9 => head_load: bool,
+    10 => intrq: bool,
+    11 => drq: bool,
+    12 => status_layout: StatusLayout,
+    13 => result: u8,
+    14 => force: u8,
+    15 => target: u8,
+    16 => restore_steps: u8,
+    17 => verify_indices: u8,
+});
+
+impl Default for Mb8877 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mb8877 {
+    /// Create an idle controller with all external signals deasserted.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            command: 0,
+            track: 0,
+            sector: 0,
+            data: 0,
+            inputs: DriveInputs {
+                ready: false,
+                index: false,
+                track_zero: false,
+                write_protect: false,
+                head_engaged: false,
+            },
+            phase: Phase::Idle,
+            remaining: 0,
+            direction: Direction::Out,
+            head_load: false,
+            intrq: false,
+            drq: false,
+            status_layout: StatusLayout::Motion,
+            result: 0,
+            force: 0,
+            target: 0,
+            restore_steps: 0,
+            verify_indices: 0,
+        }
+    }
+
+    /// The INTRQ output level.
+    #[must_use]
+    pub const fn intrq(&self) -> bool {
+        self.intrq || self.force & FORCE_IMMEDIATE != 0
+    }
+
+    /// The DRQ output level. Transfers are currently deferred.
+    #[must_use]
+    pub const fn drq(&self) -> bool {
+        self.drq
+    }
+
+    /// The HLD output level.
+    #[must_use]
+    pub const fn head_load(&self) -> bool {
+        self.head_load
+    }
+
+    /// The DIRC output level interpreted as a direction.
+    #[must_use]
+    pub const fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    /// Whether the controller is currently requesting encountered track IDs.
+    #[must_use]
+    pub fn verifying(&self) -> bool {
+        self.phase == Phase::Verify
+    }
+
+    /// Apply drive signals at the current clock boundary.
+    pub fn set_inputs(&mut self, inputs: DriveInputs) {
+        let index = !self.inputs.index && inputs.index;
+        let ready = !self.inputs.ready && inputs.ready;
+        let not_ready = self.inputs.ready && !inputs.ready;
+        self.inputs = inputs;
+
+        if (index && self.force & FORCE_INDEX != 0)
+            || (ready && self.force & FORCE_READY != 0)
+            || (not_ready && self.force & FORCE_NOT_READY != 0)
+        {
+            self.intrq = true;
+        }
+
+        if self.verifying() && index {
+            self.verify_indices += 1;
+            if self.verify_indices == VERIFY_INDEX_LIMIT {
+                self.result |= SEEK_ERROR_OR_RNF;
+                self.finish();
+            }
+        }
+        if self.phase == Phase::WaitHead && self.inputs.head_engaged {
+            self.phase = Phase::Verify;
+        }
+    }
+
+    /// Supply an ID field encountered at the current clock boundary.
+    ///
+    /// The board supplies each ID once, while [`Self::verifying`] is true.
+    pub fn observe_id(&mut self, id: TrackId) {
+        if !self.verifying() || id.track != self.track {
+            return;
+        }
+        if id.crc_valid {
+            self.result &= !CRC_ERROR;
+            self.finish();
+        } else {
+            self.result |= CRC_ERROR;
+        }
+    }
+
+    /// Read a host register and acknowledge its request, if any.
+    pub fn read(&mut self, register: Register) -> u8 {
+        match register {
+            Register::StatusCommand => {
+                self.intrq = false;
+                self.status()
+            }
+            Register::Track => self.track,
+            Register::Sector => self.sector,
+            Register::Data => {
+                self.drq = false;
+                self.data
+            }
+        }
+    }
+
+    /// Write a host register.
+    pub fn write(&mut self, register: Register, value: u8) {
+        match register {
+            Register::StatusCommand => self.write_command(value),
+            Register::Track => {
+                if self.phase == Phase::Idle {
+                    self.track = value;
+                }
+            }
+            Register::Sector => {
+                if self.phase == Phase::Idle {
+                    self.sector = value;
+                }
+            }
+            Register::Data => {
+                self.data = value;
+                self.drq = false;
+            }
+        }
+    }
+
+    /// Status without acknowledging INTRQ.
+    #[must_use]
+    pub fn status(&self) -> u8 {
+        let ready = status_bit(NOT_READY, !self.inputs.ready);
+        let busy = status_bit(BUSY, self.phase != Phase::Idle);
+        let drive = if self.status_layout == StatusLayout::Motion {
+            status_bit(PROTECTED, self.inputs.write_protect)
+                | status_bit(HEAD_LOADED, self.head_load && self.inputs.head_engaged)
+                | status_bit(TRACK_ZERO, self.inputs.track_zero)
+                | status_bit(INDEX_OR_DRQ, self.inputs.index)
+        } else {
+            status_bit(INDEX_OR_DRQ, self.drq)
+        };
+        ready | busy | drive | self.result
+    }
+
+    /// Clocks to the next timed event. Drive edges and IDs arrive externally.
+    #[must_use]
+    pub const fn next_event(&self) -> Option<u32> {
+        if self.phase.timed() {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
+    /// Advance by controller clocks with inputs held constant. Returns STEP edges.
+    ///
+    /// A board that moves a head in response to STEP should use [`Self::next_event`]
+    /// to stop at each edge, apply the step, then feed back any changed signals
+    /// via [`Self::set_inputs`] before advancing again.
+    pub fn clock(&mut self, cycles: u32) -> Option<Steps> {
+        let mut left = cycles;
+        let mut steps: Option<Steps> = None;
+        while let Some(deadline) = self.next_event() {
+            if left < deadline {
+                self.remaining -= left;
+                break;
+            }
+            left -= deadline;
+            self.remaining = 0;
+            if self.advance() {
+                let batch = steps.get_or_insert(Steps {
+                    direction: self.direction(),
+                    count: 0,
+                    first_clock: cycles - left,
+                    period: self.step_period(),
+                });
+                batch.count += 1;
+            }
+        }
+        steps
+    }
+
+    fn write_command(&mut self, value: u8) {
+        let command = Command::decode(value);
+        if command == Command::ForceInterrupt {
+            if self.phase == Phase::Idle {
+                self.status_layout = StatusLayout::Motion;
+                self.result = 0;
+            }
+            self.phase = Phase::Idle;
+            self.remaining = 0;
+            self.command = value;
+            self.intrq = false;
+            self.drq = false;
+            let conditions = value & FORCE_MASK;
+            self.force = if conditions == 0 {
+                0
+            } else {
+                (self.force & FORCE_IMMEDIATE) | conditions
+            };
+            return;
+        }
+        if self.phase != Phase::Idle {
+            return;
+        }
+
+        self.command = value;
+        self.intrq = false;
+        self.drq = false;
+        self.force &= FORCE_IMMEDIATE;
+        self.result = 0;
+        match command {
+            Command::Restore
+            | Command::Seek
+            | Command::Step
+            | Command::StepIn
+            | Command::StepOut => self.start_motion(command),
+            Command::ReadSector
+            | Command::WriteSector
+            | Command::ReadAddress
+            | Command::ReadTrack
+            | Command::WriteTrack => self.start_transfer(command),
+            Command::ForceInterrupt => {}
+        }
+    }
+
+    fn start_motion(&mut self, command: Command) {
+        self.status_layout = StatusLayout::Motion;
+        self.head_load = self.command & HEAD_LOAD != 0;
+        self.target = self.data;
+        self.restore_steps = 0;
+        self.phase = Phase::Move;
+        self.remaining = DIRECTION_SETUP_CLOCKS;
+        match command {
+            Command::Restore => {
+                self.direction = Direction::Out;
+                self.remaining += RESTORE_OVERHEAD_CLOCKS;
+            }
+            Command::Seek => {
+                if self.target != self.track {
+                    self.direction = if self.target > self.track {
+                        Direction::In
+                    } else {
+                        Direction::Out
+                    };
+                }
+            }
+            Command::StepIn => self.direction = Direction::In,
+            Command::StepOut => self.direction = Direction::Out,
+            Command::Step
+            | Command::ReadSector
+            | Command::WriteSector
+            | Command::ReadAddress
+            | Command::ReadTrack
+            | Command::WriteTrack
+            | Command::ForceInterrupt => {}
+        }
+    }
+
+    fn start_transfer(&mut self, command: Command) {
+        // Type II and III transfers start here once disk data is supported.
+        self.status_layout = StatusLayout::Transfer;
+        let writing = matches!(command, Command::WriteSector | Command::WriteTrack);
+        self.result =
+            SEEK_ERROR_OR_RNF | status_bit(PROTECTED, writing && self.inputs.write_protect);
+        self.finish();
+    }
+
+    const fn step_period(&self) -> u32 {
+        STEP_PERIODS[(self.command & RATE_MASK) as usize]
+    }
+
+    fn advance(&mut self) -> bool {
+        match self.phase {
+            Phase::Move => self.move_head(),
+            Phase::FinishStep => {
+                self.finish_motion();
+                false
+            }
+            Phase::Settle => {
+                self.phase = if self.inputs.head_engaged {
+                    Phase::Verify
+                } else {
+                    Phase::WaitHead
+                };
+                false
+            }
+            Phase::Idle | Phase::WaitHead | Phase::Verify => false,
+        }
+    }
+
+    fn move_head(&mut self) -> bool {
+        match Command::decode(self.command) {
+            Command::Restore => {
+                if self.inputs.track_zero {
+                    self.track = 0;
+                } else if self.restore_steps == RESTORE_LIMIT {
+                    self.result |= SEEK_ERROR_OR_RNF;
+                    self.finish();
+                    return false;
+                } else {
+                    self.restore_steps += 1;
+                    self.remaining = self.step_period();
+                    return true;
+                }
+            }
+            Command::Seek => {
+                if self.track != self.target {
+                    if self.direction == Direction::In || !self.inputs.track_zero {
+                        self.update_track();
+                        self.remaining = self.step_period();
+                        return true;
+                    }
+                    self.track = 0;
+                }
+            }
+            Command::Step | Command::StepIn | Command::StepOut => {
+                let move_head = self.direction == Direction::In || !self.inputs.track_zero;
+                if self.command & UPDATE != 0 {
+                    if move_head {
+                        self.update_track();
+                    } else {
+                        self.track = 0;
+                    }
+                }
+                if move_head {
+                    self.phase = Phase::FinishStep;
+                    self.remaining = self.step_period();
+                    return true;
+                }
+            }
+            Command::ReadSector
+            | Command::WriteSector
+            | Command::ReadAddress
+            | Command::ReadTrack
+            | Command::WriteTrack
+            | Command::ForceInterrupt => {}
+        }
+        self.finish_motion();
+        false
+    }
+
+    fn update_track(&mut self) {
+        self.track = match self.direction {
+            Direction::In => self.track.wrapping_add(1),
+            Direction::Out => self.track.wrapping_sub(1),
+        };
+    }
+
+    fn finish_motion(&mut self) {
+        if self.command & VERIFY == 0 {
+            self.finish();
+        } else {
+            self.head_load = true;
+            self.verify_indices = 0;
+            self.phase = Phase::Settle;
+            self.remaining = VERIFY_SETTLE_CLOCKS;
+        }
+    }
+
+    fn finish(&mut self) {
+        self.phase = Phase::Idle;
+        self.remaining = 0;
+        self.intrq = true;
+    }
+}
+
+const fn status_bit(mask: u8, asserted: bool) -> u8 {
+    if asserted { mask } else { 0 }
+}
