@@ -284,7 +284,7 @@ impl Ports {
     /// What stands in a port. `None` for a port that does not exist.
     #[must_use]
     pub fn unit(&self, port: usize) -> Option<Unit> {
-        self.0.get(port).map(|port| {
+        self.0.as_slice().get(port).map(|port| {
             if port.plugged {
                 Unit::AppleJack
             } else {
@@ -297,6 +297,7 @@ impl Ports {
     #[must_use]
     pub fn switches(&self, port: usize) -> Option<u32> {
         self.0
+            .as_slice()
             .get(port)
             .filter(|port| port.plugged)
             .map(|port| port.unit.held)
