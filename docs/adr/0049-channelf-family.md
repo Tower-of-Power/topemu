@@ -128,7 +128,9 @@ changes a latch or the strobe in the cycle in which the line ends.
 **Reset** drives the processor's reset pin. It changes neither memory nor the
 position in the frame (`official` for the wiring: schematic sheet 1). It takes effect at
 the end of the machine cycle in progress. The manual's reset sequence then runs
-like any other.
+like any other. The button is a level in the state, and its reset happens once,
+when it goes down: a `choice`, because no source says what the processor does
+while the pin is held.
 
 ### 5. Cuts
 

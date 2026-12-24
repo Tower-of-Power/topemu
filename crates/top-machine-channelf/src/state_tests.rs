@@ -150,7 +150,7 @@ fn an_impossible_state_is_refused() {
     refused(&machine, |s| s.smi.vector = 1);
     refused(&machine, |s| s.slot.light = true);
     refused(&machine, |s| s.slot.bank = 1);
-    refused(&machine, |s| s.buttons.closed = 0x10);
+    refused(&machine, |s| s.buttons.closed = 0x20);
     refused(&machine, |s| s.audio = PsgMixer::SILENT);
 
     let lit = launch(Some(image(WITH_RAM)));

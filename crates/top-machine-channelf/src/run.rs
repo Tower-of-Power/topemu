@@ -8,7 +8,7 @@ use top_bus::av::{Field, FieldWriter, FrameSink};
 use top_cart::channelf::Image;
 use top_channelf::{
     Model,
-    ports::{PORT0_BUTTONS, Panel},
+    ports::{PORT0_BUTTONS, Panel, button},
 };
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
@@ -196,6 +196,7 @@ impl MachineOwner for ChannelF {
 /// Host access to a Channel F system at its published cut.
 pub trait ChannelFExt {
     /// Sets the buttons and hand controller switches held from the cut on.
+    /// Reset acts when it goes from released to pressed.
     ///
     /// # Errors
     /// Refuses a button that does not exist and a provisional machine.
@@ -265,9 +266,9 @@ pub trait ChannelFExt {
     ) -> Result<LoadReport, file::Error>;
 }
 
-/// The console has four buttons.
+/// The console has five buttons.
 pub(crate) const fn valid_panel(panel: Panel) -> bool {
-    panel.buttons & !PORT0_BUTTONS == 0
+    panel.buttons & !(PORT0_BUTTONS | button::RESET) == 0
 }
 
 impl ChannelFExt for System<ChannelF> {
@@ -275,6 +276,9 @@ impl ChannelFExt for System<ChannelF> {
         self.access(&owner::KEY).admit(|machine| {
             if !valid_panel(panel) {
                 return Err(StateError::InvalidScalar);
+            }
+            if panel.buttons & !machine.panel.buttons & button::RESET != 0 {
+                machine.board.press_reset();
             }
             machine.panel = panel;
             Ok(())
