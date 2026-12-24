@@ -334,6 +334,20 @@
 //!     `CFF86h` has vertical sync in bit 2 and one in bit 4, `consensus`
 //!     \[3]\[4]. What the others read is U-4743. A processor reset keeps
 //!     `CFF82h`, `single-source (Geartowns)`.
+//! 62. **Font port.** A JIS code at `CFF94h` (high byte) and `CFF95h` selects a
+//!     character of the font ROM, and the low byte goes back to its first row.
+//!     `CFF96h` and `CFF97h` read the left and the right half of the row; a
+//!     read of the right one steps to the next of the 16 rows. `CFF94h` reads
+//!     `80h`, the second level of kanji is present, `single-source
+//!     (Geartowns)`, U-4743. Each character has 32
+//!     bytes. Codes below `28h` come first, in blocks of 32 by 8 with the
+//!     second and the third exchanged; the kanji start at character `400h` in
+//!     blocks of 32 by 16. `consensus` \[3]\[4]. The codes from `7060h` on
+//!     would then lie behind the ROM: these, codes outside the font and a write
+//!     to `CFF97h` are U-4746.
+//! 63. **Text flag.** A read of port `05C8h` tells whether the text window was
+//!     written since the last one, and clears that, `consensus` \[3]\[4]. The
+//!     bits other than bit 7, and a write to `CB000h`, are U-4745.
 //!
 //! # Known unknowns
 //!
@@ -358,6 +372,8 @@
 //! - U-4742: bit 3 of sprite register 6.
 //! - U-4743: what the FM-R display registers read.
 //! - U-4744: the FM-R display page past the end of page 0.
+//! - U-4745: port `05C8h` below bit 7, and which writes set it.
+//! - U-4746: the font port at the end of the font and outside it, and its writes.
 //!
 //! # References
 //!
@@ -408,6 +424,7 @@ pub mod clock;
 pub mod dma;
 pub mod firmware;
 pub mod fm;
+pub mod glyph;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
