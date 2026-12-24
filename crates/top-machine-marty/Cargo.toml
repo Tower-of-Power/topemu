@@ -11,15 +11,30 @@ description = "Fujitsu FM Towns Marty machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core", default-features = false }
 top-i386 = { path = "../top-i386" }
 top-marty = { path = "../top-marty" }
+top-mb87078 = { path = "../top-mb87078" }
+top-opn2 = { path = "../top-opn2" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 top-upd71071 = { path = "../top-upd71071" }
 
 [dev-dependencies]
 top-disc = { path = "../top-disc" }
-top-time = { path = "../top-time" }
+top-floppy = { path = "../top-floppy" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-disc", "top-i386", "top-marty", "top-upd71071"]
+deps = [
+    "top-core",
+    "top-disc",
+    "top-floppy",
+    "top-i386",
+    "top-marty",
+    "top-mb87078",
+    "top-opn2",
+    "top-time",
+    "top-upd71071",
+]

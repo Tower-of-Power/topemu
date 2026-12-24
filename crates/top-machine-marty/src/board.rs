@@ -39,12 +39,13 @@ use top_marty::mixer::Mixer;
 use top_marty::pad::{PadPorts, Unit};
 use top_marty::pcm::Pcm;
 use top_marty::port::{self, Device};
-use top_marty::rtc::{Rtc, Time};
+use top_marty::rtc::{self, Rtc};
 use top_marty::sound;
 use top_marty::system::{ResetCause, SERIAL_ROM_SIZE, System};
 use top_marty::timers::{self, ChannelTimers, IntervalTimer};
 use top_marty::video::output::Colour;
 use top_marty::video::{access, field};
+use top_state::file::PowerOn;
 use top_upd71071::{Step, Transfer};
 
 use crate::processor::Access;
@@ -73,10 +74,12 @@ pub struct Launch {
     /// [`blank_serial_rom`](top_marty::system::blank_serial_rom) replaces a
     /// missing one.
     pub serial_rom: [u8; SERIAL_ROM_SIZE],
-    /// Date and time of the clock chip.
-    pub time: Time,
+    /// The clock chip.
+    pub clock: rtc::Start,
     /// The units in the pad ports.
     pub units: [Unit; 2],
+    /// What the memories hold.
+    pub power: PowerOn,
 }
 
 /// The board. The drives and the card slot are empty, and no keyboard is
@@ -87,42 +90,40 @@ pub struct Board {
     /// No device changes an interrupt line or a request by itself before this
     /// tick. It follows from the devices, and is not state.
     wake: u64,
-    bus: Bus,
-    memory: Memory,
-    system: System,
-    interrupts: Interrupts,
-    channels: ChannelTimers,
-    interval: IntervalTimer,
-    dma: Dma,
-    video: Video,
-    mixer: Mixer,
-    fm: Fm,
-    pcm: Pcm,
-    cd: Cd,
-    floppy: Floppy,
-    pads: PadPorts,
-    keyboard: KeyboardPort,
-    card: CardSlot,
-    rtc: Rtc,
+    pub(crate) bus: Bus,
+    pub(crate) memory: Memory,
+    pub(crate) system: System,
+    pub(crate) interrupts: Interrupts,
+    pub(crate) channels: ChannelTimers,
+    pub(crate) interval: IntervalTimer,
+    pub(crate) dma: Dma,
+    pub(crate) video: Video,
+    pub(crate) mixer: Mixer,
+    pub(crate) fm: Fm,
+    pub(crate) pcm: Pcm,
+    pub(crate) cd: Cd,
+    pub(crate) floppy: Floppy,
+    pub(crate) pads: PadPorts,
+    pub(crate) keyboard: KeyboardPort,
+    pub(crate) card: CardSlot,
+    pub(crate) rtc: Rtc,
 }
 
 impl Board {
     /// The board at power-on, tick 0.
     #[must_use]
     pub fn new(launch: Launch) -> Self {
-        let mut rtc = Rtc::new();
-        rtc.set_time(launch.time);
         let mut board = Self {
             now: 0,
             wake: 0,
             bus: Bus::POWER_ON,
-            memory: Memory::new(launch.roms),
+            memory: Memory::new(launch.roms, launch.power),
             system: System::new(launch.serial_rom),
             interrupts: Interrupts::new(),
             channels: ChannelTimers::new(),
             interval: IntervalTimer::POWER_ON,
             dma: Dma::POWER_ON,
-            video: Video::new(),
+            video: Video::new(launch.power),
             mixer: Mixer::new(),
             fm: Fm::new(),
             pcm: Pcm::new(),
@@ -131,11 +132,19 @@ impl Board {
             pads: PadPorts::new(launch.units),
             keyboard: KeyboardPort::POWER_ON,
             card: CardSlot::POWER_ON,
-            rtc,
+            rtc: Rtc::new(launch.clock),
         };
         board.drive_lines(0);
         board.find_wake(0);
         board
+    }
+
+    /// The devices came from a state that was saved after a run through `now`:
+    /// find what follows from them.
+    pub(crate) fn resume(&mut self, now: u64) {
+        self.now = now;
+        self.video.find_line_end(now);
+        self.find_wake(now);
     }
 
     /// The memories and their map.

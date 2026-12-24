@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "chip"

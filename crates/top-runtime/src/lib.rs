@@ -17,6 +17,7 @@ pub mod content_key;
 pub mod diagnostics;
 mod driver;
 mod events;
+pub mod family;
 pub mod gb;
 pub mod gb_camera;
 mod gb_mobile;

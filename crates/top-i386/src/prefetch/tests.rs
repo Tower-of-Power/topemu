@@ -6,7 +6,7 @@ use std::vec::Vec;
 use crate::access::Port;
 use crate::bus::{Bus, Purpose, Reply};
 use crate::cpu::{Cpu, Event};
-use crate::prefetch::Queue;
+use crate::prefetch::{FAR, Queue};
 use crate::regs::{CR0_PE, CR0_PG, Seg, gpr};
 
 /// A bus cycle: clock of its start, what it does, address, whole word.
@@ -101,6 +101,7 @@ fn go(cpu: &mut Cpu, board: &mut Board, steps: usize) -> (Vec<u32>, Vec<Cycle>) 
         .map(|_| {
             let mut port = Port::new(board);
             assert_ne!(cpu.step(&mut port, false), Event::Shutdown);
+            assert!(cpu.valid());
             let clocks = port.clock();
             board.before += clocks;
             clocks
@@ -452,5 +453,34 @@ fn a_very_long_step_keeps_the_times_in_range() {
             queue.end(clocks, 0);
             assert_eq!((queue.free(), queue.decoded()), (0, 0));
         }
+    }
+}
+
+#[test]
+fn an_impossible_queue_is_refused() {
+    let mut good = Queue::new();
+    good.restart::<Board>(0xffff_fff6);
+    assert!(good.valid());
+    // An instruction of 15 bytes and all the room behind it, across the end of
+    // the address space.
+    good.behind = 5;
+    good.next = 20;
+    good.free = 100;
+    assert!(good.valid());
+    let changes: [fn(&mut Queue); 9] = [
+        |q| q.behind = 6,
+        |q| q.behind = q.head - 1,
+        |q| q.next = 22,
+        |q| q.next = q.head - 4,
+        |q| q.next = 19,
+        |q| q.free = -1,
+        |q| q.free = FAR as i32,
+        |q| q.decoded = FAR as i32,
+        |q| q.usable[3] = i32::MAX,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut queue = good;
+        change(&mut queue);
+        assert!(!queue.valid(), "{index}");
     }
 }

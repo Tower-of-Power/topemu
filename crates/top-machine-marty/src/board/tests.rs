@@ -301,11 +301,11 @@ fn a_port_without_a_latch_has_its_value() {
     // No pad in the second port.
     assert_eq!(bench.input(0x04d2, false) & 0x0f, 0x0f);
     assert_eq!(bench.input(0xffa0, false), 0x00);
-    // The clock chip is ready.
-    assert_eq!(bench.input(0x0070, false) & 0x80, 0x80);
     // The free counter, in microseconds.
     bench.now = 0x1234 * MICROSECOND;
     assert_eq!(bench.input(0x0026, true), 0x1234);
+    // The clock chip is ready after the count at power-on.
+    assert_eq!(bench.input(0x0070, false) & 0x80, 0x80);
     // Vertical sync, and the digital palette until it is read.
     bench.now = FIELD;
     assert_eq!(bench.input(0xfda0, false) & 1, 1);

@@ -48,7 +48,11 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::Nes | Family::Fds => Some(System::Nes),
         Family::Atari2600 => Some(System::Atari2600),
         Family::Atari7800 => Some(System::Atari7800),
-        Family::NeoGeoCd | Family::Jaguar | Family::Gamecom | Family::Intellivision => None,
+        Family::NeoGeoCd
+        | Family::Jaguar
+        | Family::Gamecom
+        | Family::Intellivision
+        | Family::VirtualBoy => None,
     }
 }
 

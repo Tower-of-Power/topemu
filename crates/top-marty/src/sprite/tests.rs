@@ -684,7 +684,7 @@ fn a_held_transfer_can_miss_the_next_field() {
 /// A picture with these values of output control register 0 and port `FDA0h`.
 /// Both layers have 640 clocks for 320 pixels at 15 kHz, and 640 at 31 kHz.
 fn picture(high_rate: bool, formats: u8, enable: u8) -> (Crtc, Output) {
-    let mut crtc = Crtc::default();
+    let mut crtc = Crtc::POWER_ON;
     let zoom = if high_rate { 0x0000 } else { 0x0101 };
     let mode: [(u8, u16); 14] = if high_rate {
         // 31 kHz: 640 by 480, of which a field shows 240 lines.

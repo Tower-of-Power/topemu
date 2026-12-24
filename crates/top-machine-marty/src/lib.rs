@@ -17,6 +17,7 @@
 //! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor and of DMA |
 //! | `video` | the video devices and the picture that they make |
 //! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
+//! | [`state`] | what a state holds, its checks, and the identity of a launch |
 //!
 //! # Behaviour
 //!
@@ -31,12 +32,15 @@
 //! 3. **Picture and sound.** A run gives strips of picture lines and sample
 //!    pairs to a [`board::Sink`]. The rules are in `video` and in
 //!    [`top_marty::mixer`].
+//! 4. **State.** A state can be taken between any two runs, also inside an
+//!    instruction. Its blocks are 2.7 MiB, so by ADR-0071 section 5 rewind is on
+//!    by default. The rules are in [`state`].
 //!
 //! # Not here yet
 //!
 //! - A disc, a disk, an IC card and a keyboard.
 //! - A reset of the whole board. Only the processor can be reset.
-//! - The state file and the session.
+//! - The console on the kernel, and the session.
 //!
 //! # References
 //!
@@ -51,9 +55,14 @@
 
 extern crate alloc;
 
+/// Behaviour epoch of the machine. A change of the behaviour that a state or a
+/// movie can see raises it.
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+
 pub mod board;
 pub mod machine;
 pub mod processor;
+pub mod state;
 pub mod step;
 mod video;
 
