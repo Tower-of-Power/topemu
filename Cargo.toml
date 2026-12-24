@@ -124,6 +124,7 @@ members = [
     "crates/top-huc6273",
     "crates/top-holly",
     "crates/top-cortexm",
+    "crates/top-dc",
     "crates/top-i386",
     "crates/top-v30mz",
     "crates/top-marty",
