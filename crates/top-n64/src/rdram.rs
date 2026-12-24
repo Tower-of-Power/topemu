@@ -186,10 +186,26 @@ impl Module {
 }
 
 /// Registers of the interface and of all modules, for a saved state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Channel {
     pub ri: Ri,
     pub modules: [Module; MODULES],
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Channel {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            ri: Ri::default(),
+            modules: [Module::default(); MODULES],
+        }
+    }
 }
 
 /// The two stores in a saved state (ADR-0059 §3).

@@ -54,7 +54,7 @@ pub const CLOCK: u32 = 4;
 /// One transfer can run while another waits. `start` and `end` hold the last
 /// written values, which is what they read as; `current` and `limit` belong
 /// to the running transfer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Dp {
     pub start: u32,
     pub end: u32,
@@ -71,6 +71,29 @@ pub struct Dp {
     pub pipe_busy: u32,
     /// Clocks spent loading texture memory.
     pub tmem_busy: u32,
+}
+
+impl Default for Dp {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Dp {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            start: 0,
+            end: 0,
+            current: 0,
+            limit: 0,
+            status: 0,
+            clock: 0,
+            command_busy: 0,
+            pipe_busy: 0,
+            tmem_busy: 0,
+        }
+    }
 }
 
 /// Applies one clear/set command pair to `flag`. Both bits together leave the
@@ -92,10 +115,26 @@ pub trait CommandSource {
 
 /// The command that is being fetched. A command may be cut anywhere by the
 /// end of a transfer; the rest then comes with the next one.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandBuffer {
     pub words: [u64; MAX_WORDS],
     pub count: u8,
+}
+
+impl Default for CommandBuffer {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl CommandBuffer {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            words: [0; MAX_WORDS],
+            count: 0,
+        }
+    }
 }
 
 impl CommandBuffer {

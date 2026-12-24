@@ -38,7 +38,7 @@ use top_state::pod_struct;
 pub(crate) const ROWS: usize = 4;
 
 /// One line of a primitive.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Line {
     pub y: i32,
     /// The line has pixels to draw. When not, the other fields mean nothing.
@@ -58,8 +58,31 @@ pub struct Line {
     pub values: [i32; ATTRIBUTES],
 }
 
+impl Default for Line {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Line {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            y: 0,
+            visible: false,
+            first: 0,
+            last: 0,
+            origin: 0,
+            major: [0; ROWS],
+            minor: [0; ROWS],
+            dead: [false; ROWS],
+            values: [0; ATTRIBUTES],
+        }
+    }
+}
+
 /// Walks the lines of a primitive from top to bottom.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Walker {
     pub primitive: Primitive,
     /// The word of `SetScissor` when the primitive started.
@@ -76,6 +99,28 @@ pub struct Walker {
     low: bool,
     /// Attribute values at the major edge on the next line.
     values: [i32; ATTRIBUTES],
+}
+
+impl Default for Walker {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Walker {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            primitive: Primitive::blank(),
+            scissor: 0,
+            copy: false,
+            line: 0,
+            major: 0,
+            minor: 0,
+            low: false,
+            values: [0; ATTRIBUTES],
+        }
+    }
 }
 
 /// Sign-extends a 28-bit edge position. Positions wrap at that width.

@@ -43,7 +43,7 @@ const fn nominal(standard: Standard) -> (u32, u16) {
 }
 
 /// The position of the picture in its field.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct Beam {
     /// The first line has started.
     #[id(1)]
@@ -61,6 +61,26 @@ pub(crate) struct Beam {
     /// The field bit of the interface.
     #[id(6)]
     second: bool,
+}
+
+impl Default for Beam {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Beam {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            begun: false,
+            raster: 0,
+            start: 0,
+            fields: 0,
+            interlaced: false,
+            second: false,
+        }
+    }
 }
 
 impl Beam {
@@ -112,7 +132,7 @@ impl Beam {
 }
 
 /// The digital to analogue converter, and the average for the host.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct Converter {
     /// What it holds: left in the upper half, right in the lower.
     #[id(1)]
@@ -126,6 +146,24 @@ pub(crate) struct Converter {
     /// Everything before this tick is counted.
     #[id(4)]
     time: u64,
+}
+
+impl Default for Converter {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Converter {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            held: 0,
+            second: None,
+            area: [0; 2],
+            time: 0,
+        }
+    }
 }
 
 const fn sides(sample: u32) -> [i16; 2] {

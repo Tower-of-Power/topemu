@@ -68,12 +68,29 @@ impl Activity {
 }
 
 /// Interface state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Si {
     pub dram_address: u32,
     pub error: bool,
     /// See [`Si::activity`].
     pub active: u8,
+}
+
+impl Default for Si {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Si {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            dram_address: 0,
+            error: false,
+            active: 0,
+        }
+    }
 }
 
 impl Si {

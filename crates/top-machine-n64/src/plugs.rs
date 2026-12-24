@@ -40,13 +40,29 @@ mod kind {
 }
 
 /// The state of a connector without the bytes of a Controller Pak.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct PakState {
     /// See [`kind`].
     #[id(1)]
     kind: u8,
     #[id(2)]
     rumble: RumblePak,
+}
+
+impl Default for PakState {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl PakState {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            kind: 0,
+            rumble: RumblePak::default(),
+        }
+    }
 }
 
 impl PakState {

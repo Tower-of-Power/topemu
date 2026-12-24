@@ -104,7 +104,7 @@ pub const fn open_bus(address: u32) -> u16 {
 }
 
 /// Bus timing of one domain. Times are in RCP clocks minus one.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Domain {
     /// Time between the address and the first strobe.
     pub latch: u8,
@@ -114,6 +114,24 @@ pub struct Domain {
     pub page: u8,
     /// Time between 16-bit words.
     pub release: u8,
+}
+
+impl Default for Domain {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Domain {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            latch: 0,
+            pulse: 0,
+            page: 0,
+            release: 0,
+        }
+    }
 }
 
 /// The values retail cartridges program for domain 1 (`doc-verified` \[5]).
@@ -177,7 +195,7 @@ impl Domain {
     clippy::struct_excessive_bools,
     reason = "the flags are independent bits of the hardware"
 )]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pi {
     /// Main-memory address; bit 0 is fixed at zero.
     pub dram_address: u32,
@@ -198,6 +216,32 @@ pub struct Pi {
     /// A processor write is on the bus, with this word.
     pub io_busy: bool,
     pub io_word: u32,
+}
+
+impl Default for Pi {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Pi {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            dram_address: 0,
+            cart_address: 0,
+            error: false,
+            domain1: Domain::blank(),
+            domain2: Domain::blank(),
+            remaining: 0,
+            to_bus: false,
+            first: false,
+            limit: 0,
+            length: 0,
+            io_busy: false,
+            io_word: 0,
+        }
+    }
 }
 
 impl Pi {

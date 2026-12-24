@@ -22,11 +22,28 @@ pub const PIPELINE_CHUNK: [u8; 4] = *b"N6DP";
 pub const PIPELINE_VERSION: u16 = 2;
 
 /// Everything between a command word and main memory.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pipeline {
     pub attributes: Attributes,
     pub tmem: Tmem,
     pub rasterizer: Rasterizer,
+}
+
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Pipeline {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            attributes: Attributes::blank(),
+            tmem: Tmem::default(),
+            rasterizer: Rasterizer::default(),
+        }
+    }
 }
 
 impl Pipeline {

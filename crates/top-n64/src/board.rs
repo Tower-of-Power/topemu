@@ -140,7 +140,7 @@ pub struct DisplayProcessor {
 /// masked and resets nothing else (`doc-verified` \[6]); the processor takes
 /// that between two instructions, so the button does not help (`derived`).
 /// The machine therefore keeps this through a reset.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stop {
     /// Address of the instruction, as the machine gave it in
     /// [`ProcessorBus::program_counter`].
@@ -148,6 +148,23 @@ pub struct Stop {
     pub address: u32,
     /// The [`Request`], or 0 while the processor runs.
     pub request: u8,
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Stop {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            program_counter: 0,
+            address: 0,
+            request: 0,
+        }
+    }
 }
 
 impl Stop {
