@@ -135,6 +135,8 @@ fn the_reset_button() {
 #[test]
 fn a_frame_runs_at_each_block_read() {
     let mut board = Board::new(false);
+    // Without this the main memory does not answer.
+    board.ram.boot();
     board.pif = running(Cic::Nus6102);
     let mut frame = [0; 64];
     frame[..8].copy_from_slice(&[0xff, 1, 4, 1, 0xff, 0xff, 0xff, 0xff]);
