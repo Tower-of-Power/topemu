@@ -2,10 +2,6 @@
 //! Composition of two eyes into one picture (ADR-0063 §2.4). [`EyeHistory`]
 //! pairs the alternate fields of shutter glasses. [`light`] takes both eyes
 //! of a machine that shows them in one frame.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Virtual Boy session is the first user")
-)]
 pub(crate) mod light;
 
 use alloc::vec::Vec;

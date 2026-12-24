@@ -38,15 +38,27 @@ pub const fn slave(h_blank: bool, v_blank: bool) -> Option<Line> {
     if v_blank {
         Some(Line {
             level: 6,
-            vector: SLAVE_V_BLANK_VECTOR,
+            vector: slave_vector(v_blank),
         })
     } else if h_blank {
         Some(Line {
             level: 2,
-            vector: SLAVE_H_BLANK_VECTOR,
+            vector: slave_vector(v_blank),
         })
     } else {
         None
+    }
+}
+
+/// The vector on the acknowledge cycle of the slave. The cycle can come after
+/// the end of the H-blank that asked for it, and the vector is the same then.
+/// Reading of reference 5 of the crate header (U-4833).
+#[must_use]
+pub const fn slave_vector(v_blank: bool) -> u8 {
+    if v_blank {
+        SLAVE_V_BLANK_VECTOR
+    } else {
+        SLAVE_H_BLANK_VECTOR
     }
 }
 

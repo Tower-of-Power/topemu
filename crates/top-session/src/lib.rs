@@ -107,6 +107,8 @@ pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod vb;
+pub use vb::VbSession;
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};

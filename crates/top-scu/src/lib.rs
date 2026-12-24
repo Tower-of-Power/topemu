@@ -74,6 +74,9 @@
 //!    accepted or software clears it by writing 0 to its bit; writing 1
 //!    leaves it. Whether acceptance clears the bit at the acknowledge cycle
 //!    or at the level change is not stated: U-4833. \[1] p. 59, table 3.8.
+//!    Acceptance also masks every source, so a handler has to write IMS before
+//!    the next interrupt. The manual does not say so; it is a reading of the
+//!    reference emulator (U-4833).
 //! 4. **Reset values.** The address add registers reset to `101h`, the mode
 //!    registers to 7 and the mask register to `BFFFh` (every source masked).
 //!    Official \[1] pp. 42, 46 and 57.
@@ -575,10 +578,12 @@ impl Scu {
         self.state.status |= 1 << (16 + (source & 15));
     }
 
-    /// The master accepted `request`: the source leaves the status register.
+    /// The master accepted `request`: the source leaves the status register and
+    /// every source is masked (quirk 3).
     /// The instant is U-4833; the board calls this at the acknowledge cycle.
     pub fn accept(&mut self, request: Request) {
         self.state.status &= !request.status_bit;
+        self.state.mask = IMS_MASK;
         if request.status_bit > 0xFFFF {
             self.state.abus_ack = 0;
         }

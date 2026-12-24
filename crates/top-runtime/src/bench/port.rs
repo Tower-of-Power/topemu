@@ -112,7 +112,7 @@ impl SeatPort {
     pub(super) fn rewound(&mut self, seat: &mut FieldSeat) {
         self.loaded(seat);
         match driver::restored_picture(&mut *seat.session, &mut self.video) {
-            Some(picture) => self.video.post(picture, None, None),
+            Some(picture) => self.video.post(picture, seat.session.active_lines(), None),
             None => self.video.discard_pending(),
         }
     }

@@ -258,7 +258,7 @@ fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
 
 #[test]
 fn interlace_follows_the_running_system_and_changes_live() {
-    use crate::shading::{INTERLACE_TDO, interlace_chosen};
+    use crate::shading::{INTERLACE_SNES, INTERLACE_TDO, interlace_chosen};
     use top_gfx::deinterlace::Interlace;
     use top_ui::game_list::System;
     let scratch = Scratch::new("desktop-interlace");
@@ -281,9 +281,13 @@ fn interlace_follows_the_running_system_and_changes_live() {
     let config = &mut app.config.settings;
     let chosen = |config: &_, system| interlace_chosen(config, None, Some(system));
     assert_eq!(chosen(config, System::Tdo), Interlace::Single);
-    assert_eq!(chosen(config, System::Snes), Interlace::Single);
+    assert_eq!(chosen(config, System::Snes), Interlace::Weave);
     config.options.insert(INTERLACE_TDO.into(), "bob".into());
     assert_eq!(chosen(config, System::Tdo), Interlace::Bob);
+    config
+        .options
+        .insert(INTERLACE_SNES.into(), "single".into());
+    assert_eq!(chosen(config, System::Snes), Interlace::Single);
     assert_eq!(chosen(config, System::MegaCd), Interlace::Bob);
     app.close().unwrap();
 }

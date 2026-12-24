@@ -960,7 +960,7 @@ pub(crate) fn stage(
         |choice| choice.probe.key(),
     );
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -1022,7 +1022,7 @@ pub(crate) fn stage(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: board_status(&resolved, &drive, notes),

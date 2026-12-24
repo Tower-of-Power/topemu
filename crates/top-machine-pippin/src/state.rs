@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Saved state: launch identity, one scalar instance per unit on the paths
+//! of ADR-0058 §3, and their validation.
+
+use sha2::{Digest, Sha256};
+use top_pippin::{
+    bridge::HostBridge, dma::Channel, interrupt::InterruptController, map::BANKS, model::Model,
+};
+use top_ppc::{Cpu, CpuState};
+use top_state::{
+    MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
+    file::{
+        self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
+    },
+};
+use top_time::{PippinTimebase, Time};
+
+use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, board::CHANNELS, machine::Machine};
+
+const BOARD_CHUNK: [u8; 4] = *b"PNBD";
+const BOARD_VERSION: u16 = 1;
+const POSITIONAL_REVISION: u16 = 1;
+const WIRING: &[u8] =
+    b"Pippin; PowerPC 603, host bridge, I/O controller, 1 MiB frame buffer, 4 MiB ROM";
+/// Memory starts at zero.
+const POWER: PowerOn = PowerOn {
+    seed: 0,
+    profile: FillProfile::Zeros,
+};
+
+/// Clocks no part of a step reaches: room for the longest divide with the
+/// entry of an exception.
+const LONGEST_PART: u64 = 64;
+/// Clocks no open instruction reaches: a string of 127 bytes and its fetch
+/// are the most.
+const LONGEST_OPEN: u32 = 129;
+
+/// The last clock a machine can stand at: the first past the end of
+/// emulated time, and room for the part that crosses it.
+const LAST_CLOCK: u64 = PippinTimebase::HORIZON.div_ceil(PippinTimebase::CORE_CLOCK) + LONGEST_PART;
+const _: () = assert!(LAST_CLOCK < u64::MAX / PippinTimebase::CORE_CLOCK);
+
+/// Launch inputs a state must agree with.
+pub struct Parameters {
+    model: u8,
+    banks: [u32; BANKS],
+    rom: Medium,
+    tables: u64,
+    fingerprint: [u8; 16],
+}
+
+/// The model as it stands in the saved form.
+const fn model_byte(model: Model) -> u8 {
+    match model {
+        Model::Atmark => 0,
+        Model::AtWorld => 1,
+        Model::Kmp2000 => 2,
+    }
+}
+
+impl Parameters {
+    pub(crate) fn new(model: Model, banks: [u32; BANKS], rom: &[u8]) -> Self {
+        let model = model_byte(model);
+        let rom = Medium {
+            hash: Sha256::digest(rom).into(),
+            len: rom.len() as u64,
+        };
+        let tables = Machine::resource_table().fingerprint();
+        let mut hash = Sha256::new();
+        hash.update(MACHINE_TAG);
+        hash.update(WIRING);
+        hash.update([model]);
+        hash.update(bank_bytes(&banks));
+        hash.update(PROCESSOR_REVISION.to_be_bytes());
+        hash.update(tables.to_be_bytes());
+        hash.update(PippinTimebase::REVISION.to_be_bytes());
+        hash.update([POWER.profile as u8]);
+        hash.update(POWER.seed.to_be_bytes());
+        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(POSITIONAL_REVISION.to_be_bytes());
+        hash.update(rom.hash);
+        hash.update(rom.len.to_be_bytes());
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        Self {
+            model,
+            banks,
+            rom,
+            tables,
+            fingerprint,
+        }
+    }
+
+    /// A copy that outlives a mutable borrow of the machine.
+    pub(crate) const fn detached(&self) -> Self {
+        Self {
+            rom: Medium {
+                hash: self.rom.hash,
+                len: self.rom.len,
+            },
+            ..*self
+        }
+    }
+
+    /// Passes the launch identity to the state file codec.
+    pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: u32::from(BEHAVIOUR_EPOCH),
+            power: POWER,
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: WIRING,
+                },
+                IdentityField {
+                    name: "model",
+                    bytes: &[self.model],
+                },
+                IdentityField {
+                    name: "memory banks",
+                    bytes: &bank_bytes(&self.banks),
+                },
+                IdentityField {
+                    name: "processor revision",
+                    bytes: &PROCESSOR_REVISION.to_be_bytes(),
+                },
+                IdentityField {
+                    name: "timebase revision",
+                    bytes: &PippinTimebase::REVISION.to_be_bytes(),
+                },
+                IdentityField {
+                    name: "Exact table",
+                    bytes: &self.tables.to_be_bytes(),
+                },
+            ],
+            manifest: core::slice::from_ref(&self.rom),
+        })
+    }
+}
+
+fn bank_bytes(banks: &[u32; BANKS]) -> [u8; 4 * BANKS] {
+    let mut bytes = [0; 4 * BANKS];
+    for (bytes, bank) in bytes.chunks_exact_mut(4).zip(banks) {
+        bytes.copy_from_slice(&bank.to_be_bytes());
+    }
+    bytes
+}
+
+#[derive(Clone, Copy, Pod)]
+struct BoardScalars {
+    #[id(1)]
+    model: u8,
+    #[id(2)]
+    banks: [u32; BANKS],
+    /// Core clocks since power on, at the end of a part of a step, at or
+    /// after the cut.
+    #[id(3)]
+    clock: u64,
+    /// Clocks already spent on the open instruction.
+    #[id(4)]
+    spent: u32,
+    #[id(5)]
+    halted: bool,
+    #[id(6)]
+    unanswered: u64,
+    #[id(7)]
+    bridge: HostBridge,
+}
+
+#[derive(Clone, Copy, Pod)]
+struct IoScalars {
+    #[id(1)]
+    interrupts: InterruptController,
+    #[id(2)]
+    channels: [Channel; CHANNELS],
+}
+
+/// Every scalar of the machine, one instance per unit.
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    board: BoardScalars,
+    #[id(2)]
+    cpu: CpuState,
+    #[id(3)]
+    io: IoScalars,
+}
+
+macro_rules! instances {
+    ($visit:ident) => {
+        $visit!(
+            board,
+            BoardScalars,
+            [0, 0, 0, 0],
+            BOARD_CHUNK,
+            BOARD_VERSION
+        );
+        $visit!(cpu, CpuState, [1, 0, 0, 0], Cpu::CHUNK, Cpu::VERSION);
+        $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
+    };
+}
+
+impl Machine {
+    /// Identity of this launch for the kernel's state envelope.
+    #[must_use]
+    pub const fn identity(&self) -> MachineIdentity<'static> {
+        MachineIdentity {
+            fingerprint: self.params.fingerprint,
+            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
+            tables: self.params.tables,
+            continuations: &[],
+            host_event_capacity: 0,
+        }
+    }
+
+    /// Captures every scalar of the machine.
+    #[must_use]
+    pub const fn scalars(&self) -> Scalars {
+        Scalars {
+            board: BoardScalars {
+                model: self.params.model,
+                banks: self.params.banks,
+                clock: self.clock,
+                spent: self.spent,
+                halted: self.halted,
+                unanswered: self.board.memory.unanswered,
+                bridge: self.board.memory.bridge,
+            },
+            cpu: self.cpu.state(),
+            io: IoScalars {
+                interrupts: self.board.interrupts,
+                channels: self.board.channels,
+            },
+        }
+    }
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = Parameters;
+
+    const CHUNK: [u8; 4] = BOARD_CHUNK;
+    const VERSION: u16 = BOARD_VERSION;
+
+    fn config(&self) -> &Parameters {
+        &self.params
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &Scalars) {
+        self.cpu.load_scalars(&s.cpu);
+        self.clock = s.board.clock;
+        self.spent = s.board.spent;
+        self.halted = s.board.halted;
+        self.board.memory.unanswered = s.board.unanswered;
+        self.board.memory.bridge = s.board.bridge;
+        self.board.interrupts = s.io.interrupts;
+        self.board.channels = s.io.channels;
+        // The report of the last refusal stays: the kernel loads the state
+        // before it to bring the machine back to the cut.
+        self.broken = false;
+    }
+
+    fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
+        Cpu::validate(&s.cpu, &PROCESSOR_REVISION)?;
+        let open = s.cpu.transfer.active;
+        if s.board.model == params.model
+            && s.board.banks == params.banks
+            && s.board.clock <= LAST_CLOCK
+            && s.board.spent < LONGEST_OPEN
+            && (s.board.spent != 0) == open
+            && !(s.board.halted && open)
+            && s.board.bridge.is_valid()
+            && s.io.channels.iter().all(Channel::is_valid)
+        {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, params)?;
+        let now = s.board.clock.checked_mul(PippinTimebase::CORE_CLOCK);
+        let ahead = now.and_then(|now| now.checked_sub(cut.edge));
+        if PippinTimebase.is_live(cut)
+            && cut.edge % PippinTimebase::CORE_CLOCK == 0
+            && ahead.is_some_and(|ticks| ticks < LONGEST_PART * PippinTimebase::CORE_CLOCK)
+        {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(self.board.memory.ram());
+        f(self.board.memory.frame_buffer());
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(self.board.memory.ram_mut());
+        f(self.board.memory.frame_buffer_mut());
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        macro_rules! describe {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                w.put(&$path);
+                w.put(&$tag);
+                $version.put(w);
+                <$ty>::describe(w);
+            };
+        }
+        instances!(describe);
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        w.put(&MACHINE_TAG);
+        POSITIONAL_REVISION.put(w);
+        Self::describe_instances(w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        macro_rules! hash {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
+            };
+        }
+        instances!(hash);
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+        macro_rules! visit {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema::<$ty> {
+                        tag: $tag,
+                        version: $version,
+                        previous: None,
+                    },
+                    &mut s.$field,
+                )?;
+            };
+        }
+        instances!(visit);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

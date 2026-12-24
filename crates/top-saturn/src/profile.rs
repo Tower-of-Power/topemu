@@ -12,6 +12,20 @@ use top_smpc::Area;
 
 use crate::timing::Standard;
 
+/// What the version register of the SCU gives. Reading of reference 5 of the
+/// crate header.
+pub const SCU_VERSION: u8 = 4;
+/// The same for the VDP2.
+pub const VDP2_VERSION: u8 = 0;
+
+/// Time of each SMPC command in periods of its 4 MHz clock, in the order of
+/// `top_smpc::Command::ALL`. The two clock changes and SYSRES take the 100 ms
+/// of the SMPC manual, table 2.1, without the addition that it leaves open.
+/// The others are readings of reference 5: U-4850.
+pub const COMMAND_PERIODS: [u32; 16] = [
+    92, 92, 92, 92, 92, 92, 92, 400_000, 400_000, 400_000, 1_044, 472, 326, 92, 92, 92,
+];
+
 /// Boot ROM families, by the consoles that carry them. No image hash is
 /// recorded here: the BIOS manifest rows are plan ticket R-02.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

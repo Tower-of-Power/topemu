@@ -208,6 +208,13 @@ impl Channel {
         self.status = level;
     }
 
+    /// Whether the channel can have reached this state, for a saved state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.residual <= 0xFFFF
+            && (self.phase as u8 != Phase::Stopped as u8 || !self.has(status::ACTIVE))
+    }
+
     /// Read the register at `offset`; `None` when it has none to read.
     #[must_use]
     pub const fn read(&self, offset: u32) -> Option<u32> {

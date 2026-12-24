@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Points and point sprites (§3.3; crate header, rules 32 and 33).
 
+use crate::fixed::COORD_BITS;
 use crate::limits::{MAX_WIDTH, SUBPIXEL_BITS};
 use crate::raster::{Bounds, COVERED, clamped, coverage};
 use crate::real::{Wide, is_zero};
-use crate::state::{Context, F, Raster};
+use crate::state::{Context, Raster};
 use crate::transform::Processed;
 use crate::window::Window;
 
@@ -85,16 +86,16 @@ pub fn disc(center: &Window, width: i64, bounds: &Bounds, mut emit: impl FnMut(i
 }
 
 /// The texture coordinates of a point sprite at the centre of a pixel: s grows to the right
-/// and t downwards.
+/// and t downwards. They have [`COORD_BITS`] fraction bits.
 #[must_use]
-pub fn sprite_coord(center: &Window, width: i64, x: i32, y: i32) -> [F; 2] {
+pub fn sprite_coord(center: &Window, width: i64, x: i32, y: i32) -> [i64; 2] {
     let middle = |pixel: i32| 2 * i64::from(pixel) * PIXEL + PIXEL;
     // 1/2 ± distance / width, over a common denominator.
     let [s, t] = [
         width + middle(x) - 2 * center.x,
         width - middle(y) + 2 * center.y,
     ];
-    [s, t].map(|n| Wide::from_int(n).over(Wide::from_int(2 * width)))
+    [s, t].map(|n| ((n << COORD_BITS) + width).div_euclid(2 * width))
 }
 
 #[cfg(test)]

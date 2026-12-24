@@ -5,7 +5,8 @@
 //! first of all, as the bounds of the rasteriser ([`Context::bounds`]).
 
 use crate::consts::{func, logic_op, stencil_op};
-use crate::framebuffer::{DEPTH_MAX, Framebuffer};
+use crate::fixed::{DEPTH_BITS, UNIT_BITS, rounded};
+use crate::framebuffer::Framebuffer;
 use crate::limits::STENCIL_MASK;
 use crate::real::{Wide, clamp01};
 use crate::state::{Context, F, Fragment};
@@ -103,10 +104,6 @@ impl Fragment {
         u8::try_from((kept | value & mask) & STENCIL_MASK).unwrap_or(0)
     }
 
-    fn passes_alpha(&self, alpha: u32) -> bool {
-        !self.alpha_test || passes(self.alpha_func, alpha, to_fixed(self.alpha_ref, 255))
-    }
-
     fn stencil_reference(&self) -> u32 {
         u32::try_from(self.stencil_ref).unwrap_or(0) & STENCIL_MASK
     }
@@ -140,24 +137,47 @@ impl Fragment {
     }
 }
 
+/// The fragment operations made ready for the fragments of one draw.
+pub struct Output<'a> {
+    state: &'a Fragment,
+    /// The reference of the alpha test, if that is on.
+    alpha_ref: Option<u32>,
+}
+
 impl Context {
-    /// Send a fragment to its pixel. `depth` and `color` are its final values, after
-    /// texturing and fog. A place outside the surface is ignored.
-    pub fn write(&self, framebuffer: &mut Framebuffer, at: [i32; 2], depth: F, color: [F; 4]) {
-        let [x, y] = at;
+    /// The fragment operations with the state as it is now.
+    #[must_use]
+    pub fn output(&self) -> Output<'_> {
         let state = &self.fragment;
+        Output {
+            state,
+            alpha_ref: state.alpha_test.then(|| to_fixed(state.alpha_ref, 255)),
+        }
+    }
+}
+
+impl Output<'_> {
+    /// Send a fragment to its pixel. `depth` and `color` are its final values, after
+    /// texturing and fog, in the formats of [`crate::fixed`]. A place outside the surface is
+    /// ignored.
+    pub fn write(&self, framebuffer: &mut Framebuffer, at: [i32; 2], depth: i64, color: [i64; 4]) {
+        let [x, y] = at;
+        let state = self.state;
         let Some(pixel) = framebuffer.pixel_mut(x, y) else {
             return;
         };
-        let color = color.map(|component| to_fixed(component, 255));
-        if !state.passes_alpha(color[3]) {
-            return;
+        let whole = |value: i64, bits: u32| u32::try_from(rounded(value, bits)).unwrap_or(0);
+        let color = color.map(|component| whole(component * 255, UNIT_BITS));
+        if let Some(reference) = self.alpha_ref {
+            if !passes(state.alpha_func, color[3], reference) {
+                return;
+            }
         }
         if !state.passes_stencil(pixel.stencil) {
             pixel.stencil = state.updated_stencil(pixel.stencil, 0);
             return;
         }
-        let depth = to_fixed(depth, DEPTH_MAX);
+        let depth = whole(depth, DEPTH_BITS);
         if state.depth_test && !passes(state.depth_func, depth, pixel.depth.into()) {
             pixel.stencil = state.updated_stencil(pixel.stencil, 1);
             return;
