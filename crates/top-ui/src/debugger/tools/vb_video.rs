@@ -108,7 +108,12 @@ fn picture(ui: &mut Ui, view: &VbVideoView) {
             TextureOptions::NEAREST,
         ),
     });
-    ui.add(Image::new(&loaded.texture).alt_text(t!("debug-vb-picture")));
+    // The panel does not scroll sideways, so a narrow one gets a smaller picture.
+    ui.add(
+        Image::new(&loaded.texture)
+            .max_width(ui.available_width())
+            .alt_text(t!("debug-vb-picture")),
+    );
     ui.data_mut(|data| data.insert_temp(picture_id, loaded));
     ui.monospace(format!("{} {buffer}", if choice.right { "R" } else { "L" }));
 }
@@ -218,7 +223,7 @@ fn worlds(ui: &mut Ui, view: &VbVideoView) {
 
 fn object(object: &VbObjectView) -> String {
     format!(
-        "{:4}  X {:<11} Y {:<4} CHR {:03X}  JPLT{}  {}",
+        "{:4}  X {:<12} Y {:<4} CHR {:03X}  JPLT{}  {}",
         object.number,
         eyes(object.x),
         object.y,
@@ -322,7 +327,7 @@ mod tests {
         };
         assert_eq!(
             object(&entry),
-            "   7  X 0           Y 0    CHR 1AB  JPLT2  JRON HFLP"
+            "   7  X 0            Y 0    CHR 1AB  JPLT2  JRON HFLP"
         );
     }
 

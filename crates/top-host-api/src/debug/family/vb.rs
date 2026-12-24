@@ -100,7 +100,8 @@ pub struct VbVideoView {
     pub background_palettes: [u8; 4],
     /// Object palettes, in the same format.
     pub object_palettes: [u8; 4],
-    /// Level of a pixel that nothing covers, 0 to 3.
+    /// Level that `BKCOL` has for a pixel that nothing covers, 0 to 3. The chip
+    /// uses a new value after the first block of its next picture.
     pub backdrop: u8,
     /// Number of the frame buffer that both eyes see now, 0 or 1. The chip
     /// draws into the other one.

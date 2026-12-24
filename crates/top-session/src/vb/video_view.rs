@@ -12,7 +12,7 @@ use top_host_api::{DebugError, VbObjectView, VbProbeExt, VbVideoView, VbWorldMod
 use super::VbSession;
 
 /// The registers a read gives a value for, as offsets from the first one.
-const READABLE: [(&str, u32); 23] = [
+const READABLE: [(&str, u32); 24] = [
     ("INTPND", 0x00),
     ("INTENB", 0x02),
     ("DPSTTS", 0x20),
@@ -23,6 +23,7 @@ const READABLE: [(&str, u32); 23] = [
     ("FRMCYC", 0x2e),
     ("CTA", 0x30),
     ("XPSTTS", 0x40),
+    ("VER", 0x44),
     ("SPT0", 0x48),
     ("SPT1", 0x4a),
     ("SPT2", 0x4c),
