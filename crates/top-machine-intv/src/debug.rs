@@ -164,7 +164,10 @@ impl Machine {
     /// Tells the observer what is about to start. Returns whether it asked
     /// for a stop before that.
     fn probe_boundary<X: Exec>(&self, run: &mut Execution<'_, X>) -> bool {
-        if !X::OBSERVED || !self.between_instructions() {
+        if !X::OBSERVED {
+            return false;
+        }
+        if !self.between_instructions() {
             return false;
         }
         let upcoming = self.cpu().upcoming(self.board().lines());
