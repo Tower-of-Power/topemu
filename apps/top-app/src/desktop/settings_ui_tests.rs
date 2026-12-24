@@ -500,6 +500,6 @@ fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
             wrong.push(format!("{name}: {found:?}: {}", page.in_use));
         }
     }
-    assert_eq!(opened.len(), 24, "{opened:?}");
+    assert_eq!(opened.len(), 25, "{opened:?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

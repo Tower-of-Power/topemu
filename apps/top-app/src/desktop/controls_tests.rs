@@ -537,7 +537,7 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     app.capture(BindingTarget { port: 0, row: 0 }, Control::Key(0x04));
     assert!(declared(&app) > 0);
     edit_every_binding(&mut app);
-    assert!(rows(&app) == before);
+    assert_eq!(rows(&app), before);
 
     // The same edits do write for a console that has the layout.
     let game = app.game.as_mut().unwrap();
@@ -546,6 +546,6 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     open(&mut app, System::MegaDrive);
     assert_eq!(app.living_room_players().len(), 2);
     edit_every_binding(&mut app);
-    assert!(rows(&app) != before);
+    assert_ne!(rows(&app), before);
     app.close().unwrap();
 }
