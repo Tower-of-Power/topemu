@@ -631,6 +631,25 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The declared save media (ADR-0070 §2.10). A family with a list answers
+    /// here, and has none of the methods for single stores.
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        None
+    }
+
+    /// The files of [`Self::saves`]. The driver takes them once, after the
+    /// start. `None` for a session without a folder of saves and a sealed one.
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        None
+    }
+
+    /// The clock part that goes beside the memory of a medium, for the host's
+    /// time in seconds since 1970. `None` leaves the file as it is (ADR-0070
+    /// C3).
+    fn save_clock(&mut self, _id: top_host_api::SaveId, _utc: u64) -> Option<Vec<u8>> {
+        None
+    }
+
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
         None
     }

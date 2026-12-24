@@ -23,3 +23,5 @@
 504e5343 1 61dad4ec95328174
 # The drive with audio.
 504e4344 2 7ea163442fa5cca8
+# The board with the output pins of the memory controller.
+504e4244 2 59ac12cf9ca266c3
