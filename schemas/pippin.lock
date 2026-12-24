@@ -11,3 +11,11 @@
 504e4355 1 ff4845df33b9b5aa
 # A controller port with its unit; one instance for each port.
 504e5054 1 30bff67373aee88e
+# The SCSI controller of the CD-ROM drive, then the drive.
+504e4d53 1 fa169f14d2939731
+504e4344 1 d4128b3b36a20a5e
+# The audio codec with its channel buffers, then the way of the sound to the host.
+504e4143 1 ccd9d95835689d26
+504e4150 1 4753ec40d4ee2c86
+# The flash storage without its array.
+504e464c 1 f5b4c5d79e86788a

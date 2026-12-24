@@ -26,6 +26,8 @@ of the pipeline.
 `crates/top-rsp/src/timing.rs` follows the page. It assumes that a branch that
 is not taken loses no clock, that only reads wait, and that the control
 registers have no latency. A halt takes effect between two instructions.
+In the machine the core starts at the next RCP clock, and a transfer moves all
+its bytes at the end of its time.
 
 ## How to settle
 

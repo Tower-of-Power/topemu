@@ -524,4 +524,7 @@ impl<M: Bus + ?Sized> Bus for Watch<'_, M> {
     fn load_tlb(&mut self) {
         self.bus.load_tlb();
     }
+    fn set_privileged(&mut self, privileged: bool) {
+        self.bus.set_privileged(privileged);
+    }
 }

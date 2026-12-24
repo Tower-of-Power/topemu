@@ -62,13 +62,32 @@ pub const TLB_ENTRIES: usize = 32;
 
 /// One entry, holding the values the four CP0 registers had when it was
 /// written. The global bit is the AND of the two `G` bits that were written.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TlbEntry {
     pub page_mask: u32,
     pub entry_hi: u64,
     pub entry_lo0: u64,
     pub entry_lo1: u64,
     pub global: bool,
+}
+
+impl Default for TlbEntry {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl TlbEntry {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            page_mask: 0,
+            entry_hi: 0,
+            entry_lo0: 0,
+            entry_lo1: 0,
+            global: false,
+        }
+    }
 }
 
 impl TlbEntry {
@@ -189,9 +208,24 @@ impl Tlb {
 }
 
 /// The 32-entry buffer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tlb {
     pub entries: [TlbEntry; TLB_ENTRIES],
+}
+
+impl Default for Tlb {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Tlb {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            entries: [TlbEntry::blank(); TLB_ENTRIES],
+        }
+    }
 }
 
 pod_struct!(TlbEntry {

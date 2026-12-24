@@ -92,7 +92,7 @@ struct Pixel {
 }
 
 /// State of the pixel path between two lines.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Scan {
     /// Vertical position in the frame buffer, with 10 fraction bits.
     pub position: u32,
@@ -100,6 +100,23 @@ pub struct Scan {
     /// is the last of several with one row (rule 8).
     pub repeats: u8,
     pub noise: u32,
+}
+
+impl Default for Scan {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Scan {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            position: 0,
+            repeats: 0,
+            noise: 0,
+        }
+    }
 }
 
 /// The frame buffer as one line sees it.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Unit tests for the decode tables and the programming model.
 
+extern crate std;
+
 use crate::cond;
 use crate::decode::{Mnemonic, decode};
 use crate::ea::{Mode, Size};
@@ -12,6 +14,8 @@ use crate::second::{
 };
 use crate::state::{CCR_C, CCR_N, CCR_V, CCR_Z, Cache, ControlRegister, Registers};
 
+mod contract;
+mod ea_calc;
 mod opmap;
 mod words;
 

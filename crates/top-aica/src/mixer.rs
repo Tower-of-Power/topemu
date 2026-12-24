@@ -8,8 +8,9 @@
 //! for one output sample and adds them to the direct stereo output and to the
 //! 16 inputs of the DSP. [`master`] turns the sum into the output of the chip.
 //!
-//! Not modelled yet: the low-pass filter, the noise source, the DSP, and the
-//! inputs that come back from it and from the disc drive.
+//! [`add_returns`] adds what comes back from the DSP and from the disc drive.
+//!
+//! Not modelled yet: the low-pass filter and the noise source.
 //!
 //! ## Volumes
 //!
@@ -213,6 +214,28 @@ pub fn mix(
         mix.inputs[usize::from(regs.dsp_input())] += input >> (15 - INPUT_FRACTION);
     }
     mix
+}
+
+/// Sources that come back to the direct output: the 16 outputs of the DSP and
+/// the two sides of the disc drive.
+pub const RETURNS: usize = 18;
+
+/// Adds the outputs of the DSP and the disc drive to the direct output. `regs`
+/// are the registers `2000..=2047`: the send level in bits 11 to 8, the pan in
+/// bits 4 to 0. (official \[5] §8.4.5, confidence high)
+pub fn add_returns(
+    direct: &mut [i32; 2],
+    outputs: &[i16; 16],
+    external: [i16; 2],
+    regs: &[u16; RETURNS],
+    mono: bool,
+) {
+    for (&sample, &reg) in outputs.iter().chain(&external).zip(regs) {
+        let sides = if mono { [0, 0] } else { pan(reg) };
+        for (sum, side) in direct.iter_mut().zip(sides) {
+            *sum += (i32::from(sample) * gain(level((reg >> 8) & 0xF) + side)) >> 15;
+        }
+    }
 }
 
 /// The output of the chip from the sum of one side. `master` is the master

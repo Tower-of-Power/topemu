@@ -51,7 +51,7 @@ use top_state::pod_struct;
 
 /// The drawing half of the chip: the primitive in work and what stays in the
 /// pipeline between pixels, lines and primitives.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rasterizer {
     /// A mode combination stopped the chip. Only a reset helps.
     pub hung: bool,
@@ -73,6 +73,31 @@ pub struct Rasterizer {
     past_delta: i32,
     /// Moves on with the clocks that the lines cost.
     pub noise: Noise,
+}
+
+impl Default for Rasterizer {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Rasterizer {
+    /// The value before anything has happened.
+    fn blank() -> Self {
+        Self {
+            hung: false,
+            active: false,
+            walker: Walker::blank(),
+            next: Line::blank(),
+            ahead: false,
+            buffer: WriteBuffer::blank(),
+            combined: [0; 4],
+            memory: [0; 4],
+            level: 0,
+            past_delta: 0,
+            noise: Noise::default(),
+        }
+    }
 }
 
 /// Slopes of a primitive in the forms that the pipeline uses.
@@ -449,6 +474,12 @@ impl Rasterizer {
         self.active
     }
 
+    /// Whether a run can leave this state. A saved state is checked with this.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.next.is_valid()
+    }
+
     fn advance(&mut self) {
         let line = self.walker.next_line();
         self.ahead = line.is_some();
@@ -481,6 +512,16 @@ impl Rasterizer {
         if !self.start(attributes, words) {
             return 0;
         }
+        self.finish(attributes, tmem, memory)
+    }
+
+    /// Draws what is left of the primitive in work and returns its cost.
+    pub(crate) fn finish(
+        &mut self,
+        attributes: &Attributes,
+        tmem: &Tmem,
+        memory: &mut impl Dram,
+    ) -> u32 {
         let setup = Setup::new(&self.walker.primitive, attributes);
         let mut clocks = 0;
         while let Some(cost) = self.line(&setup, tmem, memory) {

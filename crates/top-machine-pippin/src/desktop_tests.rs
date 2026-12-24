@@ -5,17 +5,16 @@
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
-use top_core::{Play, RunOutcome, System};
 use top_pippin::map::{IO_BASE, Interrupt};
 use top_ppc::{Access, Bus, Size};
-use top_state::{Slot, StateHash};
-use top_time::{Time, civil::CivilTime};
+use top_state::Slot;
+use top_time::civil::CivilTime;
 
 use super::*;
 use crate::{
     Kept, Launch, Machine, Pippin, PippinExt,
     applejack::{Input, Unit, switch},
-    tests::{LOOP, Program, RESET},
+    tests::{LOOP, Program, RESET, hash, run_to},
 };
 
 const CORE: u64 = PippinTimebase::CORE_CLOCK;
@@ -305,20 +304,6 @@ fn busy() -> Program {
         // lbz r2, 0(r1); b -4
         .words(&[0x8841_0000, 0x4BFF_FFFC]);
     program
-}
-
-fn run_to(system: &mut System<Pippin>, clock: u64) {
-    let mut recovery = system.slot();
-    let at = Time::pippin(clock * CORE);
-    assert_eq!(
-        system.run_until(&mut Play, at, &mut recovery),
-        RunOutcome::Reached(at)
-    );
-}
-
-fn hash(system: &mut System<Pippin>) -> StateHash {
-    let (mut scratch, mut cache) = system.hash_tools();
-    system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 #[test]
