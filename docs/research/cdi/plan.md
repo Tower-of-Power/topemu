@@ -159,7 +159,7 @@ says otherwise. 96 tickets.
 | --- | --- | --- | --- |
 | E1 | `top-xa-adpcm`: sound-group parser and level A/B/C decoder | M | — |
 | E2 | Exact-ratio resampling to 44 100 Hz | S | E1 |
-| E3 | ADPCM vectors computed from the Green Book equations | S | E1 |
+| E3 | ADPCM vectors computed from the Green Book equations (written, `top-xa-adpcm`) | S | E1 |
 | E4 | `top-cdic` skeleton: buffers, register file, state | S | A4 |
 | E5 | Drive model: seek, spin, read at 75 Hz through `top-disc` | M | B1, E4 |
 | E6 | Sector filter on file and channel masks; buffer selection | M | E5 |
@@ -181,7 +181,7 @@ says otherwise. 96 tickets.
 | F3 | `top-m48t08` and NVRAM persistence | M | B6 |
 | F4 | High-level SLAVE: channels, messages, interrupt | M | A6 |
 | F5 | Pointing devices: relative, maneuvering, absolute, screen | M | F4, B7 |
-| F6 | Firmware identification by SHA-1 and model table | S | — |
+| F6 | Firmware identification by SHA-1 and model table (written, `top-cdi`) | S | — |
 | F7 | `top-machine-cdi` skeleton modelled on `top-machine-a8` | M | F1 |
 | F8 | Run loop and scheduling of processor, video, CD | M | F7, C10, D4, E5 |
 | F9 | Save-state chunks and lock rows | M | F8 |
