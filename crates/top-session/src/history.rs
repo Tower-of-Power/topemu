@@ -22,12 +22,93 @@ struct Cut<P> {
     mark: Arc<()>,
 }
 
+/// Every so many cuts there is also one joined record that leads back over all
+/// of them, so that going back far takes few records. Longest first, and each a
+/// multiple of the next.
+const LEAPS: [usize; 2] = [128, 16];
+
+/// A record, with its bytes apart so that they can be packed.
+#[derive(Clone)]
+struct Way {
+    record: Arc<UndoRecord>,
+    payload: Payload,
+}
+
+impl Way {
+    fn len(&self) -> usize {
+        size_of::<UndoRecord>() + self.record.retained_bytes() + self.payload.len()
+    }
+
+    /// The record with its bytes packed.
+    fn closed(mut record: UndoRecord) -> Self {
+        let raw = record.take_bytes().into_boxed_slice();
+        let len = raw.len();
+        let payload = match pack(&raw) {
+            Some(packed) => Payload::Packed(Arc::new(packed), len),
+            None => Payload::Raw(Arc::new(raw)),
+        };
+        let record = Arc::new(record);
+        Self { record, payload }
+    }
+
+    /// The record with its bytes in place.
+    fn open(self) -> Result<UndoRecord, StateError> {
+        let bytes = match self.payload {
+            Payload::Raw(bytes) => {
+                Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
+            }
+            Payload::Packed(bytes, len) => unpack(&bytes, len)?,
+        };
+        let mut record = Arc::unwrap_or_clone(self.record);
+        record
+            .put_bytes(bytes.into_vec())
+            .map_err(positional_error)?;
+        Ok(record)
+    }
+}
+
+/// One record in place of the `span` newest ones up to a cut.
+pub(crate) struct Leap {
+    span: usize,
+    way: Way,
+}
+
+/// The records that make the leaps of one cut, newest first, each with the
+/// number of cuts it leads back. The worker joins them.
+pub(crate) struct LeapJob(Vec<(usize, Way)>);
+
+impl LeapJob {
+    /// Shortest first. A record that does not unpack ends the work.
+    pub(crate) fn run(self) -> Vec<Leap> {
+        let mut leaps = Vec::new();
+        let mut joined: Option<UndoRecord> = None;
+        let mut span = 0;
+        for (len, way) in self.0 {
+            let Ok(record) = way.open() else { break };
+            let all = match joined {
+                None => record,
+                Some(newer) => match newer.join(&record) {
+                    Ok(all) => all,
+                    Err(_) => break,
+                },
+            };
+            span += len;
+            if LEAPS.contains(&span) {
+                let way = Way::closed(all.clone());
+                leaps.push(Leap { span, way });
+            }
+            joined = Some(all);
+        }
+        leaps
+    }
+}
+
 /// The way back to `cut` from the cut after it.
 struct Step<P> {
     cut: Cut<P>,
-    record: UndoRecord,
-    /// The record's bytes.
-    payload: Payload,
+    way: Way,
+    /// Shortest first.
+    leaps: Vec<Leap>,
 }
 
 impl<P: RewindPicture> Cut<P> {
@@ -37,10 +118,16 @@ impl<P: RewindPicture> Cut<P> {
 }
 
 impl<P: RewindPicture> Step<P> {
+    /// The way that leads furthest back, but not over more than `steps` cuts.
+    fn longest(&self, steps: usize) -> (usize, &Way) {
+        let leap = self.leaps.iter().rev().find(|leap| leap.span <= steps);
+        leap.map_or((1, &self.way), |leap| (leap.span, &leap.way))
+    }
+
     fn len(&self) -> usize {
         size_of::<Self>()
-            + self.record.retained_bytes()
-            + self.payload.len()
+            + self.way.len()
+            + self.leaps.iter().map(|leap| leap.way.len()).sum::<usize>()
             + self.cut.picture_len()
     }
 }
@@ -52,6 +139,10 @@ pub(crate) struct History<S: Stateful, P = SealedPicture> {
     newest: Option<Cut<P>>,
     /// Oldest first.
     steps: VecDeque<Step<P>>,
+    /// Bytes of all the steps.
+    held: usize,
+    /// How many steps have left at the old end. It places the leaps.
+    dropped: usize,
     byte_limit: usize,
     field_limit: usize,
     memory_limited: bool,
@@ -68,6 +159,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             mirror: system.slot(),
             newest: None,
             steps: VecDeque::new(),
+            held: 0,
+            dropped: 0,
             byte_limit,
             field_limit,
             memory_limited: false,
@@ -87,6 +180,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     pub(crate) fn forget(&mut self) {
         self.newest = None;
         self.steps.clear();
+        self.held = 0;
+        self.dropped = 0;
         self.memory_limited = false;
         self.counters.picture_bytes = 0;
     }
@@ -101,7 +196,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     fn bytes(&self) -> usize {
         self.mirror.committed_pages() * PAGE
             + self.newest.as_ref().map_or(0, Cut::picture_len)
-            + self.steps.iter().map(Step::len).sum::<usize>()
+            + self.held
     }
 
     /// Kept cuts, the memory they take, and whether the byte limit has
@@ -146,6 +241,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         };
         let mark = Arc::clone(&cut.mark);
         let mut raw = Arc::default();
+        let mut leap = None;
         if let Some(older) = self.newest.take() {
             let mut record = match system.save_with_undo(&mut self.mirror) {
                 Ok(record) => record,
@@ -156,11 +252,17 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             };
             raw = Arc::new(record.take_bytes().into_boxed_slice());
             self.counters.captured(false, raw.len());
-            self.steps.push_back(Step {
+            let step = Step {
                 cut: older,
-                record,
-                payload: Payload::Raw(Arc::clone(&raw)),
-            });
+                way: Way {
+                    record: Arc::new(record),
+                    payload: Payload::Raw(Arc::clone(&raw)),
+                },
+                leaps: Vec::new(),
+            };
+            self.held += step.len();
+            self.steps.push_back(step);
+            leap = self.leap_job();
         } else {
             system.save(&mut self.mirror).map_err(positional_error)?;
             let bytes = self.mirror.committed_pages() * PAGE;
@@ -171,23 +273,51 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         if self.steps.len() >= self.field_limit {
             self.memory_limited = false;
         }
-        self.trim();
-        if self.bytes() > self.byte_limit {
+        if self.trim() > self.byte_limit {
             self.forget();
             self.mirror = system.slot();
             self.memory_limited = true;
             return Ok(None);
         }
-        Ok(Some(RewindCapture::new(
-            (mark, system.cut()),
-            raw,
-            unpacked,
-            self.counters,
-            pack,
-        )))
+        let tag = (mark, system.cut());
+        let capture = RewindCapture::new(tag, raw, unpacked, self.counters, pack);
+        Ok(Some(capture.with_leap(leap)))
     }
 
-    fn trim(&mut self) {
+    /// The work for the leaps that start at the newest cut, if any belong there.
+    fn leap_job(&self) -> Option<LeapJob> {
+        let mut end = self.steps.len();
+        let place = self.dropped + end;
+        let span = LEAPS
+            .into_iter()
+            .find(|span| place.is_multiple_of(*span) && *span <= end)?;
+        let mut ways = Vec::new();
+        let mut left = span;
+        while left > 0 {
+            let (len, way) = self.steps[end - 1].longest(left);
+            ways.push((len, way.clone()));
+            end -= len;
+            left -= len;
+        }
+        Some(LeapJob(ways))
+    }
+
+    /// How many records take the machine `steps` cuts back.
+    #[cfg(test)]
+    pub(crate) fn records(&self, mut steps: usize) -> usize {
+        let mut end = self.steps.len();
+        let mut count = 0;
+        while steps > 0 {
+            let (len, _) = self.steps[end - 1].longest(steps);
+            end -= len;
+            steps -= len;
+            count += 1;
+        }
+        count
+    }
+
+    /// Drops what the limits have no room for and returns the bytes left.
+    fn trim(&mut self) -> usize {
         while self.steps.len() > self.field_limit {
             self.drop_oldest();
         }
@@ -196,6 +326,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             bytes -= self.drop_oldest();
             self.memory_limited = true;
         }
+        bytes
     }
 
     fn drop_oldest(&mut self) -> usize {
@@ -203,6 +334,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             return 0;
         };
         let len = step.len();
+        self.held -= len;
+        self.dropped += 1;
         self.counters.picture_bytes -= step.cut.picture_len();
         self.counters.evicted(len);
         len
@@ -223,16 +356,25 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         } else {
             return false;
         };
-        let (packed, picture) = result.into_parts();
+        let (packed, picture, mut leaps) = result.into_parts();
         let mut replaced = false;
         // The way back from this cut is in the step before it.
-        if let Some(packed) = packed
-            && let Some(step) = index.checked_sub(1).and_then(|at| self.steps.get_mut(at))
-            && let Payload::Raw(raw) = &step.payload
-        {
-            step.payload = Payload::Packed(packed, raw.len());
-            replaced = true;
+        if let Some(step) = index.checked_sub(1).and_then(|at| self.steps.get_mut(at)) {
+            let before = step.len();
+            if let Some(packed) = packed
+                && let Payload::Raw(raw) = &step.way.payload
+            {
+                step.way.payload = Payload::Packed(Arc::new(packed), raw.len());
+                replaced = true;
+            }
+            leaps.retain(|leap| leap.span <= index);
+            if !leaps.is_empty() {
+                step.leaps = leaps;
+                replaced = true;
+            }
+            self.held = self.held - before + step.len();
         }
+        let in_step = index < steps;
         let cut = match self.steps.get_mut(index) {
             Some(step) => Some(&mut step.cut),
             None => self.newest.as_mut(),
@@ -243,7 +385,11 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         {
             let before = cut.picture_len();
             cut.picture = Some(Arc::new(small));
-            self.counters.picture_bytes -= before - cut.picture_len();
+            let saved = before - cut.picture_len();
+            self.counters.picture_bytes -= saved;
+            if in_step {
+                self.held -= saved;
+            }
             replaced = true;
         }
         replaced
@@ -272,26 +418,35 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         result
     }
 
+    fn pop_newest(&mut self) -> Result<Step<P>, StateError> {
+        let step = self.steps.pop_back().ok_or(StateError::Invalid)?;
+        self.held -= step.len();
+        Ok(step)
+    }
+
+    fn leave_newest(&mut self, older: Cut<P>) {
+        if let Some(left) = self.newest.replace(older) {
+            self.counters.picture_bytes -= left.picture_len();
+        }
+    }
+
     fn go_back<C: Composition<Machine = S>>(
         &mut self,
         system: &mut System<C>,
-        steps: usize,
+        mut steps: usize,
     ) -> Result<(Time, Option<Arc<P>>), StateError> {
-        for _ in 0..steps {
-            let mut step = self.steps.pop_back().ok_or(StateError::Invalid)?;
-            let bytes = match step.payload {
-                Payload::Raw(bytes) => {
-                    Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
-                }
-                Payload::Packed(bytes, len) => unpack(&bytes, len)?,
-            };
-            step.record
-                .put_bytes(bytes.into_vec())
-                .and_then(|()| system.undo(&mut self.mirror, &step.record))
+        while steps > 0 {
+            let last = self.pop_newest()?;
+            let (len, way) = last.longest(steps);
+            system
+                .undo(&mut self.mirror, &way.clone().open()?)
                 .map_err(positional_error)?;
-            if let Some(left) = self.newest.replace(step.cut) {
-                self.counters.picture_bytes -= left.picture_len();
+            self.leave_newest(last.cut);
+            for _ in 1..len {
+                let passed = self.pop_newest()?;
+                self.leave_newest(passed.cut);
             }
+            steps -= len;
         }
         let newest = self.newest.as_ref().ok_or(StateError::Invalid)?;
         system.load(&mut self.mirror).map_err(positional_error)?;

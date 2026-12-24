@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use top_time::Time;
 
-use super::{Slot, Synced, changed};
+use super::{Slot, Synced};
 use crate::{PAGE, Put, StateError, Stateful, memory::origin};
 
 /// Which page a difference belongs to: the place of its block in the order of
@@ -182,9 +182,11 @@ pub fn save_with_undo<S: Stateful>(
     if !slot.valid {
         return Err(StateError::Envelope);
     }
-    let mut bytes = positional(&machine.sys, &slot.scalars);
+    let mut bytes = slot.take_wire(&machine.sys);
     machine.sys.save_scalars(&mut slot.scalars);
-    xor(&mut bytes, &positional(&machine.sys, &slot.scalars));
+    slot.wire = positional(&machine.sys, &slot.scalars);
+    xor(&mut bytes, &slot.wire);
+    bytes.reserve_exact(slot.record_len.saturating_sub(bytes.len()));
     let mut record = UndoRecord {
         from: machine.cut,
         to: slot.cut,
@@ -192,14 +194,17 @@ pub fn save_with_undo<S: Stateful>(
         places: Vec::new(),
         bytes,
     };
+    let incremental = slot.cursor.matches(machine.lineage);
+    let synced = slot.cursor.synced;
     let mut images = slot.blocks.iter_mut().enumerate();
     machine.sys.blocks(|b| {
         let (block, image) = images.next().expect("slot layout checked");
-        for (page, new) in b.pages().enumerate() {
+        for (page, &stamp) in b.stamp.iter().enumerate() {
             let back = core::mem::take(&mut image.back[page]);
-            if !back && !changed(b, slot.cursor, machine.lineage, page) {
+            if !back && incremental && stamp < synced {
                 continue;
             }
+            let new = b.page(page);
             let old = image
                 .page(page)
                 .unwrap_or_else(|| origin(b.base.as_ref(), page, new.len()));
@@ -210,12 +215,13 @@ pub fn save_with_undo<S: Stateful>(
             record.bytes.extend_from_slice(old);
             xor(&mut record.bytes[start..], new);
             record.places.push((Place { block, page }, new.len()));
-            image.origin[page] = b.stamp[page] == 0;
+            image.origin[page] = stamp == 0;
             if !image.origin[page] {
                 image.data[page * PAGE..][..new.len()].copy_from_slice(new);
             }
         }
     });
+    slot.record_len = record.bytes.len();
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
     Ok(record)
@@ -239,7 +245,10 @@ pub fn undo<S: Stateful>(
     if !slot.valid || slot.cut != record.from {
         return Err(StateError::Envelope);
     }
-    let mut wire = positional(&machine.sys, &slot.scalars);
+    if slot.wire.is_empty() {
+        slot.wire = positional(&machine.sys, &slot.scalars);
+    }
+    let mut wire = slot.wire.clone();
     if wire.len() != record.scalars || !record.whole() {
         return Err(StateError::Layout);
     }
@@ -256,6 +265,7 @@ pub fn undo<S: Stateful>(
         .get_positional(&mut scalars, &mut wire.as_slice())?;
 
     slot.scalars = scalars;
+    slot.wire = wire;
     slot.cut = record.to;
     for (Place { block, page }, bytes) in record.differences() {
         let image = &mut slot.blocks[block];
@@ -267,6 +277,18 @@ pub fn undo<S: Stateful>(
         image.back[page] = true;
     }
     Ok(())
+}
+
+impl<S: Stateful> Slot<S> {
+    /// The encoding of the scalars, for a caller that replaces them.
+    fn take_wire(&mut self, sys: &S) -> Vec<u8> {
+        let wire = core::mem::take(&mut self.wire);
+        if wire.is_empty() {
+            positional(sys, &self.scalars)
+        } else {
+            wire
+        }
+    }
 }
 
 struct Bytes(Vec<u8>);

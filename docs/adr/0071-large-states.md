@@ -222,8 +222,14 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
 - **H7. Joining** two neighbouring records: pages in both are combined by
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
+  - Every 16th cut also gets one joined record for the 16 cuts before it, and
+    every 128th one for the 128 cuts before it. Going back uses the longest that
+    does not lead too far, so the number of records does not grow with every cut
+    of the distance. The single records stay, so each cut can still be reached.
+  - The worker joins them in the job that packs the cut. When that job is lost,
+    going back uses the shorter records.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes
-  only the size. The codec is `lz4_flex` (MIT, Rust), on the whole record at once.
+  only the size, and how many records it takes to go back far (H7). The codec is `lz4_flex` (MIT, Rust), on the whole record at once.
   The present one (`rewind::pack`) finds runs of one byte, and the difference of a
   picture with 16-bit pixels has few of them: on synthetic pictures `lz4_flex`
   leaves a fifth to a twelfth of its size for a fifth to a ninth of its
@@ -558,7 +564,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror | `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
-| 9 | Coarser steps, anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
+| 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new

@@ -12,7 +12,7 @@ use top_state::{Cursor, Put, Scratch, ack};
 use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
-    history::History,
+    history::{History, Leap, LeapJob},
     hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     sealed::{PackedField, SealedField, SealedPicture},
     state::positional_error,
@@ -71,6 +71,7 @@ pub struct RewindCapture {
     picture: Option<RawPicture>,
     counters: RewindCounters,
     pack: Pack,
+    leap: Option<LeapJob>,
 }
 
 /// Packs bytes, or returns `None` when that saves no space.
@@ -127,7 +128,13 @@ impl RewindCapture {
             picture,
             counters,
             pack,
+            leap: None,
         }
+    }
+
+    pub(crate) fn with_leap(mut self, leap: Option<LeapJob>) -> Self {
+        self.leap = leap;
+        self
     }
 
     /// The history's counters just after this capture.
@@ -148,6 +155,7 @@ impl RewindCapture {
             tag: self.tag,
             packed: Some(Box::new([0xff])),
             picture: None,
+            leaps: Vec::new(),
         }
     }
 
@@ -156,10 +164,13 @@ impl RewindCapture {
     pub fn compress(self) -> Option<RewindResult> {
         let packed = (self.pack)(&self.raw);
         let picture = self.picture.as_ref().and_then(RawPicture::pack);
-        (packed.is_some() || picture.is_some()).then_some(RewindResult {
+        let leaps = self.leap.map_or_else(Vec::new, LeapJob::run);
+        let useful = packed.is_some() || picture.is_some() || !leaps.is_empty();
+        useful.then_some(RewindResult {
             tag: self.tag,
             packed,
             picture,
+            leaps,
         })
     }
 }
@@ -169,6 +180,7 @@ pub struct RewindResult {
     tag: Tag,
     packed: Option<Box<[u8]>>,
     picture: Option<SmallPicture>,
+    leaps: Vec<Leap>,
 }
 
 /// The cut a result belongs to, its packed payload and its packed picture.
@@ -184,14 +196,15 @@ impl RewindResult {
         Arc::ptr_eq(&self.tag.branch, mark)
     }
 
-    pub(crate) fn into_parts(self) -> (Option<Box<[u8]>>, Option<SmallPicture>) {
-        (self.packed, self.picture)
+    pub(crate) fn into_parts(self) -> (Option<Box<[u8]>>, Option<SmallPicture>, Vec<Leap>) {
+        (self.packed, self.picture, self.leaps)
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Payload {
     Raw(Arc<Box<[u8]>>),
-    Packed(Box<[u8]>, usize),
+    Packed(Arc<Box<[u8]>>, usize),
 }
 
 impl Payload {
@@ -433,6 +446,7 @@ impl<P: RewindPicture> Ring<P> {
             picture: unpacked,
             counters: self.counters,
             pack,
+            leap: None,
         }))
     }
 
@@ -451,7 +465,7 @@ impl<P: RewindPicture> Ring<P> {
         if let Some(packed) = payload
             && let Payload::Raw(raw) = &entry.payload
         {
-            entry.payload = Payload::Packed(packed, raw.len());
+            entry.payload = Payload::Packed(Arc::new(packed), raw.len());
             replaced = true;
         }
         if let Some(packed) = picture
@@ -483,6 +497,7 @@ impl<P: RewindPicture> Ring<P> {
             picture: entry.picture.as_ref().and_then(|p| p.unpacked()),
             counters: self.counters,
             pack,
+            leap: None,
         })
     }
 

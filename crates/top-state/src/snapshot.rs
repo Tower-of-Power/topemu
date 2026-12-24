@@ -293,6 +293,10 @@ impl Image {
 
 pub struct Slot<S: Stateful> {
     scalars: S::Scalars,
+    /// `scalars` in their Positional encoding, or empty when not yet needed.
+    wire: Vec<u8>,
+    /// Bytes of the last undo record. The next one is often as long.
+    record_len: usize,
     blocks: Vec<Image>,
     cursor: Cursor,
     identity: [u8; 16],
@@ -317,6 +321,8 @@ impl<S: Stateful> Slot<S> {
         });
         Self {
             scalars: seed,
+            wire: Vec::new(),
+            record_len: 0,
             blocks,
             cursor: Cursor::default(),
             identity: machine.identity,
@@ -361,6 +367,7 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     machine.canonical()?;
     slot.check(machine)?;
     machine.sys.save_scalars(&mut slot.scalars);
+    slot.wire.clear();
     let mut images = slot.blocks.iter_mut();
     machine.sys.blocks(|b| {
         let image = images.next().expect("slot layout checked");

@@ -954,6 +954,46 @@ fn history_and_old_ring_agree_at_every_cut() {
 }
 
 #[test]
+fn a_long_way_back_takes_few_records() {
+    let mut session = boot(PROFILE, true);
+    let len = session.positional_len();
+    let mut random = 0x9E37_79B9_u32;
+    // Each row: how far to go back, and how many records that takes.
+    for jumps in [&[(130, 3)][..], &[(6, 6), (122, 47), (2, 2)]] {
+        assert!(session.enable_rewind(64 * len));
+        let mut ends = Vec::new();
+        let mut cut = 131;
+        for (back, _) in jumps {
+            cut -= back;
+            ends.push(cut);
+        }
+        let mut states = Vec::new();
+        for cut in 1..=131 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = session.cut();
+            pad(&mut session, at, 0, (random >> 16) as u16 & 0xfff);
+            field(&mut session, ExecutionPhase::Retained);
+            let capture = session.capture_rewind().unwrap().unwrap();
+            // One of the joined records never comes.
+            if cut != 97
+                && let Some(result) = capture.compress()
+            {
+                assert!(session.accept_rewind(result));
+            }
+            if ends.contains(&cut) {
+                states.push(save(&mut session, StateContext::SameInstance));
+            }
+        }
+        for &(back, records) in jumps {
+            let history = session.states.rewind.as_ref().unwrap();
+            assert_eq!(history.records(back), records);
+            session.rewind(back).unwrap();
+            assert!(holds(&mut session, &states.pop().unwrap()));
+        }
+    }
+}
+
+#[test]
 fn a_smaller_limit_shortens_the_history_at_once() {
     let mut session = boot(PROFILE, true);
     let len = session.positional_len();
