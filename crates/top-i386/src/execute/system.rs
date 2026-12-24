@@ -59,6 +59,8 @@ use super::segment::{ACCESSED, names};
 use super::{Checked, Execution, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Registers, TableRegister};
@@ -182,6 +184,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             .filter(|(_, descriptor)| descriptor.kind() == Kind::Ldt);
         let (_, descriptor) = present(descriptor, selector)?;
         self.registers.ldtr = descriptor.segment(selector);
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
         Ok(())
     }
 
@@ -191,6 +195,8 @@ impl<B: Bus> Execution<'_, '_, B> {
             .filter(|(_, descriptor)| matches!(descriptor.kind(), Kind::Tss { busy: false, .. }));
         let task = present(task, selector)?;
         self.registers.tr = self.mark(task, selector, BUSY)?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(task.1));
         Ok(())
     }
 

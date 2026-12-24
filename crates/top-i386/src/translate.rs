@@ -43,6 +43,8 @@ use top_x86::Width;
 
 use crate::access::{Fault, Port, Span};
 use crate::bus::{Bus, Purpose};
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::exception::Exception;
 use crate::paging::{
     ACCESSED, Access, DIRTY, FRAME, USER, WRITABLE, directory_entry, permission, physical, present,
@@ -150,6 +152,8 @@ pub fn translate<B: Bus>(
     let mut page = |address| {
         frame(cr3, tlb, port, address, access).map_err(|code| {
             registers.cr2 = address;
+            #[cfg(feature = "census")]
+            port.note(|| Note::PageFault);
             Fault {
                 exception: Exception::PageFault,
                 code,
@@ -196,15 +200,26 @@ fn walk<B: Bus>(
     let mark = |port: &mut Port<'_, B>, at, entry: u32, bits| {
         if entry & bits != bits {
             port.write(at, entry | bits, Width::Byte, Purpose::System);
+            #[cfg(feature = "census")]
+            port.note(|| Note::PageWrite(bits & !entry));
         }
     };
     let at = directory_entry(cr3, linear);
     let directory = port.read(at, Width::Dword, Purpose::System);
+    #[cfg(feature = "census")]
+    if directory & crate::paging::PRESENT == 0 {
+        port.note(|| Note::Walk(None));
+    }
     present(directory, access)?;
     mark(port, at, directory, ACCESSED);
 
     let at = table_entry(directory, linear);
     let table = port.read(at, Width::Dword, Purpose::System);
+    #[cfg(feature = "census")]
+    port.note(|| {
+        let user = (directory & table & USER) != 0;
+        Note::Walk((table & crate::paging::PRESENT != 0).then_some(user))
+    });
     present(table, access)?;
     permission(directory, table, access)?;
     let used = if access.write {
