@@ -190,7 +190,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |
 | T18 | States, rewind and movies: state round trip, movie input rows for knobs. Done through the shared history and the container of ADR-0042 (ADR-0047 §9) | S | T10 |
 | T19 | Board runs: BK12 and run 1 tables, 50 Hz profile | M | R2, T11 |
-| T20 | Play profile and cost: confirm one profile is enough (expected cost is negligible) | S | T8 |
+| T20 | Play profile and cost: one profile is enough. Done: 1.8 million host instructions for each field (ADR-0047 §8) | S | T8 |
 | T21 | Documentation: user guide page, known differences, unknowns closed or queued for the hardware lab | S | T12 |
 
 Twenty-five items with R1 to R3 and K0. T1 and T2 are the only ones that

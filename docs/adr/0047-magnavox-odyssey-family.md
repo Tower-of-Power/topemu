@@ -175,7 +175,11 @@ A board run without a characterised table is refused.
 - the 50 Hz export board, until a schematic of it is found (U-4249)
 - detuning the two trimmers, which changes the field period
 - a sound output: the console has none
-- a Play profile, unless the speed census asks for one
+- a Play profile. The Exact profile costs little enough (ticket T20,
+  2026-12-24): 1.79 million host instructions for a field of card 1 with its
+  picture and 1.56 million without, 1.47 and 1.28 million for card 2, the same
+  within 1% in the free profile and on BK12. That is about 190 µs on a Ryzen 5
+  PRO 4650GE under load, 1% of a field
 
 ### 9. The session and its controls (added 2026-12-24, ticket T10)
 
