@@ -4217,6 +4217,7 @@ dependencies = [
  "top-bus",
  "top-core",
  "top-cuda",
+ "top-disc",
  "top-mesh",
  "top-pippin",
  "top-ppc",

@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use top_cuda::{Kept, Power};
+use top_disc::{DiscSet, MediaFault};
 use top_pippin::{
     memory::{Memory, MemoryError, MemoryIds},
     model::Model,
@@ -44,6 +45,8 @@ pub struct Launch<'a> {
     /// Mebibytes of the memory module, 0 for none.
     pub module_mib: usize,
     pub rom: Box<[u8]>,
+    /// The discs of the title. The first is in the drive at the start.
+    pub discs: DiscSet,
     /// What the battery kept. A new console has an empty parameter memory.
     pub kept: Option<&'a Kept>,
     /// What the flash storage holds, 128 KiB in the order of the chip. A new
@@ -65,6 +68,7 @@ impl Launch<'_> {
             model,
             module_mib: 0,
             rom,
+            discs: DiscSet::default(),
             kept: None,
             flash: None,
             now,
@@ -83,6 +87,8 @@ pub enum BuildError {
     RomSize,
     /// The image of the flash storage does not have 128 KiB.
     FlashSize,
+    /// A disc of the set has no tracks.
+    EmptyDisc,
 }
 
 impl fmt::Display for BuildError {
@@ -94,6 +100,7 @@ impl fmt::Display for BuildError {
             ),
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
             Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
+            Self::EmptyDisc => f.write_str("a disc of the set has no tracks"),
         }
     }
 }
@@ -101,10 +108,12 @@ impl fmt::Display for BuildError {
 impl core::error::Error for BuildError {}
 
 /// Why a machine did not go on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Stop {
     /// Something that is not modelled (crate note 6).
     Refused(Refused),
+    /// The host could not read the disc. The part of the step did not happen.
+    Disc(MediaFault),
     /// Emulated time has reached its end (ADR-0058 §2). The machine did not
     /// change.
     Horizon,
@@ -114,6 +123,7 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refused) => refused.fmt(f),
+            Self::Disc(fault) => write!(f, "the disc cannot be read: {}", fault.reason),
             Self::Horizon => f.write_str("the emulated clock has reached its end"),
         }
     }
@@ -159,21 +169,25 @@ impl Machine {
             model,
             module_mib,
             rom,
+            discs,
             kept,
             flash,
             now,
             away,
         } = launch;
+        if discs.discs().iter().any(|disc| disc.tracks().is_empty()) {
+            return Err(BuildError::EmptyDisc);
+        }
         let unknown = BuildError::Memory { model, module_mib };
         let banks = model.banks(module_mib).ok_or(unknown)?;
-        let params = Parameters::new(model, banks, &rom);
+        let params = Parameters::new(model, banks, &rom, discs.discs());
         let mut memory = Memory::new(MEMORY_IDS, banks, rom).map_err(|error| match error {
             MemoryError::RomSize => BuildError::RomSize,
             MemoryError::RamSize => unknown,
         })?;
         power_on(memory.ram_mut());
         power_on(memory.frame_buffer_mut());
-        let mut board = Board::new(memory);
+        let mut board = Board::new(memory, discs);
         if flash.is_some_and(|image| !board.flash.set_image(image)) {
             return Err(BuildError::FlashSize);
         }
@@ -244,12 +258,25 @@ impl Machine {
         self.broken = false;
     }
 
+    /// Brings every device to tick `now`, at a cut.
+    ///
+    /// # Errors
+    /// The host could not read the disc. The machine then gives this error
+    /// until a state is loaded.
+    pub(crate) fn settle(&mut self, now: u64) -> Result<(), MediaFault> {
+        self.board.settle(now);
+        self.board.fault.clone().map_or(Ok(()), Err)
+    }
+
     /// Runs one part of a step (crate note 1).
     ///
     /// # Errors
     /// [`Stop`]. After a refusal the machine stands inside the part and
     /// gives the same error until a state is loaded.
     pub fn advance(&mut self) -> Result<(), Stop> {
+        if let Some(fault) = &self.board.fault {
+            return Err(Stop::Disc(fault.clone()));
+        }
         if self.broken
             && let Some(refused) = self.refused
         {
@@ -259,7 +286,11 @@ impl Machine {
             return Err(Stop::Horizon);
         }
         let pc = self.cpu.reg.pc;
-        let clocks = self.part().map_err(|refusal| {
+        let clocks = self.part();
+        if let Some(fault) = &self.board.fault {
+            return Err(Stop::Disc(fault.clone()));
+        }
+        let clocks = clocks.map_err(|refusal| {
             let refused = Refused {
                 refusal,
                 pc,

@@ -9,6 +9,7 @@ use top_core::{
     RunFault, RunOutcome, System, TableKind, run::RunMark,
 };
 use top_cuda::Kept;
+use top_disc::{Lid, LidAction};
 use top_state::{
     MemBlock, Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
@@ -18,6 +19,7 @@ use top_time::{DomainId, PippinTimebase, Time};
 
 use crate::{
     applejack::{Input, Unit},
+    disc::TrayError,
     machine::{BuildError, Launch, Machine, Stop},
     output,
     reach::Refused,
@@ -80,9 +82,17 @@ fn execute<X: Exec>(
     let target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
+    // Start of the last part. Before the first one a failure is at the cut
+    // that the run came from, which the kernel knows.
+    let mut start = Time::pippin(0);
     while machine.now().edge < target {
+        start = machine.now();
         match machine.advance() {
             Ok(()) => {}
+            Err(Stop::Disc(fault)) => {
+                result = Err((start, RunFault::Media(fault)));
+                break;
+            }
             Err(Stop::Refused(refused)) => {
                 let evidence = refused.refusal.evidence();
                 result = Err((machine.now(), RunFault::UnknownHardware(evidence)));
@@ -97,11 +107,13 @@ fn execute<X: Exec>(
     }
     if result.is_ok() {
         // The edges since the start of the last part.
-        machine.board.settle(target);
-        machine.board.sound.finish(target);
-    } else {
-        machine.board.sound.finish(machine.now().edge);
+        if let Err(fault) = machine.settle(target) {
+            machine.board.picture.drop_lines();
+            result = Err((start, RunFault::Media(fault)));
+        }
     }
+    let end = result.as_ref().map_or_else(|(at, _)| at.edge, |()| target);
+    machine.board.sound.finish(end);
     machine.board.picture.deliver(sink);
     machine.board.sound.deliver(sink, true);
     machine.board.picture.wanted = false;
@@ -232,6 +244,16 @@ pub trait PippinExt {
     /// # Errors
     /// Refuses a provisional machine.
     fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError>;
+
+    /// The tray of the drive and the disc on it.
+    fn pippin_tray(&self) -> Lid;
+
+    /// Does one thing to the tray or the disc on it (crate note 26).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine. The inner error is a refusal of the
+    /// tray, which leaves the machine as it is.
+    fn pippin_move_tray(&mut self, action: LidAction) -> Result<Result<(), TrayError>, StateError>;
 
     /// The unit, the address and the program behind a run that ended with
     /// `UnknownHardware` at this cut.
@@ -368,6 +390,15 @@ impl PippinExt for System<Pippin> {
     fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError> {
         self.access(&owner::KEY)
             .admit(|machine| Ok(machine.board.desktop.ports.input(port, input)))
+    }
+
+    fn pippin_tray(&self) -> Lid {
+        self.machine().board.disc.tray()
+    }
+
+    fn pippin_move_tray(&mut self, action: LidAction) -> Result<Result<(), TrayError>, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.move_tray(action)))
     }
 
     fn pippin_refused(&self) -> Option<Refused> {
