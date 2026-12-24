@@ -35,6 +35,8 @@ const MOVING: u16 = i16::MAX as u16 / 5;
 /// The control whose adjustments are open, and the dialogs' own state.
 pub(in crate::desktop) struct Adjusting {
     system: super::System,
+    /// The game of the page, or `None` for every game.
+    game: Option<String>,
     path: DevicePath,
     controls: &'static DeviceControls,
     /// The control's place in the declaration.
@@ -180,6 +182,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let (place, ..) = edit::rows(controls).nth(row)?;
             Some(Adjusting {
                 system: scope.system,
+                game: scope.game.clone(),
                 path: section.port.path,
                 controls,
                 place,
@@ -198,7 +201,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.declared_scope())
             .flatten()
-            .filter(|scope| scope.system == open.system)?;
+            .filter(|scope| scope.system == open.system && scope.game == open.game)?;
         let port = scope.ports.iter().find(|port| port.path == open.path)?;
         let device = port
             .devices
