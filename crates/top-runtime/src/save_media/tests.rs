@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{num::NonZeroU64, sync::Mutex};
+
+use top_host_api::{CoreSession, DevicePath, Time};
+use top_test_pattern::TestPatternSession;
+
+use super::*;
+use crate::{EventReceiver, tests::Scratch};
+
+const EEPROM: SaveId = SaveId {
+    console: 0,
+    decl: 0,
+    at: DevicePath::CONSOLE,
+};
+const FLASH: SaveId = SaveId { decl: 1, ..EEPROM };
+
+struct Session {
+    core: TestPatternSession,
+    set: SaveSet,
+    store: Option<SaveStore>,
+    clock: Option<Vec<u8>>,
+}
+
+impl RuntimeSession for Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.core
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::MIN
+    }
+    fn saves(&mut self) -> Option<&mut SaveSet> {
+        Some(&mut self.set)
+    }
+    fn take_save_store(&mut self) -> Option<SaveStore> {
+        self.store.take()
+    }
+    fn save_clock(&mut self, _: SaveId, utc: u64) -> Option<Vec<u8>> {
+        assert!(utc > 1_600_000_000);
+        self.clock.clone()
+    }
+}
+
+fn files(stem: &str, clock: bool) -> SaveFiles {
+    SaveFiles {
+        memory: Some(format!("{stem}.sav")),
+        clock: clock.then(|| format!("{stem}.rtc")),
+    }
+}
+
+/// A machine with a console memory of four bytes, "a.sav", and a cartridge with
+/// a clock, "b.sav" and "b.rtc".
+fn start(dir: &Path) -> Session {
+    let mut store = SaveStore::open(dir.to_owned()).unwrap();
+    let mut set = SaveSet::new();
+    for (id, files) in [(EEPROM, files("a", false)), (FLASH, files("b", true))] {
+        let found = store.attach(id, &files, FileSize::Exactly(4)).unwrap();
+        set.add(id, found.memory.as_deref().unwrap_or(&[0; 4]));
+        if let Some(why) = found.detached {
+            set.detach(id, why);
+        }
+    }
+    Session {
+        core: TestPatternSession::new(),
+        set,
+        store: Some(store),
+        clock: None,
+    }
+}
+
+fn media(session: &mut Session) -> SaveMedia {
+    SaveMedia::take(session).unwrap().unwrap()
+}
+
+fn read(dir: &Path, name: &str) -> Vec<u8> {
+    fs::read(dir.join(name)).unwrap()
+}
+
+/// The copies of "a.sav", oldest first.
+fn copies(dir: &Path) -> Vec<Vec<u8>> {
+    let Ok(list) = fs::read_dir(dir.join("backups")) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = list.map(|entry| entry.unwrap().path()).collect();
+    paths.retain(|path| path.extension().unwrap() == "sav");
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect()
+}
+
+fn failed(events: &EventReceiver) -> usize {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, Event::SaveFailed(_)))
+        .count()
+}
+
+#[test]
+fn a_session_writes_what_changed_and_the_next_one_reads_it() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert!(!dir.0.join("a.sav").exists(), "a first image makes no file");
+    session.set.confirm(EEPROM, &[1; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    session.set.confirm(EEPROM, &[2; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [2; 4]);
+    assert!(!dir.0.join("b.sav").exists());
+    assert_eq!(copies(&dir.0), [[1; 4]], "the first existing file");
+
+    let mut session = start(&dir.0);
+    assert_eq!(session.set.image(EEPROM), Some(&[2; 4][..]));
+    let mut media = self::media(&mut session);
+    for value in 3..6 {
+        session.set.confirm(EEPROM, &[value; 4]);
+        media.commit(Duration::ZERO, &mut session).unwrap();
+    }
+    media.close(&mut session).unwrap();
+    assert_eq!(copies(&dir.0), [[1; 4], [2; 4]], "one for a session");
+}
+
+#[test]
+fn a_taken_lock_detaches_until_the_player_keeps_the_saves() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("a.sav"), [7; 4]).unwrap();
+    let mut first = start(&dir.0);
+    let mut second = start(&dir.0);
+    assert_eq!(second.set.image(EEPROM), Some(&[7; 4][..]));
+    assert_eq!(second.set.detached(EEPROM), Some(DetachReason::Locked));
+    let mut theirs = media(&mut first);
+    let mut ours = media(&mut second);
+
+    second.set.confirm(EEPROM, &[9; 4]);
+    ours.commit(Duration::ZERO, &mut second).unwrap();
+    assert!(second.set.keep(EEPROM, &[9; 4]));
+    ours.commit(Duration::ZERO, &mut second).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [7; 4], "still locked");
+    assert_eq!(second.set.detached(EEPROM), Some(DetachReason::Locked));
+
+    first.set.confirm(EEPROM, &[8; 4]);
+    theirs.commit(Duration::ZERO, &mut first).unwrap();
+    theirs.close(&mut first).unwrap();
+    assert!(second.set.keep(EEPROM, &[9; 4]));
+    ours.commit(Duration::ZERO, &mut second).unwrap();
+    ours.close(&mut second).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [9; 4]);
+    assert_eq!(copies(&dir.0), [[7; 4], [8; 4]]);
+}
+
+#[test]
+fn a_replaced_file_is_left_and_the_player_is_told_once() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    let (events, inbox) = crate::events::channel();
+    // A file that came where there was none, and one that changed.
+    fs::write(dir.0.join("a.sav"), [5; 4]).unwrap();
+    session.set.confirm(FLASH, &[1; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    fs::write(dir.0.join("b.sav"), [6; 4]).unwrap();
+    for id in [EEPROM, FLASH] {
+        session.set.confirm(id, &[2; 4]);
+    }
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    session.set.confirm(EEPROM, &[3; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    publish_notices(&mut session, &events);
+    assert_eq!(read(&dir.0, "a.sav"), [5; 4]);
+    assert_eq!(read(&dir.0, "b.sav"), [6; 4]);
+    let told: Vec<_> = std::iter::from_fn(|| inbox.try_recv().ok())
+        .map(|event| match event {
+            Event::SaveDetached(notice) => (notice.id, notice.detached),
+            event => panic!("{event:?}"),
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (EEPROM, DetachReason::Replaced),
+            (FLASH, DetachReason::Replaced)
+        ]
+    );
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn a_crash_between_the_copy_and_the_rename_loses_nothing() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("a.sav"), [1; 4]).unwrap();
+    let mut session = start(&dir.0);
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(|_, _| Err(io::Error::other("no power"))))
+        .unwrap();
+    session.set.confirm(EEPROM, &[2; 4]);
+    for _ in 0..2 {
+        assert!(media.commit(Duration::ZERO, &mut session).is_err());
+    }
+    media.close(&mut session).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [1; 4]);
+    assert_eq!(
+        copies(&dir.0),
+        [[1; 4]],
+        "a second try makes no second copy"
+    );
+}
+
+#[test]
+fn without_a_copy_there_is_no_write() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("a.sav"), [1; 4]).unwrap();
+    fs::write(dir.0.join("backups"), b"in the way").unwrap();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    session.set.confirm(EEPROM, &[2; 4]);
+    let error = media.commit(Duration::ZERO, &mut session).unwrap_err();
+    assert_eq!(
+        crate::save_error_path(&error),
+        Some(dir.0.join("a.sav").as_path())
+    );
+    assert_eq!(read(&dir.0, "a.sav"), [1; 4]);
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn a_write_that_failed_after_the_rename_is_not_taken_for_a_foreign_one() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut fail = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            fs::write(path, bytes)?;
+            if path.extension().unwrap() == "rtc" && std::mem::take(&mut fail) {
+                return Err(io::Error::other("no sync"));
+            }
+            Ok(())
+        }))
+        .unwrap();
+    session.set.confirm(FLASH, &[1; 4]);
+    session.clock = Some(vec![1]);
+    assert!(media.commit(Duration::ZERO, &mut session).is_err());
+    session.clock = Some(vec![2]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(session.set.detached(FLASH), None);
+    assert_eq!(read(&dir.0, "b.rtc"), [2]);
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn the_clock_part_follows_the_memory_and_goes_at_a_commit() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&order);
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            let extension = path.extension().unwrap().to_str().unwrap().to_owned();
+            seen.lock().unwrap().push(extension);
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    session.set.confirm(FLASH, &[1; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert!(!dir.0.join("b.rtc").exists(), "the encoder said keep");
+    session.clock = Some(vec![1]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(read(&dir.0, "b.rtc"), [1], "the memory is the same");
+    session.clock = Some(vec![2]);
+    session.set.confirm(FLASH, &[2; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(*order.lock().unwrap(), ["sav", "rtc", "sav", "rtc"]);
+
+    session.set.detach(FLASH, DetachReason::Loaded);
+    session.clock = Some(vec![3]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(read(&dir.0, "b.rtc"), [2], "a detached one rests");
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn a_file_that_does_not_fit_is_named_and_stays() {
+    let dir = Scratch::new();
+    let path = dir.0.join("a.sav");
+    fs::write(&path, [1; 5]).unwrap();
+    let mut store = SaveStore::open(dir.0.clone()).unwrap();
+    let error = store
+        .attach(EEPROM, &files("a", false), FileSize::Exactly(4))
+        .unwrap_err();
+    assert_eq!(crate::save_error_path(&error), Some(path.as_path()));
+    let found = store.attach_without(EEPROM, &files("a", false)).unwrap();
+    assert_eq!(found.detached, Some(DetachReason::Unfit));
+    assert!(found.memory.is_none());
+    assert!(
+        store
+            .attach(EEPROM, &files("a", false), FileSize::UpTo(5))
+            .is_err(),
+        "attached already"
+    );
+    let mut set = SaveSet::new();
+    set.add(EEPROM, &[0; 4]);
+    set.detach(EEPROM, DetachReason::Unfit);
+    let mut session = Session {
+        core: TestPatternSession::new(),
+        set,
+        store: Some(store),
+        clock: None,
+    };
+    let mut media = media(&mut session);
+    session.set.confirm(EEPROM, &[2; 4]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [1; 5]);
+    assert!(session.set.keep(EEPROM, &[2; 4]));
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+    assert_eq!(read(&dir.0, "a.sav"), [2; 4]);
+    assert_eq!(copies(&dir.0), [[1; 5]]);
+}
+
+#[test]
+fn a_medium_is_written_when_it_rests_and_at_the_latest_after_three_seconds() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let mut media = media(&mut session);
+    let (events, _inbox) = crate::events::channel();
+    let ms = Duration::from_millis;
+    // One change, and nothing before half a second is over.
+    session.set.confirm(EEPROM, &[1; 4]);
+    media.poll(ms(0), &mut session, &events).unwrap();
+    assert_eq!(media.deadline(), Some(ms(500)));
+    media.poll(ms(499), &mut session, &events).unwrap();
+    assert!(media.under_way.is_empty());
+    media.poll(ms(500), &mut session, &events).unwrap();
+    assert!(media.under_way.contains(&EEPROM));
+    assert_eq!(media.deadline(), None);
+    media.settle(ms(500), &mut session, &events);
+    assert_eq!(read(&dir.0, "a.sav"), [1; 4]);
+    // A guest that writes all the time.
+    for step in 0..30_u8 {
+        session.set.confirm(EEPROM, &[step + 2; 4]);
+        media
+            .poll(ms(1000 + u64::from(step) * 100), &mut session, &events)
+            .unwrap();
+        assert!(media.under_way.is_empty(), "{step}");
+    }
+    assert_eq!(media.deadline(), Some(ms(4000)));
+    media.poll(ms(4000), &mut session, &events).unwrap();
+    assert!(media.under_way.contains(&EEPROM));
+    // What comes back in time needs no write.
+    media.settle(ms(4000), &mut session, &events);
+    session.set.confirm(EEPROM, &[0; 4]);
+    media.poll(ms(5000), &mut session, &events).unwrap();
+    session.set.confirm(EEPROM, &[31; 4]);
+    media.poll(ms(9000), &mut session, &events).unwrap();
+    assert_eq!(media.deadline(), None);
+    media.close(&mut session).unwrap();
+}
+
+#[test]
+fn a_failing_medium_is_tried_less_and_less_and_holds_up_no_other() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(|path, bytes| {
+            if path.file_name().unwrap() == "a.sav" {
+                return Err(io::Error::other("bad sector"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, inbox) = crate::events::channel();
+    for id in [EEPROM, FLASH] {
+        session.set.confirm(id, &[1; 4]);
+    }
+    let mut now = Duration::ZERO;
+    media.poll(now, &mut session, &events).unwrap();
+    now += REST;
+    for (times, pause) in (1..).zip([1, 2, 4, 8, 16, 32, 60, 60]) {
+        media.poll(now, &mut session, &events).unwrap();
+        assert!(media.under_way.contains(&EEPROM), "{times}");
+        media.settle(now, &mut session, &events);
+        assert_eq!((media.failures(), failed(&inbox)), (times, 1));
+        media.poll(now, &mut session, &events).unwrap();
+        now += Duration::from_secs(pause);
+        assert_eq!(media.deadline(), Some(now));
+    }
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    media.close(&mut session).unwrap();
+}

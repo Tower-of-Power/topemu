@@ -561,7 +561,16 @@ impl SaveSet {
 }
 // RuntimeSession: the one accessor that replaces the pairs of methods.
 fn saves(&mut self) -> Option<&mut SaveSet> { None }
+// The open files, once, after the start; and C3's encoder.
+fn take_save_store(&mut self) -> Option<SaveStore> { None }
+fn save_clock(&mut self, id: SaveId, utc: u64) -> Option<Vec<u8>> { None }
 ```
+
+The start of a family opens a `SaveStore` (`top-runtime::save_media`) with its
+folder and attaches each medium: that takes the lock and reads the files. The
+writer remembers a digest of what it read or wrote last, and O5 compares with
+that. The confirmed image would not do, because a file can hold more than the
+memory (a card format, a clock inside).
 
 - **B1.** A write replaces the file by a stage file, a sync and a rename, as
   `atomic_replace` does. A failed write is offered again with the same bytes.

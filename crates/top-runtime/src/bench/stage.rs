@@ -641,7 +641,7 @@ impl<'a> Stage<'a> {
         self.pause(false);
         let station = &self.stations[usize::from(seat.0)];
         if let Some(machine) = self.machines.get(seat)
-            && let Err(error) = machine.commit(&station.port.events)
+            && let Err(error) = machine.commit(self.clock.now(), &station.port.events)
         {
             station.port.events.send(Event::SaveFailed(error));
         }
@@ -1322,10 +1322,11 @@ impl<'a> Stage<'a> {
     }
 
     fn commit(&mut self, seat: SeatIndex) -> io::Result<()> {
+        let now = self.clock.now();
         let events = &self.stations[usize::from(seat.0)].port.events;
         self.machines
             .get(seat)
-            .map_or(Ok(()), |machine| machine.commit(events))
+            .map_or(Ok(()), |machine| machine.commit(now, events))
     }
 
     fn probe(&mut self, seat: SeatIndex) -> Result<&mut dyn Probe, CommandError> {
