@@ -320,25 +320,8 @@ fn cache_and_tlb_forms_reach_the_bus() {
 }
 
 #[test]
-fn every_defined_word_has_an_implementation_or_is_fpu_arithmetic() {
-    let arithmetic = [
-        Op::Fsqrt,
-        Op::Fadd,
-        Op::Fsub,
-        Op::Fmul,
-        Op::Fdiv,
-        Op::FcmpEq,
-        Op::FcmpGt,
-        Op::Fmac,
-        Op::Float,
-        Op::Ftrc,
-        Op::Fcnvsd,
-        Op::Fcnvds,
-        Op::Fipr,
-        Op::Ftrv,
-        Op::Fsca,
-        Op::Fsrra,
-    ];
+fn every_defined_word_has_an_implementation_or_is_a_vector_form() {
+    let missing = [Op::Fipr, Op::Ftrv, Op::Fsca, Op::Fsrra];
     for entry in decode::ENTRIES {
         let (mut cpu, mut ram) = (cpu(), Ram::new(&[entry.pattern]));
         cpu.regs.r = [DATA; 16];
@@ -347,7 +330,7 @@ fn every_defined_word_has_an_implementation_or_is_fpu_arithmetic() {
         // The entry with both register fields zero uses R0 as an address.
         ram.code(CODE + 2, &[0x0009]);
         let event = cpu.step(&mut ram);
-        if arithmetic.contains(&entry.op) {
+        if missing.contains(&entry.op) {
             assert_eq!(event, Event::Unimplemented(entry.op));
         } else {
             assert!(
@@ -610,4 +593,19 @@ fn interrupts_and_sleep() {
     cpu.regs.set_sr(sr::MD | sr::IMASK);
     assert!(cpu.nmi());
     assert_eq!(cpu.intevt, 0x1C0);
+}
+
+#[test]
+fn fpu_exceptions() {
+    // FDIV FR2,FR1 by zero with the trap enabled, alone and in a slot.
+    for (code, slot) in [([0xF123, 0x0009], false), ([0xA010, 0xF123], true)] {
+        let (mut cpu, mut ram) = (cpu(), Ram::new(&code));
+        let enable = fpscr::DIVIDE_BY_ZERO << fpscr::ENABLE_SHIFT;
+        cpu.regs.fpscr = enable;
+        cpu.regs.fr[1] = 0x3F80_0000;
+        raises(&mut cpu, &mut ram, Exception::FpuException, CODE);
+        assert_eq!(cpu.regs.fr[1], 0x3F80_0000, "slot {slot}");
+        assert_eq!(cpu.expevt, 0x120);
+        assert_ne!(cpu.regs.fpscr & fpscr::CAUSE_MASK, 0);
+    }
 }
