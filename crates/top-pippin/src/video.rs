@@ -344,7 +344,7 @@ impl VideoController {
     /// Reads an entry of the colour table, a whole word.
     #[must_use]
     pub fn read_colour(&self, offset: u32, size: Size) -> Option<u32> {
-        let entry = self.table.entry.get((offset >> 2) as usize)?;
+        let entry = self.table.entry.as_slice().get((offset >> 2) as usize)?;
         let [red, green, blue] = *entry;
         whole(offset, size).then(|| u32::from_be_bytes([red, green, blue, 0]))
     }

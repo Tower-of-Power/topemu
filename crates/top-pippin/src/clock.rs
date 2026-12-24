@@ -105,7 +105,10 @@ impl ClockGenerator {
     /// Reads a register, or `None` when there is none with this number.
     #[must_use]
     pub fn read(&self, register: u8) -> Option<u8> {
-        self.registers.get(usize::from(register)).copied()
+        self.registers
+            .as_slice()
+            .get(usize::from(register))
+            .copied()
     }
 
     /// Writes a register. Returns `false` when there is none with this
