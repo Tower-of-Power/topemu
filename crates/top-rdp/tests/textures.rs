@@ -184,7 +184,8 @@ fn the_tile_size_places_the_texels_of_a_read() {
         attributes.load_tile(&mut tmem, &mut Ram, area(0, 0, 11, 0));
         tmem.bytes
     };
-    let read = |number: u32| -> [u8; 8] { std::array::from_fn(|byte| at(8 * number + byte as u32)) };
+    let read =
+        |number: u32| -> [u8; 8] { std::array::from_fn(|byte| at(8 * number + byte as u32)) };
     // Eight texels of 8 bits are a word: the first two reads share one.
     let bytes = load(1);
     assert_eq!(bytes[..8], read(1));
