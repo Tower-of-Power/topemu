@@ -51,7 +51,7 @@ impl Buffer {
         count: 0,
     };
 
-    const fn is_valid(&self) -> bool {
+    const fn is_valid(self) -> bool {
         self.count <= 4
     }
 }
