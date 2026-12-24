@@ -18,7 +18,8 @@ use top_session::{GgPairBootError, GgSeat};
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
 /// The system picker: the older rows as they were written, then each newer
-/// family by key, then the console profiles.
+/// family by key (its file name, so the order of [`Family::ALL`]), then the
+/// console profiles.
 pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
     let mut rows = [("", ""); OLDER.len() + newer_families() + PROFILES.len()];
     let (mut len, mut at) = (0, 0);
@@ -42,8 +43,9 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
     rows
 };
 
-/// Whether the picker has no written row for the family. It leaves out the 32X
-/// and the Neo Geo CD, which no player chooses for a file.
+/// Whether the family joined after the picker's rows were written. Four older
+/// families have no row of their own: no player chooses the 32X or the Neo Geo
+/// CD for a file, and the SG-1000 and the SC-3000 are offered by console.
 const fn is_newer(family: Family) -> bool {
     let mut at = 0;
     while at < OLDER.len() {
@@ -52,7 +54,10 @@ const fn is_newer(family: Family) -> bool {
         }
         at += 1;
     }
-    !matches!(family, Family::S32x | Family::NeoGeoCd)
+    !matches!(
+        family,
+        Family::S32x | Family::NeoGeoCd | Family::Sg1000 | Family::Sc3000
+    )
 }
 
 const fn same(a: &str, b: &str) -> bool {

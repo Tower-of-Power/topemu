@@ -618,7 +618,7 @@ edit those lines of the snapshot.
 | --- | --- | --- | --- |
 | Sidebar, living room (`System::ROWS`) | Hand-written; a test checks it is by label | Sorted by label at compile time | Checked: the 34 rows are in order by ASCII-lower-case label, and no two labels are equal |
 | Settings (`System::CATALOG`) | The same without `Atari8Bit` | `ROWS` filtered by `settings` | Checked: the same 33 rows in the same order |
-| System picker (`CARTRIDGE_SYSTEMS`) | Hand-written, **no rule** | The 33 rows are frozen. A new family goes after the written rows and before the board profiles, by key. Intellivision, Virtual Boy and Channel F were written before this rule was in the code and keep their places | The old rows are not touched |
+| System picker (`CARTRIDGE_SYSTEMS`) | Hand-written, **no rule** | The written rows are frozen. A new family goes after the written rows and before the board profiles, by key. Intellivision, Virtual Boy and Channel F were written before this rule was in the code and keep their places | The old rows are not touched |
 | BIOS page (`Slot::ALL`) | Hand-written | Legacy rows, then declared rows by key and position | Game.com's rows already stand before Odyssey²'s, at the end |
 | Controls (`Layout::ALL`) | Hand-written | The older rows, frozen. `Declared` is not among them: it has no table | Nobody sees it. The config goes through a sorted `toml::Table`; `preserve_order` is off in `cargo metadata` |
 | Device profiles | Sorted by group | The same sort | The sort key stays |
@@ -751,8 +751,7 @@ answer right for a new family, now gives that answer without a line.
 | `top-libretro`, `top-run`, the sweep | Refused by name |
 
 The compiler no longer stops at these tables, so a wrong default could pass
-unseen. The snapshot file of a family holds each answer that a player sees in
-the desktop (line kinds `family`, `files`, `play`, `bios`, `page`, `options`), and
+unseen. The snapshot file of a family holds most of these answers (line kinds `family`, `files`, `play`, `bios`, `page`, `options`), and
 the tests fail for a family without it. The line `sample` describes a cartridge
 for the test of the settings window. The older families keep their written
 answers. `aliases`, `cover`, `report` and `parts` are not fields yet: no family
