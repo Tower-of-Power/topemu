@@ -23,6 +23,7 @@ top-cheats = { path = "../top-cheats" }
 top-core = { package = "top-systems", path = "../top-systems", features = ["identify"] }
 top-enhance = { path = "../top-enhance" }
 top-host-api = { path = "../top-host-api" }
+top-hostfloat = { path = "../top-hostfloat" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 

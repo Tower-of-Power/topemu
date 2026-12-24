@@ -1369,7 +1369,7 @@ pub(super) fn running_system(game: &Running) -> System {
     } else if game.is_pbc() {
         System::MegaDrive
     } else {
-        shading::system_for_family(game.family)
+        game.family.system()
     }
 }
 
@@ -1388,7 +1388,7 @@ pub(super) fn listed_system(game: &Running) -> Option<System> {
         Some(System::MasterSystem)
     } else {
         // A cartridge paired with a disc is still that cartridge.
-        Some(shading::system_for_family(game.family))
+        Some(game.family.system())
     }
 }
 

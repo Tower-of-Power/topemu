@@ -221,49 +221,16 @@ pub(super) mod family {
         family: &Option<Family>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        family
-            .map(top_runtime::content::family_key)
-            .serialize(serializer)
+        family.map(Family::key).serialize(serializer)
     }
     pub(in crate::library) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Family>, D::Error> {
         let key = Option::<String>::deserialize(deserializer)?;
         let Some(key) = key else { return Ok(None) };
-        [
-            Family::S32x,
-            Family::MegaDrive,
-            Family::MasterSystem,
-            Family::GameGear,
-            Family::Sg1000,
-            Family::Sc3000,
-            Family::NeoGeoCd,
-            Family::Atari2600,
-            Family::Atari7800,
-            Family::NeoGeoPocket,
-            Family::NeoGeoPocketColor,
-            Family::NeoGeo,
-            Family::GameBoy,
-            Family::GameBoyColor,
-            Family::Snes,
-            Family::Nes,
-            Family::Fds,
-            Family::Lynx,
-            Family::Atari5200,
-            Family::Atari8Bit,
-            Family::Odyssey2,
-            Family::PcEngine,
-            Family::SuperGrafx,
-            Family::GameBoyAdvance,
-            Family::Jaguar,
-            Family::Gamecom,
-            Family::Intellivision,
-            Family::VirtualBoy,
-        ]
-        .into_iter()
-        .find(|&family| top_runtime::content::family_key(family) == key)
-        .map(Some)
-        .ok_or_else(|| serde::de::Error::custom("unknown library family"))
+        Family::from_key(&key)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("unknown library family"))
     }
 }
 

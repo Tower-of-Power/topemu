@@ -15,16 +15,18 @@ use top_state::{
     },
 };
 use top_time::{PippinTimebase, Time};
+use top_via6522::Via;
 
 use crate::{
-    BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, beam::Beam, board::CHANNELS, machine::Machine,
+    BEHAVIOUR_EPOCH, MACHINE_TAG, PROCESSOR_REVISION, beam::Beam, board::CHANNELS,
+    desktop::CudaScalars, machine::Machine,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
-    clock generator, 1 MiB frame buffer, 4 MiB ROM, VGA output";
+    clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, no controller";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
     seed: file::DEFAULT_SEED,
@@ -223,6 +225,10 @@ pub struct Scalars {
     generator: ClockGenerator,
     #[id(5)]
     io: IoScalars,
+    #[id(6)]
+    via: Via,
+    #[id(7)]
+    cuda: CudaScalars,
 }
 
 macro_rules! instances {
@@ -238,6 +244,8 @@ macro_rules! instances {
         $visit!(video, VideoScalars, [2, 0, 0, 0], *b"PNVD", 1_u16);
         $visit!(generator, ClockGenerator, [2, 1, 0, 0], *b"PNCK", 1_u16);
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
+        $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
+        $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
     };
 }
 
@@ -277,6 +285,8 @@ impl Machine {
                 interrupts: self.board.interrupts,
                 channels: self.board.channels,
             },
+            via: self.board.desktop.via,
+            cuda: self.board.desktop.cuda_scalars(),
         }
     }
 }
@@ -308,6 +318,7 @@ impl Stateful for Machine {
         self.board.generator = s.generator;
         self.board.interrupts = s.io.interrupts;
         self.board.channels = s.io.channels;
+        self.board.desktop.load(&s.via, &s.cuda);
         // The report of the last refusal stays: the kernel loads the state
         // before it to bring the machine back to the cut.
         self.broken = false;
@@ -330,6 +341,8 @@ impl Stateful for Machine {
                 s.generator.clock(),
             )
             && s.io.channels.iter().all(Channel::is_valid)
+            && s.cuda
+                .is_valid(s.board.clock * PippinTimebase::CORE_CLOCK, s.board.halted)
         {
             Ok(())
         } else {
@@ -345,6 +358,7 @@ impl Stateful for Machine {
             && cut.edge % PippinTimebase::CORE_CLOCK == 0
             && ahead.is_some_and(|ticks| ticks < LONGEST_PART * PippinTimebase::CORE_CLOCK)
             && !s.video.beam.line_ends_by(cut.edge)
+            && s.cuda.has_reached(cut.edge)
         {
             Ok(())
         } else {
