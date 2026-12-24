@@ -19,7 +19,8 @@ pub const NVRAM: SaveId = SaveId {
 /// What the set was told last.
 pub(super) struct Told {
     image: Vec<u8>,
-    date_writes: u64,
+    /// `None` after a step back over a date write: the date is due again.
+    pub(super) date_writes: Option<u64>,
 }
 
 impl Told {
@@ -27,7 +28,7 @@ impl Told {
         let battery = system.machine().board().battery();
         Self {
             image: battery.image().to_vec(),
-            date_writes: battery.date_writes(),
+            date_writes: Some(battery.date_writes()),
         }
     }
 }
@@ -41,7 +42,8 @@ impl CdiSession {
     /// Tells the set what the program wrote. At a confirmed cut only.
     pub(super) fn confirm_saves(&mut self) {
         let battery = self.system.machine().board().battery();
-        if battery.date_writes() != self.told.date_writes || battery.changed_since(&self.told.image)
+        if self.told.date_writes != Some(battery.date_writes())
+            || battery.changed_since(&self.told.image)
         {
             self.told = Told::of(&self.system);
             self.saves.confirm(NVRAM, &self.told.image);
@@ -52,17 +54,19 @@ impl CdiSession {
     /// back in the session's own time, and the next confirmed cut goes on
     /// from there.
     pub(super) fn saves_restored(&mut self, context: StateContext) {
-        if context == StateContext::SameInstance {
-            return;
-        }
         let battery = self.system.machine().board().battery();
-        if battery.changed_since(&self.told.image) {
+        if context == StateContext::SameInstance {
+            // The count can come back to the same number with another date.
+            if self.told.date_writes != Some(battery.date_writes()) {
+                self.told.date_writes = None;
+            }
+        } else if battery.changed_since(&self.told.image) {
             self.told = Told::of(&self.system);
             self.saves
                 .restored(NVRAM, &self.told.image, Lineage::Foreign);
         } else {
             // Another time alone is no other save data.
-            self.told.date_writes = battery.date_writes();
+            self.told.date_writes = Some(battery.date_writes());
         }
     }
 }

@@ -376,16 +376,18 @@ fn a_player_without_a_disc_has_no_media_control() {
     }
 }
 
+/// Writes the battery RAM's file, if that is due.
+fn offered(session: &mut CdiSession) -> Option<Arc<[u8]>> {
+    let offer = session.saves().offer(NVRAM)?;
+    session
+        .saves()
+        .acknowledge(NVRAM, offer.write, WriteAck::Complete);
+    Some(offer.image)
+}
+
 #[test]
 fn a_write_to_the_battery_ram_reaches_its_file_and_the_clock_does_not() {
     const CELL: u16 = 5;
-    let offered = |session: &mut CdiSession| {
-        let offer = session.saves().offer(NVRAM)?;
-        session
-            .saves()
-            .acknowledge(NVRAM, offer.write, WriteAck::Complete);
-        Some(offer.image)
-    };
     // MOVE.B #$5a, cell: a byte for a word.
     let store = [0x13fc, 0x005a, 0x0032, 2 * CELL];
     let mut session = launched(CdiStandard::Hz50, program(ON, &store), 0);
@@ -437,4 +439,37 @@ fn a_write_to_the_battery_ram_reaches_its_file_and_the_clock_does_not() {
     assert_eq!(session.saves().detached(NVRAM), Some(DetachReason::Loaded));
     run(&mut session);
     assert_eq!(offered(&mut session), None);
+}
+
+#[test]
+fn a_date_that_the_program_sets_reaches_the_file_each_time() {
+    const MINUTES: usize = 0x1ffa;
+    // MOVE.B to the control cell, the minutes, and the control cell again.
+    let set = [
+        [0x13fc, 0x0080, 0x0032, 0x3ff0],
+        [0x13fc, 0x0034, 0x0032, 0x3ff4],
+        [0x13fc, 0x0000, 0x0032, 0x3ff0],
+    ];
+    let mut session = launched(CdiStandard::Hz50, program(ON, set.as_flattened()), 0);
+    let start = session.save_bytes(StateContext::SameInstance).unwrap();
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+    for _ in 0..60 {
+        run(&mut session);
+    }
+    assert_eq!(offered(&mut session), None);
+
+    // The program sets it again after the player was off, at other seconds.
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+
+    // And after a step back to before that.
+    session
+        .load_bytes(StateContext::SameInstance, &start)
+        .unwrap();
+    assert_eq!(session.told.date_writes, None);
+    run(&mut session);
+    assert_eq!(offered(&mut session).unwrap()[MINUTES], 0x34);
+    assert_eq!(session.saves().detached(NVRAM), None);
 }

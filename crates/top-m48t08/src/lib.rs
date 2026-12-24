@@ -381,6 +381,16 @@ impl M48t08 {
         image
     }
 
+    /// The part after its supply went and came back. It is the same part, so
+    /// the count of date writes goes on.
+    #[must_use]
+    pub fn power_cycled(&self) -> Self {
+        let mut chip = Self::new();
+        chip.restore(&self.image());
+        chip.date_writes = self.date_writes;
+        chip
+    }
+
     /// Whether the battery image says more than an earlier one, apart from
     /// the time (quirk 11).
     #[must_use]
