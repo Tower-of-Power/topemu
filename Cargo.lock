@@ -4010,6 +4010,7 @@ dependencies = [
 name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-bus",
  "top-cdi",
  "top-cdic",
