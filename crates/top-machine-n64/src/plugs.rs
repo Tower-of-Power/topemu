@@ -168,10 +168,12 @@ impl Plugs {
     pub(crate) fn keep(&mut self, before: &Self) {
         for (port, controller) in before.controllers.iter().enumerate() {
             self.controllers[port] = controller.map(|before| {
-                let mut controller = Controller::default();
-                controller.buttons = before.buttons;
-                controller.stick_x = before.stick_x;
-                controller.stick_y = before.stick_y;
+                let mut controller = Controller {
+                    buttons: before.buttons,
+                    stick_x: before.stick_x,
+                    stick_y: before.stick_y,
+                    ..Controller::default()
+                };
                 controller.set_pak(before.pak_present);
                 controller
             });

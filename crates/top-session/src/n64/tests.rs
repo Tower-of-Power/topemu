@@ -95,13 +95,21 @@ impl Program {
         }
     }
 
-    /// Writes 32 bytes to address 0xC000 of the pak in the first controller.
-    fn motor(&mut self, on: bool) {
+    /// Switches the motor of the pak in the first controller on.
+    fn motor(&mut self) {
+        // The pak answers after an info command has announced it.
+        self.joybus(&[1, 3, 0x00, 0xff, 0xff, 0xff]);
+        // 32 bytes to address 0xC000, and room for the answer.
+        let mut write = [1; 38];
+        write[..5].copy_from_slice(&[35, 1, 0x03, 0xc0, 0x1b]);
+        self.joybus(&write);
+    }
+
+    /// Sends a command to the first controller.
+    fn joybus(&mut self, command: &[u8]) {
         let mut frame = [0; 64];
-        frame[..5].copy_from_slice(&[35, 1, 0x03, 0xc0, 0x1b]);
-        frame[5..37].fill(u8::from(on));
-        frame[37] = 0xff; // room for the answer
-        frame[38] = 0xfe; // the end
+        frame[..command.len()].copy_from_slice(command);
+        frame[command.len()] = 0xfe; // the end
         frame[63] = 1;
         for (address, word) in (0x1fc0_07c0..).step_by(4).zip(frame.chunks_exact(4)) {
             self.store(address, u32::from_be_bytes(word.try_into().unwrap()));
@@ -323,7 +331,7 @@ fn a_controller_takes_its_buttons_and_the_stick() {
 fn a_rumble_pak_moves_the_motor_of_its_port() {
     let mut program = Program(Vec::new());
     program.memory();
-    program.motor(true);
+    program.motor();
     let boot = boot(program.cartridge());
     let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
     assert_eq!(session.levels(), Some(&[][..]));
