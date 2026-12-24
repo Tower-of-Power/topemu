@@ -1,0 +1,99 @@
+family channelf "Channel F" frame-cut=1
+picker channelf "Channel F"
+firmware channelf-1 1024
+firmware channelf-2 1024
+mark channelf 32768 0:4348414e4e454c204620202020202020
+detect game.chf auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Extension
+detect game.chf auto - | md | refused Ambiguous { first: Channelf, second: MegaDrive }
+detect game.chf auto - | 32x | 32x Header
+detect game.chf auto - | sms | refused Ambiguous { first: Channelf, second: MasterSystem }
+detect game.chf auto - | gg | refused Ambiguous { first: Channelf, second: GameGear }
+detect game.chf auto - | gb | gb Header conflict
+detect game.chf auto - | gbc | gbc Header conflict
+detect game.chf auto - | nes unif | nes Header conflict
+detect game.chf auto - | fds quick-disk | fds Header conflict
+detect game.chf auto - | lynx bll | lynx Header conflict
+detect game.chf auto - | a78 | a78 Header conflict
+detect game.chf auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.chf auto - | ngp | ngp Header
+detect game.chf auto - | ngpc | ngpc Header
+detect game.chf auto - | gamecom | gamecom Header conflict
+detect game.chf auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.chf auto - | channelf | channelf Header
+detect game.chf auto channelf | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Extension
+detect game.chf auto channelf | md | refused Ambiguous { first: Channelf, second: MegaDrive }
+detect game.chf auto channelf | 32x | 32x Header
+detect game.chf auto channelf | sms | refused Ambiguous { first: Channelf, second: MasterSystem }
+detect game.chf auto channelf | gg | refused Ambiguous { first: Channelf, second: GameGear }
+detect game.chf auto channelf | gb | refused Ambiguous { first: Channelf, second: GameBoy }
+detect game.chf auto channelf | gbc | refused Ambiguous { first: Channelf, second: GameBoyColor }
+detect game.chf auto channelf | nes unif | refused Ambiguous { first: Channelf, second: Nes }
+detect game.chf auto channelf | fds quick-disk | refused Ambiguous { first: Channelf, second: Fds }
+detect game.chf auto channelf | lynx bll | lynx Header conflict
+detect game.chf auto channelf | a78 | a78 Header conflict
+detect game.chf auto channelf | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.chf auto channelf | ngp | ngp Header
+detect game.chf auto channelf | ngpc | ngpc Header
+detect game.chf auto channelf | gamecom | gamecom Header conflict
+detect game.chf auto channelf | zip | refused Foreign(Archive("ZIP"))
+detect game.chf auto channelf | channelf | channelf Header
+detect game.chf channelf - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Explicit
+detect game.chf channelf - | md sms gg unif a78 ngp ngpc gamecom | channelf Explicit conflict
+detect game.chf channelf - | 32x | refused Ambiguous { first: S32x, second: Channelf }
+detect game.chf channelf - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.chf channelf - | nes | refused Foreign(OtherSystem("NES"))
+detect game.chf channelf - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.chf channelf - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.chf channelf - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.chf channelf - | zip | refused Foreign(Archive("ZIP"))
+detect game.chf channelf - | channelf | channelf Explicit
+detect game.chf channelf channelf | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Explicit
+detect game.chf channelf channelf | md sms gg unif a78 ngp ngpc gamecom | channelf Explicit conflict
+detect game.chf channelf channelf | 32x | refused Ambiguous { first: S32x, second: Channelf }
+detect game.chf channelf channelf | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.chf channelf channelf | nes | refused Foreign(OtherSystem("NES"))
+detect game.chf channelf channelf | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.chf channelf channelf | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.chf channelf channelf | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.chf channelf channelf | zip | refused Foreign(Archive("ZIP"))
+detect game.chf channelf channelf | channelf | channelf Explicit
+detect game.bin auto channelf | plain varied small tmr jag jag-program | channelf Declaration
+detect game.bin auto channelf | md vectors | refused Ambiguous { first: Channelf, second: MegaDrive }
+detect game.bin auto channelf | 32x | 32x Header
+detect game.bin auto channelf | sms | refused Ambiguous { first: Channelf, second: MasterSystem }
+detect game.bin auto channelf | gg | refused Ambiguous { first: Channelf, second: GameGear }
+detect game.bin auto channelf | gb | refused Ambiguous { first: Channelf, second: GameBoy }
+detect game.bin auto channelf | gbc | refused Ambiguous { first: Channelf, second: GameBoyColor }
+detect game.bin auto channelf | nes unif | refused Ambiguous { first: Channelf, second: Nes }
+detect game.bin auto channelf | fds quick-disk | refused Ambiguous { first: Channelf, second: Fds }
+detect game.bin auto channelf | lynx bll | lynx Header conflict
+detect game.bin auto channelf | a78 | a78 Header conflict
+detect game.bin auto channelf | cart-a52 | refused Ambiguous { first: Atari5200, second: Channelf }
+detect game.bin auto channelf | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Channelf }
+detect game.bin auto channelf | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto channelf | ngp | ngp Header
+detect game.bin auto channelf | ngpc | ngpc Header
+detect game.bin auto channelf | gamecom | gamecom Header conflict
+detect game.bin auto channelf | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto channelf | channelf | channelf Header
+detect game.bin channelf - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Explicit
+detect game.bin channelf - | md sms gg unif a78 ngp ngpc gamecom | channelf Explicit conflict
+detect game.bin channelf - | 32x | refused Ambiguous { first: S32x, second: Channelf }
+detect game.bin channelf - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin channelf - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin channelf - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin channelf - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin channelf - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin channelf - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin channelf - | channelf | channelf Explicit
+detect game.bin channelf channelf | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | channelf Explicit
+detect game.bin channelf channelf | md sms gg unif a78 ngp ngpc gamecom | channelf Explicit conflict
+detect game.bin channelf channelf | 32x | refused Ambiguous { first: S32x, second: Channelf }
+detect game.bin channelf channelf | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin channelf channelf | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin channelf channelf | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin channelf channelf | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin channelf channelf | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin channelf channelf | zip | refused Foreign(Archive("ZIP"))
+detect game.bin channelf channelf | channelf | channelf Explicit
+detect game.bin auto - | channelf | channelf Header

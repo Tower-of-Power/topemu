@@ -70,7 +70,7 @@ pub struct Duration {
 }
 
 /// The render that runs, if any.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct RenderControl {
     /// Clocks to each end.
     #[id(1)]
@@ -78,6 +78,22 @@ pub struct RenderControl {
     /// Bit `n` is set until end `n` has raised its interrupt.
     #[id(2)]
     pending: u32,
+}
+
+impl RenderControl {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            left: [0; 3],
+            pending: 0,
+        }
+    }
+}
+
+impl Default for RenderControl {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 impl RenderControl {

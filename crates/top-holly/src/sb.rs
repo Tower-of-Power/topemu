@@ -266,7 +266,7 @@ impl Level {
 }
 
 /// Interrupt status and mask registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Interrupts {
     #[id(1)]
     normal: u32,
@@ -282,6 +282,26 @@ pub struct Interrupts {
     mask_external: [u32; 3],
     #[id(6)]
     mask_error: [u32; 3],
+}
+
+impl Interrupts {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            normal: 0,
+            external: 0,
+            error: 0,
+            mask_normal: [0; 3],
+            mask_external: [0; 3],
+            mask_error: [0; 3],
+        }
+    }
+}
+
+impl Default for Interrupts {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 impl Interrupts {

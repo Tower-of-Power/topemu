@@ -279,8 +279,8 @@ pod_struct!(Dmac {
     2 => dmaor: u32,
     3 => modules: u32,
     4 => dreq: u32,
-    5 => first: u32,
-    6 => last_demand: u32,
+    5 => first: u32 => 0..4,
+    6 => last_demand: u32 => 0..5,
     7 => seen: u32,
 });
 

@@ -8,7 +8,7 @@
 use top_state::pod_struct;
 
 /// The error of one packet command.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sense {
     /// Sense key, 0..=15.
     pub key: u8,
@@ -16,6 +16,23 @@ pub struct Sense {
     pub code: u8,
     /// Additional sense code qualifier.
     pub qualifier: u8,
+}
+
+impl Sense {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            key: 0,
+            code: 0,
+            qualifier: 0,
+        }
+    }
+}
+
+impl Default for Sense {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 pod_struct!(Sense { 1 => key: u8 => 0..16, 2 => code: u8, 3 => qualifier: u8 });

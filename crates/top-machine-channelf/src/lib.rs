@@ -58,7 +58,7 @@ mod output;
 mod run;
 mod state;
 
-pub use firmware::{Chip, Firmware, FirmwareError};
+pub use firmware::{Chip, Firmware, FirmwareError, KNOWN, KnownImage};
 pub use machine::{LaunchError, Machine};
 pub use output::{FieldTarget, LINE_CODES, LINES};
 pub use run::{ChannelF, ChannelFExt, PowerOnError};
