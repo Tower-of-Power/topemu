@@ -15,9 +15,21 @@ pub(super) struct GunState {
     pulse: Option<GunInput>,
     remaining: u8,
     release: bool,
+    /// The pointer is a contact on a touch panel. Its press lasts as long as a
+    /// shot, but the position follows the stroke.
+    contact: bool,
+    /// Where the contact last was.
+    touch: GunInput,
 }
 
 impl GunState {
+    pub(super) fn set_contact(&mut self, contact: bool) {
+        if self.contact != contact {
+            self.publish(None);
+            self.contact = contact;
+        }
+    }
+
     pub(super) fn publish(&mut self, input: Option<GunInput>) {
         let Some(input) = input else {
             // Focus/menu/device changes cancel a pending shot and release
@@ -36,6 +48,9 @@ impl GunState {
             } else {
                 self.pending = Some(input);
             }
+        }
+        if input.buttons != 0 && !input.offscreen {
+            self.touch = input;
         }
         self.latest = Some(input);
         self.release = false;
@@ -70,9 +85,10 @@ impl GunState {
         if self.remaining != 0 {
             self.remaining -= 1;
             if let Some(press) = self.pulse {
-                sample.x = press.x;
-                sample.y = press.y;
-                sample.offscreen = press.offscreen;
+                let place = if self.contact { self.touch } else { press };
+                sample.x = place.x;
+                sample.y = place.y;
+                sample.offscreen = place.offscreen;
                 sample.buttons |= press.buttons;
             }
         }
@@ -189,6 +205,59 @@ mod tests {
             gun.publish(Some(shot(0)));
             assert_eq!(gun.sample(), Some(shot(0)));
         }
+    }
+
+    fn contact() -> GunState {
+        let mut gun = GunState::default();
+        gun.set_contact(true);
+        gun
+    }
+
+    fn touch(x: u16) -> GunInput {
+        GunInput { x, ..shot(1) }
+    }
+
+    /// The hover after the tap does not draw a stroke.
+    #[test]
+    fn a_short_contact_lasts_where_it_was() {
+        let mut gun = contact();
+        gun.publish(Some(touch(40)));
+        gun.publish(Some(GunInput::default()));
+        for _ in 0..PRESS_FIELDS {
+            assert_eq!(gun.sample(), Some(touch(40)));
+        }
+        assert_eq!(gun.sample(), Some(GunInput::default()));
+    }
+
+    #[test]
+    fn a_stroke_moves_while_the_contact_is_held() {
+        let mut gun = contact();
+        for x in 40..50 {
+            gun.publish(Some(touch(x)));
+            assert_eq!(gun.sample(), Some(touch(x)));
+        }
+        gun.publish(Some(GunInput::default()));
+        assert_eq!(gun.sample(), Some(GunInput::default()));
+        // Leaving the panel at once still shows the contact at the edge.
+        gun.publish(Some(touch(198)));
+        assert_eq!(gun.sample(), Some(touch(198)));
+        gun.publish(Some(touch(199)));
+        gun.publish(Some(GunInput::default()));
+        assert_eq!(gun.sample(), Some(touch(199)));
+        assert_eq!(gun.sample(), Some(touch(199)));
+        assert_eq!(gun.sample(), Some(GunInput::default()));
+    }
+
+    #[test]
+    fn a_gun_keeps_the_aim_of_its_shot() {
+        let mut gun = contact();
+        gun.publish(Some(touch(40)));
+        gun.set_contact(false);
+        assert_eq!(gun.sample(), Some(GunInput::default()));
+        gun.publish(Some(touch(41)));
+        assert_eq!(gun.sample(), Some(touch(41)));
+        gun.publish(Some(touch(42)));
+        assert_eq!(gun.sample(), Some(touch(41)));
     }
 
     #[test]

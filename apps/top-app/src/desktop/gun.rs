@@ -141,6 +141,8 @@ fn tdo_pointer_event(
 
 #[cfg(test)]
 mod corpus;
+#[cfg(test)]
+mod stylus_tests;
 
 use top_gfx::Rect;
 use top_host_api::{GunGeometry, GunInput};
@@ -218,7 +220,9 @@ impl Presentation {
             sports_pad,
             device: game.and_then(|game| {
                 let status = game.core.runtime.status();
-                if game.family == top_content::Family::MasterSystem {
+                if status.contact_pointer {
+                    Some("stylus".into())
+                } else if game.family == top_content::Family::MasterSystem {
                     let devices = [status.port_one_device, status.port_two_device];
                     if devices.contains(&Some(top_session::SMS_PHASER)) {
                         Some("phaser".into())
@@ -323,7 +327,7 @@ impl Presentation {
             })
             .filter(|point| image.is_some_and(|image| contains(image, *point)));
         if self.show_marker
-            && self.device.as_deref() != Some("sports-pad")
+            && self.device.as_deref().is_some_and(aims)
             && (buttons & !previous & trigger != 0 || start)
         {
             self.marker = aim.zip(image).map(|(aim, image)| {
@@ -352,9 +356,10 @@ impl Presentation {
             (self.sports_pad && aim.is_some() && !self.picking)
                 .then(|| trackball(ui, image, self.presses.mouse_buttons)),
         );
+        input.set_contact_pointer(self.device.as_deref() == Some("stylus"));
         input.set_gun(aim);
         self.crosshair = position
-            .filter(|_| self.show_crosshair && self.device.as_deref() != Some("sports-pad"))
+            .filter(|_| self.show_crosshair && self.device.as_deref().is_some_and(aims))
             .zip(image);
     }
 }
@@ -389,7 +394,11 @@ fn trackball(ui: &Ui, image: Option<Rect>, buttons: u8) -> top_host_api::Trackba
 }
 
 /// The UI pump publishes a complete sample; the runtime latches it with pads.
-#[allow(clippy::cast_precision_loss, clippy::too_many_arguments)] // SDL/egui's physical pixel boundary.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)] // SDL/egui's physical pixel boundary.
 pub(super) fn sample(
     ui: &Ui,
     device: Option<&str>,
@@ -407,6 +416,7 @@ pub(super) fn sample(
     };
     let mut aim = GunInput::default();
     let mut position = None;
+    let mut covered = false;
     let (tapped, tap_position) =
         pointer_presses(ui, picture.map(|p| p.0), area, enabled, state, picking);
     if !enabled {
@@ -417,6 +427,7 @@ pub(super) fn sample(
         let ppp = ui.ctx().pixels_per_point();
         let physical = [(point.x * ppp).round(), (point.y * ppp).round()];
         let blocked = top_ui::game_pointer_blocked(ui, [point.x, point.y]);
+        covered = blocked;
         if area.is_some_and(|area| contains(area, physical)) && !blocked {
             ui.ctx().set_cursor_icon(CursorIcon::Default);
         }
@@ -427,7 +438,7 @@ pub(super) fn sample(
             && physical[1] < image.y.saturating_add(image.height) as f32
         {
             position = Some(physical);
-            if !blocked && !picking && device != "sports-pad" {
+            if !blocked && !picking && aims(device) {
                 ui.ctx().set_cursor_icon(CursorIcon::None);
             }
         }
@@ -445,6 +456,13 @@ pub(super) fn sample(
         tapped[index] || state.owners[index] && active[index]
     });
     state.mouse_buttons = u8::from(active[0]) | u8::from(active[1]) << 1;
+    if device == "stylus" {
+        state.last_aim = [None; 3];
+        state.free = None;
+        let down = active[0] && ui.input(|input| input.pointer.primary_down());
+        let point = (down && !covered && !picking).then_some(aim);
+        return (Some(stylus(point, tap_position[0].zip(picture))), None);
+    }
     for (index, tap) in tap_position.into_iter().enumerate() {
         if tapped[index] {
             state.last_aim[index] = tap.zip(picture).and_then(|(point, (image, geometry))| {
@@ -494,6 +512,26 @@ pub(super) fn sample(
     }
     state.free = picture.filter(|_| aim.buttons == 0 && owner.is_none() && device != "sports-pad");
     (Some(aim), position)
+}
+
+/// Whether the pointer aims at the picture, with a crosshair in its place.
+fn aims(device: &str) -> bool {
+    !matches!(device, "sports-pad" | "stylus")
+}
+
+/// The contact of a stylus: where the held pointer is, or where it went down
+/// if it is already up or gone. It lifts at the edge of the panel.
+fn stylus(point: Option<GunInput>, tap: Option<([f32; 2], (Rect, GunGeometry))>) -> GunInput {
+    let tap = tap
+        .map(|(point, (image, geometry))| top_gfx::gun_aim(point.map(f64::from), image, geometry));
+    [point, tap]
+        .into_iter()
+        .flatten()
+        .find(|contact| !contact.offscreen)
+        .map_or_else(GunInput::default, |contact| GunInput {
+            buttons: 1,
+            ..contact
+        })
 }
 
 /// Capture owned press edges before egui folds the pump down to held state.

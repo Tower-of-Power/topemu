@@ -250,6 +250,10 @@ pub enum EventError {
 }
 
 /// One complete light-gun sample; offscreen samples cannot stimulate the beam.
+///
+/// A contact pointer (a touch panel and its stylus) uses the same sample, with
+/// the coordinates in the panel's own pixels. Button bit 0 is the contact, and
+/// a lifted pointer is offscreen with no button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GunInput {
     pub x: u16,
@@ -354,6 +358,9 @@ pub enum HostEventKind {
     },
     /// Absolute active-beam coordinates. Button bits are the attached gun's
     /// wire order (Menacer Start/C/A/B, Justifier Start/trigger).
+    ///
+    /// Also carries a contact pointer (a touch panel), in the device's own
+    /// pixels: see [`GunInput`].
     Gun {
         port: u32,
         secondary: bool,
