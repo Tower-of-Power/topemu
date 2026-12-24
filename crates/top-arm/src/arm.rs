@@ -5,7 +5,7 @@
 use crate::alu::{add_with_carry, asr, lsl, lsr, multiply_cycles, ror, rrx};
 use crate::bus::{Bus, Kind, Size};
 use crate::coprocessor::CoprocessorCall;
-use crate::cpu::{ArmCore, BIT_T, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
+use crate::cpu::{ArmCore, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
 use crate::level::Level;
 
 /// Addressing mode and flags of a block transfer.
@@ -411,12 +411,7 @@ impl<L: Level> ArmCore<L> {
         }
         let target = self.state.r[(op & 0xF) as usize];
         self.advance(bus, Kind::S);
-        if target & 1 != 0 {
-            self.state.cpsr |= BIT_T;
-        } else {
-            self.state.cpsr &= !BIT_T;
-        }
-        self.branch(bus, target & !1);
+        self.branch_exchange(bus, target);
     }
 
     fn arm_branch<B: Bus>(&mut self, bus: &mut B, op: u32) {

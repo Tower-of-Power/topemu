@@ -4,7 +4,7 @@
 use crate::alu::{add_with_carry, multiply_cycles};
 use crate::arm::{Block, shift_imm, shift_reg};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{ArmCore, BIT_T, FLAG_C, FLAG_V};
+use crate::cpu::{ArmCore, FLAG_C, FLAG_V};
 use crate::level::Level;
 
 /// Register-only Thumb ALU operation. Each operation writes N/Z.
@@ -299,14 +299,7 @@ impl<L: Level> ArmCore<L> {
                 self.add_flags(a, !b, true);
             }
             2 => self.write_hi(bus, rd, b),
-            _ => {
-                if b & 1 != 0 {
-                    self.state.cpsr |= BIT_T;
-                } else {
-                    self.state.cpsr &= !BIT_T;
-                }
-                self.branch(bus, b);
-            }
+            _ => self.branch_exchange(bus, b),
         }
     }
 
