@@ -6,13 +6,82 @@ firmware n64-pif-mpal 1984
 mark n64 32768 0:80371240
 mark n64-pairs 32768 0:37804012
 mark n64-words 32768 0:40123780
-detect game.z64 auto - | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.z64 auto n64 | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.z64 n64 - | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.z64 n64 n64 | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.bin auto n64 | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.bin n64 - | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.bin n64 n64 | 32x cart-a52 a78 cart-a8 channelf coleco fds quick-disk gamecom gb gba gbc gg intv jag jag-program lynx bll md nes unif ngp ngpc tmr varied small plain vectors zip sms n64 n64-pairs n64-words | ?
-detect game.v64 auto - | plain n64 n64-pairs n64-words | ?
-detect game.n64 auto - | plain n64 n64-pairs n64-words | ?
-detect game.bin auto - | n64 n64-pairs n64-words | ?
+detect game.z64 auto - | 32x | 32x Header
+detect game.z64 auto - | cart-a52 cart-a8 channelf coleco gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms | n64 Extension
+detect game.z64 auto - | a78 | a78 Header conflict
+detect game.z64 auto - | fds quick-disk | fds Header conflict
+detect game.z64 auto - | gamecom | gamecom Header conflict
+detect game.z64 auto - | gb | gb Header conflict
+detect game.z64 auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.z64 auto - | gbc | gbc Header conflict
+detect game.z64 auto - | lynx bll | lynx Header conflict
+detect game.z64 auto - | nes | nes Header conflict
+detect game.z64 auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.z64 auto - | n64 n64-pairs n64-words | n64 Header
+detect game.z64 auto n64 | 32x | 32x Header
+detect game.z64 auto n64 | cart-a52 cart-a8 channelf coleco gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms | n64 Extension
+detect game.z64 auto n64 | a78 | a78 Header conflict
+detect game.z64 auto n64 | fds quick-disk | refused Ambiguous { first: N64, second: Fds }
+detect game.z64 auto n64 | gamecom | gamecom Header conflict
+detect game.z64 auto n64 | gb | refused Ambiguous { first: N64, second: GameBoy }
+detect game.z64 auto n64 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.z64 auto n64 | gbc | refused Ambiguous { first: N64, second: GameBoyColor }
+detect game.z64 auto n64 | lynx bll | lynx Header conflict
+detect game.z64 auto n64 | nes | refused Ambiguous { first: N64, second: Nes }
+detect game.z64 auto n64 | zip | refused Foreign(Archive("ZIP"))
+detect game.z64 auto n64 | n64 n64-pairs n64-words | n64 Header
+detect game.z64 n64 - | 32x | refused Ambiguous { first: S32x, second: N64 }
+detect game.z64 n64 - | cart-a52 cart-a8 channelf coleco gamecom gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms n64 n64-pairs n64-words | n64 Explicit
+detect game.z64 n64 - | a78 | n64 Explicit conflict
+detect game.z64 n64 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.z64 n64 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.z64 n64 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.z64 n64 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.z64 n64 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.z64 n64 - | zip | refused Foreign(Archive("ZIP"))
+detect game.z64 n64 n64 | 32x | refused Ambiguous { first: S32x, second: N64 }
+detect game.z64 n64 n64 | cart-a52 cart-a8 channelf coleco gamecom gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms n64 n64-pairs n64-words | n64 Explicit
+detect game.z64 n64 n64 | a78 | n64 Explicit conflict
+detect game.z64 n64 n64 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.z64 n64 n64 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.z64 n64 n64 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.z64 n64 n64 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.z64 n64 n64 | nes | refused Foreign(OtherSystem("NES"))
+detect game.z64 n64 n64 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto n64 | 32x | 32x Header
+detect game.bin auto n64 | cart-a52 | refused Ambiguous { first: Atari5200, second: N64 }
+detect game.bin auto n64 | a78 | a78 Header conflict
+detect game.bin auto n64 | cart-a8 | refused Ambiguous { first: Atari8Bit, second: N64 }
+detect game.bin auto n64 | channelf coleco gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms | n64 Declaration
+detect game.bin auto n64 | fds quick-disk | refused Ambiguous { first: N64, second: Fds }
+detect game.bin auto n64 | gamecom | gamecom Header conflict
+detect game.bin auto n64 | gb | refused Ambiguous { first: N64, second: GameBoy }
+detect game.bin auto n64 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto n64 | gbc | refused Ambiguous { first: N64, second: GameBoyColor }
+detect game.bin auto n64 | lynx bll | lynx Header conflict
+detect game.bin auto n64 | nes | refused Ambiguous { first: N64, second: Nes }
+detect game.bin auto n64 | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto n64 | n64 n64-pairs n64-words | n64 Header
+detect game.bin n64 - | 32x | refused Ambiguous { first: S32x, second: N64 }
+detect game.bin n64 - | cart-a52 cart-a8 channelf coleco gamecom gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms n64 n64-pairs n64-words | n64 Explicit
+detect game.bin n64 - | a78 | n64 Explicit conflict
+detect game.bin n64 - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin n64 - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin n64 - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin n64 - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin n64 - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin n64 - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin n64 n64 | 32x | refused Ambiguous { first: S32x, second: N64 }
+detect game.bin n64 n64 | cart-a52 cart-a8 channelf coleco gamecom gg intv jag jag-program md unif ngp ngpc tmr varied small plain vectors sms n64 n64-pairs n64-words | n64 Explicit
+detect game.bin n64 n64 | a78 | n64 Explicit conflict
+detect game.bin n64 n64 | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin n64 n64 | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin n64 n64 | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin n64 n64 | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin n64 n64 | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin n64 n64 | zip | refused Foreign(Archive("ZIP"))
+detect game.v64 auto - | plain | n64 Extension
+detect game.v64 auto - | n64 n64-pairs n64-words | n64 Header
+detect game.n64 auto - | plain | n64 Extension
+detect game.n64 auto - | n64 n64-pairs n64-words | n64 Header
+detect game.bin auto - | n64 n64-pairs n64-words | n64 Header
