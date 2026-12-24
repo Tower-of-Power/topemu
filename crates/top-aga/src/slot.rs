@@ -62,8 +62,9 @@
 //!    user count, \[9] `blitter.cpp:1755`, `custom.cpp:12797-12804`, \[11]
 //!    `agnus.v:426-430`. \[10] lets the
 //!    processor in after two, `Agnus.cpp:528-533`, `AgnusDma.cpp:50, 75`.)
-//! 4. The Blitter's last write, after its interrupt request is raised, does
-//!    not yield to the processor. (Consensus \[9]
+//! 4. The Blitter's last area write does not yield to the processor,
+//!    even when it is still pending after the interrupt request.
+//!    (Consensus \[9]
 //!    `custom.cpp:12959-12966`, \[11] `agnus.v:208`. \[9] places the cause in
 //!    the board logic of two AGA computers; that the CD32 board has it too is
 //!    assumed, `U-4901`.)
