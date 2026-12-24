@@ -190,6 +190,8 @@ struct Levels {
     triggers: Triggers,
     mouse: [i16; 2],
     gun: Option<GunInput>,
+    /// How often the pointer was sampled.
+    aims: usize,
 }
 
 #[derive(Clone, Default)]
@@ -207,7 +209,9 @@ impl InputProvider for Desk {
         self.0.lock().unwrap().triggers
     }
     fn gun(&mut self) -> Option<GunInput> {
-        self.0.lock().unwrap().gun
+        let mut levels = self.0.lock().unwrap();
+        levels.aims += 1;
+        levels.gun
     }
     fn mouse(&mut self) -> TrackballInput {
         TrackballInput {
@@ -911,4 +915,16 @@ fn the_page_names_the_pointer_and_can_clear_it() {
         edit::clear(&mut rows[row], edit::Way::High);
         assert_eq!(rows[row], []);
     }
+}
+
+#[test]
+fn a_probe_and_a_pointer_share_one_sample_of_the_host() {
+    let mut rig = Rig::new(&[(PORT, &PROBE), (DevicePath::port(1), &EVERY)]);
+    let shot = rig.aimed(0xff, false, 1);
+    assert_eq!((shot.axes[0], shot.actions), (65_535, 1));
+    assert_eq!(rig.desk.0.lock().unwrap().aims, 1);
+    let [(1, aim)] = rig.machine.guns[..] else {
+        panic!("one pointer event: {:?}", rig.machine.guns);
+    };
+    assert_eq!((aim.x, aim.y, aim.buttons), (1000, 60_000, 1));
 }

@@ -18,8 +18,9 @@
 //! 4. Speeds are per guest field. Fast forward does not change them.
 //! 5. A session with a declared device takes all its input here. Its pointer
 //!    goes out in every field as a `Gun` event, for each port that declares
-//!    one and for port 0 of a session with a contact pointer. Light sources
-//!    are not sampled yet.
+//!    one and for port 0 of a session with a contact pointer.
+//!    A device with a light probe gets the light at that pointer as a level of
+//!    its own sample ([`Input::observe_light`]).
 //! 6. The declared keys of a device are read in [`keys`], beside its controls.
 //! 7. The host can place a control that stays, or set a latching switch, from a
 //!    panel ([`Input::set_control`]). It acts with the next sample, and a source
@@ -43,7 +44,7 @@ use top_host_api::controls::{
     AXES, Axis, ControlKind, ControlSpec, DeviceControls, DeviceInput, Direction, Hint, Rest, Side,
 };
 use top_host_api::{
-    DeviceKeys, DevicePath, EventError, FrameRef, HostEvent, HostEventKind, PortSet, Time,
+    DeviceKeys, DevicePath, EventError, FrameRef, GunInput, HostEvent, HostEventKind, PortSet, Time,
 };
 
 use super::{
@@ -634,7 +635,7 @@ impl Reading {
 #[derive(Clone, Copy, Debug, Default)]
 struct Probe {
     light: u16,
-    pressed: bool,
+    aim: GunInput,
 }
 
 /// The host's controls in one field.
@@ -718,7 +719,7 @@ impl Host<'_> {
                 Reading::Pull((level * scale).clamp(-1.0, 1.0))
             }
             AxisSource::PointerPress => Reading::Held {
-                end: sign * f64::from(u8::from(self.probe.pressed)),
+                end: sign * f64::from(self.probe.aim.buttons & 1),
                 sensitivity,
             },
             AxisSource::Controls { low, high } => {
@@ -1017,7 +1018,8 @@ pub(super) struct State {
     devices: Vec<Device>,
     keys: keys::State,
     bindings: DeclaredBindings,
-    probe: Probe,
+    /// Set for one sample, when a device has a probe.
+    probe: Option<Probe>,
 }
 
 impl State {
@@ -1102,10 +1104,8 @@ impl Input {
             return;
         }
         let aim = self.provider.gun().unwrap_or_default();
-        self.declared.probe = Probe {
-            light: picture().map_or(0, |picture| top_gfx::light_at(picture, aim)),
-            pressed: aim.buttons & 1 != 0,
-        };
+        let light = picture().map_or(0, |picture| top_gfx::light_at(picture, aim));
+        self.declared.probe = Some(Probe { light, aim });
     }
 
     /// Put a control that stays at `value`, in the units of the machine, or set
@@ -1142,13 +1142,14 @@ impl Input {
             }
             apply_change(&mut self.pressed, change);
         });
+        let probe = self.declared.probe.take();
         let host = Host {
             pressed: &self.pressed,
             edges: &edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
             mouse: self.provider.mouse().delta,
-            probe: std::mem::take(&mut self.declared.probe),
+            probe: probe.unwrap_or_default(),
             calibrations: &self.declared.bindings.1,
         };
         let mut result = Ok(());
@@ -1191,7 +1192,11 @@ impl Input {
             ports.push(0);
         }
         if !ports.is_empty() {
-            let input = self.provider.gun().unwrap_or_default();
+            // The host counts its samples, so it gives one per field.
+            let input = probe.map_or_else(
+                || self.provider.gun().unwrap_or_default(),
+                |probe| probe.aim,
+            );
             for port in ports {
                 result = result.and(push(HostEvent {
                     at: Some(cut),
