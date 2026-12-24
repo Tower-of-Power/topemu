@@ -38,7 +38,7 @@ impl Default for StreamOptions {
     }
 }
 
-/// Open CUE/BIN/audio, cooked ISO, GDI or standalone CD CHD v5, streaming raw members.
+/// Open CUE/BIN/audio, cooked ISO, GDI, CDI or standalone CHD v5, streaming raw members.
 /// The identity pass runs on a worker; progress and cancellation callbacks run
 /// there too. Joining blocks the host, never advances emulated time.
 ///
@@ -100,6 +100,12 @@ pub fn probe_disc(
     use super::super::family;
 
     ensure_running(options)?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
+    {
+        return super::super::discjuggler::probe(path, options);
+    }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
@@ -227,6 +233,12 @@ fn stream_import(
     use crate::disc::stream::{Storage, StreamSource};
     use std::sync::Arc;
     ensure_running(options)?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
+    {
+        return super::super::discjuggler::open(path, options);
+    }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
