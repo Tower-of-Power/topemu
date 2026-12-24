@@ -26,7 +26,7 @@
 //!    dropped, a register read returns what the STIC drives (`top-stic`
 //!    note 10) and a graphics memory read the floating bus (U-4302).
 //! 4. **Requests.** The STIC raises the maskable interrupt at the start of
-//!    every frame and drops it when the processor takes the vector. A
+//!    every frame and drops it in the INTAK cycle of the interrupt entry (ADR-0050 §4). A
 //!    granted bus request stops the processor until the STIC ends it; the
 //!    board copies the background words out of system RAM when the STIC asks
 //!    for them (`top-stic` notes 1 and 4).

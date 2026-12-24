@@ -85,7 +85,10 @@
 //! 3. **Interruptibility** (official \[1], consensus \[3]). Interrupts and
 //!    bus requests are honoured only after an interruptible instruction.
 //!    `SDBD`, `EIS`, `DIS`, `TCI`, `CLRC`, `SETC`, every shift and every
-//!    `MVO` are not interruptible.
+//!    `MVO` are not interruptible. A bus request comes before an interrupt
+//!    (official \[1] §2.2 C.6). While the bus is released the processor
+//!    issues NACT, and after the request ends it stays idle for two more
+//!    cycles (official \[1] §2.3, U-4310).
 //! 4. **Flags** (official \[1]). `ADD`, `SUB`, `CMP`, `NEGR` and `ADCR` set
 //!    S, Z, O and C. Subtraction adds the one's complement plus one, so C is
 //!    set when no borrow occurs. `AND`, `XOR`, `MOVR`, `INCR`, `DECR` and
@@ -151,10 +154,12 @@ mod disasm;
 mod state;
 
 pub use bus::{Bus, Lines, Phase};
-pub use cpu::{Cpu, Event, Step};
+pub use cpu::{Cpu, Event};
 pub use decode::{Alu, DECLE_MASK, Mode, Op, ShiftKind, Unary, decode};
 pub use disasm::disassemble;
-pub use state::{FLAG_C, FLAG_O, FLAG_S, FLAG_Z, PC, Registers, SP, Snapshot};
+pub use state::{
+    Activity, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Micro, PC, Registers, SP, Snapshot,
+};
 
 #[cfg(test)]
 mod tests;
