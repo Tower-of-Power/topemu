@@ -13,7 +13,7 @@ use top_wswan::{
     video::{LINE_DOTS, VideoMode},
 };
 
-use crate::{Board, Machine, board::UNDOCUMENTED_OPEN_VALUE};
+use crate::{Board, Machine, board::OPEN_MEMORY_VALUE};
 
 const ROM_BYTES: usize = 0x2_0000;
 
@@ -116,7 +116,7 @@ fn runs_are_repeatable() {
 fn internal_ram_depends_on_the_mode() {
     let mut board = board(Model::Sphinx);
     board.write(0x0_4000, 0x55, 0);
-    assert_eq!(board.read(0x0_4000, 0), UNDOCUMENTED_OPEN_VALUE);
+    assert_eq!(board.read(0x0_4000, 0), OPEN_MEMORY_VALUE);
     board.port_out(0x60, 0x80, 0);
     assert_eq!(board.read(0x0_4000, 0), 0x00);
     board.write(0x0_4000, 0x55, 0);
@@ -178,6 +178,11 @@ fn unmapped_port_reads_open_bus() {
     let mut board = board(Model::Aswan);
     assert_eq!(board.port_in(0x0100, 0), 0x90);
     assert_eq!(board.port_in(0x00C4, 0), 0x90);
+    // The colour chips answer the same in mono mode and zero in colour mode.
+    let mut board = self::board(Model::Sphinx);
+    assert_eq!(board.port_in(0x0100, 0), 0x90);
+    board.port_out(0x60, 0x80, 0);
+    assert_eq!(board.port_in(0x0100, 0), 0x00);
 }
 
 /// The line counter runs from 0 to 158, and the compare port raises its

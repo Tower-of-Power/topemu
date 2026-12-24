@@ -3,11 +3,15 @@
 
 extern crate std;
 
+#[path = "model_tests.rs"]
+mod model;
+
 use std::{vec, vec::Vec};
 
 use crate::{
-    Bus, Chip, Cpu, Event, FORMS, Form, INTERRUPT_ENTRY_CLOCKS, Registers, Seg, Step,
-    regs::{AF, CF, DF, IF, OF, PF, SF, TF, ZF, gpr},
+    Bus, Chip, Cpu, Event, FORMS, Form, INTERRUPT_ENTRY_CLOCKS, INTERRUPT_SEQUENCE_CLOCKS,
+    Registers, SALC_CLOCKS, Seg, Step,
+    regs::{AF, CF, DF, IF, MD, OF, PF, SF, TF, ZF, gpr},
     table::{modrm_bytes, trailing_bytes},
 };
 
@@ -680,12 +684,12 @@ fn external_interrupt_entry() {
     cpu.regs.set_flag(IF | TF | CF, true);
     let flags = cpu.regs.flags;
     bus.vector = 0x46;
-    bus.set_vector(0x46, 0x7000, 0x0123);
+    bus.set_vector(0x46, 0x7000, 0x0122);
     let step = cpu.step(&mut bus, true);
     assert_eq!(step.event, Event::Interrupt(0x46));
     assert_eq!(step.clocks, INTERRUPT_ENTRY_CLOCKS);
     assert_eq!(bus.acknowledged, 1);
-    assert_eq!((cpu.regs.seg(Seg::Cs), cpu.regs.ip), (0x7000, 0x0123));
+    assert_eq!((cpu.regs.seg(Seg::Cs), cpu.regs.ip), (0x7000, 0x0122));
     assert_eq!(bus.word(stack(STACK_TOP - 2)), flags);
     assert_eq!(bus.word(stack(STACK_TOP - 4)), CODE_SEGMENT);
     assert_eq!(bus.word(stack(STACK_TOP - 6)), CODE_OFFSET);
@@ -716,6 +720,15 @@ fn interrupt_recognition_is_delayed() {
     cpu.regs.set_flag(IF, true);
     cpu.step(&mut bus, false);
     assert_eq!(cpu.step(&mut bus, true).event, Event::Interrupt(0x40));
+    // IRET that turns interrupts on, to a NOP.
+    let (mut cpu, mut bus) = machine(&[0xcf, 0x90]);
+    cpu.regs.gpr[gpr::SP] = STACK_TOP - 6;
+    bus.set_word(stack(STACK_TOP - 6), CODE_OFFSET + 1);
+    bus.set_word(stack(STACK_TOP - 4), CODE_SEGMENT);
+    bus.set_word(stack(STACK_TOP - 2), IF);
+    cpu.step(&mut bus, false);
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Executed);
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Interrupt(0x40));
     // MOV SS, AX; NOP.
     let (mut cpu, mut bus) = machine(&[0x8e, 0xd0, 0x90]);
     cpu.regs.set_flag(IF, true);
@@ -743,6 +756,38 @@ fn non_maskable_interrupt() {
     assert_eq!((cpu.regs.seg(Seg::Cs), cpu.regs.ip), (0x7000, 0x0040));
     assert_eq!(bus.acknowledged, 0);
     assert!(!cpu.nmi);
+}
+
+/// The non-maskable interrupt goes before the maskable one, and both before
+/// the next instruction and its single step.
+#[test]
+fn interrupt_priority() {
+    let (mut cpu, mut bus) = machine(&[0x40]);
+    for vector in [1, 2, 0x40] {
+        bus.set_vector(vector, CODE_SEGMENT, CODE_OFFSET);
+    }
+    cpu.regs.set_flag(IF | TF, true);
+    cpu.request_nmi();
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Interrupt(2));
+    // The entry cleared IF and TF; the handler turns them on again.
+    cpu.regs.set_flag(IF | TF, true);
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Interrupt(0x40));
+    cpu.regs.set_flag(IF | TF, true);
+    assert_eq!(cpu.regs.gpr[gpr::AX], 0);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Interrupt(1));
+    assert_eq!(cpu.regs.gpr[gpr::AX], 1);
+}
+
+/// A prefix and its instruction are one step, so no interrupt separates
+/// them, and an interrupt saves the address of the prefix.
+#[test]
+fn no_interrupt_after_a_prefix() {
+    let (mut cpu, mut bus) = machine(&[0x26, 0x40, 0x26, 0x40]);
+    cpu.regs.set_flag(IF, true);
+    cpu.step(&mut bus, false);
+    assert_eq!(cpu.regs.ip, CODE_OFFSET + 2);
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Interrupt(0x40));
+    assert_eq!(bus.word(stack(STACK_TOP - 6)), CODE_OFFSET + 2);
 }
 
 /// `INT n`, `INT3` and `INTO`, and `IRET` back.
@@ -807,6 +852,57 @@ fn single_step() {
     assert!(!cpu.regs.flag(TF));
 }
 
+/// The single-step interrupt looks at `TF` after the instruction, and waits
+/// one instruction when that instruction turned it on or loaded `SS` (quirk
+/// 3).
+#[test]
+fn single_step_starts_and_stops_with_the_flag() {
+    // POPF with the flag on the stack, then INC AX.
+    let popf = |cpu: &mut Cpu, bus: &mut TestBus, flags: u16| {
+        cpu.regs.gpr[gpr::SP] = STACK_TOP - 2;
+        bus.set_word(stack(STACK_TOP - 2), flags);
+    };
+    let (mut cpu, mut bus) = machine(&[0x9d, 0x40]);
+    popf(&mut cpu, &mut bus, TF);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Executed);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Interrupt(1));
+    // POPF that clears it is not followed by the interrupt.
+    let (mut cpu, mut bus) = machine(&[0x9d]);
+    cpu.regs.set_flag(TF, true);
+    popf(&mut cpu, &mut bus, 0);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Executed);
+    // MOV SS, AX; INC AX.
+    let (mut cpu, mut bus) = machine(&[0x8e, 0xd0, 0x40]);
+    cpu.regs.set_flag(TF, true);
+    cpu.regs.gpr[gpr::AX] = STACK_SEGMENT;
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Executed);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Interrupt(1));
+    // INT 0x21 clears the flag for its handler.
+    let (_, _, step) = run_with(&[0xcd, 0x21], |cpu, _| cpu.regs.set_flag(TF, true));
+    assert_eq!(step.event, Event::Executed);
+}
+
+/// With `IF` clear a pending request ends the halt and the program goes on
+/// (quirk 11).
+#[test]
+fn halt_ends_with_interrupts_off() {
+    let (mut cpu, mut bus) = machine(&[0xf4, 0x40]);
+    cpu.step(&mut bus, false);
+    assert_eq!(cpu.step(&mut bus, false).event, Event::Halted);
+    assert_eq!(cpu.step(&mut bus, true).event, Event::Executed);
+    assert!(!cpu.halted);
+    assert_eq!(cpu.regs.gpr[gpr::AX], 1);
+    assert_eq!(bus.acknowledged, 0);
+}
+
+/// An interrupt entry sets the mode flag after saving the flag word \[9].
+#[test]
+fn interrupt_entry_sets_the_mode_flag() {
+    let (cpu, bus, _) = run_with(&[0xcd, 0x21], |cpu, _| cpu.regs.set_flag(MD, false));
+    assert!(cpu.regs.flag(MD));
+    assert_eq!(bus.word(stack(STACK_TOP - 2)) & MD, 0);
+}
+
 /// `HLT` stops until an interrupt is accepted.
 #[test]
 fn halt_and_wake() {
@@ -831,13 +927,219 @@ fn undefined_opcodes_do_not_trap() {
         assert!(bus.writes.is_empty());
     }
     for opcode in 0xd8..=0xdf {
-        // A register form and a memory form with a 16-bit displacement.
-        let (cpu, _, step) = run(&[opcode, 0xc1]);
-        assert_eq!(step.event, Event::Executed);
+        // Two bytes, also when the second looks like a memory operand with a
+        // displacement.
+        for second in [0xc1, 0x86, 0x06] {
+            let (cpu, bus, step) = run(&[opcode, second, 0x34, 0x12]);
+            assert_eq!(step.event, Event::Executed);
+            assert_eq!(cpu.regs.ip, CODE_OFFSET + 2);
+            assert!(bus.writes.is_empty());
+        }
+    }
+}
+
+/// Undefined encodings of the groups (U-4361).
+#[test]
+fn undefined_group_encodings() {
+    // 0xF6 and 0xF7 with register field 1: nothing, and no immediate.
+    for opcode in [0xf6, 0xf7] {
+        let (cpu, _, _) = run_with(&[opcode, 0xcb], |cpu, _| cpu.regs.gpr[gpr::BX] = 0x1234);
         assert_eq!(cpu.regs.ip, CODE_OFFSET + 2);
-        let (cpu, bus, _) = run(&[opcode, 0x86, 0x34, 0x12]);
-        assert_eq!(cpu.regs.ip, CODE_OFFSET + 4);
+        assert_eq!(cpu.regs.gpr[gpr::BX], 0x1234);
+        assert_eq!(arithmetic(&cpu), 0);
+    }
+    // 0xFE with register field 6 pushes a word, as 0xFF does.
+    let (cpu, bus, _) = run_with(&[0xfe, 0xf3], |cpu, _| cpu.regs.gpr[gpr::BX] = 0x1234);
+    assert_eq!(cpu.regs.gpr[gpr::SP], STACK_TOP - 2);
+    assert_eq!(bus.word(stack(STACK_TOP - 2)), 0x1234);
+    // Register field 7: nothing.
+    for opcode in [0xfe, 0xff] {
+        let (cpu, bus, step) = run(&[opcode, 0xfb]);
+        assert_eq!(cpu.regs.ip, CODE_OFFSET + 2);
+        assert_eq!(step.clocks, 1);
         assert!(bus.writes.is_empty());
+    }
+    // Shift operation 6 answers zero and keeps the flags.
+    let (cpu, _, _) = run_with(&[0xd1, 0xf3], |cpu, _| {
+        cpu.regs.gpr[gpr::BX] = 0x8001;
+        cpu.regs.set_flag(OF | SF, true);
+    });
+    assert_eq!(cpu.regs.gpr[gpr::BX], 0);
+    assert_eq!(arithmetic(&cpu), OF | SF);
+}
+
+/// Instructions that need an address form one from another set of register
+/// pairs when the operand is a register (U-4361).
+#[test]
+fn address_operand_in_a_register() {
+    let values = [
+        0x0100, 0x0200, 0x0300, 0x0400, STACK_TOP, 0x0050, 0x0006, 0x0007,
+    ];
+    let [ax, cx, dx, bx, sp, bp, si, di] = values;
+    let sums = [
+        bx + ax,
+        bx + cx,
+        bp + dx,
+        bp + bx,
+        sp + si,
+        bp + di,
+        bp + si,
+        bx + di,
+    ];
+    for (rm, sum) in (0u8..).zip(sums) {
+        // LEA CX, register.
+        let (cpu, _, _) = run_with(&[0x8d, 0xc8 | rm], |cpu, _| cpu.regs.gpr = values);
+        assert_eq!(cpu.regs.gpr[gpr::CX], sum, "rm {rm}");
+        // LES CX, register: BP takes the stack segment, except with DI.
+        let address = if matches!(rm, 2 | 3 | 6) {
+            stack(sum)
+        } else {
+            data(sum)
+        };
+        let (cpu, _, _) = run_with(&[0xc4, 0xc8 | rm], |cpu, bus| {
+            cpu.regs.gpr = values;
+            bus.set_word(address, 0x1234);
+            bus.set_word(address + 2, 0x5678);
+        });
+        assert_eq!(cpu.regs.gpr[gpr::CX], 0x1234, "rm {rm}");
+        assert_eq!(cpu.regs.seg(Seg::Es), 0x5678, "rm {rm}");
+    }
+}
+
+// --- Undefined flags -----------------------------------------------------
+
+/// Multiply leaves only carry, overflow and zero to look at (U-4372).
+#[test]
+fn multiply_flags() {
+    let dirty = |cpu: &mut Cpu| cpu.regs.set_flag(ARITHMETIC, true);
+    // MUL BL, IMUL BL, IMUL BX, 3.
+    for (code, product_fits) in [
+        (&[0xf6, 0xe3][..], 2),
+        (&[0xf6, 0xeb], 2),
+        (&[0x6b, 0xdb, 3], 2),
+    ] {
+        let (cpu, _, _) = run_with(code, |cpu, _| {
+            dirty(cpu);
+            cpu.regs.set_reg8(0, 3);
+            cpu.regs.gpr[gpr::BX] = product_fits;
+        });
+        assert_eq!(arithmetic(&cpu), ZF, "{code:02x?}");
+    }
+    // IMUL sets the zero flag on ASWAN too.
+    let (mut cpu, mut bus) = machine_on(Chip::Aswan, &[0xf6, 0xeb]);
+    cpu.regs.gpr[gpr::AX] = 0x40;
+    cpu.regs.gpr[gpr::BX] = 0x40;
+    cpu.step(&mut bus, false);
+    assert_eq!(arithmetic(&cpu), ZF | CF | OF);
+}
+
+/// Flags of `DIV` and `IDIV` (U-4372).
+#[test]
+fn divide_flags() {
+    // MUL CL (spilling or not), then the division of `ax` by BL.
+    let divide = |code: u8, spill: bool, ax: u16, bl: u8| {
+        let (mut cpu, mut bus) = machine(&[0xf6, 0xe1, 0xf6, code]);
+        cpu.regs.set_reg8(0, 0x40);
+        cpu.regs.set_reg8(1, if spill { 0x40 } else { 1 });
+        cpu.step(&mut bus, false);
+        cpu.regs.gpr[gpr::AX] = ax;
+        cpu.regs.set_reg8(3, bl);
+        let step = cpu.step(&mut bus, false);
+        (arithmetic(&cpu), cpu.regs.gpr[gpr::AX], step.event)
+    };
+    let (div, idiv) = (0xf3, 0xfb);
+    let latch = CF | OF;
+    // DIV: zero tells an exact division with an odd quotient.
+    assert_eq!(divide(div, false, 15, 5), (ZF, 3, Event::Executed));
+    assert_eq!(divide(div, false, 20, 5), (0, 4, Event::Executed));
+    assert_eq!(divide(div, true, 16, 5), (latch, 0x0103, Event::Executed));
+    // An error keeps the zero flag, which the multiply had set.
+    assert_eq!(
+        divide(div, true, 1, 0),
+        (latch | ZF, 1, Event::Interrupt(0))
+    );
+    // IDIV describes its quotient.
+    assert_eq!(divide(idiv, true, 0xfffa, 2).0, SF);
+    assert_eq!(divide(idiv, true, 1, 2), (ZF | PF, 0x0100, Event::Executed));
+    // -128 is refused, -127 is not.
+    assert_eq!(divide(idiv, false, 0xff80, 1).2, Event::Interrupt(0));
+    assert_eq!(divide(idiv, false, 0xff81, 1).2, Event::Executed);
+    // The most negative dividend over zero raises nothing.
+    assert_eq!(
+        divide(idiv, true, 0x8000, 0),
+        (SF | PF, 0x0081, Event::Executed)
+    );
+    let word = |ax: u16, dx: u16, bx: u16| {
+        let (cpu, _, step) = run_with(&[0xf7, 0xfb], |cpu, _| {
+            cpu.regs.set_flag(ARITHMETIC, true);
+            cpu.regs.gpr[gpr::AX] = ax;
+            cpu.regs.gpr[gpr::DX] = dx;
+            cpu.regs.gpr[gpr::BX] = bx;
+        });
+        (
+            arithmetic(&cpu),
+            cpu.regs.gpr[gpr::AX],
+            cpu.regs.gpr[gpr::DX],
+            step.event,
+        )
+    };
+    assert_eq!(word(0, 0x8000, 0), (ZF, 0x8001, 0, Event::Executed));
+    assert_eq!(word(0, 0x8000, 0xffff).3, Event::Interrupt(0));
+    assert_eq!(word(9, 0, 3), (ZF, 3, 0, Event::Executed));
+    assert_eq!(
+        word(0xfff7, 0xffff, 2),
+        (0, 0xfffc, 0xffff, Event::Executed)
+    );
+}
+
+/// Flags of the adjustments (U-4372).
+#[test]
+fn adjustment_flags() {
+    let adjust = |code: &[u8], al: u8, flags: u16| {
+        let (cpu, _, _) = run_with(code, |cpu, _| {
+            cpu.regs.set_reg8(0, al);
+            cpu.regs.set_flag(flags, true);
+        });
+        (cpu.regs.reg8(0), arithmetic(&cpu))
+    };
+    for opcode in [0x37, 0x3f] {
+        assert_eq!(adjust(&[opcode], 0x05, OF), (0x05, PF | SF));
+        assert_eq!(adjust(&[opcode], 0x0a, OF).1, PF | ZF | AF | CF);
+    }
+    // DAA: 0x7F + 6 overflows; DAS: 0x80 - 6 does.
+    assert_eq!(adjust(&[0x27], 0x7f, 0), (0x85, OF | SF | AF));
+    assert_eq!(adjust(&[0x2f], 0x80, AF), (0x7a, OF | AF));
+    assert_eq!(adjust(&[0x27], 0x12, OF), (0x12, PF));
+    // AAM clears what it does not compute; AAM 0 compares AL with 0x40.
+    assert_eq!(adjust(&[0xd4, 10], 25, CF | OF | AF), (5, PF));
+    assert_eq!(adjust(&[0xd4, 0], 0x3f, SF | PF).1, ZF);
+    assert_eq!(adjust(&[0xd4, 0], 0x40, SF | PF | ZF).1, 0);
+}
+
+/// Shifts clear the auxiliary carry, and a count of zero still computes some
+/// flags (U-4372).
+#[test]
+fn shift_flags() {
+    let shift = |field: u8, count: u8, value: u16, flags: u16| {
+        let (cpu, _, _) = run_with(&[0xd3, 0xc3 | field << 3], |cpu, _| {
+            cpu.regs.set_reg8(1, count);
+            cpu.regs.gpr[gpr::BX] = value;
+            cpu.regs.set_flag(flags, true);
+        });
+        (cpu.regs.gpr[gpr::BX], arithmetic(&cpu))
+    };
+    assert_eq!(shift(4, 1, 0x0101, AF), (0x0202, 0));
+    assert_eq!(shift(0, 1, 0x0101, AF), (0x0202, AF));
+    // Count zero. ROL: overflow is the top bit against the carry.
+    assert_eq!(shift(0, 0, 0x8000, 0), (0x8000, OF));
+    assert_eq!(shift(0, 0, 0x8000, CF), (0x8000, CF));
+    // ROR: the two top bits.
+    assert_eq!(shift(1, 0, 0x4000, 0), (0x4000, OF));
+    assert_eq!(shift(1, 0, 0xc000, OF), (0xc000, 0));
+    // SHL, SHR and SAR describe the value and keep the carry.
+    for field in [4, 5, 7] {
+        assert_eq!(shift(field, 0, 0x8000, CF | AF).1 & !OF, CF | SF | PF);
+        assert_eq!(shift(field, 32, 0, 0), (0, ZF | PF));
     }
 }
 
@@ -873,6 +1175,43 @@ fn repeat_runs_one_element_per_step() {
         (cpu.regs.gpr[gpr::SI], cpu.regs.gpr[gpr::DI]),
         (0x0013, 0x0023)
     );
+}
+
+/// Clocks under a repeat prefix: five before the first element, more per
+/// element than the instruction alone, and the five again after an interrupt
+/// (quirk 7).
+#[test]
+fn repeat_clocks() {
+    for (opcode, element) in [
+        (0x6c, 6),
+        (0x6e, 6),
+        (0xa4, 7),
+        (0xa6, 10),
+        (0xaa, 6),
+        (0xac, 6),
+        (0xae, 9),
+    ] {
+        let (mut cpu, mut bus) = machine(&[0xf3, opcode]);
+        cpu.regs.gpr[gpr::CX] = 4;
+        assert_eq!(
+            cpu.step(&mut bus, false).clocks,
+            5 + element,
+            "{opcode:#04x}"
+        );
+        assert_eq!(cpu.step(&mut bus, false).clocks, element, "{opcode:#04x}");
+        cpu.regs.set_flag(IF, true);
+        cpu.step(&mut bus, true);
+        cpu.regs.set_seg(Seg::Cs, CODE_SEGMENT);
+        cpu.regs.ip = CODE_OFFSET;
+        assert_eq!(
+            cpu.step(&mut bus, false).clocks,
+            5 + element,
+            "{opcode:#04x}"
+        );
+        // A count of zero.
+        let (_, _, step) = run(&[0xf3, opcode]);
+        assert_eq!(step.clocks, 5, "{opcode:#04x}");
+    }
 }
 
 /// A repeat count of zero does nothing.
@@ -1183,8 +1522,8 @@ fn published_clock_table() {
         (&[0xcb], 8),
         (&[0xca, 2, 0], 9),
         (&[0xcf], 10),
-        (&[0xcc], 9),
-        (&[0xcd, 0x20], 10),
+        (&[0xcc], 9 + INTERRUPT_SEQUENCE_CLOCKS),
+        (&[0xcd, 0x20], 10 + INTERRUPT_SEQUENCE_CLOCKS),
         (&[0xce], 6),
         (&[0x62, 0x07], 13),
         // One-byte instructions.
@@ -1228,7 +1567,7 @@ fn published_clock_table() {
         assert!(counts.iter().all(|count| matches!(count, 1 | 4)));
     }
     // INTO with the overflow flag, and the taken forms of the loops.
-    assert_eq!(base_clocks(&[0xce], OF), 13);
+    assert_eq!(base_clocks(&[0xce], OF), 13 + INTERRUPT_SEQUENCE_CLOCKS);
     for (opcode, flags, clocks) in [(0xe0, 0, 6), (0xe1, ZF, 6), (0xe2, 0, 5)] {
         let step = run_with(&[opcode, 0], |cpu, _| {
             cpu.regs.gpr[gpr::CX] = 2;
@@ -1238,4 +1577,26 @@ fn published_clock_table() {
         assert_eq!(step.clocks, clocks, "{opcode:#04x}");
     }
     assert_eq!(run(&[0xe3, 0]).2.clocks, 4);
+}
+
+/// Counts \[4] leaves out, from \[9] (U-4360).
+#[test]
+fn unpublished_clocks() {
+    assert_eq!(run(&[0xd6]).2.clocks, SALC_CLOCKS);
+    // A divisor of zero ends the division early: DIV BL, DIV BX, IDIV BL,
+    // IDIV BX, AAM 0.
+    for (code, clocks) in [
+        ([0xf6, 0xf3], 12),
+        ([0xf7, 0xf3], 12),
+        ([0xf6, 0xfb], 15),
+        ([0xf7, 0xfb], 15),
+        ([0xd4, 0x00], 12),
+    ] {
+        let step = run(&code).2;
+        assert_eq!(step.event, Event::Interrupt(0), "{code:02x?}");
+        assert_eq!(step.clocks, clocks + INTERRUPT_ENTRY_CLOCKS, "{code:02x?}");
+    }
+    // A handler at an odd address costs one more clock, as any transfer.
+    let (_, _, step) = run_with(&[0xcd, 0x21], |_, bus| bus.set_vector(0x21, 0x7000, 1));
+    assert_eq!(step.clocks, 11 + INTERRUPT_SEQUENCE_CLOCKS);
 }

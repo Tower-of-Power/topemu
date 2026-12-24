@@ -18,10 +18,10 @@ use top_wswan::{
     video::{Registers, VideoMode},
 };
 
-/// Value read where nothing documented drives the bus: unmapped ports in
-/// colour mode, holes of the internal address space, an empty cartridge
-/// window. A stand-in, not a measurement (U-4376).
-pub const UNDOCUMENTED_OPEN_VALUE: u8 = 0x90;
+/// Value of a memory read with nothing behind it: holes of the internal
+/// address space, an empty cartridge window. `single-source (Mesen2)`
+/// (U-4376).
+pub const OPEN_MEMORY_VALUE: u8 = 0x90;
 
 /// Bytes of the sprite table: 128 entries of four bytes.
 pub const SPRITE_TABLE_BYTES: usize = 0x200;
@@ -217,9 +217,7 @@ impl Board {
     }
 
     fn open_port(&self) -> u8 {
-        self.model
-            .open_bus_port_value(self.colour_mode())
-            .unwrap_or(UNDOCUMENTED_OPEN_VALUE)
+        self.model.open_bus_port_value(self.colour_mode())
     }
 
     /// Events at the start of a line (quirk 1 of the crate header).
@@ -352,25 +350,25 @@ impl Bus for Board {
     fn read(&mut self, address: u32, _clock: u32) -> u8 {
         match self.region(address) {
             Region::InternalRam => self.ram[(address & 0xFFFF) as usize],
-            Region::InternalOpen => UNDOCUMENTED_OPEN_VALUE,
+            Region::InternalOpen => OPEN_MEMORY_VALUE,
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
                 self.banks
                     .ram_offset(self.save.len(), address)
-                    .map_or(UNDOCUMENTED_OPEN_VALUE, |offset| self.save[offset])
+                    .map_or(OPEN_MEMORY_VALUE, |offset| self.save[offset])
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                 self.wait += u32::from(self.system.rom_wait());
                 self.banks
                     .rom_offset(self.rom.len(), address)
-                    .map_or(UNDOCUMENTED_OPEN_VALUE, |offset| self.rom[offset])
+                    .map_or(OPEN_MEMORY_VALUE, |offset| self.rom[offset])
             }
             Region::BootRom => {
                 let offset = (address & map::ADDRESS_MASK) - self.model.boot_rom_base();
                 self.boot_rom
                     .as_deref()
                     .and_then(|image| image.get(offset as usize).copied())
-                    .unwrap_or(UNDOCUMENTED_OPEN_VALUE)
+                    .unwrap_or(OPEN_MEMORY_VALUE)
             }
         }
     }
