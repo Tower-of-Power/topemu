@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -26,14 +26,17 @@ use top_state::file::{DEFAULT_SEED, FillProfile};
 use crate::{
     Capture, FrameDigests, NativeSession, SessionSystem, Surface,
     a5200::rules::{Goal, PendingStep},
+    debug::a2600_collect::Collected,
     system::{SAMPLE_RATE, stopped},
 };
 
 mod cheats;
 mod chips;
 mod claims;
+mod collect;
 mod controls;
 mod debug;
+mod faults;
 mod input;
 mod memory;
 mod movie;
@@ -42,6 +45,7 @@ mod observe;
 mod palette;
 mod present;
 mod state;
+mod symbols;
 
 pub use claims::{A8Operation, A8Refusal, A8RefusalReason};
 pub use controls::{
@@ -61,6 +65,8 @@ pub const A8_CROP_KEY: &str = "a8.crop";
 pub const A8_ASPECT_KEY: &str = "a8.aspect";
 /// Run-ahead depth in fields: `0`, `1` or `2`. Live.
 pub const A8_RUN_AHEAD_KEY: &str = "a8.run_ahead";
+
+pub use top_probe::a8::Symbols as A8Symbols;
 
 pub type A8Session = NativeSession<A8>;
 
@@ -204,6 +210,9 @@ pub struct A8Staging {
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
+    collected: Collected,
+    symbols: A8Symbols,
+    symbol_diagnostics: Vec<String>,
     memory: mutation::Memory,
     /// The debugger's address spaces, fixed by the fitted ROMs.
     spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
@@ -266,6 +275,9 @@ impl SessionSystem for System<A8> {
             equality: self.slot(),
             inspect: None,
             debug_serial: 0,
+            collected: Collected::default(),
+            symbols: A8Symbols::default(),
+            symbol_diagnostics: Vec::new(),
             memory: mutation::Memory::default(),
             spaces: memory::spaces(self.machine()),
             partial: None,

@@ -114,6 +114,8 @@ For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-260
 For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
 For an Atari 5200 game, see the [Atari 5200 debugger guide](docs/debug-atari-5200.md).
 
+For an Atari XEGS game, see the [Atari XEGS debugger guide](docs/debug-atari-xegs.md).
+
 For an Atari Lynx game, see the [Atari Lynx debugger guide](docs/debug-atari-lynx.md).
 For an Atari 7800 game, see the [Atari 7800 debugger guide](docs/debug-atari-7800.md).
 
