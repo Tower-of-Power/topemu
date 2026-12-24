@@ -13,7 +13,11 @@ use top_odyssey::{
     timing::{LINE_TICKS, LOCKED_FIELD_TICKS, VerticalLock},
     video::Level,
 };
-use top_state::{StateHash, file::Directory};
+use top_state::{
+    StateHash,
+    file::{Compatibility, Directory},
+    xxh64,
+};
 use top_time::Time;
 
 use crate::{Config, Control, LaunchError, Odyssey, OdysseyExt, Player, PowerOnError};
@@ -195,11 +199,75 @@ fn the_rifle_acts_through_the_host() {
         ..config(Card::Card9)
     });
     run_to(&mut system, LINE_TICKS);
-    assert!(!system.odyssey_rifle_trigger(0).unwrap());
-    assert!(system.odyssey_rifle_trigger(u16::MAX).unwrap());
-    assert!(system.machine().board().crowbar.latched);
-    system.odyssey_rifle_pump().unwrap();
-    assert!(!system.machine().board().crowbar.latched);
+    let mut hold = |trigger, pump, light| {
+        let hit = system.odyssey_set_rifle(trigger, pump, light).unwrap();
+        (hit, system.machine().board().crowbar.latched)
+    };
+    // A shot in the dark, and light that comes while the trigger is held.
+    assert_eq!(hold(true, false, 0), (false, false));
+    assert_eq!(hold(true, false, u16::MAX), (false, false));
+    assert_eq!(hold(false, false, u16::MAX), (false, false));
+    // The grey background is not enough light; a white target is.
+    assert_eq!(hold(true, false, 0x4040), (false, false));
+    hold(false, false, 0);
+    assert_eq!(hold(true, false, u16::MAX), (true, true));
+    // One stroke of the pump brings the target back. A pump that is held
+    // back does not undo the next shot.
+    assert_eq!(hold(false, true, 0), (false, false));
+    assert_eq!(hold(true, true, u16::MAX), (true, true));
+    assert_eq!(hold(true, true, u16::MAX), (false, true));
+    hold(false, false, 0);
+    // Both in one sample: the stroke, then the shot.
+    assert_eq!(hold(true, true, u16::MAX), (true, true));
+
+    let mut without = power_on(config(Card::Card9));
+    run_to(&mut without, LINE_TICKS);
+    let before = hash(&mut without);
+    assert!(!without.odyssey_set_rifle(true, true, u16::MAX).unwrap());
+    assert_eq!(hash(&mut without), before);
+}
+
+/// A file from before the rifle had a trigger and a pump in the state.
+#[test]
+fn a_file_of_the_first_jack_version_loads_with_nobody_at_the_rifle() {
+    const CHUNK: &[u8] = b"ODRF";
+    // The trigger, the pump and the light: id, wire form, length and value.
+    const ADDED: usize = 3 * 7 + 1 + 1 + 2;
+    for rifle in [false, true] {
+        let config = Config {
+            rifle,
+            ..config(Card::Card9)
+        };
+        let mut system = power_on(config);
+        run_to(&mut system, 40 * LINE_TICKS);
+        let mut scratch = system.state_scratch();
+        let (length, entries) = system.odyssey_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; length];
+        let written = system.odyssey_save_file(&mut file, &mut scratch).unwrap();
+        file.truncate(written);
+
+        let at = file.windows(4).position(|tag| tag == CHUNK).unwrap();
+        let word =
+            |file: &[u8], at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+        assert_eq!(file[at + 9..at + 11], [0, 2]);
+        let end = at + 23 + word(&file, at + 19) as usize;
+        file.drain(end - ADDED..end);
+        let end = end - ADDED;
+        file[at + 9..at + 11].copy_from_slice(&1_u16.to_be_bytes());
+        file[at + 11..at + 19].copy_from_slice(&0x36a4_6dd5_bc3e_652d_u64.to_be_bytes());
+        let len = u32::try_from(end - at - 23).unwrap();
+        file[at + 19..at + 23].copy_from_slice(&len.to_be_bytes());
+        let sum = xxh64(0, &file[at..end]);
+        file[end..end + 8].copy_from_slice(&sum.to_be_bytes());
+
+        let mut other = power_on(config);
+        let mut scratch = other.state_scratch();
+        let report = other
+            .odyssey_load_file(&file, &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(report.compatibility, Compatibility::Migrated);
+        assert_eq!(hash(&mut other), hash(&mut system));
+    }
 }
 
 #[test]

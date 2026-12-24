@@ -34,7 +34,7 @@ pub const LINES_PER_COUNT: u8 = 3;
 pub const MAX_WAITING: i16 = 87;
 
 /// The mouse without its buttons.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mouse {
     /// Counts to send, horizontal and vertical.
     pub waiting: [i16; 2],
@@ -49,6 +49,21 @@ pod_struct!(Mouse {
     2 => phase: [u8; 2],
     3 => lines: u8 => 0..3,
 });
+
+impl Mouse {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        waiting: [0; 2],
+        phase: [0; 2],
+        lines: 0,
+    };
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Mouse {
     /// The hand moves the mouse by some counts, right and down positive.

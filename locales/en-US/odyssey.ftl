@@ -52,28 +52,80 @@ debug-odyssey-contact = { $first } touches { $second }
 debug-odyssey-no-contact = No shapes touch on this line
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-1 = Card 01: Table Tennis
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-1 =
+    Table Tennis: nothing else.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-2 = Card 02: Ski, Simon Says, Fun Zoo, Percepts
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-2 =
+    Ski: a screen sheet.
+    Simon Says: a screen sheet and 28 cards.
+    Fun Zoo: a screen sheet and 28 cards.
+    Percepts: a screen sheet and two decks of 15 cards.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-3 = Card 03: Tennis, Hockey, Football, Baseball, Soccer, Analogic, Brain Wave
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-3 =
+    Tennis, Hockey and Analogic: a screen sheet for each.
+    Football: a screen sheet, a field board, a scoreboard, tokens and play cards. Card 04 is for running plays.
+    Baseball: a screen sheet, a board, a scoreboard, 26 line-up cards, 10 Power cards, 10 Big Break cards, 12 runner tokens and dice.
+    Brain Wave: a screen sheet, a board, 96 tiles, two memory banks, markers and dice.
+    Soccer: a screen sheet. It also uses card 05.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-4 = Card 04: Cat and Mouse, Haunted House, Football, Invasion, Win
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-4 =
+    Cat and Mouse: a screen sheet.
+    Haunted House: a screen sheet, 30 clue cards and 13 secret message cards.
+    Football: used for running plays. The rest is under card 03.
+    Invasion: a screen sheet, a board, 40 loot cards, 300 army tokens, chips and dice. It also uses cards 05 and 06.
+    Win: a screen sheet, 45 cards, four slates and crayons.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-5 = Card 05: Submarine, Wipeout, Soccer, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-5 =
+    Submarine: a screen sheet.
+    Wipeout: a screen sheet, a board, 25 pit stop cards and four cars.
+    Soccer and Invasion change to this card during play. See cards 03 and 04.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-6 = Card 06: Roulette, States, Invasion
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-6 =
+    Roulette: a screen sheet, a betting board, chips and play money.
+    States: a screen sheet, 50 cards, a study map and an answer folder.
+    Invasion changes to this card during play. See card 04.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-7 = Card 07: Volleyball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-7 =
+    Volleyball: a screen sheet.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-8 = Card 08: Handball, Basketball
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-8 =
+    Handball: a screen sheet.
+    Basketball: a screen sheet and a scoreboard.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-9 = Card 09: Shootout, Dogfight, Prehistoric Safari
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-9 =
+    Shootout, Dogfight and Prehistoric Safari: the light rifle and a screen sheet for each.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-10 = Card 10: Shooting Gallery
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-10 =
+    Shooting Gallery: the light rifle and a screen sheet.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the card was planned and never sold. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-11 = Card 11: never sold
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-11 =
+    Planned for Basketball, which was sold with card 08 instead.
 # Context: Library, title of a Magnavox Odyssey game card (a small board, not a playing card); the games that use the card. Their names are printed on the boxes: keep them. Two digits, so that the list sorts. Room: ~60 characters, cut at the end if longer.
 game-odyssey-card-12 = Card 12: Interplanetary Voyage
+# Context: Library, details of a Magnavox Odyssey game card, under the heading In the box: what each game that uses the card had in its box. One line for each game. Keep the names of the games; a card is a small board with two digits in its title, and the paper cards are playing cards. The screen sheet is a plastic picture taped to the television. Room: a paragraph.
+game-odyssey-notes-12 =
+    Interplanetary Voyage: a screen sheet, a board, 40 mission cards, 72 knowledge cards, four spaceships and message chips.
 # Context: Magnavox Odyssey setting: which version of the console's circuit board is used. Room: ~28 characters.
 option-odyssey-run = Circuit board
     .help = The version of the console. It changes the speed and size of the ball, and starts with the next game.

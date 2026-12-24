@@ -156,7 +156,7 @@ pub trait ChipRam {
 }
 
 /// A result on its way to memory (quirk 3).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pending {
     /// Where the word goes.
     pub address: u32,
@@ -172,8 +172,23 @@ pod_struct!(Pending {
     3 => valid: bool,
 });
 
+impl Pending {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        address: 0,
+        data: 0,
+        valid: false,
+    };
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 /// Registers and progress of the Blitter.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Blitter {
     /// `BLTCON0`. Line mode changes the A shift.
     pub control0: u16,
@@ -242,6 +257,39 @@ pod_struct!(Blitter {
     20 => slot_control: u8 => 0..64,
     21 => vertical_size: u16 => 0..0x8000,
 });
+
+impl Blitter {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        control0: 0,
+        control1: 0,
+        first_mask: 0,
+        last_mask: 0,
+        pointer: [0; 4],
+        modulo: [0; 4],
+        data_a: 0,
+        data_b: 0,
+        data_c: 0,
+        previous_a: 0,
+        shifted_b: 0,
+        width: 0,
+        words: 0,
+        rows: 0,
+        carry: false,
+        zero: false,
+        dot: false,
+        pending: Pending::RESET,
+        slot_phase: 0,
+        slot_control: 0,
+        vertical_size: 0,
+    };
+}
+
+impl Default for Blitter {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 /// Index of source A in the pointer and modulo arrays.
 pub const A: usize = 0;

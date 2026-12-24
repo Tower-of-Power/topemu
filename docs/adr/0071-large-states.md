@@ -222,13 +222,27 @@ The CD-i is not in the list: its banks are 512 KiB each. Save memory, which is
 - **H7. Joining** two neighbouring records: pages in both are combined by
   exclusive-or, and the others are kept. The result goes from the newer end to
   the older end in one step.
+  - Every 16th cut also gets one joined record for the 16 cuts before it, and
+    every 128th one for the 128 cuts before it. Going back uses the longest that
+    does not lead too far, so the number of records does not grow with every cut
+    of the distance. The single records stay, so each cut can still be reached.
+  - The worker joins them in the job that packs the cut. When that job is lost,
+    going back uses the shorter records.
 - **H8. Packing** runs on the worker as today, and a late or lost result changes
-  only the size. The codec is `lz4_flex` (MIT, Rust), page by page. The present one
-  (`rewind::pack`) finds runs of one byte, and the difference of a picture with
-  16-bit pixels has few of them: on synthetic pictures `lz4_flex` leaves a fifth to
-  a twelfth of its size for a fifth to a ninth of its instructions (*measured*, B7).
-  When every word of a page changed at random, no codec saves anything, and the
-  page is stored raw. Real pictures can pack worse than B7: §5.5.
+  only the size, and how many records it takes to go back far (H7). The codec is `lz4_flex` (MIT, Rust), on the whole record at once.
+  The present one (`rewind::pack`) finds runs of one byte, and the difference of a
+  picture with 16-bit pixels has few of them: on synthetic pictures `lz4_flex`
+  leaves a fifth to a twelfth of its size for a fifth to a ninth of its
+  instructions (*measured*, B7). When every word of a page changed at random, no
+  codec saves anything, and a record that does not shrink stays raw.
+  - It packs the history in memory and nothing else. Its output is never written
+    to a file and enters no identity, so its format is not a contract. The
+    envelope of §8 stays deflate.
+  - Only the safe encoder and decoder are used. The unchecked ones need a measured
+    row that misses the budget without them.
+  - The pictures of B7 repeat inside a page, which favours it. The ratio is
+    measured again on the first real family of step 5, before the run-length codec
+    is deleted.
 - **H9. Trust.** Records never leave the process and are not validated like a
   file. A record that does not unpack ends the history. The mirror is dropped
   with it, and the running machine is untouched, because the load comes last.
@@ -550,7 +564,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror | `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
-| 9 | Coarser steps, anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
+| 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
@@ -636,6 +650,15 @@ What follows:
 - The file save of an almost empty block is the worst case of today: it reads 160
   MiB of zeros twice, byte by byte. Step 1 removes that.
 - The scan needs no summary.
+
+### 10.2 Step 4 on Neo Geo CD, 2026-12-24
+
+The bar was a capture at most 0.3 % of a field dearer than the old ring's, and no
+jump back more than 10 % dearer. Two rows of the program that writes many pages
+missed it and were accepted by the guardian: a capture costs 0.341 % more, and
+going back 200 cuts 14.9 % more. The table is in pull request #4092. The
+follow-up drops one copy of each changed page and joins records at closer
+distances; its bar is the original one.
 
 ## 11. What changes for families on main
 

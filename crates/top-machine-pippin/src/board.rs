@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The units behind the processor and the routing of each access.
 
+use top_disc::{DiscSet, LidAction, MediaFault};
 use top_pippin::{
     clock::ClockGenerator,
     dma::{Channel, Direction, Progress},
     interrupt::InterruptController,
     map::{DmaChannel, Interrupt, Region, Unit, VIDEO_INTERRUPT},
     memory::Memory,
-    video::{Unmodelled, VideoController},
+    video::{Pins, Unmodelled, VideoController},
 };
 use top_ppc::{Access, Bus, BusFault, Size};
 use top_scc8530::{CHANNEL_A, CHANNEL_B};
@@ -15,7 +16,7 @@ use top_scc8530::{CHANNEL_A, CHANNEL_B};
 use crate::{
     beam::Beam,
     desktop::Desktop,
-    disc::Disc,
+    disc::{Disc, TrayError},
     flash::Storage,
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
@@ -79,6 +80,9 @@ pub struct Board {
     pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
     pub(crate) refusal: Option<Refusal>,
+    /// The host could not read the disc. What the board did since then has no
+    /// meaning, and it stays until a state is loaded.
+    pub(crate) fault: Option<MediaFault>,
     /// Stores by a channel inside an access of the processor, which cannot
     /// see them until its part ends: address and bytes.
     pub(crate) stored: [Option<(u32, u32)>; 2],
@@ -151,7 +155,7 @@ fn lanes(offset: u32, size: Size, read: impl FnOnce(u32) -> Option<u32>) -> Opti
 }
 
 impl Board {
-    pub(crate) fn new(memory: Memory) -> Self {
+    pub(crate) fn new(memory: Memory, discs: DiscSet) -> Self {
         let mut board = Self {
             memory,
             interrupts: InterruptController::new(),
@@ -161,12 +165,13 @@ impl Board {
             beam: Beam::new(),
             picture: Picture::default(),
             desktop: Desktop::new(),
-            disc: Disc::new(),
+            disc: Disc::new(discs),
             sound: Sound::new(),
             flash: Storage::new(),
             serial: Serial::new(),
             now: 0,
             refusal: None,
+            fault: None,
             stored: [None; 2],
         };
         board.drive_disc_lines();
@@ -245,6 +250,9 @@ impl Board {
     pub(crate) fn run_devices(&mut self, now: u64) {
         while let Some(due) = self.disc.due(now) {
             self.run_disc(due);
+            if self.fault.is_some() {
+                return;
+            }
         }
         while let Some(due) = self.serial.due(now) {
             self.run_serial(due);
@@ -307,8 +315,17 @@ impl Board {
     /// Runs the SCSI controller and the drive to a tick with no change of
     /// theirs before it.
     fn run_disc(&mut self, now: u64) {
-        self.disc.run(now);
+        if let Err(fault) = self.disc.run(now) {
+            self.fault.get_or_insert(fault);
+        }
         self.drive_disc_lines();
+    }
+
+    /// The user at the tray ([`Disc::move_tray`]).
+    pub(crate) fn move_tray(&mut self, action: LidAction) -> Result<(), TrayError> {
+        let done = self.disc.move_tray(action);
+        self.drive_disc_lines();
+        done
     }
 
     fn drive_disc_lines(&mut self) {
@@ -444,7 +461,12 @@ impl Board {
                     self.interrupts.drive(SOURCES[number], true);
                 }
                 Progress::Transfer(direction) if number == DISC_CHANNEL => {
-                    moved = self.disc.transfer(self.now, direction, channel, &mut bus);
+                    match self.disc.transfer(self.now, direction, channel, &mut bus) {
+                        Ok(done) => moved = done,
+                        Err(fault) => {
+                            self.fault.get_or_insert(fault);
+                        }
+                    }
                 }
                 Progress::Transfer(Direction::ToDevice) if number == SOUND_OUT => {
                     self.sound.fill(channel, &mut bus);
@@ -527,8 +549,11 @@ impl Bus for Board {
             Reach::IoController => lanes(offset, size, |word| self.io_register(word)),
             Reach::Sound => lanes(offset, size, |word| self.sound.read(word)),
             Reach::Video => {
-                let blank = self.beam.in_vertical_blank();
-                self.video.read(offset, size, blank).map(u64::from)
+                let pins = Pins {
+                    blank: self.beam.in_vertical_blank(),
+                    tray_open: self.disc.tray().is_open(),
+                };
+                self.video.read(offset, size, pins).map(u64::from)
             }
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
