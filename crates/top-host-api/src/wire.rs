@@ -519,6 +519,7 @@ tagged!(DomainId {
     20 Psx;
     22 Saturn;
     23 Dc;
+    26 Pippin;
 });
 
 records! {

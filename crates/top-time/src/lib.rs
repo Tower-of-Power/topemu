@@ -102,6 +102,9 @@ pub enum DomainId {
     Saturn = 22,
     /// Sega Dreamcast grid (ADR-0060).
     Dc = 23,
+    // 24 and 25 belong to families that are not here yet.
+    /// Apple Pippin grid (ADR-0058): 9,702,000,000 Hz ticks.
+    Pippin = 26,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,6 +121,7 @@ mod nes;
 mod odyssey2;
 mod pce;
 mod pcfx;
+mod pippin;
 mod psx;
 mod saturn;
 mod snes;
@@ -129,6 +133,7 @@ pub use nes::{NesTimebase, NesTimingProfile};
 pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
+pub use pippin::PippinTimebase;
 pub use psx::{PsxTimebase, PsxTimingProfile};
 pub use saturn::{SaturnClock, SaturnStandard, SaturnTimebase};
 pub use snes::SnesTimebase;
@@ -162,6 +167,14 @@ impl Time {
     pub const fn dc(edge: u64) -> Self {
         Self {
             domain: DomainId::Dc,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn pippin(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Pippin,
             edge,
         }
     }
@@ -2116,6 +2129,7 @@ mod ngcd_tests {
             DomainId::Psx,
             DomainId::Saturn,
             DomainId::Dc,
+            DomainId::Pippin,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

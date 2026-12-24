@@ -559,11 +559,11 @@ fn unknown_kinds_and_classes_are_refused() {
     );
 }
 
-/// ADR-0052, ADR-0053, ADR-0056 and ADR-0060: appending a domain moves no earlier tag.
-/// Tag 21 is reserved (ADR-0054).
+/// ADR-0052, ADR-0053, ADR-0056, ADR-0058 and ADR-0060: appending a domain
+/// moves no earlier tag. Tags 21, 24 and 25 belong to families not yet here.
 #[test]
 fn domain_tags_are_the_enum_values() {
-    for tag in (0..=20u16).chain([22, 23]) {
+    for tag in (0..=20u16).chain([22, 23, 26]) {
         let mut wire = Vec::new();
         tag.put(&mut wire);
         let domain = DomainId::get(&mut wire.as_slice()).unwrap();
@@ -572,7 +572,7 @@ fn domain_tags_are_the_enum_values() {
         domain.put(&mut again);
         assert_eq!(again, wire);
     }
-    for tag in [21u16, 24, u16::MAX] {
+    for tag in [21u16, 24, 25, 27, u16::MAX] {
         let mut wire = Vec::new();
         tag.put(&mut wire);
         let refused = DomainId::get(&mut wire.as_slice());
