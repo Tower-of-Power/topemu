@@ -133,6 +133,13 @@
 //!     kind of disc when it is asked, and an open tray counts as no disc. A
 //!     read that is under way gets nothing until the tray is closed, and then
 //!     goes on at its position on the disc that is in it (`choice`, U-4685).
+//! 19. **Data in an audio track.** A CD-i Ready disc has its CD-i sectors in
+//!     the pause of the first audio track, from time 00:00:00 (`top-cdi`,
+//!     `sector`). An image holds them as audio: scrambled, and often with the
+//!     bytes of each word exchanged. A data command gets such a frame as from
+//!     a data track, if its sync pattern and its address show that it is one,
+//!     as in the reference \[1]. The CD-DA command gets every frame as
+//!     samples. The disc still counts as one with audio only.
 //!
 //! ## Known unknowns
 //!

@@ -607,3 +607,59 @@ fn a_read_goes_on_with_the_disc_that_is_put_in() {
     run_to(&mut player, to(5));
     assert_eq!(hash(&mut player), after);
 }
+
+#[test]
+fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
+    // Three frames as rippers leave them: plain, scrambled, and scrambled
+    // with the bytes of each word exchanged. Then one of samples.
+    let sectors: Box<[_]> = (0..8)
+        .map(|frame| {
+            let mut raw = data_sector(frame, 0x5a);
+            if frame % 4 != 0 {
+                mode2::scramble(&mut raw);
+            }
+            if frame % 4 == 2 {
+                raw.as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .for_each(|word| word.reverse());
+            }
+            if frame % 4 == 3 {
+                raw = core::array::from_fn(|n| if n % 2 == 0 { 0x34 } else { 0x12 });
+            }
+            CdSector {
+                raw,
+                subcode: [0; SYMBOLS],
+            }
+        })
+        .collect();
+    let track = CdTrack {
+        start: 0,
+        index_one: 6,
+        data: false,
+    };
+    let disc = pressed(&[track], sectors.clone());
+    let drive = Drive::new(set(&[&disc]));
+    assert_eq!(drive.status(), Disc::AudioOnly);
+    let read = |kind, frame| {
+        let loaded = drive.read(SectorRequest { kind, frame }).unwrap().unwrap();
+        *loaded.sector().raw
+    };
+    let samples = |frame: u32| {
+        let mut raw = sectors[frame as usize].raw;
+        raw.as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.reverse());
+        raw
+    };
+    for frame in 0..8 {
+        assert!(read(ReadKind::Cdda, frame) == samples(frame));
+        let expected = if frame % 4 == 3 {
+            samples(frame)
+        } else {
+            data_sector(frame, 0x5a)
+        };
+        assert!(read(ReadKind::Mode2, frame) == expected, "{frame}");
+    }
+}

@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 use top_cdi::slave::Disc;
 use top_cdic::{ReadKind, SECTOR_BYTES, Sector, SectorRequest};
 use top_disc::{
-    CdMedia, DiscSet, DiscType, Frame, MediaFault, SectorKind,
+    CdMedia, DiscSet, DiscType, Frame, MediaFault, SectorKind, mode2,
     subchannel::{SYMBOLS, SubQ},
 };
 use top_state::Pod;
@@ -122,10 +122,10 @@ impl Drive {
         }
         let mut frame = Frame::default();
         disc.read_normalized(request.frame, &mut frame)?;
-        if frame.kind == SectorKind::Audio {
-            for sample in frame.raw.as_chunks_mut::<2>().0 {
-                sample.reverse();
-            }
+        if frame.kind == SectorKind::Audio
+            && !(request.kind != ReadKind::Cdda && hidden_data(request.frame, &mut frame.raw))
+        {
+            swap(&mut frame.raw);
         }
         let packs = frame.subcode.iter().any(|symbol| symbol & PACK_BITS != 0);
         Ok(Some(Box::new(Loaded {
@@ -134,6 +134,34 @@ impl Drive {
             packs: packs.then_some(frame.subcode),
         })))
     }
+}
+
+fn swap(raw: &mut [u8; SECTOR_BYTES]) {
+    for sample in raw.as_chunks_mut::<2>().0 {
+        sample.reverse();
+    }
+}
+
+/// Finds a data sector in a frame of an audio track, as in the pause of a
+/// CD-i Ready disc, and brings it into the order that a data track has
+/// (note 19 of the crate header). Leaves any other frame alone.
+fn hidden_data(frame: u32, raw: &mut [u8; SECTOR_BYTES]) -> bool {
+    let mut sector = *raw;
+    if !sector.starts_with(&mode2::SYNC) {
+        swap(&mut sector);
+        if !sector.starts_with(&mode2::SYNC) {
+            return false;
+        }
+    }
+    let address = msf(frame);
+    if sector[12..15] != address {
+        mode2::scramble(&mut sector);
+        if sector[12..15] != address {
+            return false;
+        }
+    }
+    *raw = sector;
+    true
 }
 
 /// Two decimal digits of a number below 100.
