@@ -500,6 +500,54 @@ fn return_checks() {
 }
 
 #[test]
+fn a_return_that_faults_lets_the_next_nmi_in() {
+    let mut m = Machine::new(&[0x90], 0);
+    m.gate(2, 0x86);
+    m.gate(13, 0x86);
+    m.cpu.nmi();
+    m.enters(2);
+    // The handler finds a null selector in its frame.
+    m.cpu.nmi();
+    m.b.poke(STACK, 0x1000 - 4, 0, Width::Word);
+    m.b.r.seg[Seg::Cs as usize].big = false;
+    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
+    m.enters(13);
+    m.enters(2);
+}
+
+#[test]
+fn a_return_reaches_conforming_code_of_an_inner_level() {
+    let mut m = Machine::new(&[0xcf], 0);
+    m.b.segment(TARGET, 0x1000, 0x0fff, at(0, 0x9f));
+    m.b.segment(BACK_STACK, u32::from(STACK) << 4, 0xffff, at(3, 0x93));
+    let frame = [
+        HANDLER,
+        (TARGET | 3).into(),
+        2,
+        0x800,
+        (BACK_STACK | 3).into(),
+    ];
+    for (value, offset) in frame.into_iter().zip((0x1000..).step_by(2)) {
+        m.b.poke(STACK, offset, value, Width::Word);
+    }
+    assert_eq!(m.step(), Event::Instruction);
+    assert_eq!((m.b.r.cpl(), m.b.r.eip), (3, HANDLER));
+}
+
+#[test]
+fn a_frame_wraps_between_slots() {
+    let mut m = Machine::new(&[0xcd, LINE], 0);
+    m.gate(LINE, 0x86);
+    m.b.r.gpr[gpr::ESP] = 2;
+    m.enters(LINE);
+    assert_eq!(m.b.r.gpr[gpr::ESP], 0xfffc);
+    assert_eq!(m.b.peek(STACK, 0xfffc, Width::Word), START + 2);
+    m.b.poke(0, 0x1000 + HANDLER, 0xcf, Width::Byte);
+    assert_eq!(m.step(), Event::Instruction);
+    assert_eq!((m.b.r.gpr[gpr::ESP], m.b.r.eip), (2, START + 2));
+}
+
+#[test]
 fn what_is_still_missing_changes_nothing() {
     let missing = |mut m: Machine| {
         let before = m.b.r;

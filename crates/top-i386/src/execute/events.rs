@@ -73,13 +73,13 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn interrupt_return(&mut self) -> Checked<()> {
+        self.effect = Effect::EndNmi;
         match self.registers.mode() {
             Mode::Real => self.real_return()?,
             // The return to another task is part of the task switch.
             Mode::Protected if !self.registers.flag(NT) => self.far_return(true)?,
             _ => return Err(Exit::Missing),
         }
-        self.effect = Effect::EndNmi;
         Ok(())
     }
 

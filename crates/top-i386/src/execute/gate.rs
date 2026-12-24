@@ -12,7 +12,8 @@
 //! 3. **Frame**: the old stack pointer if the level changes, then the flags,
 //!    the return address and the error code. The format of the gate gives the
 //!    width of each slot, that of the error code too \[1, figure 9-5]. The room
-//!    for all of it is checked before anything is written.
+//!    for all of it is checked before anything is written, slot by slot: with a
+//!    16-bit stack the frame wraps between slots (`inferred`, U-4731).
 //! 4. **Flags**: `TF` and `NT` become 0, and `IF` too behind an interrupt gate.
 //!    The image on the stack has `RF` set for a fault \[1, 12.3], which only a
 //!    32-bit frame can hold.

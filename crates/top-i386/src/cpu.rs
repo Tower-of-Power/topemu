@@ -23,10 +23,12 @@
 //!    sets a clear `IF`, maskable interrupts wait one more instruction. `STI`
 //!    with `IF` already set holds nothing (`inferred`).
 //! 5. **Non-maskable interrupt** \[2, pp. 18 and 44]: the input is an edge. From
-//!    its entry to the next complete `IRET` another edge waits, and only one is
+//!    its entry to the next `IRET` another edge waits, and only one is
 //!    remembered. \[2] says on p. 18 that maskable requests wait for the `IRET`
 //!    as well, but also that they are served if the handler has them enabled.
-//!    Here only `IF` holds them, as in \[1, 9.2.2].
+//!    Here only `IF` holds them, as in \[1, 9.2.2]. An `IRET` that faults also
+//!    lets the next edge in (`inferred`, U-4732: \[1, 9.2.1] asks only that it is
+//!    executed).
 //! 6. **Entry in real mode** \[1, 14.3 and `INT`]: push `FLAGS`, `CS` and `IP`
 //!    as words, clear `IF` and `TF`, and load `CS:IP` from the entry at
 //!    `IDTR.base + 4 * vector`. One doubleword read gets the entry before the
@@ -199,10 +201,13 @@ impl Cpu {
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
+                let in_nmi = self.in_nmi;
+                self.in_nmi &= effect != Effect::EndNmi;
                 let event = self.deliver(port, fault_call(fault, before.eip));
                 if event == Event::Missing {
                     // `POPA` changes registers before it faults.
                     self.registers = before;
+                    self.in_nmi = in_nmi;
                 }
                 return event;
             }

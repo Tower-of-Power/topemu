@@ -30,6 +30,10 @@
 //!    it later: only an expand-down stack can show the difference.
 //!    `IRET` has the flags after the selector and checks their slot with the
 //!    other two. The old level decides which of the flags it may change.
+//!    Conforming code of any level up to the new one can go on, as in the
+//!    listing of `RET`. That of `IRET` wants a `DPL` above `CPL` for an outer
+//!    level, with which conforming code of level 0 that was interrupted at level
+//!    3 could not go on (`inferred`, U-4732).
 //! 5. **Stack pointer**: a stack switch loads `SP` or `ESP` by the B bit of the
 //!    new stack segment; the upper half stays for `SP` (`inferred`, U-4731).
 //!    With a 16-bit stack a frame wraps between slots at 64 KiB, as single
@@ -309,17 +313,17 @@ impl<B: Bus> Execution<'_, '_, B> {
     pub(super) fn far_return(&mut self, interrupt: bool) -> Checked<()> {
         let size = self.operand();
         let release = self.instruction.immediate;
-        let (slot, pointer) = self.pop_slot(self.stack_pointer(), size)?;
-        let offset = self.load(slot, size);
-        let (slot, pointer) = self.pop_slot(pointer, size)?;
-        let selector = Selector(self.load(slot, size) as u16);
+        let (offset, pointer) = self.pop_slot(self.stack_pointer(), size)?;
+        let (selector, mut pointer) = self.pop_slot(pointer, size)?;
+        let mut flags = None;
+        if interrupt {
+            let (slot, after) = self.pop_slot(pointer, size)?;
+            (flags, pointer) = (Some(slot), after);
+        }
+        let offset = self.load(offset, size);
+        let selector = Selector(self.load(selector, size) as u16);
+        let flags = flags.map(|slot| self.load(slot, size));
         let old_level = self.registers.cpl();
-        let (flags, pointer) = if interrupt {
-            let (slot, pointer) = self.pop_slot(pointer, size)?;
-            (Some(self.load(slot, size)), pointer)
-        } else {
-            (None, pointer)
-        };
         if old_level == 0 && flags.is_some_and(|image| image & VM != 0) {
             return Err(Exit::Missing);
         }
