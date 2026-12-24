@@ -3,7 +3,7 @@
 //! (ADR-0069 §2).
 //!
 //! 1. The number counts whole seconds since 1970-01-01 00:00:00 on that wall.
-//!    It has no time zone. A machine never sees one.
+//!    It has no time zone, and no machine is told of a zone.
 //! 2. This is arithmetic. Nothing here reads a clock.
 //! 3. A chip's own calendar rules (two-digit years, its leap rule, its range,
 //!    a weekday that counts alone) stay in the chip.
@@ -198,6 +198,14 @@ mod tests {
     }
 
     #[test]
+    fn a_year_that_400_divides_keeps_its_leap_day() {
+        let leap = date(2400, 2, 29, 2, (0, 0, 0));
+        let at = CivilTime::from_civil(&leap).unwrap();
+        assert_eq!(at.seconds(), 13_574_563_200);
+        assert_eq!(at.civil(), leap);
+    }
+
+    #[test]
     fn dates_that_do_not_exist_have_no_time() {
         let midnight = (0, 0, 0);
         for wrong in [
@@ -208,6 +216,7 @@ mod tests {
             date(2000, 1, 0, 0, midnight),
             date(2001, 2, 29, 0, midnight),
             date(2100, 2, 29, 0, midnight),
+            date(2200, 2, 29, 0, midnight),
             date(2000, 4, 31, 0, midnight),
             date(2000, 1, 1, 0, (24, 0, 0)),
             date(2000, 1, 1, 0, (0, 60, 0)),

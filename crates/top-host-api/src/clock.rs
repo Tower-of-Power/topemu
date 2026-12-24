@@ -182,7 +182,8 @@ impl ClockBase {
 
     /// Sets the base again if the guest wrote the date, or if the machine went
     /// back to before the base. Call it at a cut after each run and after each
-    /// load of a state of this session. Returns whether the base moved.
+    /// load of a state of this session. A state of another session takes
+    /// [`Self::new`] instead. Returns whether the base moved.
     pub fn follow(&mut self, utc: u64, cut: Time, date_writes: u64) -> bool {
         let moved = date_writes != self.date_writes
             || cut.domain != self.cut.domain
@@ -389,5 +390,11 @@ mod tests {
         let mut base = ClockBase::new(NOW, at(10), 8);
         assert!(base.follow(NOW + 9, at(6), 8));
         assert_eq!(base, ClockBase::new(NOW + 9, at(6), 8));
+        // A cut of another clock domain cannot be compared.
+        let other = Time {
+            domain: crate::DomainId::Snes,
+            ..at(20)
+        };
+        assert!(base.follow(NOW + 30, other, 8));
     }
 }
