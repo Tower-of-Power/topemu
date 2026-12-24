@@ -344,13 +344,21 @@ fn size(value: u64) -> Result<usize, PatchError> {
     Ok(value)
 }
 
-/// Lengthen with zeros, up to the limit.
+/// Lengthen with zeros, up to the limit. A patch may do this for each of
+/// millions of records, so memory grows in steps: with an exact size each time,
+/// the copies of the output would take time quadratic in its size.
 pub(crate) fn grow(output: &mut Vec<u8>, len: usize) -> Result<(), PatchError> {
     size(len as u64)?;
     if len > output.len() {
-        output
-            .try_reserve_exact(len - output.len())
-            .map_err(|_| PatchError::AllocationFailed)?;
+        if len > output.capacity() {
+            let capacity = output
+                .capacity()
+                .saturating_mul(2)
+                .clamp(len, MAX_OUTPUT_BYTES);
+            output
+                .try_reserve_exact(capacity - output.len())
+                .map_err(|_| PatchError::AllocationFailed)?;
+        }
         output.resize(len, 0);
     }
     Ok(())
@@ -600,4 +608,37 @@ fn ups(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     }
     check_crc(&output, result_crc, HashSubject::Result)?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_OUTPUT_BYTES, PatchError, grow};
+
+    #[test]
+    fn many_small_steps_move_the_output_only_a_few_times() {
+        let mut output = Vec::new();
+        grow(&mut output, 1000).unwrap();
+        assert!(output.capacity() < 2000, "the first size is exact");
+        let mut moves = 0;
+        for len in 1001..100_000 {
+            let before = output.capacity();
+            grow(&mut output, len).unwrap();
+            assert_eq!(output.len(), len);
+            moves += usize::from(output.capacity() != before);
+        }
+        assert!(moves < 20, "{moves} moves");
+    }
+
+    #[test]
+    fn the_output_stops_at_the_limit() {
+        let mut output = Vec::new();
+        assert_eq!(
+            grow(&mut output, MAX_OUTPUT_BYTES + 1),
+            Err(PatchError::OutputTooLarge)
+        );
+        assert_eq!(output.capacity(), 0);
+        grow(&mut output, MAX_OUTPUT_BYTES - 1).unwrap();
+        grow(&mut output, MAX_OUTPUT_BYTES).unwrap();
+        assert!(output.capacity() < MAX_OUTPUT_BYTES + MAX_OUTPUT_BYTES / 2);
+    }
 }

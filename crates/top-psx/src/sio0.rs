@@ -91,9 +91,12 @@
 //!    the waiting byte.
 //! 3. **Reception.** A byte is stored while the select bit is set, or
 //!    once when control bit 2 is set.
-//! 4. **Receive queue.** Eight bytes. A byte that arrives when the queue
-//!    is full replaces the newest entry. The overrun flag does not exist
-//!    on this interface.
+//! 4. **Receive queue.** Eight bytes. A byte that arrives is stored in
+//!    every free entry, so reads past the last byte repeat it until the
+//!    eighth entry has moved out, and return zero after that. A byte that
+//!    arrives when the queue is full replaces the newest entry. The
+//!    overrun flag does not exist on this interface. A 16-bit read shows
+//!    two entries and removes one; a 32-bit read shows and removes four.
 //! 5. **Bit rate.** One bit takes the reload value times the factor, with
 //!    the lowest bit cleared and a minimum of one, in system clocks. The
 //!    usual reload value `0x0088` with factor 1 gives 136 clocks per bit.
@@ -107,9 +110,8 @@
 //! # Known unknowns
 //!
 //! - U-4550: acknowledge timing per device (research notes).
-//! - U-4551: which registers the reset bit clears, reads of an empty
-//!   queue, wide reads of the data register and the timer field of the
-//!   status.
+//! - U-4551: which registers the reset bit clears and the timer field of
+//!   the status.
 //!
 //! # References
 //!
@@ -222,17 +224,25 @@ impl ControllerPort {
         }
     }
 
-    /// A read of the data register: the oldest received byte. An empty
-    /// queue returns zero (`choice`, U-4551).
+    /// An 8-bit read of the data register: the oldest received byte
+    /// (note 4).
     pub fn read_data(&mut self) -> u8 {
-        let count = usize::from(self.receive_count).min(RECEIVE_SIZE);
-        if count == 0 {
-            return 0;
-        }
         let value = self.receive[0];
-        self.receive.copy_within(1..count, 0);
-        self.receive_count = (count - 1) as u8;
+        self.receive.copy_within(1.., 0);
+        self.receive[RECEIVE_SIZE - 1] = 0;
+        self.receive_count = self.receive_count.saturating_sub(1);
         value
+    }
+
+    /// A 16-bit read of the data register (note 4).
+    pub fn read_data_half(&mut self) -> u16 {
+        let next = self.receive[1];
+        u16::from_le_bytes([self.read_data(), next])
+    }
+
+    /// A 32-bit read of the data register (note 4).
+    pub fn read_data_word(&mut self) -> u32 {
+        u32::from_le_bytes([(); 4].map(|()| self.read_data()))
     }
 
     /// A write to the data register (notes 1 and 2).
@@ -377,13 +387,9 @@ impl ControllerPort {
 
     /// Stores a received byte (note 4).
     fn push(&mut self, value: u8) {
-        let count = usize::from(self.receive_count).min(RECEIVE_SIZE);
-        if count == RECEIVE_SIZE {
-            self.receive[RECEIVE_SIZE - 1] = value;
-        } else {
-            self.receive[count] = value;
-            self.receive_count = (count + 1) as u8;
-        }
+        let count = usize::from(self.receive_count).min(RECEIVE_SIZE - 1);
+        self.receive[count..].fill(value);
+        self.receive_count = (count + 1) as u8;
     }
 
     /// Sets the sticky request bit while an enabled condition holds

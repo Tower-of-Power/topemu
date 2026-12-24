@@ -280,7 +280,7 @@ impl Board {
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
             port::SYSTEM_CONTROL_2 if self.model.is_colour() => {
-                self.system2 = SystemControl2(value)
+                self.system2 = SystemControl2(value);
             }
             port::SYSTEM_CONTROL => self.system = self.system.written(value),
             port::TIMER_CONTROL => self.timer_control = Control(value),
@@ -292,7 +292,7 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
-            port::GDMA_CONTROL if self.model.is_colour() => {
+            port::GDMA_CONTROL if self.colour_mode() => {
                 self.ports[usize::from(index)] = value;
                 if GeneralControl(value).enable() {
                     self.general_dma();

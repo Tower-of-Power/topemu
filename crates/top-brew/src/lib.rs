@@ -15,6 +15,7 @@
 //! - [`object`]: the object model and the interface tables whose method order is sourced.
 //! - [`inventory`]: the list of interfaces the console supports.
 //! - [`event`]: application events and the default gamepad-to-key mapping, by name.
+//! - [`storage`]: where a title and its save data live, and the save-data rules.
 //! - [`state`]: the savestate scalars of the runtime (personality version, clock, timers).
 //!
 //! There is no runtime behaviour here: no loader, no event loop, no interface
@@ -67,3 +68,7 @@ pub mod limits;
 pub mod module;
 pub mod object;
 pub mod state;
+pub mod storage;
+
+#[cfg(test)]
+mod tests;

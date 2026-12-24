@@ -27,6 +27,9 @@ pub(crate) const PSW_SP: u8 = 0x07;
 const STACK_BASE: u8 = 8;
 /// First RAM location of register bank 1.
 const BANK1_BASE: u8 = 24;
+/// Prescaler value that `STRT T` sets: the next cycle makes it 0 without
+/// counting (note 8).
+pub(crate) const PRESCALER_START: u8 = 0xff;
 /// Bytes of RAM kept in the state, the largest of the supported parts.
 pub const RAM_MAX: usize = 128;
 
@@ -126,7 +129,8 @@ pub struct Registers {
     /// Timer/counter register.
     #[id(7)]
     pub timer: u8,
-    /// Timer-mode prescaler, 0 to 31.
+    /// Timer-mode prescaler, 0 to 31, or [`PRESCALER_START`] in the cycle
+    /// after `STRT T`.
     #[id(8)]
     pub prescaler: u8,
     #[id(9)]
@@ -175,6 +179,10 @@ pub struct Registers {
     /// Internal data memory. Parts with 64 bytes use the lower half.
     #[id(24)]
     pub ram: [u8; RAM_MAX],
+    /// The timer request was set before the last cycle of the previous
+    /// instruction (note 6).
+    #[id(25)]
+    pub timer_sampled: bool,
 }
 
 impl Registers {
@@ -208,6 +216,7 @@ impl Registers {
             opcode: 0,
             origin: VECTOR_RESET,
             ram: [0; RAM_MAX],
+            timer_sampled: false,
         }
     }
 
@@ -315,6 +324,7 @@ impl Mcs48 {
         s.bus_latch = 0xff;
         s.t0_clock = false;
         s.int_sampled = false;
+        s.timer_sampled = false;
         s.phase = Phase::Fetch;
         s.origin = VECTOR_RESET;
     }
@@ -343,6 +353,7 @@ impl Mcs48 {
     /// cycle of an interrupt entry.
     pub fn cycle<B: Bus>(&mut self, bus: &mut B) -> Step {
         let inputs = bus.inputs();
+        let timer_request = self.state.timer_request;
         self.tick_timer(inputs);
         match self.state.phase {
             Phase::Entry => {
@@ -361,6 +372,7 @@ impl Mcs48 {
                 if TABLE[usize::from(opcode)].cycles == 1 {
                     self.execute_single(opcode, bus);
                     self.state.int_sampled = inputs.int_low;
+                    self.state.timer_sampled = timer_request;
                     Step::Completed { address, opcode }
                 } else {
                     self.state.phase = Phase::Second;
@@ -372,6 +384,7 @@ impl Mcs48 {
                 self.execute_double(opcode, bus, inputs);
                 self.state.phase = Phase::Fetch;
                 self.state.int_sampled = inputs.int_low;
+                self.state.timer_sampled = timer_request;
                 Step::Completed {
                     address: self.state.origin,
                     opcode,
@@ -386,8 +399,12 @@ impl Mcs48 {
         let count = match s.timer_mode {
             TimerMode::Stopped => false,
             TimerMode::Timer => {
-                s.prescaler = (s.prescaler + 1) % TIMER_PRESCALE;
-                s.prescaler == 0
+                s.prescaler = s.prescaler.wrapping_add(1);
+                let count = s.prescaler == TIMER_PRESCALE;
+                if count {
+                    s.prescaler = 0;
+                }
+                count
             }
             TimerMode::Counter => s.t1_previous && !inputs.t1,
         };
@@ -411,7 +428,7 @@ impl Mcs48 {
             None
         } else if s.external_enabled && s.int_sampled {
             Some(VECTOR_EXTERNAL)
-        } else if s.timer_request {
+        } else if s.timer_request && s.timer_sampled {
             Some(VECTOR_TIMER)
         } else {
             None
@@ -487,7 +504,9 @@ impl Mcs48 {
         let base = STACK_BASE + 2 * sp;
         let low = self.ram(base);
         let high = self.ram(base + 1);
-        self.state.pc = u16::from_le_bytes([low, high & 0x0f]);
+        // Bit 11 stays 0 while an interrupt is in service (note 3).
+        let high_mask = if self.state.in_service { 0x07 } else { 0x0f };
+        self.state.pc = u16::from_le_bytes([low, high & high_mask]);
         let mut psw = (self.state.psw & !PSW_SP) | sp;
         if with_psw {
             psw = (psw & 0x0f) | (high & 0xf0);
@@ -533,7 +552,7 @@ impl Stateful for Mcs48 {
         if s.pc > 0x0fff
             || s.origin > 0x0fff
             || s.psw & PSW_ONE != 0
-            || s.prescaler >= TIMER_PRESCALE
+            || (s.prescaler >= TIMER_PRESCALE && s.prescaler != PRESCALER_START)
             || (s.timer_request && !s.timer_enabled)
             || second_of_single
             || ram_beyond_part

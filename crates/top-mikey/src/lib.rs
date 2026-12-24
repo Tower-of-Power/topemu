@@ -1002,7 +1002,7 @@
 //!    `libFelix/DisplayGenerator.cpp:1–152`, `libFelix/ComLynx.cpp:1–254`,
 //!    `libFelix/ParallelPort.cpp:1–84`, `libFelix/Core.cpp:173–800`.
 //! 4. `LLeny`, [Holani at `7871f5cc6a26`](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338)
-//!    (independent research-only comparison voice): `src/consts.rs:19–220`,
+//!    (independent comparison reference): `src/consts.rs:19–220`,
 //!    `src/bus.rs:1–126`, `src/lynx.rs:73–270`, `src/mikey/mod.rs:42–650`,
 //!    `src/mikey/registers.rs:8–355`, `src/mikey/display.rs:1–212`,
 //!    `src/mikey/timers/mod.rs:1–358`, `src/mikey/timers/timer.rs:1–291`,
@@ -1028,9 +1028,9 @@
 //! research author inspected Gearlynx (`29d44b80`), `lynx-tests` (`a920f011` /
 //! `b583dc43`), Felix (`f5a9cda3`), Holani (`7871f5cc`), MAME (`043dda96`),
 //! and period Epyx/Atari Lynx hardware documentation to write this
-//! specification in our own words. A separate clean-room Stage 2 agent will
-//! implement `top-mikey` solely from this header, the M-LYNX ADR, and tests,
-//! without opening any reference emulator source code or running the oracle.
+//! specification in our own words. Stage 2 implements `top-mikey` from this
+//! header, the M-LYNX ADR, and tests. Its author may read the references and
+//! run the oracle, and copies no reference emulator source code.
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md
 //! [clean-room]: ../../../docs/process/CLEAN-ROOM.md

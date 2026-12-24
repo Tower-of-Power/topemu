@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # CD-i ADPCM audio (levels A, B and C)
+//! # CD-ROM XA ADPCM audio (levels A, B and C)
 //!
 //! ## Used in
 //!
-//! Philips CD-i players, in the disc interface chip that decodes audio
-//! sectors. The same coding is used by CD-ROM XA. Not wired into a machine
-//! yet: this crate is outside the workspace until the family is integrated.
+//! Every system that plays CD-ROM XA audio sectors: CD-i players and the
+//! `PlayStation` among them. The crate has no knowledge of any of them: it
+//! takes one 128-byte sound group and returns samples. No machine uses it
+//! yet.
 //!
 //! ## Overview
 //!
@@ -60,33 +61,46 @@
 //! 3. **Limiting.** The output is 16-bit two's complement and is clipped on
 //!    overflow. Official \[1] IV.5.3.
 //! 4. **Arithmetic precision.** The coefficients are exact in 1/64 units
-//!    (60, 115, −52, 98, −55). How the hardware rounds the product, and
-//!    whether the fed-back value is the clipped one, is not stated
-//!    ([U-4644]). This crate floors the sum of the two products and feeds
-//!    back the clipped output.
+//!    (60, 115, −52, 98, −55). The specification does not say how the sum of
+//!    the two products is rounded or which value is fed back. This crate
+//!    adds one half before it drops the fraction and feeds back the clipped
+//!    output, as \[2] and \[3] do ([U-4644]). \[3] does not say how it rounds
+//!    a negative sum; this crate rounds halves upwards, as \[2] does.
 //! 5. **Channels.** In stereo the even sound units are left and the odd ones
 //!    right. In mono the units follow one another. Official \[1] IV.3.5,
 //!    IV.3.6.
-//! 6. **Parameter copies.** Each parameter is stored two or four times. What
-//!    a decoder does when the copies differ is not stated ([U-4644]); this
-//!    crate reads the first copy.
-//! 7. **Invalid parameters.** A filter above 3 or a range above the maximum
-//!    is not defined ([U-4644]). [`Parameter::from_byte`] returns `None` and
-//!    the caller decides.
+//! 6. **Parameter copies.** Each parameter is stored two or four times. This
+//!    crate reads the second copy, bytes 4–7 and 12–15, as both \[2] and \[3]
+//!    do. The specification does not say which one to use ([U-4644]).
+//! 7. **Parameters outside the specification.** Filter bits 7–6 are ignored.
+//!    Ranges 9–12 with 8-bit samples shift the low bits out. \[2] and \[3]
+//!    agree on both. They differ on ranges 13–15: \[2] treats them as 12 and
+//!    \[3] as 9. The caller chooses with [`ReservedRange`].
 //! 8. **Emphasis.** The flag is exposed; the de-emphasis filter belongs to
 //!    the audio output stage and is not modelled here.
 //!
 //! ## Known unknowns
 //!
-//! - [U-4644]: rounding, feedback value, differing copies, invalid
-//!   parameters.
+//! - [U-4644]: rounding, feedback value, differing copies and reserved
+//!   ranges, as measured on hardware.
 //!
 //! ## References
 //!
 //! - \[1] *CD-i Full Functional Specification* (Green Book), chapter IV.
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
+//! - \[2] MAME, `src/mame/philips/cdicdic.cpp:271-282` at commit
+//!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
+//!   taken.
+//! - \[3] psx-spx, *CDROM Format*, XA-ADPCM sections.
+//!   <https://psx-spx.consoledev.net/cdromformat/>
 //!
 //! [U-4644]: ../../../docs/unknowns/U-4644-cdi-adpcm-arithmetic.md
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+#[cfg(test)]
+mod tests;
 
 use top_state::pod_struct;
 
@@ -190,36 +204,46 @@ impl Coding {
     }
 }
 
+/// The range that values 13–15 act as (quirk 7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReservedRange {
+    Nine,
+    Twelve,
+}
+
 /// One sound parameter: filter and range of a sound unit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameter {
+    /// 0–3.
     pub filter: u8,
+    /// 0–12.
     pub range: u8,
 }
 
 impl Parameter {
-    /// Splits a parameter byte. `None` when the filter or the range is not
-    /// valid for `width` (quirk 7).
+    /// Splits a parameter byte. Every byte has a meaning (quirk 7).
     #[must_use]
-    pub const fn from_byte(byte: u8, width: Width) -> Option<Self> {
-        let filter = byte >> 4;
-        let range = byte & 0xf;
-        if filter > 3 || range > width.max_range() {
-            None
-        } else {
-            Some(Self { filter, range })
+    pub const fn from_byte(byte: u8, reserved: ReservedRange) -> Self {
+        let range = match (byte & 0xf, reserved) {
+            (13.., ReservedRange::Nine) => 9,
+            (13.., ReservedRange::Twelve) => 12,
+            (range, _) => range,
+        };
+        Self {
+            filter: (byte >> 4) & 3,
+            range,
         }
     }
 }
 
-/// Index of the first copy of the parameter byte of `unit` (quirk 6).
+/// Index of the parameter byte of `unit` that is read (quirk 6).
 #[must_use]
 pub const fn parameter_index(width: Width, unit: usize) -> usize {
     match width {
-        Width::Eight => unit % 4,
+        Width::Eight => 4 + unit % 4,
         Width::Four => {
             let unit = unit % 8;
-            if unit < 4 { unit } else { unit + 4 }
+            if unit < 4 { unit + 4 } else { unit + 8 }
         }
     }
 }
@@ -244,7 +268,7 @@ pub fn coded_sample(group: &[u8; GROUP_BYTES], width: Width, unit: usize, k: usi
 }
 
 /// The two previous output samples of one channel, newest first.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Predictor {
     previous: [i16; 2],
 }
@@ -253,14 +277,23 @@ pod_struct!(Predictor {
     1 => previous: [i16; 2],
 });
 
+impl Default for Predictor {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Predictor {
+    /// Silence before the first sample.
+    pub const RESET: Self = Self { previous: [0; 2] };
+
     /// Decodes one coded sample (quirks 1–4).
     pub fn step(&mut self, coded: i32, parameter: Parameter, width: Width) -> i16 {
-        let shift = u32::from(width.max_range().saturating_sub(parameter.range));
-        let scaled = coded << shift;
+        let scaled = (coded << width.max_range()) >> parameter.range.min(12);
         let (k0, k1) = FILTERS[usize::from(parameter.filter & 3)];
         let [newest, older] = self.previous;
-        let predicted = (k0 * i32::from(newest) + k1 * i32::from(older)).div_euclid(FILTER_SCALE);
+        let products = k0 * i32::from(newest) + k1 * i32::from(older);
+        let predicted = (products + FILTER_SCALE / 2).div_euclid(FILTER_SCALE);
         let limited = (scaled + predicted).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
         let output = i16::try_from(limited).unwrap_or_default();
         self.previous = [output, newest];
@@ -268,9 +301,7 @@ impl Predictor {
     }
 }
 
-/// Decodes the 28 samples of one sound unit of a sound group. `None` when
-/// the unit's parameter byte is invalid (quirk 7); the predictor is then
-/// left unchanged.
+/// Decodes the 28 samples of one sound unit of a sound group.
 ///
 /// The caller orders the units: in stereo even units are left and odd units
 /// right, each channel with its own predictor; in mono all units use one
@@ -279,12 +310,13 @@ pub fn decode_unit(
     group: &[u8; GROUP_BYTES],
     width: Width,
     unit: usize,
+    reserved: ReservedRange,
     predictor: &mut Predictor,
-) -> Option<[i16; SAMPLES_PER_UNIT]> {
-    let parameter = Parameter::from_byte(group[parameter_index(width, unit)], width)?;
+) -> [i16; SAMPLES_PER_UNIT] {
+    let parameter = Parameter::from_byte(group[parameter_index(width, unit)], reserved);
     let mut output = [0; SAMPLES_PER_UNIT];
     for (k, sample) in output.iter_mut().enumerate() {
         *sample = predictor.step(coded_sample(group, width, unit, k), parameter, width);
     }
-    Some(output)
+    output
 }

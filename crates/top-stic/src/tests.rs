@@ -111,7 +111,7 @@ fn frame_windows() {
 
 #[test]
 fn object_fields() {
-    let decoded = object::decode(0x0700 | 20, 0x0f80 | 30, 0x3800 | (9 << 3) | 5);
+    let decoded = object::decode(0x0714, 0x0f9e, 0x3800 | (9 << 3) | 5);
     assert_eq!(decoded.x, 20);
     assert!(decoded.interacts && decoded.visible && decoded.double_width);
     assert_eq!(decoded.y, 30);

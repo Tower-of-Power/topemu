@@ -163,7 +163,7 @@ access at an odd port is split in two with one extra clock. Unmapped ports read
 
 | Port | Bits |
 |---|---|
-| `0xA0` system control | 7 cartridge check passed (read); 3 ROM wait (+1 clock); 2 ROM bus width (1 = 16-bit); 1 colour model (read); 0 boot ROM lock-out (write once) |
+| `0xA0` system control | 7 cartridge check passed; 3 ROM wait (+1 clock); 2 ROM bus width (1 = 16-bit); 1 colour model; 0 boot ROM lock-out. The page gives no access type per bit: that 7 and 1 ignore writes and that 0 can only be set is `inferred` |
 | `0x60` system control 2 (colour) | 7 colour mode; 6 four bits per pixel; 5 packed tile format; 3 cartridge I/O wait; 1 save RAM wait; 0 cartridge clock speed (uncertain, U-4371) |
 | `0x62` system control 3 (colour) | 7 SwanCrystal (read); 0 power-off request |
 | `0xA3` system test | 3 serial test (192 000 baud); 1 vertical timer test; 0 horizontal timer test (U-4362) |

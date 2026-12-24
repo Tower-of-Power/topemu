@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Clock grid. One integer time unit in which every main clock of the board
+//! has a whole period, plus an exact divider for the few that do not.
+
+use top_state::Pod;
+
+/// Ticks per second of the grid. A 64-bit counter lasts about 17 years.
+pub const GRID_HZ: u64 = 34_560_000_000;
+
+/// Processor clock, 16 MHz.
+pub const CPU: u64 = GRID_HZ / 16_000_000;
+/// Clock of the television field generator, 270/11 MHz. `inferred` \[1].
+pub const VIDEO: u64 = GRID_HZ * 11 / 270_000_000;
+/// Clock of the FM and PCM chips, 8 MHz. `single-source (FMT)` \[1].
+pub const SOUND: u64 = GRID_HZ / 8_000_000;
+/// FM output sample, 144 sound clocks.
+pub const FM_SAMPLE: u64 = SOUND * 144;
+/// PCM output sample, 384 sound clocks (62 500/3 Hz).
+pub const PCM_SAMPLE: u64 = SOUND * 384;
+/// Clock of timer channels 0, 1 and 2, 307.2 kHz.
+pub const TIMER: u64 = GRID_HZ / 307_200;
+/// Clock of timer channel 4, 1.2288 MHz.
+pub const SERIAL_TIMER: u64 = GRID_HZ / 1_228_800;
+/// Step of the free-running counter and of the second interval timer.
+pub const MICROSECOND: u64 = GRID_HZ / 1_000_000;
+/// CD sector at normal speed, 1/75 s.
+pub const CD_SECTOR: u64 = GRID_HZ / 75;
+
+/// Video clocks in one television line.
+pub const LINE_CLOCKS: u64 = 1560;
+/// Television line.
+pub const LINE: u64 = LINE_CLOCKS * VIDEO;
+/// Half lines in one field.
+pub const FIELD_HALF_LINES: u64 = 525;
+/// Television field, 262.5 lines.
+pub const FIELD: u64 = FIELD_HALF_LINES * LINE / 2;
+
+/// CD audio sample rate. Off the grid: use a [`Divider`].
+pub const CD_AUDIO_HZ: u32 = 44_100;
+/// Clock chip crystal. Off the grid: use a [`Divider`].
+pub const RTC_HZ: u32 = 32_768;
+
+/// Exact divider for a clock whose period is not a whole number of ticks. It
+/// keeps the remainder, so it never drifts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Divider {
+    /// Fraction of the current period, in units of `1 / GRID_HZ` periods.
+    #[id(1)]
+    remainder: u64,
+}
+
+impl Divider {
+    /// Let `ticks` pass and return how many periods of a clock of `hz` ended.
+    pub const fn advance(&mut self, ticks: u64, hz: u32) -> u64 {
+        // The product is below 2^128, and the quotient below 2^64 for every
+        // clock slower than the grid.
+        let total = self.remainder as u128 + ticks as u128 * hz as u128;
+        self.remainder = (total % GRID_HZ as u128) as u64;
+        (total / GRID_HZ as u128) as u64
+    }
+
+    /// Ticks until the next period ends, at least 1.
+    #[must_use]
+    pub const fn until_next(&self, hz: u32) -> u64 {
+        (GRID_HZ - self.remainder).div_ceil(hz as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_clocks_divide_the_grid() {
+        assert_eq!(CPU * 16_000_000, GRID_HZ);
+        assert_eq!(VIDEO * 270_000_000, GRID_HZ * 11);
+        assert_eq!(SOUND * 8_000_000, GRID_HZ);
+        assert_eq!(TIMER * 307_200, GRID_HZ);
+        assert_eq!(SERIAL_TIMER * 1_228_800, GRID_HZ);
+        assert_eq!(MICROSECOND * 1_000_000, GRID_HZ);
+        assert_eq!(CD_SECTOR * 75, GRID_HZ);
+        assert_eq!(FIELD_HALF_LINES * LINE % 2, 0);
+    }
+
+    #[test]
+    fn field_lasts_what_the_tests_expect() {
+        let nanoseconds = FIELD * 1_000 / MICROSECOND;
+        assert!((16_670_000..=16_695_000).contains(&nanoseconds));
+    }
+
+    #[test]
+    fn divider_is_exact_over_a_second() {
+        let mut divider = Divider::default();
+        let mut samples = 0;
+        for _ in 0..16_000 {
+            samples += divider.advance(GRID_HZ / 16_000, CD_AUDIO_HZ);
+        }
+        assert_eq!((samples, divider), (44_100, Divider::default()));
+    }
+
+    #[test]
+    fn next_period_is_not_early_or_late() {
+        let mut divider = Divider::default();
+        divider.advance(12_345_678, RTC_HZ);
+        let wait = divider.until_next(RTC_HZ);
+        let mut early = divider;
+        assert_eq!(early.advance(wait - 1, RTC_HZ), 0);
+        assert_eq!(divider.advance(wait, RTC_HZ), 1);
+    }
+}

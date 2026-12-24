@@ -459,8 +459,8 @@
 //!
 //! **Provenance.** Stage 1 inspected the pinned Mesen2, Geargrafx and Mednafen
 //! implementations, plus hardware documents. Stage 2 implements from this
-//! specification and its own tests. The author of this header does no device
-//! implementation for this component.
+//! specification and its own tests. Whoever read those implementations may
+//! also implement this component, copying no code from them.
 //!
 //! [HuC6270 CMOS Video Display Controller Manual]: https://archive.org/download/PCEDev/HuC6270%20-%20CMOS%20Video%20Display%20Controller%20Manual.pdf
 //! [PC-FX Programming Notes]: https://github.com/pcfx-devel/PC-FX_Programming_Notes

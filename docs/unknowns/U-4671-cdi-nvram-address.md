@@ -27,9 +27,14 @@ emulator's documentation notes that a later system ROM shows no picture until a 
 initialised the RAM (single source). No documentation-class source read in this session gives
 the address or the stored format.
 
+MAME, `src/mame/philips/cdi.cpp:92-113` at commit
+`6d6de13e5f388ada44a7a1aa39e3ea1d6876563a` (emulator, single source) decodes an 8 KB
+timekeeper at `0x320000–0x323FFF`, one byte per word on the upper data lines. The contents of
+a factory-fresh part are not described there.
+
 ## Current behaviour
 
-`board::decode` has no battery RAM range; accesses to it are undriven.
+`board::decode` follows the reference range. A new part is all zero with its oscillator stopped.
 
 ## How to resolve
 

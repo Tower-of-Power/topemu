@@ -63,6 +63,69 @@ pub enum Mnemonic {
     Undefined,
 }
 
+impl Mnemonic {
+    /// The name as the manual prints it; `"?"` for an undefined opcode.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Add => "ADD",
+            Self::Addc => "ADDC",
+            Self::Anl => "ANL",
+            Self::Anld => "ANLD",
+            Self::Call => "CALL",
+            Self::Clr => "CLR",
+            Self::Cpl => "CPL",
+            Self::Da => "DA",
+            Self::Dec => "DEC",
+            Self::Dis => "DIS",
+            Self::Djnz => "DJNZ",
+            Self::En => "EN",
+            Self::Ent0 => "ENT0",
+            Self::In => "IN",
+            Self::Inc => "INC",
+            Self::Ins => "INS",
+            Self::Jb => "JB",
+            Self::Jc => "JC",
+            Self::Jf0 => "JF0",
+            Self::Jf1 => "JF1",
+            Self::Jmp => "JMP",
+            Self::Jmpp => "JMPP",
+            Self::Jnc => "JNC",
+            Self::Jni => "JNI",
+            Self::Jnt0 => "JNT0",
+            Self::Jnt1 => "JNT1",
+            Self::Jnz => "JNZ",
+            Self::Jt0 => "JT0",
+            Self::Jt1 => "JT1",
+            Self::Jtf => "JTF",
+            Self::Jz => "JZ",
+            Self::Mov => "MOV",
+            Self::Movd => "MOVD",
+            Self::Movp => "MOVP",
+            Self::Movp3 => "MOVP3",
+            Self::Movx => "MOVX",
+            Self::Nop => "NOP",
+            Self::Orl => "ORL",
+            Self::Orld => "ORLD",
+            Self::Outl => "OUTL",
+            Self::Ret => "RET",
+            Self::Retr => "RETR",
+            Self::Rl => "RL",
+            Self::Rlc => "RLC",
+            Self::Rr => "RR",
+            Self::Rrc => "RRC",
+            Self::Sel => "SEL",
+            Self::Stop => "STOP",
+            Self::Strt => "STRT",
+            Self::Swap => "SWAP",
+            Self::Xch => "XCH",
+            Self::Xchd => "XCHD",
+            Self::Xrl => "XRL",
+            Self::Undefined => "?",
+        }
+    }
+}
+
 /// Operand form of an opcode. The register or bit number, where there is
 /// one, is carried in the variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

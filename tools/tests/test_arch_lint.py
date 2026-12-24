@@ -57,6 +57,78 @@ class StripTests(unittest.TestCase):
                 self.assertEqual(arch_lint.strip_noncode(source, keep_literal_tokens=True), masked)
 
 
+class DataTableTests(unittest.TestCase):
+    def load(self, files: dict[str, str]):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content in files.items():
+                write(Path(directory), name, content)
+            errors: list[str] = []
+            return arch_lint.load_data_tables(Path(directory), errors), errors
+
+    def test_checked_in_files_load(self) -> None:
+        self.assertEqual(arch_lint.DATA_ERRORS, [])
+        self.assertIn("top-core", arch_lint.ALLOWED_WORKSPACE_DEPS)
+
+    def test_rows_of_all_files_merge(self) -> None:
+        tables, errors = self.load({
+            "top-a.toml": '[crates.top-a]\nfoundation = true\ndeps = ["top-b"]\n'
+                          'test_only_deps = ["top-c"]\ntest_only_external_deps = ["tempfile"]\n',
+            "nes.toml": 'reserved_chips = ["top-n"]\n[dyn_allowlist]\nSink = "why"\n'
+                        '[dyn_sites."x.rs"]\nFn = "why"\n[inspect_observers]\nWatch = ["n.rs"]\n',
+            "sms.toml": '[crates.top-b]\n[inspect_observers]\nMux = ["s.rs"]\n'
+                        '[std_sites]\n"t.rs" = "why"\n[derived_power_on]\n"p.rs" = ["State"]\n'
+                        '[island_local_cells."c.rs"]\ncell = "Cell"\nreason = "why"\n',
+        })
+        self.assertEqual(errors, [])
+        self.assertEqual(tables, arch_lint.DataTables(
+            reserved_chips={"top-n"},
+            allowed_workspace_deps={"top-a": arch_lint.FOUNDATION | {"top-b"}, "top-b": set()},
+            test_only_workspace_deps={"top-a": {"top-c"}},
+            test_only_external_deps={"top-a": {"tempfile"}},
+            dyn_allowlist={"Sink": "why"}, dyn_sites={"x.rs": {"Fn": "why"}},
+            inspect_observers={"Watch": {"n.rs"}, "Mux": {"s.rs"}}, std_sites={"t.rs": "why"},
+            island_local_cells={"c.rs": ("Cell", "why")}, derived_power_on={"p.rs": {"State"}},
+        ))
+
+    def test_row_in_two_files_is_refused(self) -> None:
+        for row, expected in [
+            ('[dyn_sites."x.rs"]\nFn = "why"\n', "dyn_sites row 'x.rs'"),
+            ("[crates.top-a]\n", "crates row 'top-a'"),
+            ('reserved_chips = ["top-n"]\n', "reserved_chips row 'top-n'"),
+        ]:
+            with self.subTest(row=row):
+                _, errors = self.load({"nes.toml": row, "sms.toml": row})
+                self.assertEqual(errors, [f"tools/arch_lint.d/sms.toml: {expected} is already in "
+                                          "tools/arch_lint.d/nes.toml"])
+
+    def test_malformed_files_are_reported(self) -> None:
+        for content, expected in [
+            ("[typo]\n", "unknown table 'typo'"),
+            ("[crates.top-a]\ntypo = []\n", "crates row 'top-a' must be"),
+            ('[crates.top-a]\ndeps = "top-b"\n', "crates row 'top-a' must be"),
+            ('[crates.top-a]\nfoundation = "yes"\n', "crates row 'top-a' must be"),
+            ('reserved_chips = "top-n"\n', "reserved_chips must be a list"),
+            ('dyn_sites = ["x.rs"]\n', "dyn_sites must be a table"),
+            ('[dyn_sites."x.rs"]\nFn = ""\n', "dyn_sites row 'x.rs' must be"),
+            ("[dyn_allowlist]\nSink = 1\n", "dyn_allowlist row 'Sink' must be"),
+            ('[island_local_cells."c.rs"]\ncell = "Cell"\n', "island_local_cells row 'c.rs' must be"),
+            ('[inspect_observers]\nWatch = "n.rs"\n', "inspect_observers row 'Watch' must be"),
+            ("not toml", "nes.toml: "),
+        ]:
+            with self.subTest(content=content):
+                _, errors = self.load({"nes.toml": content})
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(expected, errors[0])
+        self.assertIn("no lint data files", self.load({})[1][0])
+
+    def test_data_errors_fail_the_lint(self) -> None:
+        with (tempfile.TemporaryDirectory() as directory,
+              mock.patch.object(arch_lint, "DATA_ERRORS", ["bad row"]),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(arch_lint.run_checks(Path(directory), None), 1)
+        self.assertIn("bad row", output.getvalue())
+
+
 class FixtureCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -839,6 +911,72 @@ class CrateRegistrationTests(FixtureCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("chip crate 'top-chip' top-arch deps edge 'top-other-chip' is forbidden",
                       errors[0])
+
+    def add_dependent(self, name: str, layer: str, dep: str, fields: str | None = None) -> None:
+        fields = f'deps = ["{dep}"]\n' if fields is None else fields
+        self.add_crate(name, f'[dependencies]\n{dep} = {{ path = "../{dep}" }}\n' + top_arch(layer, fields))
+
+    def test_library_is_usable_from_every_hardware_layer(self) -> None:
+        self.add_crate("top-time")
+        self.add_dependent("top-format", "library", "top-time", "")
+        self.add_dependent("top-parser", "library", "top-format")
+        for layer in ("chip", "family", "machine"):
+            self.add_dependent(f"top-{layer}-user", layer, "top-format")
+        self.add_crate("top-core", '[dependencies]\ntop-format = { path = "../top-format" }\n')
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_library_edge_must_be_declared(self) -> None:
+        self.add_crate("top-format", top_arch("library"))
+        for layer in ("library", "chip", "family", "machine"):
+            with self.subTest(layer=layer):
+                self.add_dependent("top-user", layer, "top-format", "")
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("'top-user' may not depend on 'top-format'", errors[0])
+
+    def test_library_rejects_every_edge_above_it(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate("top-family", top_arch("family"))
+        self.add_crate("top-machine-test", top_arch("machine"))
+        for dep in ("top-core", "top-audio", "top-session"):
+            self.add_crate(dep)
+        for dep in ("top-device", "top-family", "top-machine-test", "top-core", "top-audio", "top-session"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-format", top_arch("library", f'deps = ["{dep}"]\n'))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"library crate 'top-format' top-arch deps edge '{dep}' is forbidden", errors[0])
+                # Declared or not, the Cargo dependency itself is refused.
+                self.add_dependent("top-format", "library", dep)
+                self.assertTrue(any(f"'top-format' may not depend on '{dep}'" in error
+                                    for error in self.errors_of(arch_lint.check_crates)))
+
+    def test_library_rejects_unknown_and_family_keys(self) -> None:
+        self.add_crate("top-family", top_arch("family"))
+        for key, value in (("typo", "[]"), ("contains", '["top-family"]'), ("foundation", '["top-time"]')):
+            with self.subTest(key=key):
+                self.add_crate("top-format", top_arch("library", f"{key} = {value}\n"))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"unknown key '{key}' for layer 'library'", errors[0])
+
+    def test_library_follows_the_core_layer_rules(self) -> None:
+        self.add_crate("top-format", top_arch("library"))
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+        write(self.root, "crates/top-format/src/lib.rs", "use std::vec::Vec;\n")
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("'top-format' must declare #![no_std]", errors[0])
+        self.assertIn("'top-format' must declare #![forbid(unsafe_code)]", errors[1])
+        write(self.root, "crates/top-format/src/lib.rs", CORE_LIB + "fn f() -> f32 { 0.0 }")
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+        for section in ("dependencies", "dev-dependencies"):
+            with self.subTest(section=section):
+                self.add_crate("top-format", f'[{section}]\nserde_json = "1"\n' + top_arch("library"))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("may not depend on external crate 'serde_json'", errors[0])
 
     def test_family_can_narrow_its_foundation_edges(self) -> None:
         self.add_crate(

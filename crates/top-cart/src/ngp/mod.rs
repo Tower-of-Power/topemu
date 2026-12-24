@@ -357,8 +357,8 @@
 //! Provenance. The research author read source from ares (flash, cartridge
 //! and CPU bus glue), MAME (NGP driver), Mednafen/Beetle NGP (flash, memory
 //! and BIOS HLE), RACE (flash, memory, BIOS shim and SWI dispatch), and the Open Source
-//! Cartridge Reader (NGP driver). The author will not implement this
-//! component. The original SNK SDK documents and BIOS images were not inspected.
+//! Cartridge Reader (NGP driver). The author may also implement this component.
+//! The original SNK SDK documents and BIOS images were not inspected.
 
 mod flash;
 mod save;

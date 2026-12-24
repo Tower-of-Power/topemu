@@ -4,7 +4,7 @@
 //!
 //! # Used in
 //!
-//! - Sony PlayStation, every console model: inside the Sony `CXD8530BQ` /
+//! - Sony `PlayStation`, every console model: inside the Sony `CXD8530BQ` /
 //!   `CXD8530CQ` (early boards) and `CXD8606Q` / `AQ` / `BQ` / `CQ` (later
 //!   boards) packages, together with the geometry coprocessor and the motion
 //!   decoder \[1].
@@ -59,8 +59,9 @@
 //! taken, 31 exception in a branch delay slot.
 //!
 //! Cache control, a word at `0xFFFE_0130` inside the core (`doc` \[1]):
-//! bit 2 `TAG` (tag test mode), bits 3 and 7 enable the scratchpad, bit 11
-//! enables the instruction cache. The other bits are stored and have no
+//! bit 2 `TAG` (tag test mode), bits 3 and 7 enable the scratchpad, bits 9..8
+//! select the refill size (0 = two words, 1 = four), bit 11 enables the
+//! instruction cache. The other bits are stored and have no
 //! modelled effect.
 //!
 //! # Behaviour and quirks
@@ -74,7 +75,7 @@
 //! 2. **Branch delay** (`official`). The instruction after a jump or branch
 //!    always executes. If it raises an exception, `EPC` is the address of the
 //!    branch, `CAUSE` bit 31 is set, bit 30 tells whether the branch was
-//!    taken and `TAR` holds its destination (`doc`).
+//!    taken, and after a taken branch `TAR` holds its destination (`doc`).
 //! 3. **Load delay** (`official`). A value loaded from memory or moved from a
 //!    coprocessor reaches its register one instruction late: the next
 //!    instruction still reads the old value. If that next instruction writes
@@ -100,7 +101,8 @@
 //! 8. **Exception entry** (`official`). The mode stack in `SR` shifts left by
 //!    two (interrupts off, kernel mode), `CAUSE` receives the code, and
 //!    control goes to `0x8000_0080`, or `0xBFC0_0180` when `BEV` is set.
-//!    `RFE` shifts the stack right by two, leaving bits 5..4 alone.
+//!    `RFE` shifts the stack right by two, leaving bits 5..4 alone. When an
+//!    interrupt and a failed fetch coincide, the interrupt is taken (`doc`).
 //! 9. **Address errors** (`official`). A fetch from an address that is not a
 //!    multiple of four, a halfword or word access that is not aligned, or a
 //!    user-mode access above `0x7FFF_FFFF` raises an address error and sets
@@ -109,17 +111,32 @@
 //!     by address bits 11..4, tag = physical bits 31..12 plus one valid bit
 //!     per word. Fetches from `0xA000_0000`..`0xBFFF_FFFF` bypass it. On a
 //!     miss the core reads from the missing word to the end of the line and
-//!     marks those words valid (U-4503).
+//!     marks those words valid; with a two-word refill size a miss on the
+//!     first word reads two words only. Words of the same tag that were
+//!     already valid stay valid (U-4503).
 //! 11. **Cache isolation** (`doc`). While `IsC` is set, data accesses go to
 //!     the instruction cache and never reach the bus. With `TAG` set a store
-//!     invalidates the addressed line; without it the store replaces the
-//!     cached word. The firmware uses both to flush the cache (U-4504).
+//!     writes the tag: the address part comes from the store address, the
+//!     four valid bits from the low bits of the data. A load with `TAG` set
+//!     returns the valid bits in 3..0 and in bit 4 whether the tag matches.
+//!     Without `TAG`, loads and stores reach the cached words and leave the
+//!     tag alone. The firmware uses both to flush the cache. Accesses
+//!     narrower than a word are U-4504.
 //! 12. **Coprocessors** (`doc`). Coprocessor 0 is usable in kernel mode or
-//!     with `CU0`. Coprocessor 2 needs `CU2`. Coprocessors 1 and 3 do not
-//!     exist: their instructions raise coprocessor unusable (U-4502).
+//!     with `CU0`, except that registers 16 to 31 can be read in any mode.
+//!     Its branch, load and store forms raise coprocessor unusable.
+//!     Coprocessor 2 needs `CU2`; its branch condition is always false.
+//!     Coprocessors 1 and 3 do not exist: their
+//!     instructions raise coprocessor unusable (U-4502).
 //! 13. **Not modelled yet.** The hardware breakpoints (`BPC`, `BDA`, `DCIC`
 //!     and the masks) are stored and never match. Bus wait cycles belong to
-//!     the board: [`Step::cycles`] counts the core's own cycles only.
+//!     the board: [`Step::cycles`] counts the core's own cycles only. The
+//!     document reports that `CU2` and coprocessor-2 register writes act two
+//!     or three cycles late; here they act at once (U-4502).
+//! 14. **Narrow stores** (`doc`). A byte or halfword store drives the whole
+//!     register onto the bus. Memory takes the addressed bytes, but some
+//!     32-bit device registers latch all of it. [`Bus::store`] therefore
+//!     receives the unmasked register.
 //!
 //! # Known unknowns
 //!
@@ -130,7 +147,7 @@
 //!
 //! # References
 //!
-//! 1. `psx-spx`, the PlayStation specification, pages "CPU Specifications",
+//! 1. `psx-spx`, the `PlayStation` specification, pages "CPU Specifications",
 //!    "Memory Map" (instruction cache) and "Memory Control" (cache control):
 //!    <https://psx-spx.consoledev.net/cpuspecifications/>.
 //! 2. IDT, *R30xx Family Software Reference Manual*, 1994: instruction
@@ -166,10 +183,12 @@ pub const BEHAVIOUR_REV: u16 = 1;
 pub mod cop0;
 mod cpu;
 mod decode;
+mod disasm;
 mod icache;
 mod state;
 
 pub use cpu::{Bus, BusFault, Coprocessor, Cpu, Exception, Step, Width};
 pub use decode::{Class, Op, Word, decode};
+pub use disasm::{Disassembly, REGISTER_NAMES, cop0_name};
 pub use icache::{CACHE_LINES, CACHE_WORDS, ICache};
 pub use state::{Load, Snapshot};

@@ -2,7 +2,7 @@
 # Commodore Amiga CD32: plan
 
 - **Date:** 2026-12-23
-- **Status:** plan for review by the architecture guardian. No GitHub issue exists yet; the ticket list below is the input for the epic.
+- **Status:** in execution under [epic #2967](https://github.com/Tower-of-Power/topemu/issues/2967). The first milestone (chip cores and research) has one issue per ticket; later milestones stay in the epic's checklist until they open.
 - **Based on:** [hardware research](README.md). Reference numbers `R1..R16` and unknown numbers `U-49xx` are the ones listed there.
 - **Scope:** the CD32 console, PAL and NTSC. No Amiga computer model. The CDTV is left to the owner (D12).
 
@@ -17,7 +17,7 @@
 | D5 | Two execution profiles. **Exact**: every colour clock is arbitrated (refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU), register writes take effect at their slot, Lisa draws from the slot stream. **Play**: the same register-write order and the same slot ownership rules, but Lisa and the Blitter are evaluated lazily in spans between events (a register write, a DMA pointer read, a line end), and the CPU runs instruction-granular between chip-bus accesses. Exact is written first and is the reference for Play. | A line-based "fast" renderer as the only engine: Amiga software changes registers mid-line through the Copper as a matter of course, and such an engine fails on ordinary titles. |
 | D6 | CPU timing follows the manufacturer's tables plus bus-cycle stretching when the CPU loses a Chip RAM slot; where the manual is silent, the reference emulator's cycle-exact 020 mode is the contract (owner's baseline rule), recorded per case as an unknown. | Claiming 68000-style micro-cycle exactness: no public document describes the 020 at that level. |
 | D7 | Original firmware is required: Kickstart 3.1 r40.60 and the extended ROM, identified by SHA-1. The AROS ROM becomes an optional firmware class only if research confirms it boots CD32 media (U-4950). | High-level emulation of `cd.device` or the boot: it would hide Akiko behind firmware-specific shortcuts. |
-| D8 | Akiko's specification is produced by a research-only agent that may read the reference emulator; implementers work from that spec. The skeleton written in this run marks every uncertain offset as an unknown. | Implementing from recollection: the register map has no manufacturer document and a silent guess here corrupts the CD path. |
+| D8 | Akiko's specification (R-2) is written before its CD registers. Any source may be read for it, the reference emulator included, and the reader may implement it; no code is copied ([knowledge policy](../../process/CLEAN-ROOM.md)). The crate marks every uncertain offset as an unknown. | Implementing from recollection: the register map has no manufacturer document and a silent guess here corrupts the CD path. |
 | D9 | The CD drive is a timing model over `top-disc` (seek time, spin-up, 1× and 2× delivery, subcode with each frame). | Instant sector delivery: boot code and audio synchronisation depend on delivery rate. |
 | D10 | The FMV module is a pluggable expansion part, built last, on `top-mpeg1`; MPEG audio decoding is new work. | Building it into the base machine: only a handful of titles and Video CDs use it. |
 | D11 | No floppy drive. Chipset test programs that ship as floppy images are run through a test-harness loader that places an executable in Chip RAM, or are rebuilt as project test discs. | A floppy drive model: it is computer hardware and out of scope. Paula's disk registers still answer as on a board with no drive. |
@@ -44,7 +44,7 @@ Pattern: `top-a8` and `top-machine-a8` (ADR-0039), the kernel public API plan, a
 
 Sizes: S (under a day of agent work), M, L. Each group is in dependency order; groups start as soon as their "needs" are met. 136 tickets.
 
-### R: research and specifications (research-only agents) — 9
+### R: research and specifications — 9
 
 | ID | Ticket | Size | Needs |
 | --- | --- | --- | --- |
@@ -260,7 +260,7 @@ Developers on this machine think in Copper lists and DMA time. The debugger need
 
 1. **AGA timing has no official cycle-level document.** The slot patterns of the fetch modes and Lisa's delays come from the reference emulator's behaviour. Mitigation: research tickets R-4 and R-5 first, an Exact engine that is slot-driven from the start, and project test programs that pin each documented case.
 2. **The 68EC020 cannot be verified the way the 68000 was.** No public single-step vector set exists; the only generator is tied to an emulator. Mitigation: T-1 decides the licence question early; the manual's tables are the first oracle; firmware boot is the integration test.
-3. **Akiko and the drive are known only through secondary sources.** A wrong buffer layout or command reply stops every disc at boot. Mitigation: D8 (research-only spec), the unknown files, and a command trace in the debugger from the first Akiko ticket.
+3. **Akiko and the drive are known only through secondary sources.** A wrong buffer layout or command reply stops every disc at boot. Mitigation: D8 (specification first), the unknown files, and a command trace in the debugger from the first Akiko ticket.
 4. **Performance.** Per-colour-clock arbitration at 3.5 MHz with up to 1280 pixels per line and a 14 MHz CPU is heavy. Mitigation: Play is designed with Exact (lazy spans), not bolted on.
 5. **Scope creep toward the computers.** Much software assumes a keyboard, a floppy or a hard disk. The console scope holds: what a CD32 disc needs, nothing else.
 6. **Test media.** The external chipset suites are floppy images for an A500 with Kickstart 1.3; using them needs the loader of D11 and a licence check.

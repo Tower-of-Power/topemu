@@ -189,6 +189,13 @@
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
 //!    address appendix.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
+//! 4. "Renesas SH Instruction Set Summary",
+//!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
+//!    and issue rates of every SH family member. `tests/decode.rs` holds its
+//!    SH-4 encodings and checks the decode table word by word.
+
+#![no_std]
+#![forbid(unsafe_code)]
 #![allow(clippy::doc_markdown)]
 
 pub mod decode;

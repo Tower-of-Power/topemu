@@ -8,16 +8,34 @@
 //! # Behaviour
 //!
 //! 1. **Opening.** A program that started finds 0 in both states and waits.
-//!    The host answers with `$FFFF` in both.
-//! 2. **Taking a block.** A state from 1 to 4064 is a block of that many
-//!    bytes. The host reads it and frees its buffer.
-//! 3. **Replying.** The reply goes into the other buffer, with its length as
-//!    the state. Until the console frees that buffer the host does not take it
-//!    for a block of the program.
+//!    The host tool writes `$FFFF` to both when it attaches. Later it also
+//!    takes a state of 0 for a leftover of the start and frees the buffer.
+//!    `official` \[1\].
+//! 2. **Taking a block.** Any other state is a block. The host reads it, frees
+//!    the buffer at once and acts on the block afterwards. More than 4064
+//!    bytes count as 4064. `official` \[1\].
+//! 3. **Text** ends at its first 0, although the length counts it.
+//!    `official` \[1\]\[2\].
+//! 4. **Asking for file data.** The state of command 6 is not the length of the
+//!    block but the number of bytes the program wants. `official` \[1\]\[2\].
+//! 5. **Replying.** The reply goes into the other buffer, with its length as
+//!    the state. The program takes it and writes 0. Only then does the host
+//!    write `$FFFF` and look for blocks again. `official` \[1\]\[2\]. The board's
+//!    notes say that the program writes `$FFFF` itself \[3\], so that is taken
+//!    too.
+//! 6. **A line of input** has no line end and counts a 0 behind it, so an
+//!    empty line has length 1. Without a file, a reply to command 6 has length
+//!    0. `official` \[1\].
 //!
-//! # Known unknowns
+//! # References
 //!
-//! - `U-3501` — the order in which a host frees a request and writes its reply.
+//! \[1\] `tursilion/skunk_jcp@eeded0ed2aee2fac3a3c19090539fe06c025d6cf`,
+//! `jcp/jcp.c:1036-1175`, `:1401-1758`.
+//!
+//! \[2\] Same commit, `jcp/skunk.s:195-540`.
+//!
+//! \[3\] `tursilion/skunk_bios@8c132eacdd85f400ff7e5a74dd73e8d98702893e`,
+//! `how it works.txt:63-90`.
 
 use alloc::vec::Vec;
 use top_state::Pod;
@@ -26,8 +44,6 @@ use super::{Mode, Skunkboard};
 
 /// The largest block.
 pub const BLOCK_LEN: usize = 0xfe0;
-/// The largest text or file block of a command.
-pub const PAYLOAD_LEN: usize = BLOCK_LEN - 4;
 
 const BUFFERS: [usize; 2] = [0x1800, 0x2800];
 const STATUS: usize = 0xfea;
@@ -54,20 +70,21 @@ pub enum Session {
 /// A block from the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
-    /// Text, in the program's own character set.
+    /// Text, in the program's own character set. Empty for a command that does
+    /// nothing.
     Text(Vec<u8>),
     /// The program ends the session.
     End,
-    /// Wants a line of text in [`Skunkboard::reply`].
+    /// Wants a line of text and a 0 behind it in [`Skunkboard::reply`].
     ReadLine,
     /// Open a file to write. The name has no path.
     Create(Vec<u8>),
     /// Open a file to read. The name has no path.
     Open(Vec<u8>),
     Write(Vec<u8>),
-    /// Wants the next block of the open file in [`Skunkboard::reply`]. An
-    /// empty one reports an error.
-    Read,
+    /// Wants at most this many bytes of the open file in
+    /// [`Skunkboard::reply`]. An empty reply is the end or an error.
+    Read(usize),
     Close,
     /// A command with no known meaning, which gets no reply.
     Unknown(u16),
@@ -79,7 +96,7 @@ impl Block {
             .strip_prefix(&ESCAPE)
             .and_then(|rest| rest.split_first_chunk())
         else {
-            return Self::Text(bytes.to_vec());
+            return Self::Text(until_zero(bytes).to_vec());
         };
         match u16::from_be_bytes(*command) {
             0 => Self::Text(Vec::new()),
@@ -88,21 +105,25 @@ impl Block {
             3 => Self::Create(file_name(payload)),
             4 => Self::Open(file_name(payload)),
             5 => Self::Write(payload.to_vec()),
-            6 => Self::Read,
+            6 => Self::Read(bytes.len()),
             7 => Self::Close,
             other => Self::Unknown(other),
         }
     }
 
     const fn wants_reply(&self) -> bool {
-        matches!(self, Self::ReadLine | Self::Read)
+        matches!(self, Self::ReadLine | Self::Read(_))
     }
+}
+
+fn until_zero(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
 /// The last part of a name that ends in 0.
 fn file_name(payload: &[u8]) -> Vec<u8> {
-    let name = payload.split(|&byte| byte == 0).next().unwrap_or_default();
-    name.rsplit(|byte| b"/\\:".contains(byte))
+    until_zero(payload)
+        .rsplit(|byte| b"/\\:".contains(byte))
         .next()
         .unwrap_or_default()
         .to_vec()
@@ -136,20 +157,21 @@ impl Skunkboard {
             Session::ReplySecond => Some(1),
             Session::Idle => None,
         };
-        if waiting.is_some_and(|buffer| self.status(buffer) >> 8 == 0xff) {
+        if let Some(buffer) = waiting {
+            if !matches!(self.status(buffer), 0 | FREE) {
+                return None;
+            }
             *session = Session::Idle;
-        } else if waiting.is_some() {
-            return None;
         }
-        if [0, 1].map(|buffer| self.status(buffer)) == [0, 0] {
-            self.set_status(0, FREE);
-            self.set_status(1, FREE);
-            return None;
+        for buffer in [0, 1] {
+            if self.status(buffer) == 0 {
+                self.set_status(buffer, FREE);
+            }
         }
-        let (buffer, len) = [0, 1].into_iter().find_map(|buffer| {
-            let len = usize::from(self.status(buffer));
-            (1..=BLOCK_LEN).contains(&len).then_some((buffer, len))
-        })?;
+        let buffer = [0, 1]
+            .into_iter()
+            .find(|&buffer| self.status(buffer) != FREE)?;
+        let len = usize::from(self.status(buffer)).min(BLOCK_LEN);
         let start = BUFFERS[buffer];
         let block = Block::parse(&self.ram.bytes()[start..start + len]);
         if block.wants_reply() {
@@ -215,18 +237,22 @@ mod tests {
     fn text_arrives_once_from_either_buffer() {
         let (mut board, mut session) = started();
         for buffer in [0, 1, 1] {
-            send(&mut board, buffer, b"hello\n");
+            // The library counts the 0, and sends one more byte to fill a word.
+            send(&mut board, buffer, b"hello\n\0");
             let text = Some(Block::Text(b"hello\n".to_vec()));
             assert_eq!(board.poll_host(&mut session), text);
             assert_eq!(board.status(buffer), FREE);
             assert_eq!(board.poll_host(&mut session), None);
         }
-        // Too long for a block, and the mark of a refused start.
-        for status in [0x0fe1, 0x8888] {
-            board.set_status(0, status);
-            assert_eq!(board.poll_host(&mut session), None);
-            assert_eq!(board.status(0), status);
-        }
+        // A program that ends clears one state; it is no block.
+        board.set_status(1, 0);
+        assert_eq!(board.poll_host(&mut session), None);
+        assert_eq!(board.status(1), FREE);
+        // A length past the end of the data is cut.
+        assert!(board.ram.fill(BUFFERS[0], BLOCK_LEN + 2, b'x'));
+        board.set_status(0, 0x0fff);
+        let text = Some(Block::Text(vec![b'x'; BLOCK_LEN]));
+        assert_eq!(board.poll_host(&mut session), text);
     }
 
     #[test]
@@ -254,9 +280,12 @@ mod tests {
     #[test]
     fn a_reply_waits_in_the_other_buffer_until_the_console_frees_it() {
         for (buffer, other) in [(0, 1), (1, 0)] {
-            for (command, block) in [(2, Block::ReadLine), (6, Block::Read)] {
+            for (command, block) in [(2, Block::ReadLine), (6, Block::Read(0x200))] {
                 let (mut board, mut session) = started();
                 send(&mut board, buffer, &[0xff, 0xff, 0, command]);
+                if command == 6 {
+                    board.set_status(buffer, 0x200);
+                }
                 assert_eq!(board.poll_host(&mut session), Some(block));
                 assert_eq!(board.poll_host(&mut session), None);
                 assert!(!board.reply(&mut session, &[0; BLOCK_LEN + 1]));
@@ -268,9 +297,9 @@ mod tests {
                 assert_eq!(board.poll_host(&mut session), None);
                 assert_eq!(board.status(other), 4);
 
-                board.set_status(other, FREE);
+                board.set_status(other, 0);
                 assert_eq!(board.poll_host(&mut session), None);
-                assert_eq!(session, Session::Idle);
+                assert_eq!((session, board.status(other)), (Session::Idle, FREE));
                 send(&mut board, other, b"next");
                 let text = Some(Block::Text(b"next".to_vec()));
                 assert_eq!(board.poll_host(&mut session), text);

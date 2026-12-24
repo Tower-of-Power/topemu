@@ -1,11 +1,11 @@
 # Contributing to TopEmu
 
 Write issues, pull requests, code comments and documentation in English.
-Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Research may use
-existing emulators as evidence. Explain the hardware behaviour in your own
-words, cite sources and state confidence. Implement from the spec and tests
-without consulting reference source code. Keep research and implementation
-separate for the component. Never copy or transliterate reference code.
+Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Any source may be
+read to learn, existing emulators included, and whoever reads it may also
+implement the component. Explain the hardware behaviour in your own words, cite
+sources and state confidence, then implement from the spec and tests. Never
+copy or transliterate reference code.
 
 Keep ROMs, BIOS files, disc images, extracted assets, dumps and other game data
 out of commits, issues and pull requests. Identify external test media by hash.
@@ -38,15 +38,29 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
-## Registering family and chip crates
+## Registering family, chip and library crates
 
 At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
-with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+with `layer = "family"`, `layer = "chip"` or `layer = "library"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
-foundation crates, chip crates, `top-audio` and `top-laseractive`, and never
+foundation crates, libraries, chip crates and `top-audio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
 another family in `deps`. Use the optional `foundation` list if the family needs fewer
-than the default four foundation crates. Chips may name only foundation crates.
+than the default four foundation crates. Chips and libraries may name only
+foundation crates and libraries.
+
+A library is shared, pure code below the chips: data formats, parsers,
+decoders, arithmetic. It owns no clock or time domain, implements no bus,
+takes no observer or tap, and names no chip, family or machine. It may define
+plain state types that a chip embeds in its own saved state. A chip that uses
+one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
+even one it physically contains: the family composes the two, or the shared
+part moves into a library.
+
+Lint rows that are not a layer declaration (a `dyn` site, a debugger observer,
+an island cell, the edges of a crate outside these layers) go in
+`tools/arch_lint.d/<family>.toml` or `tools/arch_lint.d/<crate>.toml`, never in
+`tools/arch_lint.py`. The header of that script lists the tables.
 
 A family crate may also carry `contains = ["top-<family>"]`, which allows an
 edge to another family crate. It states physical containment: the console has
@@ -56,7 +70,7 @@ Adding an entry needs the architecture guardian's agreement in the pull request.
 
 CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
 evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
-a chip-layer crate. Family and machine crates name it directly; `top-core`
+a library crate. Chip, family and machine crates name it directly; `top-core`
 re-exports the same types.
 
 ## Machine assemblies and consumer imports
@@ -64,7 +78,7 @@ re-exports the same types.
 A `top-machine-<family>` crate declares `layer = "machine"` under
 `[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
 and any hardware dependencies beyond the default foundation. Machines may
-name chip and family crates, `top-audio` and `top-laseractive`.
+name library, chip and family crates, and `top-audio`.
 
 Every crate above the machine layer (session, runtime, UI, app, content,
 front-ends and tools) depends on the assembly facade `top-systems`, never on

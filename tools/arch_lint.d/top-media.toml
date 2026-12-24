@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Pure-logic session/media layer (ADR-0001 layer 2).
+[crates.top-media]
+foundation = true
+deps = ["top-systems"]

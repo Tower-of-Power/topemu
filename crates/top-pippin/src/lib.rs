@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Apple Pippin board (Bandai Pippin Atmark, Pippin @WORLD, Katz Media KMP 2000)
 //!
-//! **State of this crate: skeleton.** It is not a workspace member yet and
-//! has never been compiled or tested. It holds what the research note
+//! **State of this crate: skeleton.** It holds what the research note
 //! (`docs/research/pippin/README.md`) establishes: the models, the RAM and
 //! ROM placement, a bus over RAM and ROM for the `top-ppc` core, and the
 //! frame-buffer pixel formats. Every device behind the I/O controller is
@@ -72,3 +71,6 @@ pub mod map;
 pub mod memory;
 pub mod model;
 pub mod video;
+
+#[cfg(test)]
+mod tests;

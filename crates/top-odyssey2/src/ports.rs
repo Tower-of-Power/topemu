@@ -31,7 +31,7 @@ pub mod p2 {
     pub const ROW_MASK: u8 = 0x07;
     /// Input: 0 = a key of the selected row is down.
     pub const KEY_N: u8 = 0x10;
-    /// Input: column number of the key.
+    /// Input: 7 minus the column number of the key.
     pub const COLUMN_MASK: u8 = 0xe0;
     pub const COLUMN_SHIFT: u8 = 5;
 }
@@ -43,8 +43,9 @@ pub enum ReadTarget {
     Video,
     /// External RAM (also in copy mode).
     Ram,
-    /// RAM and the video chip are both selected (U-4192).
-    Contention,
+    /// RAM and the video chip both answer; the bus carries the AND of
+    /// their bytes (U-4192).
+    Both,
     /// Nothing drives the bus.
     None,
 }
@@ -72,7 +73,7 @@ pub const fn read_target(port1: u8) -> ReadTarget {
         // Copy mode disables video chip reads.
         (_, true, true) | (false, true, false) => ReadTarget::Ram,
         (true, false, true) | (false, false, _) => ReadTarget::None,
-        (true, true, false) => ReadTarget::Contention,
+        (true, true, false) => ReadTarget::Both,
         (true, false, false) => ReadTarget::Video,
     }
 }

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+# Headless sweep tool driving cartridge systems through core/session.
+[crates.compat-sweep]
+deps = ["top-cart", "top-host-api", "top-session", "top-systems"]

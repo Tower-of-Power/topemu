@@ -12,8 +12,8 @@
 //! # Overview
 //!
 //! Draft hardware behaviour spec for M-NGCD, 2026-12-11. The author read
-//! emulator source for research only. Implementation is a separate assignment
-//! under the the clean-room policy (`docs/process/CLEAN-ROOM.md`). the NGCD
+//! emulator source to learn the behaviour, and may also implement it under
+//! the clean-room policy (`docs/process/CLEAN-ROOM.md`). The NGCD
 //! board module (`crates/top-core/src/ngcd/board.rs`)  owns 68000 address
 //! decoding, DMA, CPU stall and board IRQ arbitration. This spec owns the
 //! serial exchange, sector and sample timelines, and the decoder end of the

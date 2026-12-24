@@ -15,7 +15,7 @@ The RSP has a short pipeline, and the documentation has a section on it. Its con
 
 ## Current code path
 
-No execution or timing exists yet in `top-rsp`.
+`top-rsp` executes one instruction per `Core::step` and models no time.
 
 ## How to settle
 

@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Sega Dreamcast: plan
 
-Status: phase 2 of the new-system run of 2026-12-23. It follows
-[the research page](README.md). No GitHub issue or epic is created from this
-page by its author: the architecture guardian does that after reading it.
+Status: epic #2829, with one issue per ticket of the first milestone that
+needs no kernel change. The skeleton crates of phase 3 are merged; phase 4
+brings them into the workspace one by one. It follows
+[the research page](README.md).
 
 ## Goal and scope
 
@@ -25,16 +26,16 @@ development units.
 
 | # | Decision | Alternative rejected, and why |
 |---|---|---|
-| D1 | The contract reference is Flycast, including its exact software renderer for pictures; MAME's console driver is the second opinion for the drive and the AICA; WashingtonDC is the divergence arbiter where it runs the title. Read only by research agents in later sessions. | redream or Demul: closed. MAME as the contract: incomplete and far from real time, so behaviour of whole titles cannot be compared. |
+| D1 | The contract reference is Flycast, including its exact software renderer for pictures; MAME's console driver is the second opinion for the drive and the AICA; WashingtonDC is the divergence arbiter where it runs the title. To be read in later sessions; whoever reads them may also implement. | redream or Demul: closed. MAME as the contract: incomplete and far from real time, so behaviour of whole titles cannot be compared. |
 | D2 | The SH-4 is a new chip crate, `top-sh7750`, named after the manual's part group as `top-sh7604` is. It carries its own decode table and semantics written from the SH-4 manual. Sharing the integer subset with `top-sh7604` is a later ticket (SH4-26) that lands only if it changes neither the behaviour nor the speed of the SH-2. | A generic `top-superh` that both processors instantiate now: it would rewrite a crate that is under active speed work for the 32X, for about 140 small functions of saving. Extending `top-sh7604`: the pipeline, exceptions, FPU, MMU and on-chip modules are all different. |
 | D3 | Exact executes one instruction at a time with the manual's issue-rate and latency figures summed into a cycle count per instruction (no pipeline simulation, no cache model at first). The cache is modelled only where programs can see it: the store queues, the operand-cache RAM mode, MOVCA.L and the cache-block instructions as functional operations. | A pipeline- and cache-exact SH-4: no public test shows a title needs it; it would cost the reference its usability. Left open by unknown U-5204. |
 | D4 | The MMU is complete in Exact from the first cut: UTLB, ITLB, ASID, the four page sizes, the miss, protection and initial-write exceptions, LDTLB, and the store-queue translation. | Adding it when a title needs it: Windows CE titles and several others need it, and the fast engines must be designed around translation from the start. |
 | D5 | Time: three independent domains related by exact rationals: the SH-4 domain (bus clock 100 MHz as the tick; a CPU clock is half a tick), the video domain (27 MHz), the audio domain (33.8688 MHz). The crystals are assumed independent until U-5280 says otherwise. | One tick for all three: their common rate does not fit a session in 64 bits comfortably. A CPU-clock tick: every device on the bus counts bus clocks. |
-| D6 | Holly is two crates. `top-holly` holds what the SH-4 sees: registers, the tile accelerator, the sync generator, the system bus (interrupts, DMA, Maple transport, G1, G2). `top-pvr2` holds the renderer: region array walk, ISP, TSP, texture decode. The renderer's input is a frozen snapshot (registers, the parameter and region memory, the textures it touches), so it can run on another thread and so a GPU renderer can take the same input. | One crate: the GPU renderer and the comparison tool would depend on the bus-facing half. |
+| D6 | Holly is two chip crates over a format-only one. `top-pvr2-format` holds the parameter, region, object list and texture formats, with no behaviour. `top-holly` holds what the SH-4 sees: registers, the tile accelerator, the sync generator, the system bus. `top-pvr2` holds the renderer. The renderer's input is a frozen snapshot, so it can run on another thread and a GPU renderer can take the same input. | One crate: the GPU renderer and the comparison tool would depend on the bus-facing half. Formats in either crate: neither may depend on the other. The format crate is a `library` in the architecture lint: pure code below the chips, which chips may name. |
 | D7 | The exact renderer is software, written from the specification, tile by tile; its pixels are part of the deterministic state (they are read back by programs: render to texture, frame-buffer reads). Worker threads compute the same pixels early behind a join the core controls. | GPU first: per-pixel translucent sorting, modifier volumes and the frame-buffer formats cannot be matched bit for bit by a GPU pipeline; it comes later and must match (owner decision). |
-| D8 | The GPU renderer is an option of Play only, starts on Metal, and is accepted per feature by picture comparison with `top-pvr2` on a corpus of captured frames. Where it cannot match exactly, the difference is a registered hack with its measured bound. | Equal status for both renderers: there would be two references. |
+| D8 | The GPU renderer is an option of Play, starts on Metal, and is exact: its pixels must equal those of `top-pvr2`, checked by picture comparison on a corpus of captured frames (owner decision). A feature that does not match is not accepted. An exception needs an entry in `docs/process/HACKS.md`; a note in this plan does not permit one. | An approximate GPU renderer with a documented difference: there would be two pictures and no rule to choose between them. |
 | D9 | The tile accelerator is modelled at parameter level: each 32-byte write is consumed when it arrives, the object lists and the parameter buffer are built in texture memory in the documented format (programs and the renderer read them), and the list-end interrupts are raised at the documented point. | Capturing display lists high-level and bypassing the object lists: titles that build or patch the region array and lists themselves would break, and the software renderer needs the real structures. |
-| D10 | The AICA is exact per output sample (44 100 Hz): slots, envelopes, DSP in documented order. Its processor is the little-endian `ARMv3` variant of `top-arm`, clocked in the audio domain. | A new ARM core: the variant exists in `top-arm`'s `armv3` module. A cycle-level AICA: nothing documented needs it. |
+| D10 | The AICA is exact per output sample (44 100 Hz): slots, envelopes, DSP in documented order. Its processor is the little-endian `ARMv3` variant of `top-arm`, clocked in the audio domain. The family composes the two: `top-aica` names no processor crate. | A new ARM core: the variant exists in `top-arm`'s `armv3` module. A cycle-level AICA: nothing documented needs it. |
 | D11 | The boot ROM is required, identified by SHA-1 per revision; no high-level system calls in any profile. The flash ROM is **generated** by the family for the chosen region and language from the documented layout, and kept as save data afterwards; a user's dump is accepted but never required. | High-level boot and system calls: not hardware, and a second behaviour to maintain. Requiring a flash dump: it holds no code, only settings, and blank images do not boot. |
 | D12 | The GD-ROM drive is modelled at its packet-command interface on `top-disc`, with timing from the reference; the disc check is answered at command level. `top-disc` gains density areas. | A low-level drive (its controller and firmware): not documented. |
 | D13 | Maple is a transport in `top-holly` (the DMA command table walk and frame timing) and a separate crate `top-maple` with the frame codec, the device trait and the device models. A device is a part; a controller is a part that hosts two parts. | Devices inside the family crate: not pluggable, against the owner's parts rule. |
@@ -51,8 +52,9 @@ development units.
 |---|---|---|---|
 | `top-sh7750` | chip | SH-4: register model with FPU banks, decode table, interpreter, exceptions, MMU, store queues, TMU, DMAC, SCIF, SCI, INTC, BSC / CPG / RTC registers. | new |
 | `top-holly` | chip | CORE register block, tile accelerator, sync generator, system bus (interrupt controller, channel-2 / sort / G1 / G2 / PVR DMA), Maple transport. | new |
-| `top-pvr2` | chip | Renderer: region array, object lists, ISP, TSP, textures, fog, frame-buffer write and read-out, scaler. Snapshot input. | new |
-| `top-aica` | chip | 64 slots, envelopes, LFO, DSP, timers, interrupts, RTC; hosts the ARM through `top-arm`. | new |
+| `top-pvr2-format` | library | Parameter, region array, object list and texture formats. Types and field access only. | new |
+| `top-pvr2` | chip | Renderer: region array walk, ISP, TSP, texture decode, fog, frame-buffer write and read-out, scaler. Snapshot input. | new |
+| `top-aica` | chip | 64 slots, envelopes, LFO, DSP, timers, interrupts, RTC. The family wires it to `top-arm`. | new |
 | `top-arm` (`armv3` module) | chip | Existing. Little-endian `ARMv3` variant for the ARM7DI. Additive. | exists |
 | `top-gdrom` | chip | ATA task file, packet commands, drive state and timing, on `top-disc`. | new |
 | `top-disc` | shared | Existing. Density areas, GD-ROM media kind. Additive. | exists |
@@ -63,20 +65,14 @@ development units.
 | `top-gfx` and a Metal backend | shared | 3D draw path for the GPU renderer (KERNEL-GAP G3). | gap |
 | network crates | chip | Modem data pump, RTL8139 and its bridge (later group NET). | later |
 
-Dependencies follow the lint: chip crates depend on foundation crates only;
+Dependencies follow the lint: chip crates depend on foundation and library crates only;
 `top-dc` on the chip crates; `top-machine-dc` on all of them and on
 `top-core`.
 
-Open point of D6, for the integration step. Neither `top-holly` nor
-`top-pvr2` may depend on the other, yet both need the parameter, region,
-object-list and texture formats: the tile accelerator to size and bin
-parameters, the renderer to read them back. The skeleton put those formats in
-`top-holly` (`ta`, `region`, `texture`). When `top-pvr2` is created (PVR-01)
-one of these must be chosen: (a) the formats move to `top-pvr2` and the
-machine crate hands the tile accelerator the few size rules it needs; (b) a
-small format-only chip crate that both use, if the lint gains that edge;
-(c) one crate after all, with the renderer behind a module boundary and the
-snapshot as its only input. The author's preference is (b), then (c).
+The format-only crate settles the open point of D6 (guardian decision,
+2026-12-23): both `top-holly` and `top-pvr2` depend on it, and on nothing of
+each other. HOL-02 moved the formats out of `top-holly` (`param`, `region`,
+`texture`).
 
 ### Skeleton state after the run of 2026-12-23
 
@@ -98,7 +94,7 @@ before the ticket that depends on it starts.
 |---|---|---|---|
 | G1 | **Foundation B: block time, cached interpreter, recompiler (x86-64 and ARM64).** A shared contract for fast engines beside an exact interpreter: block discovery and invalidation (self-modifying code, translated addresses), a deadline the block must stop at, lockstep comparison with Exact, an executable-memory provider for both host architectures (including the write-xor-execute rule on Apple platforms). | D16; tickets K-02..K-05, PERF | Shared with the Nintendo 64 plan and useful to the 32X speed work. |
 | G2 | **An exact software renderer on worker threads outside the determinism boundary.** Work whose result is deterministic but computed early on other threads, with a join the core controls. | D7; tickets K-06, PVR-20 | Same gap as the Saturn plan's G4; here tiles are the natural unit. |
-| G3 | **A GPU renderer that must equal the software one, Metal first.** A 3D draw path in the presentation layer (today it presents finished frames), a Metal backend, and a frame comparison tool that states the per-feature difference. | D8; tickets K-07, GPU | Shared with every later 3D system. |
+| G3 | **A GPU renderer that must equal the software one, Metal first.** A 3D draw path in the presentation layer (today it presents finished frames), a Metal backend, and a frame comparison tool that names every pixel that differs. | D8; tickets K-07, GPU | Shared with every later 3D system. |
 | G4 | **Pluggable Maple parts, nested.** The ADR-0041 connection model for a new family: four ports, a part that hosts two parts, hot plug while running. | D13; tickets K-08, MPL | Same shape as the Saturn plan's G7. |
 | G5 | **A part that has its own screen (and sound, and buttons).** A second video surface owned by a part, shown as an optional view; later the part runs as a small system when undocked. | D14; tickets K-09, VMU | New for the product. |
 | G6 | **Bus faults and address translation in the bus contract.** A CPU access that can end in an exception (TLB miss, protection, address error) decided before the device is touched. | D4; ticket K-10 | `top-arm` already records the missing fault path (U-1462). |
@@ -133,7 +129,7 @@ split when it starts). "Dep" names the tickets that must be merged first.
 was 140 to 180), 8 of research and 14 of kernel foundations. The later groups
 at the end are not counted.
 
-### R: research (documentation and reference reading; separate agents)
+### R: research (documentation and reference reading)
 
 | Id | Ticket | Size | Dep |
 |---|---|---|---|
@@ -258,7 +254,7 @@ at the end are not counted.
 | GPU-05 | Fog, blend modes, colour clamp | M | GPU-01 |
 | GPU-06 | Render to texture and frame-buffer read-back for programs that need it | L | GPU-02 |
 | GPU-07 | Internal resolution option (an enhancement; never Exact) | M | GPU-03 |
-| GPU-08 | Difference report per feature against `top-pvr2`; hack register entries | M | GPU-05 |
+| GPU-08 | Pixel equality check against `top-pvr2` on the frame corpus, per feature | M | GPU-05 |
 
 ### AICA: `top-aica`
 
@@ -428,10 +424,10 @@ user setting, and later a part with its own screen.
    contract is an ADR before any back-end.
 2. **Renderer exactness.** The specification leaves rounding, sorting ties
    and render timing open (U-5220..U-5228); the contract becomes the
-   reference's software renderer, which research agents must describe in our
-   words before the TSP tickets. The GPU renderer cannot match per-pixel
-   sorting and modifier volumes cheaply; it is accepted by measured
-   difference, feature by feature.
+   reference's software renderer, which a research ticket must describe in our
+   words before the TSP tickets. The GPU renderer must equal it pixel for
+   pixel (D8), so per-pixel sorting, modifier volumes and rounding probably
+   have to be computed in shaders instead of by fixed-function hardware.
 3. **Size and the number of kernel gaps.** 188 tickets and twelve gaps, three
    of them (G1, G2, G3) large and shared with other 3D systems. Mitigation:
    the first three milestones need only G6, G7 and G9 plus the family's own

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+[inspect_observers]
+NgpObserver = ["crates/top-session/src/debug/ngp.rs"]

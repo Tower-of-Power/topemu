@@ -177,25 +177,30 @@ mod tests {
     #[test]
     fn each_run_of_failures_is_reported_once() {
         let folder = tempfile::tempdir().unwrap();
-        // The missing folder makes every write fail until it exists.
-        let missing = folder.path().join("missing");
+        // A file in place of the folder makes every write fail until it is gone.
+        let blocked = folder.path().join("blocked");
+        std::fs::write(&blocked, []).unwrap();
         let (failures, notices) = mpsc::channel();
-        let mut file = MemoryFile::open(missing.join("adapter.sav"), failures).unwrap();
+        let mut file = MemoryFile::open(blocked.join("adapter.sav"), failures).unwrap();
         let mut session = pair([0; MEMORY_BYTES]);
         for memory in [1, 2] {
             change(&mut session, [memory; MEMORY_BYTES]);
             file.poll(&mut session);
             // Each poll takes one failure and offers the image again.
+            let mut polls = 0;
             while notices.try_recv().is_err() {
-                std::thread::yield_now();
+                polls += 1;
+                assert!(polls < 10_000, "no failure was reported");
+                std::thread::sleep(std::time::Duration::from_millis(1));
                 file.poll(&mut session);
             }
             assert!(file.flush(&mut session).is_err());
             file.poll(&mut session);
             assert!(notices.try_recv().is_err());
-            std::fs::create_dir(&missing).unwrap();
+            std::fs::remove_file(&blocked).unwrap();
             file.flush(&mut session).unwrap();
-            std::fs::remove_dir_all(&missing).unwrap();
+            std::fs::remove_dir_all(&blocked).unwrap();
+            std::fs::write(&blocked, []).unwrap();
         }
         file.close().unwrap();
     }

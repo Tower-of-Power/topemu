@@ -1026,6 +1026,8 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (152, _, _) => Mirroring::OneScreenLow,
         // The console RAM follows PPU A10, whatever the header says.
         (77, _, _) => Mirroring::Vertical,
+        // Both chips start with their nametable register at zero.
+        (67 | 112, _, _) => Mirroring::Vertical,
         (154, _, _) => Mirroring::OneScreenLow,
         (89, _, _) => Mirroring::OneScreenLow,
         (97, _, _) => Mirroring::Horizontal,

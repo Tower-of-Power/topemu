@@ -14,6 +14,8 @@ use top_gfx::OwnedFrame;
 use top_host_api::{FrameRef, PixelFormat, Ratio, Time};
 use top_session::{FrameDigests, HostedRewindPicture, HostedRewindRing};
 
+/// Less than one second of this game needs.
+const SMALL_LIMIT: usize = 3 * 1024 * 1024;
 /// The shell takes one picture in this many, as at eight times speed.
 const PRESENT_EVERY: usize = 8;
 
@@ -47,7 +49,7 @@ const CASES: [Case; 4] = [
     Case {
         name: "small byte limit",
         rewind: true,
-        byte_limit: Some(16 * 1024 * 1024),
+        byte_limit: Some(SMALL_LIMIT),
         delay: Duration::ZERO,
     },
 ];
@@ -232,7 +234,7 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
         assert!(outcome.pictures.displaced > 0, "{name}");
     }
     assert!(!on.limited && !slow.limited);
-    assert!(small.limited && small.peak_bytes <= 16 * 1024 * 1024);
+    assert!(small.limited && small.peak_bytes <= SMALL_LIMIT);
     assert!(slow.activity.skipped > 0, "{}", slow.activity);
 }
 

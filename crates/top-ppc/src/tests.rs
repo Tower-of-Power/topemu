@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! First checks of the from-memory tables: instruction words that every
-//! `PowerPC` assembler produces for common mnemonics, and short programs
-//! run by the executor on a small RAM. They were written without a
-//! compiler; a failure here points at a table or a semantic to re-read in
-//! the manual, which is their purpose.
+//! Common instruction words, constants, and short programs run by the
+//! executor on a small RAM. `tests/encodings.rs` covers every mnemonic.
 
 use core::fmt::Write;
 
@@ -189,4 +186,69 @@ fn base_mnemonics_are_printed() {
     assert_eq!(Text::of(0x4E80_0020, 0).as_bytes(), b"bclr 20,0");
     assert_eq!(Text::of(0x4800_0001, 0x100).as_bytes(), b"bl 0x00000100");
     assert_eq!(Text::of(0x0000_0000, 0).as_bytes(), b".long 0x00000000");
+}
+
+/// Register numbers and `MSR` bit positions compared with GNU binutils
+/// (opcodes/ppc-opc.c) and the Linux headers (arch/powerpc/include/asm/reg.h),
+/// which write the bits as shift counts from the least significant end.
+#[test]
+fn register_numbers_and_msr_bits_match_public_headers() {
+    use crate::reg::spr;
+    let shifts = [
+        (msr::POW, 18),
+        (msr::TGPR, 17),
+        (msr::ILE, 16),
+        (msr::EE, 15),
+        (msr::PR, 14),
+        (msr::FP, 13),
+        (msr::ME, 12),
+        (msr::FE0, 11),
+        (msr::SE, 10),
+        (msr::BE, 9),
+        (msr::FE1, 8),
+        (msr::IP, 6),
+        (msr::IR, 5),
+        (msr::DR, 4),
+        (msr::RI, 1),
+        (msr::LE, 0),
+    ];
+    let mut all = 0;
+    for (bit, shift) in shifts {
+        assert_eq!(bit, 1 << shift);
+        all |= bit;
+    }
+    assert_eq!(all, msr::IMPLEMENTED);
+    let numbers = [
+        (spr::XER, 0x001),
+        (spr::LR, 0x008),
+        (spr::CTR, 0x009),
+        (spr::DSISR, 0x012),
+        (spr::DAR, 0x013),
+        (spr::DEC, 0x016),
+        (spr::SDR1, 0x019),
+        (spr::SRR0, 0x01A),
+        (spr::SRR1, 0x01B),
+        (spr::TBL_READ, 0x10C),
+        (spr::TBU_READ, 0x10D),
+        (spr::SPRG0, 0x110),
+        (spr::SPRG3, 0x113),
+        (spr::EAR, 0x11A),
+        (spr::TBL_WRITE, 0x11C),
+        (spr::TBU_WRITE, 0x11D),
+        (spr::PVR, 0x11F),
+        (spr::IBAT0U, 0x210),
+        (spr::DBAT0U, 0x218),
+        (spr::DMISS, 0x3D0),
+        (spr::DCMP, 0x3D1),
+        (spr::HASH1, 0x3D2),
+        (spr::HASH2, 0x3D3),
+        (spr::IMISS, 0x3D4),
+        (spr::ICMP, 0x3D5),
+        (spr::RPA, 0x3D6),
+        (spr::HID0, 0x3F0),
+        (spr::IABR, 0x3F2),
+    ];
+    for (constant, number) in numbers {
+        assert_eq!(constant, number);
+    }
 }

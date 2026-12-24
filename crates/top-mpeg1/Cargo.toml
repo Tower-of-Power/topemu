@@ -15,4 +15,4 @@ top-time = { path = "../top-time" }
 workspace = true
 
 [package.metadata.top-arch]
-layer = "chip"
+layer = "library"

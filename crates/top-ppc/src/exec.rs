@@ -686,8 +686,8 @@ impl Cpu {
                     O::Crnand => !(a & b),
                     O::Crnor => !(a | b),
                     O::Creqv => !(a ^ b),
-                    O::Crandc => a & !b,
-                    _ => a | !b,
+                    O::Crandc => a && !b,
+                    _ => a || !b,
                 };
                 let mask = 0x8000_0000_u32 >> i.d();
                 self.reg.cr = (self.reg.cr & !mask) | if value { mask } else { 0 };

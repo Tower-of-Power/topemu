@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-session]
+foundation = true
+deps = ["top-enhance", "top-host-api", "top-media", "top-probe", "top-systems"]
+test_only_deps = ["top-mmi-synth"]

@@ -2,7 +2,7 @@
 # Nintendo 64 and 64DD: family plan (slug `n64`)
 
 - **Date:** 2026-12-23
-- **Status:** plan for a new family, written after [hardware.md](hardware.md). No GitHub issues exist yet: the architecture guardian creates the epic and the tickets after reading this file.
+- **Status:** plan for a new family, written after [hardware.md](hardware.md). Epic: [#2822](https://github.com/Tower-of-Power/topemu/issues/2822). Its sub-issues cover the first milestone only, the chips that stand alone; later milestones stay a checklist in the epic.
 - **Unknown range:** U-5100..U-5199 (sub-ranges in hardware.md, section 8).
 - **Policy:** [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md). Written from documentation only.
 
@@ -193,7 +193,7 @@ of one group with no "Needs" between them can run in parallel.
 | RSP-10 | Compares, clips and merge | M | RSP-09 |
 | RSP-11 | Logic and accumulator read | S | RSP-04 |
 | RSP-12 | Reciprocal and inverse square root with tables | M | RSP-04, U-5120 |
-| RSP-13 | Reserved opcodes and element edge cases | M | RSP-07, U-5121 |
+| RSP-13 | Reserved scalar opcodes | M | RSP-07, U-5121 |
 | RSP-14 | Timing: instruction rate, interleave quantum, DMA overlap | M | RSP-03 |
 | RSP-15 | Disassembler | S | S0-RSP |
 | RSP-16 | Conformance on the RSP test ROMs | L | RSP-01..13, CPU-25 |
@@ -341,7 +341,7 @@ pass their conformance; DD last.
 ## 8. Risks
 
 1. **Speed.** Exact will not reach real time; Play depends on two shared foundations (recompiler, GPU renderer) that do not exist. Until they do, the family is a reference machine that runs slowly. Mitigation: the software RDP on worker threads and a cached interpreter come first and already help.
-2. **RDP exactness is a large research task.** The pixel rules are documented by the community but spread over several sources, and the clean-room rule forbids learning them from the reference renderer's code in the implementing thread. Mitigation: R-SPEC-RDP-PIPE is done by a research thread that may read the reference and writes the spec; conformance dumps catch errors.
+2. **RDP exactness is a large research task.** The pixel rules are documented by the community but spread over several sources, and none covers them all. Mitigation: ticket R-SPEC-RDP-PIPE collects the rules, from the documents and by reading the reference, and writes them in our own words before the implementation; conformance dumps catch errors.
 3. **FPU and cycle-timing corner cases** (unimplemented operation, CP0 hazards) are where accurate emulators still differ. Mitigation: hardware-verified test ROMs decide; anything else is an unknown.
 4. **Play equal to Exact** is a promise that needs a harness before the first recompiled block ships, or divergence is found by players.
 5. **Firmware and media availability.** The firmware pool has no PIF image; the 64DD ROM and disks are rare. Mitigation: direct boot (D9); 64DD last.

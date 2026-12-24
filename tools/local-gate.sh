@@ -130,7 +130,7 @@ select_changed() {
             crates/top-psg/*|corpus/oracles/psg.sha256|corpus/oracles/scripts/psg/*) mark "$path" psg ;;
             crates/top-opn2/*|corpus/oracles/opn2.sha256|corpus/oracles/scripts/opn2/*) mark "$path" opn2 ;;
             tools/local-gate.sh) mark "$path" gate_script ;;
-            tools/arch_lint.py|tools/unknowns_index.py) mark "$path" arch tools_tests ;;
+            tools/arch_lint.py|tools/arch_lint.d/*|tools/unknowns_index.py) mark "$path" arch tools_tests ;;
             tools/tests/*) mark "$path" tools_tests ;;
             tools/check-targets.txt) mark "$path" dependencies ;;
             # A manifest matches this row only at the root. Another crate's

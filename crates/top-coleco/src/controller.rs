@@ -21,10 +21,10 @@
 //! D1  | 4   | Right                     | key code bit 1
 //! D2  | 2   | Down                      | key code bit 2
 //! D3  | 3   | Left                      | key code bit 3
-//! D4  | 9   | encoder phase, at the one-shot input node (both modes)
-//! D5  | 7   | encoder phase that gives the direction (both modes)
+//! D4  | 9   | encoder phase A           | 1
+//! D5  | 7   | encoder phase B           | 1
 //! D6  | 6   | left fire                 | right fire
-//! D7  | 9   | one-shot output of this connector (both modes)
+//! D7  | 9   | 1 while this connector's one-shot runs, else 0 (both modes)
 //! ```
 //!
 //! ```text
@@ -35,8 +35,8 @@
 //! # Behaviour and quirks
 //!
 //! 1. **Direction bits.** The order above comes from a trace of the logic
-//!    board and agrees with the keypad table of \[3]. The direction table
-//!    of \[3] lists the four in the opposite order (U-4010).
+//!    board, and four emulators use it (`consensus`). The direction table
+//!    of \[3] lists the four in the opposite order and is wrong.
 //! 2. **Keypad codes.** A key pulls a fixed set of the four lines low. Two
 //!    keys held together read as the AND of their codes, so some pairs read
 //!    as a third key. \[2] (`hw-measured` on the author's controller), \[3].
@@ -55,17 +55,22 @@
 //!    not documented in what was read (U-4011). This module puts the
 //!    horizontal axis on connector 1 and passes the hand controllers through
 //!    unchanged in both switch positions.
-//! 6. **Encoder and interrupt.** The one-shot turns an edge on pin 9 into a
-//!    pulse on the CPU's maskable interrupt line. Which edge fires it, how
-//!    long the pulse lasts, which rotation is positive and what D4 and D7
-//!    read while turning are U-4009. This module reports every pin 9 edge
-//!    and leaves the one-shot to the board, which is told the pulse width.
-//! 7. An empty connector leaves every input pulled high.
+//! 6. **Encoder and interrupt.** The falling edge of pin 9 starts the
+//!    connector's one-shot, which raises D7 and pulls the CPU's maskable
+//!    interrupt line. At that moment D4 reads 0 and D5 gives the rotation:
+//!    0 one way and 1 the other. Three emulators present these two patterns
+//!    (`consensus`); the edge is inferred from them. The phases are visible
+//!    only in joystick mode (`consensus`), while the interrupt does not
+//!    depend on the mode (`single-source`). Which physical rotation is
+//!    which, and the pulse lengths, are U-4009. This module reports every
+//!    pin 9 edge and leaves the one-shot to the board.
+//! 7. An empty connector leaves D6–D0 pulled high and D7 low, so it reads
+//!    `$7F`. D7 is an output of the console, not a pulled-up input. Four
+//!    emulators read 0 there at rest (`consensus`).
 //!
 //! # Known unknowns
 //!
-//! - U-4009 — encoder interrupt pulse, direction sign and read-back bits.
-//! - U-4010 — direction bit order against a hardware read.
+//! - U-4009 — encoder interrupt pulse lengths and direction sign.
 //! - U-4011 — Roller Controller axis per connector and JOYSTICK position.
 //!
 //! # References
@@ -78,9 +83,14 @@
 //!    the ADAM Technical Reference Manual (p. 187 of the guide).
 //! 4. Coleco, Expansion Module #2 and Roller Controller owner's manuals.
 
+use core::num::NonZeroU32;
+
 use top_state::{pod_enum, pod_struct};
 
-use crate::io::{ControllerMode, ControllerPort};
+use crate::{
+    io::{ControllerMode, ControllerPort},
+    timing::TICKS_PER_SECOND,
+};
 
 /// Stick direction and its bit in the port byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,8 +161,8 @@ impl PortLines {
         pin9: true,
     };
 
-    /// Compose the byte the CPU reads. `one_shot` is the level of this
-    /// connector's one-shot output, which the board keeps (note 6).
+    /// Compose the byte the CPU reads. `one_shot` is set while this
+    /// connector's one-shot runs; the board keeps it (note 6).
     #[must_use]
     pub const fn byte(self, one_shot: bool) -> u8 {
         let mut value = self.nibble & IDLE_CODE;
@@ -322,12 +332,67 @@ impl Encoder {
         }
     }
 
-    const fn apply(self, lines: PortLines) -> PortLines {
-        PortLines {
-            pin7: self.pin7(),
-            pin9: self.pin9(),
-            ..lines
+    /// Put the phases on the pins. The encoder shares the common line of the
+    /// joystick half, so the keypad half leaves both pins released (note 6).
+    const fn apply(self, mode: ControllerMode, lines: PortLines) -> PortLines {
+        match mode {
+            ControllerMode::Joystick => PortLines {
+                pin7: self.pin7(),
+                pin9: self.pin9(),
+                ..lines
+            },
+            ControllerMode::Keypad => lines,
         }
+    }
+}
+
+/// Ticks in one second, in the width [`Rotation`] works with.
+const SECOND: u32 = 161_079_525;
+const _: () = assert!(SECOND as u64 == TICKS_PER_SECOND);
+
+/// Turns a rotation speed given by the host into encoder steps at exact
+/// ticks. The speed is in quadrature steps per second, four to a pulse, and
+/// its sign is the rotation. Integer arithmetic only, so a cut of the time
+/// anywhere gives the same steps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rotation {
+    /// Part of the next step already turned, in steps times ticks per second.
+    turned: u32,
+}
+
+pod_struct!(Rotation {
+    1 => turned: u32 => 0..SECOND,
+});
+
+impl Default for Rotation {
+    fn default() -> Self {
+        Self::REST
+    }
+}
+
+impl Rotation {
+    /// At the start of a step.
+    pub const REST: Self = Self { turned: 0 };
+
+    /// Ticks until the next step at a speed, or `None` while it stands still.
+    #[must_use]
+    pub fn ticks_to_step(self, speed: i16) -> Option<NonZeroU32> {
+        let speed = u32::from(speed.unsigned_abs());
+        if speed == 0 {
+            return None;
+        }
+        NonZeroU32::new((SECOND - self.turned).div_ceil(speed))
+    }
+
+    /// Turn for some ticks at a speed and return the number of whole steps.
+    /// Stop at [`Self::ticks_to_step`] to give each step its own tick.
+    pub fn advance(&mut self, speed: i16, ticks: u32) -> u32 {
+        let second = TICKS_PER_SECOND;
+        let total = u64::from(self.turned) + u64::from(speed.unsigned_abs()) * u64::from(ticks);
+        // Both results fit: a remainder is below one second, and the largest
+        // speed over the largest tick count is below 2^20 steps.
+        self.turned = u32::try_from(total % second).unwrap_or(0);
+        u32::try_from(total / second).unwrap_or(u32::MAX)
     }
 }
 
@@ -386,7 +451,7 @@ impl SuperAction {
                 lines.nibble &= BLUE_CODE;
             }
         }
-        self.roller.apply(lines)
+        self.roller.apply(mode, lines)
     }
 }
 
@@ -428,10 +493,13 @@ impl DrivingModule {
             ControllerMode::Joystick => !self.pedal,
             ControllerMode::Keypad => true,
         };
-        self.wheel.apply(PortLines {
-            fire,
-            ..PortLines::RELEASED
-        })
+        self.wheel.apply(
+            mode,
+            PortLines {
+                fire,
+                ..PortLines::RELEASED
+            },
+        )
     }
 }
 
@@ -507,8 +575,8 @@ impl Roller {
     pub const fn lines(self, port: ControllerPort, mode: ControllerMode) -> PortLines {
         let lines = self.hands[port.index()].lines(mode);
         match port {
-            ControllerPort::One => self.horizontal.apply(lines),
-            ControllerPort::Two => self.vertical.apply(lines),
+            ControllerPort::One => self.horizontal.apply(mode, lines),
+            ControllerPort::Two => self.vertical.apply(mode, lines),
         }
     }
 }
@@ -530,6 +598,21 @@ impl Default for ControllerBay {
 }
 
 impl ControllerBay {
+    /// Encoder wired to one connector, if the unit there has one.
+    pub const fn encoder_mut(&mut self, port: ControllerPort) -> Option<&mut Encoder> {
+        match self {
+            Self::Separate(devices) => match &mut devices[port.index()] {
+                PortDevice::Empty | PortDevice::Hand(_) => None,
+                PortDevice::SuperAction(unit) => Some(&mut unit.roller),
+                PortDevice::Driving(unit) => Some(&mut unit.wheel),
+            },
+            Self::Roller(unit) => Some(match port {
+                ControllerPort::One => &mut unit.horizontal,
+                ControllerPort::Two => &mut unit.vertical,
+            }),
+        }
+    }
+
     /// Pin levels on one connector for the selected half.
     #[must_use]
     pub const fn lines(self, port: ControllerPort, mode: ControllerMode) -> PortLines {
@@ -546,7 +629,7 @@ const _: () = {
     hand.set_key(Key::Digit1, true);
     hand.set_key(Key::Digit2, true);
     assert!(hand.key_code() == KEY_CODES[Key::Digit7 as usize]);
-    assert!(PortLines::RELEASED.byte(true) == 0xff);
+    assert!(PortLines::RELEASED.byte(false) == 0x7f);
 };
 
 #[cfg(test)]
@@ -556,15 +639,15 @@ mod tests {
     #[test]
     fn joystick_half_reads_directions_and_left_fire() {
         let mut hand = HandController::default();
-        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xff);
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(false), 0x7f);
         hand.set_direction(Direction::Up, true);
         hand.set_direction(Direction::Left, true);
         hand.set_left_fire(true);
         hand.set_right_fire(false);
         // Up is D0, Left is D3, fire is D6, all low when closed.
-        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xb6);
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(false), 0x36);
         // The keypad half does not see the stick or the left button.
-        assert_eq!(hand.lines(ControllerMode::Keypad).byte(true), 0xff);
+        assert_eq!(hand.lines(ControllerMode::Keypad).byte(false), 0x7f);
         hand.set_direction(Direction::Up, false);
         assert_eq!(hand.lines(ControllerMode::Joystick).nibble, 0x7);
     }
@@ -594,8 +677,8 @@ mod tests {
         }
         let mut hand = HandController::default();
         hand.set_right_fire(true);
-        assert_eq!(hand.lines(ControllerMode::Keypad).byte(true), 0xbf);
-        assert_eq!(hand.lines(ControllerMode::Joystick).byte(true), 0xff);
+        assert_eq!(hand.lines(ControllerMode::Keypad).byte(false), 0x3f);
+        assert_eq!(hand.lines(ControllerMode::Joystick).byte(false), 0x7f);
     }
 
     #[test]
@@ -670,16 +753,107 @@ mod tests {
         let _ = unit.horizontal.step(true);
         unit.hands[1].set_key(Key::Digit5, true);
         let bay = ControllerBay::Roller(unit);
-        let one = bay.lines(ControllerPort::One, ControllerMode::Keypad);
-        let two = bay.lines(ControllerPort::Two, ControllerMode::Keypad);
+        let one = bay.lines(ControllerPort::One, ControllerMode::Joystick);
+        let two = bay.lines(ControllerPort::Two, ControllerMode::Joystick);
         assert_eq!((one.pin7, one.pin9), (false, true));
         assert_eq!((two.pin7, two.pin9), (true, true));
+        // The keypad half shows the hand controllers and no phases.
+        let one = bay.lines(ControllerPort::One, ControllerMode::Keypad);
+        let two = bay.lines(ControllerPort::Two, ControllerMode::Keypad);
+        assert_eq!((one.pin7, one.pin9), (true, true));
         assert_eq!(one.nibble, IDLE_CODE);
         assert_eq!(two.nibble, KEY_CODES[Key::Digit5 as usize]);
     }
 
     #[test]
-    fn empty_connector_reads_all_ones() {
+    fn the_firing_edge_reads_the_rotation_on_d5() {
+        // Phases A and B at the falling edge, per rotation (note 6).
+        for (forward, expected) in [(true, 0x00), (false, 0x20)] {
+            let mut unit = SuperAction::default();
+            while unit.roller.step(forward) != Pin9Edge::Falling {}
+            let byte = unit.lines(ControllerMode::Joystick).byte(true);
+            assert_eq!(byte & 0xb0, 0x80 | expected);
+            assert_eq!(unit.lines(ControllerMode::Keypad).byte(true) & 0xb0, 0xb0);
+        }
+    }
+
+    #[test]
+    fn rotation_steps_do_not_depend_on_the_cuts() {
+        for speed in [1i16, -1, 7, -333, i16::MAX, i16::MIN] {
+            let (mut whole, mut cut) = (Rotation::REST, Rotation::REST);
+            let ticks = 40_000_003;
+            let mut steps = 0;
+            for _ in 0..4 {
+                steps += cut.advance(speed, ticks / 4);
+            }
+            steps += cut.advance(speed, ticks % 4);
+            assert_eq!(whole.advance(speed, ticks), steps);
+            assert_eq!(whole, cut);
+        }
+        // One second is exactly the speed, whatever the sign.
+        let mut rotation = Rotation::REST;
+        assert_eq!(rotation.advance(-240, SECOND), 240);
+        assert_eq!(rotation, Rotation::REST);
+    }
+
+    #[test]
+    fn a_step_lands_on_the_announced_tick() {
+        let mut rotation = Rotation::REST;
+        assert_eq!(rotation.ticks_to_step(0), None);
+        for speed in [3i16, -250, i16::MAX] {
+            for _ in 0..5 {
+                let wait = rotation.ticks_to_step(speed).unwrap().get();
+                assert_eq!(rotation.advance(speed, wait - 1), 0);
+                assert_eq!(rotation.advance(speed, 1), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn each_connector_finds_its_own_encoder() {
+        let mut bay = ControllerBay::Separate([
+            PortDevice::SuperAction(SuperAction::RELEASED),
+            PortDevice::Hand(HandController::RELEASED),
+        ]);
+        assert!(bay.encoder_mut(ControllerPort::One).is_some());
+        assert!(bay.encoder_mut(ControllerPort::Two).is_none());
+        let mut bay = ControllerBay::Roller(Roller::RELEASED);
+        let _ = bay.encoder_mut(ControllerPort::Two).unwrap().step(true);
+        let ControllerBay::Roller(unit) = bay else {
+            panic!("the bay keeps its unit");
+        };
+        assert_eq!(unit.horizontal, Encoder::REST);
+        assert_ne!(unit.vertical, Encoder::REST);
+    }
+
+    #[test]
+    fn two_keys_read_as_the_and_of_their_codes() {
+        let mut hand = HandController::default();
+        hand.set_key(Key::Digit1, true);
+        hand.set_key(Key::Digit2, true);
+        assert_eq!(
+            hand.lines(ControllerMode::Keypad).nibble,
+            KEY_CODES[Key::Digit7 as usize]
+        );
+        // A third key that adds no low line changes nothing.
+        hand.set_key(Key::Digit7, true);
+        assert_eq!(hand.key_code(), KEY_CODES[Key::Digit7 as usize]);
+        hand.set_key(Key::Digit2, false);
+        hand.set_key(Key::Digit7, false);
+        assert_eq!(hand.key_code(), KEY_CODES[Key::Digit1 as usize]);
+    }
+
+    #[test]
+    fn opposite_directions_are_both_low() {
+        let mut hand = HandController::default();
+        for direction in [Direction::Up, Direction::Down] {
+            hand.set_direction(direction, true);
+        }
+        assert_eq!(hand.lines(ControllerMode::Joystick).nibble, 0b1010);
+    }
+
+    #[test]
+    fn empty_connector_reads_seven_ones() {
         let bay = ControllerBay::Separate([PortDevice::Empty; 2]);
         for port in ControllerPort::ALL {
             assert_eq!(bay.lines(port, ControllerMode::Joystick).byte(true), 0xff);

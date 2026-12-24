@@ -11,8 +11,7 @@
 //! for the Digital Video Cartridge. Consensus of \[3]\[4]; chip facts from
 //! \[1]\[2].
 //!
-//! Not wired into a machine yet: this crate is outside the workspace until
-//! the family is integrated.
+//! Not wired into a machine yet.
 //!
 //! ## Memory map
 //!
@@ -22,7 +21,7 @@
 //! | `0x200000–0x27FFFF` | DRAM bank of plane B, 512 KB | official \[1] |
 //! | `0x300000–0x303FFF` | CDIC: sector buffers, then registers from `0x303C00` | write-up \[5], single source |
 //! | `0x310000–0x310007` | SLAVE: four byte channels at the odd addresses | write-up \[6], single source |
-//! | not decoded here | battery RAM and clock | address not documented ([U-4671]) |
+//! | `0x320000–0x323FFF` | battery RAM and clock: one byte per word, even addresses | reference \[7], single source ([U-4671]) |
 //! | `0x400000–0x4FFBFF` | system ROM select; the size per model is [U-4672] | official decode \[1] |
 //! | `0x4FFC00–0x4FFFDF` | system I/O, not acknowledged by the MCD212 | official \[1] |
 //! | `0x4FFFE0–0x4FFFFF` | MCD212 registers | official \[1] |
@@ -38,27 +37,30 @@
 //!    `0x400004`. Official \[1].
 //! 2. **Clocks.** One crystal feeds the MCD212 and, through it, the
 //!    processor's oscillator input: see [`timing`].
-//! 3. **Interrupt wiring.** Which device drives which processor interrupt
-//!    input (video, disc interface, SLAVE) is not in the chip documents
-//!    ([U-4605]). [`board`] decodes addresses only.
+//! 3. **Interrupt wiring.** The MCD212 drives `INT1`, the SLAVE `IN2` and the
+//!    CDIC `IN4`, whose acknowledge cycle takes the vector from the CDIC.
+//!    The cartridge shares `IN4`: the first of the two to ask keeps the line
+//!    and answers the acknowledge until it lets go. Reference \[7], single
+//!    source ([U-4605]). The constants are in [`board`]; nothing is raised
+//!    yet.
 //! 4. **Pointing devices.** Two ports speak the serial protocol in
 //!    [`pointing`]; the SLAVE receives them, not the processor's UART.
 //!    Write-up \[6].
 //! 5. **Sectors.** The Mode 2 sector layout and the subheader are in
 //!    [`sector`]; reading and checking sectors is the disc reader's work.
-//! 6. **SLAVE.** The channels and the documented messages of the control
-//!    microcontroller are in [`slave`]; nothing answers them yet.
+//! 6. **SLAVE.** The channels and messages of the control microcontroller
+//!    are in [`slave`], which answers them as the reference does.
 //!
 //! ## Known unknowns
 //!
-//! - [U-4605]: interrupt and request line wiring.
+//! - [U-4605]: second source for the interrupt wiring; DMA request lines.
 //! - [U-4670]: crystal value per board and region.
-//! - [U-4671]: battery RAM address, part per model, initial contents.
+//! - [U-4671]: second source for the battery RAM address; part per model,
+//!   initial contents.
 //! - [U-4672]: system ROM size and layout per model.
 //!
-//! The disc interface, SLAVE messages and the cartridge have reserved
-//! numbers in `docs/research/cdi/README.md`; their files arrive with their
-//! modules.
+//! The cartridge has reserved numbers in `docs/research/cdi/README.md`;
+//! their files arrive with its module.
 //!
 //! ## References
 //!
@@ -74,14 +76,23 @@
 //!   <https://github.com/cdifan/cdichips/blob/HEAD/ims66490cdic.md>
 //! - \[6] cdifan, *cdichips*, `mc6805slave.md`.
 //!   <https://github.com/cdifan/cdichips/blob/HEAD/mc6805slave.md>
+//! - \[7] MAME, `src/mame/philips/cdi.cpp:92-113`, `378-434` and `442-478`
+//!   at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no
+//!   code taken.
 //!
 //! [U-4605]: ../../../docs/unknowns/U-4605-cdi-interrupt-wiring.md
 //! [U-4670]: ../../../docs/unknowns/U-4670-cdi-crystal-per-board.md
 //! [U-4671]: ../../../docs/unknowns/U-4671-cdi-nvram-address.md
 //! [U-4672]: ../../../docs/unknowns/U-4672-cdi-system-rom-size.md
 
+#![no_std]
+#![forbid(unsafe_code)]
+
 pub mod board;
 pub mod pointing;
 pub mod sector;
 pub mod slave;
 pub mod timing;
+
+#[cfg(test)]
+mod tests;

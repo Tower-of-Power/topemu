@@ -287,7 +287,7 @@
 //! Stage 1 inspected Mednafen and compared selected edges with the related
 //! PCFXemu (46e09734a9204c0bee09736bc54c68ba358abf55), MiSTer
 //! (e81cc46eabf627a5887422cfea1c4c6adb838a85) and the device notes. Reference
-//! source exposure is research-only. An independent Stage 2 author implements
+//! source was read to learn the behaviour. Stage 2 implements
 //! from this spec. Mednafen offers a faulty-encoder compatibility option and
 //! a reset-click suppression option. Both are excluded from this contract.
 //!

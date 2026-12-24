@@ -22,10 +22,9 @@
 //! RDP (`docs/research/n64/plan.md`); its pixel rules are written by the
 //! specification ticket R-SPEC-RDP-PIPE first.
 //!
-//! Evidence label: `doc-recalled` means stated from knowledge of \[1], whose
-//! section list was read on 2026-12-23 but whose contents were not re-read
-//! while this file was written. Ticket R-SPEC-RDP-CMD re-reads every field
-//! layout. Nothing here was taken from an emulator.
+//! Evidence labels: `doc-verified` means read in the cited page on
+//! 2026-12-24; `doc-recalled` means stated from knowledge of \[1] and not
+//! re-read yet.
 //!
 //! # Register / port map
 //!
@@ -40,44 +39,57 @@
 //! 0x0410_0018   DP_PIPE_BUSY  pipeline busy counter
 //! 0x0410_001C   DP_TMEM_BUSY  texture-memory busy counter
 //!
+//! The eight registers repeat every 32 bytes up to 0x041F_FFFF.
+//!
 //! Command word: bits 61..56 opcode; see `command::Opcode`.
 //! ```
 //!
-//! All rows are `doc-recalled` \[1].
+//! All rows are `doc-verified` \[3].
 //!
 //! # Behaviour and quirks
 //!
 //! 1. A command is one 64-bit word, except the texture rectangles (two words)
 //!    and the triangles: four words of edge coefficients, plus eight for
 //!    shade, eight for texture and two for depth when the opcode selects them
-//!    (`doc-recalled` \[1]). See [`command::Opcode::words`].
+//!    (`doc-verified` \[2]). See [`command::Opcode::words`].
 //! 2. Screen coordinates of rectangles and the scissor are unsigned 10.2
-//!    fixed point; triangle heights are signed 11.2; edge positions and
-//!    slopes are signed 16.16 (`doc-recalled` \[1]).
+//!    fixed point; triangle heights are signed 11.2; edge positions are
+//!    signed 11.16 and slopes signed 13.16 (`doc-verified` \[2]).
 //! 3. The cycle type in the mode word selects one of four pipelines:
-//!    one-cycle, two-cycle, copy and fill. Copy and fill bypass the combiner
-//!    and blender (`doc-recalled` \[1]).
+//!    one-cycle, two-cycle, copy and fill (`doc-verified` \[2]). Copy and
+//!    fill bypass the combiner and blender (`doc-recalled` \[1]). Right and
+//!    lower rectangle bounds are exclusive in the first two and inclusive
+//!    in the others (`doc-verified` \[2]).
 //! 4. The frame buffer and depth buffer use the hidden ninth bit of memory
 //!    bytes for coverage and for part of the depth delta, so the memory the
 //!    RDP writes is wider than what the processors see (`doc-recalled` \[1]).
-//! 5. Opcodes without a documented command are U-5138. They decode as
-//!    `Opcode::Rsvd` with a length of one word, which is not asserted as
-//!    hardware behaviour.
+//! 5. Opcodes without a command of their own act as one-word no-operations
+//!    (`doc-verified` \[2], which asks for more tests: U-5138).
 //! 6. Attribute changes take effect at a pipeline depth, which is why the
-//!    list contains sync commands; their timing is U-5135.
+//!    list contains sync commands. Three of them are fixed waits
+//!    (`doc-verified` \[2]); see [`command::Opcode::stall_clocks`].
+//! 7. Transfers are double-buffered, and a write to `DP_END` alone extends
+//!    the last one (`doc-verified` \[3]). See [`Dp::write_end`].
+//! 8. Starting any command while `SyncFull` runs can hang the hardware
+//!    (`doc-verified` \[2]). Nothing models that.
 //!
 //! # Known unknowns
 //!
-//! - U-5135: command timing and when the busy bits clear.
+//! - U-5135: drawing and loading time, and when the busy bits clear.
 //! - U-5136: texture-load edge cases.
 //! - U-5137: chroma-key combiner behaviour.
-//! - U-5138: reserved command opcodes.
+//! - U-5138: whether every unnamed opcode is a no-operation.
+//! - U-5139: a transfer that waits while the flush flag is set.
 //!
 //! # References
 //!
 //! 1. N64brew wiki, *Reality Display Processor*,
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor>, sections "RDP
 //!    interface", "RDP commands", "RDP pipeline", "RDP hazards".
+//! 2. N64brew wiki, *Reality Display Processor/Commands*,
+//!    <https://n64brew.dev/wiki/Reality_Display_Processor/Commands>.
+//! 3. N64brew wiki, *Reality Display Processor/Interface*,
+//!    <https://n64brew.dev/wiki/Reality_Display_Processor/Interface>.
 
 #![no_std]
 #![forbid(unsafe_code)]

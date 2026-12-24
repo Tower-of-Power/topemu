@@ -360,9 +360,9 @@
 //!
 //! Stage 1 researcher gpt-6.2-sol, issue #858, M-NES epic #353. Research
 //! covered the three containers, bank mapping, playback/IRQ contracts, and
-//! the Music tab handoff. Zero vendor-source exposure. Hand off to an
-//! independent Stage 2 implementer for #860, using this spec and authored
-//! fixtures without consulting emulator reference source.
+//! the Music tab handoff. Zero vendor-source exposure. Stage 2 (#860)
+//! implements from this spec and authored fixtures, and copies no emulator
+//! reference source.
 
 use std::fmt;
 

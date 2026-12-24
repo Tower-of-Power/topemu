@@ -369,7 +369,9 @@ pub mod flag {
     pub const SLOT_ILLEGAL: u8 = 1 << 3;
     /// Conditional branch on T.
     pub const CONDITIONAL: u8 = 1 << 4;
-    /// Reads or writes data memory (not the instruction fetch).
+    /// Uses a data address: reads or writes data memory, or operates on the
+    /// operand cache block of that address (OCBI, OCBP, OCBWB). These forms
+    /// can raise the data address and data TLB exceptions.
     pub const MEMORY: u8 = 1 << 5;
 }
 
@@ -448,9 +450,9 @@ pub const ENTRIES: &[Entry] = &[
     e(0x200D, 0xF00F, Op::Xtrct, 0),
     e(0x00C3, 0xF0FF, Op::MovcaL, M),
     e(0x0083, 0xF0FF, Op::Pref, M),
-    e(0x0093, 0xF0FF, Op::Ocbi, 0),
-    e(0x00A3, 0xF0FF, Op::Ocbp, 0),
-    e(0x00B3, 0xF0FF, Op::Ocbwb, 0),
+    e(0x0093, 0xF0FF, Op::Ocbi, M),
+    e(0x00A3, 0xF0FF, Op::Ocbp, M),
+    e(0x00B3, 0xF0FF, Op::Ocbwb, M),
     // Arithmetic.
     e(0x300C, 0xF00F, Op::Add, 0),
     e(0x7000, 0xF000, Op::AddImm, 0),

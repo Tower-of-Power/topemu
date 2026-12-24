@@ -1556,7 +1556,7 @@ pub(super) fn run_play_fast(
 }
 
 #[allow(clippy::large_types_passed_by_value)]
-fn run_inner<H: Hooks>(
+pub(super) fn run_inner<H: Hooks>(
     system: &mut System<Snes>,
     target: Time,
     request: DebugRequest<'_>,
