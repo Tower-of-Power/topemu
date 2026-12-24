@@ -5,7 +5,8 @@
 //!
 //! The reply to a get-condition request for the controller function is a
 //! data transfer of three words: the function word, then eight bytes.
-//! Official \[2], recalled.
+//! Official \[2], recalled; the eight bytes and the buttons of the standard
+//! controller are official \[1] §5.2.
 //!
 //! | Byte | Field |
 //! |---|---|
@@ -22,6 +23,10 @@
 //! controller has neither C, Z, D nor the second pad; its function
 //! definition word says which bits exist. Official \[2], recalled; the
 //! definition word of each sold controller is owed by plan ticket R-06.
+//! \[1] §5.2 prints the bytes `00 06 0F FE` for it. That does not fit the
+//! buttons it lists: with X and Y in bits 10 and 9 and four analogue axes
+//! from bit 16 on, the word is `000F06FE`. The print seems to have two bytes
+//! exchanged.
 //!
 //! The special controllers reuse this layout with other meanings for the
 //! analogue bytes (U-5272). References are those of the crate header.

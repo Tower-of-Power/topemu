@@ -5,7 +5,7 @@
 //!
 //! The table the program builds in main memory is a list of entries. Each
 //! entry is an instruction word, a receive-buffer address word, and the
-//! frame to send. Official \[1], recalled.
+//! frame to send. Official \[1] §5.1.1.
 //!
 //! | Bits of the instruction word | Field |
 //! |---|---|
@@ -15,7 +15,9 @@
 //! | 7..0 | Number of additional words of the frame to send |
 //!
 //! Entries with a pattern other than 0 have no address word and no frame.
-//! Consensus \[2]. References are those of the crate header.
+//! Consensus \[3]; \[1] says only that the length has no meaning in them. The
+//! light-gun entry must also carry the end bit. Official \[1] §5.1.1.
+//! References are those of the crate header.
 
 /// Largest count of additional words a frame can announce.
 pub const MAX_PAYLOAD_WORDS: usize = 255;

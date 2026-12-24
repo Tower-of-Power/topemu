@@ -6,8 +6,8 @@
 //! | Clock | Rate | Evidence |
 //! |---|---|---|
 //! | Processor core | 199.5 MHz | Inferred from two measurements on consoles; documents print 200 MHz (U-5280) |
-//! | Processor bus | core / 2 | Official \[5] (frequency mode), recalled |
-//! | Processor module clock | core / 4 | Official \[5], recalled |
+//! | Processor bus | core / 2 | Official \[5] (frequency mode), \[1] table 2-4 |
+//! | Processor module clock | core / 4 | Official \[5], \[1] table 2-4 |
 //! | Video | 27 MHz; pixel clock 13.5 MHz for 15 kHz modes | Service manual, clock sheets (U-5280) |
 //! | Audio | 33.8688 MHz = 768 x 44 100 Hz | Service manual, clock sheets (U-5280) |
 //!
@@ -19,7 +19,8 @@
 //!
 //! The totals below are what the boot ROM programs into the sync generator
 //! for each cable and broadcast standard; a program may write other
-//! values. Official \[1], recalled. References are those of the crate
+//! values. Official \[1] §3.1.3, which prints `SPG_LOAD` as `020C0359` for
+//! NTSC and VGA and as `0270035F` for PAL. References are those of the crate
 //! header.
 //!
 //! | Mode | Pixel clock | Clocks per line | Lines per frame |

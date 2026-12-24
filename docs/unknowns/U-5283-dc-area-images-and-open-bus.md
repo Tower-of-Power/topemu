@@ -1,7 +1,7 @@
 ---
 system: dc
 component: "Board address decode"
-question: "What is the exact extent of the area images, and what does a read of an unmapped address return?"
+question: "What does a read of an unmapped address return, and does the sound memory repeat in its window?"
 impact: low
 impact_note: "defensive behaviour of programs that probe hardware"
 filed_from: "[hardware research](../research/dc/README.md)"
@@ -9,8 +9,8 @@ filed_from: "[hardware research](../research/dc/README.md)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5283 — Board address decode: area images and unmapped reads
 
-- **Question** — Whether area 0 repeats completely at the second 32 MiB of the area, whether areas 1 and 4 repeat as secondary sources say, whether the sound memory repeats up to the end of its 8 MiB window, and what value an unmapped read returns (and whether it raises an interrupt of the system chip).
+- **Question** — Whether the sound memory repeats up to the end of its 8 MiB window, and what value an unmapped read returns (and whether it raises an interrupt of the system chip).
 - **Why it matters** — Programs that probe for expansion hardware read unmapped addresses; a wrong image can hide or invent a device.
-- **What the references say** — Secondary sources list the images; the system architecture document describes the blocks, not the unmapped behaviour.
+- **What the references say** — Sega, *Dreamcast / Dev.Box System Architecture*, §2.1 (official): areas 0, 1 and 4 repeat in their second 32 MiB, and `0x02000000` to `0x023FFFFF` is unused, without an image of the boot or flash ROM. Table 2-3 of the same section still lists such images among the cacheable ranges. An access to an inhibited area raises an error interrupt of the system chip (§8.5.2). The value read is not given.
 - **How it could be settled** — A probe program on a console; the reference emulator's behaviour as contract meanwhile.
-- **Current implementation choice** — `top_dc::map::decode` folds the three images and reports everything else as `Target::Unmapped`; the caller decides the value.
+- **Current implementation choice** — `top_dc::map::decode` folds the three images, without the two ROMs, and reports everything else as `Target::Unmapped`; the caller decides the value.

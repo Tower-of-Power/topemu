@@ -73,6 +73,9 @@ pub enum Target {
 
 /// Undoes the area images of quirk 1 of the crate header.
 const fn fold_images(physical: u32) -> u32 {
+    if matches!(physical, 0x0200_0000..=0x023F_FFFF) {
+        return physical;
+    }
     match physical >> 24 {
         // Area 0 image, area 1 image, area 4 image.
         0x02 | 0x03 | 0x06 | 0x07 | 0x12 | 0x13 => physical & !0x0200_0000,

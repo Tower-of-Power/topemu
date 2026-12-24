@@ -47,8 +47,11 @@ fn images() {
             Target::MainRam(0x10)
         );
     }
-    // The upper halves of areas 0, 1 and 4 repeat the lower ones.
-    assert_eq!(decode(0x0200_0004), Target::BootRom(4));
+    // The upper halves of areas 0, 1 and 4 repeat the lower ones, except for
+    // the boot and flash ROM.
+    assert_eq!(decode(0x025F_6800), Target::SystemBus(0));
+    assert_eq!(decode(0x0280_0004), Target::SoundRam(4));
+    assert_eq!(decode(0x0300_0000), Target::Expansion(0x0100_0000));
     assert_eq!(decode(0x0600_0004), Target::Texture64(4));
     assert_eq!(decode(0x0700_0004), Target::Texture32(4));
     assert_eq!(decode(0x1280_0004), Target::TaYuv(4));
@@ -60,7 +63,15 @@ fn expansion_internal_and_empty_ranges() {
     assert_eq!(decode(0x0100_0000), Target::Expansion(0x0100_0000));
     assert_eq!(decode(0x1400_0000), Target::Expansion(0x1400_0000));
     assert_eq!(decode(0x1F00_0000), Target::Internal(0x1F00_0000));
-    for address in [0x0022_0000, 0x0480_0000, 0x0800_0000, 0x1800_0000] {
+    for address in [
+        0x0022_0000,
+        0x0200_0000,
+        0x0220_0000,
+        0x023F_FFFF,
+        0x0480_0000,
+        0x0800_0000,
+        0x1800_0000,
+    ] {
         assert_eq!(decode(address), Target::Unmapped(address));
     }
 }
