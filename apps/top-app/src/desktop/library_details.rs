@@ -134,7 +134,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         ..SidebarFacts::default()
                     },
                     SidebarData::Saves => running_files
-                        .or_else(|| save_files(&folders, &config, key, family, pbc))
+                        .or_else(|| save_files(&folders, &config, key, family, pbc, Some(&source)))
                         .map_or_else(SidebarFacts::default, read_saves),
                     SidebarData::Variants => super::variants::read(
                         &config,
@@ -203,6 +203,7 @@ pub(super) fn save_files(
     key: &str,
     family: Option<Family>,
     pbc: bool,
+    source: Option<&Source>,
 ) -> Option<GameFiles> {
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
@@ -219,7 +220,9 @@ pub(super) fn save_files(
             Some(crate::launch::gb::save_files(folders, config, key))
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
-        Some(Family::Gamecom) => Some(crate::launch::gamecom::save_files(folders, config, key)),
+        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
+            folders, config, key, source,
+        )),
         Some(Family::Odyssey2) => Some(crate::launch::odyssey2::save_files(folders, config, key)),
         Some(Family::Intellivision) => Some(crate::launch::intv::save_files(folders, config, key)),
         Some(Family::VirtualBoy) => Some(crate::launch::vb::save_files(folders, config, key)),

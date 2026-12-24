@@ -352,6 +352,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let meta = &self.library_meta;
             self.library.place(|source| meta.system(source));
         }
+        let titles = self.attached_titles();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -379,6 +380,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .or(details.disc);
                 details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
                     .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
+                details.attached = self.attached_slots(id, game, &titles);
                 Some(Game {
                     id,
                     title: game.title(),

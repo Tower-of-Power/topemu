@@ -3576,6 +3576,81 @@ fn sega_disc_details_show_and_change_the_disc_system() {
     )));
 }
 
+/// One line for each slot beside the game's own: what is in it, the other
+/// games of the system, and a file (ADR-0066 rule B5).
+#[test]
+fn a_game_with_a_second_slot_shows_and_changes_what_is_in_it() {
+    use top_ui::game_list::{AttachChoice, AttachedSlot, CartridgeDetails, Game, GameId, System};
+    let game = |id, title: &str, system, attached| Game {
+        id: GameId(id),
+        title: title.into(),
+        details: CartridgeDetails {
+            attached,
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: None,
+        catalogue_system: system,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    let slot = |current: Option<&str>| {
+        vec![AttachedSlot {
+            label: "library-slot-gamecom-second",
+            current: current.map(Into::into),
+        }]
+    };
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    let model = ShellModel::default();
+    script
+        .shell
+        .library
+        .set_games([game(9, "Alpha", System::Gamecom, Vec::new())]);
+    script.frame(model, []);
+    let plain = script.frame(model, []);
+    assert!(plain.find(Role::Label, "Attached").is_none());
+
+    let click = |script: &mut UiScript, target_node| {
+        script.frame(
+            model,
+            [UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })],
+        );
+        script.frame(model, [])
+    };
+    for (current, shown, choose, choice) in [
+        (None, "Nothing", "Beta", AttachChoice::Game(GameId(10))),
+        (Some("Beta"), "Beta", "Nothing", AttachChoice::Nothing),
+        (Some("Beta"), "Beta", "Choose a file…", AttachChoice::File),
+    ] {
+        script.shell.library.set_games([
+            game(9, "Alpha", System::Gamecom, slot(current)),
+            game(10, "Beta", System::Gamecom, Vec::new()),
+            game(11, "Gamma", System::Lynx, Vec::new()),
+        ]);
+        script.frame(model, []);
+        let closed = script.frame(model, []);
+        closed.node(Role::Label, "Attached");
+        closed.node(Role::Label, "Second cartridge slot");
+        let combo = closed.node(Role::ComboBox, shown).0;
+        let open = click(&mut script, combo);
+        let chosen = script.frame(model, [open.click(choose)]);
+        let command = ShellCommand::Attach(GameId(9), 0, choice);
+        assert!(chosen.output.commands.contains(&command), "{choose}");
+        script.frame(model, []);
+    }
+}
+
 /// A title of the build has no file, so what needs one is absent, not
 /// disabled (ADR-0066 rule B2).
 #[test]

@@ -10,8 +10,8 @@ use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
     design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
-        AddedPack, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
-        SidebarVariant, System, cover, disc_actions, format_size,
+        AddedPack, AttachChoice, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId,
+        GameListCommand, SidebarVariant, System, cover, disc_actions, format_size,
         media::{self, ImageVariant},
     },
     pad::PadAction,
@@ -77,6 +77,8 @@ impl Panel<'_> {
             Tab::Details => {
                 let target = self.disc_system(ui, model.game);
                 command = command.or(target);
+                let attach = self.attached(ui, model);
+                command = command.or(attach);
                 select_version = self.details(ui, model);
             }
             Tab::Soundtrack => self.soundtrack(ui, model),
@@ -494,6 +496,50 @@ impl Panel<'_> {
         });
         ui.add_space(space::XS);
         chosen
+    }
+
+    /// The "Attached" group: one line for each slot beside the game's own.
+    fn attached(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
+        let game = model.game;
+        if game.details.attached.is_empty() || game.details.missing {
+            return None;
+        }
+        let mut chosen = None;
+        ui.label(text::label(t!("library-attached")));
+        for (index, slot) in game.details.attached.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let label = ui.label(text::help(t!(slot.label)));
+                let nothing = t!("library-attached-nothing");
+                let current = slot.current.as_deref();
+                let combo = egui::ComboBox::from_id_salt(self.id.with(("attached", index)))
+                    .selected_text(current.unwrap_or(&nothing))
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        let mut row = |ui: &mut Ui, selected, name: &str, choice| {
+                            if ui.selectable_label(selected, name).clicked() {
+                                chosen = Some(choice);
+                            }
+                        };
+                        row(
+                            ui,
+                            current.is_none(),
+                            &nothing,
+                            (index, AttachChoice::Nothing),
+                        );
+                        for &(id, title) in model.attachable {
+                            let selected = current == Some(title);
+                            row(ui, selected, title, (index, AttachChoice::Game(id)));
+                        }
+                        let file = t!("library-attached-file");
+                        row(ui, false, &file, (index, AttachChoice::File));
+                    });
+                let response = combo.response.labelled_by(label.id);
+                self.register(ui, &response, false);
+            });
+        }
+        ui.label(text::help(t!("library-attached-help")));
+        ui.add_space(space::XS);
+        chosen.map(|(index, choice)| GameListCommand::Attach(game.id, index, choice))
     }
 
     fn details(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<crate::game_list::GameId> {

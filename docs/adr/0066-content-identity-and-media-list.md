@@ -835,11 +835,18 @@ The guardian answered on 2026-12-24.
   start that its family declares. It is proved with a family that exists only in
   tests. No family declares an entry yet: the Odyssey's cards are the rest of
   step 5.
-- Step 6 is built as a library, in `crates/top-runtime/src/attachment.rs`: the
-  stored form, the check of a cartridge file, the refusal as data and the stem. The host
-  gives the search its candidates. No family uses it yet, so the text of B7, the
-  "Attached" group and the lookup in the hash index come with step 7, their first
-  user. Steps 7 to 9 and 10b are not built.
+- Step 6 is built in `crates/top-runtime/src/attachment.rs`: the stored form, the
+  check of a cartridge file, the refusal as data and the stem. The host gives the
+  search its candidates.
+- Step 7 is built. The Game.com is the first user: its slots are in
+  `apps/top-app/src/launch/gamecom.rs`, and what any slot needs is in
+  `apps/top-app/src/attached.rs` and `apps/top-app/src/desktop/attached.rs`. A
+  start reads the place in the hint. Only a start that fails there looks in the
+  library: files with the digest, and files of the same size whose hash is not
+  known yet. "Start without it" empties the slot, as "Nothing" on the page does,
+  so the game does not ask again. The mark for a game with saves in the library
+  looks at the plain stem only.
+- Steps 8, 9 and 10b are not built.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the

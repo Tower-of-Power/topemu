@@ -10,7 +10,9 @@ use egui::{
 
 use top_i18n::t;
 
-use super::{CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, media};
+use super::{
+    CartridgeHashes, Compat, DatabaseGame, Game, GameId, GameListCommand, LibraryView, media,
+};
 use crate::design::{self, DARK, radius, space};
 
 pub const NARROW_AT: f32 = 760.;
@@ -205,6 +207,8 @@ pub(super) struct Model<'a> {
     /// can be stored for it.
     pub can_set_backdrop: bool,
     pub versions: &'a [VersionChoice],
+    /// The library entries that a slot of the game takes, by title.
+    pub attachable: &'a [(GameId, &'a str)],
     /// Guest diagnostics this game reported in this session (UX-A1).
     pub developer_notes: &'a [crate::shell::GuestCard],
     /// The interface's view: the Technical section starts folded in the

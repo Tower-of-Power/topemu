@@ -25,6 +25,7 @@ include!("library_view_tests.rs");
 include!("performance_tests.rs");
 include!("settings_ui_tests.rs");
 include!("slots_tests.rs");
+include!("attached_tests.rs");
 include!("playback_tests.rs");
 include!("data_folders_tests.rs");
 include!("sms_gg_tests.rs");
