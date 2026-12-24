@@ -504,9 +504,11 @@ pub enum SourceId {
     I8244 = 26,
     /// Virtual Boy display: light in units of 5 ns (ADR-0046 §4.1).
     VbVip = 27,
+    /// Intellivision STIC, 4-bit colour numbers with their border (ADR-0050).
+    Stic = 28,
 }
 
-const _: () = assert!(SourceId::VbVip as u8 <= 0x7f);
+const _: () = assert!(SourceId::Stic as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -548,7 +550,8 @@ impl SourceId {
             | Self::Maria
             | Self::A8Gtia
             | Self::GamecomLcd
-            | Self::I8244 => PixelLayout::Native,
+            | Self::I8244
+            | Self::Stic => PixelLayout::Native,
         }
     }
 }
@@ -1467,7 +1470,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 28] = [
+        const SOURCES: [SourceId; 29] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1496,6 +1499,7 @@ mod tests {
             SourceId::PsxGpu,
             SourceId::I8244,
             SourceId::VbVip,
+            SourceId::Stic,
         ];
         const {
             let mut i = 0;
@@ -1508,7 +1512,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27
+                23, 24, 25, 26, 27, 28
             ]
         );
     }

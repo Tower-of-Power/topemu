@@ -4,8 +4,10 @@
 
 use core::num::NonZeroU64;
 
+use top_bus::av::{Field, FieldWriter, FrameSink};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RunOutcome, Slot, System, TableKind,
 };
 use top_intv::{
     controller::Contacts,
@@ -18,7 +20,11 @@ use top_state::{
 };
 use top_time::{DomainId, Time};
 
-use crate::{Cartridge, Firmware, Machine, state::Scalars};
+use crate::{
+    Cartridge, Firmware, Machine,
+    output::{self, Batches, BoardSink, FieldTarget},
+    state::Scalars,
+};
 
 /// Room kept after the last cut, so that no tick of a machine cycle
 /// overflows.
@@ -59,6 +65,17 @@ impl Machine {
     #[must_use]
     pub const fn now(&self) -> u64 {
         self.board().cycles() * NTSC_TICKS_PER_CYCLE
+    }
+
+    /// Runs from the published cut to the exclusive target of the pass.
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl BoardSink) {
+        while self.now() < exec.target() {
+            exec.count(|counters| {
+                counters.masters[usize::from(CPU)].steps += 1;
+                counters.masters[usize::from(CPU)].cycles += 1;
+            });
+            self.cycle_with(output);
+        }
     }
 }
 
@@ -108,14 +125,48 @@ impl Composition for Intellivision {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        while machine.now() < exec.target() {
-            exec.count(|counters| {
-                counters.masters[usize::from(CPU)].steps += 1;
-                counters.masters[usize::from(CPU)].cycles += 1;
-            });
-            machine.cycle();
-        }
+        machine.advance(exec, &mut ());
     }
+}
+
+/// Runs to an exclusive target and delivers the output of the interval.
+fn run_with_output<X: Exec>(
+    system: &mut System<Intellivision>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    sink: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let Some(target) = Intellivision::normalize_target(system.machine(), target)
+        .filter(|target| target.edge >= from.edge)
+    else {
+        return RunOutcome::InvalidTarget;
+    };
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(sink);
+    pass.machine_mut().advance(&mut run, &mut batches);
+    batches.finish();
+    pass.commit(target);
+    RunOutcome::Reached(target)
 }
 
 mod owner {
@@ -146,6 +197,30 @@ pub trait IntellivisionExt {
     /// # Errors
     /// Refuses a provisional machine.
     fn intv_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to the first machine cycle at or after `target` and delivers the
+    /// picture and sound of the interval (lib.rs notes 9 and 10).
+    fn run_intv_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sink: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The interval from the cut to the next field boundary. None when no
+    /// representable boundary is left.
+    fn intv_field_target(&self) -> Option<FieldTarget>;
+
+    /// The field a writer captured over the runs since `field` was taken.
+    /// None before the machine reached its target.
+    fn intv_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -201,6 +276,31 @@ impl IntellivisionExt for System<Intellivision> {
             machine.reset();
             Ok(())
         })
+    }
+
+    fn run_intv_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sink: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, recovery, sink)
+    }
+
+    fn intv_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn intv_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
     }
 
     fn intv_file_requirements(

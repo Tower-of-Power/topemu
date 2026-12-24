@@ -5,7 +5,7 @@ use top_cp1610::{Cpu, Event, Snapshot};
 use top_intv::profile::{BoardProfile, LaunchError};
 use top_state::StateError;
 
-use crate::{Board, Cartridge, Firmware, state::Parameters};
+use crate::{Board, Cartridge, Firmware, board::Wired, output::BoardSink, state::Parameters};
 
 /// An Intellivision at the start of a machine cycle.
 pub struct Machine {
@@ -44,8 +44,17 @@ impl Machine {
     /// Runs one machine cycle (ADR-0050 §4). Returns what the processor
     /// finished in it, if anything.
     pub fn cycle(&mut self) -> Option<Event> {
+        self.cycle_with(&mut ())
+    }
+
+    /// [`Self::cycle`], delivering the picture and sound that end in it.
+    pub fn cycle_with(&mut self, output: &mut impl BoardSink) -> Option<Event> {
         let lines = self.board.lines();
-        self.cpu.cycle(&mut self.board, lines)
+        let mut bus = Wired {
+            board: &mut self.board,
+            output,
+        };
+        self.cpu.cycle(&mut bus, lines)
     }
 
     /// Runs to the next instruction boundary.

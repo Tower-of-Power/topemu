@@ -48,13 +48,25 @@
 //!    read the hand controllers while R7 makes them inputs, port A the right
 //!    one. The console reset leaves it alone (U-4309).
 //!
+//! 9. **Picture.** One source, `SourceId::Stic`, with one code per pixel: the
+//!    colour number in b3..b0 and [`BORDER`] outside the displayed area,
+//!    whose last column is border. `top_stic::palette` has the colours. A
+//!    line has [`LINE_CODES`] pixels: 13 of border, 159 displayed, 17 of
+//!    border. A field has 240 lines, 24 of them border above and 24 below
+//!    (U-4314). The displayed area ends where the STIC requests its
+//!    interrupt, so the border below it is in the next frame of the STIC. A
+//!    field therefore starts 24 lines after the interrupt with 22 blank
+//!    lines, which are not delivered, and power-on opens a short one. A
+//!    border line and a line of a frame without a picture take the border
+//!    colour that holds when the line ends. The lines of a card row are
+//!    delivered when the STIC draws the row.
+//! 10. **Sound.** The three outputs of the sound chip share one node, taken
+//!     as a third of their sum (U-4303). That level is averaged over each
+//!     interval of the 48 kHz grid that starts at power-on. The stream is
+//!     unipolar. The open interval is saved.
+//!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - Video output (plan ticket E3). [`Board::picture`] holds the displayed
-//!   area as colour numbers; the border around it and the palette are not
-//!   applied.
-//! - Sound output: the sound chip runs, but its levels go nowhere (plan
-//!   ticket E3).
 //! - The session and the desktop (plan ticket F1).
 //! - Intellivoice and ECS units (plan tickets H2, H3).
 //!
@@ -71,6 +83,7 @@ extern crate alloc;
 mod board;
 mod cartridge;
 mod machine;
+mod output;
 mod run;
 mod state;
 
@@ -80,6 +93,7 @@ mod tests;
 pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
+pub use output::{BORDER, FieldTarget, LINE_CODES};
 pub use run::{Intellivision, IntellivisionExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_intv::{
