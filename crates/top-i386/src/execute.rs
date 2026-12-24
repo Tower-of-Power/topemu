@@ -32,6 +32,7 @@ mod data;
 mod events;
 mod far;
 mod flow;
+pub(crate) mod gate;
 mod multiply;
 mod segment;
 mod stack;

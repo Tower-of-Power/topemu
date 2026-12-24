@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::execute::Step;
-use crate::execute::bench::{Bench, CODE, DATA, GLOBAL, STACK, START};
-use crate::regs::Segment;
+use crate::execute::bench::{Bench, CODE, DATA, GLOBAL, NEW_SP, NEW_STACK, STACK, START, TSS, at};
 
 const GENERAL: Exception = Exception::GeneralProtection;
 const ABSENT: Exception = Exception::NotPresent;
@@ -11,37 +10,14 @@ const TASK: Exception = Exception::InvalidTss;
 /// Table entries of the tests, without `RPL`.
 const TARGET: u16 = 0x20;
 const GATE: u16 = 0x28;
+const ENTRY: u32 = GLOBAL + 0x28;
 const INNER: u16 = 0x30;
+
 const OUTER: u16 = 0x38;
 
-/// Linear addresses of the task state segment and of the new stack.
-const TSS: u32 = 0x6000;
-const NEW_STACK: u32 = 0x7000;
-/// Stack pointer that the task gives.
-const NEW_SP: u32 = 0x0800;
-
-/// Access byte of a level.
-const fn at(level: u8, access: u8) -> u8 {
-    access | level << 5
-}
 const CODE_SEGMENT: u8 = 0x9a;
 const CONFORMING: u8 = 0x9e;
 const DATA_SEGMENT: u8 = 0x92;
-
-fn entry(b: &mut Bench, selector: u16, base: u32, limit: u16, access: u8) {
-    let at = GLOBAL + u32::from(selector & !7);
-    b.poke(0, at, base << 16 | u32::from(limit), Width::Dword);
-    let high = base >> 16 & 0xff | u32::from(access) << 8;
-    b.poke(0, at + 4, high, Width::Dword);
-}
-
-fn gate(b: &mut Bench, selector: u16, offset: u32, access: u8, parameters: u8) {
-    let at = GLOBAL + u32::from(GATE);
-    let low = u32::from(selector) << 16 | offset & 0xffff;
-    b.poke(0, at, low, Width::Dword);
-    let high = offset & 0xffff_0000 | u32::from(access) << 8 | u32::from(parameters);
-    b.poke(0, at + 4, high, Width::Dword);
-}
 
 fn access(b: &Bench, selector: u16) -> u8 {
     b.access(selector)
@@ -58,7 +34,7 @@ fn code(call: bool, selector: u16, offset: u16) -> [u8; 5] {
 /// at base 1000h.
 fn transfer(call: bool, selector: u16, level: u8, target: u8) -> Bench {
     let mut b = Bench::protected(&code(call, selector, 0x0300), level);
-    entry(&mut b, TARGET, 0x1000, 0x0fff, target);
+    b.segment(TARGET, 0x1000, 0x0fff, target);
     b
 }
 
@@ -66,20 +42,8 @@ fn transfer(call: bool, selector: u16, level: u8, target: u8) -> Bench {
 fn inner(wide: bool, wide_task: bool, parameters: u8, level: u8) -> Bench {
     let mut b = transfer(true, GATE | 3, 3, at(level, CODE_SEGMENT));
     let kind = at(3, if wide { 0x8c } else { 0x84 });
-    gate(&mut b, TARGET, 0x0444, kind, parameters);
-    entry(&mut b, INNER, NEW_STACK, 0x0fff, at(level, DATA_SEGMENT));
-    b.r.tr = Segment {
-        base: TSS,
-        limit: if wide_task { 0x67 } else { 0x2b },
-        selector: 0x48,
-        access: if wide_task { 0x8b } else { 0x83 },
-        big: false,
-    };
-    let selector = u32::from(INNER) | u32::from(level);
-    let size = if wide_task { 4 } else { 2 };
-    let field = TSS + size * (1 + 2 * u32::from(level));
-    b.poke(0, field, NEW_SP, Width::Word);
-    b.poke(0, field + size, selector, Width::Word);
+    b.gate(ENTRY, TARGET, 0x0444, kind, parameters);
+    b.task_stack(wide_task, level, INNER);
     b.r.seg[Seg::Ss as usize].access = at(3, 0x93);
     b.r.gpr[gpr::ESP] = 0xaaaa_1000;
     b
@@ -146,7 +110,7 @@ fn the_target_offset_and_the_stack_are_checked_last() {
         b.faults(GENERAL);
         assert_eq!(access(&b, TARGET), CODE_SEGMENT);
         // The absent segment comes first.
-        entry(&mut b, TARGET, 0x1000, 0x0fff, 0x1a);
+        b.segment(TARGET, 0x1000, 0x0fff, 0x1a);
         b.faults_with(ABSENT, TARGET);
     }
     // Room for one slot only, and an offset past the limit.
@@ -222,7 +186,7 @@ fn gate_checks() {
     ] {
         for call in [false, true] {
             let mut b = transfer(call, selector, level, target);
-            gate(&mut b, inside, 0x0444, kind, 0);
+            b.gate(ENTRY, inside, 0x0444, kind, 0);
             if let Some((exception, code)) = exception {
                 b.faults_with(exception, code);
                 continue;
@@ -248,7 +212,7 @@ fn gate_checks() {
 fn a_gate_target_past_the_limit_faults() {
     for (kind, offset) in [(0x84, 0x1000), (0x8c, 0x0001_0000)] {
         let mut b = transfer(true, GATE, 0, CODE_SEGMENT);
-        gate(&mut b, TARGET, offset, kind, 0);
+        b.gate(ENTRY, TARGET, offset, kind, 0);
         b.faults(GENERAL);
     }
 }
@@ -322,7 +286,7 @@ fn faults_on_the_new_stack_leave_everything_alone() {
     ] {
         let mut b = inner(true, true, 2, 0);
         b.poke(0, TSS + 8, selector, Width::Word);
-        entry(&mut b, INNER, NEW_STACK, 0x0fff, access);
+        b.segment(INNER, NEW_STACK, 0x0fff, access);
         fails(b, exception, code);
     }
     // Eight bytes for the return address and the old stack, and two for each
@@ -330,7 +294,7 @@ fn faults_on_the_new_stack_leave_everything_alone() {
     for (room, fits) in [(12, true), (11, false), (7, false)] {
         let mut b = inner(false, true, 2, 0);
         b.poke(0, TSS + 4, 0x100 + room, Width::Word);
-        entry(&mut b, INNER, NEW_STACK, 0x00ff, 0x96);
+        b.segment(INNER, NEW_STACK, 0x00ff, 0x96);
         if fits {
             b.done();
         } else {
@@ -340,7 +304,7 @@ fn faults_on_the_new_stack_leave_everything_alone() {
     // The new stack comes before the target offset, and that before the
     // parameters.
     let mut b = inner(false, true, 2, 0);
-    gate(&mut b, TARGET, 0x1000, 0xe4, 2);
+    b.gate(ENTRY, TARGET, 0x1000, 0xe4, 2);
     b.r.gpr[gpr::ESP] = 0xffff;
     fails(b, GENERAL, 0);
     let mut b = inner(false, true, 2, 0);
@@ -367,7 +331,7 @@ fn the_task_must_hold_the_stack_of_the_level() {
 fn a_task_switch_is_still_missing() {
     for kind in [0x85, 0x81, 0x89] {
         let mut b = transfer(true, GATE, 0, CODE_SEGMENT);
-        gate(&mut b, TARGET, 0, kind, 0);
+        b.gate(ENTRY, TARGET, 0, kind, 0);
         let before = b.r;
         assert_eq!(b.step(), Step::Missing);
         assert_eq!(b.r, before);
@@ -404,7 +368,7 @@ fn return_checks_of_the_code_segment() {
         (0, 0x80, CODE_SEGMENT, Some(GENERAL)),
     ] {
         let mut b = returning(level, &[0x0300, selector], 6);
-        entry(&mut b, TARGET, 0x1000, 0x0fff, target);
+        b.segment(TARGET, 0x1000, 0x0fff, target);
         if let Some(exception) = exception {
             b.faults_with(exception, selector & !3);
             continue;
@@ -417,7 +381,7 @@ fn return_checks_of_the_code_segment() {
         assert_eq!(access(&b, TARGET), target | 1);
     }
     let mut b = returning(0, &[0x1000, 0x20], 0);
-    entry(&mut b, TARGET, 0x1000, 0x0fff, CODE_SEGMENT);
+    b.segment(TARGET, 0x1000, 0x0fff, CODE_SEGMENT);
     b.faults(GENERAL);
     b.r.seg[Seg::Ss as usize].limit = 0x1002;
     b.faults(Exception::Stack);
@@ -426,8 +390,8 @@ fn return_checks_of_the_code_segment() {
 /// Return from level 0 to level 3, past two bytes of parameters.
 fn outward(ss: u16, stack: u8) -> Bench {
     let mut b = returning(0, &[0x0300, 0x23, 0x5555, 0x0600, ss], 2);
-    entry(&mut b, TARGET, 0x1000, 0x0fff, at(3, CODE_SEGMENT));
-    entry(&mut b, OUTER, NEW_STACK, 0x0fff, stack);
+    b.segment(TARGET, 0x1000, 0x0fff, at(3, CODE_SEGMENT));
+    b.segment(OUTER, NEW_STACK, 0x0fff, stack);
     b
 }
 
@@ -482,7 +446,7 @@ fn return_checks_of_the_outer_stack() {
     let mut b = outward(0x3b, at(3, 0x12));
     b.poke(STACK, 0x1000, 0x1000, Width::Word);
     b.faults_with(ABSENT, OUTER);
-    entry(&mut b, OUTER, NEW_STACK, 0x0fff, at(3, 0x92));
+    b.segment(OUTER, NEW_STACK, 0x0fff, at(3, 0x92));
     b.faults(GENERAL);
     assert_eq!(access(&b, OUTER), at(3, 0x92));
 }
@@ -494,8 +458,8 @@ fn a_call_and_its_return_give_the_caller_back() {
         let bytes = width(wide).bytes();
         // The caller runs in a segment that the return can load.
         let base = u32::from(CODE) << 4;
-        entry(&mut b, OUTER, base, 0xffff, at(3, 0x9b));
-        entry(&mut b, 0x40, 0x1_0000, 0xffff, at(3, 0x93));
+        b.segment(OUTER, base, 0xffff, at(3, 0x9b));
+        b.segment(0x40, 0x1_0000, 0xffff, at(3, 0x93));
         b.r.seg[Seg::Cs as usize].selector = OUTER | 3;
         b.r.seg[Seg::Ss as usize].selector = 0x43;
         // RETF with the size of the parameters.

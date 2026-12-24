@@ -147,7 +147,7 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn return_from_call(&mut self, far: bool) -> Checked<()> {
         if far && self.registers.mode() == Mode::Protected {
-            return self.far_return();
+            return self.far_return(false);
         }
         let width = self.operand();
         let (slot, mut pointer) = self.pop_slot(self.stack_pointer(), width)?;
