@@ -47,7 +47,7 @@ The tables give three numbers for each case: best case (`BC`), cache case (`CC`)
 | 8.2.17 | Exceptions, `TRAP`, `STOP`, `RESET` |
 | 8.2.18 | `RTE` and bus faults |
 
-A mark in front of a row says which address table to add: `*` 8.2.1, `**` 8.2.2, `†` 8.2.3, `‡` 8.2.4, `%` 8.2.5. For an instruction with a second word (`MULU.L`, `DIVS.L`, bit fields) the address table row is the one for `#<data>.W` with the operand's mode. Example from 8.2: `BFCLR $6000{0:8}` is 5 (`#<data>.W,xxx.W` in 8.2.4 is 4 in the table; see section 7) plus 16.
+A mark in front of a row says which address table to add: `*` 8.2.1, `**` 8.2.2, `†` 8.2.3, `‡` 8.2.4, `%` 8.2.5. For an instruction with a second word (`MULU.L`, `DIVS.L`, bit fields) the address table row is the one for `#<data>.W` with the operand's mode. Example from 8.2: `BFCLR $6000{0:8}` is printed as 5 (`#<data>.W,xxx.W`) plus 16. Table 8.2.4 has 4 for that row, and C-21 uses 4 plus 16 (section 7).
 
 Multiply and divide times are maxima. (Official, note on page 8-11.) The dependence on the operands is not published; the engine uses the maximum.
 
@@ -104,11 +104,11 @@ A transfer takes 3 clocks, and longer in steps of 1 clock until the board answer
 | Chip RAM | 32 bits | to the next colour clock boundary, then 4, then 4 for each denied colour clock, then 4 | single source, `custom.cpp:12952-13013`, `memory.cpp:2815-2819` |
 | Custom registers | 16 bits | as Chip RAM | single source, `memory.cpp:2820-2822` |
 | ROM | 16 bits | 3 | single source, `memory.cpp:2832-2838`; the word is "CD32 ROM is 16-bit" |
-| CIA | 8 bits | synchronised with the `E` clock, `U-4964` | see `crates/top-cia` |
+| CIA | 8 bits | synchronised with the `E` clock, `U-4964` | see `crates/top-cia8520` |
 
-So a Chip RAM transfer that is never denied takes 8 to 11 clocks, not 3. For the DMA slot allocator (ticket A-5) the processor's request is active from the second colour clock of the transfer, and the colour clock it is granted is the last one.
+So a Chip RAM transfer that is never denied takes 8 to 11 clocks, not 3. This project's DMA slot allocator (ticket A-5) follows from that: the processor's request is active from the second colour clock of the transfer, and the colour clock it is granted is the last one.
 
-- The limit after which the Blitter yields (`PROCESSOR_PATIENCE`) counts these denied colour clocks.
+- The limit after which the Blitter yields (`PROCESSOR_PATIENCE` in the allocator, a name of this project) counts these denied colour clocks.
 - A long word at an address that is a multiple of 4 is one transfer; at any other address it is two.
 - A write that is the last transfer of an instruction stretches `pending`, not the instruction, so code that alternates one write and long register work loses little.
 - A read-modify-write transfer (`TAS`, `CAS`, `CAS2`) keeps the processor's bus between its transfers. (Official, 5.3.3.) Whether Alice keeps slots free for it is not known; it asks for each slot like the others.
@@ -123,7 +123,7 @@ Found in the copy read. C-21 uses the value in the last column.
 | 8.2.6 worst, register or word immediate to `(An)` | `(0/1/0)` | the best and cache cases have one write | one write |
 | 8.2.6 worst, word immediate to `(An)+` | 8 | 5 for a register source, and the same number in every other column | not used (`WC`) |
 | 8.2.6 best, `([d16,B],I,d32)` to `([d32,B],I,d32)` | `(0/0/1)` | the row has three reads everywhere else | three reads |
-| 8.2.6 cache, `(d16,An)` to `(d16,An,Xn)` | `(2/0/1)` | one read in the row | one read |
+| 8.2.6 cache, `(d16,An)` to `(d16,An,Xn)` | `(2/0/1)` | the other cells of the column have at most one read, and so do the best and worst cases of the same move | one read |
 | 8.2.8 `CMP2` | one read | `CHK2` in 8.2.16 makes two for the same operand | two reads |
 
 The transfer counts matter only for `wait`: the engine counts the transfers it makes.
