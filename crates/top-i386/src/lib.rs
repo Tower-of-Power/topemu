@@ -430,7 +430,7 @@
 //! | ROL/ROR/RCL/RCR, multiple rotates | OF | \[1], pp. 17-136–17-138 | 386EX: OF of the last single step |
 //! | SHLD/SHRD, nonzero count | AF and OF in the instruction descriptions; at or above width the destination and all six arithmetic flags in the PRM pseudocode | \[1], pp. 17-155–17-158 | 386EX: AF set; OF of the last single step; a word count above 16 shifts the source in twice |
 //! | MUL / IMUL | SF, ZF, AF, PF | \[1], pp. 17-63–17-64, 17-116–17-117, B-1–B-2 | 386EX: those of the last step of a multiplication bit by bit (`execute::multiply`, rule 6) |
-//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | 386EX: those of the last subtraction of a division bit by bit, also before a fault (`execute::multiply`, rule 7) |
+//! | DIV / IDIV, successful | OF, SF, ZF, AF, PF, CF | \[1], pp. 17-57, 17-61–17-62 | 386EX: those of one of the last steps of a division bit by bit, also before a fault (`execute::multiply`, rule 7) |
 //! | AAA / AAS | OF, SF, ZF, PF | \[1], pp. 17-18, 17-21, B-1 | 386EX: those of the byte addition or subtraction of 0 or 6 |
 //! | AAD / AAM | OF, AF, CF | \[1], pp. 17-19–17-20, B-1 | 386EX: AAD as the byte addition; AAM clears them |
 //! | DAA / DAS | OF | \[1], pp. 17-54–17-55, B-1 | 386EX: that of one byte addition or subtraction of the whole correction |

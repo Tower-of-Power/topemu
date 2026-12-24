@@ -38,7 +38,7 @@
 //!    SZP follow AL. AAM clears OF, AF and CF, and AAD sets them as the
 //!    addition does \[3] \[1, `AAM`, `AAD`].
 //!
-//! 6. **Flags of a product** \[3]: the processor takes the magnitude of the
+//! 6. **Flags of a product** \[3]: a model that fits the recordings takes the magnitude of the
 //!    multiplier one bit at a time, from the lowest. Each step adds the
 //!    multiplicand to the upper part of the product if the bit is set, or
 //!    subtracts it for a negative multiplier, and shifts the product right.
@@ -47,7 +47,7 @@
 //!    within the operand width. SF, ZF, AF and PF are those of the addition
 //!    or subtraction of the last step, which happens in the adder even if the
 //!    bit is clear. The multiplier is the `r/m` operand, or the immediate.
-//! 7. **Flags of a division** \[3]: DIV subtracts the divisor from the partial
+//! 7. **Flags of a division** \[3], a model too: DIV subtracts the divisor from the partial
 //!    remainder in each step, and all six flags are those of the subtraction
 //!    for the last quotient bit. If the quotient does not fit, or the divisor
 //!    is zero, the divisor also comes off the upper half once before the first
@@ -56,7 +56,8 @@
 //!    own: the remainder with its sign, minus the divisor if the signs of
 //!    dividend and divisor are equal, else plus the divisor. A negative
 //!    dividend without remainder counts there as a remainder of minus the
-//!    magnitude of the divisor. Its flags are the same before a fault.
+//!    magnitude of the divisor. Before a fault the remainder is
+//!    what the division of rule 2 ends in, and the operation is the same.
 //!
 //! Undefined flag values on the 386SX itself are unmeasured.
 //!

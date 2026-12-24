@@ -187,6 +187,8 @@ fn division_flags_are_those_of_a_subtraction() {
         (7, 0xfffc, 0xfe, false, ZF | PF),
         (7, 0x0100, 2, true, SF | AF | CF),
         (7, 0x0001, 0, true, 0),
+        // 2 - 1: the division in eight bits ends in 2, not in 0.
+        (7, 0x0101, 1, true, 0),
     ] {
         let mut bench = implicit(Width::Byte, field, dividend, divisor, false);
         if faults {
@@ -199,6 +201,20 @@ fn division_flags_are_those_of_a_subtraction() {
             actual, flags,
             "/{field} {dividend:x} {divisor:x}: {actual:x}"
         );
+    }
+    // The last partial remainder of the DIV is 1_0000_0000h: 0 - FFFFFFFFh. The
+    // IDIV ends in -1 - -1.
+    for (field, dividend, divisor, faults, flags) in [
+        (6, 0x2_ffff_fffe, u32::MAX, false, AF | CF),
+        (7, 1 << 63, u32::MAX, true, ZF | PF),
+    ] {
+        let mut bench = implicit(Width::Dword, field, dividend, divisor, false);
+        if faults {
+            divide_error(&mut bench);
+        } else {
+            bench.done();
+        }
+        assert_eq!(bench.r.eflags & ARITHMETIC, flags, "/{field}");
     }
     // AAM by zero
     let mut bench = Bench::new(&[0xd4, 0]);
