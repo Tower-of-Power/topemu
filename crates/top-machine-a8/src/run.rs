@@ -180,6 +180,10 @@ impl Board for Machine {
 
     #[inline]
     fn lines(&self) -> Lines {
+        debug_assert!(
+            !self.publish_pins,
+            "sample CPU lines after publishing the pins"
+        );
         Lines {
             nmi_low: self.antic.nmi(),
             irq_low: self.board.irq_asserted(self.pokey.irq_asserted()),
@@ -298,6 +302,12 @@ impl Board for Machine {
         if core::mem::take(&mut self.publish_pins) {
             self.publish_mapping();
         }
+    }
+
+    fn can_coalesce(&self) -> bool {
+        // The arbiter excludes host inputs and gun deadlines through phi2.
+        // Only opening-edge reset wiring can still require the split path.
+        !self.inputs.reset_pending && !self.bus.reset_held
     }
 
     #[inline]
