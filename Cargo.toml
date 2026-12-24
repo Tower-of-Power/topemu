@@ -123,6 +123,7 @@ members = [
     "crates/top-huc6273",
     "crates/top-cortexm",
     "crates/top-i386",
+    "crates/top-i8259",
     "crates/top-v30mz",
     "crates/top-marty",
     "crates/top-wswan",
