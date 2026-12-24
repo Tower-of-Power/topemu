@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 
+use top_core::System;
 use top_pippin::map::{DmaChannel, IO_BASE, Interrupt};
 use top_ppc::{Access, Size};
 use top_scc8530::{RR0_RX_AVAILABLE, RR0_TX_EMPTY, RR1_ALL_SENT};
@@ -248,17 +249,26 @@ fn the_timer_counts_down_and_stops() {
     assert_eq!(read(&mut machine, BASE + 0x100), 0);
 }
 
+/// Stores a byte at an address.
+fn store(program: &mut Program, address: u32, value: u8) {
+    program
+        .set(30, address)
+        .set(31, value.into())
+        // stb r31, 0(r30)
+        .word(0x9BFE_0000);
+}
+
+/// Stores a value in a register of channel A.
+fn store_register(program: &mut Program, register: u8, value: u8) {
+    let high = if register > 7 { 0x08 } else { 0 };
+    store(program, A, high | (register & 7));
+    store(program, A, value);
+}
+
 /// The program of a console that sends characters and waits for each.
-fn busy() -> Program {
+fn sending() -> Program {
     let mut program = Program::new();
     program.open_io();
-    let store = |program: &mut Program, address: u32, value: u8| {
-        program
-            .set(30, address)
-            .set(31, value.into())
-            // stb r31, 0(r30)
-            .word(0x9BFE_0000);
-    };
     // One bit for each clock of RTxC.
     for (register, value) in [
         (4, 0x04),
@@ -268,13 +278,7 @@ fn busy() -> Program {
         (1, 0x02),
         (9, 0x08),
     ] {
-        let select = if register > 7 {
-            0x08 | register & 7
-        } else {
-            register
-        };
-        store(&mut program, A, select);
-        store(&mut program, A, value);
+        store_register(&mut program, register, value);
     }
     for value in [0x12, 0x34, 0x56] {
         store(&mut program, A + PORT, value);
@@ -287,19 +291,43 @@ fn busy() -> Program {
     program
 }
 
-#[test]
-fn a_cut_changes_nothing_inside_a_character() {
-    let program = busy();
-    let end = 1_600;
-    let power_on = || Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap();
-    let mut whole = power_on();
+/// The program of a console that sends one character through the rate
+/// generator, 8 clocks of PCLK for each bit, and writes `divisor` in the middle
+/// of it.
+fn dividing(divisor: u8) -> Program {
+    let mut program = Program::new();
+    program.open_io();
+    for (register, value) in [
+        (4, 0x04),
+        (11, 0x10),
+        (12, 2),
+        (13, 0),
+        (14, 3),
+        (3, 0xC1),
+        (5, 0x68),
+    ] {
+        store_register(&mut program, register, value);
+    }
+    store(&mut program, A + PORT, 0x55);
+    // mtctr r1; bdnz .
+    program.set(1, 200).words(&[0x7C29_03A6, 0x4200_0000]);
+    store_register(&mut program, 12, divisor);
+    program.word(LOOP);
+    program
+}
+
+fn power_on(program: &Program) -> System<Pippin> {
+    Pippin::power_on(program.launch(), NonZeroU64::MIN).unwrap()
+}
+
+/// Runs a program to a core clock, whole and in many parts with a saved state
+/// between them, and compares. Gives the whole run.
+fn whole_and_in_parts(program: &Program, end: u64) -> System<Pippin> {
+    let mut whole = power_on(program);
     run_to(&mut whole, end);
     let expected = hash(&mut whole);
-    let chip = whole.machine().board().serial().chip();
-    assert_eq!(chip.channels[CHANNEL_A].transmitter.shift, 0x56);
-    assert!(chip.interrupt());
 
-    let mut parts = power_on();
+    let mut parts = power_on(program);
     let mut first: Slot<Machine> = parts.slot();
     let mut kept: Slot<Machine> = parts.slot();
     parts.save(&mut first).unwrap();
@@ -312,6 +340,28 @@ fn a_cut_changes_nothing_inside_a_character() {
         parts.load(&mut kept).unwrap();
     }
     assert_eq!(hash(&mut parts), expected);
+    whole
+}
+
+#[test]
+fn a_cut_changes_nothing_inside_a_character() {
+    let whole = whole_and_in_parts(&sending(), 1_600);
+    let chip = whole.machine().board().serial().chip();
+    assert_eq!(chip.channels[CHANNEL_A].transmitter.shift, 0x56);
+    assert!(chip.interrupt());
+}
+
+#[test]
+fn a_new_divisor_inside_a_character_counts_the_same_after_a_cut() {
+    // Half the time for each bit that is left, against the same time.
+    let end = 1_400;
+    for (divisor, leaves) in [(0, true), (2, false)] {
+        let whole = whole_and_in_parts(&dividing(divisor), end);
+        let chip = whole.machine().board().serial().chip();
+        let transmitter = chip.channels[CHANNEL_A].transmitter;
+        assert_eq!(transmitter.shift, 0x55);
+        assert_eq!(transmitter.phase == 0, leaves, "{transmitter:?}");
+    }
 }
 
 #[test]
