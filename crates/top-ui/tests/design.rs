@@ -5768,6 +5768,68 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
     assert!(!keypad.is_open());
 }
 
+/// The window of the player's sheets: an empty slot asks for a file, one with
+/// a file can be hidden and removed, and Escape closes the window.
+#[test]
+fn the_screen_overlay_window_asks_for_a_file_and_changes_a_sheet() {
+    use top_ui::screen_overlay::{
+        Overlays, ScreenOverlay, ScreenOverlayAction, ScreenOverlayModel,
+    };
+
+    let mut gallery = gallery();
+    let mut window = ScreenOverlay::default();
+    let mut overlays = Overlays::default();
+    window.toggle(&overlays);
+    let mut act = |overlays: &Overlays, name: &str, event: Option<(Role, &str)>| {
+        let model = ScreenOverlayModel {
+            overlays,
+            unreadable: false,
+        };
+        let mut action = None;
+        gallery.page([], |ui| action = window.show(ui.ctx(), &model));
+        let shown = gallery
+            .see()
+            .page([], |ui| action = window.show(ui.ctx(), &model));
+        shown.dump(name);
+        assert_eq!(action, None, "{name}");
+        let events = match event {
+            Some((role, name)) => vec![shown.click(role, name)],
+            None => press(Key::Escape).to_vec(),
+        };
+        gallery.page(events, |ui| action = window.show(ui.ctx(), &model));
+        (action, window.is_open())
+    };
+    let empty = act(
+        &overlays,
+        "screen-overlay-empty",
+        Some((Role::Button, "Choose image…")),
+    );
+    assert_eq!(empty, (Some(ScreenOverlayAction::Choose(0)), true));
+
+    overlays.choose(1, "/sheets/Tennis.png".into());
+    let hidden = Overlays {
+        shown: None,
+        ..overlays.clone()
+    };
+    for (name, expected) in [("Show", hidden), ("Remove", Overlays::default())] {
+        let role = if name == "Show" {
+            Role::CheckBox
+        } else {
+            Role::Button
+        };
+        let (action, open) = act(&overlays, "screen-overlay-sheet", Some((role, name)));
+        assert_eq!(
+            action,
+            Some(ScreenOverlayAction::Change {
+                overlays: expected,
+                settled: true
+            })
+        );
+        assert!(open);
+    }
+    assert_eq!(act(&overlays, "screen-overlay-sheet", None), (None, false));
+}
+
 #[test]
 fn joystick_calibration_saves_only_a_full_circle() {
     use top_ui::calibration::{Calibration, CalibrationAction, CalibrationModel, Travel};
