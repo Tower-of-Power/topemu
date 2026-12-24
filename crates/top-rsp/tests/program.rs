@@ -45,21 +45,11 @@ struct Board {
 
 impl Interface for Board {
     fn read(&mut self, index: u32) -> u32 {
-        match index {
-            4 => self.sp.status,
-            7 => u32::from(self.sp.read_semaphore()),
-            _ => 0,
-        }
+        self.sp.read(index)
     }
 
     fn write(&mut self, index: u32, value: u32) {
-        match index {
-            4 => {
-                let _ = self.sp.write_status(value);
-            }
-            7 => self.sp.semaphore = false,
-            _ => {}
-        }
+        let _ = self.sp.write(index, value);
     }
 }
 
