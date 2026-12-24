@@ -565,6 +565,29 @@ pub enum VideoStandard {
     Ntsc,
     Pal,
     Secam,
+    /// 60 Hz scanning with PAL colour (ADR-0063 §8). It selects a colour
+    /// profile, a composite filter and a label. It never selects a clock, a
+    /// line count or a console model: the machine profile does.
+    PalM,
+}
+
+/// The scanning family of a [`VideoStandard`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldRate {
+    Hz50,
+    Hz60,
+}
+
+impl VideoStandard {
+    /// The answer to "50 or 60", which a comparison with [`Self::Pal`] gets
+    /// wrong for the other two standards. Not an exact rate.
+    #[must_use]
+    pub const fn fields_per_second_class(self) -> FieldRate {
+        match self {
+            Self::Ntsc | Self::PalM => FieldRate::Hz60,
+            Self::Pal | Self::Secam => FieldRate::Hz50,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1399,6 +1422,14 @@ mod tests {
         let field = writer.finish_source(INFO, SourceId::TdoClio, period + 1);
         assert_eq!(field.spans.len(), 2);
         assert_eq!(field.digest(), None);
+    }
+
+    #[test]
+    fn field_rate_classes_follow_the_scanning() {
+        use VideoStandard::{Ntsc, Pal, PalM, Secam};
+        let class = |standard: VideoStandard| standard.fields_per_second_class();
+        assert_eq!([Ntsc, PalM].map(class), [FieldRate::Hz60; 2]);
+        assert_eq!([Pal, Secam].map(class), [FieldRate::Hz50; 2]);
     }
 
     #[test]
