@@ -224,9 +224,9 @@ mod tests {
         let refused = |change: fn(&mut ResetLine)| {
             let mut line = ResetLine::cold();
             line.insert(3 * CLOCK, true).unwrap();
-            assert_eq!(line.validate(&cpu, CLOCK), Ok(()));
+            assert_eq!(line.validate(&cpu, 2 * CLOCK), Ok(()));
             change(&mut line);
-            assert!(line.validate(&cpu, CLOCK).is_err());
+            assert!(line.validate(&cpu, 2 * CLOCK).is_err());
         };
         refused(|line| line.queue[0].tick = 0);
         refused(|line| line.queue[1].held = true);

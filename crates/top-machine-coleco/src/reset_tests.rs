@@ -109,7 +109,12 @@ fn a_cycle_under_way_still_ends() {
         .iter()
         .find(|cycle| cycle.kind == CycleKind::IoWrite)
         .unwrap();
-    for press in [write.grant + OFF_GRID, write.effect + OFF_GRID] {
+    for (press, free) in [
+        (write.grant + OFF_GRID, write.end),
+        // The processor samples its inputs in the last clock of the hold,
+        // with the write already retired, and stops there.
+        (write.effect + OFF_GRID, write.end - CLOCK),
+    ] {
         let mut system = power_on(Config::default(), &firmware);
         button(&mut system, &[(press, true), (press + 2 * CLOCK, false)]);
         let cycles = run_to(&mut system, 200 * CLOCK);
@@ -118,7 +123,7 @@ fn a_cycle_under_way_still_ends() {
             .filter(|cycle| cycle.kind == CycleKind::Fetch && cycle.addr == 0)
             .nth(1)
             .unwrap();
-        assert_eq!(restart.grant, write.end);
+        assert_eq!(restart.grant, free);
         let attenuation = system.machine().board().sound().tone_registers().1[0];
         assert_eq!(attenuation, 0x0a);
     }
