@@ -318,6 +318,7 @@ fn a_wheel_turns_by_the_steps_of_the_event() {
         (-1, false, 0x6f),
         (-3, false, 0x7f),
         (i32::MAX, false, 0x7f),
+        (i32::MIN, false, 0x7f),
     ] {
         let kind = device(0, sample(u32::from(fire), [steps, 0]));
         event(&mut session, kind).unwrap();
@@ -363,12 +364,16 @@ fn a_loaded_state_brings_its_held_contacts() {
     event(&mut session, HostEventKind::AtariKeypad { port: 0, rows }).unwrap();
     event(&mut session, device(0, held)).unwrap();
     run(&mut session);
+    // Queued on the other connector and not yet made.
+    let queued = sample(1 << 8, [0; 2]);
+    event(&mut session, device(1, queued)).unwrap();
     let bytes = session.save_bytes(StateContext::File).unwrap();
     let mut other = self::session(VideoStandard::Ntsc);
     run(&mut other);
     other.load_bytes(StateContext::File, &bytes).unwrap();
     let path = DevicePath::port(0);
     assert_eq!(other.device_state(path), Some(held));
+    assert_eq!(other.device_state(DevicePath::port(1)), Some(queued));
     // A new sample keeps the key that the state holds.
     event(&mut other, device(0, DeviceInput::default())).unwrap();
     run(&mut other);

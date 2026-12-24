@@ -528,7 +528,7 @@ and the meaning of the light level (U-4248).
 | Hand Controller | stick act pad directions; `left`, `right` act pad B, A |
 | Super Action Controller | the same with four buttons (B, A, Y, X); `roller` rel slot 0, `Spin` |
 | Expansion Module #2 | `wheel` rel slot 0, `Spin`; `pedal` act pad B |
-| Roller Controller | `ball-x`, `ball-y` rel slots 0 and 1, `Spin` |
+| Roller Controller, port 0 | the controls of the Hand Controller; `ball-x`, `ball-y` rel slots 0 and 1, `Spin` (note below) |
 
 *The question of #3334:* **yes, the relative path is already enough for the
 machine.** The session takes wheel steps and ball counts, limits them to 24 per

@@ -6,7 +6,7 @@
 //! | Hand Controller | stick, left button (bit 0), right button (8) | |
 //! | Super Action Controller | stick, yellow (0), red (8), purple (1), blue (9) | speed roller (slot 0) |
 //! | Expansion Module #2 | pedal (0) | steering wheel (0) |
-//! | Roller Controller | the hand controller of connector 1 | ball across (0) and down (1) |
+//! | Roller Controller | those of its first Hand Controller | ball across (0) and down (1) |
 //!
 //! The Roller Controller fills both connectors and carries two hand
 //! controllers. Port 0 is the ball with the first of them, and port 1 the
