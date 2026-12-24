@@ -3,7 +3,7 @@ system: nes
 component: "Mapper `112`"
 question: "Does mapper `112` have a CHR bank extension register at `$C000`, and which PRG-ROM does it show at `$C000-$FFFF`?"
 impact: medium
-impact_note: "without the register, a game with more than 256 KiB CHR-ROM is refused or shows wrong tiles"
+impact_note: "without the register, a game with more than 256 KiB CHR-ROM shows wrong tiles"
 filed_from: "[Mapper 112 specification](../../crates/top-cart/src/nes/tier2/mapper112.rs) (issue #2131)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -32,4 +32,4 @@ Photograph a board and trace the CHR-ROM address lines `A18` and above. On a car
 
 ## Current implementation choice
 
-The last 16 KiB are fixed, and all eight data bits are kept, except bit 0 of the two 2 KiB CHR banks. A write to `$C000` has no effect (`crates/top-cart/src/nes/tier2/mapper112.rs:70-81`). The loader accepts up to 256 KiB CHR-ROM and no RAM (`crates/top-cart/src/nes/tier2/geometry.rs:140`).
+The last 16 KiB are fixed, and all eight data bits are kept, except bit 0 of the two 2 KiB CHR banks. Bits 7-4 of `$C000` extend the four 1 KiB CHR banks, as in both emulators (`crates/top-cart/src/nes/tier2/mapper112.rs:73-97`). The loader accepts up to 512 KiB CHR-ROM and no RAM (`crates/top-cart/src/nes/tier2/geometry.rs:140`).

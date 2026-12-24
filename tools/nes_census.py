@@ -191,6 +191,7 @@ UNIF_EXACT_BOARDS = {
     "UNL-Sachen-8259B": (138, 0),
     "UNL-Sachen-8259C": (139, 0),
     "UNL-Sachen-8259D": (137, 0),
+    "UNL-Sachen-74LS374N": (150, 0),
     "JALECO-JF-16": (78, 1),
     "JALECO-JF-23": (18, 0),
     "JALECO-JF-24": (18, 0),
