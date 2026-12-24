@@ -53,7 +53,7 @@
 //! - \[2] psx-spx, "CDROM Subchannels" and "CDROM Subchannel Images".
 //!   <https://psx-spx.consoledev.net/cdromformat/>,
 //!   <https://psx-spx.consoledev.net/cdromfileformats/>
-//! - \[3] DuckStation at `0421aada3a8df2239d2f514f753caf944b7d0831`,
+//! - \[3] `DuckStation` at `0421aada3a8df2239d2f514f753caf944b7d0831`,
 //!   `src/core/cdrom_subq_replacement.cpp:21-37` for both layouts and
 //!   `:85-88` for the check code of an SBI entry. Read for facts; it accepts
 //!   entry format 1 only.

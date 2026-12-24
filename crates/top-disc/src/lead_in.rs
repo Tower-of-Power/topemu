@@ -14,7 +14,7 @@
 //!    type in its seconds field: `$00` audio, CD-ROM and CD-i Ready, `$10`
 //!    CD-i, `$20` CD-ROM XA and bridge discs. High confidence: \[1], and
 //!    \[2] for the ready disc.
-//! 2. **Wobble.** The groove of a PlayStation disc's lead-in is modulated
+//! 2. **Wobble.** The groove of a `PlayStation` disc's lead-in is modulated
 //!    with four characters. High confidence, \[1]. No image format records
 //!    it. An importer that supplies one derives it from the disc's contents;
 //!    how is the console family's matter.
@@ -32,8 +32,8 @@
 //!
 //! ## References
 //!
-//! - \[1] psx-spx, "CDROM Subchannels" and "CDROM Protection - SCEx
-//!   Strings". <https://psx-spx.consoledev.net/cdromformat/>
+//! - \[1] psx-spx, "CDROM Subchannels" and "CDROM Protection -
+//!   `SCEx` Strings". <https://psx-spx.consoledev.net/cdromformat/>
 //! - \[2] *CD-i Ready* application note, Philips and Sony, October 1991
 //!   (tentative). <https://icdia.co.uk/docs/>
 
