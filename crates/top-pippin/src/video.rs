@@ -36,6 +36,20 @@ impl Depth {
     }
 }
 
+/// Byte offset of the first pixel, from the frame-buffer address register.
+/// The scale is that of the reference: the top eight bits, in units of two
+/// bytes (U-5043).
+#[must_use]
+pub const fn first_pixel(register: u32) -> usize {
+    (register >> 24) as usize * 2
+}
+
+/// Bytes from one stored line to the next, from the row length register.
+#[must_use]
+pub const fn row_bytes(register: u32) -> usize {
+    (register >> 20) as usize
+}
+
 /// The 256-entry colour table: 8 bits each of red, green and blue, in the
 /// top three bytes of a register word (U-5042).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
