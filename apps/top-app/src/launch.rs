@@ -81,9 +81,11 @@ pub(crate) struct Refusal {
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     /// An Atari 5200 file that fits two cartridge types.
     pub a5200_scheme: Option<Box<a5200::SchemeChoice>>,
+    /// An Atari XEGS file that fits several cartridge types.
+    pub a8_type: Option<Box<a8::TypeChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
-    pub pce_order: Option<String>,
+    pub pce_order: Option<Box<str>>,
     /// A 7800 image waiting for the player to pick its cartridge layout.
     pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
@@ -104,6 +106,7 @@ impl Refusal {
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
@@ -425,6 +428,7 @@ enum Launch {
     A2600(Box<a2600::A2600Launch>),
     A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
+    A8(Box<a8::A8Start>),
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
@@ -946,6 +950,13 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    if source.member.is_none()
+        && let Some(basic) = a8::console_start(&source.path)
+    {
+        let mut staged = a8::stage_console(config, folders, source, basic)?;
+        staged.trace = trace.clone();
+        return Ok(staged);
+    }
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -1041,6 +1052,7 @@ pub(crate) fn stage_game_traced(
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -1114,6 +1126,7 @@ pub(crate) fn stage_disc(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -1201,6 +1214,7 @@ pub(crate) fn stage_disc(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -1862,12 +1876,7 @@ fn stage_bytes_with_key(
         return a5200::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Atari8Bit {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a8::stage(config, folders, &source, &key, bytes, resolution);
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
@@ -2106,6 +2115,7 @@ fn stage_pbc(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -2192,6 +2202,7 @@ fn stage_sms(
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -2309,6 +2320,7 @@ fn stage_gg_seat(
                     lynx_geometry: None,
                     libretro_choice: None,
                     a5200_scheme: None,
+                    a8_type: None,
                     nes_board: None,
                     pce_order: None,
                     a7800_board: None,
@@ -2329,6 +2341,7 @@ fn stage_gg_seat(
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -2543,6 +2556,10 @@ impl Staged {
             Launch::A5200(start) => {
                 info.region = Some("NTSC".into());
                 info.firmware.push(start.diagnostic_firmware());
+            }
+            Launch::A8(start) => {
+                info.region = Some(start.region().into());
+                info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
@@ -2937,6 +2954,7 @@ impl Staged {
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
+            | Launch::A8(_)
             | Launch::Tdo(_)
             | Launch::A7800(_)
             | Launch::Pcfx(_) => None,
@@ -3206,6 +3224,7 @@ impl Staged {
             | Launch::Intv(_)
             | Launch::Vb(_)
             | Launch::A5200(_)
+            | Launch::A8(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -3243,6 +3262,7 @@ impl Staged {
             | Launch::Intv(_)
             | Launch::Vb(_)
             | Launch::A5200(_)
+            | Launch::A8(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -3373,6 +3393,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "An Atari 5200 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::A8(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari XEGS start cannot take a companion disc.",
                 )));
             }
             return start
@@ -3732,6 +3763,7 @@ impl Staged {
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
@@ -3748,6 +3780,7 @@ impl Staged {
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
