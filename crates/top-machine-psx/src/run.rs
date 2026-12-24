@@ -260,8 +260,9 @@ pub trait PsxExt {
     /// Replaces registers of the processor, for a debugger.
     ///
     /// # Errors
-    /// Refuses the whole list if it has a register that does not exist or does
-    /// not change, and a provisional machine.
+    /// Refuses the whole list if it has a register that does not exist or
+    /// register 0, and a provisional machine. Read-only bits of the status and
+    /// cause registers keep their value.
     fn psx_write_registers(&mut self, edits: &[(Register, u32)]) -> Result<(), StateError>;
 
     /// The cut at which the present field ends if the display mode stays as

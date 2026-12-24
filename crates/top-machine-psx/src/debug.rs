@@ -10,8 +10,10 @@
 //!
 //! - `InsnEnd` before each step of the processor: what came before has
 //!   finished, with the transfer that stopped the processor after it.
-//! - `Insn` right after it, unless the step enters the interrupt handler. The
-//!   instruction has not run yet, and a stop leaves it so.
+//! - `Insn` right after it. The instruction has not run yet, and a stop leaves
+//!   it so. A step that enters the interrupt handler has neither this event nor
+//!   the next one, also when a geometry command runs before the entry
+//!   (`top-r3000`, note 7); the command runs again after the return.
 //! - `After` with the address [`EXECUTED`] for an instruction that has run. The
 //!   value is the instruction word, which can come from the instruction cache
 //!   and differ from the memory behind it.
@@ -122,7 +124,8 @@ pub const fn storage_address(address: u32) -> Option<u32> {
 }
 
 /// Whether the instruction can change the call level so that "over" has to
-/// wait for a return.
+/// wait for a return. Any other instruction can still raise an exception;
+/// "over" then stops in the handler.
 #[must_use]
 pub const fn is_call(word: u32) -> bool {
     links(word) || matches!(decode(Word(word)), Op::Syscall | Op::Break)
@@ -145,13 +148,15 @@ const fn returns(word: u32) -> bool {
 /// branch itself.
 fn level_change(step: &Step, branch: Option<u32>, taken: bool) -> i32 {
     if step.exception.is_some() {
-        // The branch runs again after the exception, and links again.
+        // The return address of the exception is the branch: it runs again and
+        // links again, or the handler skips it and the call never happens.
         return 1 - i32::from(branch.is_some_and(links));
     }
     let own = match decode(Word(step.word)) {
         Op::Rfe => -1,
         _ => i32::from(taken && links(step.word)),
     };
+    // `RFE` in the delay slot of `jr ra` is one return.
     (own - i32::from(branch.is_some_and(returns))).max(-1)
 }
 
