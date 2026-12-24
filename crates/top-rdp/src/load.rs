@@ -18,8 +18,9 @@
 //!   past the last texel take what follows in main memory (`reference` \[4],
 //!   U-5136).
 //! - A load from a 4-bit image and a palette load of more than one row stop
-//!   the chip (`reference` \[4]). [`Attributes::load_stops`] tells so.
-//!
+//!   the chip (`reference` \[4]). [`Attributes::load_stops`] tells so. For
+//!   `LoadTile` and `LoadTlut` from a 4-bit image \[7] says the same of the
+//!   console; for the others nothing confirms it (U-5143).
 //! - The image command gives the texel size in main memory, so how many texels
 //!   the eight bytes of a read hold. The tile gives the place of a texel in
 //!   texture memory. The two should agree (`doc-verified` \[2]). When they do
@@ -168,7 +169,9 @@ fn run(
 /// The three loads return their cost in RCP clocks without that of the
 /// command word.
 impl Attributes {
-    /// Whether a load command stops the chip instead of loading.
+    /// Whether a load command stops the chip instead of loading. This is what
+    /// the reference renderer does (`reference`), not a console result: see
+    /// U-5143.
     #[must_use]
     pub fn load_stops(&self, opcode: Opcode, word: u64) -> bool {
         let area = crate::command::scissor(word);

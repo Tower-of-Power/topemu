@@ -194,7 +194,8 @@ fn the_layout_is_registered() {
 }
 
 #[test]
-fn a_load_that_the_chip_cannot_do_stops_it() {
+fn a_load_that_stops_the_reference_stops_the_chip() {
+    // Pins the behaviour of the reference, not a console result: U-5143.
     let image = |size: u64| 0x3d << 56 | size << 51;
     let two_rows = 0x30 << 56 | 15 << 14 | 1 << 2;
     for (size, load) in [

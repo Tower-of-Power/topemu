@@ -90,6 +90,7 @@
 //! - U-5140: the noise generator.
 //! - U-5141: shade and depth of rectangles.
 //! - U-5142: both bits of a pair in a status write.
+//! - U-5143: which loads stop the chip.
 //!
 //! # References
 //!
@@ -109,6 +110,8 @@
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline>.
 //! 6. N64brew wiki, *Reality Display Processor/Hazards*,
 //!    <https://n64brew.dev/wiki/Reality_Display_Processor/Hazards>.
+//! 7. *libdragon*, commit `e356bf3f56f7afbf7e5246329562f145965cfdfc`,
+//!    `src/rdpq/rdpq_debug.c`: the checks of the command validator.
 
 #![no_std]
 #![forbid(unsafe_code)]

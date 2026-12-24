@@ -29,8 +29,8 @@ pub struct Pipeline {
 
 impl Pipeline {
     /// Runs one command, given with all its words. Returns its cost in RCP
-    /// clocks. A chip that has stopped ignores it. `SyncFull` has no effect here: the machine raises the
-    /// interrupt.
+    /// clocks. A chip that has stopped ignores it. `SyncFull` has no effect
+    /// here: the machine raises the interrupt.
     pub fn execute(&mut self, words: &[u64], memory: &mut impl Dram) -> u32 {
         let Some(&word) = words.first() else {
             return 0;
