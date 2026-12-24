@@ -5,7 +5,7 @@ use top_state::Pod;
 
 /// The purpose of one machine cycle, as signalled on BDIR, BC1 and BC2 \[1].
 ///
-/// The discriminant is `BDIR << 2 | BC1 << 1 | BC2`.
+/// The discriminant is `BDIR << 2 | BC2 << 1 | BC1`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 #[repr(u8)]
 pub enum Phase {
@@ -32,7 +32,7 @@ impl Phase {
     /// The phase for the three control outputs.
     #[must_use]
     pub const fn from_pins(bdir: bool, bc1: bool, bc2: bool) -> Self {
-        match (bdir, bc1, bc2) {
+        match (bdir, bc2, bc1) {
             (false, false, false) => Self::Nact,
             (false, false, true) => Self::Adar,
             (false, true, false) => Self::Iab,
@@ -53,13 +53,13 @@ impl Phase {
     /// Level of BC1 in this phase.
     #[must_use]
     pub const fn bc1(self) -> bool {
-        self as u8 & 2 != 0
+        self as u8 & 1 != 0
     }
 
     /// Level of BC2 in this phase.
     #[must_use]
     pub const fn bc2(self) -> bool {
-        self as u8 & 1 != 0
+        self as u8 & 2 != 0
     }
 
     /// Whether the processor drives the bus in this phase.

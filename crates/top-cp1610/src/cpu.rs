@@ -129,11 +129,12 @@ impl Cpu {
     }
 
     /// Hardware reset: the board supplies the start address during `IAB`.
-    /// Returns the machine cycles used (provisional sequence, U-4310).
+    /// Returns the machine cycles used.
     pub fn reset<B: Bus>(&mut self, bus: &mut B) -> u8 {
         let mut cycles = Cycles { bus, count: 0 };
-        let start = cycles.cycle(Phase::Iab, 0);
         cycles.idle(1);
+        let start = cycles.cycle(Phase::Iab, 0);
+        cycles.idle(3);
         self.state = Snapshot::COLD;
         self.state.registers.r[PC] = start;
         cycles.count
@@ -198,12 +199,10 @@ impl Cpu {
     }
 
     /// Stores the return address through R6 and takes the new program
-    /// counter from the board, in twelve cycles. The position of the idle
-    /// cycles is provisional (U-4310).
+    /// counter from the board, in nine cycles (lib.rs note 9).
     fn enter_interrupt<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, maskable: bool) -> Step {
         let stack = self.state.registers.r[SP];
         let pc = self.state.registers.r[PC];
-        cycles.idle(5);
         cycles.cycle(Phase::Intak, stack);
         cycles.idle(1);
         cycles.cycle(Phase::Dw, pc);
@@ -211,7 +210,7 @@ impl Cpu {
         cycles.idle(1);
         self.state.registers.r[SP] = stack.wrapping_add(1);
         let vector = cycles.cycle(Phase::Iab, 0);
-        cycles.idle(1);
+        cycles.idle(3);
         self.state.registers.r[PC] = vector;
         // The first instruction of the handler runs before the next sample.
         self.state.interruptible = false;
@@ -236,7 +235,7 @@ impl Cpu {
             Op::Jump => self.jump(cycles),
             Op::Single { op, reg } => {
                 self.single(op, reg);
-                cycles.idle(if reg >= 6 { 3 } else { 2 });
+                cycles.idle(2);
             }
             Op::Gswd { reg } => {
                 registers.r[usize::from(reg)] = u16::from(registers.flags) * 0x0101;
@@ -261,7 +260,7 @@ impl Cpu {
                 } else {
                     self.alu(op, dst, left, right);
                 }
-                cycles.idle(if dst >= 6 { 3 } else { 2 });
+                cycles.idle(if op == Alu::Mov && dst >= 6 { 3 } else { 2 });
             }
             Op::Branch {
                 condition,
