@@ -86,6 +86,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::SuperGrafx => "sgx",
         Family::Jaguar => "jag",
         Family::Gamecom => "gamecom",
+        Family::Odyssey => "odyssey",
         Family::Odyssey2 => "odyssey2",
         Family::Intellivision => "intv",
     }

@@ -35,10 +35,17 @@ impl Entry {
     pub(crate) fn system(&self) -> Option<System> {
         System::from_key(self.content.profile.key())
     }
+
+    /// The key of its settings and states, for a command that opens the
+    /// settings before the title ever ran. `None` for a family that does not
+    /// say.
+    pub(crate) fn key(&self) -> Option<String> {
+        crate::launch::odyssey::entry_key(self)
+    }
 }
 
 /// The families that declare entries.
-const FAMILIES: &[fn() -> Vec<Entry>] = &[];
+const FAMILIES: &[fn() -> Vec<Entry>] = &[crate::launch::odyssey::entries];
 
 /// Every entry of the build, in the order the families declare them.
 pub(crate) fn entries() -> Vec<Entry> {
@@ -55,6 +62,7 @@ mod tests {
         for entry in entries() {
             assert!(ids.insert(entry.id), "{} twice", entry.id.as_str());
             assert!(entry.system().is_some(), "{}", entry.id.as_str());
+            assert!(entry.key().is_some(), "{}", entry.id.as_str());
         }
     }
 }

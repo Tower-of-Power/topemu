@@ -321,6 +321,7 @@ impl Core {
                 | Family::PcEngine
                 | Family::SuperGrafx
                 | Family::Jaguar
+                | Family::Odyssey
                 | Family::Odyssey2 => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());

@@ -16,6 +16,7 @@ covers these systems:
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
+| Magnavox | Odyssey (1972) |
 | Mattel | Intellivision, Intellivision II |
 | Tiger | Game.com, Game.com Pocket Pro |
 

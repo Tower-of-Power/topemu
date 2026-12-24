@@ -184,7 +184,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T11 | Derived tables in: replace the provisional curve and constants with R2's tables | S | R2, T4, T6 |
 | T12 | Card acceptance tests: one synthetic test per card against R3 | M | T8, R3 |
 | T13 | Rifle: light-level input, window, cards 9 and 10; front-end light probe | M | T8, K6 |
-| T14 | Library entries without files: twelve cards and their games | M | K1 |
+| T14 | Library entries without files: twelve cards and their games. Done as built-in entries (ADR-0066 step 5) | M | K1 |
 | T15 | Screen overlay slot in the desktop: user image, geometry, opacity | M | K7 |
 | T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained) | M | T10, T14 |
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |

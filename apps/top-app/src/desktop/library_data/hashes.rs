@@ -473,6 +473,8 @@ impl<'a> Saves<'a> {
             Some(Family::Gamecom) => self
                 .states
                 .contains(&("gamecom".to_owned(), key.to_owned())),
+            // Its cards are in the build and are never hashed.
+            Some(Family::Odyssey) => false,
             Some(Family::Odyssey2) => self
                 .states
                 .contains(&("odyssey2".to_owned(), key.to_owned())),

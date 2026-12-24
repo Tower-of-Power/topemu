@@ -829,6 +829,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Jaguar => (Some(Family::Jaguar), None),
         System::Lynx => (Some(Family::Lynx), None),
         System::Gamecom => (Some(Family::Gamecom), None),
+        System::Odyssey => (Some(Family::Odyssey), None),
         System::Odyssey2 => (Some(Family::Odyssey2), None),
         System::Intellivision => (Some(Family::Intellivision), None),
         System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
@@ -920,7 +921,7 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
         // Only a console without button rows of its own has no ports.
         assert_eq!(
             app.controls_page().ports.is_empty(),
-            system == System::Intellivision,
+            matches!(system, System::Intellivision | System::Odyssey),
             "{}",
             system.info().key
         );
@@ -1131,4 +1132,107 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     assert!(dialog.missing_file.is_none() && dialog.find_disc.is_none());
     assert_eq!(app.game.as_ref().unwrap().id, launched);
     app.close().unwrap();
+}
+
+/// ADR-0066 step 5: the cards of the Odyssey start from the library with no
+/// folder of games. Each keeps its own states and refuses those of another.
+#[test]
+fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
+    use top_content::{Family, Locator};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-odyssey");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    app.publish_library();
+    let cards: Vec<_> = app.library.built_in().to_vec();
+    assert_eq!(cards.len(), 12);
+    let start = |app: &mut Desktop, card: usize| {
+        app.launch(cards[card].0);
+        wait_for("the card", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        let running = game(app);
+        assert_eq!(running.locator, Locator::BuiltIn(cards[card].1.id));
+        assert_eq!(running.family, Family::Odyssey);
+        assert_eq!(Some(&running.key), cards[card].1.key().as_ref());
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+    };
+    let slot = SlotNumber::default();
+
+    start(&mut app, 0);
+    let row = app.shell.library.tv_game(cards[0].0).unwrap();
+    assert_eq!(row.catalogue_system, System::Odyssey);
+    assert_eq!(row.title, "Card 01: Table Tennis");
+    let first = game(&mut app).slot_path(slot);
+    let saved = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the state of card 1", || {
+        pump(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    assert!(first.is_file());
+    app.close().unwrap();
+
+    // Another card has slots of its own, and a state of card 1 put there by
+    // hand is refused.
+    start(&mut app, 1);
+    let second = game(&mut app).slot_path(slot);
+    assert_ne!(first, second);
+    assert!(game(&mut app).slots[slot.index()].is_none());
+    app.close().unwrap();
+    fs::copy(&first, &second).unwrap();
+    start(&mut app, 1);
+    let before = settle(&mut app);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    pump(&mut app);
+    assert_eq!(state(&mut game(&mut app).core), before.0);
+    app.close().unwrap();
+
+    start(&mut app, 0);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the state of card 1", || {
+        game(&mut app).core.runtime.status().cut == saved
+    });
+    app.close().unwrap();
+}
+
+/// A card has no file to read, so its settings open before it ever ran.
+#[test]
+fn the_settings_of_a_card_open_from_the_library() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-odyssey-settings");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    let (id, card) = app.library.built_in()[2].clone();
+    let input = top_ui::UiInput {
+        size: [400, 300],
+        scale: 1.,
+        time: 0.,
+        focused: true,
+    };
+    let mut opener = None;
+    let mut frame = UiBridge::default().run(input, [], |ui| {
+        opener = Some(ui.button("Game settings"));
+    });
+    frame.textures.clear();
+    app.open_library_settings(id, &opener.unwrap());
+
+    let key = card.key().unwrap();
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    assert_eq!(app.game_system(&key), Some(System::Odyssey));
+    assert_eq!(app.selected_settings_system(), Some(System::Odyssey));
+    assert!(app.controls_page().ports.is_empty());
+    pass(&mut app, Vec::new());
+    let (frame, _) = pass(&mut app, Vec::new());
+    let title = app.bridge.locale().t(card.name);
+    assert!(shows(&frame, &format!("{title} · Odyssey")));
 }

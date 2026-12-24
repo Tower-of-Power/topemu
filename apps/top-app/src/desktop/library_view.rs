@@ -523,6 +523,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
+        if let Some((_, entry)) = self.library.built_in().iter().find(|(row, _)| *row == id) {
+            // No file to read: the build knows the key.
+            let title = self.bridge.locale().t(entry.name);
+            if let Some(key) = entry.key() {
+                self.settings_window.open_game(opener, key, title);
+            }
+            return;
+        }
         let Some(game) = self.library.game_of(id) else {
             return;
         };

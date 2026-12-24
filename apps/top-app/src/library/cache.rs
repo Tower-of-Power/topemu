@@ -251,6 +251,7 @@ pub(super) mod family {
             Family::Lynx,
             Family::Atari5200,
             Family::Atari8Bit,
+            Family::Odyssey,
             Family::Odyssey2,
             Family::PcEngine,
             Family::SuperGrafx,

@@ -119,18 +119,24 @@ fn in_order(kind: &str, actual: &[&str]) {
 
 fn family(key: &str) -> Family {
     match (key, family_choice(Some(key))) {
-        // The player cannot choose these two for a file.
+        // The player cannot choose these three for a file.
         ("32x", _) => Family::S32x,
         ("ngcd", _) => Family::NeoGeoCd,
+        ("odyssey", _) => Family::Odyssey,
         (_, FamilyChoice::Explicit(family)) if family_key(family) == key => family,
         _ => panic!("no family has the key {key}"),
     }
 }
 
-/// Every family: those the player can choose for a file, and the three that
+/// Every family: those the player can choose for a file, and the four that
 /// the picker does not offer by name.
 fn families() -> Vec<Family> {
-    let mut families = vec![Family::S32x, Family::NeoGeoCd, Family::Atari8Bit];
+    let mut families = vec![
+        Family::S32x,
+        Family::NeoGeoCd,
+        Family::Atari8Bit,
+        Family::Odyssey,
+    ];
     for (key, _) in CARTRIDGE_SYSTEMS {
         if let FamilyChoice::Explicit(family) = family_choice(Some(key))
             && !families.contains(&family)

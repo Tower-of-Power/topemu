@@ -369,6 +369,9 @@ pub enum Family {
     Odyssey2,
     /// Mattel Intellivision cartridges (ADR-0050).
     Intellivision,
+    /// Magnavox Odyssey of 1972 (ADR-0047). Its cards are wiring in the build,
+    /// so no file is ever identified as one.
+    Odyssey,
 }
 
 impl From<sms::System> for Family {
@@ -421,6 +424,7 @@ impl Family {
             Self::Jaguar => "Jaguar",
             Self::Atari8Bit => "Atari XEGS",
             Self::Gamecom => "Game.com",
+            Self::Odyssey => "Magnavox Odyssey",
             Self::Odyssey2 => "Odyssey² / Videopac",
             Self::Intellivision => "Intellivision",
         }

@@ -67,6 +67,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Gba => "shader.nintendo.gba",
         System::Lynx => "shader.atari.lynx",
         System::Gamecom => "shader.tiger.gamecom",
+        System::Odyssey => "shader.magnavox.odyssey",
         System::Odyssey2 => "shader.magnavox.odyssey2",
         System::Intellivision => "shader.mattel.intv",
         System::PcEngine => "shader.nec.pce",
@@ -290,6 +291,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
         Family::Gamecom => System::Gamecom,
+        Family::Odyssey => System::Odyssey,
         Family::Odyssey2 => System::Odyssey2,
         Family::Intellivision => System::Intellivision,
         Family::Atari5200 => System::Atari5200,
@@ -326,6 +328,7 @@ pub(crate) struct DesktopOptions {
     gba: VideoOptions,
     lynx: VideoOptions,
     gamecom: VideoOptions,
+    odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
     ngp: VideoOptions,
@@ -415,6 +418,7 @@ impl Default for DesktopOptions {
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
         let gamecom = gamecom_options(&shader, video_category.clone());
+        let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
@@ -485,6 +489,7 @@ impl Default for DesktopOptions {
             gba,
             lynx,
             gamecom,
+            odyssey,
             odyssey2,
             intv,
             ngp,
@@ -610,6 +615,18 @@ fn gamecom_options(shader: &OptionDef, video_category: OptionCategory) -> VideoO
 /// Odyssey² settings: the console, the joystick exchange and the shader.
 fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = top_runtime::launch::odyssey2::odyssey2_option_schema();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Odyssey settings: the circuit board, the vertical hold and the shader.
+fn odyssey_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::odyssey::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -952,6 +969,7 @@ impl DesktopOptions {
             System::Gba => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
@@ -1200,6 +1218,7 @@ mod tests {
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
+            ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),

@@ -55,6 +55,7 @@ pub enum System {
     Gamecom,
     Odyssey2,
     Intellivision,
+    Odyssey,
 }
 
 pub struct SystemInfo {
@@ -92,6 +93,7 @@ impl System {
         Self::JaguarCd,
         Self::Lynx,
         Self::Atari8Bit,
+        Self::Odyssey,
         Self::Odyssey2,
         Self::Intellivision,
         Self::PcEngineLd,
@@ -168,6 +170,13 @@ impl System {
                 "Atari XEGS",
                 Color32::from_rgb(192, 145, 105),
                 "A8",
+            ),
+            Self::Odyssey => info(
+                "magnavox.odyssey",
+                "Magnavox - Odyssey",
+                "Odyssey",
+                Color32::from_rgb(178, 166, 140),
+                "ODY",
             ),
             Self::Odyssey2 => info(
                 "magnavox.odyssey2",
@@ -355,6 +364,7 @@ impl System {
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
+        Self::Odyssey,
         Self::Odyssey2,
         Self::Intellivision,
         Self::PcEngineLd,
