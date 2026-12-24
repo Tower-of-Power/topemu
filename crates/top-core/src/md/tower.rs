@@ -25,7 +25,14 @@ use top_time::{DomainId, DomainTimebase, Time};
 
 use super::{ConsoleSlot, MdMachine, NoExpansion};
 use crate::exec::{Composition, Exec, Execution, RunFault, TableKind};
-use crate::{ResourceTable, application_rank};
+use crate::{MachineOwner, ResourceTable, application_rank};
+
+mod owner {
+    /// Capability of the Mega Drive family to edit, run and recover its machines.
+    pub struct Key(());
+    pub(crate) const KEY: Key = Key(());
+}
+pub(crate) use owner::KEY;
 
 /// A console, the unit on its cartridge edge and the unit on its expansion
 /// edge. `C` is the power-on configuration of the whole assembly.
@@ -166,4 +173,11 @@ where
         <(S, E) as Shape>::enter(machine, exec, from, target)
             .expect("use the domain-qualified entry of a tower with a Mega CD");
     }
+}
+
+impl<S: SlotSide, E: ExpansionSide> MachineOwner for TowerOf<S, E>
+where
+    (S, E): Shape,
+{
+    type Key = owner::Key;
 }
