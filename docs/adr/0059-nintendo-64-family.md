@@ -1,0 +1,290 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# ADR-0059 — Nintendo 64 family
+
+- Status: Proposed
+- Date: 2026-12-24
+- Deciders: the architecture guardian, under the owner's delegation
+- Inputs: [plan](../research/n64/plan.md) (decisions D1 to D17), [hardware note](../research/n64/hardware.md), the specifications in `crates/top-n64`, `crates/top-vr4300`, `crates/top-rsp`, `crates/top-rdp` and `crates/top-joybus`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0053](0053-playstation-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0060](0060-dreamcast-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2822
+
+## Context
+
+The console has a VR4300 processor and one large chip, the RCP. The RCP holds a
+programmable signal processor (RSP), a rasteriser (RDP) and the interfaces for
+video, audio, cartridge, serial devices and memory. A third chip, the PIF,
+starts the processor and talks to controllers and to the cartridge's boot chip.
+Five kernel-free crates hold these parts, with unit tests. Nothing assembles
+them, and the drawing half of the RDP is not written.
+
+The machine needs an identity that cannot change once a state file exists: a
+time domain, a machine tag, a lock file and instance paths. It also needs an
+order for the processor, the RSP and the RDP, which share one memory.
+
+Plan decision D13 took the video clock as a second time domain beside a master
+tick of 187.5 MHz. A common grid exists, so this record replaces that part.
+
+## Decision
+
+### 1. Crates and layers
+
+| Crate | Layer | Owns |
+| --- | --- | --- |
+| `top-softfloat` | library | Integer floating-point arithmetic. |
+| `top-vr4300` | chip | The processor, with FPU, caches and translation buffer. |
+| `top-rsp` | chip | Scalar core, vector unit, clock count, SP registers. |
+| `top-rdp` | chip | Command fetch and decode, texture memory, software rasteriser. No host type appears in it. |
+| `top-joybus` | chip | Frame codec, controllers, EEPROM, paks. |
+| `top-n64` | family | Board: memory map, RDRAM with hidden bits, MI, VI, AI, PI, SI, PIF, boot chips, cartridge. |
+| `top-machine-n64` | machine | The assembly: scheduling, state adapters, media, launch. Not started. |
+
+No chip names another chip. The family connects the RSP to the RDP, and both to
+RDRAM.
+
+### 2. Time
+
+Append `DomainId::N64 = 25`. The rate is selected by the video standard of the
+powered console:
+
+| | NTSC | PAL | MPAL |
+| --- | ---: | ---: | ---: |
+| Ticks per second | 267,750,000,000 | 339,750,000,000 | 843,750,000,000 |
+| Processor clock, 93.75 MHz | 2,856 | 3,624 | 9,000 |
+| `Count` step, 46.875 MHz | 5,712 | 7,248 | 18,000 |
+| RCP clock, 62.5 MHz (RSP, RDP, PI, SI) | 4,284 | 5,436 | 13,500 |
+| Video clock (VI and AI) | 5,500 | 6,842 | 17,351 |
+| Line of 3,094, 3,178 or 3,090 video clocks | 17,017,000 | 21,743,876 | 53,614,590 |
+| Progressive field of 263 lines | 4,475,471,000 | | 14,100,637,170 |
+| Interlaced frame of 525 lines (3,094 or 3,089 clocks) | 8,933,925,000 | | 28,138,550,475 |
+| Five fields of 312.5 lines with the line leaps | | 33,974,997,826 | |
+| Microsecond | 267,750 | 339,750 | 843,750 |
+| Joybus bit, 4 microseconds | 1,071,000 | 1,359,000 | 3,375,000 |
+| Host sample, 48 kHz | 5,578,125 | 7,078,125 | 17,578,125 |
+| Days of play before the last edge | 797 | 628 | 253 |
+
+An audio sample is `AI_DACRATE` + 1 video clocks and an audio bit is
+`AI_BITRATE` + 1, so both are whole for every register value.
+
+**The oscillators.** The board has two. One gives the RCP clock, and the
+processor multiplies that by 3/2. The other gives the video clock. The hardware
+has no ratio between them, so the ratio is a modelling choice under the rule of
+ADR-0056 §2. The RCP side is kept and the video side is fitted:
+
+| Video clock | Nominal | In this grid | Difference |
+| --- | ---: | ---: | ---: |
+| NTSC, subcarrier x 13.6 | 535,500,000 / 11 Hz | the same: 357/1375 of 187.5 MHz | none |
+| PAL, subcarrier x 11.2 | 49,656,530 Hz | 906/3421, 49,656,533.18 Hz | +0.064 parts per million |
+| MPAL, subcarrier x 13.6 | 6,953,850,000 / 143 Hz | 4500/17351, 48,628,321.13 Hz | -0.011 parts per million |
+
+The unadjusted PAL ratio would need 931 THz and end after five hours. The
+unadjusted MPAL ratio would need four times 8.7 THz and end after six days.
+
+The nominal PAL value has a check: with the documented leap pattern, five fields
+last 4,965,653 video clocks, which is exactly a tenth of a second.
+
+This set of values is timebase revision 1. A change is a new revision and a new
+behaviour epoch.
+
+**What is still open.** The 62.5 MHz of the RCP is `doc-recalled` and rests on a
+crystal of 250/17 MHz multiplied by 17/4. The development kit's constants for the
+NTSC and MPAL video clocks are 0.13 and 0.12 parts per million below the nominal
+values. A corrected value goes through the same rule.
+
+**Cartridge clock.** The clock chip of a cartridge has a crystal of 32,768 Hz,
+which is not on the grid. Only whole seconds are visible to software. The model
+counts seconds of `ticks_per_second` and keeps no finer phase.
+
+**Horizon.** The rule is that of ADR-0053 §2: `u64::MAX` is the sentinel, live
+time ends one second before it, nothing wraps, and a step that would cross
+returns an error before it commits anything.
+
+**No existing domain fits.** The rate has to be a multiple of 187.5 MHz and of
+the video clock. No rate in `top-time` is a multiple of 187.5 MHz.
+
+### 3. Identity
+
+1. The machine tag is `N64C`.
+2. The lock file is `schemas/n64.lock`. The first saved layout creates it, and
+   its rows are append-only.
+3. Chunk tags start with `N6`.
+4. The behaviour epoch starts at 1. The identity also carries the timebase
+   revision (§2), the tie revision (§4), the video standard, and whether the
+   machine started from a PIF image or by direct boot (§6).
+5. Append one video source, `SourceId::N64Vi`, with the next free value at
+   merge. Its samples are RGB888: the output has more than five bits for each
+   colour in both frame buffer formats.
+6. Instance paths use the numbered form of ADR-0045.
+
+| Path | Unit |
+| --- | --- |
+| `[0, 0, 0, 0]` | Board: RDRAM with hidden bits, MI, RI, PI, SI, boot profile |
+| `[1, 0, 0, 0]` | VR4300 |
+| `[2, 0, 0, 0]` | RSP with its memories and SP registers |
+| `[3, 0, 0, 0]` | RDP with texture memory and DP registers |
+| `[4, 0, 0, 0]` | Video interface |
+| `[5, 0, 0, 0]` | Audio interface and audio path |
+| `[6, 0, 0, 0]` | PIF |
+| `[7, 0, 0, 0]` | Cartridge slot: ROM and boot chip; its save chip is `[7, 1, 0, 0]` and its clock `[7, 2, 0, 0]` |
+| `[8, p, 0, 0]` | Device in controller port p (1 to 4) |
+| `[8, p, 1, 0]` | Pak in that device; a cartridge in the pak is `[8, p, 1, 1]` |
+| `[9, 0, 0, 0]` | Expansion port under the console |
+| `[10, 0, 0, 0]` | Memory expansion socket |
+
+### 4. Order inside a tick
+
+The processor, the RSP and the RDP run at the same time in the hardware and
+share RDRAM. The machine orders their accesses by tick. Each access has a
+position, and an access runs after everything with an earlier position.
+
+**Ties.** When several events fall on one tick, they are applied in this order:
+
+1. video interface
+2. audio interface
+3. PIF and SI
+4. PI
+5. RDP
+6. RSP, with its DMA
+7. MI, which collects the interrupt lines
+8. processor
+
+A cause comes before the unit that collects it, so an interrupt raised on a tick
+is seen by an instruction that starts on that tick. The RDP comes before the
+RSP: a command that the RSP submits starts at the next RCP clock at the
+earliest, and a status read by the RSP sees all RDP work up to that tick.
+
+The order lives in one function of `top-machine-n64`. It is tie revision 1, and
+it is a `choice`: no document read gives the winner. A change is a new revision
+and a new behaviour epoch.
+
+**Where each unit can stop.** The host can ask for any target. The machine rounds
+it up to the next processor clock in `Composition::normalize_target`, as
+ADR-0060 §4 does. Each unit then keeps a continuation in its state:
+
+| Unit | Smallest part | Saved continuation |
+| --- | --- | --- |
+| Processor | A part starts on a processor clock and makes at most one access outside the chip. An instruction with a cache miss is several parts: line write-back, line fill, then the instruction. | The instruction, the next part, the operands and line words read so far, a pending delay slot with its target, and the tick of the next part. |
+| RSP | One instruction, or a pair that issues together. | Program counter with a pending branch, the state of the clock counter, and the tick of the next instruction. |
+| SP and PI DMA | One row of up to 8 bytes. | The current addresses, the remaining length and count, and the tick of the next row. |
+| RDP | One span of a primitive, or one row of a texture load. | The command words, the edge positions and attribute values at the next span, and the tick of the next span. |
+| VI | One line. | The current line, the leap position, and the latched active area. |
+| AI | One sample. | The current buffer position, the pending buffer, and the tick of the next sample. |
+| SI and PIF | One transfer, then one Joybus byte. | The PIF memory, the channel and byte reached, and the tick of the next byte. |
+
+A part that has started before the target is complete, and its effects carry
+positions before the target. Nothing carries a position at or after it.
+
+The RDP writes a span at the tick at which the span starts. The real chip writes
+pixels while it walks the span, and its rate is not known (U-5135). A program
+that reads a frame buffer while the RDP is drawing in the same line can see a
+difference. That is a stated limit of tie revision 1.
+
+`top-vr4300` runs a whole instruction in one call today, and `Cpu::step` makes
+all its accesses at the start. It becomes a call that runs one part before the
+machine is written.
+
+**Bigger pieces.** Play may run the same RSP and RDP for longer before it
+switches between units. It uses the same models. Its switch points are part of
+the behaviour identity of the Play profile.
+
+### 5. Picture
+
+1. The rasteriser works in software and is the reference. Programs can read its
+   pixels, and the video interface reads its coverage bits.
+2. Its input is commands and memory behind a trait, and its output is RDRAM with
+   hidden bits. It names no host type, so a host renderer can be added on top
+   under a later contract, which this record does not decide. That renderer has
+   to match it.
+3. The video filters are part of the hardware and run in the core.
+4. The canonical picture follows ADR-0063: one field for each emulated field, and
+   no scaling between resolutions other than the scaling that the video
+   interface does itself.
+
+### 6. Start of the machine
+
+These are working decisions, taken under the owner's delegation. Each is behind
+one named switch, so that it can be overturned.
+
+1. **Exact** needs the PIF ROM image of the video standard, identified by hash,
+   and refuses to start without it.
+2. **Direct boot** writes the state that the PIF ROM and the first boot stage
+   leave, and then starts the cartridge's own boot code. Play uses it when no
+   image is present. The registers and memory it writes are one table with a
+   source for each row. It is a stated deviation, and the identity records it.
+3. **MPAL** is a third row of the video standard: the video clock, the VI timing
+   and the colour encoding. It has no code path of its own.
+
+### 7. What the first machine composes
+
+Until a PIF image is available, the first machine starts by direct boot.
+
+- the three video standards
+- the processor, the RSP at low level, and the software rasteriser
+- 4 or 8 MiB of RDRAM with hidden bits
+- the MI, VI, AI, PI, SI and RI registers
+- a cartridge with ROM, boot chip, and one of EEPROM, SRAM or no save chip
+- a standard controller in any port, with an empty pak socket
+- the expansion port as an empty port
+- one Exact profile
+- power on, reset, run, stop, save and restore
+
+### 8. Out of scope
+
+Each of these is a later ticket or a checklist line of the epic:
+
+- the 64DD, which is a separate crate that plugs into the expansion port; no
+  ticket before it may close that port
+- paks, the Transfer Pak, FlashRAM and the cartridge clock
+- the voice unit
+- a renderer on the host's graphics hardware
+- replacements for microcode at function level
+- the Play profile and its recompilers
+- the variant of the console sold in China
+
+## Consequences
+
+- One value is appended to `DomainId` and one to `SourceId`, with the decoders
+  that list them. Existing values keep their meaning.
+- `top-n64::clock` keeps the nominal rates in hertz. The machine takes its ticks
+  from §2. `MASTER_HZ` of 187.5 MHz stops being the master tick.
+- Played time has a limit, as in ADR-0053: 253 days in the shortest case.
+- The state is large: 8 MiB of RDRAM, 1 MiB of hidden bits, and the caches.
+  The cost of a rewind point is **UNVERIFIED**.
+- Speed is **UNVERIFIED**. Nothing assembled has run.
+
+## Alternatives considered
+
+- **Two domains, one for each oscillator.** The audio and video interfaces read
+  RDRAM and raise interrupts in the same collector as the RCP, so every such
+  event would convert between domains and need its own rounding.
+- **187.5 MHz as the tick, with a saved remainder for the video clock.** It is
+  cheap, but no line, field or sample edge is a tick. The rule in force admits a
+  fitted ratio, and the error is below a tenth of a part per million.
+- **One rate for the three standards.** A common multiple is far too fine for a
+  64-bit edge.
+- **The RDP drawing a whole primitive at once.** A large triangle lasts many
+  lines of video. The video interface would show pixels that are not drawn yet.
+- **Interleaving by a fixed quantum in Exact.** The result would depend on the
+  quantum. Ordering by position needs no such number.
+
+## Acceptance tests
+
+- The clock constants give the whole numbers of the table in §2, and the PAL and
+  MPAL video clocks are within 2 parts per million of the nominal values.
+- Five PAL fields with the leap pattern last 4,965,653 video clocks.
+- A synthetic program measures one field with `Count`, and the result agrees with
+  the table on each standard.
+- An interrupt raised on the tick at which an instruction starts is taken before
+  that instruction.
+- A permutation of the tie list is rejected by a test that names the revision.
+- Save, restore and run gives the same state as an uninterrupted run, with the
+  cut in a branch delay slot, between the write-back and the fill of a cache
+  line, between two rows of a DMA, between two spans of a triangle, and inside a
+  Joybus frame.
+- Exact without a PIF image is refused.
+- A machine started a few steps before the horizon returns the horizon error with
+  its state unchanged.
+- The rows of `schemas/n64.lock` match the layouts in the code.
+
+## Unverified and open questions
+
+- The machine is not written, so nothing in §§3 to 7 has been built or run.
+- No PIF image has run on this board, and no test ROM has run at all.
+- Hardware questions: [U-5103](../unknowns/U-5103-n64-vr4300-bus-timing.md), [U-5122](../unknowns/U-5122-n64-rsp-pipeline-timing.md), [U-5135](../unknowns/U-5135-n64-rdp-command-timing.md), [U-5155](../unknowns/U-5155-n64-vi-out-of-specification-values.md) and [U-5166](../unknowns/U-5166-n64-pif-timing.md).
