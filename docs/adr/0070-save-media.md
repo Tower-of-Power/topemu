@@ -291,7 +291,9 @@ HostEventKind::Insert {
   device 0 takes anything out, and also plugs units that hold no data.
   `away` is computed on the host side by `resolve` of ADR-0069, from the stamp in
   the unit's clock part, and is recorded with the event. The machine gets the
-  seconds and never the stamp. Playback takes the recorded value.
+  seconds and never the stamp. Playback takes the recorded value. In a session that
+  started with a fixed or an entered date `away` is 0 and the unit keeps its own
+  date; a unit without saved clock data starts as shipped (ADR-0069 A3).
 - **U9.** It acts at a cut, like every input of ADR-0065 R2. The path, the device
   and the length are checked before anything changes.
 - **U10. Taking out** confirms first: the image at that cut is the last image of
@@ -498,7 +500,8 @@ impossible, and so would two machines with one game on a bench.
   memory and only a clock part.
 - **C9.** A family declares its clocks beside its saves, in `FamilyRuntime::clocks`
   (ADR-0069). The two rows describe one chip from two sides, and the **role** ties
-  them: the clock row names the role (M1) of the medium that has its clock part.
+  them: the clock row has the path and the declaration's key of the medium that
+  holds its clock part, and the two give the text of M1.
 
 ### 2.9 First image and factory reset
 
@@ -576,8 +579,10 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
 - **M1.** Each medium that is present at the start and not equal to its first
   image is a row of `durable`. The role is the key of the declaration, for a unit
   with its path: `flash`, `card@2`, `memory-unit@0.1`. Existing roles stay. One
-  function makes this text from a `SaveId` and the family's list; ADR-0069 uses it
-  for `clock.away.<role>`. In a fused link session nothing goes before the role:
+  function beside the declaration, in `top-host-api`, makes this text:
+  `SaveId::role(&self, decls: &[SaveDecl]) -> String`. ADR-0069 S10 means this
+  function, for its `away` rows and for `clock.away.<role>`. Keys are unique (S4)
+  and a socket holds one unit, so no role comes twice in one console. In a fused link session nothing goes before the role:
   each console has its own row in the manifest, with its own `durable` and `boot`
   (ADR-0042 §2.4), and `SaveId::console` selects that row.
 - **M2.** Writes over a base are the body of §2.6, which holds no byte of the base.
@@ -610,7 +615,7 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
 | family crate | the generator, the codecs of its cards; kernel-free, no file |
 | machine crate | the working images and tags as state; `Insert` to the hardware |
 | `top-session` | `SaveSet`, the shelf, the comparison of tags at a load |
-| `top-runtime` | names, locks, the one writer, backups, the `topw` envelope, `import`, the role text of M1 |
+| `top-runtime` | names, locks, the one writer, backups, the `topw` envelope, `import` |
 | `top-app`, `top-ui` | which card is where, titles, the commands and messages |
 
 `top-core` learns nothing. `RETAINED` manifests of two generations are not copied

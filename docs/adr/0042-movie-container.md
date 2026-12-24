@@ -576,17 +576,17 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     console in order its encoded `boot` and `ports`, without the
     `unit@<path>` pairs of `boot`.
 
+    *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) M2):* a
+    seat digest names what a state cannot carry or check by itself. So the
+    `boot` keys that begin with `clock.` and the entry of the clock option
+    are left out here. A movie still compares them one by one.
+
   *Amended 2026-12-24 (ADR-0070 M5).* `media` also took the `sha256` of each
   durable image, so a bench file stopped loading as soon as one of its games
   had saved. A seat digest names what a state cannot carry or check by itself.
   The save bytes are in the state, and a load compares the units that the
   `unit@<path>` pairs name. A movie still binds every row of `durable` and
   `boot`. The code follows in step 13 of ADR-0070.
-
-    *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) M2):* a
-    seat digest names what a state cannot carry or check by itself. So the
-    `boot` keys that begin with `clock.` and the entry of the clock option
-    are left out here. A movie still compares them one by one.
 
   `top-workbench` has no SHA-256 and takes none: its decoder checks the
   grammar and the seat count only. `top_runtime::movie` recomputes the three
