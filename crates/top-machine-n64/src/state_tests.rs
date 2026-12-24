@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use top_n64::rdram::RDRAM_BYTES;
+use top_n64::map::RDRAM_BYTES;
 
 use super::*;
 use crate::testing::Program;

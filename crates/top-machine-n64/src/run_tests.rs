@@ -15,6 +15,8 @@ const PORT: DevicePath = DevicePath::port(0);
 /// Ticks of a run that ends all the work of the busy program.
 const RUN: u64 = MILLISECOND * 20;
 const MILLISECOND: u64 = 267_750_000;
+/// Ticks of a field of 263 lines.
+const FIELD: i64 = 263 * 3094 * 5_500;
 
 /// Everything a run gives.
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -208,16 +210,13 @@ fn a_console_without_a_picture_has_fields() {
     let mut program = Program::default();
     program.idle();
     let mut system = system(&program);
-    run_field(&mut system, 263, 263 * 3094 * 5_500);
+    run_field(&mut system, 263, FIELD.cast_unsigned());
     let count = |system: &System<N64>| system.machine().cpu().cp0.count;
     let before = count(&system);
-    run_field(&mut system, 263, 263 * 3094 * 5_500);
+    run_field(&mut system, 263, FIELD.cast_unsigned());
     // The register counts every 5,712 ticks, and a division has 69 clocks.
-    let counted = count(&system).wrapping_sub(before);
-    assert!(
-        counted.abs_diff(263 * 3094 * 5_500 / 5_712) < 70,
-        "{counted}"
-    );
+    let counted = i64::from(count(&system).wrapping_sub(before));
+    assert!((counted - FIELD / 5_712).abs() < 70, "{counted}");
     // No field ends in the middle.
     let cut = system.cut().edge + 1;
     run_to(&mut system, cut);
@@ -246,7 +245,7 @@ fn a_stopped_processor_keeps_the_picture() {
     };
     assert_eq!(stop.address, 0x0490_0000);
     run_to(&mut system, end.edge);
-    run_field(&mut system, 263, 263 * 3094 * 5_500);
+    run_field(&mut system, 263, FIELD.cast_unsigned());
 }
 
 #[test]
