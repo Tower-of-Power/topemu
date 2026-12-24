@@ -59,9 +59,13 @@ pub fn register_name(address: u16, write: bool) -> Option<&'static str> {
     (!name.is_empty()).then_some(name)
 }
 
+const IOCB: [&str; 8] = [
+    "IOCB0", "IOCB1", "IOCB2", "IOCB3", "IOCB4", "IOCB5", "IOCB6", "IOCB7",
+];
+
 /// A documented OS variable or entry in an OS-managed table.
 #[must_use]
-pub const fn os_variable(address: u16) -> Option<&'static str> {
+pub fn os_variable(address: u16) -> Option<&'static str> {
     Some(match address {
         0x0008 => "WARMST",
         0x0009 => "BOOT",
@@ -152,14 +156,7 @@ pub const fn os_variable(address: u16) -> Option<&'static str> {
         0x02fd => "FILDAT",
         0x0300 => "DCB",
         0x031a => "HATABS",
-        0x0340 => "IOCB0",
-        0x0350 => "IOCB1",
-        0x0360 => "IOCB2",
-        0x0370 => "IOCB3",
-        0x0380 => "IOCB4",
-        0x0390 => "IOCB5",
-        0x03a0 => "IOCB6",
-        0x03b0 => "IOCB7",
+        0x0340..=0x03b0 if address & 0x0f == 0 => IOCB[usize::from((address - 0x0340) >> 4)],
         _ => return None,
     })
 }
