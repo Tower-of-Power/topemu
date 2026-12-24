@@ -55,7 +55,7 @@
 //!   applied.
 //! - Sound output: the sound chip runs, but its levels go nowhere (plan
 //!   ticket E3).
-//! - The session (plan ticket E4) and the desktop (F1).
+//! - The session and the desktop (plan ticket F1).
 //! - Intellivoice and ECS units (plan tickets H2, H3).
 //!
 //! ## Provenance

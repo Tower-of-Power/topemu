@@ -16,7 +16,7 @@ use top_intv::{
 use top_state::StateHash;
 
 use super::*;
-use crate::{LEFT, Model, VideoStandard};
+use crate::{LEFT, Model, RIGHT, VideoStandard};
 
 const PROFILE: BoardProfile = BoardProfile {
     model: Model::MasterComponent,
@@ -300,6 +300,63 @@ fn input_and_reset_act_at_the_cut() {
     assert_eq!(hash(&mut fresh), hash(&mut system));
     run_to(&mut system, 1_205);
     assert_eq!(system.machine().cpu().registers().r[7], 0x1000);
+}
+
+#[test]
+fn input_at_a_cut_reaches_the_first_port_read_after_it() {
+    let mut contacts = Contacts::RELEASED;
+    contacts.set_key(Key::One, true);
+    // More cuts than the main loop has cycles, so one falls on every cycle
+    // around the read. `r3` holds the last value the program read.
+    let mut answers = Vec::new();
+    for cut in 1_000..1_100 {
+        let mut system = power_on(ram_cartridge());
+        run_to(&mut system, cut);
+        let micro = system.machine().cpu().snapshot().micro;
+        let reading = micro.activity == Activity::Instruction && micro.word == 0x0283;
+        system.intv_set_controller(RIGHT, contacts).unwrap();
+        system.intv_set_controller(LEFT, contacts).unwrap();
+        let mut step = cut;
+        while reading && !system.machine().cpu().at_boundary() {
+            step += 1;
+            run_to(&mut system, step);
+        }
+        if reading {
+            answers.push((micro.step, system.machine().cpu().registers().r[3]));
+        }
+    }
+    // Every cut up to the read sees the key and every later one does not.
+    let seen = answers.iter().filter(|answer| answer.1 == 0x007e).count();
+    assert!(seen > 0 && seen < answers.len());
+    let first_late = answers
+        .iter()
+        .filter(|answer| answer.1 == 0x00ff)
+        .map(|answer| answer.0)
+        .min();
+    let last_seen = answers
+        .iter()
+        .filter(|answer| answer.1 == 0x007e)
+        .map(|answer| answer.0)
+        .max();
+    assert_eq!(last_seen.map(|step| step + 1), first_late);
+}
+
+#[test]
+fn the_two_controllers_are_independent() {
+    let mut system = power_on(ram_cartridge());
+    run_to(&mut system, 1_000);
+    let mut contacts = Contacts::RELEASED;
+    contacts.set_key(Key::One, true);
+    system.intv_set_controller(RIGHT, contacts).unwrap();
+    run_to(&mut system, 1_200);
+    let left = |system: &System<Intellivision>| system.machine().cpu().registers().r[3];
+    assert_eq!(left(&system), 0x00ff);
+    system.intv_set_controller(LEFT, contacts).unwrap();
+    system
+        .intv_set_controller(RIGHT, Contacts::RELEASED)
+        .unwrap();
+    run_to(&mut system, 1_400);
+    assert_eq!(left(&system), 0x007e);
 }
 
 #[test]
