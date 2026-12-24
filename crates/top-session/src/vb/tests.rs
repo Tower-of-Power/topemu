@@ -168,7 +168,7 @@ fn options_change_the_shown_picture_and_not_the_machine() {
     let picture = |session: &VbSession| words(&session.retained_picture().unwrap());
     let left = picture(&session);
     let lit = left[0];
-    assert!(lit != 0 && lit & 0xffff == 0, "{lit:#x}");
+    assert!(lit != 0 && lit.trailing_zeros() >= 16, "{lit:#x}");
     // Eight rows are lit in one column.
     assert_eq!(left.iter().filter(|&&dot| dot != 0).count(), 8);
 
