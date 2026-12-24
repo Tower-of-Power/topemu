@@ -525,6 +525,8 @@ plain sector dumps and D88 containers, which `top-floppy` reads.
   image and is refused for another. `fds-<key>.fdsd` is the precedent. It is
   written when the floppy leaves the drive and whenever a cartridge save would
   be. Two images with equal bytes are one floppy and share their writes.
+  The protection flag of a D88 file is in the hashed bytes. A protection that
+  the player sets is kept with the writes and does not change the digest.
 - F6. The state holds the written sectors, because they are part of the machine.
   In a movie the writes present at the start bind as other save data does.
   `DiscIndex` counts only discs, so a change of floppy needs an event of its
