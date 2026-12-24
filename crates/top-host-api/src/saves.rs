@@ -264,117 +264,55 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_names_the_rule_it_breaks() {
+    fn a_name_that_breaks_a_rule_is_refused() {
         use SaveDeclError as E;
-        let clock = SaveDecl {
-            size: SaveSize::Fixed(0),
-            clock: ClockPart::Beside,
-            ..FLASH
-        };
-        for decl in [FLASH, CARD, DISK, clock, with_role("cartridge.2")] {
+        for decl in [FLASH, CARD, DISK, with_role("cartridge.2")] {
             assert_eq!(decl.validate(), Ok(()), "{decl:?}");
         }
-        for (decl, error) in [
-            (SaveDecl { key: "", ..FLASH }, E::Key),
-            (
-                SaveDecl {
-                    key: "Card",
-                    ..FLASH
-                },
-                E::Key,
-            ),
-            (
-                SaveDecl {
-                    key: "a.b",
-                    ..FLASH
-                },
-                E::Key,
-            ),
-            (with_role(""), E::Role),
-            (with_role("cartridge."), E::Role),
-            (with_role("cartridge.1"), E::Role),
-            (with_role("cartridge.02"), E::Role),
-            (with_role("cartridge.+2"), E::Role),
-            (with_role("cartridge.2.3"), E::Role),
-            (
-                SaveDecl {
-                    extension: "",
-                    ..FLASH
-                },
-                E::Extension,
-            ),
-            (
-                SaveDecl {
-                    extension: "SAV",
-                    ..FLASH
-                },
-                E::Extension,
-            ),
-            (
-                SaveDecl {
-                    extension: "a.b",
-                    ..FLASH
-                },
-                E::Extension,
-            ),
-            (
-                SaveDecl {
-                    extension: "rtc",
-                    ..FLASH
-                },
-                E::Extension,
-            ),
-            (
-                SaveDecl {
-                    extension: "topw",
-                    ..FLASH
-                },
-                E::Extension,
-            ),
-            (
-                SaveDecl {
-                    size: SaveSize::Fixed(0),
-                    ..FLASH
-                },
-                E::Size,
-            ),
-            (
-                SaveDecl {
-                    size: SaveSize::UpTo(0),
-                    ..clock
-                },
-                E::Size,
-            ),
-            (
-                SaveDecl {
-                    size: SaveSize::ByContent { most: 0 },
-                    ..clock
-                },
-                E::Size,
-            ),
-            (
-                SaveDecl {
-                    form: SaveForm::Sectors(0),
-                    ..DISK
-                },
-                E::Size,
-            ),
-            (
-                SaveDecl {
-                    form: SaveForm::Sectors(512),
-                    ..CARD
-                },
-                E::Form,
-            ),
-            (
-                SaveDecl {
-                    form: SaveForm::Family,
-                    ..FLASH
-                },
-                E::Form,
-            ),
+        for key in ["", "Card", "a.b"] {
+            let decl = SaveDecl { key, ..FLASH };
+            assert_eq!(decl.validate(), Err(E::Key), "{key:?}");
+        }
+        for role in [
+            "",
+            "cartridge.",
+            "cartridge.1",
+            "cartridge.02",
+            "cartridge.+2",
+            "cartridge.2.3",
         ] {
-            assert_eq!(decl.validate(), Err(error), "{decl:?}");
+            assert_eq!(with_role(role).validate(), Err(E::Role), "{role:?}");
+        }
+        for extension in ["", "SAV", "a.b", "rtc", "topw"] {
+            let decl = SaveDecl { extension, ..FLASH };
+            assert_eq!(decl.validate(), Err(E::Extension), "{extension:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_or_a_form_that_cannot_be_is_refused() {
+        use SaveDeclError as E;
+        let sized = |size, clock| SaveDecl {
+            size,
+            clock,
+            ..FLASH
+        };
+        let clock = sized(SaveSize::Fixed(0), ClockPart::Beside);
+        assert_eq!(clock.validate(), Ok(()), "a clock without a memory");
+        for (size, clock) in [
+            (SaveSize::Fixed(0), ClockPart::None),
+            (SaveSize::Fixed(0), ClockPart::Inside),
+            (SaveSize::UpTo(0), ClockPart::Beside),
+            (SaveSize::ByContent { most: 0 }, ClockPart::Beside),
+        ] {
+            assert_eq!(sized(size, clock).validate(), Err(E::Size), "{size:?}");
+        }
+        for (decl, form, error) in [
+            (DISK, SaveForm::Sectors(0), E::Size),
+            (CARD, SaveForm::Sectors(512), E::Form),
+            (FLASH, SaveForm::Family, E::Form),
+        ] {
+            assert_eq!(SaveDecl { form, ..decl }.validate(), Err(error));
         }
     }
 
