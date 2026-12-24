@@ -42,8 +42,9 @@
 //! 1. Guy Perfect, *Virtual Boy Sacred Tech Scroll*, section "Game Pak".
 
 use alloc::boxed::Box;
-use alloc::vec;
 use core::fmt;
+
+use top_state::{MemBlock, MemClass, MemId};
 
 /// Distance of the header from the end of the ROM.
 pub const HEADER_FROM_END: usize = 0x220;
@@ -109,21 +110,20 @@ impl fmt::Display for PakError {
 impl core::error::Error for PakError {}
 
 /// One game pak.
-#[derive(Clone, Debug)]
 pub struct Pak {
     rom: Box<[u8]>,
-    ram: Box<[u8]>,
+    ram: Option<MemBlock>,
 }
 
 impl Pak {
     /// Build a pak from a ROM image and its battery RAM size in bytes: zero
     /// for a pak known to have none, `None` when the image is not
-    /// identified (behaviour 3).
+    /// identified (behaviour 3). The RAM is saved under `ram_id`.
     ///
     /// # Errors
     ///
     /// Rejects sizes the address decode cannot repeat (see [`PakError`]).
-    pub fn new(rom: Box<[u8]>, ram_bytes: Option<usize>) -> Result<Self, PakError> {
+    pub fn new(rom: Box<[u8]>, ram_bytes: Option<usize>, ram_id: MemId) -> Result<Self, PakError> {
         let ram_bytes = ram_bytes.unwrap_or(DEFAULT_RAM_BYTES);
         let rom_len = rom.len();
         if !rom_len.is_power_of_two() || !(HEADER_FROM_END..=REGION_BYTES).contains(&rom_len) {
@@ -134,7 +134,7 @@ impl Pak {
         }
         Ok(Self {
             rom,
-            ram: vec![0; ram_bytes].into_boxed_slice(),
+            ram: (ram_bytes != 0).then(|| MemBlock::new(ram_id, MemClass::Durable, ram_bytes)),
         })
     }
 
@@ -150,16 +150,16 @@ impl Pak {
         &self.rom
     }
 
-    /// The battery RAM, empty when none is fitted.
+    /// The battery RAM, if one is fitted.
     #[must_use]
-    pub fn ram(&self) -> &[u8] {
-        &self.ram
+    pub const fn ram(&self) -> Option<&MemBlock> {
+        self.ram.as_ref()
     }
 
     /// The same, writable, for save files and snapshots.
     #[must_use]
-    pub fn ram_mut(&mut self) -> &mut [u8] {
-        &mut self.ram
+    pub const fn ram_mut(&mut self) -> Option<&mut MemBlock> {
+        self.ram.as_mut()
     }
 
     /// The ROM byte at an offset inside the ROM region.
@@ -171,25 +171,33 @@ impl Pak {
     /// The RAM byte at an offset inside the RAM region (behaviour 2).
     #[must_use]
     pub fn read_ram(&self, offset: u32) -> u8 {
-        if self.ram.is_empty() {
-            return 0;
-        }
-        self.ram[offset as usize & (self.ram.len() - 1)]
+        self.ram
+            .as_ref()
+            .map_or(0, |ram| ram.bytes()[offset as usize & (ram.len() - 1)])
     }
 
     /// Write a RAM byte at an offset inside the RAM region.
     pub fn write_ram(&mut self, offset: u32, value: u8) {
-        if self.ram.is_empty() {
-            return;
+        if let Some(ram) = &mut self.ram {
+            let stored = ram.set(offset as usize & (ram.len() - 1), value);
+            debug_assert!(stored);
         }
-        let at = offset as usize & (self.ram.len() - 1);
-        self.ram[at] = value;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
+
+    fn build(rom: Box<[u8]>, ram_bytes: Option<usize>) -> Result<Pak, PakError> {
+        let ram = MemId {
+            path: [4, 0, 0, 0],
+            key: 1,
+        };
+        Pak::new(rom, ram_bytes, ram)
+    }
 
     /// A synthetic image with a header and a mark in its last bytes.
     fn image(bytes: usize) -> Box<[u8]> {
@@ -204,7 +212,7 @@ mod tests {
     #[test]
     fn the_header_is_0x220_bytes_before_the_end() {
         for bytes in [0x400, 0x800, 0x10_0000] {
-            let pak = Pak::new(image(bytes), Some(0)).expect("a power of two");
+            let pak = build(image(bytes), Some(0)).expect("a power of two");
             let header = pak.header().expect("the image holds a header");
             assert_eq!(&header.title[..5], b"TEST\0");
             assert_eq!((&header.maker, &header.game), (b"ZZ", b"VABC"));
@@ -215,7 +223,7 @@ mod tests {
 
     #[test]
     fn the_rom_repeats_through_its_region() {
-        let pak = Pak::new(image(0x800), Some(0)).expect("a power of two");
+        let pak = build(image(0x800), Some(0)).expect("a power of two");
         for offset in [0x7f0, 0xff0, 0x7f_fff0, 0xff_fff0] {
             assert_eq!(pak.read_rom(offset), 0x42, "{offset:#x}");
         }
@@ -224,32 +232,33 @@ mod tests {
 
     #[test]
     fn the_ram_repeats_and_is_absent_when_size_is_zero() {
-        let mut pak = Pak::new(image(0x800), Some(0x100)).expect("powers of two");
+        let mut pak = build(image(0x800), Some(0x100)).expect("powers of two");
         pak.write_ram(0x305, 9);
         assert_eq!((pak.read_ram(5), pak.read_ram(0xff_ff05)), (9, 9));
-        assert_eq!((pak.ram().len(), pak.ram()[5]), (0x100, 9));
-        pak.ram_mut()[6] = 7;
+        let ram = pak.ram_mut().expect("fitted");
+        assert_eq!((ram.len(), ram.bytes()[5]), (0x100, 9));
+        assert!(ram.set(6, 7));
         assert_eq!(pak.read_ram(0x106), 7);
 
-        let mut bare = Pak::new(image(0x800), Some(0)).expect("no RAM");
+        let mut bare = build(image(0x800), Some(0)).expect("no RAM");
         bare.write_ram(5, 9);
-        assert_eq!((bare.read_ram(5), bare.ram().len()), (0, 0));
+        assert!(bare.read_ram(5) == 0 && bare.ram().is_none());
     }
 
     #[test]
     fn an_unidentified_image_gets_the_default_ram() {
-        let pak = Pak::new(image(0x800), None).expect("a power of two");
-        assert_eq!(pak.ram().len(), DEFAULT_RAM_BYTES);
+        let pak = build(image(0x800), None).expect("a power of two");
+        assert_eq!(pak.ram().map(MemBlock::len), Some(DEFAULT_RAM_BYTES));
     }
 
     #[test]
     fn sizes_the_decode_cannot_repeat_are_rejected() {
         for bytes in [0, 0x200, 0x801, 0xc00, 2 * REGION_BYTES] {
             let rom = vec![0; bytes].into_boxed_slice();
-            assert_eq!(Pak::new(rom, None).err(), Some(PakError::RomSize(bytes)));
+            assert_eq!(build(rom, None).err(), Some(PakError::RomSize(bytes)));
         }
         for bytes in [3, 0x1800, 2 * REGION_BYTES] {
-            let error = Pak::new(image(0x800), Some(bytes)).err();
+            let error = build(image(0x800), Some(bytes)).err();
             assert_eq!(error, Some(PakError::RamSize(bytes)));
         }
     }

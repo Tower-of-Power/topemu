@@ -106,7 +106,7 @@ impl Vip {
             for row in rows.iter().rev() {
                 packed = (packed << 2) | u16::from(row[x]);
             }
-            self.memory[at..at + 2].copy_from_slice(&packed.to_le_bytes());
+            self.store_memory(at, &packed.to_le_bytes());
             at += COLUMN_BYTES as usize;
         }
     }

@@ -36,6 +36,7 @@ top-machine-intv = { path = "../top-machine-intv" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
 top-machine-psx = { path = "../top-machine-psx" }
 top-machine-tdo = { path = "../top-machine-tdo" }
+top-machine-vb = { path = "../top-machine-vb" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }

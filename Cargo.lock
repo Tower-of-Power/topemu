@@ -4101,7 +4101,11 @@ dependencies = [
 name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
  "top-cart",
+ "top-core",
+ "top-state",
+ "top-time",
  "top-v810",
  "top-vb",
  "top-vip",
@@ -4887,6 +4891,7 @@ dependencies = [
  "top-machine-odyssey2",
  "top-machine-psx",
  "top-machine-tdo",
+ "top-machine-vb",
  "top-state",
 ]
 

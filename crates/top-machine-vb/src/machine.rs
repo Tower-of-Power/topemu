@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Virtual Boy machine: the processor, the parts and one clock.
 //!
-//! This is the stepping core only. The kernel interface, the picture and
-//! sound as kernel outputs and the state chunks are listed as not written in the
-//! crate header.
+//! This is the stepping core. [`crate::run`] puts it on the kernel.
 
 use top_cart::vb::Pak;
 use top_v810::{Bus, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
+use top_vb::pad::button;
 use top_vip::Column;
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
 
-use crate::bus::Parts;
+use crate::{bus::Parts, state::Parameters};
 
 /// The board's answer to the processor's configuration queries: a 16-bit
 /// data bus in every space, and the instruction cache available.
@@ -39,18 +38,15 @@ impl Output for () {
 }
 
 /// One console with a game pak inserted.
-#[derive(Clone, Debug)]
 pub struct Machine {
-    cpu: NvcCpu,
-    parts: Parts,
+    pub(crate) params: Parameters,
+    pub(crate) cpu: NvcCpu,
+    pub(crate) parts: Parts,
     /// Processor clocks since power-on.
-    clock: u64,
-    /// The receipt number of the next bus grant.
-    token: u64,
-    /// Processor clocks into the current sound chip clock, 0..4.
-    sound_phase: u32,
-    /// The pad word of the buttons held now (`top_vb::pad::button`).
-    held: u16,
+    pub(crate) clock: u64,
+    /// The pad word of the buttons held now (`top_vb::pad::button`), without
+    /// the signature bit.
+    pub(crate) held: u16,
 }
 
 impl Machine {
@@ -58,13 +54,11 @@ impl Machine {
     /// reset vector, inside the pak ROM.
     #[must_use]
     pub fn new(pak: Pak) -> Self {
-        let parts = Parts::new(pak);
         Self {
+            params: Parameters::new(&pak),
             cpu: NvcCpu::new(),
-            parts,
+            parts: Parts::new(pak),
             clock: 0,
-            token: 0,
-            sound_phase: 0,
             held: 0,
         }
     }
@@ -93,12 +87,13 @@ impl Machine {
         self.clock
     }
 
-    /// Set the buttons held from now on.
+    /// Set the buttons held from now on. The pad drives the signature bit
+    /// itself.
     pub fn set_buttons(&mut self, held: u16) {
-        self.held = held;
+        self.held = held & !button::SIGNATURE;
     }
 
-    /// The reset line.
+    /// The reset line. The video and sound chips go on (project choice, U-4134).
     pub fn reset(&mut self) {
         self.cpu.request_reset();
         self.parts.board.reset();
@@ -137,9 +132,8 @@ impl Machine {
                 }
                 let grant = Grant {
                     beat,
-                    token: self.token,
+                    token: beat.sequence,
                 };
-                self.token += 1;
                 let register = self.cpu.store_register();
                 let granted = self.cpu.grant(grant);
                 debug_assert!(granted.is_ok());
@@ -160,9 +154,7 @@ impl Machine {
     fn tick(&mut self, output: &mut impl Output) {
         self.clock += 1;
         self.parts.board.advance(1, self.held);
-        self.sound_phase += 1;
-        if self.sound_phase == CPU_CLOCKS_PER_CLOCK {
-            self.sound_phase = 0;
+        if self.clock % u64::from(CPU_CLOCKS_PER_CLOCK) == 0 {
             self.parts.vsu.run(1, |sides| output.sample(sides));
         }
         self.parts.vip.run(1, |column| output.column(column));
