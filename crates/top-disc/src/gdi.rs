@@ -57,7 +57,7 @@ pub fn open_gdi(
             track.offset,
             track.sector_size,
             track.data,
-            track.index_one,
+            track.index_one()?,
         )?;
         lengths.push(u32::try_from(stored.len()).map_err(|_| ImportError::Payload)?);
         payloads.push(stored);
@@ -105,7 +105,7 @@ pub fn parse_gdi(list: &[u8]) -> Result<Vec<GdiTrack>, ImportError> {
 /// One parsed GDI track descriptor.
 pub struct GdiTrack {
     number: u8,
-    index_one: u32,
+    lba: u32,
     data: bool,
     /// Bytes per stored sector.
     pub sector_size: u32,
@@ -115,8 +115,17 @@ pub struct GdiTrack {
     pub offset: usize,
 }
 
+impl GdiTrack {
+    fn index_one(&self) -> Result<u32, ImportError> {
+        self.lba.checked_add(FAD_OFFSET).ok_or(ImportError::Track)
+    }
+}
+
 fn place_gdi(tracks: &[GdiTrack], lengths: &[u32]) -> Result<Vec<BuiltTrack>, ImportError> {
-    let indices: Vec<_> = tracks.iter().map(|track| track.index_one).collect();
+    let indices = tracks
+        .iter()
+        .map(GdiTrack::index_one)
+        .collect::<Result<Vec<_>, _>>()?;
     let data: Vec<_> = tracks.iter().map(|track| track.data).collect();
     place_tracks(&indices, lengths, &data)
 }
@@ -128,6 +137,12 @@ fn place_gdi(tracks: &[GdiTrack], lengths: &[u32]) -> Result<Vec<BuiltTrack>, Im
 /// # Errors
 /// Refuses counts or extents that do not make a valid GD-ROM layout.
 pub fn gdi_layout(tracks: &[GdiTrack], lengths: &[u32]) -> Result<CdMedia, ImportError> {
+    if tracks
+        .iter()
+        .any(|track| !track.data && track.sector_size != 2352)
+    {
+        return Err(ImportError::Payload);
+    }
     media_layout(&place_gdi(tracks, lengths)?)
 }
 
@@ -172,16 +187,12 @@ fn parse_line(line: &str) -> Result<GdiTrack, ImportError> {
     let sector_size = sector_size
         .parse::<u32>()
         .map_err(|_| ImportError::Format)?;
-    if sector_size != 2352 && !(data && sector_size == 2048) {
+    if sector_size != 2352 && sector_size != 2048 {
         return Err(ImportError::Track);
     }
     Ok(GdiTrack {
         number: number.parse().map_err(|_| ImportError::Format)?,
-        index_one: lba
-            .parse::<u32>()
-            .map_err(|_| ImportError::Format)?
-            .checked_add(FAD_OFFSET)
-            .ok_or(ImportError::Track)?,
+        lba: lba.parse().map_err(|_| ImportError::Format)?,
         data,
         sector_size,
         name,
