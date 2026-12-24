@@ -81,7 +81,10 @@
 //!    not documented (U-5224).
 //! 7. The strip length field (1, 2, 4 or 6 triangles) only limits how the TA
 //!    cuts a long strip into object-list entries when the group enable bit
-//!    is set. (official \[1], confidence medium)
+//!    is set. (official \[1], confidence medium) Reference 2 reports that
+//!    the user clip field behaves differently from the documentation: the
+//!    chip takes it from every global parameter, whatever the group enable
+//!    bit says. (homebrew \[2], confidence medium)
 //! 8. The floating colour layout combined with two volumes has no vertex
 //!    kind in reference 1 (U-5221): the selection functions return `None`.
 //!
@@ -97,8 +100,16 @@
 //!    on the parameter control word, the global parameters and the vertex
 //!    parameters. Quoted from memory in this pass; re-read every table
 //!    against the document before the first build.
-//! 2. Marcus Comstedt, *Dreamcast Programming*, "Tile accelerator".
-//!    <https://mc.pp.se/dc/ta-intro.html>
+//! 2. `KallistiOS`, the homebrew system library, header and vertex layout
+//!    declarations (`dc/pvr/pvr_header.h`, `dc/pvr.h`).
+//!    <https://github.com/KallistiOS/KallistiOS>
+//!
+//! Checked against \[2] after this module was written, with no difference:
+//! the bit positions of the PCW, of the TSP word, of bits 31:25 of the
+//! ISP/TSP word and of bits 31:25 of the texture control word, the codes of
+//! every enumeration above, the global parameter kinds 0, 1 and 3, the
+//! sprite parameter, the user tile clip parameter and the vertex kinds 3, 9,
+//! 11, sprite 0, sprite 1 and modifier volume.
 
 use top_state::Pod;
 
@@ -221,7 +232,8 @@ impl Pcw {
     }
 
     /// Bit 23: the strip length and user clip fields of this word replace
-    /// the current group settings.
+    /// the current group settings. The user clip field may apply without this
+    /// bit (quirk 7).
     #[must_use]
     pub const fn group_enable(self) -> bool {
         bit(self.0, 23)
@@ -841,12 +853,7 @@ const fn split_uv16(word: u32) -> [u32; 2] {
 }
 
 const fn argb(words: &[u32; 16], first: usize) -> Colour {
-    Colour::Floating([
-        words[first],
-        words[first + 1],
-        words[first + 2],
-        words[first + 3],
-    ])
+    Colour::Floating(four(words, first))
 }
 
 impl Vertex {
@@ -965,13 +972,13 @@ pub struct PolygonGlobal {
     pub sort_dma_next: u32,
 }
 
-const fn four(words: &[u32; 16], first: usize) -> Option<[u32; 4]> {
-    Some([
+const fn four(words: &[u32; 16], first: usize) -> [u32; 4] {
+    [
         words[first],
         words[first + 1],
         words[first + 2],
         words[first + 3],
-    ])
+    ]
 }
 
 impl PolygonGlobal {
@@ -992,19 +999,19 @@ impl PolygonGlobal {
         match kind {
             PolygonKind::Type0 => {}
             PolygonKind::Type1 => {
-                g.face_base[0] = four(w, 4);
+                g.face_base[0] = Some(four(w, 4));
                 g.sort_dma_size = 0;
                 g.sort_dma_next = 0;
             }
             PolygonKind::Type2 => {
-                g.face_base[0] = four(w, 8);
-                g.face_offset = four(w, 12);
+                g.face_base[0] = Some(four(w, 8));
+                g.face_offset = Some(four(w, 12));
             }
             PolygonKind::Type3 | PolygonKind::Type4 => {
                 g.tsp[1] = TspWord(w[4]);
                 g.texture[1] = TextureControl(w[5]);
                 if matches!(kind, PolygonKind::Type4) {
-                    g.face_base = [four(w, 8), four(w, 12)];
+                    g.face_base = [Some(four(w, 8)), Some(four(w, 12))];
                 }
             }
         }

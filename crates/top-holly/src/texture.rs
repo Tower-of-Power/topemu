@@ -29,12 +29,12 @@
 //!    the odd ones: the first four texels are `(0,0)`, `(0,1)`, `(1,0)`,
 //!    `(1,1)`. For a non-square texture only the low bits common to both
 //!    sides interleave; the remaining high bits of the longer side go above
-//!    them. (official \[1] §3.6, public notes \[2], confidence high)
+//!    them. (official \[1] §3.6, homebrew \[2], confidence high)
 //! 2. Palette textures are always twiddled. (official \[1], confidence high)
 //! 3. A VQ texture starts with a code book of 256 entries. Each entry is a 2
 //!    by 2 block of four 16-bit texels in twiddled order, 2048 bytes in all.
 //!    The index image follows: one byte per 2 by 2 block, twiddled.
-//!    (official \[1] §3.6, public notes \[2], confidence high)
+//!    (official \[1] §3.6, confidence high)
 //! 4. A YUV 4:2:2 texel pair is two 16-bit words: the first has Y0 in bits
 //!    15:8 and U in bits 7:0, the second has Y1 in bits 15:8 and V in bits
 //!    7:0. (official \[1], confidence high)
@@ -62,8 +62,11 @@
 //!    developer documentation, §2.4 "Texture memory" and §3.6 "Textures".
 //!    Quoted from memory in this pass; re-read against the document before
 //!    the first build.
-//! 2. Marcus Comstedt, *Dreamcast Programming*, "Twiddled textures" and
-//!    "Texture formats". <https://mc.pp.se/dc/pvr.html>
+//! 2. `KallistiOS`, the homebrew system library, texture loader
+//!    (`hardware/pvr/pvr_texture.c`) and texture format codes
+//!    (`dc/pvr/pvr_header.h`). <https://github.com/KallistiOS/KallistiOS>
+//! 3. Marcus Comstedt, *Dreamcast Programming*, "`PowerVR`", section on the
+//!    two views of texture memory. <https://mc.pp.se/dc/pvr.html>
 
 /// Physical address of the 64-bit view of texture memory.
 pub const VIEW64_BASE: u32 = 0x0400_0000;

@@ -60,6 +60,11 @@
 //!    build (listed in the pull request).
 //! 2. Marcus Comstedt, *Dreamcast Programming*, "`PowerVR` registers".
 //!    <https://mc.pp.se/dc/pvr.html>
+//! 3. `KallistiOS`, the homebrew system library, register declarations
+//!    (`dc/pvr/pvr_regs.h`). <https://github.com/KallistiOS/KallistiOS>
+//!
+//! Every scalar offset was checked against \[3] with no difference, except
+//! `SPG_WIDTH` and `TA_OL_POINTERS`, which \[3] does not declare.
 
 use top_state::Pod;
 
