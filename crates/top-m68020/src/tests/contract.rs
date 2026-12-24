@@ -2,8 +2,6 @@
 //! The execution contract: one open transfer, a cut at any clock, and a
 //! device that sees an access once, at completion.
 
-use std::vec::Vec;
-
 use top_state::{Pod, Put};
 
 use crate::bus::{FC_SUPERVISOR_DATA, FC_SUPERVISOR_PROGRAM, TRANSFER_CLOCKS};
@@ -44,23 +42,33 @@ impl Memory {
     }
 }
 
-struct Bytes(Vec<u8>);
+const SAVE: usize = 4096;
+
+struct Bytes {
+    data: [u8; SAVE],
+    len: usize,
+}
 
 impl Put for Bytes {
     fn put(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+        let end = self.len + bytes.len();
+        self.data[self.len..end].copy_from_slice(bytes);
+        self.len = end;
     }
 }
 
-fn save(cpu: &Cpu) -> Vec<u8> {
-    let mut bytes = Bytes(Vec::new());
+fn save(cpu: &Cpu) -> Bytes {
+    let mut bytes = Bytes {
+        data: [0; SAVE],
+        len: 0,
+    };
     cpu.put_file(&mut bytes);
-    bytes.0
+    bytes
 }
 
-fn restore(bytes: &[u8]) -> Cpu {
+fn restore(bytes: &Bytes) -> Cpu {
     let mut cpu = Cpu::new(0);
-    let mut input = bytes;
+    let mut input = &bytes.data[..bytes.len];
     cpu.get_file(&mut input).expect("saved cpu");
     cpu
 }
