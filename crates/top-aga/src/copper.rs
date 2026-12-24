@@ -36,11 +36,16 @@
 //!    instruction `$FFFF, $FFFE` waits for a position no line reaches.
 //!    (Official \[1].)
 //! 4. A `MOVE` to a protected register stops the Copper until the next
-//!    field. Which registers are protected depends on the danger bit of
-//!    `COPCON` and on the chipset revision; see [`move_allowed`].
-//!    (Official \[1] for the original chipset; consensus \[8] for the
-//!    later behaviour.)
-//! 5. The position the comparator sees is not the value a processor reads
+//!    field (consensus \[8]). Which registers are protected depends on the
+//!    danger bit of `COPCON` and on the chipset revision; see
+//!    [`move_allowed`]. The bit is clear after reset. (Official \[1]\[2].)
+//!    \[1] contradicts itself: its page on `MOVE` gives the limits as `$20`
+//!    and `$10`, and its page on `COPCON` as `$80` and `$40`. The second is
+//!    used; \[2] agrees with it.
+//! 5. The Copper restarts at `COP1LC` at the start of every vertical blank,
+//!    whatever it is doing, and at either location when software writes its
+//!    strobe. (Official \[1].)
+//! 6. The position the comparator sees is not the value a processor reads
 //!    from `VHPOSR` in the same colour clock; the offset, the slot cost of
 //!    waking up and the slots at the end of a line in which the Copper
 //!    cannot fetch belong to the engine and are recorded as `U-4909`.
@@ -78,7 +83,7 @@ impl Compare {
 
     /// The pure comparison of quirk 1: true when the masked beam position
     /// has reached the masked instruction position. The engine supplies
-    /// the beam value the comparator sees (quirk 5).
+    /// the beam value the comparator sees (quirk 6).
     #[must_use]
     pub const fn reached(self, beam: u16) -> bool {
         (beam & self.mask) >= (self.position & self.mask)
@@ -154,8 +159,7 @@ impl Instruction {
 /// On the original chipset offsets below `$040` are never writable and
 /// `$040..=$07E` need the danger bit. From the enhanced chipset on, the
 /// danger bit opens every register. Offsets from `$080` up are always
-/// writable. (Official \[1] for the first rule; consensus \[8] for the
-/// second.)
+/// writable. (Official \[1] for the first rule and \[2] for both.)
 #[must_use]
 pub fn move_allowed(reg: Reg, danger: bool, revision: Revision) -> bool {
     match reg.offset() {
