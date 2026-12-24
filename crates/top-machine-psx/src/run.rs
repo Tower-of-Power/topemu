@@ -56,8 +56,24 @@ impl Psx {
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
         let machine = Machine::new(profile, firmware, discs).map_err(PowerOnError::Build)?;
+        Self::start(machine, instance).map_err(PowerOnError::State)
+    }
+
+    /// Switches the console off and on (crate note 20). The new one starts at
+    /// tick zero.
+    ///
+    /// # Errors
+    /// Returns the error of a state layout the kernel cannot represent.
+    pub fn power_cycle(
+        system: &System<Self>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        Self::start(system.machine().switched_on(), instance)
+    }
+
+    fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
         let identity = machine.identity();
-        let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
+        let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::psx(0));
         Ok(System::from_synced(synced))
     }
@@ -178,6 +194,17 @@ pub trait PsxExt {
     /// Refuses a provisional machine.
     fn psx_reset(&mut self, output: &mut impl FrameSink) -> Result<(), StateError>;
 
+    /// Moves the reset button, which acts as it goes down (crate note 16), and
+    /// tells `output` if the picture starts again.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn psx_set_reset_button(
+        &mut self,
+        down: bool,
+        output: &mut impl FrameSink,
+    ) -> Result<(), StateError>;
+
     /// Does one thing to the lid and the disc under it (crate note 19).
     ///
     /// # Errors
@@ -203,6 +230,9 @@ pub trait PsxExt {
     /// it is. A run to it may leave the field unfinished if the mode changes.
     /// `None` at the end of emulated time.
     fn psx_field_candidate(&self) -> Option<Time>;
+
+    /// Index of the next 48 kHz sound frame.
+    fn psx_audio_position(&self) -> u64;
 
     /// Fields that have ended since power on.
     fn psx_fields_completed(&self) -> u64;
@@ -283,6 +313,20 @@ impl PsxExt for System<Psx> {
         Ok(())
     }
 
+    fn psx_set_reset_button(
+        &mut self,
+        down: bool,
+        output: &mut impl FrameSink,
+    ) -> Result<(), StateError> {
+        let pressed = self
+            .access(&owner::KEY)
+            .admit(|machine| Ok(machine.set_reset_button(down)))?;
+        if pressed {
+            output.field_restart(self.machine().board.edge());
+        }
+        Ok(())
+    }
+
     fn psx_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError> {
         self.access(&owner::KEY)
             .admit(|machine| Ok(machine.move_lid(action)))
@@ -336,6 +380,10 @@ impl PsxExt for System<Psx> {
 
     fn psx_field_candidate(&self) -> Option<Time> {
         output::field_candidate(self)
+    }
+
+    fn psx_audio_position(&self) -> u64 {
+        self.machine().board.sound.next()
     }
 
     fn psx_fields_completed(&self) -> u64 {

@@ -2,7 +2,21 @@
 //! Lisa: display control fields and the colour table.
 //!
 //! [`shift`] has the bit-plane shifters and the scroll, and [`color`] turns the
-//! bits of the planes into a colour.
+//! bits of the planes into a colour. [`window`] has the display window and the
+//! border, [`sprite`] the sprite shifters, [`priority`] chooses between a
+//! sprite and the planes, and [`collision`] compares them all.
+//!
+//! One pixel goes through them in this order:
+//!
+//! ```text
+//! window     what is allowed here
+//! shift      bits of the planes, not used in the border
+//! sprite     bits of the sprites, zero where they are not allowed
+//! collision  from both
+//! priority   the entry of a sprite, or none
+//! color      the colour of the planes or the border, always computed because
+//!            hold-and-modify keeps it; a sprite or black covers it
+//! ```
 //!
 //! ```text
 //! BPLCON0  15 HIRES  14-12 BPU2-0  11 HAM  10 DPF  9 COLOR  8 GAUD
@@ -99,10 +113,16 @@
 //!
 //! References are numbered in the crate header.
 
+pub mod collision;
 pub mod color;
+pub mod priority;
 pub mod shift;
+pub mod sprite;
+#[cfg(test)]
+mod sprite_tests;
 #[cfg(test)]
 mod tests;
+pub mod window;
 
 use top_state::pod_struct;
 

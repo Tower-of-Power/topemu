@@ -10,6 +10,7 @@ use top_pippin::{
     video::{Unmodelled, VideoController},
 };
 use top_ppc::{Access, Bus, BusFault, Size};
+use top_scc8530::{CHANNEL_A, CHANNEL_B};
 
 use crate::{
     beam::Beam,
@@ -18,6 +19,7 @@ use crate::{
     flash::Storage,
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
+    serial::Serial,
     sound::Sound,
 };
 
@@ -39,6 +41,22 @@ const SOURCES: [Interrupt; 11] = [
 pub(crate) const CHANNELS: usize = SOURCES.len();
 /// The channel of the SCSI controller with the drive.
 const DISC_CHANNEL: usize = DmaChannel::ScsiFast as usize;
+/// Each channel of the serial controller with its output and input channel and
+/// its interrupt.
+const SERIAL: [(usize, DmaChannel, DmaChannel, Interrupt); 2] = [
+    (
+        CHANNEL_A,
+        DmaChannel::SerialATransmit,
+        DmaChannel::SerialAReceive,
+        Interrupt::SerialA,
+    ),
+    (
+        CHANNEL_B,
+        DmaChannel::SerialBTransmit,
+        DmaChannel::SerialBReceive,
+        Interrupt::SerialB,
+    ),
+];
 /// The channels of the audio codec.
 const SOUND_OUT: usize = DmaChannel::AudioOut as usize;
 const SOUND_IN: usize = DmaChannel::AudioIn as usize;
@@ -56,6 +74,7 @@ pub struct Board {
     pub(crate) disc: Disc,
     pub(crate) sound: Sound,
     pub(crate) flash: Storage,
+    pub(crate) serial: Serial,
     /// Tick up to which the raster has run: the start of the present part.
     pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
@@ -145,11 +164,13 @@ impl Board {
             disc: Disc::new(),
             sound: Sound::new(),
             flash: Storage::new(),
+            serial: Serial::new(),
             now: 0,
             refusal: None,
             stored: [None; 2],
         };
         board.drive_disc_lines();
+        board.drive_serial_lines();
         board
     }
 
@@ -200,6 +221,12 @@ impl Board {
         &self.flash
     }
 
+    /// The serial controller.
+    #[must_use]
+    pub const fn serial(&self) -> &Serial {
+        &self.serial
+    }
+
     /// The audio codec.
     #[must_use]
     pub const fn sound(&self) -> &Sound {
@@ -212,12 +239,15 @@ impl Board {
     ///
     /// The disc has no line to the others but through the interrupt
     /// controller and its channel, which come after all of them, so its
-    /// changes need no order with theirs. The same is true of the codec, which
-    /// runs on its own ([`Sound::run`]), and of the flash storage, which only
-    /// the processor sees.
+    /// changes need no order with theirs. The same is true of the serial
+    /// controller, the codec, which runs on its own ([`Sound::run`]), and the
+    /// flash storage, which only the processor sees.
     pub(crate) fn run_devices(&mut self, now: u64) {
         while let Some(due) = self.disc.due(now) {
             self.run_disc(due);
+        }
+        while let Some(due) = self.serial.due(now) {
+            self.run_serial(due);
         }
         while let Some(due) = self.desktop.due(now) {
             self.run_raster(due);
@@ -232,7 +262,46 @@ impl Board {
     pub(crate) fn settle(&mut self, now: u64) {
         self.run_devices(now);
         self.run_disc(now);
+        self.run_serial(now);
         self.run_desktop(now);
+    }
+
+    /// Runs the serial controller to a tick with no change of its own before
+    /// it.
+    fn run_serial(&mut self, now: u64) {
+        self.serial.run(now);
+        self.drive_serial_lines();
+    }
+
+    fn drive_serial_lines(&mut self) {
+        for (channel, output, _, interrupt) in SERIAL {
+            self.interrupts
+                .drive(interrupt, self.serial.interrupt(channel));
+            self.serial
+                .drive_status(channel, &mut self.channels[output as usize]);
+        }
+    }
+
+    /// An access of the processor to the serial controller, at the start of the
+    /// present part. The chip has eight data lines.
+    fn serial_read(&mut self, unit: Unit, offset: u32, size: Size) -> Option<u8> {
+        if size != Size::Byte {
+            return None;
+        }
+        self.run_serial(self.now);
+        let value = self.serial.read(unit, offset);
+        self.drive_serial_lines();
+        value
+    }
+
+    fn serial_write(&mut self, unit: Unit, offset: u32, size: Size, value: u8) -> bool {
+        if size != Size::Byte {
+            return false;
+        }
+        self.run_serial(self.now);
+        let done = self.serial.write(unit, offset, value);
+        self.drive_serial_lines();
+        done
     }
 
     /// Runs the SCSI controller and the drive to a tick with no change of
@@ -345,12 +414,14 @@ impl Board {
         self.sound.reset();
         self.disc.reset();
         self.drive_disc_lines();
+        self.serial.reset();
+        self.drive_serial_lines();
     }
 
     /// Lets every channel do one step, in the order of their numbers.
     /// `stored` hears of each store.
     pub(crate) fn serve_channels(&mut self, mut stored: impl FnMut(u32, u32)) {
-        let mut moved = false;
+        let (mut moved, mut sent) = (false, false);
         for (number, channel) in self.channels.iter_mut().enumerate() {
             let mut bus = ChannelBus {
                 memory: &mut self.memory,
@@ -371,11 +442,28 @@ impl Board {
                 Progress::Transfer(Direction::ToMemory) if number == SOUND_IN => {
                     self.sound.drain(channel, &mut bus);
                 }
+                Progress::Transfer(direction) => {
+                    let serial = SERIAL.iter().find(|(_, output, input, _)| {
+                        let own = match direction {
+                            Direction::ToDevice => *output,
+                            Direction::ToMemory => *input,
+                        };
+                        number == own as usize
+                    });
+                    if let Some(&(line, ..)) = serial {
+                        sent |= self
+                            .serial
+                            .transfer(self.now, line, direction, channel, &mut bus);
+                    }
+                }
                 _ => {}
             }
         }
         if moved {
             self.drive_disc_lines();
+        }
+        if sent {
+            self.drive_serial_lines();
         }
     }
 
@@ -435,6 +523,7 @@ impl Bus for Board {
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
             Reach::Disc => self.disc_read(offset, size).map(u64::from),
+            Reach::Serial => self.serial_read(unit, offset, size).map(u64::from),
             Reach::Flash => Some(self.flash.read(offset, size)),
             Reach::Refused(_) => None,
         };
@@ -461,6 +550,7 @@ impl Bus for Board {
             Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
             Reach::Via => self.via_write(offset, size, value as u8),
             Reach::Disc => self.disc_write(offset, size, value as u8),
+            Reach::Serial => self.serial_write(unit, offset, size, value as u8),
             Reach::Flash => {
                 self.flash.write(self.now, offset, size, value);
                 true

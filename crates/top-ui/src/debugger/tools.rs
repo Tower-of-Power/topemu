@@ -33,6 +33,7 @@ mod neo_faults;
 pub(super) mod neo_system;
 mod ngp;
 pub(super) mod odyssey;
+mod odyssey2_picture;
 mod odyssey2_processor;
 mod odyssey2_video;
 mod pce_audio_cd;
@@ -131,6 +132,8 @@ pub(super) enum Panel {
     Odyssey2Video,
     /// The Odyssey² register banks, stack, timer, ports and cartridge bank.
     Odyssey2Processor,
+    /// The writes to the Odyssey² video chip and the objects in its picture.
+    Odyssey2Picture,
     PceAudio,
     PceCd,
     PceTiming,
@@ -324,6 +327,8 @@ pub(super) enum Data {
         launches: Option<Vec<top_host_api::LynxScbLaunch>>,
     },
     Odyssey2Video(Option<Box<top_host_api::Odyssey2VideoView>>),
+    /// Absent while the log is off.
+    Odyssey2Picture(Option<Box<top_host_api::Odyssey2VideoLogView>>),
     Odyssey2Processor {
         view: Option<Box<top_host_api::Odyssey2ProcessorView>>,
         /// Stops before the next instruction, in its cartridge bank.
@@ -547,6 +552,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.odyssey2_ext().is_some() {
         panels.push(Panel::Odyssey2Processor);
         panels.push(Panel::Odyssey2Video);
+        panels.push(Panel::Odyssey2Picture);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -914,6 +920,9 @@ impl Request {
             }
             Panel::Odyssey2Video => {
                 Data::Odyssey2Video(probe.odyssey2_ext()?.odyssey2_video().ok().map(Box::new))
+            }
+            Panel::Odyssey2Picture => {
+                Data::Odyssey2Picture(probe.odyssey2_ext()?.odyssey2_video_log().map(Box::new))
             }
             Panel::Odyssey2Processor => {
                 let odyssey2 = probe.odyssey2_ext()?;
@@ -1419,6 +1428,7 @@ impl Tools {
                 (Panel::A7800Guest, "debug-a7800-guest"),
                 (Panel::Odyssey2Processor, "debug-odyssey2-processor"),
                 (Panel::Odyssey2Video, "debug-odyssey2-video"),
+                (Panel::Odyssey2Picture, "debug-odyssey2-picture"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1780,6 +1790,9 @@ impl Tools {
             (Panel::LynxMikey, Data::LynxMikey(view)) => lynx_mikey::show(ui, view.as_deref()),
             (Panel::LynxScb, Data::LynxScb { on, launches }) => {
                 lynx_scb::show(ui, *on, launches.as_deref())
+            }
+            (Panel::Odyssey2Picture, Data::Odyssey2Picture(view)) => {
+                odyssey2_picture::show(ui, view.as_deref())
             }
             (Panel::Odyssey2Processor, Data::Odyssey2Processor { view, rule }) => {
                 return odyssey2_processor::show(ui, view.as_deref(), rule.as_ref());

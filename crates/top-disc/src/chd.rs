@@ -33,7 +33,9 @@
 
 use alloc::vec::Vec;
 
-use crate::import::{ImportError, cook_mode1, finish_media, place_tracks, swap_audio};
+use crate::import::{
+    BuiltTrack, ImportError, cook_mode1, finish_media, media_layout, place_tracks, swap_audio,
+};
 use crate::subchannel::SYMBOLS;
 use crate::{CdMedia, CdSector, FAD_OFFSET};
 
@@ -65,11 +67,42 @@ struct Header {
 
 struct TrackMeta {
     kind: TrackKind,
-    frames: u32,
-    pad: u32,
-    pregap: u32,
-    stored_pregap: bool,
-    postgap: u32,
+    geometry: GdChdTrack,
+}
+
+/// Geometry fields of a GD-ROM CHD track.
+#[derive(Clone, Copy)]
+pub struct GdChdTrack {
+    /// Stored units before alignment to a four-unit boundary.
+    pub frames: u32,
+    /// Units at the end of `frames` which advance disc time outside the program.
+    pub pad: u32,
+    /// INDEX 00 duration in frames.
+    pub pregap: u32,
+    /// Whether the pregap units are included in `frames`.
+    pub stored_pregap: bool,
+    /// Virtual frames after the program.
+    pub postgap: u32,
+    /// Whether the program stores data.
+    pub data: bool,
+}
+
+impl GdChdTrack {
+    /// Stored program size, excluding the pregap and pad units.
+    #[must_use]
+    pub fn program(self) -> Option<u32> {
+        let gap = if self.stored_pregap { self.pregap } else { 0 };
+        let program = self.frames.checked_sub(self.pad)?.checked_sub(gap)?;
+        (program != 0).then_some(program)
+    }
+}
+
+/// Admit GD-ROM CHD geometry without reading or decoding the stored sectors.
+///
+/// # Errors
+/// Refuses tracks with invalid lengths, or inconsistent density boundaries.
+pub fn gdrom_chd_layout(tracks: &[GdChdTrack]) -> Result<CdMedia, ImportError> {
+    media_layout(&place_gd_chd(tracks.iter().copied())?)
 }
 
 #[derive(Clone, Copy)]
@@ -224,36 +257,57 @@ fn parse_track(payload: &[u8]) -> Result<TrackMeta, ImportError> {
     }
     Ok(TrackMeta {
         kind,
-        frames,
-        pad,
-        pregap,
-        stored_pregap: pgtype.starts_with('V'),
-        postgap,
+        geometry: GdChdTrack {
+            frames,
+            pad,
+            pregap,
+            stored_pregap: pgtype.starts_with('V'),
+            postgap,
+            data: !matches!(kind, TrackKind::Audio),
+        },
     })
 }
 
-fn assemble(units: &[[u8; UNIT]], tracks: &[TrackMeta]) -> Result<CdMedia, ImportError> {
-    let mut cursor = 0usize;
+fn place_gd_chd(tracks: impl Iterator<Item = GdChdTrack>) -> Result<Vec<BuiltTrack>, ImportError> {
     let mut lba = 0u32;
     let mut index_ones = Vec::new();
     let mut lengths = Vec::new();
     let mut data = Vec::new();
-    let mut built = Vec::new();
     for meta in tracks {
+        let program = meta.program().ok_or(ImportError::Track)?;
+        let virtual_gap = if meta.stored_pregap { 0 } else { meta.pregap };
+        let index_one = lba
+            .checked_add(meta.pregap)
+            .and_then(|v| v.checked_add(FAD_OFFSET))
+            .ok_or(ImportError::Track)?;
+        index_ones.push(index_one);
+        lengths.push(
+            program
+                .checked_add(meta.postgap)
+                .ok_or(ImportError::Track)?,
+        );
+        data.push(meta.data);
+        lba = lba
+            .checked_add(meta.frames)
+            .and_then(|v| v.checked_add(virtual_gap))
+            .and_then(|v| v.checked_add(meta.postgap))
+            .ok_or(ImportError::Track)?;
+    }
+    place_tracks(&index_ones, &lengths, &data)
+}
+
+fn assemble(units: &[[u8; UNIT]], tracks: &[TrackMeta]) -> Result<CdMedia, ImportError> {
+    let mut cursor = 0usize;
+    let mut placed = place_gd_chd(tracks.iter().map(|track| track.geometry))?;
+    for (track, stored) in tracks.iter().zip(&mut placed) {
+        let meta = track.geometry;
         let padded = meta
             .frames
             .checked_add(3)
             .map(|n| n / 4 * 4)
             .ok_or(ImportError::Track)?;
         let stored_gap = if meta.stored_pregap { meta.pregap } else { 0 };
-        let program = meta
-            .frames
-            .checked_sub(meta.pad)
-            .and_then(|n| n.checked_sub(stored_gap))
-            .ok_or(ImportError::Track)?;
-        if program == 0 {
-            return Err(ImportError::Track);
-        }
+        let program = meta.program().ok_or(ImportError::Track)?;
         let slice_end = cursor
             .checked_add(meta.frames as usize)
             .ok_or(ImportError::Format)?;
@@ -261,14 +315,7 @@ fn assemble(units: &[[u8; UNIT]], tracks: &[TrackMeta]) -> Result<CdMedia, Impor
         cursor = cursor
             .checked_add(padded as usize)
             .ok_or(ImportError::Format)?;
-        let virtual_gap = if meta.stored_pregap { 0 } else { meta.pregap };
-        let index_one = lba
-            .checked_add(virtual_gap)
-            .and_then(|v| v.checked_add(stored_gap))
-            .and_then(|v| v.checked_add(FAD_OFFSET))
-            .ok_or(ImportError::Track)?;
-        let is_data = !matches!(meta.kind, TrackKind::Audio);
-        let mut stored = Vec::new();
+        let index_one = stored.index_one;
         let program_units = slice
             .get(stored_gap as usize..stored_gap as usize + program as usize)
             .ok_or(ImportError::Payload)?;
@@ -276,29 +323,12 @@ fn assemble(units: &[[u8; UNIT]], tracks: &[TrackMeta]) -> Result<CdMedia, Impor
             let absolute = index_one
                 .checked_add(u32::try_from(i).map_err(|_| ImportError::Track)?)
                 .ok_or(ImportError::Track)?;
-            stored.push(unit_sector(unit, meta.kind, absolute)?);
+            stored.stored.push(unit_sector(unit, track.kind, absolute)?);
         }
-        index_ones.push(index_one);
-        lengths.push(
-            program
-                .checked_add(meta.postgap)
-                .ok_or(ImportError::Track)?,
-        );
-        data.push(is_data);
-        built.push(stored);
-        lba = lba
-            .checked_add(meta.frames)
-            .and_then(|v| v.checked_add(virtual_gap))
-            .and_then(|v| v.checked_add(meta.postgap))
-            .ok_or(ImportError::Track)?;
-    }
-    let mut placed = place_tracks(&index_ones, &lengths, &data)?;
-    for (track, stored) in placed.iter_mut().zip(built) {
-        track.stored = stored;
         // postgap frames are synthesized
-        let need = (track.end - track.index_one) as usize;
-        while track.stored.len() < need {
-            track.stored.push(CdSector {
+        let need = (stored.end - stored.index_one) as usize;
+        while stored.stored.len() < need {
+            stored.stored.push(CdSector {
                 raw: [0; 2352],
                 subcode: [0; SYMBOLS],
             });

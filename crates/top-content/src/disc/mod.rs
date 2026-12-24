@@ -100,6 +100,7 @@ mod budget;
 mod coding;
 mod cue;
 mod decode;
+mod discjuggler;
 mod embedded;
 mod error;
 pub(crate) use embedded::{EmbeddedCue, FileRange};
