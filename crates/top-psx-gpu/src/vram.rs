@@ -14,10 +14,10 @@ pub const PIXELS: usize = WIDTH * HEIGHT;
 pub type VideoMemory = [u16; PIXELS];
 
 /// Bit 15 of a pixel.
-const MASK: u16 = 0x8000;
+pub(crate) const MASK: u16 = 0x8000;
 
 /// The index of a pixel, wrapped at both edges (note 7).
-const fn index(x: u32, y: u32) -> usize {
+pub(crate) const fn index(x: u32, y: u32) -> usize {
     ((y as usize % HEIGHT) * WIDTH) + x as usize % WIDTH
 }
 
@@ -35,7 +35,7 @@ pub(crate) struct MaskRule {
 }
 
 /// Writes one pixel under the mask settings.
-const fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskRule) {
+pub(crate) const fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskRule) {
     if rule.check && memory[at] & MASK != 0 {
         return;
     }
