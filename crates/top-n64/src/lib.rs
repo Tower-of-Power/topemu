@@ -139,11 +139,11 @@
 //!     `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`: `src/core/n64video/vi.c` and
 //!     `src/core/n64video/vi/`. Read for behaviour and run for expected
 //!     values; no code was taken.
-//! 15. PifChecksum, <https://github.com/jago85/PifChecksum>, commit
+//! 15. `PifChecksum`, <https://github.com/jago85/PifChecksum>, commit
 //!     `9cceba3b390191a3ffb2251f16aecbe456215409`: `PifChecksum.c`, linked by
 //!     \[6]. Read for behaviour and run for expected values; no code was
 //!     taken.
-//! 16. UltraCIC, <https://github.com/jago85/UltraCIC_C>, commit
+//! 16. `UltraCIC`, <https://github.com/jago85/UltraCIC_C>, commit
 //!     `3450b4403a1df190b9abb2dbe071ce07a546179b`: `cic_c.c:292-322`, linked
 //!     by \[6]. Read and run in the same way.
 //! 17. libdragon, commit `39d0d6096130836a65710da6730290701d060272`:
