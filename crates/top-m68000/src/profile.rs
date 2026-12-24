@@ -2,9 +2,11 @@
 //! Processor profiles: what [`Cpu`](crate::Cpu) reads from the processor it
 //! is instantiated for. See "Profiles" in the crate header.
 //!
-//! Every item is a constant or an inlined read of a generated static, so an
-//! instantiation compiles to the code of an engine written for that
-//! processor. The trait is sealed: a profile needs generated tables.
+//! The accessors are constants and inlined reads of the generated statics, and
+//! the few steps that differ between processors are inlined calls, so an
+//! instantiation compiles to the code of an engine written for that processor.
+//! `Sealed` closes the trait: no other crate can name it, and a profile needs
+//! tables generated here.
 
 use top_bus::CycleReq;
 
@@ -31,15 +33,20 @@ impl Condition for Cond {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+impl sealed::Sealed for Mc68000 {}
+
 /// One processor of the family.
 pub trait Profile: Tables {}
 impl<P: Tables> Profile for P {}
 
-/// The sealed half of [`Profile`]. The indexed reads take positions of the
+/// The hidden half of [`Profile`]. The indexed reads take positions of the
 /// profile's own tables, which only its engine and a validated savestate make.
 /// They return references: a row returned by value is packed and unpacked in
 /// every bus cycle, for the one field that is read.
-pub trait Tables: Sized + 'static {
+pub trait Tables: sealed::Sealed + Sized + 'static {
     type Act: Copy + 'static;
     type Cond: Condition;
 
@@ -139,3 +146,4 @@ const _: fn(crate::M68000) -> crate::Cpu<Mc68000> = |cpu| cpu;
 const _: fn(Entry) -> Entry<Act> = |entry| entry;
 const _: &[Entry<Act>; 1407] = &ENTRIES;
 const _: () = assert!(core::mem::size_of::<Uop<<Mc68000 as Tables>::Act>>() == 4);
+const _: () = assert!(core::mem::size_of::<Mc68000>() == 0);
