@@ -133,7 +133,7 @@
 //! 4. The save memory is a 24C08-class I²C serial EEPROM: 1024 bytes in
 //!    four 256-byte blocks selected by two bits of the device address,
 //!    with a 16-byte page write buffer. (Official \[4] for the part
-//!    class; the fitted part number is secondary.)
+//!    class; the fitted part number is secondary.) [`eeprom`] models it.
 //! 5. Interrupt line. While a request and its enable are both set, Akiko
 //!    asserts the `PORTS` request of Paula, processor level 2, the line of
 //!    CIA-A. (All three; `WinUAE` and Minimig treat it as a level.) Software
@@ -272,6 +272,7 @@
 use top_state::pod_struct;
 
 pub mod cd;
+pub mod eeprom;
 
 /// Address of the chip on the processor bus.
 pub const BASE: u32 = 0x00B8_0000;
