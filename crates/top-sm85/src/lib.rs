@@ -132,8 +132,9 @@
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506", printed pp. 64..137.
 //! 2. Blitpost, *Game.com assembly hexcode documentation V1*, in the
 //!    `GameComHDK` repository, <https://github.com/Tpot-SSL/GameComHDK>.
-//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
-//!    obtained; seen as a search snippet only.
+//! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* data sheet,
+//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>. It lists the
+//!    instructions and modes, without encodings or cycle counts.
 //! 4. Project research note, `docs/research/gamecom/README.md`.
 //! 5. MAME, `src/devices/cpu/sm8500/sm8500.cpp` and `sm85ops.h` at commit
 //!    `43299ee947b34307404b8c726a19cefd1357d1ad`,
