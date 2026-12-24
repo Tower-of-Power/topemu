@@ -23,18 +23,21 @@
 //! 3. **Access windows.** STIC registers accept accesses only in the
 //!    register window and the graphics memories only until the end of the
 //!    graphics window (`top-stic` note 1, U-4300). Outside them a write is
-//!    dropped and a read returns all ones in the chip's 14 bits or the
-//!    floating bus (U-4302).
-//! 4. **Interrupt.** The maskable request is asserted for the first cycles
-//!    of every frame, as long as the STIC holds it (`top-stic` note 1).
+//!    dropped, a register read returns what the STIC drives (`top-stic`
+//!    note 10) and a graphics memory read the floating bus (U-4302).
+//! 4. **Requests.** The STIC raises the maskable interrupt at the start of
+//!    every frame and drops it when the processor takes the vector. A
+//!    granted bus request stops the processor until the STIC ends it; the
+//!    board copies the background words out of system RAM when the STIC asks
+//!    for them (`top-stic` notes 1 and 4).
 //! 5. **Vectors.** The board answers IAB with the reset address after a
 //!    reset and with the interrupt address otherwise (`top-intv` note 1).
 //!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - The STIC bus request and the background copy, composition and video
-//!   output (plan tickets B3 to B7, E3). `Board::lines` never asserts the
-//!   bus request.
+//! - Video output (plan ticket E3). [`Board::picture`] holds the displayed
+//!   area as colour numbers; the border around it and the palette are not
+//!   applied.
 //! - Sound: the sixteen sound chip registers are stored and read back, and
 //!   the ports read the controllers, but nothing is generated until the
 //!   AY-3-8914 variant exists in `top-ay` (plan tickets C1, C2).

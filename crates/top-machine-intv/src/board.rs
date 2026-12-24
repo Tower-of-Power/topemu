@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Everything on the bus except the processor (lib.rs wiring notes).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec};
 
 use top_cp1610::{Bus, Lines, Phase};
 use top_intv::{
@@ -15,10 +15,13 @@ use top_intv::{
     psg,
 };
 use top_stic::{
-    GRAM_BYTES, GROM_BYTES,
+    COLUMNS, GRAM_BYTES, GROM_BYTES,
+    compose::{Graphics, WIDTH},
     decode::{self as stic_decode, Target},
-    registers::{DATA_MASK, MODE_SELECT, Registers},
-    timing::{FrameState, Timing, Window},
+    picture::{self, HEIGHT, Picture},
+    registers::{MODE_SELECT, Registers},
+    sequencer::{FrameState, Tick},
+    timing::{Timing, Window},
 };
 
 use crate::Cartridge;
@@ -33,6 +36,9 @@ pub struct Firmware {
     /// 256 words, on boards that carry the extension ROM.
     pub extension: Option<Box<[u16]>>,
 }
+
+const COLUMNS_PER_ROW: u16 = 20;
+const _: () = assert!(COLUMNS_PER_ROW as usize == COLUMNS);
 
 /// Index of the left hand controller in [`Board::controllers`].
 pub const LEFT: usize = 0;
@@ -58,6 +64,9 @@ pub struct Board {
     cartridge: Option<Cartridge>,
     /// The next IAB phase answers with the reset address.
     reset_vector: bool,
+    /// The displayed area, complete at the start of each frame. Derived
+    /// output, not machine state.
+    picture: Box<Picture>,
     /// Machine cycles since power-on.
     cycles: u64,
 }
@@ -105,6 +114,7 @@ impl Board {
             firmware,
             cartridge,
             reset_vector: true,
+            picture: vec![[0; WIDTH]; HEIGHT].into_boxed_slice(),
             cycles: 0,
         })
     }
@@ -127,6 +137,13 @@ impl Board {
         &self.frame
     }
 
+    /// The displayed area in colour numbers. Rows are drawn as the frame
+    /// advances; the picture is complete when [`Self::frame`] restarts.
+    #[must_use]
+    pub fn picture(&self) -> &Picture {
+        &self.picture
+    }
+
     /// The board RAMs.
     #[must_use]
     pub const fn ram(&self) -> &Ram {
@@ -138,20 +155,30 @@ impl Board {
         self.reset_vector = true;
     }
 
-    /// Request levels for the processor at this cycle. The bus request is
-    /// never asserted until the background copy exists (lib.rs, not yet
-    /// wired).
+    /// Request levels for the processor at this cycle.
     #[must_use]
     pub fn lines(&self) -> Lines {
         Lines {
-            intrm: self.frame.cycle < u32::from(self.timing.interrupt_cycles),
+            intrm: self.frame.interrupt,
             intr: false,
-            busrq: false,
+            busrq: self.frame.bus_request(),
         }
     }
 
+    /// The processor released the bus: time passes until the STIC ends its
+    /// request. Returns the machine cycles that took.
+    pub fn grant_bus(&mut self) -> u8 {
+        self.frame.grant_bus(&self.timing);
+        let mut cycles = 0;
+        while self.frame.bus_request() {
+            self.advance();
+            cycles += 1;
+        }
+        cycles
+    }
+
     fn window(&self) -> Window {
-        self.timing.window(self.frame.cycle)
+        self.frame.window(&self.timing)
     }
 
     fn read(&mut self, address: u16) -> u16 {
@@ -161,7 +188,7 @@ impl Board {
                 return if window == Window::Registers {
                     self.stic.read(index)
                 } else {
-                    DATA_MASK
+                    Registers::closed_read(address)
                 };
             }
             Some(Target::Grom(offset)) => {
@@ -249,18 +276,25 @@ impl Board {
         }
     }
 
-    /// One machine cycle of frame time. At the start of a frame the
-    /// display-enable strobe of the previous register window is taken over
-    /// and the colour stack restarts (`top-stic` notes 2 and 5).
+    /// One machine cycle of frame time, with the background copy when the
+    /// STIC asks for it (`top-stic` notes 1 and 4).
     fn advance(&mut self) {
         self.cycles = self.cycles.wrapping_add(1);
-        self.frame.cycle += 1;
-        if self.frame.cycle >= self.timing.cycles_per_frame() {
-            self.frame.cycle = 0;
-            self.frame.enabled = self.stic.display_enable;
-            self.stic.display_enable = false;
-            self.frame.stack_index = 0;
-            self.frame.row = 0;
+        match self.frame.tick(&self.timing, &mut self.stic) {
+            Tick::Idle | Tick::FrameStart { shown: true } => {}
+            Tick::FrameStart { shown: false } => picture::blank(&self.stic, &mut self.picture),
+            Tick::CopyRow(row) => {
+                let start = u16::from(row) * COLUMNS_PER_ROW;
+                for (word, offset) in self.frame.row_buffer.iter_mut().zip(start..) {
+                    *word = self.ram.read_system(offset);
+                }
+                let graphics = Graphics {
+                    grom: &self.firmware.grom,
+                    gram: &self.gram,
+                };
+                self.frame
+                    .draw_row(&mut self.stic, graphics, &mut self.picture);
+            }
         }
     }
 }
@@ -284,7 +318,9 @@ impl Bus for Board {
                 } else {
                     INTERRUPT_ADDRESS
                 };
-                self.reset_vector = false;
+                if !core::mem::take(&mut self.reset_vector) {
+                    self.frame.acknowledge_interrupt();
+                }
                 self.latch.finish(value);
                 value
             }
