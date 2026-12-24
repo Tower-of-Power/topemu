@@ -65,11 +65,7 @@ impl Machine {
         output: &mut impl Output,
     ) {
         while self.clock() * CLOCK < exec.target() {
-            let event = if X::OBSERVED {
-                self.probed_step(exec, output)
-            } else {
-                self.step(output)
-            };
+            let event = self.probed_step(exec, output);
             exec.count(|counters| {
                 let cpu = &mut counters.masters[CPU];
                 cpu.steps += 1;

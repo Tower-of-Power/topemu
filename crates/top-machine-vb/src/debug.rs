@@ -179,12 +179,15 @@ impl Machine {
         }
     }
 
-    /// Runs one phase and tells the observer about it.
+    /// Runs one phase and tells the observer about it, if there is one.
     pub(crate) fn probed_step<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
         output: &mut impl Output,
     ) -> Event {
+        if !X::OBSERVED {
+            return self.step(output);
+        }
         let at = self.clock * CLOCK;
         let mut watched = Watched {
             output,
