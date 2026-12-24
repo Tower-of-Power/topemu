@@ -16,9 +16,8 @@
 //!
 //! ## Instruction formats
 //!
-//! Bits 31..30 select the class. Reading of \[1]; every field below is to be
-//! confirmed against the page in research ticket R-01, and the corrections
-//! in \[2] applied (U-4832).
+//! Bits 31..30 select the class. Official \[1] pp. 91..158 for every field
+//! below. The corrections of \[2] are not applied yet (U-4832).
 //!
 //! ```text
 //! 00  operation   29..26 ALU   25..20 X-bus   19..14 Y-bus   13..0 D1-bus
@@ -48,6 +47,7 @@
 //!                 C..F CT0..CT3
 //! D1 source       0..3 M0..M3  4..7 MC0..MC3  9 ALL (ALU low)  A ALH (ALU high)
 //! MVI destination 0..3 MC0..MC3  4 RX  5 PL  6 RA0  7 WA0  A LOP  C PC
+//!                 A move to PC first copies PC to TOP (a subroutine call).
 //! condition       bit 5: 1 = true when a selected flag is set, 0 = when clear
 //!                 bit 3 T0, bit 2 C, bit 1 S, bit 0 Z
 //! ```
@@ -61,10 +61,18 @@
 //! 15 LE  load the program counter from bits 7..0
 //! ```
 //!
+//! Official \[1] pp. 51..52. A read clears V and E. The pause bits act only
+//! while EX is set, a step only while it is clear, and LE cannot load the
+//! program counter while the program runs.
+//!
+//! ## Execution
+//!
+//! See the [`exec`](super::exec) module.
+//!
 //! ## Known unknowns
 //!
-//! - U-4832: flag results per ALU operation, the corrections of \[2], class
-//!   `01` words, and control-port writes while the program runs.
+//! - U-4832: cases of parallel execution, undefined words and control-port
+//!   writes that \[1] leaves open.
 //!
 //! ## References
 //!
@@ -100,6 +108,7 @@ pub mod control {
 }
 
 /// Complete DSP state.
+#[allow(clippy::struct_excessive_bools, reason = "independent flags")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DspState {
     pub program: [u32; PROGRAM_WORDS],
@@ -125,6 +134,14 @@ pub struct DspState {
     pub step: bool,
     /// PDA: bits 7..6 page, bits 5..0 word.
     pub data_address: u8,
+    /// A taken jump waits for the instruction after it to run.
+    pub branch: bool,
+    /// Where the waiting jump goes.
+    pub branch_target: u8,
+    /// The next instruction repeats while `lop` is not zero (LPS).
+    pub repeat: bool,
+    /// The DMA instruction in progress; valid while T0 is set.
+    pub transfer: Transfer,
 }
 
 pod_struct!(DspState {
@@ -144,6 +161,40 @@ pod_struct!(DspState {
     14 => paused: bool,
     15 => step: bool,
     16 => data_address: u8,
+    17 => branch: bool,
+    18 => branch_target: u8,
+    19 => repeat: bool,
+    20 => transfer: Transfer,
+});
+
+/// The state of a DMA instruction. The board moves the data, one long word
+/// at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Transfer {
+    /// Bus address in long words.
+    pub address: u32,
+    /// Long words added to the address after each word.
+    pub add: u8,
+    /// Leave `RA0` or `WA0` at the start address.
+    pub hold: bool,
+    /// The direction: RAM to bus, otherwise bus to RAM.
+    pub to_bus: bool,
+    /// Data RAM page 0..=3, or 4 for program RAM.
+    pub ram: u8,
+    /// Next program RAM word, when `ram` is 4.
+    pub program_word: u8,
+    /// Long words still to move, 0..=256.
+    pub remaining: u16,
+}
+
+pod_struct!(Transfer {
+    1 => address: u32,
+    2 => add: u8,
+    3 => hold: bool,
+    4 => to_bus: bool,
+    5 => ram: u8,
+    6 => program_word: u8,
+    7 => remaining: u16,
 });
 
 impl DspState {
@@ -168,6 +219,18 @@ impl DspState {
             paused: false,
             step: false,
             data_address: 0,
+            branch: false,
+            branch_target: 0,
+            repeat: false,
+            transfer: Transfer {
+                address: 0,
+                add: 0,
+                hold: false,
+                to_bus: false,
+                ram: 0,
+                program_word: 0,
+                remaining: 0,
+            },
         }
     }
 
@@ -176,23 +239,29 @@ impl DspState {
         self.flags & control::EXECUTE != 0
     }
 
-    /// Value of the control port: flags and the program counter. Whether a
-    /// read clears V and E is part of U-4832; this model clears nothing.
-    #[must_use]
-    pub fn control_read(&self) -> u32 {
-        self.flags & control::FLAGS | u32::from(self.pc)
+    /// Value of the control port: flags and the program counter. The read
+    /// clears V and E, official \[1] pp. 51..52, so this is a bus read,
+    /// never a debugger peek.
+    pub fn control_read(&mut self) -> u32 {
+        let value = self.flags & control::FLAGS | u32::from(self.pc);
+        self.flags &= !(control::V | control::E);
+        value
     }
 
-    /// Write to the control port. A reading of \[1]: U-4832.
+    /// Write to the control port. The conditions on EX look at its value
+    /// before this write, which is a reading of \[1]: U-4832.
     pub fn control_write(&mut self, value: u32) {
-        if value & control::LOAD != 0 {
+        if self.executing() {
+            if value & control::PAUSE != 0 {
+                self.paused = true;
+            }
+            if value & control::PAUSE_RELEASE != 0 {
+                self.paused = false;
+            }
+        } else if value & control::LOAD != 0 {
             self.pc = value.to_be_bytes()[3];
-        }
-        if value & control::PAUSE != 0 {
-            self.paused = true;
-        }
-        if value & control::PAUSE_RELEASE != 0 {
-            self.paused = false;
+            self.branch = false;
+            self.repeat = false;
         }
         if value & control::EXECUTE == 0 {
             self.flags &= !control::EXECUTE;
@@ -304,7 +373,7 @@ pub enum Destination {
     Top,
     /// Page counter 0..=3.
     Ct(u8),
-    /// MVI only.
+    /// MVI only. The move copies the program counter to `TOP` first.
     Pc,
     /// A code \[1] does not define.
     Undefined(u8),

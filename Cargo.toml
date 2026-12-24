@@ -125,6 +125,7 @@ members = [
     "crates/top-upd77c25",
     "crates/top-huc6271",
     "crates/top-svp",
+    "crates/top-scu",
     "crates/top-sh7604",
     "crates/top-sh2-reference",
     "crates/top-sh2-lockstep",
