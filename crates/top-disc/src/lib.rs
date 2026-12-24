@@ -52,9 +52,10 @@ pub use cdrom::{
     EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
     SubcodeEvidence, q_position_index,
 };
-pub use chd::open_chd;
+pub use chd::{GdChdTrack, gdrom_chd_layout, open_chd};
 pub use gdi::{GdiTrack, gdi_layout, gdi_sector, open_gdi, parse_gdi};
 pub use import::ImportError;
+pub use import::{cook_mode1 as cook_gdrom_mode1, frames_to_msf as gdrom_msf};
 pub use layout::{
     AreaToc, CD_LEAD_OUT_LIMIT, CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent,
     FAD_OFFSET, GD_LEAD_OUT_LIMIT, HIGH_DENSITY_START_FAD, MediaKind,

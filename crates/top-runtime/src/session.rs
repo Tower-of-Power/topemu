@@ -12,7 +12,7 @@ use top_host_api::{
 };
 use top_session::{
     A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
-    PauseHandle, WriteAck, guarded_load, inspect_slot,
+    PauseHandle, WriteAck, guarded_load, inspect_slot, wrap_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
@@ -877,7 +877,59 @@ impl RuntimeSession for top_session::SnesSession {
     }
 }
 
+/// The answer to a player's save: `file`, which `save_user` just gave, if it can
+/// be listed as a slot, and otherwise `file` in an envelope that can. Whoever
+/// loads the answer takes the file out again with [`top_session::slot_file`].
+pub(crate) fn listable(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+) -> Result<Vec<u8>, StateError> {
+    if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
+        return Ok(file);
+    }
+    let field = pictured_field(session);
+    let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
+    wrap_slot(field, content, label, session.restored_picture(), &file)
+}
+
+/// The number of the field that ended at the cut, by the machine's own clock. A
+/// session's own count may start again after a load. It counts fields of the
+/// nominal length.
+fn pictured_field(session: &mut dyn RuntimeSession) -> u64 {
+    let (fields, ticks) = (
+        session.core().av_info().fps,
+        session.ticks_per_second_ratio(),
+    );
+    let ended = || {
+        let above = u128::from(session.cut().edge)
+            .checked_mul(fields.numerator.into())?
+            .checked_mul(ticks.denominator.get().into())?;
+        let below = u128::from(fields.denominator.get()) * u128::from(ticks.numerator);
+        u64::try_from((above + below / 2).checked_div(below)?).ok()
+    };
+    ended().unwrap_or(0).saturating_sub(1)
+}
+
+/// The digest of the only medium, or one of all of them in order. Zeros if the
+/// session names none. A battery is not part of it.
+fn content_digest(consoles: &[Console]) -> [u8; 32] {
+    let digests: Vec<_> = consoles
+        .iter()
+        .flat_map(|console| &console.media)
+        .map(|medium| medium.digest)
+        .collect();
+    match digests[..] {
+        [] => [0; 32],
+        [only] => only,
+        _ => Sha256::digest(digests.concat()).into(),
+    }
+}
+
 /// The user state of a session at a field boundary.
+///
+/// It is for the host's own use and never listed, so here and in [`restore`] it
+/// has no envelope ([`listable`]).
 pub(crate) fn checkpoint(session: &mut dyn RuntimeSession) -> Result<Vec<u8>, StateError> {
     // A user save holds a picture. A machine that has run no field since
     // power-on or since a load has none.
@@ -1336,6 +1388,10 @@ impl RuntimeSession for top_session::SmsSession {
 }
 
 impl RuntimeSession for top_session::A2600Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -1470,6 +1526,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }

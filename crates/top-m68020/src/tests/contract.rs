@@ -92,7 +92,7 @@ fn grant(cpu: &mut Cpu, memory: &mut Memory) {
     assert_eq!(transfer.size, 4);
     assert_eq!(transfer.function_code, FC_SUPERVISOR_PROGRAM);
     let data = memory.read_long(transfer.driven_address());
-    cpu.complete_waiting_transfer(data);
+    cpu.complete_waiting_transfer(data, crate::bus::Port::Long);
 }
 
 #[test]
@@ -207,8 +207,244 @@ fn a_waiting_write_reaches_the_device_at_completion() {
     assert_eq!(transfer.data, 0xA1B2_C3D4);
     assert_eq!(memory.writes, 0);
     memory.store_long(transfer.driven_address(), transfer.data);
-    cpu.complete_waiting_transfer(0);
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
     assert_eq!(memory.writes, 1);
     assert!(cpu.bus.transfer.is_none());
     assert_eq!(memory.read_long(0x0400), 0xA1B2_C3D4);
+}
+
+#[test]
+fn cycle_bytes_match_the_port_table() {
+    use crate::bus::{Port, cycle_bytes};
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Long), 4);
+    assert_eq!(cycle_bytes(0x1001, 4, Port::Long), 3);
+    assert_eq!(cycle_bytes(0x1003, 2, Port::Long), 1);
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Word), 2);
+    assert_eq!(cycle_bytes(0x1001, 4, Port::Word), 1);
+    assert_eq!(cycle_bytes(0x1000, 4, Port::Byte), 1);
+}
+
+fn split_cycle_count(address: u32, size: u8, port: crate::bus::Port) -> u8 {
+    let mut address = address;
+    let mut left = size;
+    let mut cycles = 0;
+    while left > 0 {
+        let moved = crate::bus::cycle_bytes(address, left, port);
+        assert!(moved > 0);
+        address = address.wrapping_add(u32::from(moved));
+        left -= moved;
+        cycles += 1;
+    }
+    cycles
+}
+
+#[test]
+fn split_counts_match_table_5_6() {
+    use crate::bus::Port;
+    // Operand size, then A1,A0 = 00, 01, 10, 11. Each triple is
+    // 32-bit, 16-bit and 8-bit port. (Official [1] table 5-6.)
+    let cases = [
+        (1, [[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]]),
+        (2, [[1, 1, 2], [1, 2, 2], [1, 1, 2], [2, 2, 2]]),
+        (4, [[1, 2, 4], [2, 3, 4], [2, 2, 4], [2, 3, 4]]),
+    ];
+    for (size, rows) in cases {
+        for (offset, ports) in rows.into_iter().enumerate() {
+            let address = 0x1000 + u32::try_from(offset).unwrap();
+            assert_eq!(split_cycle_count(address, size, Port::Long), ports[0]);
+            assert_eq!(split_cycle_count(address, size, Port::Word), ports[1]);
+            assert_eq!(split_cycle_count(address, size, Port::Byte), ports[2]);
+        }
+    }
+    assert_eq!(split_cycle_count(0x1000, 4, Port::Long), 1);
+    assert_eq!(split_cycle_count(0x1000, 4, Port::Word), 2);
+    assert_eq!(split_cycle_count(0x1000, 4, Port::Byte), 4);
+}
+
+#[test]
+fn a_sixteen_bit_port_splits_an_aligned_prefetch() {
+    let mut cpu = Cpu::new(0x1000);
+    let _ = cpu.run(1);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x1111_0000, crate::bus::Port::Word);
+    assert!(cpu.bus.transfer.is_some());
+    assert_eq!(cpu.bus.transfer.unwrap().bytes_left, 2);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x2222_0000, crate::bus::Port::Word);
+    assert!(cpu.bus.transfer.is_none());
+    assert_eq!(cpu.bus.pipe.holding, 0x1111_2222);
+    assert_eq!(cpu.bus.pipe.holding_address, 0x1000);
+}
+
+#[test]
+fn an_eight_bit_port_splits_an_aligned_prefetch() {
+    let mut cpu = Cpu::new(0x1000);
+    let _ = cpu.run(1);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x1100_0000, crate::bus::Port::Byte);
+    assert_eq!(cpu.bus.transfer.unwrap().bytes_left, 3);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x2200_0000, crate::bus::Port::Byte);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x3300_0000, crate::bus::Port::Byte);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x4400_0000, crate::bus::Port::Byte);
+    assert!(cpu.bus.transfer.is_none());
+    assert_eq!(cpu.bus.pipe.holding, 0x1122_3344);
+}
+
+#[test]
+fn a_misaligned_long_read_on_a_long_port_takes_two_cycles() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.bus.open(crate::bus::BusUnit::read_request(
+        0x0403,
+        Size::Long,
+        FC_SUPERVISOR_DATA,
+    ));
+    run_until_waiting(&mut cpu);
+    let first = cpu.waiting_transfer().unwrap();
+    assert_eq!(first.driven_address(), 0x0403);
+    assert_eq!(first.cycle_bytes(crate::bus::Port::Long), 1);
+    cpu.complete_waiting_transfer(0x0000_00A1, crate::bus::Port::Long);
+    assert_eq!(cpu.bus.transfer.unwrap().data, 0xA100_0000);
+    run_until_waiting(&mut cpu);
+    let second = cpu.waiting_transfer().unwrap();
+    assert_eq!(second.driven_address(), 0x0404);
+    assert_eq!(second.bytes_left, 3);
+    cpu.complete_waiting_transfer(0xB2C3_D400, crate::bus::Port::Long);
+    assert!(cpu.bus.transfer.is_none());
+}
+
+#[test]
+fn a_split_write_exposes_the_bytes_of_each_cycle() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.bus.open(crate::bus::BusUnit::write_request(
+        0x0400,
+        Size::Long,
+        FC_SUPERVISOR_DATA,
+        0xA1B2_C3D4,
+    ));
+    run_until_waiting(&mut cpu);
+    let first = cpu.waiting_transfer().unwrap();
+    assert_eq!(
+        first.cycle_write_bytes(crate::bus::Port::Word),
+        [0xA1, 0xB2, 0, 0]
+    );
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Word);
+    run_until_waiting(&mut cpu);
+    let second = cpu.waiting_transfer().unwrap();
+    assert_eq!(second.driven_address(), 0x0402);
+    assert_eq!(
+        second.cycle_write_bytes(crate::bus::Port::Word),
+        [0xC3, 0xD4, 0, 0]
+    );
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Word);
+    assert!(cpu.bus.transfer.is_none());
+}
+
+#[test]
+fn a_cut_between_split_cycles_resumes_the_same_operand() {
+    let mut cpu = Cpu::new(0x1000);
+    let _ = cpu.run(1);
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0x1111_0000, crate::bus::Port::Word);
+    let saved = save(&cpu);
+    let mut resumed = restore(&saved);
+    assert_eq!(resumed.bus.transfer.unwrap().bytes_left, 2);
+    assert_eq!(resumed.bus.transfer.unwrap().address, 0x1002);
+    run_until_waiting(&mut resumed);
+    resumed.complete_waiting_transfer(0x2222_0000, crate::bus::Port::Word);
+    assert_eq!(resumed.bus.pipe.holding, 0x1111_2222);
+}
+
+#[test]
+fn the_rmw_lock_holds_with_no_transfer_open() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    cpu.bus.open(crate::bus::BusUnit::read_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0x8000_0000, crate::bus::Port::Long);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    let run = cpu.run(8);
+    assert_eq!(run.clocks, 8);
+    assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.rmw_locked());
+    cpu.bus.open(crate::bus::BusUnit::write_request(
+        0x0400,
+        Size::Byte,
+        FC_SUPERVISOR_DATA,
+        0x80,
+    ));
+    run_until_waiting(&mut cpu);
+    assert!(cpu.rmw_locked());
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
+    cpu.unlock_rmw();
+    assert!(!cpu.rmw_locked());
+}
+
+#[test]
+fn a_cut_while_the_rmw_lock_is_held_keeps_the_lock() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let saved = save(&cpu);
+    let resumed = restore(&saved);
+    assert!(resumed.rmw_locked());
+    assert!(resumed.bus.transfer.is_none());
+}
+
+#[test]
+fn a_cut_keeps_the_default_pending_fields() {
+    let cpu = Cpu::new(0x1000);
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, crate::pending::Pending::idle());
+}
+
+#[test]
+fn a_cut_keeps_the_pending_fields_later_steps_need() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.pending.ipl = 6;
+    cpu.pending.ipl_previous = 3;
+    cpu.pending.interrupt_pending = true;
+    cpu.pending.trace_pending = true;
+    cpu.pending.reset_step = crate::pending::RESET_SSP;
+    cpu.pending.exception_step = crate::pending::EXCEPTION_STACK;
+    cpu.pending.vector = 25;
+    cpu.pending.frame = 2;
+    cpu.pending.frame_left = 4;
+    cpu.pending.saved_sr = 0x2700;
+    cpu.pending.saved_pc = 0x2000;
+    cpu.pending.instruction_address = 0x2100;
+    cpu.pending.vector_data = 0x0000_1234;
+    cpu.pending.pending_clocks = 300;
+    cpu.pending.cas2_address = 0x3000;
+    cpu.pending.cas_compare = 0x1111_1111;
+    cpu.pending.cas2_compare = 0x2222_2222;
+    cpu.pending.cas_update = 0x3333_3333;
+    cpu.pending.cas2_update = 0x4444_4444;
+    cpu.sequencer.words[4] = 0xABCD;
+    cpu.sequencer.word_addresses[4] = 0x1008;
+    cpu.sequencer.word_count = 5;
+    let resumed = restore(&save(&cpu));
+    assert_eq!(resumed.pending, cpu.pending);
+    assert_eq!(resumed.sequencer.words[4], 0xABCD);
+    assert_eq!(resumed.sequencer.word_addresses[4], 0x1008);
+    assert_eq!(resumed.sequencer.word_count, 5);
+}
+
+#[test]
+fn prefetch_does_not_start_while_the_rmw_lock_is_held() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.lock_rmw();
+    let run = cpu.run(16);
+    assert_eq!(run.clocks, 16);
+    assert!(cpu.bus.transfer.is_none());
+    cpu.unlock_rmw();
+    let _ = cpu.run(1);
+    assert!(cpu.bus.transfer.is_some());
 }
