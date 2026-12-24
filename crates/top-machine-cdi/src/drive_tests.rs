@@ -32,10 +32,10 @@ use crate::{
 
 /// The first sector of a read command given at power on comes at this one of
 /// the sector periods: six for the seek, and the one that it began in.
-const FIRST: u64 = top_cdic::SEEK_PERIODS as u64 + 1;
-const SECTOR: u64 = CdiTimebase::DISC_SECTOR;
+pub(crate) const FIRST: u64 = top_cdic::SEEK_PERIODS as u64 + 1;
+pub(crate) const SECTOR: u64 = CdiTimebase::DISC_SECTOR;
 /// First frame of the program area.
-const PROGRAM: u32 = 150;
+pub(crate) const PROGRAM: u32 = 150;
 /// Place of the Q channel in a data buffer.
 const Q: u16 = 2_340;
 
@@ -56,7 +56,7 @@ fn data_sector(frame: u32, fill: u8) -> [u8; 2352] {
 }
 
 /// A disc with one data track, and an audio track after it if it has frames.
-fn disc(fill: u8, data: u32, audio: u32) -> CdMedia {
+pub(crate) fn disc(fill: u8, data: u32, audio: u32) -> CdMedia {
     let end = PROGRAM + data;
     let mut tracks = vec![CdTrack {
         start: 0,
@@ -95,18 +95,18 @@ fn pressed(tracks: &[CdTrack], sectors: Box<[CdSector]>) -> CdMedia {
 }
 
 /// The same disc after a change of every sector.
-fn changed(disc: &CdMedia, change: impl Fn(&mut CdSector)) -> CdMedia {
+pub(crate) fn changed(disc: &CdMedia, change: impl Fn(&mut CdSector)) -> CdMedia {
     let mut sectors: Vec<_> = disc.sectors().into();
     sectors.iter_mut().for_each(change);
     pressed(disc.tracks(), sectors.into())
 }
 
-fn set(discs: &[&CdMedia]) -> DiscSet {
+pub(crate) fn set(discs: &[&CdMedia]) -> DiscSet {
     DiscSet::new(discs.iter().map(|&disc| disc.clone()).collect()).unwrap_or_default()
 }
 
 /// A program that gives the CDIC one read command and sleeps.
-fn reads(code: u8, from: u32) -> Vec<u8> {
+pub(crate) fn reads(code: u8, from: u32) -> Vec<u8> {
     let [m, s, f] = msf(from);
     Asm::default()
         .move_word(0x0100, CDIC + 0x3c06)
@@ -117,7 +117,7 @@ fn reads(code: u8, from: u32) -> Vec<u8> {
         .rom()
 }
 
-fn player(instance: u64, rom: Vec<u8>, discs: DiscSet) -> Player {
+pub(crate) fn player(instance: u64, rom: Vec<u8>, discs: DiscSet) -> Player {
     let launch = Launch {
         discs,
         ..launch(HZ50, &rom.into())

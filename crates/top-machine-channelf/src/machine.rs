@@ -7,6 +7,7 @@ use top_state::MemId;
 
 use crate::{
     Firmware,
+    output::{BoardSink, Sound, Wired},
     state::{Parameters, SLOT_PATH, VIDEO_PATH},
 };
 
@@ -36,6 +37,7 @@ pub struct Machine {
     pub(crate) board: Board,
     pub(crate) slot: Inserted,
     pub(crate) panel: Panel,
+    pub(crate) sound: Sound,
     firmware: Firmware,
     cartridge: Option<Image>,
     params: Parameters,
@@ -62,6 +64,7 @@ impl Machine {
             params: Parameters::new(model, &firmware, cartridge.as_ref(), &slot),
             slot,
             panel: Panel::default(),
+            sound: Sound::COLD,
             firmware,
             cartridge,
         })
@@ -109,8 +112,16 @@ impl Machine {
 
     /// Runs every event before the tick `target`, which is a CPU clock.
     /// Returns the number of machine cycles that ended.
-    pub(crate) fn run_until(&mut self, target: u64) -> u64 {
-        self.board
-            .run_until(target / TICKS_PER_PHI, &mut self.slot, self.panel)
+    pub(crate) fn run_until(&mut self, target: u64, sink: &mut impl BoardSink) -> u64 {
+        let mut output = Wired {
+            sound: &mut self.sound,
+            sink,
+        };
+        self.board.run_until(
+            target / TICKS_PER_PHI,
+            &mut self.slot,
+            self.panel,
+            &mut output,
+        )
     }
 }
