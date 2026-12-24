@@ -1082,7 +1082,13 @@ fn imported_symbols_follow_the_live_rom_bank_and_stay_out_of_state() {
         listing(&machine, 0xa000).label,
         Some(("ThirdBank".into(), 0))
     );
-    assert_eq!(machine.symbol_at(SALLY, 0xa000, Some(2)), None);
+    // A trace row names the bank that it ran in, not the live one.
+    assert_eq!(
+        machine.symbol_at(SALLY, 0xa000, Some(2)),
+        Some(("SecondBank".into(), 0))
+    );
+    assert_eq!(machine.symbol_at(SALLY, 0xa000, Some(1)), None);
+    assert_eq!(machine.symbol_at(SALLY, 0xa000, Some(8)), None);
 }
 
 #[test]

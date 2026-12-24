@@ -393,9 +393,36 @@ impl A5200Symbols {
             .find(|&&id| self.entries[id].place.address == address)
             .or_else(|| {
                 allow_plain.then_some(())?;
-                self.by_bus.get(&(0, address))?.first()
+                let bank = self.plain_bank(address)?;
+                self.by_bus.get(&(bank, address))?.first()
             })
             .map(|&id| self.entries[id].name.as_str())
+    }
+
+    /// The assembler bank whose names describe a bus address in every mapping:
+    /// bank 0, or else the only bank with a name there.
+    pub(crate) fn plain_bank(&self, address: u16) -> Option<u16> {
+        let mut found = None;
+        let mut bank = 0;
+        while let Some((&(next, at), _)) = self.by_bus.range((bank, address)..).next() {
+            if at == address {
+                if next == 0 {
+                    return Some(0);
+                }
+                if found.replace(next).is_some() {
+                    return None;
+                }
+            }
+            // A bank that starts below the address still has to be searched.
+            bank = if next > bank && at < address {
+                next
+            } else if let Some(after) = next.checked_add(1) {
+                after
+            } else {
+                break;
+            };
+        }
+        found
     }
 
     /// The file and line that produced the byte at a program counter.

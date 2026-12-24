@@ -101,12 +101,31 @@ impl A8Session {
             .resolve(address, image, self.plain_allowed(address, backing))
     }
 
-    pub(super) fn debugger_name(&self, address: u16, bank: Option<u16>) -> Option<(String, u32)> {
-        let backing = self.system.machine().backing(address);
-        if let Some(bank) = bank
-            && !backing.is_some_and(|backing| backing.space == CARTRIDGE && backing.bank == bank)
+    /// The byte that another bank shows at an address, for a trace row that ran
+    /// before the last switch.
+    fn in_bank(&self, address: u16, live: CycleBacking, bank: u16) -> Option<CycleBacking> {
+        if live.bank == bank {
+            return Some(live);
+        }
+        let geometry = self.staging.identity.cartridge?.scheme.geometry();
+        if self.cart_mapping(address) != CartMapping::Switched
+            || usize::from(bank) >= geometry.banks
         {
             return None;
+        }
+        let bytes = u32::try_from(geometry.bank_bytes).ok()?;
+        Some(CycleBacking {
+            bank,
+            offset: live.offset % bytes + u32::from(bank) * bytes,
+            ..live
+        })
+    }
+
+    pub(super) fn debugger_name(&self, address: u16, bank: Option<u16>) -> Option<(String, u32)> {
+        let mut backing = self.system.machine().backing(address);
+        if let Some(bank) = bank {
+            let live = backing.filter(|backing| backing.space == CARTRIDGE)?;
+            backing = Some(self.in_bank(address, live, bank)?);
         }
         self.imported_name(address, backing)
             .map(|name| (name.into(), 0))
@@ -123,7 +142,9 @@ impl A8Session {
             return Some((address, Some(format!("rom_offset == {image}"))));
         }
         let backing = self.system.machine().backing(address)?;
-        if place.bank != 0 || !self.plain_allowed(address, Some(backing)) {
+        if self.symbols().plain_bank(address) != Some(place.bank)
+            || !self.plain_allowed(address, Some(backing))
+        {
             return None;
         }
         let storage = match backing.space {

@@ -69,6 +69,19 @@ fn the_five_formats_accept_good_files_and_report_malformed_records_by_line() {
 }
 
 #[test]
+fn a_mads_bank_names_an_address_that_no_other_bank_names() {
+    let table = "mads 2.1.0\nLabel table:\n\
+        01 8000 FirstLevel\n02 8000 SecondLevel\n07 A000 Fixed\n07 A001 Shadowed\n00 A001 Common\n";
+    let (symbols, diagnostics) = Symbols::import(&[("game.lab", table.as_bytes())]);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(symbols.resolve(0xa000, None, true), Some("Fixed"));
+    assert_eq!(symbols.resolve(0xa000, None, false), None);
+    assert_eq!(symbols.resolve(0xa001, None, true), Some("Common"));
+    assert_eq!(symbols.resolve(0x8000, None, true), None);
+    assert_eq!(symbols.plain_bank(0xa002), None);
+}
+
+#[test]
 fn paired_dasm_labels_follow_their_payload_bytes() {
     let (symbols, diagnostics) = Symbols::import(&[
         ("sample.sym", DASM.as_bytes()),

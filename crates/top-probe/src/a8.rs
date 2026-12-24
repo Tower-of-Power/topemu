@@ -4,6 +4,7 @@
 //! 1. MADS `-t` writes hex virtual-bank, value and name columns. Its `-l`
 //!    listing adds source rows and assignments. Virtual banks stay in each
 //!    place, with no inferred correspondence to a cartridge's bank selector.
+//!    A name in one is used only where no other bank names that address.
 //! 2. xasm's label table ends each row with a hex value and a name. The table
 //!    can also follow the source listing. These labels carry no ROM bank.
 //! 3. `ATasm`'s symbol export lists equates by name and hex value. Its
@@ -108,6 +109,13 @@ impl Symbols {
     /// Every place the input files give to a name.
     pub fn places(&self, name: &str) -> impl Iterator<Item = Place> {
         self.0.places(name)
+    }
+
+    /// The assembler bank whose names hold at a CPU address without a physical
+    /// placement: bank 0, or else the only bank with a name there.
+    #[must_use]
+    pub fn plain_bank(&self, address: u16) -> Option<u16> {
+        self.0.plain_bank(address)
     }
 
     /// The exact name at the mapped byte. Supply `allow_plain` only if a name
