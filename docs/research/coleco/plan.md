@@ -44,7 +44,7 @@ two of them optional.
 |---|---|---|---|
 | `top-coleco` (new) | family | `timing` (clock tree), `profile` (model, field rate, firmware sockets, launch errors), `memory` (decode, RAM mirrors, firmware socket), `io` (port decode, mode latch), `controller` (port units, keypad codes, spinner), `cart` (standard, MegaCart, Activision), `sgm` (Super Game Module latches and RAM) | `top-state`; later `top-cart` for the EEPROM engine |
 | `top-machine-coleco` (new) | machine | assembly: `Z80` + `TiVdp` + `Psg` + optional `AyChip`, bus and interrupt wiring, wait states, state chunks, session extension | `top-core`, `top-coleco`, `top-z80`, `top-vdp`, `top-psg`, `top-ay`, `top-audio`, `top-bus`, `top-state`, `top-time` |
-| `top-z80`, `top-vdp`, `top-psg`, `top-ay` | chip | reused unchanged, except the Z80 wait-state entry (KERNEL-GAP 2) | — |
+| `top-z80`, `top-vdp`, `top-psg`, `top-ay` | chip | reused unchanged | — |
 | `top-a2600` and its chips | family | reused whole for Expansion Module #1 | — |
 | `top-audio` | — | a board entry for PSG plus AY | — |
 | `top-host-api` | — | `debug/family/coleco.rs` | — |
@@ -57,8 +57,8 @@ reach the machine through `top-systems`).
 
 | # | KERNEL-GAP | Needed by |
 |---|---|---|
-| 1 | **Identity for the family on the shared 161,079,525 Hz grid.** The SG-1000 and the Atari XEGS assemblies both name `DomainId::Md` for this rate, so the ColecoVision does the same and needs no new domain id (found while writing the skeleton; an earlier revision of this plan asked for one). What the guardian still assigns: the machine tag (`CLCO` is provisional), `schemas/coleco.lock`, the instance paths and workspace membership. | M1, M3 |
-| 2 | **Z80 wait states from the board**: a per-opcode-fetch wait and an external stall of N clocks (sound-chip READY). `Z80Config` has no such field today; the Mega Drive charges stalls from its own bus code. | M1, D12 |
+| 1 | **Identity for the family on the shared 161,079,525 Hz grid.** The SG-1000 and the Atari XEGS assemblies both name `DomainId::Md` for this rate, so the ColecoVision does the same and needs no new domain id (found while writing the skeleton; an earlier revision of this plan asked for one). **Settled by [ADR-0045](../../adr/0045-colecovision-family.md):** machine tag `CLCO`, `schemas/coleco.lock` and the instance paths. | M1, M3 |
+| 2 | **Z80 wait states from the board**: a per-opcode-fetch wait and an external stall of N clocks (sound-chip READY). **Not a gap:** the board already sets the length of every bus cycle, so the assembly charges both waits itself (ADR-0045 §4). | M1, D12 |
 | 3 | **Neutral 24C EEPROM entry point in `top-cart`**: the protocol engine is crate-private and its wirings are Mega Drive boards. Two lines in, one line out, part chosen by the caller. | CART3 |
 | 4 | **A pluggable unit that is a whole machine of another family** (Expansion Module #1 hosts the 2600): its own bus master, its own video and sound source, selected by a switch on the host. Includes the `contains = ["top-a2600"]` edge, which needs the guardian's agreement. | EM1 |
 | 5 | **A controller unit that spans two ports and owns downstream units** (Roller Controller). ADR-0041 describes external connectors of a unit for the Mega Drive; this needs the same rule stated for any family. | C3 |
@@ -71,8 +71,8 @@ reach the machine through `top-systems`).
 | Ticket | Size | Depends on | Content |
 |---|---|---|---|
 | R0 | S | — | Pin the reference emulators, add the CLEAN-ROOM row, answer U-4001, U-4008, U-4009 from the references (read as evidence, never copied). **Done in pull request #2538.** |
-| K1 | S | — | Guardian: machine tag, schema lock file, instance paths, workspace membership (KERNEL-GAP 1). |
-| K2 | S | — | Z80 wait-state entry (KERNEL-GAP 2). |
+| K1 | S | — | Family decision record: machine tag, schema lock file, time domain, instance paths. ADR-0045. |
+| K2 | — | — | Z80 wait-state entry. Not needed: M1 charges the waits through the bus cycle length (ADR-0045 §4). |
 | B1 | S | — | `top-coleco` skeleton: timing, profile, memory decode, port decode, cartridge boards, controllers, Super Game Module structures. **Done: written in pull requests #2514 and #2569; a workspace member whose check, clippy and 23 unit tests pass.** |
 | M0 | S | B1 | Bus half of `top-machine-coleco` in the workspace with bus-level tests; no kernel side. **Done in pull request #2538.** |
 | B2 | S | M0, R0 | Board behaviour and its tests: RAM mirrors, undriven reads, mode latch, firmware socket. **Done in pull request #2538.** |

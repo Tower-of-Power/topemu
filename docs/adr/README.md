@@ -57,7 +57,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 
 | Number | Reserved for | Slug |
 | --- | --- | --- |
-| 0045 | ColecoVision family | `coleco` |
 | 0046 | Virtual Boy family | `vb` |
 | 0047 | Magnavox Odyssey family | `odyssey` |
 | 0048 | Odyssey² and Videopac family | `odyssey2` |
