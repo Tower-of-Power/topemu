@@ -29,8 +29,7 @@
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
 //! 2026-12-24; `reference` means taken from the behaviour of \[4], read on the
-//! same day and described in our own words; `doc-recalled` means stated from
-//! knowledge of \[1] and not re-read yet.
+//! same day and described in our own words.
 //!
 //! # Register / port map
 //!
@@ -90,6 +89,7 @@
 //! - U-5139: a transfer that waits while the flush flag is set.
 //! - U-5140: the noise generator.
 //! - U-5141: shade and depth of rectangles.
+//! - U-5142: both bits of a pair in a status write.
 //!
 //! # References
 //!

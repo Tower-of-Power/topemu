@@ -56,7 +56,8 @@ impl Tmem {
     /// the size of the tile says. Of a YUV texel this is the chroma half.
     #[must_use]
     pub fn texel(&self, tile: &Tile, s: u32, t: u32) -> u32 {
-        let row = 8 * (tile.address() + tile.line() * t);
+        let word = tile.address().wrapping_add(tile.line().wrapping_mul(t));
+        let row = word % (TMEM_BYTES as u32 / 8) * 8;
         let exchange = (t & 1) << 2;
         let byte = |offset: u32, mask: u32| {
             u32::from(self.bytes[((row + offset) & mask ^ exchange) as usize])
