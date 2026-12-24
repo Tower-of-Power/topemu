@@ -28,8 +28,8 @@
 //! | Bit | Name | Set for |
 //! |---|---|---|
 //! | 15 | `RR` | never; a handler sets it to ask for no rerun |
-//! | 13 | `IF` | an instruction fetch |
-//! | 12 | `DF` | a read of data |
+//! | 13 | `IF` | an instruction fetch, extension words too |
+//! | 12 | `DF` | a read of data, relative to the PC too (a choice) |
 //! | 11 | `RM` | either cycle of `TAS` |
 //! | 10 | `HB` | a byte on the high half of the bus (even address) |
 //! | 9 | `BY` | a byte |
@@ -52,6 +52,7 @@
 
 use top_bus::{CycleKind, CycleReq, Size};
 
+use super::actions::{FORMAT_OFFSET, LONG_FORMAT};
 use super::tables::{Act, Cond};
 use crate::{Kind, Scalars, Uop, UopFlags};
 
@@ -63,7 +64,7 @@ pub(super) const SPECIAL_OFFSET: u32 = 8;
 pub(super) const NO_RERUN: u16 = 1 << 15;
 
 /// Runs before the engine enters the exception, which clears the working
-/// latches. The entry keeps the bus latches until [`Scalars::open_long_frame`],
+/// latches. The entry keeps the bus latches until `open_long_frame`,
 /// and `fault_ir` is free here because the frame has the opcode from `ird`.
 pub(super) fn capture(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, data: u32) {
     let s = state;
@@ -78,7 +79,9 @@ pub(super) fn capture(state: &mut Scalars, req: CycleReq, uop: Uop<Act>, data: u
         s.au.wrapping_sub(2)
     };
     let write = req.kind.is_write();
-    let fetch = uop.kind.is_fetch();
+    // Only a fetch takes its address from the address unit or the target. The
+    // discarded one of a taken `TRAPV` has a kind of its own.
+    let fetch = target || uop.flags.contains(UopFlags::ADDR_AU);
     let byte = req.size == Size::Byte;
     let locked = [CycleKind::RmwRead, CycleKind::RmwWrite].contains(&req.kind);
     let (high, low) = halves(uop.kind);
@@ -139,7 +142,15 @@ const fn halves(kind: Kind) -> (bool, bool) {
 
 impl Scalars {
     /// The first idle of the entry.
-    pub(super) fn open_long_frame(&mut self, vector: u8) -> Cond {
+    pub(super) fn enter_bus_error(&mut self) -> Cond {
+        self.open_long_frame(2)
+    }
+
+    pub(super) fn enter_address_error(&mut self) -> Cond {
+        self.open_long_frame(3)
+    }
+
+    fn open_long_frame(&mut self, vector: u8) -> Cond {
         self.temp = self.out;
         self.operand = self.data;
         self.prepare_exception(vector, self.frame_pc, true, false);
@@ -147,15 +158,88 @@ impl Scalars {
         Cond::Next
     }
 
-    pub(super) fn long_frame_word(&mut self, offset: u32, word: u16) -> Cond {
+    fn stack_word(&mut self, offset: u32, word: u16) -> Cond {
         self.addr = self.ea.wrapping_add(offset);
         self.out = word.into();
         Cond::Next
     }
 
     /// The special status word. The stack pointer moves with it.
-    pub(super) fn special_word(&mut self) -> Cond {
+    pub(super) fn stack_special(&mut self) -> Cond {
         self.a[7] = self.ea;
-        self.long_frame_word(SPECIAL_OFFSET, self.fault_ssw)
+        self.stack_word(SPECIAL_OFFSET, self.fault_ssw)
     }
+
+    pub(super) fn stack_sr(&mut self) -> Cond {
+        self.stack_word(0x00, self.frame_sr)
+    }
+
+    pub(super) fn stack_pc_high(&mut self) -> Cond {
+        self.stack_word(0x02, high(self.frame_pc))
+    }
+
+    pub(super) fn stack_pc_low(&mut self) -> Cond {
+        self.stack_word(0x04, low(self.frame_pc))
+    }
+
+    pub(super) fn stack_format(&mut self) -> Cond {
+        self.stack_word(FORMAT_OFFSET, LONG_FORMAT | u16::from(self.vector) << 2)
+    }
+
+    pub(super) fn stack_mask(&mut self) -> Cond {
+        self.stack_word(0x0a, self.fault_ir)
+    }
+
+    pub(super) fn stack_internal_a(&mut self) -> Cond {
+        self.stack_word(0x0c, 0)
+    }
+
+    pub(super) fn stack_internal_b(&mut self) -> Cond {
+        self.stack_word(0x0e, 0)
+    }
+
+    pub(super) fn stack_write_high(&mut self) -> Cond {
+        self.stack_word(0x10, high(self.temp))
+    }
+
+    pub(super) fn stack_write_low(&mut self) -> Cond {
+        self.stack_word(0x12, low(self.temp))
+    }
+
+    pub(super) fn stack_address_high(&mut self) -> Cond {
+        self.stack_word(0x14, high(self.fault_addr))
+    }
+
+    pub(super) fn stack_address_low(&mut self) -> Cond {
+        self.stack_word(0x16, low(self.fault_addr))
+    }
+
+    pub(super) fn stack_read_high(&mut self) -> Cond {
+        self.stack_word(0x18, high(self.operand))
+    }
+
+    pub(super) fn stack_read_low(&mut self) -> Cond {
+        self.stack_word(0x1a, low(self.operand))
+    }
+
+    pub(super) fn stack_opcode(&mut self) -> Cond {
+        self.stack_word(0x1c, self.ird)
+    }
+
+    pub(super) fn stack_queue(&mut self) -> Cond {
+        self.stack_word(0x1e, self.irc)
+    }
+
+    pub(super) fn stack_internal_c(&mut self) -> Cond {
+        self.stack_word(0x20, 0)
+    }
+}
+
+const fn high(long: u32) -> u16 {
+    (long >> 16) as u16
+}
+
+#[allow(clippy::cast_possible_truncation)]
+const fn low(long: u32) -> u16 {
+    long as u16
 }

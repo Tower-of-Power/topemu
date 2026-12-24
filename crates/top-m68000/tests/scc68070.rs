@@ -441,6 +441,21 @@ fn a_refused_cycle_stacks_seventeen_words() {
     check_long_frame("odd", 0x3610, &words, &expected, false);
 }
 
+/// The fetch that a taken `TRAPV` discards has a kind of its own.
+#[test]
+fn a_refused_fetch_of_trapv_is_an_instruction_fetch() {
+    let mut regs = registers(0x4e76, 0x4e71);
+    regs.sr = SR | 2;
+    let mut bus = Memory {
+        refuse: Some(0x1004),
+        ..Memory::new(&[])
+    };
+    run(regs, &mut bus, &Inputs::default(), true);
+    let words = long_frame(&bus, STACK - 34);
+    assert_eq!(words[3..5], [0xf008, 0x2106]);
+    assert_eq!(words[10..12], [0, 0x1004]);
+}
+
 fn check_long_frame(name: &str, opcode: u16, words: &[u16; 17], expected: &Expected, mmu: bool) {
     let address = [(expected.address >> 16) as u16, expected.address as u16];
     assert_eq!(words[0] & 0xffe0, SR & 0xffe0, "{name}: SR");

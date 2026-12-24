@@ -16,11 +16,9 @@ use crate::state::{SUPERVISOR, Store};
 use crate::{Entry, Kind, Mode, Scalars, Size};
 
 /// Offset of the format word in both frames.
-const FORMAT_OFFSET: u32 = 6;
-const LONG_FORMAT: u16 = 0xf000;
-/// Vectors.
-const BUS_ERROR: u8 = 2;
-const ADDRESS_ERROR: u8 = 3;
+pub(super) const FORMAT_OFFSET: u32 = 6;
+pub(super) const LONG_FORMAT: u16 = 0xf000;
+/// Vector of a format error.
 const FORMAT_ERROR: u8 = 14;
 
 impl Scalars {
@@ -45,107 +43,77 @@ impl Scalars {
             // tablegen: DivuWaitIdle
             OwnAct::DivuWaitIdle => Cond::Next,
             // tablegen: EntryAddressErrorFormatFrameIr
-            OwnAct::EntryAddressErrorFormatFrameIr => {
-                self.long_frame_word(FORMAT_OFFSET, LONG_FORMAT | u16::from(self.vector) << 2)
-            }
+            OwnAct::EntryAddressErrorFormatFrameIr => self.stack_format(),
             // tablegen: EntryAddressErrorInternalAFrameIr
-            OwnAct::EntryAddressErrorInternalAFrameIr => self.long_frame_word(0x0c, 0),
+            OwnAct::EntryAddressErrorInternalAFrameIr => self.stack_internal_a(),
             // tablegen: EntryAddressErrorInternalBFrameIr
-            OwnAct::EntryAddressErrorInternalBFrameIr => self.long_frame_word(0x0e, 0),
+            OwnAct::EntryAddressErrorInternalBFrameIr => self.stack_internal_b(),
             // tablegen: EntryAddressErrorInternalCFrameIr
-            OwnAct::EntryAddressErrorInternalCFrameIr => self.long_frame_word(0x20, 0),
+            OwnAct::EntryAddressErrorInternalCFrameIr => self.stack_internal_c(),
             // tablegen: EntryAddressErrorLatchIdle
-            OwnAct::EntryAddressErrorLatchIdle => self.open_long_frame(ADDRESS_ERROR),
+            OwnAct::EntryAddressErrorLatchIdle => self.enter_address_error(),
             // tablegen: EntryAddressErrorLongFrameAddrHigh
-            OwnAct::EntryAddressErrorLongFrameAddrHigh => {
-                self.long_frame_word(0x14, (self.fault_addr >> 16) as u16)
-            }
+            OwnAct::EntryAddressErrorLongFrameAddrHigh => self.stack_address_high(),
             // tablegen: EntryAddressErrorLongFrameAddrLow
-            OwnAct::EntryAddressErrorLongFrameAddrLow => {
-                self.long_frame_word(0x16, self.fault_addr as u16)
-            }
+            OwnAct::EntryAddressErrorLongFrameAddrLow => self.stack_address_low(),
             // tablegen: EntryAddressErrorLongFramePcHigh
-            OwnAct::EntryAddressErrorLongFramePcHigh => {
-                self.long_frame_word(0x02, (self.frame_pc >> 16) as u16)
-            }
+            OwnAct::EntryAddressErrorLongFramePcHigh => self.stack_pc_high(),
             // tablegen: EntryAddressErrorLongFramePcLow
-            OwnAct::EntryAddressErrorLongFramePcLow => {
-                self.long_frame_word(0x04, self.frame_pc as u16)
-            }
+            OwnAct::EntryAddressErrorLongFramePcLow => self.stack_pc_low(),
             // tablegen: EntryAddressErrorLongFrameSr
-            OwnAct::EntryAddressErrorLongFrameSr => self.long_frame_word(0x00, self.frame_sr),
+            OwnAct::EntryAddressErrorLongFrameSr => self.stack_sr(),
             // tablegen: EntryAddressErrorLongFrameSsw
-            OwnAct::EntryAddressErrorLongFrameSsw => self.special_word(),
+            OwnAct::EntryAddressErrorLongFrameSsw => self.stack_special(),
             // tablegen: EntryAddressErrorMaskFrameIr
-            OwnAct::EntryAddressErrorMaskFrameIr => self.long_frame_word(0x0a, self.fault_ir),
+            OwnAct::EntryAddressErrorMaskFrameIr => self.stack_mask(),
             // tablegen: EntryAddressErrorOpcodeFrameIr
-            OwnAct::EntryAddressErrorOpcodeFrameIr => self.long_frame_word(0x1c, self.ird),
+            OwnAct::EntryAddressErrorOpcodeFrameIr => self.stack_opcode(),
             // tablegen: EntryAddressErrorQueueFrameIr
-            OwnAct::EntryAddressErrorQueueFrameIr => self.long_frame_word(0x1e, self.irc),
+            OwnAct::EntryAddressErrorQueueFrameIr => self.stack_queue(),
             // tablegen: EntryAddressErrorReadHighFrameIr
-            OwnAct::EntryAddressErrorReadHighFrameIr => {
-                self.long_frame_word(0x18, (self.operand >> 16) as u16)
-            }
+            OwnAct::EntryAddressErrorReadHighFrameIr => self.stack_read_high(),
             // tablegen: EntryAddressErrorReadLowFrameIr
-            OwnAct::EntryAddressErrorReadLowFrameIr => {
-                self.long_frame_word(0x1a, self.operand as u16)
-            }
+            OwnAct::EntryAddressErrorReadLowFrameIr => self.stack_read_low(),
             // tablegen: EntryAddressErrorWriteHighFrameIr
-            OwnAct::EntryAddressErrorWriteHighFrameIr => {
-                self.long_frame_word(0x10, (self.temp >> 16) as u16)
-            }
+            OwnAct::EntryAddressErrorWriteHighFrameIr => self.stack_write_high(),
             // tablegen: EntryAddressErrorWriteLowFrameIr
-            OwnAct::EntryAddressErrorWriteLowFrameIr => {
-                self.long_frame_word(0x12, self.temp as u16)
-            }
+            OwnAct::EntryAddressErrorWriteLowFrameIr => self.stack_write_low(),
             // tablegen: EntryBusErrorFormatFrameIr
-            OwnAct::EntryBusErrorFormatFrameIr => {
-                self.long_frame_word(FORMAT_OFFSET, LONG_FORMAT | u16::from(self.vector) << 2)
-            }
+            OwnAct::EntryBusErrorFormatFrameIr => self.stack_format(),
             // tablegen: EntryBusErrorInternalAFrameIr
-            OwnAct::EntryBusErrorInternalAFrameIr => self.long_frame_word(0x0c, 0),
+            OwnAct::EntryBusErrorInternalAFrameIr => self.stack_internal_a(),
             // tablegen: EntryBusErrorInternalBFrameIr
-            OwnAct::EntryBusErrorInternalBFrameIr => self.long_frame_word(0x0e, 0),
+            OwnAct::EntryBusErrorInternalBFrameIr => self.stack_internal_b(),
             // tablegen: EntryBusErrorInternalCFrameIr
-            OwnAct::EntryBusErrorInternalCFrameIr => self.long_frame_word(0x20, 0),
+            OwnAct::EntryBusErrorInternalCFrameIr => self.stack_internal_c(),
             // tablegen: EntryBusErrorLatchIdle
-            OwnAct::EntryBusErrorLatchIdle => self.open_long_frame(BUS_ERROR),
+            OwnAct::EntryBusErrorLatchIdle => self.enter_bus_error(),
             // tablegen: EntryBusErrorLongFrameAddrHigh
-            OwnAct::EntryBusErrorLongFrameAddrHigh => {
-                self.long_frame_word(0x14, (self.fault_addr >> 16) as u16)
-            }
+            OwnAct::EntryBusErrorLongFrameAddrHigh => self.stack_address_high(),
             // tablegen: EntryBusErrorLongFrameAddrLow
-            OwnAct::EntryBusErrorLongFrameAddrLow => {
-                self.long_frame_word(0x16, self.fault_addr as u16)
-            }
+            OwnAct::EntryBusErrorLongFrameAddrLow => self.stack_address_low(),
             // tablegen: EntryBusErrorLongFramePcHigh
-            OwnAct::EntryBusErrorLongFramePcHigh => {
-                self.long_frame_word(0x02, (self.frame_pc >> 16) as u16)
-            }
+            OwnAct::EntryBusErrorLongFramePcHigh => self.stack_pc_high(),
             // tablegen: EntryBusErrorLongFramePcLow
-            OwnAct::EntryBusErrorLongFramePcLow => self.long_frame_word(0x04, self.frame_pc as u16),
+            OwnAct::EntryBusErrorLongFramePcLow => self.stack_pc_low(),
             // tablegen: EntryBusErrorLongFrameSr
-            OwnAct::EntryBusErrorLongFrameSr => self.long_frame_word(0x00, self.frame_sr),
+            OwnAct::EntryBusErrorLongFrameSr => self.stack_sr(),
             // tablegen: EntryBusErrorLongFrameSsw
-            OwnAct::EntryBusErrorLongFrameSsw => self.special_word(),
+            OwnAct::EntryBusErrorLongFrameSsw => self.stack_special(),
             // tablegen: EntryBusErrorMaskFrameIr
-            OwnAct::EntryBusErrorMaskFrameIr => self.long_frame_word(0x0a, self.fault_ir),
+            OwnAct::EntryBusErrorMaskFrameIr => self.stack_mask(),
             // tablegen: EntryBusErrorOpcodeFrameIr
-            OwnAct::EntryBusErrorOpcodeFrameIr => self.long_frame_word(0x1c, self.ird),
+            OwnAct::EntryBusErrorOpcodeFrameIr => self.stack_opcode(),
             // tablegen: EntryBusErrorQueueFrameIr
-            OwnAct::EntryBusErrorQueueFrameIr => self.long_frame_word(0x1e, self.irc),
+            OwnAct::EntryBusErrorQueueFrameIr => self.stack_queue(),
             // tablegen: EntryBusErrorReadHighFrameIr
-            OwnAct::EntryBusErrorReadHighFrameIr => {
-                self.long_frame_word(0x18, (self.operand >> 16) as u16)
-            }
+            OwnAct::EntryBusErrorReadHighFrameIr => self.stack_read_high(),
             // tablegen: EntryBusErrorReadLowFrameIr
-            OwnAct::EntryBusErrorReadLowFrameIr => self.long_frame_word(0x1a, self.operand as u16),
+            OwnAct::EntryBusErrorReadLowFrameIr => self.stack_read_low(),
             // tablegen: EntryBusErrorWriteHighFrameIr
-            OwnAct::EntryBusErrorWriteHighFrameIr => {
-                self.long_frame_word(0x10, (self.temp >> 16) as u16)
-            }
+            OwnAct::EntryBusErrorWriteHighFrameIr => self.stack_write_high(),
             // tablegen: EntryBusErrorWriteLowFrameIr
-            OwnAct::EntryBusErrorWriteLowFrameIr => self.long_frame_word(0x12, self.temp as u16),
+            OwnAct::EntryBusErrorWriteLowFrameIr => self.stack_write_low(),
             // tablegen: EntryChkNegativeShortFrameIr
             OwnAct::EntryChkNegativeShortFrameIr => self.format_word(),
             // tablegen: EntryChkNegativeShortFramePcLow
