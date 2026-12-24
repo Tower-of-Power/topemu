@@ -128,9 +128,18 @@
 //!     stopped, `single-source (FMT)`. Horizontal sync lasts 116 video clocks,
 //!     and lines run on from one field to the next, so every second field
 //!     starts in the middle of a line, both `single-source (Geartowns)`.
+//! 22. **DMA addresses.** Port `00A7h` holds address bits 31-24, one byte for
+//!     each channel, and reads back. The high bytes that the computers use for
+//!     devices go to the console's windows: `80h` video memory, `81h` sprite
+//!     memory, `40h` expansion, `C0h` IC card, `C2h` ROM, settings and wave
+//!     memory. Other values are ignored, which takes `FFFC0000h` to the system
+//!     ROM. The controller does not carry into this byte.
+//!     `single-source (Geartowns)`; the list is `consensus` \[3]\[4]. Channels 0
+//!     and 3 are the floppy and the CD, `official`; 1 and 2 have no device.
 //!
 //! # Known unknowns
 //!
+//! - U-4710: high byte of a DMA address.
 //! - U-4711: memory expansion.
 //! - U-4712: mirrors of the video memory views.
 //! - U-4713: ports `0487h`, `0488h`, `0494h` and `0496h`.
@@ -149,10 +158,12 @@
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`, the text window and
+//!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
+//!    `system/upd71071.cpp`, the text window and
 //!    the sync status of `video.cpp`, the
 //!    wave window of `audio.cpp`.
-//! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
+//! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
+//!    `rtl/mainboard/marty_mainboard.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -172,6 +183,7 @@
 extern crate alloc;
 
 pub mod clock;
+pub mod dma;
 pub mod firmware;
 pub mod interrupt;
 pub mod map;

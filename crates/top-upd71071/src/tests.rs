@@ -702,3 +702,32 @@ fn initialize_clears_a_nonzero_temporary_register() {
     dma.write(0, 1);
     assert_eq!(dma.read16(12), Some(0));
 }
+
+#[test]
+fn next_channel_names_the_channel_of_the_next_step() {
+    for hold in [false, true] {
+        let mut dma = DmaState::new();
+        let mut bus = Bus::default();
+        program(&mut dma, 0, 0x44, 0x1234, 1);
+        program(&mut dma, 3, 0x44, 0x5678, 1);
+        dma.write(9, u8::from(hold));
+        dma.write(15, 0);
+        assert_eq!(dma.next_channel(), None);
+        dma.set_request(0, true);
+        dma.set_request(3, true);
+        let mut served = 0;
+        for _ in 0..12 {
+            let next = dma.next_channel();
+            assert_eq!(next.is_some(), dma.bus_request());
+            match (dma.step(&mut bus), next) {
+                (Step::Transfer(unit), Some(channel)) => {
+                    assert_eq!(unit.channel, channel);
+                    served += 1;
+                }
+                (Step::Idle, None) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(served, 4);
+    }
+}

@@ -4151,6 +4151,7 @@ dependencies = [
  "top-i8253",
  "top-i8259",
  "top-state",
+ "top-upd71071",
 ]
 
 [[package]]

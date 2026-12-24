@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — A test that sends a sector to each candidate address and searches for it.
 
-**Current implementation choice** — The reference emulator's list.
+**Current implementation choice** — The reference emulator's list, with one high byte for each channel at port `00A7h` and no carry into it. The FPGA core has a single byte for all four. A value outside the list is ignored. See `crates/top-marty/src/dma.rs`.
