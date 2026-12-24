@@ -259,6 +259,8 @@ fn read_sector(machine: &mut Machine, sector: u8, cuts: bool) {
         let done = machine.board.write(address, Size::Byte, byte.into());
         assert_eq!(done, Ok(()));
     }
+    // The run bit has to go down before it starts the channel again.
+    write_channel(machine, dma::register::CONTROL, 0x8000_0000);
     write_channel(machine, dma::register::COMMAND, COMMANDS);
     write_channel(machine, dma::register::CONTROL, 0x8000_8000);
     count(machine, 2048);
