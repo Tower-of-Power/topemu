@@ -511,10 +511,9 @@ pub const fn target(offset: u32) -> Target {
 #[derive(Clone, Copy, Debug)]
 pub struct Config;
 
-const SOUND_RAM_ID: MemId = MemId {
-    path: [0; 4],
-    key: 1,
-};
+/// The instance path in the machine (ADR-0056 §3).
+pub const PATH: [u8; 4] = [6, 0, 0, 0];
+const SOUND_RAM_ID: MemId = MemId { path: PATH, key: 1 };
 
 /// The SCSP.
 pub struct Scsp {
@@ -620,9 +619,8 @@ impl Scsp {
 impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"SCSP";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SASP";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config
