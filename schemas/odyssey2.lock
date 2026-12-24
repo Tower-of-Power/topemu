@@ -8,3 +8,5 @@
 49383234 1 c2816e529b5f9bd4
 # 48 kHz mixer history on the audio path.
 4f324155 1 5e499de95d3e77f5
+# The Voice between the console and the cartridge: latches, ROM counters and held level.
+4f32564f 1 e7fde750ceee63ce

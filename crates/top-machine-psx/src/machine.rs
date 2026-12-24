@@ -207,6 +207,42 @@ impl Machine {
         self.board.reset(self.params.profile());
     }
 
+    /// Moves the reset button. The console starts again as it goes down
+    /// (crate note 16). Returns whether it did.
+    pub fn set_reset_button(&mut self, down: bool) -> bool {
+        let pressed = down && !self.board.reset_held;
+        self.board.reset_held = down;
+        if pressed {
+            self.reset();
+        }
+        pressed
+    }
+
+    /// Whether the reset button is down.
+    #[must_use]
+    pub const fn reset_button(&self) -> bool {
+        self.board.reset_held
+    }
+
+    /// The pressed buttons of the pad in connector 0 or 1, as
+    /// [`top_psx::pad::button`] bits, if there is a pad.
+    #[must_use]
+    pub fn buttons(&self, connector: usize) -> Option<u16> {
+        let pads = self.board.front.pads();
+        pads.get(connector)?.as_ref().map(DigitalPad::buttons)
+    }
+
+    /// The same console switched off and on (crate note 20).
+    pub(crate) fn switched_on(&self) -> Self {
+        let params = self.params.detached();
+        Self {
+            cpu: Cpu::new(),
+            geometry: Geometry(Gte::new()),
+            board: self.board.switched_on(*params.profile()),
+            params,
+        }
+    }
+
     /// The stereo frames since the last call, 48,000 a second.
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
         core::mem::take(&mut self.board.frames)

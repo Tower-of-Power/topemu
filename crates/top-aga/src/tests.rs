@@ -188,11 +188,11 @@ fn lisa_control_fields() {
 #[test]
 fn palette_loads_both_halves() {
     let mut palette = Palette::black();
-    palette.write(0, 1, 0x0F84);
+    palette.write(0, 0, 1, 0x0F84);
     assert_eq!(palette.rgb(1), 0x00FF_8844);
-    palette.write(LOCT, 1, 0x0123);
+    palette.write(0, LOCT, 1, 0x0123);
     assert_eq!(palette.rgb(1), 0x00F1_8243);
-    palette.write(0x2000, 0, 0x8FFF);
+    palette.write(0, 0x2000, 0, 0x8FFF);
     assert_eq!(palette.entry[32], 0x00FF_FFFF | TRANSPARENT);
     assert_eq!(palette.rgb(32), 0x00FF_FFFF);
     assert_eq!(palette.rgb(0), 0);
