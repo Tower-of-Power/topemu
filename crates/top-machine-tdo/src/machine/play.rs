@@ -228,8 +228,9 @@ impl TdoMachine {
             end = end.min(raster.max(cursor));
             // DSPP issue and CEL beats up to that deadline are independent of
             // each other. A DSPP event becomes the deadline.
+            let dspp_end = self.dspp_window_end::<X, D>(end, limit);
             let at = self
-                .run_dspp_window(end, run.policy().hooks())
+                .run_dspp_window(dspp_end, run.policy().hooks())
                 .unwrap_or(end)
                 .max(cursor);
             taken += self.run_cel_beats(run, cursor, at, debug);
