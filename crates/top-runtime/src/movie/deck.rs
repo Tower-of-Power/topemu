@@ -301,13 +301,25 @@ pub(crate) enum Deck {
     Playing(Box<Playback>),
 }
 
+/// The turn that ran last.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Turn {
+    /// The machine stands at a cut.
+    Complete,
+    /// The machine stopped inside the field that it was running.
+    Open,
+    /// Its results are not to be used (ADR-0068 section 2.3). The movie stands
+    /// at the cut before it, and the machine does not: it has at least the
+    /// input of that turn.
+    Dropped,
+}
+
 /// The movie of a driver, and where its machine stands for one.
 pub(crate) struct MovieState {
     pub(crate) deck: Deck,
     /// The machine is as it was built.
     pub(crate) fresh: bool,
-    /// The machine stopped inside the field that it was running.
-    pub(crate) turn_open: bool,
+    pub(crate) turn: Turn,
     tainted: bool,
     /// Where the movie stood at the last cut, before any input for the next
     /// turn.
@@ -327,7 +339,7 @@ impl MovieState {
         Self {
             deck: Deck::Idle,
             fresh: true,
-            turn_open: false,
+            turn: Turn::Complete,
             tainted: false,
             last_cut: None,
             origin,
@@ -407,7 +419,7 @@ impl MovieState {
     /// The machine stands at the cut `edge`, which the rewind history may now
     /// hold.
     pub(crate) fn note_cut(&mut self, edge: u64) {
-        let Some(at) = self.position().filter(|_| !self.turn_open) else {
+        let Some(at) = self.position().filter(|_| !self.turn_open()) else {
             return;
         };
         if self.track.back().is_none_or(|&(last, _)| last < edge) {
@@ -455,6 +467,11 @@ impl MovieState {
         moved
     }
 
+    /// The machine stands at no cut that the movie knows.
+    pub(crate) fn turn_open(&self) -> bool {
+        self.turn != Turn::Complete
+    }
+
     /// The turn that ran is complete.
     pub(crate) fn end_turn(&mut self) {
         if let Some(recorder) = self.recorder() {
@@ -463,13 +480,21 @@ impl MovieState {
         self.last_cut = self.position();
     }
 
-    /// The turn that ran has no results. The movie ends at the last cut, and
-    /// the machine is not there until it goes back.
+    /// The turn that ran has no results. The movie ends at the last cut.
     pub(crate) fn drop_turn(&mut self) {
         if let Some(at) = self.last_cut {
             self.move_to(at);
         }
-        self.turn_open = true;
+        self.turn = Turn::Dropped;
+    }
+
+    /// The machine runs again. After a dropped turn without going back, it is
+    /// off the timeline.
+    pub(crate) fn resume(&mut self) {
+        if self.turn == Turn::Dropped {
+            self.turn = Turn::Complete;
+            self.lost();
+        }
     }
 
     /// The machine is somewhere that the movie does not have.

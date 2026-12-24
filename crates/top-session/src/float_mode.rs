@@ -3,8 +3,9 @@
 //!
 //! A family whose renderer uses `top-hostfloat` keeps one [`FloatMode`]. It makes the machine
 //! run inside [`FloatMode::run`], before it hands anything to the sinks of the host, asks
-//! [`FloatMode::usable`] before it saves, and calls [`FloatMode::restored`] after it replaced the
-//! whole machine by a load, a rewind or a power cycle.
+//! [`FloatMode::usable`] before it saves, also before it keeps a copy to undo a load, and calls
+//! [`FloatMode::restored`] after it replaced the whole machine by a load, a rewind or a power
+//! cycle.
 
 use alloc::vec;
 use core::fmt;

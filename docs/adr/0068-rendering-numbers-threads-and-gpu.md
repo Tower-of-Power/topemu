@@ -201,7 +201,10 @@ be found, not tolerated.
     that run, and is closed there as a valid, shorter movie. Input of the failed
     run is not in it. If the player stops it before going back, it has no state
     hash at its last cut, because the machine may be damaged. Its playback then
-    ends as unchecked (ADR-0042), not as reproduced.
+    ends as unchecked (ADR-0042), not as reproduced. If the machine
+    runs on without going back, which only a refusal at entry allows, the
+    recording is marked as tainted: the machine already has the input that the
+    movie dropped.
 - **F4. Who may restore the mode.** A crate that calls foreign code on a thread
   of the core puts the mode back before it returns to Rust: `top-libretro-host`,
   the video backends and `top-platform-sdl`. `top-libretro`, whose thread belongs

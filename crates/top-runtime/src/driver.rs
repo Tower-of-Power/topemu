@@ -565,6 +565,15 @@ fn wrong_float_mode(outcome: &RunOutcome) -> bool {
     matches!(outcome, RunOutcome::Stopped(stop) if stop.wrong_float_mode())
 }
 
+/// The machine stands at the end of a field, with results that hold.
+fn field_finished(outcome: &RunOutcome) -> bool {
+    match outcome {
+        RunOutcome::FrameDone => true,
+        RunOutcome::Stopped(stop) => stop.field_finalized && !stop.wrong_float_mode(),
+        _ => false,
+    }
+}
+
 fn field_period(rate: top_host_api::Ratio) -> Duration {
     Duration::from_nanos(
         (u128::from(rate.denominator.get()) * 1_000_000_000)
@@ -1742,7 +1751,7 @@ impl Driver<'_> {
     }
 
     fn timeline_changed(&mut self, reason: Discontinuity) {
-        self.movie.turn_open = false;
+        self.movie.turn = crate::movie::Turn::Complete;
         self.resend_cheats(reason);
         self.stepping = None;
         if let Some(gdb) = &mut self.live_gdb {
@@ -1962,11 +1971,13 @@ impl Driver<'_> {
                 Some(self.clock.now().saturating_sub(start)),
             );
         }
-        self.status.digests = self.session.frame_digests();
+        self.status.digests = if wrong_float_mode(&outcome) {
+            None
+        } else {
+            self.session.frame_digests()
+        };
         let cadence = self.session.take_field_cadence();
-        let completed = matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized);
-        let av_changed = completed && self.refresh_av();
+        let av_changed = field_finished(&outcome) && self.refresh_av();
         self.debug_status();
         let rotation = self.session.video_rotation();
         if av_changed || self.status.video_rotation != rotation {
@@ -2199,14 +2210,13 @@ impl Driver<'_> {
         } else {
             outcome
         };
-        let mut finished = false;
-        if matches!(outcome, RunOutcome::FrameDone)
-            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized)
-        {
+        let damaged = wrong_float_mode(&outcome);
+        let finished = field_finished(&outcome);
+        if finished {
             self.field = self.field.wrapping_add(1);
-            finished = true;
         }
         let mut packet = match output.video {
+            _ if damaged => Delivery::None,
             VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
                 self.io.video.copy(frame),
             ))),
@@ -2221,8 +2231,7 @@ impl Driver<'_> {
         }
         // The picture above is the last use of the session borrow of this run.
         self.end_turn(finished);
-        if wrong_float_mode(&outcome) {
-            packet = Delivery::None;
+        if damaged {
             self.pcm.clear();
             self.movie.drop_turn();
         }

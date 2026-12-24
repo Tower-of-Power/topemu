@@ -33,7 +33,8 @@
 //!    other target uses the soft path, until it passes the tests of this crate itself.
 //! 6. **Floating-point mode.** If foreign code leaves the thread in another rounding mode or
 //!    flushes subnormal numbers, results are not defined. \[2] [`environment_holds`] detects it.
-//!    The session checks it before and after each run. This crate never restores the mode.
+//!    A session whose machine uses this crate must check it before and after each run
+//!    (`FloatMode` in `top-session`). This crate never restores the mode.
 //!
 //! # References
 //!
