@@ -14,8 +14,11 @@
 //!   (surface and context), [`consts`] (enumerant values) and [`limits`] (what this machine's
 //!   implementation offered).
 //! - Commands: [`set`] (those that only check and store, and the error flag), [`matrix`],
-//!   [`array`] (vertex arrays and draw checks) and [`buffer`]. [`parameter`] converts the
+//!   [`array`] (vertex arrays and draw checks), [`buffer`] and [`light`]. [`parameter`] converts the
 //!   argument types of the fixed-point and float forms.
+//! - The vertex stage: [`transform`] takes a vertex to clip coordinates, with its colours from
+//!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
+//!   into points, lines and triangles.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -55,6 +58,17 @@
 //!     contents undefined. All buffers together are limited to the machine's memory
 //!     ([`limits::BUFFER_BYTES`]), so that the result does not depend on the host.
 //! 15. New buffer names are the lowest unused ones. The specification asks only for unused.
+//! 16. Normals go through the inverse of the upper 3 × 3 of the model-view matrix, one of the
+//!     two forms §2.10.3 allows, and are rescaled by the factor of that matrix, not one per
+//!     normal. A singular matrix has no inverse; its cofactors stand in, which keep the
+//!     direction of the normal of a flattened surface.
+//! 17. The colour of a vertex and its fog factor are computed in binary64 and rounded once.
+//!     Powers and exponentials come from integer series, so they too are the same on every
+//!     host. A vector of zero length has no direction and stays zero, and 0 to the power 0
+//!     is 1.
+//! 18. The fog distance is the distance to the eye, as §3.8 defines it, and not the `|z|` it
+//!     allows as an approximation. Linear fog with equal start and end, which the
+//!     specification leaves undefined, is clear before that distance and solid from it on.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -79,15 +93,14 @@
 //!   the filter of generated mipmap levels, for which a 2 × 2 box is recommended (§3.7.7).
 //! - O9. Texture images: the internal resolution chosen for each format (§3.7.1). The
 //!   conversion to it is not open: it rounds to nearest.
-//! - O10. Fog: whether the distance is the true eye distance or `|z|` (§3.8). The other
-//!   choice of that section, per vertex or per fragment, is rule 4.
+//! - O10. Closed: rules 4 and 18.
 //! - O11. Colour: the width of the components before the framebuffer, at least the
 //!   framebuffer's own (§2.12.8).
 //! - O12. Dithering: the choice between the two neighbouring values, which may depend only on
 //!   the incoming value and the pixel's x and y (§4.1.8). Without dithering the component is
 //!   truncated, which is not open.
 //! - O13. Results the specification calls undefined: an attenuated point size with minimum
-//!   above maximum (§3.3), linear fog with equal start and end (§3.8), a texture
+//!   above maximum (§3.3), a texture
 //!   coordinate `q` of zero or less in the interpolation (§3.4.1, §3.5.1), pixels read
 //!   from outside the framebuffer (§4.3.1), and the first contents of every buffer (chapter 4).
 //!
@@ -126,17 +139,21 @@
 extern crate alloc;
 
 pub mod array;
+pub mod assembly;
 pub mod atitc;
 pub mod buffer;
 pub mod client;
 pub mod consts;
 pub mod egl;
+mod fog;
+pub mod light;
 pub mod limits;
 pub mod matrix;
 pub mod parameter;
 mod real;
 pub mod set;
 pub mod state;
+pub mod transform;
 
 #[cfg(test)]
 mod tests;

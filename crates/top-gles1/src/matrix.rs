@@ -9,9 +9,11 @@
 //! (ticket G-30).
 
 use crate::consts::{TEXTURE0, error, matrix_mode};
-use crate::limits::{MODELVIEW_STACK_DEPTH, PROJECTION_STACK_DEPTH, TEXTURE_STACK_DEPTH};
+use crate::limits::{
+    MODELVIEW_STACK_DEPTH, PROJECTION_STACK_DEPTH, TEXTURE_STACK_DEPTH, TEXTURE_UNITS,
+};
 use crate::real::{Wide, add, equal, is_positive, is_zero, mul, sin_cos_degrees};
-use crate::state::{Context, F, F_MINUS_ONE, F_ZERO, IDENTITY, Matrix};
+use crate::state::{Context, F, F_MINUS_ONE, F_ZERO, IDENTITY, Matrices, Matrix};
 
 /// `a · b`, both column-major. Each element is the sum of its four products from left to
 /// right, every step rounded to binary32 (crate header, rule 10).
@@ -20,6 +22,15 @@ pub fn product(a: &Matrix, b: &Matrix) -> Matrix {
     core::array::from_fn(|i| {
         let (column, row) = (i / 4 * 4, i % 4);
         let term = |k: usize| mul(a[row + 4 * k], b[column + k]);
+        add(add(add(term(0), term(1)), term(2)), term(3))
+    })
+}
+
+/// `m · v`, with the same order and rounding as [`product`].
+#[must_use]
+pub fn apply(m: &Matrix, v: &[F; 4]) -> [F; 4] {
+    core::array::from_fn(|row| {
+        let term = |k: usize| mul(m[row + 4 * k], v[k]);
         add(add(add(term(0), term(1)), term(2)), term(3))
     })
 }
@@ -96,6 +107,26 @@ fn ortho_matrix(planes: [F; 6]) -> Result<Matrix, u32> {
     m[13] = y.0.negated().over(y.1);
     m[14] = z.0.negated().over(z.1);
     Ok(m)
+}
+
+impl Matrices {
+    /// The top of the model-view stack, whatever the matrix mode is.
+    #[must_use]
+    pub fn current_modelview(&self) -> &Matrix {
+        &self.modelview[usize::from(self.modelview_top)]
+    }
+
+    /// The top of the projection stack.
+    #[must_use]
+    pub fn current_projection(&self) -> &Matrix {
+        &self.projection[usize::from(self.projection_top)]
+    }
+
+    /// The top of each unit's texture stack.
+    #[must_use]
+    pub fn current_texture(&self) -> [Matrix; TEXTURE_UNITS] {
+        core::array::from_fn(|unit| self.texture[unit][usize::from(self.texture_top[unit])])
+    }
 }
 
 impl Context {
