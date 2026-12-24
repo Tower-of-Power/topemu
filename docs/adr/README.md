@@ -58,7 +58,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | Number | Reserved for | Slug |
 | --- | --- | --- |
 | 0049 | Fairchild Channel F family | `channelf` |
-| 0050 | Intellivision family | `intv` |
 | 0051 | WonderSwan family | `wswan` |
 | 0055 | FM Towns Marty family | `marty` |
 | 0057 | Amiga CD32 family | `cd32` |

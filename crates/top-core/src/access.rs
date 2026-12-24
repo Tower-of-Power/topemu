@@ -2,7 +2,9 @@
 //! Construction, mutation and recovery at the machine ownership boundary.
 
 use top_bus::Observer;
-use top_state::{MemId, PageImportError, Slot, StateError, Synced};
+use top_state::{
+    Cursor, DeltaSink, MemId, PageImportError, Pending, Scratch, Slot, StateError, Synced,
+};
 use top_time::Time;
 
 use crate::{
@@ -285,6 +287,35 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
         bytes: &[u8],
     ) -> Result<bool, PageImportError> {
         self.system.machine.import_page(id, page, bytes)
+    }
+
+    /// Offer the scalars and every page changed since `cursor` was last
+    /// acknowledged, or every page for a cursor of another history.
+    ///
+    /// The cursor does not move here. Pass the returned mark to
+    /// [`top_state::ack`] once the consumer holds the whole delta. Until then
+    /// the next call offers a superset of it.
+    ///
+    /// This reads the machine and advances only the write tracking of its
+    /// blocks. The debug epoch, the admission count, the receipts and the
+    /// published cut stay as they are.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, before anything reaches the sink.
+    #[inline]
+    pub fn delta(
+        &mut self,
+        cursor: &Cursor,
+        sink: &mut impl DeltaSink<C::Machine>,
+        scratch: &mut Scratch<C::Machine>,
+    ) -> Result<Pending, StateError> {
+        self.canonical()?;
+        Ok(top_state::delta(
+            &mut self.system.machine,
+            cursor,
+            sink,
+            scratch,
+        ))
     }
 
     /// Mark execution as provisional before lending the machine to a pass.

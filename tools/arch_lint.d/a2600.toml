@@ -1,3 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 [inspect_observers]
 A2600SharedObserver = ["crates/top-session/src/debug/a2600.rs"]
+
+[single_view_sinks."crates/top-session/src/a2600/debug.rs"]
+Staged = "staging of one television picture"

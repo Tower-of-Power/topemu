@@ -135,11 +135,12 @@ struct Winners<'a, S> {
     line: Option<(u16, u64)>,
     end: u64,
 }
-impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
-    fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
-        self.sink.span(span, codes);
+impl<S> Winners<'_, S> {
+    /// Add a span to the select track. `origin` is where its line starts, if
+    /// this is the first span of the line.
+    fn add_select(&mut self, origin: u64, span: av::Span, codes: &[av::PixelCode]) {
         if self.line.is_none_or(|(line, _)| line != span.raster) {
-            self.line = Some((span.raster, span.start));
+            self.line = Some((span.raster, origin));
         }
         let origin = self.line.expect("current line").1;
         // Only MD and MARS feed this mux. Their line-local select runs
@@ -165,6 +166,26 @@ impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
                 });
             }
             start += period;
+        }
+    }
+}
+impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
+    fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
+        self.sink.span(span, codes);
+        self.add_select(span.start, span, codes);
+    }
+
+    // The select track describes the first view.
+    fn view_span(
+        &mut self,
+        view: av::ViewId,
+        origin: u64,
+        span: av::Span,
+        codes: &[av::PixelCode],
+    ) {
+        self.sink.view_span(view, origin, span, codes);
+        if view == av::ViewId::FIRST {
+            self.add_select(origin, span, codes);
         }
     }
 }
@@ -409,6 +430,16 @@ impl av::FrameSink for Relay<'_> {
     fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
         self.0.span(span, codes);
     }
+
+    fn view_span(
+        &mut self,
+        view: av::ViewId,
+        origin: u64,
+        span: av::Span,
+        codes: &[av::PixelCode],
+    ) {
+        self.0.view_span(view, origin, span, codes);
+    }
 }
 type LayerSinks<'a> = Option<(&'a mut dyn av::FrameSink, &'a mut dyn av::FrameSink)>;
 
@@ -580,6 +611,22 @@ mod tests {
     use super::*;
     use alloc::{boxed::Box, vec};
     use core::num::NonZeroU64;
+
+    #[test]
+    fn mux_and_relay_forward_views() {
+        av::assert_forwards_views(|sink, produce| {
+            let mut select = Vec::new();
+            produce(&mut Winners {
+                sink,
+                select: &mut select,
+                line: None,
+                end: 10_000,
+            });
+            // The witness opens each line 48 ticks after its origin.
+            assert_eq!(select.first().map(|run| run.start), Some(48));
+        });
+        av::assert_forwards_views(|sink, produce| produce(&mut Relay(sink)));
+    }
 
     fn black_through_program(priority: bool, mars_colour: u16) -> Vec<u16> {
         let mut writer = Vec::new();
