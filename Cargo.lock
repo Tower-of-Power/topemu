@@ -4675,8 +4675,8 @@ dependencies = [
 name = "top-pvr2"
 version = "0.1.0"
 dependencies = [
+ "top-hostfloat",
  "top-pvr2-format",
- "top-softfloat",
 ]
 
 [[package]]
