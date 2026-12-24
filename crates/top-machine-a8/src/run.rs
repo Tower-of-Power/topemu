@@ -317,6 +317,8 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
+        // The arbiter can settle GTIA and POKEY before using this select.
+        // Neither changes the published PORTB or cartridge claims.
         self.board.decode(address)
     }
 
@@ -343,8 +345,14 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn cpu_bus(&mut self, at: u64, _: Self::Select, address: u16, direction: Direction) -> u8 {
-        self.cpu_transfer(at, address, direction)
+    fn cpu_bus(
+        &mut self,
+        at: u64,
+        selected: Self::Select,
+        address: u16,
+        direction: Direction,
+    ) -> u8 {
+        self.cpu_transfer(at, selected, address, direction)
     }
 
     fn observed_cpu_bus<X: Exec>(
@@ -372,7 +380,7 @@ impl Board for Machine {
                 let detail = Detail::Write {
                     address,
                     value,
-                    register: self.chip_register(address),
+                    register: Self::chip_register(selected),
                 };
                 self.observe_event(run, at, beam, detail);
             }
@@ -385,21 +393,21 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Self::Select,
+        selected: Self::Select,
         address: u16,
         kind: Option<DmaKind>,
     ) {
-        let sample = self.read_bus(at, address);
-        self.bus.shared = sample.value;
+        let value = self.read_bus(at, selected, address);
+        self.bus.shared = value;
         if X::OBSERVED {
             let detail = Detail::Read {
                 owner: kind.map_or(Owner::Idle, dma_owner),
                 address,
-                value: sample.value,
+                value,
             };
             self.observe_event(run, at, self.antic.beam(), detail);
         }
-        if changes_pins(sample.region) {
+        if changes_pins(selected) {
             if at % SLOT_TICKS == 0 {
                 // A P/M or display-list opening strobe belongs to this edge.
                 self.publish_mapping();
