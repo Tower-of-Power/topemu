@@ -31,8 +31,9 @@
 //! machine call and belongs to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
-//! field names its step in [`crate::pending`]. `reset_step` is in use;
-//! the other fields wait for their steps.
+//! field names its step in [`crate::pending`]. `reset_step` and the
+//! exception frame fields are in use; interrupt, timing and `CAS2`
+//! fields wait for their steps.
 //!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
@@ -524,24 +525,24 @@ impl Cpu {
         }
     }
 
-    /// Opens the next `RTE` read: `SR`, `PC`, format, then the extra
-    /// words of a longer frame.
+    /// Opens the next `RTE` read at the current supervisor stack
+    /// pointer: `SR`, `PC`, format, then the extra words of a longer
+    /// frame. Each completed read postincrements `A7`.
     fn open_rte_read(&mut self) {
-        let (address, size) = match self.pending.frame_left {
-            4 => (self.registers.a[7], Size::Word),
-            3 => (self.registers.a[7].wrapping_add(2), Size::Long),
-            2 => (self.registers.a[7].wrapping_add(6), Size::Word),
-            _ => (self.registers.a[7].wrapping_add(8), Size::Long),
+        let size = match self.pending.frame_left {
+            4 | 2 => Size::Word,
+            _ => Size::Long,
         };
         self.bus.open(BusUnit::read_request(
-            address,
+            self.registers.a[7],
             size,
             crate::bus::FC_SUPERVISOR_DATA,
         ));
     }
 
-    /// Consumes one `RTE` read.
+    /// Consumes one `RTE` read and advances the stack pointer.
     fn finish_rte_read(&mut self, data: u32, size: u8) {
+        self.registers.a[7] = self.registers.a[7].wrapping_add(u32::from(size));
         match self.pending.frame_left {
             4 => {
                 self.pending.saved_sr = low_word(data);
@@ -584,19 +585,12 @@ impl Cpu {
                 }
                 self.complete_rte();
             }
-            _ => {
-                let _ = size;
-                self.complete_rte();
-            }
+            _ => self.complete_rte(),
         }
     }
 
-    /// Restores `SR` and `PC` and frees the frame.
+    /// Restores `SR` and `PC`. `A7` has already moved past the frame.
     fn complete_rte(&mut self) {
-        let words = crate::exception::Frame::from_code(u16::from(self.pending.frame))
-            .unwrap_or(crate::exception::Frame::Short)
-            .words();
-        self.registers.a[7] = self.registers.a[7].wrapping_add(words * 2);
         self.registers.set_sr(self.pending.saved_sr);
         self.registers.pc = self.pending.saved_pc;
         self.pending.exception_step = crate::pending::EXCEPTION_IDLE;

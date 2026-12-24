@@ -642,3 +642,80 @@ fn a_six_word_frame_stacks_the_instruction_address() {
     assert_eq!(memory.read_long(0x1FFC), 0x0000_1234);
     assert_eq!(cpu.registers.pc, 0x0000_0600);
 }
+
+#[test]
+fn rte_restores_an_instruction_address_frame() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1FF4, 0x2700);
+    memory.write_long(0x1FF6, 0x0000_1236);
+    memory.write_word(0x1FFA, 0x2024);
+    memory.write_long(0x1FFC, 0x0000_1234);
+    let mut cpu = Cpu::new(0x0500);
+    cpu.registers.a[7] = 0x1FF4;
+    cpu.registers.set_sr(0x2700);
+    cpu.begin_rte();
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.sr, 0x2700);
+    assert_eq!(cpu.registers.pc, 0x0000_1236);
+    assert_eq!(cpu.registers.a[7], 0x2000);
+}
+
+#[test]
+fn an_unknown_rte_format_starts_a_format_error() {
+    let mut memory = Memory::new();
+    memory.write_word(0x1FF8, 0x2700);
+    memory.write_long(0x1FFA, 0x0000_1234);
+    memory.write_word(0x1FFE, 0x3000);
+    memory.write_long(0x0038, 0x0000_0700);
+    let mut cpu = Cpu::new(0x0500);
+    cpu.registers.a[7] = 0x1FF8;
+    cpu.registers.set_sr(0x2700);
+    cpu.begin_rte();
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.a[7], 0x1FF8);
+    assert_eq!(memory.read_word(0x1FF8), 0x2700);
+    assert_eq!(memory.read_word(0x1FFE), 0x0038);
+    assert_eq!(cpu.registers.pc, 0x0000_0700);
+}
+
+#[test]
+fn a_nonzero_vbr_offsets_the_vector_read() {
+    let mut memory = Memory::new();
+    memory.write_long(0x0180, 0x0000_0500);
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.registers.vbr = 0x0100;
+    cpu.registers.set_sr(0x2700);
+    cpu.take_exception(
+        crate::exception::Vector(32),
+        crate::exception::Frame::Short,
+        0x0000_1234,
+        0,
+    );
+    serve(&mut cpu, &mut memory);
+    assert_eq!(cpu.registers.pc, 0x0000_0500);
+}
+
+#[test]
+fn a_cut_while_stacking_resumes_the_next_word() {
+    let mut cpu = Cpu::new(0x1000);
+    cpu.registers.a[7] = 0x2000;
+    cpu.registers.set_sr(0x2700);
+    cpu.take_exception(
+        crate::exception::Vector(32),
+        crate::exception::Frame::Short,
+        0x0000_1234,
+        0,
+    );
+    run_until_waiting(&mut cpu);
+    cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
+    let mut resumed = restore(&save(&cpu));
+    assert_eq!(
+        resumed.pending.exception_step,
+        crate::pending::EXCEPTION_STACK
+    );
+    assert_eq!(resumed.pending.frame_left, 3);
+    assert_eq!(resumed.registers.a[7], 0x1FFE);
+    run_until_waiting(&mut resumed);
+    assert_eq!(resumed.waiting_transfer().unwrap().driven_address(), 0x1FFC);
+}
