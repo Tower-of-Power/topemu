@@ -29,7 +29,9 @@
 //!
 //! 1. After power-on the upper RAM is off and the firmware is visible, so
 //!    the console behaves as if nothing were plugged in. \[1]
-//!    (`single-source`; the reset value of the `$7F` latch is U-4005.)
+//!    (`single-source`; the reset value of the `$7F` latch is U-4005.) The
+//!    board gives the reset signal of the expansion connector the same
+//!    effect.
 //! 2. Software is told to write only `$0F` (firmware) or `$0D` (RAM) to
 //!    `$7F`, for compatibility with the ADAM, where the other bits of that
 //!    port do other things. This module looks at bit 1 only. \[1]
