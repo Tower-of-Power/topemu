@@ -736,20 +736,26 @@ impl Cdic {
 
     /// One sector period, 1/75 second. Audio is served before the drive.
     pub fn tick(&mut self) -> Tick {
+        let request = self.next_request();
         let audio = self.tick_audio();
         let state = &mut self.state;
-        let request = read_kind(state.reading).and_then(|kind| {
-            if state.seek_periods == 0 {
-                Some(SectorRequest {
-                    kind,
-                    frame: state.frame,
-                })
-            } else {
-                state.seek_periods -= 1;
-                None
-            }
-        });
+        if request.is_none() && read_kind(state.reading).is_some() {
+            state.seek_periods -= 1;
+        }
         Tick { audio, request }
+    }
+
+    /// The sector that the next [`Self::tick`] asks for, so that the machine
+    /// can have it ready before anything changes.
+    #[must_use]
+    pub fn next_request(&self) -> Option<SectorRequest> {
+        let state = &self.state;
+        read_kind(state.reading)
+            .filter(|_| state.seek_periods == 0)
+            .map(|kind| SectorRequest {
+                kind,
+                frame: state.frame,
+            })
     }
 
     /// Quirks 9 and 10.

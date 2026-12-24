@@ -394,6 +394,7 @@ fn large_sparse_chd_stays_in_hunk_cache_bound_and_evicts() {
         digest: [1; 32],
         evidence_digest: [1; 32],
         data_track: DataTrackHashes::default(),
+        sidecar: None,
     };
     for unit in (0..units).step_by(4) {
         let bytes = source.hunk(unit + 150, unit).unwrap();

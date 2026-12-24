@@ -26,9 +26,9 @@
 //!    high-density area. The map holds any ordered areas; addresses between
 //!    them have no density.
 //!
-//! [`DensityMap`] is not attached to `CdMedia`: that type and
-//! [`CdLayout`](crate::CdLayout) refuse a lead-out at or past frame 450,000,
-//! below the end of a GD-ROM. The change belongs with its first user.
+//! [`DensityMap`] attaches to [`CdLayout`](crate::CdLayout). A layout
+//! without one still refuses a lead-out at or past frame 450,000. A layout
+//! that declares a high-density area may reach the bound named on that type.
 //!
 //! ## References
 //!

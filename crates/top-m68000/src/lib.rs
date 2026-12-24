@@ -85,12 +85,11 @@
 //! | Profile | Processor | Status |
 //! |---|---|---|
 //! | [`Mc68000`] | MC68000, MC68HC000 | complete |
-//! | [`Scc68070`] | Philips SCC68070, processor half | runs as an MC68000: the differences are not in yet |
+//! | [`Scc68070`] | Philips SCC68070, processor half | in progress; its module header lists the differences that are in |
 //!
 //! `Cpu<Scc68070>` (`scc68070/`) has generated tables, lock sections and a
-//! saved chunk (`SC70`) of its own, and shares the engine and the bodies of the
-//! actions. Its design and its differences are in
-//! `docs/research/cdi/m68000-68070-profile.md`.
+//! saved chunk (`SC70`) of its own, and shares the engine and the bodies of most
+//! actions. Its design is in `docs/research/cdi/m68000-68070-profile.md`.
 //!
 //! # Register / port map
 //!

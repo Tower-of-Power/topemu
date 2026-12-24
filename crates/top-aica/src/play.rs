@@ -202,6 +202,11 @@ impl Playback {
 
     /// The output for one output sample; then moves on by the pitch.
     pub fn step(&mut self, regs: &SlotRegs, memory: &[u8]) -> i16 {
+        self.step_bent(regs, memory, 0)
+    }
+
+    /// As [`Self::step`], with the pitch raised by `bend` parts of 1024.
+    pub fn step_bent(&mut self, regs: &SlotRegs, memory: &[u8], bend: i32) -> i16 {
         if !self.active {
             return 0;
         }
@@ -209,7 +214,10 @@ impl Playback {
         let mix = self.fraction >> (FRACTION_BITS - MIX_BITS);
         let mix = i32::try_from(mix).unwrap_or_default();
         let output = from + (((i32::from(self.next) - from) * mix) >> MIX_BITS);
-        self.fraction += pitch(regs);
+        let scale = u64::from(1024_u32.saturating_add_signed(bend));
+        let move_by = (u64::from(pitch(regs)) * scale) >> 10;
+        // Below 2^28: the bend is at most an eighth.
+        self.fraction += u32::try_from(move_by).unwrap_or(ONE);
         while self.fraction >= ONE && self.active {
             self.fraction -= ONE;
             self.advance(regs, memory);

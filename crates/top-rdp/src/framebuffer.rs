@@ -50,13 +50,30 @@ pub trait Dram: TextureSource {
 }
 
 /// The buffer between pixels and memory (rule 5).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WriteBuffer {
     /// Hidden bits of the last eight halfwords, by address.
     hidden: [u8; 8],
     /// An even byte waits here for its pair: address, plus one.
     waiting: u32,
     value: u8,
+}
+
+impl Default for WriteBuffer {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl WriteBuffer {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            hidden: [0; 8],
+            waiting: 0,
+            value: 0,
+        }
+    }
 }
 
 /// Halfword hidden bits that repeat one bit.
