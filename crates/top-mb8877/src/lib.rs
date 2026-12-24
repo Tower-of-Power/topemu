@@ -333,9 +333,8 @@ pod_struct!(Mb8877 {
     12 => status_layout: StatusLayout,
     13 => result: u8,
     14 => force: u8,
-    // Field 15 held the latched seek target.
-    16 => restore_steps: u8,
-    17 => verify_indices: u8,
+    15 => restore_steps: u8,
+    16 => verify_indices: u8,
 });
 
 impl Default for Mb8877 {
