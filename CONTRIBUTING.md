@@ -38,15 +38,24 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
-## Registering family and chip crates
+## Registering family, chip and library crates
 
 At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
-with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+with `layer = "family"`, `layer = "chip"` or `layer = "library"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
-foundation crates, chip crates, `top-audio` and `top-laseractive`, and never
+foundation crates, libraries, chip crates and `top-audio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
 another family in `deps`. Use the optional `foundation` list if the family needs fewer
-than the default four foundation crates. Chips may name only foundation crates.
+than the default four foundation crates. Chips and libraries may name only
+foundation crates and libraries.
+
+A library is shared, pure code below the chips: data formats, parsers,
+decoders, arithmetic. It owns no clock or time domain, implements no bus,
+takes no observer or tap, and names no chip, family or machine. It may define
+plain state types that a chip embeds in its own saved state. A chip that uses
+one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
+even one it physically contains: the family composes the two, or the shared
+part moves into a library.
 
 A family crate may also carry `contains = ["top-<family>"]`, which allows an
 edge to another family crate. It states physical containment: the console has
@@ -56,7 +65,7 @@ Adding an entry needs the architecture guardian's agreement in the pull request.
 
 CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
 evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
-a chip-layer crate. Family and machine crates name it directly; `top-core`
+a library crate. Chip, family and machine crates name it directly; `top-core`
 re-exports the same types.
 
 ## Machine assemblies and consumer imports
@@ -64,7 +73,7 @@ re-exports the same types.
 A `top-machine-<family>` crate declares `layer = "machine"` under
 `[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
 and any hardware dependencies beyond the default foundation. Machines may
-name chip and family crates, `top-audio` and `top-laseractive`.
+name library, chip and family crates, and `top-audio`.
 
 Every crate above the machine layer (session, runtime, UI, app, content,
 front-ends and tools) depends on the assembly facade `top-systems`, never on
