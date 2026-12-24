@@ -40,7 +40,7 @@ impl Odyssey2Start {
         rt::model_name(self.0.model())
     }
 
-    /// The console ROMs are identified by content, so a log names them the
+    /// The ROMs are identified by content, so a log names them the
     /// same way.
     pub(super) fn diagnostic_firmware(&self) -> Vec<crate::diagnostic_log::Firmware> {
         let mut slots = vec![
@@ -257,6 +257,12 @@ mod tests {
         assert_eq!(shown(&config, None), 2);
         assert_eq!(shown(&config, Some(System::Odyssey2)), 2);
         assert_eq!(shown(&config, Some(System::Lynx)), 0);
+
+        config.game_options.clear();
+        config
+            .options
+            .insert(ODYSSEY2_VOICE_KEY.into(), "on".into());
+        assert_eq!(shown(&config, None), 2);
     }
 
     #[test]

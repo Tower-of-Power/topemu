@@ -29,8 +29,7 @@ use top_session::{
 
 /// Which console runs the cartridges.
 pub const ODYSSEY2_MODEL_KEY: &str = "odyssey2.model";
-/// Whether The Voice is plugged in: `off` or `on`. It is a part the console is
-/// switched on with.
+/// Whether The Voice is plugged in at power-on: `off` or `on`.
 pub const ODYSSEY2_VOICE_KEY: &str = "odyssey2.voice";
 
 const MODELS: [(Model, &str, &str); 4] = [
@@ -342,6 +341,27 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_rom_of_the_voice_is_named_by_its_own_slot() {
+        for (rom, slot, len) in [
+            (Odyssey2Rom::VoiceInternal, Slot::VoiceInternal, 2_048),
+            (Odyssey2Rom::VoiceSpeech, Slot::VoiceSpeech, 16_384),
+        ] {
+            let sha1 = firmware::sha1(slot).unwrap();
+            let refusal = Odyssey2RomError {
+                rom,
+                sha1,
+                len,
+                found: None,
+            };
+            assert!(refusal.to_string().starts_with("The Voice needs"));
+            let error = firmware_error(Slot::Odyssey2Firmware, &refusal);
+            assert_eq!((error.slot, &error.problem), (slot, &RomProblem::Missing));
+            let text = error.to_string();
+            assert!(text.contains(&format!("{len} bytes")) && text.contains(sha1));
+        }
+    }
+
+    #[test]
     fn a_wrong_image_is_named_by_content_and_not_by_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my-rom.img");
@@ -359,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn an_option_value_names_a_model() {
+    fn the_options_name_the_models_and_the_voice() {
         assert_eq!(model(None), Model::Odyssey2);
         assert_eq!(model(Some("newer")), Model::Odyssey2);
         let (_, rows) = odyssey2_option_schema();
