@@ -3696,6 +3696,7 @@ dependencies = [
 name = "top-gdrom"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-state",
 ]
 
