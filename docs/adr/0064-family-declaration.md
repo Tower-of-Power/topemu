@@ -724,6 +724,14 @@ entry is open at that time.
 | **7. Code** | The two directories of §2.5; `Launch::Family`; sessions are built in `top-runtime` from ADR-0066's content; Game.com and Odyssey² move. `top-run` and the sweep run every declared family. The test-family and merge checks of §10. Needs step 1 of ADR-0066 | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs`, `game_switch.rs`, both tools | Dispatch rows, the settings-page fields, the tests of a game's key by its prefix | The launch tests of both families move unedited; both tools give the same results for the older families | Moves two files |
 | **9. Discs** | `FamilyDecl::disc`; `Own(Family)` in `DiscFamily`, `ListedDisc`, `DiscKind` and `ConsoleBoot`; probes collected from `disc/family/`. No older disc system moves (§6.3) | `disc/family.rs`, `library.rs`, `launch.rs`, `settings_key.rs`, `layout.rs`, `loading.rs`, `library_view.rs`, `game_switch.rs`, `game_list.rs`, `shell.rs`, `status.rs` | Nothing of the older systems. A declared family writes 42 places less | §6.3 | A disc family: 42 places become one field and, if it needs one, a probe |
 
+Note of 2026-12-24 on step 5: its `ports` part comes with step 4a of ADR-0065.
+That is the trait `FamilyRuntime` with its first method, in
+`crates/top-runtime/src/family.rs`, and `PortDecl`: a path, a label and its
+devices, each with an id, a label, and optional references to its
+`DeviceControls` and its `DeviceKeys`. `check_ports` there is the comparison with
+the session of §2.3. What remains of step 5 is `Layout::Declared` and the
+generated parts. No older family moves.
+
 There is no step 8. It was the keyboards, which are #3341 now (§2.7).
 
 Step 1 is useful alone: it ends the silent merge. Steps 4, 5 and 6 are

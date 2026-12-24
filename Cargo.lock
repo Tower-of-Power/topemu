@@ -4428,6 +4428,7 @@ dependencies = [
 name = "top-n64"
 version = "0.1.0"
 dependencies = [
+ "top-joybus",
  "top-rdp",
  "top-rsp",
  "top-state",
