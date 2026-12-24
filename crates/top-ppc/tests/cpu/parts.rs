@@ -76,7 +76,7 @@ fn check(mut m: Machine) -> (Step, usize, Machine) {
         copy.ram.0 = memory;
         assert_eq!(copy.cpu.run_instruction(&mut copy.ram), last);
         assert_eq!(copy.cpu, m.cpu);
-        assert!(copy.ram.0 == m.ram.0);
+        assert_eq!(copy.ram.0, m.ram.0);
     }
     (last, parts, m)
 }
@@ -148,7 +148,7 @@ fn a_later_part_can_raise_the_exception() {
     let old = before.ram.0.clone();
     let (step, parts, m) = check(before);
     assert_eq!((step, parts), (miss(true), 2));
-    assert!(m.ram.0 == old);
+    assert_eq!(m.ram.0, old);
 }
 
 #[test]
