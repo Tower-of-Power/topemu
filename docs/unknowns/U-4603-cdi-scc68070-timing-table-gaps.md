@@ -28,7 +28,14 @@ incomplete).
 
 ## Current behaviour
 
-`timing::DIVS_MAX` holds the maximum. The other two are not encoded.
+`timing::DIVS_MAX` holds the maximum. The processor profile (`crates/top-m68000/src/scc68070/`)
+takes every time from `docs/specs/cdi/scc68070-clocks.tsv`, as printed:
+
+- `DIVS` always takes the maximum, and `MOVE.W -(An),-(An)` takes 22.
+- A bus error takes the 158 clocks of an address error.
+- `NBCD` to memory is printed as `14 (1/1)*`: subtract a read cycle, with no mark to add the
+  operand time. That gives `NBCD (An)` 10 clocks for three bus cycles. The profile takes 14 plus
+  the operand time, like `NEG`, `BCHG` and every other entry that reads and writes its operand.
 
 ## How to resolve
 

@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
+pub mod save_media;
 pub mod save_names;
 mod session;
 pub use session::Inspected;
@@ -308,6 +309,8 @@ pub enum Event {
     Effect(Effect),
     Levels(Vec<Level>),
     SaveFailed(io::Error),
+    /// A declared save medium no longer goes to its file (ADR-0070 §2.5, §2.7).
+    SaveDetached(top_session::save_set::SaveNotice),
     /// The console powered itself off, or its close ran out of time. Its last
     /// confirmed images are durable and the host can end the game.
     ConsoleOff(ConsoleOff),

@@ -260,6 +260,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Intellivision
                     | System::Odyssey
                     | System::VirtualBoy
+                    | System::Channelf
                     | System::All => false,
                 }
             })

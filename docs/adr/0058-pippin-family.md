@@ -218,7 +218,8 @@ socket by the test. It needs no ROM of the console.
   memory module
 - the processor with its MMU, time base and decrementer
 - the host bridge, with the expansion bus empty but for the I/O controller
-- interrupts and DMA channels
+- interrupts and DMA channels. *2026-12-24:* the video controller drives input
+  `0x1C`, as the firmware of two consoles says (U-5023)
 - the video controller with its clock generator, in progressive modes
 - one Exact profile
 - power on, reset, run, stop, save and restore

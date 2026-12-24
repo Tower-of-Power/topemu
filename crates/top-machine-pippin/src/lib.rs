@@ -171,10 +171,12 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is assumed.
+//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is that
+//!   of one console.
 //! - U-5015: clocks of a multiply. U-5020: clock tree.
 //! - U-5022: memory of the models other than the Atmark, which are refused.
-//! - U-5023: interrupt of the video controller; none is raised.
+//! - U-5023: which bit of the video controller is the vertical blank, and
+//!   how it is cleared.
 //! - U-5024: what the DMA part does beyond the reference.
 //! - U-5028, U-5031: details of the VIA and of the Cuda.
 //! - U-5030: details of the serial chip. U-5032: what the board has around it.
@@ -239,4 +241,4 @@ pub const MACHINE_TAG: [u8; 4] = *b"PIPN";
 /// First behaviour profile of the console (ADR-0058 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 /// Lower half of the processor version register (U-5001).
-pub const PROCESSOR_REVISION: u16 = 1;
+pub const PROCESSOR_REVISION: u16 = 0x0302;

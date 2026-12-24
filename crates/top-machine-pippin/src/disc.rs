@@ -41,11 +41,19 @@ const _: () = assert!(
 /// Matsushita CR-504-L, sold by Apple as the drive of the `AppleCD 600i`
 /// (U-5056).
 static PROFILE: Profile = Profile {
-    pages: &[Page {
-        code: 0x30,
-        default: b"APPLE COMPUTER, INC   ",
-        changeable: &[0; 22],
-    }],
+    pages: &[
+        // Status at once, each channel on its output at full volume.
+        Page {
+            code: 0x0E,
+            default: &[4, 0, 0, 0, 0, 0, 1, 0xFF, 2, 0xFF, 0, 0, 0, 0],
+            changeable: &[6, 0, 0, 0, 0, 0, 3, 0xFF, 3, 0xFF, 0, 0, 0, 0],
+        },
+        Page {
+            code: 0x30,
+            default: b"APPLE COMPUTER, INC   ",
+            changeable: &[0; 22],
+        },
+    ],
     no_medium: [2, 0xB0, 0],
     ..standard(b"\x05\x80\x02\x02\x1F\0\0\0MATSHITACD-ROM CR-504-L 4.0i", 4)
 };

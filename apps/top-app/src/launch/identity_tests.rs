@@ -237,7 +237,7 @@ fn xegs_cartridge() -> Vec<u8> {
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, Vec<u8>, Files, &str); 6] = [
+    let rows: [(&str, Vec<u8>, Files, &str); 7] = [
         (
             "xegs.car",
             xegs_cartridge(),
@@ -255,6 +255,12 @@ fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
             vec![0; 0x2000],
             intv::save_files,
             "intv-@.slot1.state",
+        ),
+        (
+            "six.chf",
+            vec![0; 0x800],
+            channelf::save_files,
+            "channelf-@.slot1.state",
         ),
         (
             "four.a78",

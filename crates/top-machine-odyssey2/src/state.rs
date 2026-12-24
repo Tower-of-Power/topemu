@@ -12,8 +12,9 @@ use top_odyssey2::{
     controls::{ExternalRam, Joysticks, Keyboard},
     profile::Model,
 };
+use top_sp0256::Sp0256;
 use top_state::{
-    MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
+    Get, MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
     file::{
         self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
     },
@@ -21,10 +22,11 @@ use top_state::{
 use top_time::{Odyssey2Timebase, Time};
 
 use crate::{
-    BEHAVIOUR_EPOCH, Cartridge, CharacterRom, Firmware, Machine,
+    BEHAVIOUR_EPOCH, Cartridge, CartridgePort, CharacterRom, Firmware, Machine,
     machine::{timebase, video_model},
-    output::{SOUND_REVISION, sound_valid},
+    output::{SOUND_REVISION, sound_valid, volume},
     run::valid_cut,
+    voice::{ModuleScalars, VoiceScalars, sample_due},
 };
 
 const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
@@ -33,17 +35,40 @@ const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 const SLOT_PATH: [u8; 4] = [3, 0, 0, 0];
 const CONTROLS_PATH: [u8; 4] = [4, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [5, 0, 0, 0];
+/// The Voice in the slot, its speech processor and the cartridge in it.
+const VOICE_PATH: [u8; 4] = [3, 1, 0, 0];
+const SPEECH_PATH: [u8; 4] = [3, 1, 1, 0];
+const VOICE_SLOT_PATH: [u8; 4] = [3, 1, 2, 0];
+
+const VOICE_SCHEMA: Schema<ModuleScalars> = Schema {
+    tag: *b"O2VO",
+    version: 1,
+    previous: None,
+};
+const SPEECH_SCHEMA: Schema<Sp0256> = Schema {
+    tag: Sp0256::CHUNK,
+    version: Sp0256::VERSION,
+    previous: None,
+};
 
 const BOARD_CHUNK: [u8; 4] = *b"O2BD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Odyssey2/Videopac 8048 + 8244/8245; 128 byte external RAM, 48 key keyboard, two joysticks, cartridge slot";
+/// Joins the identity only with the module, whose absence is the older one.
+const VOICE_WIRING: &[u8] =
+    b"The Voice; SP0256 at 3.12 MHz, 312 clocks per sample, output step 64, revision 1";
 
 /// Both RAMs start at zero (note 5), whatever the host's fill choice.
 const POWER: PowerOn = PowerOn {
     seed: 0,
     profile: FillProfile::Zeros,
 };
+
+/// How many of [`Parameters::media`] identify the launch.
+const fn media_count(voice: bool) -> usize {
+    if voice { 5 } else { 3 }
+}
 
 /// Launch inputs a state must agree with.
 #[derive(Clone)]
@@ -52,8 +77,10 @@ pub struct Parameters {
     /// Board in the slot, if a cartridge is inserted.
     board: Option<Board>,
     /// Digest and length of the firmware, the character ROM and the
-    /// cartridge. An empty slot has length zero.
-    media: [([u8; 32], u64); 3],
+    /// cartridge, then of the two ROMs of The Voice. Without a cartridge its
+    /// length is zero; without the module its ROMs are not in the identity.
+    media: [([u8; 32], u64); 5],
+    voice: bool,
     geometry: [u8; 2],
     tables: u64,
     fingerprint: [u8; 16],
@@ -64,13 +91,17 @@ impl Parameters {
         model: Model,
         firmware: &Firmware,
         characters: &CharacterRom,
-        cartridge: Option<&Cartridge>,
+        port: &CartridgePort,
     ) -> Self {
+        let cartridge = port.cartridge.as_ref();
+        let voice = port.voice.as_ref();
         let medium = |bytes: &[u8]| (Sha256::digest(bytes).into(), bytes.len() as u64);
         let media = [
             medium(firmware),
             medium(&characters.0),
             cartridge.map_or(([0; 32], 0), |cartridge| medium(cartridge.dump())),
+            voice.map_or(([0; 32], 0), |voice| medium(&voice.internal[..])),
+            voice.map_or(([0; 32], 0), |voice| medium(&voice.rom[..])),
         ];
         let board = cartridge.map(Cartridge::board);
         let geometry = [
@@ -101,9 +132,13 @@ impl Parameters {
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         hash.update(SOUND_REVISION.to_be_bytes());
-        for (digest, len) in &media {
+        let voice = voice.is_some();
+        for (digest, len) in &media[..media_count(voice)] {
             hash.update(digest);
             hash.update(len.to_be_bytes());
+        }
+        if voice {
+            hash.update(VOICE_WIRING);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
@@ -111,6 +146,7 @@ impl Parameters {
             model,
             board,
             media,
+            voice,
             geometry,
             tables,
             fingerprint,
@@ -123,29 +159,38 @@ impl Parameters {
 
     /// Pass the launch identity to the state file codec.
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let tables = self.tables.to_be_bytes();
+        let sound = SOUND_REVISION.to_be_bytes();
+        let fields = [
+            IdentityField {
+                name: "composition",
+                bytes: WIRING,
+            },
+            IdentityField {
+                name: "geometry",
+                bytes: &self.geometry,
+            },
+            IdentityField {
+                name: "Exact table",
+                bytes: &tables,
+            },
+            IdentityField {
+                name: "sound projection",
+                bytes: &sound,
+            },
+            IdentityField {
+                name: "slot module",
+                bytes: VOICE_WIRING,
+            },
+        ];
+        let fields = &fields[..fields.len() - usize::from(!self.voice)];
+        let manifest = self.media.map(|(hash, len)| Medium { hash, len });
         f(&Identity {
             major: 0,
             release: u32::from(BEHAVIOUR_EPOCH),
             power: POWER,
-            fields: &[
-                IdentityField {
-                    name: "composition",
-                    bytes: WIRING,
-                },
-                IdentityField {
-                    name: "geometry",
-                    bytes: &self.geometry,
-                },
-                IdentityField {
-                    name: "Exact table",
-                    bytes: &self.tables.to_be_bytes(),
-                },
-                IdentityField {
-                    name: "sound projection",
-                    bytes: &SOUND_REVISION.to_be_bytes(),
-                },
-            ],
-            manifest: &self.media.map(|(hash, len)| Medium { hash, len }),
+            fields,
+            manifest: &manifest[..media_count(self.voice)],
         })
     }
 }
@@ -190,10 +235,15 @@ pub struct Scalars {
     /// The sound path: held level, open frame and its partial area.
     #[id(6)]
     audio: TiaMixer,
+    /// Present exactly when the module is.
+    #[id(7)]
+    voice: Option<VoiceScalars>,
 }
 
+/// Visits every instance in path order. The slot has another path behind The
+/// Voice, whose own instances come right before it.
 macro_rules! instances {
-    ($visit:ident) => {
+    ($visit:ident, $slot:expr, $voice:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(
             cpu,
@@ -209,10 +259,30 @@ macro_rules! instances {
             I8244::CHUNK,
             I8244::VERSION
         );
-        $visit!(slot, SlotScalars, SLOT_PATH, *b"O2SL", 1_u16);
+        $voice
+        $visit!(slot, SlotScalars, $slot, *b"O2SL", 1_u16);
         $visit!(controls, ControlScalars, CONTROLS_PATH, *b"O2CN", 1_u16);
         $visit!(audio, TiaMixer, AUDIO_PATH, *b"O2AU", 1_u16);
     };
+}
+
+/// Every field of [`Scalars`] except the optional module.
+macro_rules! always_present {
+    ($action:ident, $s:ident, $io:ident) => {
+        always_present!(@$action $s $io board cpu video slot controls audio)
+    };
+    (@put $s:ident $io:ident $($field:ident)*) => { $($s.$field.put($io);)* };
+    (@get $s:ident $io:ident $($field:ident)*) => { $($s.$field.get($io)?;)* };
+}
+
+impl Scalars {
+    const fn slot_path(&self) -> [u8; 4] {
+        if self.voice.is_some() {
+            VOICE_SLOT_PATH
+        } else {
+            SLOT_PATH
+        }
+    }
 }
 
 impl Machine {
@@ -247,8 +317,36 @@ impl Machine {
                 joysticks: console.joysticks,
             },
             audio: console.mixer,
+            voice: match &console.voice {
+                Some(voice) => Some(voice.scalars),
+                None => None,
+            },
         }
     }
+}
+
+/// Describes every instance in path order, with or without The Voice.
+fn describe<W: Put>(w: &mut W, voice: bool) {
+    fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
+        w.put(&path);
+        w.put(&tag);
+        version.put(w);
+        T::describe(w);
+    }
+    macro_rules! describe {
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            instance::<$ty, W>(w, $path, $tag, $version);
+        };
+    }
+    let slot = if voice { VOICE_SLOT_PATH } else { SLOT_PATH };
+    instances!(describe, slot, {
+        if voice {
+            let Schema { tag, version, .. } = VOICE_SCHEMA;
+            instance::<ModuleScalars, W>(w, VOICE_PATH, tag, version);
+            let Schema { tag, version, .. } = SPEECH_SCHEMA;
+            instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+        }
+    });
 }
 
 impl Stateful for Machine {
@@ -285,13 +383,22 @@ impl Stateful for Machine {
         console.vblank = signals.vblank;
         console.sound = signals.sound;
         console.mixer = s.audio;
+        if let (Some(voice), Some(scalars)) = (&mut console.voice, &s.voice) {
+            voice.scalars = *scalars;
+            console.next_sample = sample_due(timebase(self.params.model), s.board.cycle);
+        }
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         Mcs48::validate(&s.cpu, &top_mcs48::Model::I8048)?;
         I8244::validate(&s.video, &video_model(params.model))?;
-        let latched = matches!(params.board, Some(Board::Latched));
-        if (!latched && s.slot.bank_latch != 0)
+        if let Some(voice) = &s.voice {
+            voice.validate()?;
+        }
+        // The Voice does not pass the write to the latch on.
+        let latched = matches!(params.board, Some(Board::Latched)) && !params.voice;
+        if s.voice.is_some() != params.voice
+            || (!latched && s.slot.bank_latch != 0)
             || !s.controls.keyboard.is_valid()
             || !s.controls.joysticks.is_valid()
         {
@@ -304,6 +411,7 @@ impl Stateful for Machine {
         Self::validate(s, params)?;
         let grid = params.timebase();
         let model = video_model(params.model);
+        let output = volume(s.video.sound_level(), s.voice.as_ref());
         // The beam starts at half dot 0 of line 0 and never stops.
         let line = u64::from(model.half_dots());
         let beam = (cut.edge / grid.half_dot()) % (line * u64::from(model.lines()));
@@ -311,7 +419,7 @@ impl Stateful for Machine {
             || cut.edge % grid.machine_cycle() != 0
             || s.board.cycle != cut.edge
             || beam != u64::from(s.video.line) * line + u64::from(s.video.half_dot)
-            || !sound_valid(&s.audio, grid, cut.edge, s.video.sound_level())
+            || !sound_valid(&s.audio, grid, cut.edge, output)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -323,21 +431,38 @@ impl Stateful for Machine {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
 
     fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
-        }
-        instances!(describe);
+        describe(w, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        Self::describe_instances(w);
+        describe(w, self.params.voice);
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let fitted = if self.params.voice {
+            VoiceScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + fitted
+    }
+
+    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
+        always_present!(put, s, w);
+        if let Some(voice) = &s.voice {
+            voice.put(w);
+        }
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        always_present!(get, s, r);
+        s.voice = self.console.voice.as_ref().map(|voice| voice.scalars);
+        if let Some(voice) = &mut s.voice {
+            voice.get(r)?;
+        }
+        Ok(())
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -346,7 +471,14 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash);
+        instances!(hash, s.slot_path(), {
+            if let Some(voice) = &s.voice {
+                let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
+                f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
+                let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
+                f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+            }
+        });
     }
 }
 
@@ -365,7 +497,12 @@ impl FileMachine for Machine {
                 )?;
             };
         }
-        instances!(visit);
+        instances!(visit, s.slot_path(), {
+            if let Some(voice) = &mut s.voice {
+                visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
+                visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+            }
+        });
         Ok(())
     }
 }

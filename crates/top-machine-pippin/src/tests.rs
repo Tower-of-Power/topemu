@@ -138,6 +138,13 @@ impl Program {
         self.store_le(IO_BASE + 0x8800, 0x8000_8000)
     }
 
+    /// Takes `length` bytes at an address of the ROM from another image.
+    pub fn with(mut self, other: &Self, address: u32, length: usize) -> Self {
+        let at = (address - ROM_BASE) as usize;
+        self.rom[at..at + length].copy_from_slice(&other.rom[at..at + length]);
+        self
+    }
+
     pub fn image(&self) -> Box<[u8]> {
         self.rom.clone().into()
     }

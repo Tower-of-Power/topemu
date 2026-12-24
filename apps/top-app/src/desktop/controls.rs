@@ -294,12 +294,13 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
-        // Borrowed: the last three declare their ports, so their pages and
+        // Borrowed: all but the first declare their ports, so their pages and
         // bindings do not come from a layout.
         top_content::Family::Gamecom
         | top_content::Family::Intellivision
         | top_content::Family::Odyssey
-        | top_content::Family::VirtualBoy => Layout::Gamecom,
+        | top_content::Family::VirtualBoy
+        | top_content::Family::Channelf => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem

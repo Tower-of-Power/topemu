@@ -22,13 +22,15 @@
 //! not in the timing specification; C-21 will replace it. Transfer length
 //! is [`crate::bus::TRANSFER_CLOCKS`].
 //!
-//! Interrupt level and the acknowledge cycle are C-18. Reset and the
-//! reset vector reads are C-16. Bus error is a separate machine call and
-//! belongs to C-17; this form has no such input.
+//! Interrupt level and the acknowledge cycle are C-18. [`Cpu::begin_reset`]
+//! starts the reset exception: the registers take the reset values, then
+//! the two long words at addresses 0 and 4 become the interrupt stack
+//! pointer and the program counter. Bus error is a separate machine call
+//! and belongs to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
-//! field names its step in [`crate::pending`]. The fields are unused
-//! until that step lands.
+//! field names its step in [`crate::pending`]. `reset_step` is in use;
+//! the other fields wait for their steps.
 //!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
@@ -187,6 +189,34 @@ impl Cpu {
         self.bus.unlock_rmw();
     }
 
+    /// Starts the reset exception. Any open transfer is abandoned. Trace
+    /// is cleared, the processor enters supervisor interrupt mode with
+    /// mask 7, `VBR` and `CACR` clear, and the cache is emptied. The two
+    /// vector reads follow on later [`Self::run`] calls. Data registers
+    /// and `A0..A6` keep their values. The live user or master stack
+    /// pointer is saved before `A7` becomes the interrupt stack.
+    /// Condition codes keep their values: the reset sequence does not
+    /// name them. (Official \[1] section 6.1.1.)
+    pub fn begin_reset(&mut self) {
+        let ccr = self.registers.sr & 0x001F;
+        self.registers
+            .set_sr(ccr | crate::state::SR_S | crate::state::SR_I);
+        self.registers.vbr = 0;
+        self.registers.cacr = 0;
+        self.registers.stopped = false;
+        self.cache = crate::state::Cache::empty();
+        self.sequencer = Sequencer::idle();
+        self.bus.transfer = None;
+        self.bus.unlock_rmw();
+        self.bus.pipe = crate::bus::Pipe::empty(0);
+        let ipl = self.pending.ipl;
+        let ipl_previous = self.pending.ipl_previous;
+        self.pending = crate::pending::Pending::idle();
+        self.pending.ipl = ipl;
+        self.pending.ipl_previous = ipl_previous;
+        self.pending.reset_step = crate::pending::RESET_SSP;
+    }
+
     /// Completes the waiting cycle and, if bytes remain, opens the next
     /// cycle of the same operand. `port` is the width the device answered.
     /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
@@ -277,6 +307,15 @@ impl Cpu {
                 used += 1;
                 continue;
             }
+            if self.try_reset_read() {
+                if self.bus.transfer.is_some() {
+                    return Run {
+                        clocks: used,
+                        waiting: self.bus.waiting().is_some(),
+                    };
+                }
+                continue;
+            }
             if self.try_prefetch() {
                 if self.bus.transfer.is_some() {
                     return Run {
@@ -330,7 +369,37 @@ impl Cpu {
                 transfer.address.wrapping_sub(u32::from(transfer.size)) & !3;
             self.bus.pipe.holding_valid = true;
             self.take_holding_words();
+            return;
         }
+        if !transfer.write && self.pending.reset_step == crate::pending::RESET_SSP {
+            self.registers.isp = transfer.data;
+            self.registers.a[7] = transfer.data;
+            self.pending.reset_step = crate::pending::RESET_PC;
+            return;
+        }
+        if !transfer.write && self.pending.reset_step == crate::pending::RESET_PC {
+            self.registers.pc = transfer.data;
+            self.pending.reset_step = crate::pending::RESET_IDLE;
+            self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
+        }
+    }
+
+    /// Opens the next reset vector read, if one is due.
+    fn try_reset_read(&mut self) -> bool {
+        if self.pending.reset_step == crate::pending::RESET_IDLE || self.bus.transfer.is_some() {
+            return false;
+        }
+        let address = if self.pending.reset_step == crate::pending::RESET_SSP {
+            0
+        } else {
+            4
+        };
+        self.bus.open(BusUnit::read_request(
+            address,
+            Size::Long,
+            crate::bus::FC_SUPERVISOR_PROGRAM,
+        ));
+        true
     }
 
     fn take_holding_words(&mut self) {
@@ -346,7 +415,11 @@ impl Cpu {
 
     /// True when a prefetch made progress or opened a transfer.
     fn try_prefetch(&mut self) -> bool {
-        if self.bus.rmw_lock || self.bus.transfer.is_some() || !self.bus.pipe.has_room() {
+        if self.pending.reset_step != crate::pending::RESET_IDLE
+            || self.bus.rmw_lock
+            || self.bus.transfer.is_some()
+            || !self.bus.pipe.has_room()
+        {
             return false;
         }
         let address = self.bus.pipe.next_address;

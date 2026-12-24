@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Saved state that later steps need and that a cut must keep.
 //!
-//! These fields are unused until the step named on each one. They are
-//! saved now so C-16, C-18, C-21 and C-13 do not have to widen `Cpu`
-//! after the first identity row. Later steps may still add fields of
-//! their own. (ADR-0057 section 5.)
+//! Each field names the step that uses it. `reset_step` is in use.
+//! The others are saved now so C-16, C-18, C-21 and C-13 do not have
+//! to widen `Cpu` after the first identity row. Later steps may still
+//! add fields of their own. (ADR-0057 section 5.)
 
 use top_state::pod_struct;
 
