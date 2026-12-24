@@ -2,7 +2,9 @@
 //! Unit tests for the converter and the I²C line model.
 
 use crate::cd::{checksum, command_length};
-use crate::{ChunkyToPlanar, I2C_CLOCK, I2C_DATA, I2cLines};
+use crate::{CHUNKY_PIXELS, ChunkyToPlanar, I2C_CLOCK, I2C_DATA, I2cLines};
+
+mod eeprom;
 
 /// Pixels 0 to 31 hold their own index.
 fn counted() -> ChunkyToPlanar {
@@ -96,4 +98,22 @@ fn i2c_lines_are_open_drain() {
     lines.output = I2C_DATA;
     assert!(!lines.clock_level());
     assert!(lines.data_level(false));
+}
+
+#[test]
+fn converter_moves_every_bit_of_a_block() {
+    for pixel in 0..CHUNKY_PIXELS {
+        for bit in 0..8 {
+            let mut block = [0; CHUNKY_PIXELS];
+            block[pixel] = 1 << bit;
+            let mut converter = ChunkyToPlanar::new();
+            for long in block.chunks_exact(4) {
+                converter.write(u32::from_be_bytes([long[0], long[1], long[2], long[3]]));
+            }
+            for plane in 0..8 {
+                let expected = if plane == bit { 1 << (31 - pixel) } else { 0 };
+                assert_eq!(converter.read(), expected, "pixel {pixel} bit {bit}");
+            }
+        }
+    }
 }
