@@ -2,7 +2,10 @@
 use alloc::{vec, vec::Vec};
 
 use super::*;
-use crate::clock::{FM_SAMPLE, PCM_SAMPLE};
+use crate::{
+    clock::{FM_SAMPLE, PCM_SAMPLE, TIMER},
+    timers::{BUZZER_SWITCH, ChannelTimers},
+};
 
 const OPEN: u8 = OUTPUT_OPEN;
 const BOTH: u8 = GATE_FM | GATE_PCM;
@@ -209,7 +212,7 @@ fn the_volume_acts_on_cd_audio_only() {
 fn ports_read_back() {
     let mut mixer = Mixer::new();
     let ports = [GATES, OUTPUT, 0x04e0, 0x04e1, 0x04e2, 0x04e3];
-    let read = |mixer: &Mixer| ports.map(|port| mixer.read(port));
+    let read = |mixer: &Mixer| ports.map(|port| mixer.peek(port));
     let reset = [0, 0, 0xff, 0xe4, 0xff, 0xe4];
     assert_eq!(read(&mixer), reset);
     mixer.write(GATES, 0xfe);
@@ -222,8 +225,8 @@ fn ports_read_back() {
     assert_eq!(read(&mixer), [2, 0xbf, 0xea, 0xee, 0xd5, 0xe7]);
     mixer.reset();
     assert_eq!(read(&mixer), reset);
-    for port in [0x04d4, 0x04df, 0x04e4, 0x04eb, 0x04ed] {
-        assert_eq!(mixer.read(port), 0xff);
+    for port in [0x04d4, 0x04df, 0x04e4, 0x04e6, 0x04e9, 0x04ed] {
+        assert_eq!(mixer.peek(port), 0xff);
         mixer.write(port, 0x12);
     }
     assert_eq!(read(&mixer), reset);
@@ -420,6 +423,13 @@ fn states_that_cannot_happen_are_refused() {
         MixerState { gates: 4, ..good },
         MixerState { buzzer: 2, ..good },
         MixerState {
+            queue: Queue {
+                count: 9,
+                ..good.queue
+            },
+            ..good
+        },
+        MixerState {
             pcm_open: 101,
             ..good
         },
@@ -468,5 +478,212 @@ fn an_accepted_state_leads_to_accepted_states() {
         play(&mut mixer, CD, 1);
         let state = *mixer.state();
         mixer.restore(&volumes, &state, state.now).unwrap();
+    }
+}
+
+/// Let `count` converter samples of one level pass.
+fn record(mixer: &mut Mixer, held: Held, count: u64) {
+    let start = mixer.state().now;
+    mixer.advance(
+        start + count * CONVERTER_SAMPLE,
+        |_, sources| {
+            if sources.state.now == start {
+                sources.fm(start, held.fm);
+                sources.pcm(start, held.pcm);
+                sources.cd(start, held.cd);
+                sources.buzzer(start, held.buzzer);
+            }
+        },
+        |_, _| {},
+    );
+}
+
+/// The converter's value for `level`.
+fn shown(level: i16) -> u8 {
+    u8::try_from(0x80 + level).unwrap()
+}
+
+/// CD audio that the converter shows as `80h` plus `level`.
+fn tone(level: i16) -> Held {
+    Held {
+        cd: [level * 128; 2],
+        ..SILENCE
+    }
+}
+
+#[test]
+fn the_queue_keeps_its_order_and_its_flag() {
+    let mut mixer = Mixer::new();
+    let status = |mixer: &mut Mixer| mixer.read(CONVERTER_STATUS);
+    // Empty at the start, up to the first sample.
+    assert_eq!((status(&mut mixer), mixer.read(CONVERTER_DATA)), (0, 0x80));
+    mixer.advance(CONVERTER_SAMPLE - 1, |_, _| {}, |_, _| {});
+    assert_eq!(status(&mut mixer), 0);
+    mixer.advance(CONVERTER_SAMPLE, |_, _| {}, |_, _| {});
+    assert_eq!((status(&mut mixer), mixer.read(CONVERTER_DATA)), (1, 0x80));
+    for held in 1..=12 {
+        for level in 1..=held {
+            record(&mut mixer, tone(level), 1);
+        }
+        // Never more than eight, the newest, and the oldest of them first.
+        for level in (held - 7).max(1)..=held {
+            assert_eq!(status(&mut mixer), 1, "{level} of {held}");
+            assert_eq!(mixer.peek(CONVERTER_DATA), shown(level));
+            assert_eq!(mixer.read(CONVERTER_DATA), shown(level));
+        }
+        assert_eq!(status(&mut mixer), 0, "{held}");
+        assert_eq!(mixer.read(CONVERTER_DATA), shown(held));
+        assert_eq!(status(&mut mixer), 0);
+    }
+    // A read between two samples makes room.
+    record(&mut mixer, tone(1), 8);
+    assert_eq!(mixer.read(CONVERTER_DATA), 0x81);
+    record(&mut mixer, tone(2), 1);
+    let rest: Vec<u8> = (0..8).map(|_| mixer.read(CONVERTER_DATA)).collect();
+    assert_eq!(rest, [0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x82]);
+    // A write of any value empties it, and so does a reset.
+    for clear in [
+        (|mixer| mixer.write(CONVERTER_STATUS, 0xff)) as fn(&mut Mixer),
+        Mixer::reset,
+    ] {
+        record(&mut mixer, tone(5), 3);
+        clear(&mut mixer);
+        assert_eq!((status(&mut mixer), mixer.read(CONVERTER_DATA)), (0, 0x80));
+        record(&mut mixer, tone(6), 1);
+        assert_eq!((status(&mut mixer), mixer.read(CONVERTER_DATA)), (1, 0x86));
+    }
+}
+
+#[test]
+fn the_converter_takes_the_mix_ahead_of_the_output_gate() {
+    let sample = |gates, output, held| {
+        let mut mixer = open(gates, output);
+        record(&mut mixer, held, 100);
+        mixer.write(CONVERTER_STATUS, 0);
+        record(&mut mixer, held, 1);
+        mixer.read(CONVERTER_DATA)
+    };
+    let fm = Held {
+        fm: [300, 0],
+        ..SILENCE
+    };
+    let pcm = Held {
+        pcm: [0, -8000],
+        ..SILENCE
+    };
+    for output in [0, OPEN] {
+        // 1600, half of −8000, and twice 4096, in units of 256.
+        assert_eq!(sample(GATE_FM, output, fm), 0x86);
+        assert_eq!(sample(GATE_PCM, output, fm), 0x80);
+        assert_eq!(sample(GATE_PCM, output, pcm), 0x70);
+        assert_eq!(sample(GATE_FM, output, pcm), 0x80);
+        assert_eq!(sample(0, output, tone(9)), 0x89);
+        assert_eq!(sample(0, output, BUZZER), 0xa0);
+        // The ends of the range are not used.
+        assert_eq!(sample(0, output, tone(200)), 0xfe);
+        assert_eq!(sample(0, output, tone(-200)), 0x01);
+    }
+    // The volume of CD audio counts.
+    let mut mixer = Mixer::new();
+    mixer.write(0x04e3, ENABLE | top_mb87078::CONTROL_MINUS_32_DB);
+    mixer.write(0x04e3, 1);
+    record(&mut mixer, tone(200), 1);
+    assert_eq!(mixer.read(CONVERTER_DATA), 0x82);
+}
+
+/// Timer channel 2 as a square wave of `count` pulses.
+fn buzz(timers: &mut ChannelTimers, count: u16) {
+    let [low, high] = count.to_le_bytes();
+    timers.write(0x0046, 0xb6);
+    timers.write(0x0044, low);
+    timers.write(0x0044, high);
+}
+
+#[test]
+fn the_buzzer_follows_the_timer() {
+    // 307.2 kHz over 256, 307 and 10 000 pulses, for half a second.
+    for (count, cycles) in [(256, 600), (307, 500), (10_000, 15)] {
+        let mut timers = ChannelTimers::new();
+        buzz(&mut timers, count);
+        timers.write(0x0060, 0x04);
+        let mut mixer = open(0, OPEN);
+        let mut pairs = Vec::new();
+        mixer.advance(
+            GRID_HZ / 2,
+            |until, sources| timers.play(until, |time, level| sources.buzzer(time, level)),
+            |_, pair| pairs.push(pair[0]),
+        );
+        let rises = pairs
+            .windows(2)
+            .filter(|two| two[0] < 0 && two[1] >= 0)
+            .count();
+        assert!(rises.abs_diff(cycles) <= 1, "{rises} of {cycles}");
+        let peak = pairs[12_000..].iter().max().unwrap();
+        assert!((900..=1_400).contains(peak), "{peak}");
+    }
+}
+
+#[test]
+fn the_buzzer_changes_at_the_edges_of_the_timer() {
+    let run = |timers: &mut ChannelTimers, from: u64, pulses: u64| {
+        let mut changes = Vec::new();
+        timers.play((from + pulses) * TIMER, |time, level| {
+            changes.push((time / TIMER - from, level));
+            assert_eq!(time % TIMER, 0);
+        });
+        changes
+    };
+    let mut timers = ChannelTimers::new();
+    buzz(&mut timers, 10);
+    // No switch is on.
+    assert_eq!(run(&mut timers, 0, 21), [(0, None)]);
+    // The sound bit, and the switch, and both.
+    let mut other = timers;
+    timers.write(0x0060, 0x04);
+    let changes = run(&mut timers, 21, 20);
+    assert_eq!(changes.len(), 5);
+    for two in changes[1..].windows(2) {
+        assert_eq!(two[1].0 - two[0].0, 5);
+        assert_eq!(two[0].1, two[1].1.map(|level| !level));
+    }
+    assert_eq!(other.peek(BUZZER_SWITCH), 0xff);
+    assert_eq!(run(&mut other.clone(), 21, 20), [(0, None)]);
+    assert_eq!(other.read(BUZZER_SWITCH), 0xff);
+    assert_eq!(run(&mut other, 21, 20), changes);
+    // The level at the start comes first, with the time of the start.
+    assert_eq!(changes[0], (0, changes[1].1.map(|level| !level)));
+    // Port 60h does not turn the switch off, and a write to the switch does.
+    other.write(0x0060, 0);
+    assert_eq!(run(&mut other, 41, 20).len(), 5);
+    other.write(BUZZER_SWITCH, 0xff);
+    assert_eq!(run(&mut other, 61, 20), [(0, None)]);
+}
+
+#[test]
+fn a_cut_near_an_edge_of_the_buzzer_changes_nothing() {
+    // An edge every 16 pulses, each at the time of a converter sample.
+    assert_eq!(16 * TIMER, CONVERTER_SAMPLE);
+    let run = |cuts: &[u64]| {
+        let mut timers = ChannelTimers::new();
+        buzz(&mut timers, 32);
+        timers.write(0x0060, 0x04);
+        let mut mixer = open(0, OPEN);
+        let mut pairs = Vec::new();
+        for &cut in cuts.iter().chain([&(10 * CONVERTER_SAMPLE)]) {
+            mixer.advance(
+                cut,
+                |until, sources| timers.play(until, |time, level| sources.buzzer(time, level)),
+                |time, pair| pairs.push((time, pair)),
+            );
+        }
+        (timers, *mixer.state(), pairs)
+    };
+    let whole = run(&[]);
+    let samples = whole.1.queue.samples;
+    assert!(samples.contains(&0xa0) && samples.contains(&0x60));
+    for edge in 1..9 {
+        let at = edge * CONVERTER_SAMPLE;
+        assert!(run(&[at - 1, at, at, at + 1]) == whole, "{edge}");
+        assert!(run(&[at - 1, at + 1]) == whole, "{edge}");
     }
 }

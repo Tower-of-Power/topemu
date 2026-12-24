@@ -47,7 +47,7 @@
 //! | Address | Block | Module |
 //! |---|---|---|
 //! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `sb.rs` |
-//! | `005F6C00–005F6CFF` | Maple bus host | not in this skeleton |
+//! | `005F6C00–005F6CFF` | Maple bus host | `maple.rs` |
 //! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
 //! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
@@ -107,6 +107,7 @@
 #![forbid(unsafe_code)]
 
 pub mod core_regs;
+pub mod maple;
 pub mod sb;
 pub mod spg;
 pub mod ta;

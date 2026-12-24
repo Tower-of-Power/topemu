@@ -22,7 +22,14 @@ use top_r3000::{Bus, BusFault, Width};
 use top_state::{MemBlock, MemClass, MemId};
 use top_time::{PsxTimebase, PsxTimingProfile};
 
-use crate::beam::Beam;
+use crate::{
+    beam::Beam,
+    output::{Picture, Sound},
+};
+
+/// Clocks of one part of a stopped processor (crate note 12). Shorter than
+/// the shown part of a line.
+pub(crate) const PART: u32 = 512;
 
 /// Extra clocks of a load (crate note 2).
 const RAM_LOAD: u32 = 5;
@@ -84,9 +91,15 @@ pub struct Board {
     pub(crate) open: u8,
     /// Clocks left of the processor window of a chopped burst.
     pub(crate) window: u32,
-    /// Samples not handed out yet, with their ticks. Not part of the state:
-    /// the kernel run empties it after each step.
-    audio: Vec<(u64, [i16; 2])>,
+    /// Clocks left of a transfer that stops the processor, and the processor
+    /// window that opens after it.
+    pub(crate) stopped: u32,
+    pub(crate) next_window: u32,
+    pub(crate) sound: Sound,
+    /// Output not handed out yet. Not part of the state: the kernel run
+    /// empties it after each part of a step.
+    pub(crate) frames: Vec<[i16; 2]>,
+    pub(crate) picture: Picture,
 }
 
 /// The part of a 32-bit register that a narrow load sees.
@@ -191,7 +204,11 @@ impl Board {
             fetched: false,
             open: 0,
             window: 0,
-            audio: Vec::new(),
+            stopped: 0,
+            next_window: 0,
+            sound: Sound::new(),
+            frames: Vec::new(),
+            picture: Picture::default(),
         }
     }
 
@@ -245,11 +262,6 @@ impl Board {
         self.sync_interrupts();
     }
 
-    /// The samples since the last call, each with its tick.
-    pub(crate) fn drain_audio(&mut self) -> impl Iterator<Item = (u64, [i16; 2])> + '_ {
-        self.audio.drain(..)
-    }
-
     /// Ends an instruction: charges the core's own clocks and runs the
     /// devices to its end.
     pub(crate) fn finish(&mut self, cycles: u32) {
@@ -265,6 +277,32 @@ impl Board {
         let clocks = self.charged - self.passed;
         self.passed = self.charged;
         self.run(clocks);
+    }
+
+    /// Makes the sound up to the present tick.
+    pub(crate) fn finish_sound(&mut self) {
+        self.sound.advance(self.edge(), self.time, &mut self.frames);
+    }
+
+    /// Stops the processor for the clocks of a transfer, after which a
+    /// processor window of `window` clocks opens.
+    pub(crate) fn stop(&mut self, clocks: u32, window: u32) {
+        self.stopped = clocks;
+        self.next_window = window;
+        if clocks == 0 {
+            self.window = window;
+        }
+    }
+
+    /// Lets one part of a stop pass.
+    pub(crate) fn pass_stop(&mut self) {
+        let part = self.stopped.min(PART);
+        self.run(part);
+        self.finish_sound();
+        self.stopped -= part;
+        if self.stopped == 0 {
+            self.window = self.next_window;
+        }
     }
 
     /// Lets time pass in every device. Each round ends where a device next
@@ -297,12 +335,20 @@ impl Board {
         self.clock += u64::from(clocks);
 
         let ticks = u64::from(clocks) * self.time.system_clock();
-        let (dots, edges) = self.beam.advance(ticks, self.time, self.gpu.display());
+        let (dots, edges) = self
+            .beam
+            .advance(ticks, self.edge(), self.time, self.gpu.display());
         if let Some(level) = edges.vertical {
             self.interrupts.set_line(Source::VBlank, level);
         }
-        if edges.horizontal == Some(false) {
-            self.show_position();
+        match edges.horizontal {
+            Some(false) => self.show_position(),
+            Some(true) => {
+                let now = self.edge();
+                self.picture
+                    .read(&self.beam, &self.video_memory, now, self.time);
+            }
+            None => {}
         }
 
         if let Some(level) = edges.horizontal {
@@ -336,7 +382,8 @@ impl Board {
 
         if self.clock % u64::from(SAMPLE_DIVIDER) == 0 {
             let sample = self.spu.step(&mut self.sound_memory, [0; 2], [0; 2]);
-            self.audio.push((self.edge(), sample));
+            self.finish_sound();
+            self.sound.push(sample);
         }
 
         self.drive.step(clocks, &mut self.cdc);

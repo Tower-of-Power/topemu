@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Interface registers (`doc-verified` \[3]). Clear/set pairs written
-//! together leave the flag alone (`doc-recalled` \[1]).
+//! together leave the flag alone, as in the signal processor's status
+//! register; for this one it is not documented (U-5142).
 
 use top_state::pod_struct;
 

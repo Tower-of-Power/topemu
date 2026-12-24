@@ -4,22 +4,45 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 
+use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_core::{Play, RunOutcome, System};
 use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, pad::button};
 use top_state::{Slot, StateHash, file::Directory};
 use top_time::Time;
 
-use crate::{Machine, Psx, PsxExt, Sink, Tray, tests::Program};
+use crate::{Machine, Psx, PsxExt, Tray, tests::Program};
 
 const PROFILE: ConsoleProfile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe);
 /// System clocks of a run.
 const RUN: u64 = 120_000;
 
-type Log = Vec<(u64, [i16; 2])>;
+/// Everything a run gives.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Log {
+    frames: Vec<(u64, [i16; 2])>,
+    /// Line, line origin, start, period and codes.
+    spans: Vec<(u16, u64, u64, u64, Vec<PixelCode>)>,
+}
 
-impl Sink for Log {
-    fn sample(&mut self, tick: u64, sample: [i16; 2]) {
-        self.push((tick, sample));
+impl FrameSink for Log {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {
+        panic!("every span has a line origin")
+    }
+
+    fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+        let Span {
+            raster,
+            start,
+            period,
+        } = span;
+        self.spans
+            .push((raster, origin, start, period, codes.to_vec()));
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.frames
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
     }
 }
 
@@ -76,7 +99,7 @@ fn power_on() -> System<Psx> {
 
 fn run_to(system: &mut System<Psx>, tick: u64) -> Log {
     let mut recovery = system.slot();
-    let mut log = Log::new();
+    let mut log = Log::default();
     let at = Time::psx(tick);
     assert_eq!(
         system.run_psx_with_output(&mut Play, at, &mut recovery, &mut log),
@@ -102,9 +125,9 @@ fn the_kernel_run_matches_the_plain_loop() {
 
     let mut system = power_on();
     let log = run_to(&mut system, end);
-    let sample = machine.board().timebase().sound_sample();
-    assert!(log.iter().zip(1..).all(|(entry, n)| entry.0 == n * sample));
-    let heard: Vec<_> = log.into_iter().map(|(_, sample)| sample).collect();
+    assert!(log.frames.iter().zip(0..).all(|(entry, n)| entry.0 == n));
+    assert!(!log.spans.is_empty());
+    let heard: Vec<_> = log.frames.into_iter().map(|(_, frame)| frame).collect();
     assert_eq!(heard, expected);
     assert_eq!(system.machine().now(), machine.now());
     // The list has drawn and the pad has answered.
@@ -156,7 +179,7 @@ fn check_cut(cut: u64, end: u64, expected: StateHash) {
 /// of a step, one tick to either side and in the middle: in ordinary
 /// instructions, in the longest transfer and between the parts of a chopped
 /// one. The middle ones are inside rounds, where the state holds the end of
-/// the step (crate note 12).
+/// the part (crate note 12).
 #[test]
 fn a_restored_run_is_the_same_run() {
     let mut machine = plain();

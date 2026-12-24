@@ -2,8 +2,10 @@
 //! Slot registers.
 //!
 //! Each of the 64 slots has 18 registers, four bytes apart, from offset
-//! `00` to `44` of its `80`-byte block. Official \[1] of the crate header,
-//! recalled.
+//! `00` to `44` of its `80`-byte block. Official \[5] of the crate header,
+//! except the two bypass bits of `28`: \[5] does not list them, and lets a
+//! program open the filter with resonance 4 and filter levels `1FF8`. They
+//! are from memory of the driver \[3] (confidence low).
 //!
 //! | Offset | Bits | Field |
 //! |---|---|---|

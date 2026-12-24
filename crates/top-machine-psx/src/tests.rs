@@ -5,7 +5,6 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_psx::{
     Board as Model, ConsoleProfile, ConsoleRegion, DigitalPad,
-    clock::SAMPLE_DIVIDER,
     dma::{CHCR_BUSY, LIST_END, ordering_table_word, transfer_clocks},
     map::FIRMWARE_LEN,
     pad::button,
@@ -15,7 +14,7 @@ use top_r3000::{
     cop0::{Excode, SR_IEC},
 };
 
-use crate::{BuildError, Horizon, Machine, Tray};
+use crate::{BuildError, Horizon, Machine, Tray, output::Sound};
 
 const T0: u32 = 8;
 const T1: u32 = 9;
@@ -254,6 +253,9 @@ fn the_ordering_table_takes_its_documented_time() {
         board.store(0x1f80_10e8, Width::Word, value).unwrap();
         let start = board.clock();
         board.serve_transfer();
+        while board.stopped > 0 {
+            board.pass_stop();
+        }
         board.clock() - start
     };
     assert_eq!(store(&mut machine, 0), 0);
@@ -466,13 +468,15 @@ fn a_program_reads_the_pad() {
 }
 
 #[test]
-fn a_sample_leaves_the_sound_chip_every_768_clocks() {
+fn the_sound_comes_at_48_khz() {
     let mut machine = Program::start().run();
+    let time = machine.board().timebase();
+    assert_eq!(time.ticks_per_second(), 48_000 * time.host_sample());
     machine.take_audio();
-    let before = machine.board().clock() / u64::from(SAMPLE_DIVIDER);
+    let before = machine.now().edge.div_ceil(time.host_sample());
     machine.run(100_000).unwrap();
-    let samples = machine.board().clock() / u64::from(SAMPLE_DIVIDER) - before;
-    assert_eq!(machine.take_audio().len() as u64, samples);
+    let frames = machine.now().edge.div_ceil(time.host_sample()) - before;
+    assert_eq!(machine.take_audio().len() as u64, frames);
     assert!(machine.take_audio().is_empty());
 }
 
@@ -493,7 +497,9 @@ fn two_runs_agree() {
 fn time_ends_with_an_error_and_an_unchanged_machine() {
     let mut machine = Program::start().run();
     let time = machine.board().timebase();
-    machine.board_mut().clock = time.horizon() / time.system_clock() - 100;
+    let board = machine.board_mut();
+    board.clock = time.horizon() / time.system_clock() - 100;
+    board.sound = Sound::starting_at(board.edge(), time);
     let mut steps = 0;
     while machine.step().is_ok() {
         steps += 1;

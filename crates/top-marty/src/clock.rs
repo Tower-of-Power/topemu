@@ -17,6 +17,8 @@ pub const SOUND: u64 = GRID_HZ / 8_000_000;
 pub const FM_SAMPLE: u64 = SOUND * 144;
 /// PCM output sample, 384 sound clocks (62 500/3 Hz).
 pub const PCM_SAMPLE: u64 = SOUND * 384;
+/// Sample of the converter that records the mix, 19.2 kHz. `official` \[1].
+pub const CONVERTER_SAMPLE: u64 = GRID_HZ / 19_200;
 /// Clock of timer channels 0, 1 and 2, 307.2 kHz.
 pub const TIMER: u64 = GRID_HZ / 307_200;
 /// Clock of timer channel 4, 1.2288 MHz.
@@ -107,6 +109,7 @@ mod tests {
         assert_eq!(CPU * 16_000_000, GRID_HZ);
         assert_eq!(VIDEO * 270_000_000, GRID_HZ * 11);
         assert_eq!(SOUND * 8_000_000, GRID_HZ);
+        assert_eq!(CONVERTER_SAMPLE * 19_200, GRID_HZ);
         assert_eq!(TIMER * 307_200, GRID_HZ);
         assert_eq!(SERIAL_TIMER * 1_228_800, GRID_HZ);
         assert_eq!(MICROSECOND * 1_000_000, GRID_HZ);

@@ -4,7 +4,7 @@
 //! | Clock                         | Value                         | Source                     |
 //! |-------------------------------|-------------------------------|----------------------------|
 //! | application processor         | 528 000 000 Hz (nominal)      | developer guide §2.1       |
-//! | system bus                    | "133 MHz" (nominal)           | developer guide §3.1       |
+//! | system bus                    | 133 MHz (nominal)             | developer guide §3.1       |
 //! | field rate                    | 60 000 / 1001 Hz              | System M television        |
 //! | line rate                     | 4 500 000 / 286 Hz            | System M television        |
 //! | lines per frame               | 525                           | System M television        |

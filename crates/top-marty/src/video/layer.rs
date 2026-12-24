@@ -48,6 +48,9 @@ impl Format {
 pub enum View {
     /// Both pages, in a one-layer mode.
     Whole,
+    /// The same with the two halves of page 0 exchanged; page 1 keeps its
+    /// place.
+    WholeSwapped,
     /// Page 0 or 1, in a two-layer mode.
     Page(u8),
 }
@@ -57,7 +60,7 @@ impl View {
     #[must_use]
     pub const fn unit(self) -> u32 {
         match self {
-            Self::Whole => 8,
+            Self::Whole | Self::WholeSwapped => 8,
             Self::Page(_) => 4,
         }
     }
@@ -66,9 +69,14 @@ impl View {
     #[must_use]
     pub const fn locate(self, address: u32) -> usize {
         let place = match self {
-            Self::Whole => {
+            Self::Whole | Self::WholeSwapped => {
                 let page = address >> 2 & 1;
-                page * PAGE_SIZE + (address >> 1 & (PAGE_SIZE - 4)) + (address & 3)
+                let place = page * PAGE_SIZE + (address >> 1 & (PAGE_SIZE - 4)) + (address & 3);
+                if page == 0 && matches!(self, Self::WholeSwapped) {
+                    place ^ (PAGE_SIZE / 2)
+                } else {
+                    place
+                }
             }
             Self::Page(page) => (page as u32 & 1) * PAGE_SIZE + (address & (PAGE_SIZE - 1)),
         };
@@ -119,6 +127,8 @@ pub struct Row {
     start: u32,
     /// Pixel numbers wrap in this mask.
     wrap: u32,
+    /// Bits of a pixel of 16 colours that show.
+    planes: u8,
 }
 
 impl Row {
@@ -148,6 +158,7 @@ impl Row {
             first: elapsed / zoom,
             start: address.wrapping_mul(view.unit()),
             wrap: u32::MAX,
+            planes: 0x0f,
         };
         if !carry {
             let block = 256 * view.unit();
@@ -177,6 +188,31 @@ impl Row {
         })
     }
 
+    /// The same row in the first or the second half of the page, 128 KiB on: a
+    /// choice of the sprite engine in layer 1 and of the FM-R display register in
+    /// layer 0. In a one-layer mode only the bytes of page 0 move, `consensus`
+    /// \[3]\[4]. What a row shows past the end of the page is U-4744.
+    #[must_use]
+    pub const fn in_half(mut self, second: bool) -> Self {
+        if second {
+            match self.view {
+                View::Whole => self.view = View::WholeSwapped,
+                View::WholeSwapped => self.view = View::Whole,
+                View::Page(_) => self.start = self.start.wrapping_add(PAGE_SIZE / 2),
+            }
+        }
+        self
+    }
+
+    /// The same row with only some bits of a pixel of 16 colours. The others
+    /// read as zero, so in the layer in front a pixel without a bit that shows
+    /// is transparent, `consensus` \[3]\[4]. Other formats keep all bits.
+    #[must_use]
+    pub const fn with_planes(mut self, planes: u8) -> Self {
+        self.planes = planes;
+        self
+    }
+
     /// Clocks of a pixel that passed before `clock`.
     #[must_use]
     pub const fn phase_at(&self, clock: u32) -> u32 {
@@ -200,6 +236,11 @@ impl Row {
             fetch(vram, self.view, self.format, self.start, first, part);
             rest = after;
             first = 0;
+        }
+        if self.format == Format::Four {
+            for pixel in &mut pixels[..count] {
+                *pixel &= u16::from(self.planes);
+            }
         }
     }
 }

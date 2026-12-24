@@ -377,6 +377,9 @@ missing.
 | U-4671 | NVRAM address, part per model and initial contents |
 | U-4672 | system ROM mirroring; board of some models |
 | U-4673 | compatibility mode: shown part of the line at 28 MHz, and the mode at start |
+| U-4674 | calendar details of the battery RAM part |
+| U-4675 | processor clocks of a DRAM and of a ROM access |
+| U-4676 | reach and length of the reset line |
 | U-4680..U-4684 | cartridge: address map, video decoder registers, audio decoder registers, buffer and timing model, RAM mapping |
 | U-4695 | bridge layout, CD-i Ready pregap rules |
 | U-4696 | which subheader copy is used when the two differ |

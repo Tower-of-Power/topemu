@@ -7,7 +7,7 @@
 //! slots depend on `DDFSTRT`, `DDFSTOP`, the resolution and `FMODE`, and
 //! every slot left over goes to the Copper (even slots), the Blitter and
 //! the processor. (Official \[1] "DMA time slot allocation".) The counters
-//! are in [`crate::counter`].
+//! are in [`crate::counter`]; [`crate::slot`] picks the owner of each slot.
 //!
 //! # Behaviour and quirks
 //!
@@ -23,8 +23,8 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: the bit-plane and sprite slot patterns of `FMODE` values 1
-//!   to 3.
+//! - `U-4901`: hardware evidence for the fetch patterns of `FMODE` values 1
+//!   to 3, which are in [`crate::slot`].
 //!
 //! References are numbered in the crate header.
 
@@ -103,8 +103,8 @@ impl Standard {
 pub enum FixedSlot {
     /// Memory refresh.
     Refresh,
-    /// Disk DMA.
-    Disk,
+    /// Disk DMA: the slot of the line, 0 to 2.
+    Disk(u8),
     /// Audio DMA for the channel.
     Audio(u8),
     /// Sprite DMA: the sprite, and false for its first word of the line
@@ -119,7 +119,7 @@ pub enum FixedSlot {
 pub fn fixed_slot(color_clock: u8) -> Option<FixedSlot> {
     match color_clock {
         0x01 | 0x03 | 0x05 | 0xE2 => Some(FixedSlot::Refresh),
-        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk),
+        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk((color_clock - 0x07) / 2)),
         0x0D | 0x0F | 0x11 | 0x13 => Some(FixedSlot::Audio((color_clock - 0x0D) / 2)),
         0x15..=0x33 if color_clock & 1 == 1 => {
             let index = (color_clock - FIRST_SPRITE_SLOT) / 2;

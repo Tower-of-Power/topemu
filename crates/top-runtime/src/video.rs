@@ -8,8 +8,11 @@ use std::{
         mpsc,
     },
 };
-use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
-use top_host_api::{FrameRef, Parity};
+use top_gfx::{
+    FramePacket, Mailbox, MailboxPacket, OwnedFrame,
+    deinterlace::{Deinterlacer, Interlace},
+};
+use top_host_api::{FrameRef, Parity, PixelFormat};
 
 use crate::performance::latency::{FieldInput, ShownInput};
 use top_session::{SealedField, SealedFieldResolver};
@@ -70,6 +73,13 @@ pub struct FrameReceiver {
     buffers: mpsc::SyncSender<OwnedFrame>,
     codes: mpsc::SyncSender<Arc<SealedField>>,
     resolver: Option<SealedFieldResolver>,
+    /// How interlaced pictures are shown. Bob and Single both pass the native
+    /// field: it is drawn at the height of the frame, so repeated rows would
+    /// add nothing.
+    pub interlace: Interlace,
+    deinterlacer: Deinterlacer,
+    /// A buffer for the next woven picture.
+    woven: Option<OwnedFrame>,
     pub timing: Option<crate::performance::FieldTiming>,
     /// The input behind the last packet taken, if it was a new picture.
     pub input: Option<FieldInput>,
@@ -107,6 +117,9 @@ impl FrameReceiver {
             .filter(|_| !matches!(picture, Picture::Frame(FramePacket::Duplicate)))
             .and_then(|input| self.shown_input.take(input));
         let frame = match picture {
+            Picture::Frame(FramePacket::Software(frame)) => {
+                FramePacket::Software(self.weave(frame))
+            }
             Picture::Frame(frame) => frame,
             Picture::Native(field, lines) => {
                 let (storage, view, layout) = self.resolver.get_or_insert_default().resolve(&field);
@@ -115,10 +128,30 @@ impl FrameReceiver {
                 pixels.palette = field.palette_pixels();
                 set_lines(&mut pixels, lines);
                 let _ = self.codes.try_send(field);
-                FramePacket::Software(pixels)
+                FramePacket::Software(self.weave(pixels))
             }
         };
         Some((frame, ticket))
+    }
+
+    /// Join a field to the one taken before it. The mailbox keeps the newest
+    /// picture only, and a gap in the field numbers makes this one stand alone.
+    fn weave(&mut self, field: OwnedFrame) -> OwnedFrame {
+        let view = field.as_frame();
+        if self.interlace != Interlace::Weave
+            || view.format != PixelFormat::Xrgb8888
+            || view
+                .field
+                .is_none_or(|info| info.parity == Parity::Progressive)
+        {
+            self.deinterlacer.invalidate();
+            return field;
+        }
+        let picture = self.deinterlacer.deinterlace(view, Interlace::Weave);
+        let mut woven = self.woven.take().unwrap_or_else(|| picture.into());
+        woven.refill_woven(picture, &field);
+        self.recycle(field);
+        woven
     }
 
     /// Return a picture after the presenter has finished using its bytes.
@@ -127,6 +160,8 @@ impl FrameReceiver {
             self.resolver
                 .get_or_insert_default()
                 .recycle(frame.into_pixel_storage());
+        } else if frame.row_step() == 2 {
+            self.woven = Some(frame);
         } else {
             let _ = self.buffers.try_send(frame);
         }
@@ -188,6 +223,9 @@ pub(crate) fn frames_with_wake(
             buffers,
             codes: send_codes,
             resolver: None,
+            interlace: Interlace::Single,
+            deinterlacer: Deinterlacer::default(),
+            woven: None,
         },
     )
 }
@@ -281,7 +319,7 @@ fn set_lines(frame: &mut OwnedFrame, lines: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_host_api::{PixelFormat, Ratio};
+    use top_host_api::Ratio;
 
     #[test]
     fn returns_consumer_buffers_and_reuses_allocation_on_a_geometry_change() {

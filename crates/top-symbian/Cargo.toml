@@ -11,4 +11,4 @@ description = "Re-implemented Symbian OS personality (kernel boundary) for TopEm
 workspace = true
 
 [package.metadata.top-arch]
-layer = "family"
+layer = "os"

@@ -44,7 +44,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | Cache | 256-byte instruction cache: 64 long-word entries, direct mapped, controlled by `CACR` (enable, freeze, clear entry, clear) | official [R3 §4] |
 | MMU / FPU | No on-chip MMU. The coprocessor interface exists (F-line protocol); the console board carries no FPU | official [R3]; board: consensus [R7] |
 | New over the 68000 | Registers `VBR`, `SFC`, `DFC`, `CACR`, `CAAR`, `MSP`/`ISP` split, `T0` and `M` in `SR`; scaled index and memory-indirect addressing with full extension words; bit-field instructions; 32-bit `MULU/MULS/DIVU/DIVS` with 64-bit forms; `CAS`, `CAS2`, `CHK2`, `CMP2`, `PACK`, `UNPK`, `TRAPcc`, `RTD`, `EXTB`, `LINK.L`, `BKPT`, `MOVEC`, `MOVES`, `CALLM`/`RTM`, 32-bit branch displacements; format-word exception stack frames (formats `$0`, `$1`, `$2`, `$9`, `$A`, `$B`); three-word prefetch pipeline | official [R3][R4] |
-| Timing model | The manual gives best case / cache case / worst case clock counts per instruction and effective-address mode, not one fixed micro-cycle sequence | official [R3 §8] |
+| Timing model | The manual gives best case / cache case / worst case clock counts per instruction and effective-address mode, not one fixed micro-cycle sequence; [timing.md](timing.md) is the specification for this project | official [R3 §8] |
 
 The existing `top-m68000` crate is a generated micro-program table engine for the 16-bit-bus 68000. See decision D2 in the plan for why the 68EC020 gets its own crate.
 
@@ -84,7 +84,7 @@ Alice (Commodore 8374) replaces Agnus: beam counters, DMA slot allocation, the C
 | Blitter | Four channels, 256 minterms, area / line / fill modes, 16-bit barrel shifters, first and last word masks; ECS-size registers `BLTSIZV`/`BLTSIZH`; the per-combination cycle sequence is documented by community diagrams | official [R1 ch. 6]; cycle sequences: consensus [R8] |
 | Composite / S-Video / RF | Output connectors of the console; no analogue RGB connector on the stock unit | consensus [R6][R7] |
 
-Accuracy on this machine lives in the DMA slot arbitration (who gets each colour clock: refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU) and in the pipeline delays from a register write to its visible effect. R1 documents the register set and the slot map for OCS; R2 documents the AGA additions as register semantics only. The AGA fetch-mode slot patterns and the Lisa pipeline delays are not in an official document (U-4901, U-4902).
+Accuracy on this machine lives in the DMA slot arbitration (who gets each colour clock: refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU) and in the pipeline delays from a register write to its visible effect. R1 documents the register set and the slot map for OCS; R2 documents the AGA additions as register semantics only. The AGA fetch-mode slot patterns and the Lisa pipeline delays are not in an official document (U-4901, U-4902); the slot patterns two independent implementations agree on are in the header of `crates/top-aga/src/slot.rs`, and the delays of one emulator in that of `crates/top-aga/src/lisa.rs`.
 
 ### Audio: Paula
 
@@ -224,7 +224,7 @@ Filed as unknown files when the code that depends on them is written (the number
 
 | Number | Question |
 | --- | --- |
-| U-4901 | Bit-plane DMA slot pattern for each `FMODE` value and resolution |
+| U-4901 | Hardware evidence for the bit-plane DMA slot pattern of each `FMODE` value and resolution |
 | U-4902 | Lisa pipeline delays from a register write to the visible pixel (colour, `BPLCON`, sprite position) |
 | U-4903 | Which `INTREQ` bit and level the Akiko interrupt uses |
 | U-4904 | Level of the CD audio mute bit, and the unused CIA inputs |

@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "The first machine that mixes dot periods uses it.")
+)]
+mod grid;
 mod mars;
 mod odyssey2;
 pub(crate) mod stereo;
