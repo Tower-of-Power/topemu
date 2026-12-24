@@ -22,8 +22,9 @@ of `top-ppc` and `top-pippin`.
 `crates/top-machine-pippin` (M-1) puts the processor, the memories, the host
 bridge, the interrupt controller, the DMA channels, the video controller
 with its clock generator (B-19 and the VGA part of B-20) and the VIA with the
-Cuda on the kernel, with saved states, and the controller ports with the
-AppleJack (B-13). The other devices stop the run with a typed error.
+Cuda on the kernel, with saved states, the controller ports with the
+AppleJack (B-13), and the SCSI controller with an empty CD-ROM drive (the SCSI
+part of B-6). The other devices stop the run with a typed error.
 
 ## Summary
 

@@ -4,7 +4,10 @@
 
 use core::fmt;
 
-use top_pippin::{map::Unit, video::Unmodelled};
+use top_pippin::{
+    map::{DISC_SCSI, Unit},
+    video::Unmodelled,
+};
 use top_ppc::Size;
 
 /// What an access to a unit reads or changes.
@@ -24,6 +27,9 @@ pub enum Reach {
     /// The VIA and the Cuda behind it. Both run to the position of the
     /// access, with the raster, whose clock the Cuda can change.
     Via,
+    /// The SCSI controller of the CD-ROM drive, and the drive. Both run to the
+    /// position of the access.
+    Disc,
     /// A unit that is decoded and not modelled, by the name of its error.
     Refused(&'static str),
 }
@@ -41,7 +47,7 @@ pub const fn reach(unit: Unit) -> Reach {
         Unit::PciIo => Reach::Refused("Pippin expansion bus I/O space is not modelled"),
         Unit::PciSpecial => Reach::Refused("Pippin expansion bus special cycle is not modelled"),
         Unit::Scsi => Reach::Refused("Pippin first SCSI controller is not modelled"),
-        Unit::ScsiFast => Reach::Refused("Pippin second SCSI controller is not modelled"),
+        DISC_SCSI => Reach::Disc,
         Unit::Ethernet | Unit::EthernetRom => {
             Reach::Refused("Pippin Ethernet controller is not modelled")
         }
@@ -96,6 +102,12 @@ impl Refusal {
                 Reach::Via => match master {
                     Master::Processor => "Pippin VIA answers single bytes only in this model",
                     Master::Channel(_) => "Pippin VIA does not answer DMA in this model",
+                },
+                Reach::Disc => match master {
+                    Master::Processor => "Pippin SCSI controller register is not modelled",
+                    Master::Channel(_) => {
+                        "Pippin SCSI controller does not answer DMA in this model"
+                    }
                 },
                 Reach::Video | Reach::ColourTable => match master {
                     Master::Processor => PICTURE_REGISTER,
