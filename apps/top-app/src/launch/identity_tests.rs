@@ -190,10 +190,9 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
         ("one.md", synthetic_cartridge(), "one.slot1.state"),
         ("two.sms", sega_8bit(4), "sms-@.slot1.state"),
         ("three.gg", sega_8bit(6), "gg-@.slot1.state"),
-        ("four.sg", vec![0x76; 0x8000], "sg-@.slot1.state"),
-        ("five.sc", vec![0x76; 0x8000], "sc-@.slot1.state"),
+        ("four.sg", vec![0; 0x8000], "sg-@.slot1.state"),
+        ("five.sc", vec![0; 0x8000], "sc-@.slot1.state"),
         ("six.a26", vec![0xea; 0x1000], "a26-@.slot1.state"),
-        ("seven.a78", atari_7800(), "a7800-@.slot1.state"),
         ("eight.gb", game_boy(0), "gb-@.slot1.state"),
         ("nine.gbc", game_boy(0xc0), "gb-@.slot1.state"),
         ("ten.gba", vec![0; 0x400], "gba-@.slot1.state"),
@@ -228,23 +227,33 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, usize, Files, &str); 3] = [
-        ("one.a52", 0x4000, a5200::save_files, "a5200-@.slot1.state"),
+    let rows: [(&str, Vec<u8>, Files, &str); 4] = [
+        (
+            "one.a52",
+            vec![0xea; 0x4000],
+            a5200::save_files,
+            "a5200-@.slot1.state",
+        ),
+        (
+            "four.a78",
+            atari_7800(),
+            a7800::save_files,
+            "a7800-@.slot1.state",
+        ),
         (
             "two.tgc",
-            0x8000,
+            vec![0xea; 0x8000],
             gamecom::save_files,
             "gamecom-@.slot1.state",
         ),
         (
             "three.o2",
-            0x800,
+            vec![0xea; 0x800],
             odyssey2::save_files,
             "odyssey2-@.slot1.state",
         ),
     ];
-    for (name, len, files, slot) in rows {
-        let bytes = vec![0xea; len];
+    for (name, bytes, files, slot) in rows {
         let refusal = player.stage(&player.file(name, &bytes)).err();
         let found = refusal.unwrap_or_else(|| panic!("{name} started")).key;
         let key = game_key(&bytes);
@@ -291,7 +300,7 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
 fn an_xegs_cartridge_has_a_key_and_does_not_start() {
     let player = Player::new();
     let mut bytes = b"CART\0\0\0\x0c\0\0\0\0\0\0\0\0".to_vec();
-    bytes.extend([0xea; 0x8000]);
+    bytes.resize(16 + 0x8000, 0xea);
     let sum: u32 = bytes[16..].iter().map(|byte| u32::from(*byte)).sum();
     bytes[8..12].copy_from_slice(&sum.to_be_bytes());
     let refusal = player.stage(&player.file("one.car", &bytes)).err().unwrap();

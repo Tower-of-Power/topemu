@@ -18,6 +18,8 @@
 
 Code citations were read at `d916a73a5`. The keys and stems of §2.5 are pinned by
 tests since step 1 (`apps/top-app/src/launch/identity_tests.rs`).
+Added 2026-12-24: the role `floppy` (§2.13, step 10), asked for by the FM Towns
+Marty.
 
 ## 0. Decision in brief
 
@@ -379,6 +381,7 @@ today is a Mega Drive with one cartridge and no drive
 | Recent, favourite, date | the locator | as today |
 | Settings, bindings, attachments | the key of the entry | adding a second medium loses no setting |
 | A save in a cartridge | that cartridge | the same save whether it is started alone or on a pass-through |
+| What a machine writes to a floppy | that floppy (§2.13) | the same writes with any game that uses the floppy |
 | Storage in the console | the console (#3287) | not decided here |
 | State slots | the own key with nothing attached, else the whole list (§2.9) | the same stack shares its states from whichever entry it was opened |
 | Cheats, packs, achievements, covers, compatibility | the hash of **one medium** | a list has none; a medium with no bytes has none |
@@ -494,6 +497,44 @@ family fills the same table by a function in its launch module.
 
 `top-core` and the machine crates learn nothing. They receive bytes or a
 configuration, as today.
+
+### 2.13 Floppy disks (added 2026-12-24)
+
+The FM Towns Marty has a CD drive and one floppy drive (#3800). Its images are
+plain sector dumps and D88 containers, which `top-floppy` reads.
+
+- F1. **The role is `floppy`.** A second drive is `floppy.2` (I7). The Famicom
+  Disk System keeps `disk`. A floppy is a row of its own in the list and never
+  a part of a disc's fingerprint.
+- F2. **The medium is one floppy, not one file.** Scheme 1, over the bytes of
+  that floppy: a whole sector dump, or the part of a D88 file that its header
+  gives. A file with three floppies gives three media, and filler after the last
+  is in none. The same floppy as a dump and as D88 is two media.
+- F3. Alone it is an own medium with the key `<slug>-floppy-<64 hex>` (K2), over
+  the first floppy of the file. Beside a disc it is attached, and the key stays
+  that of the disc.
+- F4. **It can change while the machine runs**, as a disc can: the slot is
+  declared so (B5). A medium in such a slot does not enter the slot stem when
+  it is attached, which is an exception to S4: a floppy put in after the start
+  must not move the player's states. The state's own list names the floppy in
+  the drive, or a zero row, and S3 refuses another one by role and hash.
+- F5. **Writes follow the floppy, as a save follows its cartridge.** The image is
+  never changed. The writes are a file in the folder of saves with the stem
+  `<slug>-floppy-<64 hex>`, not a file beside the image: the image can be in an
+  archive or a folder that cannot be written. The file holds the digest of its
+  image and is refused for another. `fds-<key>.fdsd` is the precedent. It is
+  written when the floppy leaves the drive and whenever a cartridge save would
+  be. Two images with equal bytes are one floppy and share their writes.
+- F6. The state holds the written sectors, because they are part of the machine.
+  In a movie the writes present at the start bind as other save data does.
+  `DiscIndex` counts only discs, so a change of floppy needs an event of its
+  own; until ADR-0042 has one, a recording refuses the change.
+- F7. **The reader is in `top-content`**, over `top-floppy`, and gives each
+  floppy with its digest and size. No family has a probe of its own. A D88 file
+  is known by its header and its lengths. A sector dump has no mark, so its size
+  counts only together with a floppy extension or the player's choice. The
+  reader says "a floppy". Which system runs it comes from the slot it is put in,
+  or for a file alone from the systems that declare a floppy drive.
 
 ## 3. The five cases
 
@@ -622,7 +663,7 @@ The new types describe it and add no file, no field and no hash pass.
 
 ## 4. Migration
 
-Each step is a pull request. None changes the behaviour of an existing family.
+Each step is a pull request (step 10 is two). None changes the behaviour of an existing family.
 
 | # | Step | Proof |
 | --- | --- | --- |
@@ -635,11 +676,15 @@ Each step is a pull request. None changes the behaviour of an existing family.
 | 7 | Game.com second slot, with synthetic cartridges | one cartridge: same key and stem; two: other slots, same settings |
 | 8 | Intellivision: the sidecar as a dependency, with the family's desktop entry | adding or editing the `.cfg` keeps the key; an address change refuses the old state |
 | 9 | The options that hold a path today (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as attachments, with ADR-0041's assembly | old settings files still start the same machine; the stems of S5 are unchanged |
+| 10 | Floppy (§2.13): the reader in `top-content` (10a), then the drive as a slot with live change and the file of writes (10b) | a D88 file with two floppies gives two digests; a dump of a listed size without a floppy extension is not taken; a change of floppy keeps key and stem; the image is the same after a write, and the writes come back with another disc |
 
 **Step 5 lets the Odyssey be started from the desktop.** It needs 1, 3 and 4.
 Step 2 can follow later without delaying it. The step also needs the family's
 session and desktop registration, and its picture and inputs, which have their
 own issues. Without inputs it starts and cannot be played.
+
+**Step 10a needs only step 1**, so a family can have it early. Step 10b needs 6
+and the desktop entry of the family.
 
 **Turns.** Steps 3, 4 and 9 change the desktop across many files, and each asks
 for the guardian's turn. Step 1 needs none.
@@ -720,7 +765,7 @@ The guardian answered on 2026-12-24.
 
 ## 9. Unverified
 
-- Steps 2 to 9 are not built. Step 1 is, and its vectors corrected three rows of
+- Steps 2 to 10 are not built. Step 1 is, and its vectors corrected three rows of
   the first version of this document: the XEGS (it has a key and does not
   start), a cartridge with a disc in the Mega CD, and MD+ (both have a folder of
   their own for states, not the stem of the cartridge).
