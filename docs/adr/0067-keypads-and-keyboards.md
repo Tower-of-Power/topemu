@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0067 — Keypads and keyboards as guest input
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3341; the gaps coleco 6, intv 6, ngage 7, odyssey2 4, pippin K6 and
@@ -13,7 +13,9 @@
   [ADR-0024](0024-living-room.md) (controllers in the interface),
   [ADR-0042](0042-movie-container.md) §2.6 (movie log); #3316 (screen overlay)
 - Amends: [ADR-0040](0040-multi-machine-bench.md) §2.6 (how the first host
-  player's keyboard is shared)
+  player's keyboard is shared); decision D10 of the
+  [ColecoVision plan](../research/coleco/plan.md) and the desktop surface of the
+  [Intellivision plan](../research/intv/plan.md) (card pictures, C6)
 
 Code references are repository-relative and were read at `7d3e86674`. Nothing
 here was compiled or run: every signature, size and cost is **UNVERIFIED** until
@@ -166,11 +168,26 @@ pub trait PortSet {
   two do not know each other.
 - K6. The answer of `keys` may depend on the model that is running. The codes and
   names of shared keys stay the same between models.
-- K7. **A check function** refuses, in a test over every declaration: a cap with
-  an undeclared code; a key without a cap; a code or a name twice; a name that is
-  all digits or one of the words of §7; a stroke with an undeclared code; a quick
-  key whose default is a default shortcut or a default pad key of the desktop; and one
-  host key as the default of two keys.
+- K7. **A check of one declaration**, in `top-host-api`, refuses: a cap with an
+  undeclared code; a key without a cap; a code or a name twice; a name that is all
+  digits or one of the words of §7; a stroke with an undeclared code; and one host
+  key as the default of two keys. A test runs it over every declaration.
+- K8. **A check against the desktop's defaults** refuses a quick key whose default
+  is also a default shortcut or a default pad key of the same system. It is a test
+  in `apps/top-app`, the lowest crate that sees both tables: the shortcuts are in
+  `top-ui` (`Hotkeys`, `crates/top-ui/src/shell.rs`), the pad defaults in
+  `top-runtime` (`rt/input.rs`), and neither crate depends on the other. The number
+  row is free today: the state slots are on F1 to F4, and no default shortcut in
+  play uses a digit. So nothing has to give way.
+- K9. **The declaration is there without a session.** The mapping page for all
+  games is open while no game runs, and `PortSet::keys` cannot be asked then. The
+  `PortDecl` that `FamilyRuntime::ports` returns (ADR-0064 §2.5) carries, for each
+  device a port takes, a `&'static DeviceKeys` beside its `&'static
+  DeviceControls`. `CONSOLE` has an entry too. Both are the session's own
+  constants, by reference. A test starts each device and compares this with the
+  answer of the session's `PortSet::keys`. ADR-0064 names `PortDecl` and does not
+  write its fields; whoever adds the type adds this
+  field.
 
 *Changes from the shape in ADR-0064 §2.7, and why:*
 
@@ -287,13 +304,16 @@ modes.
   another default. A controller's Guide button always opens the quick menu.
 - H8. **Taking it back: Ctrl+Alt+Escape, always.** Plain Escape does it too when
   the device has no key bound to Escape. The menu, the palette and the panel's
-  button do it as well. The Escape that leaves is not sent to the guest.
+  button do it as well. The Escape that leaves is not sent to the guest. On macOS
+  the chord is Control+Option+Escape; Command+Option+Escape belongs to the system.
+  The menu, the palette, the panel's button and the controller's Guide button never
+  depend on the chord.
 - H9. The mode ends when the window loses focus, the game closes or the device is
   unplugged. A dialog, a text field or an open menu suspends it, and it returns
   after. In each case all keys are released first. A pause also releases them;
   on resume the held keys are read again.
 - H10. While it is on, the status line says which device has the keyboard and how
-  to leave.
+  to leave: the chord, and one way that does not depend on it, such as the menu.
 - H11. An option per device, *Type when the game starts*, is off by default. It is
   for machines that are only a keyboard.
 
@@ -400,6 +420,11 @@ A card has names and a picture. They have different owners.
   ```
 
   The Atari 5200 table keeps its format, with marks, until that family moves.
+- C1a. **What a row may hold.** It is keyed by the hash of the medium and has no
+  title of a game. Its source is cited by the name of the document. A name is at
+  most what is printed on the card. The Atari 5200 table is older than this rule:
+  it is keyed and sourced this way, but it has a title column for its other facts.
+  No new table copies that column.
 - C2. Names are shown under the mark, on the panel, in the picker and beside the
   key on the page of that game. They are not translated, as today.
 - C3. The picture is the option `card.<device key>`, or `card.<device key>.<port>`
@@ -412,8 +437,9 @@ A card has names and a picture. They have different owners.
   the picture**, which suits an Intellivision or ColecoVision card that slides over
   the keys: the caps become outlines on it. Four insets, as fractions of the
   picture, say where the key area is. They are stored in `card.<device key>.area`.
-- C6. TopEmu ships no picture and no scan of a card. The plans' line that sends
-  card pictures through ADR-0043 is replaced by C3: a content overlay changes what
+- C6. TopEmu ships no picture and no scan of a card. The lines of the ColecoVision
+  and Intellivision plans that send card pictures through ADR-0043 are replaced by
+  C3, and each plan has a dated note: a content overlay changes what
   the machine boots, and a card does not.
 
 **The seam with #3316.** That issue is a picture over the *machine's* image: part
@@ -526,7 +552,7 @@ own scan rate is not measured, so tap 2 is a guess.
 
 The disc and the action buttons are ADR-0065. The conflicts between disc and keys
 are in the port value (D11). Both controllers are wired to the console, so the
-numeric keypad plays the second by default (§4.3, question Q2). *Still lacks:* a
+numeric keypad plays the second by default (§4.3, Q2). *Still lacks:* a
 desktop entry.
 
 **N-Gage** (no crate for its keys yet)
@@ -596,6 +622,10 @@ A Mega Drive with two keyboards sends each key to both today. With this rule one
 path types at a time (H5). That is one more reason to leave those devices alone
 until someone asks.
 
+**Systems not listed.** Others have a keypad or an optional keyboard: FM Towns
+Marty, CD-i, CD32 and more. Each declares its device by this record when its family
+reaches it, and needs no amendment here.
+
 ### 11. Order of work
 
 Each step is one pull request. "Turn" means that it touches the shared desktop or
@@ -603,12 +633,13 @@ runtime files and asks the guardian first.
 
 | # | Content | Turn | Proof |
 | --- | --- | --- | --- |
-| 1 | Module `keys`, `KeySet`, tag 44, the two `PortSet` methods with defaults, the check function. Needs step 1 of ADR-0065 for `DevicePath` | No | A golden row for 44; the older golden rows unchanged; every existing session answers `Unsupported`; tests of K7 with a bad table for each rule |
-| 2 | ColecoVision and Intellivision: declarations; the sessions accept `Keys` beside `AtariKeypad` | No | For each key and each pair of keys, both events give the same state hash. A state saved with a key down answers `key_state` after a load |
+| 1 | Module `keys`, `KeySet`, tag 44, the two `PortSet` methods with defaults, the check of K7. Needs step 1 of ADR-0065 for `DevicePath` | No | A golden row for 44; the older golden rows unchanged; every existing session answers `Unsupported`; tests of K7 with a bad table for each rule |
+| 2 | ColecoVision and Intellivision: declarations; the sessions accept `Keys` beside `AtariKeypad`. **Whoever takes this step tells the guardian first**: the threads of both families work in these files, and the guardian places the step with them. They write their declarations to the table of §10 | No, but see left | For each key and each pair of keys, both events give the same state hash. A state saved with a key down answers `key_state` after a load |
 | 3 | The shared latch for keys: host keys, panel, taps, serial order, two columns; `Command::PanelKeys`. Needs step 3 of ADR-0065 | Yes: `rt/input.rs`, the command's routes | Tests with three test devices (Pad, Wide, serial); the latched events of every existing layout unchanged |
-| 4 | The panel from a declaration. The three existing panels become tables drawn by it, and still send their old commands. The picture options of C3 to C5 | Yes: `keypad.rs`, `desktop/a5200.rs`, `shell.rs` | The three panels pixel-equal; every key of every declaration is offered; interface tests by mouse and controller |
-| 5 | Mapping page and settings for declared keys. With or after step 5 of ADR-0064, which owns the same page | Yes: `desktop/input_profiles.rs`, `controls.rs` | A stored file reads back; an older build keeps its other bindings; pages of existing systems pixel-equal |
-| 6 | One rule for the host keyboard (§4.2). The two capture modes and the family lists are deleted; the old devices enter the same rule by a table of their keys | Yes: `crates/top-platform-sdl`, `shell.rs`, `desktop/controls.rs` | The capture tests of today with the differences below; for each device, the list of keys that stay with the desktop is recorded before and compared |
+| 4a | The panel from a declaration. The three existing panels become tables drawn by it, still send their old commands and gain nothing | Yes: `keypad.rs`, `desktop/a5200.rs`, `crates/top-ui/src/shell.rs` | The three panels pixel-equal; every key of every declaration is offered; interface tests by mouse and controller |
+| 4b | The picture options of C3 to C5, with **Keys on the picture** | Yes: `keypad.rs`, `desktop/a5200.rs` | The old option names show the same picture; a panel without a picture is pixel-equal; the insets read back |
+| 5 | Mapping page and settings for declared keys, from the `DeviceKeys` reference in `PortDecl` (K9), so that the page works with no game running. With or after step 5 of ADR-0064, which owns the same page | Yes: `desktop/input_profiles.rs`, `controls.rs` | A stored file reads back; an older build keeps its other bindings; pages of existing systems pixel-equal; the page opens without a session; `PortDecl` and `PortSet::keys` agree for every device; the test of K8 |
+| 6 | One rule for the host keyboard (§4.2). The two capture modes and the family lists are deleted; the old devices enter the same rule by a table of their keys | Yes: `crates/top-platform-sdl`, `shell.rs`, `desktop/controls.rs` | The capture tests of today with the differences below; for each device, the list of keys that stay with the desktop is recorded before and compared; on macOS, Control+Option+Escape arrives in the running application and leaves the mode |
 | 7 | Layout by character | Yes, small: the platform crate, the latch | A French host layout types a sentence on a US guest table; Shift released early leaves no key down |
 | 8 | The key picker, and names of keys (C1, C2) | Yes: the latch, `living_room`, `keypad.rs` | Two controllers pick at once; the picking controller is neutral for the guest |
 | 9 | The bench (§8). Needs step 8 of ADR-0065 | Yes: `rt/bench` | Two different keypad machines, two players, one keyboard; the bench movie of today plays |
@@ -618,7 +649,7 @@ runtime files and asks the guardian first.
 | 13+ | Atari 5200 with ADR-0065's step for it; others on request | Yes | The family's movies are on the ADR-0042 container first |
 
 - **A ColecoVision or Intellivision game can be started from its keypad:** in a
-  test or a tool after step 2; **by a player after step 4**, once the family has
+  test or a tool after step 2; **by a player after step 4a**, once the family has
   its desktop entry. Step 3 alone already gives the number row, without a panel.
 - **A new family with a keypad writes nothing outside its own files after step
   5**, together with steps 5 and 7 of ADR-0064. Card names need step 8, and are
@@ -627,7 +658,8 @@ runtime files and asks the guardian first.
   needs step 7.
 - Until those steps are on main, a family with keys keeps the turn (ADR-0064
   §6.2).
-- Steps 6 to 9 do not depend on each other. Steps 10 to 12 need 5 and 6.
+- Step 4b does not hold up any other step. Steps 6 to 9 do not depend on each
+  other. Steps 10 to 12 need 5 and 6.
 
 *What changes for the player in step 6:*
 
@@ -639,7 +671,7 @@ runtime files and asks the guardian first.
 | Two Mega Drive keyboards both get each key | The player chooses one |
 
 The third row takes a key away from a device that has it today. No game is known
-here to need it, but that was not searched. Q4 asks about it.
+here to need it, but that was not searched. The guardian accepted it (Q4).
 
 ## Consequences
 
@@ -714,26 +746,29 @@ repository's crates and plans, or are marked as recalled.
 9. On the bench, the number row plays the first player's keypad and the numeric
    keypad the second's. The movie of that session plays without a keyboard.
 10. A settings file with the old picture names shows the same picture after step
-    4, and an older build still shows it.
+    4b, and an older build still shows it.
 11. Every movie of the Odyssey², SC-3000 and Jaguar recorded before their step
     plays to the same hash after it.
 12. A test family with a keypad and a keyboard compiles, shows its panel, stores a
     binding and records a movie. Its diff touches only its own files.
 
-## Unverified points and open questions
+## Unverified points and decided questions
 
 Not checked: that every session's event match answers `Unsupported` for a new
 event (step 1 shows it); two fingers on two buttons (§5.2); which character the
 platform library gives for a key with a modifier on each system (step 7); whether
-the host's operating system lets Ctrl+Alt+Escape through everywhere; all facts
+the host's operating system lets Ctrl+Alt+Escape through everywhere (step 6
+checks macOS); all facts
 marked recalled in §10; the tap lengths other than the 5200's.
 
-| # | Question for the guardian | Recommendation |
+The guardian decided these on 2026-12-24.
+
+| # | Question | Decision |
 | --- | --- | --- |
 | Q1 | 256 codes, or 128 with a second numbering for the Saturn and Dreamcast? | 256. The cost is 16 bytes on change |
-| Q2 | With two keypads, does the numeric keypad play the second one, or both columns the first? The Intellivision plan (D11) maps "the keypad" to it and does not say for which player | The second. Two people can then share one keyboard, as on the Jaguar today |
+| Q2 | With two keypads, does the numeric keypad play the second one, or both columns the first? The Intellivision plan (D11) maps "the keypad" to it and does not say for which player | It plays the second. Two people can then share one keyboard, as on the Jaguar today |
 | Q3 | Does plain Escape leave typing mode where the guest has no Escape key? | Yes. The Odyssey² and SC-3000 do this today |
 | Q4 | May the system key never reach a guest, though the Mega Drive's Saturn and XBAND keyboards take it now? | Yes. A lost Command+Q or Windows key is worse, and another host key can be bound |
 | Q5 | R3 as the picker's default button? | Yes, where nothing uses it. None of the keypad systems here has a second stick button |
 | Q6 | Does the Odyssey² move before the Jaguar and the Atari 5200? | Yes. It borrows another machine's event, and it removes the most code |
-| Q7 | Are **Keys on the picture** and its insets (C5) part of step 4, or later? | Part of it. For the two consoles that need this ADR first, the card lies on the keys |
+| Q7 | Are **Keys on the picture** and its insets (C5) part of step 4, or later? | A pull request of its own, 4b, right after the panel. For the two consoles that need this ADR first, the card lies on the keys |

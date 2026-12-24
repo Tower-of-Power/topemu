@@ -11,7 +11,8 @@
   worker threads (§2.12.1). Note of 2026-12-24: machines that take up states
   right after power-on (§2.11.1). Amended on 2026-12-24 by
   [ADR-0065](0065-controls-pointers-and-vibration.md) §7: routes carry more than
-  pads (§2.6)
+  pads (§2.6), and by [ADR-0067](0067-keypads-and-keyboards.md) §8: how the host
+  keyboard is shared (§2.6)
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0010](0010-island-threads.md), [ADR-0013](0013-debugger-stop-and-replay.md),
@@ -311,6 +312,12 @@ This replaces the gated providers of the compare view for a locked bench.
 amends this section: a route carries the host player and not a finished event,
 and each seat maps that player's controls through its own declaration. `PadMap`
 still acts on the pad ids. The code follows in step 8 of that ADR.
+
+*Second note of 2026-12-24.* [ADR-0067](0067-keypads-and-keyboards.md) §8
+amends this section for keys: the host keyboard belongs to the first host player
+and follows that player's routes, each seat reads it through its own declaration,
+and with two keypads the numeric keypad plays the second one, also when that is
+another host player's. The code follows in step 9 of that ADR.
 
 ### 2.7 Cables
 
