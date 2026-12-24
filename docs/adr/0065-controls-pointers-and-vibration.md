@@ -515,6 +515,22 @@ which opens the calibration dialog of the Atari 5200, made general
 the game. The labels are `control-<device key>-<control key>` in the family's
 `.ftl` file, with the declared English as the fallback.
 
+Note of 2026-12-24, on the page of step 4a:
+
+- An axis has one row for each way that it moves, "Stick: left" and "Stick:
+  right", in place of one row for a pair. The page then keeps its capture, test
+  mode, guided setup and reset. A stick answers either row and drives both ways;
+  the way it is pushed sets the direction. A key or a button answers one row.
+  One half of `Controls { low, high }` can be `null`.
+- A trigger drives one way, so two triggers can share an axis.
+- A row that shares a key with another row says so. The key stays on both.
+- The mouse is a source by default only. It cannot be captured.
+- `Hint::SecondPad` has default keys for the first player: T, G, F and H for up,
+  down, left and right. No pad layout and no default shortcut uses them. The
+  other players have the right stick only.
+- The bar, the dial, the sensitivity and **Follow the stick** come with
+  **Adjust** in step 4b.
+
 ### 12. The systems, written out
 
 Notation: `act` an action, `abs` an absolute axis, `rel` a relative one. `pad
@@ -644,6 +660,17 @@ family records, plays or shows, except where the row says so.
 | 8 | Bench: routes by host player (§7) | A bench movie of today plays; with two pad families linked to one host player, the event bytes of each seat are the same before and after; one knob drives two seats |
 | 9 | `Attach` with tag 43, with the first family that has nested parts | Golden row; a pak removed and inserted in a recorded movie |
 | 10+ | One family at a time, only where it gains: Atari 5200 (its three settings keys and its calibration), Atari paddles, 3DO onto the latch | The family is on the ADR-0042 container first. Its old movies play to the same state, and an old and a new recording of the same moves reach the same state |
+
+Note of 2026-12-24: step 4 is two pull requests.
+
+- **4a:** the mapping page of declared controls, for all games and for one, with
+  capture and reset. It brings `FamilyRuntime::ports` (ADR-0064 §2.5), so that the
+  page opens without a game. A family adds its own `family/<slug>.rs` afterwards.
+- **4b:** the **Adjust** dialog with the stored calibration, and the **Console**
+  panel.
+
+With a `Stick` hint, a direction pad and keys drive the control by default. That
+came with step 3.
 
 - **Step 1 unblocks the Odyssey session** (its plan's T10, gap K3), and at the
   same time the sessions of the Virtual Boy, Channel F, Dreamcast, Nintendo 64

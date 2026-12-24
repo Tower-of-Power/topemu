@@ -55,6 +55,7 @@ pub enum System {
     Gamecom,
     Odyssey2,
     Intellivision,
+    VirtualBoy,
 }
 
 pub struct SystemInfo {
@@ -105,6 +106,7 @@ impl System {
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,
+        Self::VirtualBoy,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,
@@ -342,6 +344,13 @@ impl System {
                 Color32::from_rgb(196, 152, 92),
                 "INTV",
             ),
+            Self::VirtualBoy => info(
+                "nintendo.vb",
+                "Nintendo - Virtual Boy",
+                "Virtual Boy",
+                Color32::from_rgb(216, 84, 100),
+                "VB",
+            ),
         }
     }
 
@@ -369,6 +378,7 @@ impl System {
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,
+        Self::VirtualBoy,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,

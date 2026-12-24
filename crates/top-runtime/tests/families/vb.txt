@@ -1,0 +1,88 @@
+family vb "Virtual Boy" frame-cut=1
+picker vb "Virtual Boy"
+detect game.vb auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Extension
+detect game.vb auto - | md | refused Ambiguous { first: VirtualBoy, second: MegaDrive }
+detect game.vb auto - | 32x | 32x Header
+detect game.vb auto - | sms | refused Ambiguous { first: VirtualBoy, second: MasterSystem }
+detect game.vb auto - | gg | refused Ambiguous { first: VirtualBoy, second: GameGear }
+detect game.vb auto - | gb | gb Header conflict
+detect game.vb auto - | gbc | gbc Header conflict
+detect game.vb auto - | nes unif | nes Header conflict
+detect game.vb auto - | fds quick-disk | fds Header conflict
+detect game.vb auto - | lynx bll | lynx Header conflict
+detect game.vb auto - | a78 | a78 Header conflict
+detect game.vb auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.vb auto - | ngp | ngp Header
+detect game.vb auto - | ngpc | ngpc Header
+detect game.vb auto - | gamecom | gamecom Header conflict
+detect game.vb auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.vb auto vb | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Extension
+detect game.vb auto vb | md | refused Ambiguous { first: VirtualBoy, second: MegaDrive }
+detect game.vb auto vb | 32x | 32x Header
+detect game.vb auto vb | sms | refused Ambiguous { first: VirtualBoy, second: MasterSystem }
+detect game.vb auto vb | gg | refused Ambiguous { first: VirtualBoy, second: GameGear }
+detect game.vb auto vb | gb | refused Ambiguous { first: VirtualBoy, second: GameBoy }
+detect game.vb auto vb | gbc | refused Ambiguous { first: VirtualBoy, second: GameBoyColor }
+detect game.vb auto vb | nes unif | refused Ambiguous { first: VirtualBoy, second: Nes }
+detect game.vb auto vb | fds quick-disk | refused Ambiguous { first: VirtualBoy, second: Fds }
+detect game.vb auto vb | lynx bll | lynx Header conflict
+detect game.vb auto vb | a78 | a78 Header conflict
+detect game.vb auto vb | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.vb auto vb | ngp | ngp Header
+detect game.vb auto vb | ngpc | ngpc Header
+detect game.vb auto vb | gamecom | gamecom Header conflict
+detect game.vb auto vb | zip | refused Foreign(Archive("ZIP"))
+detect game.vb vb - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Explicit
+detect game.vb vb - | md sms gg unif a78 ngp ngpc gamecom | vb Explicit conflict
+detect game.vb vb - | 32x | refused Ambiguous { first: S32x, second: VirtualBoy }
+detect game.vb vb - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.vb vb - | nes | refused Foreign(OtherSystem("NES"))
+detect game.vb vb - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.vb vb - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.vb vb - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.vb vb - | zip | refused Foreign(Archive("ZIP"))
+detect game.vb vb vb | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Explicit
+detect game.vb vb vb | md sms gg unif a78 ngp ngpc gamecom | vb Explicit conflict
+detect game.vb vb vb | 32x | refused Ambiguous { first: S32x, second: VirtualBoy }
+detect game.vb vb vb | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.vb vb vb | nes | refused Foreign(OtherSystem("NES"))
+detect game.vb vb vb | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.vb vb vb | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.vb vb vb | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.vb vb vb | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto vb | plain varied small tmr jag jag-program | vb Declaration
+detect game.bin auto vb | md vectors | refused Ambiguous { first: VirtualBoy, second: MegaDrive }
+detect game.bin auto vb | 32x | 32x Header
+detect game.bin auto vb | sms | refused Ambiguous { first: VirtualBoy, second: MasterSystem }
+detect game.bin auto vb | gg | refused Ambiguous { first: VirtualBoy, second: GameGear }
+detect game.bin auto vb | gb | refused Ambiguous { first: VirtualBoy, second: GameBoy }
+detect game.bin auto vb | gbc | refused Ambiguous { first: VirtualBoy, second: GameBoyColor }
+detect game.bin auto vb | nes unif | refused Ambiguous { first: VirtualBoy, second: Nes }
+detect game.bin auto vb | fds quick-disk | refused Ambiguous { first: VirtualBoy, second: Fds }
+detect game.bin auto vb | lynx bll | lynx Header conflict
+detect game.bin auto vb | a78 | a78 Header conflict
+detect game.bin auto vb | cart-a52 | refused Ambiguous { first: Atari5200, second: VirtualBoy }
+detect game.bin auto vb | cart-a8 | refused Ambiguous { first: Atari8Bit, second: VirtualBoy }
+detect game.bin auto vb | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto vb | ngp | ngp Header
+detect game.bin auto vb | ngpc | ngpc Header
+detect game.bin auto vb | gamecom | gamecom Header conflict
+detect game.bin auto vb | zip | refused Foreign(Archive("ZIP"))
+detect game.bin vb - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Explicit
+detect game.bin vb - | md sms gg unif a78 ngp ngpc gamecom | vb Explicit conflict
+detect game.bin vb - | 32x | refused Ambiguous { first: S32x, second: VirtualBoy }
+detect game.bin vb - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin vb - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin vb - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin vb - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin vb - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin vb - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin vb vb | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | vb Explicit
+detect game.bin vb vb | md sms gg unif a78 ngp ngpc gamecom | vb Explicit conflict
+detect game.bin vb vb | 32x | refused Ambiguous { first: S32x, second: VirtualBoy }
+detect game.bin vb vb | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin vb vb | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin vb vb | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin vb vb | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin vb vb | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin vb vb | zip | refused Foreign(Archive("ZIP"))

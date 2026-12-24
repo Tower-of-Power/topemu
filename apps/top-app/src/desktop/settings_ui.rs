@@ -20,6 +20,8 @@ use top_ui::{
 use super::{Desktop, Running, playback, recent_saves::ContinuePlaying};
 use crate::{launch, load_error, settings, shading};
 
+/// The board of a Mega Drive or Master System cartridge and the menu that
+/// overrides it. Any other family is left without a board.
 fn cartridge_board(
     page: &mut CartridgePage,
     family: Family,
@@ -61,7 +63,10 @@ fn cartridge_board(
             }
             Err(error) => (load_error::board_problem(error), true),
         };
-    } else {
+    } else if matches!(
+        family,
+        Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000
+    ) {
         use top_session::SmsBoardChoice;
         let settings = match launch::sms_settings(family, config, key, bytes) {
             Ok(settings) => settings,

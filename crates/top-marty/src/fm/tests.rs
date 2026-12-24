@@ -285,7 +285,7 @@ fn an_impossible_state_is_refused() {
     // A sample that began before power-on.
     chip = *Fm::new().chip().state();
     chip.slot = 1;
-    refuse(&chip, &FmState::default(), 0);
+    refuse(&chip, &FmState::POWER_ON, 0);
 }
 
 /// Go from event to event until `end`, and check that nothing changes in

@@ -110,6 +110,7 @@ fn ticks(l: &Loop) -> u64 {
     while cpu.registers.eip != end {
         let mut port = Port::new(&mut board);
         assert_eq!(cpu.step(&mut port, false), Event::Instruction, "{}", l.name);
+        assert!(cpu.valid(), "{}", l.name);
         clocks += u64::from(port.clock());
     }
     let clocks = clocks * u64::from(passes / run);

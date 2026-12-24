@@ -3822,4 +3822,6 @@ mod pacing_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
+mod repeat_tests;
+#[cfg(test)]
 mod rewind_tests;

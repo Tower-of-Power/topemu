@@ -90,6 +90,13 @@ pub struct Keyboard {
     interval: u16,
 }
 
+/// What a state file has where there is no keyboard.
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Keyboard {
     /// Just plugged in, or after a reset of the board.
     pub const POWER_ON: Self = Self {
@@ -428,16 +435,15 @@ impl KeyboardPort {
         (&self.registers, self.keyboard.as_ref())
     }
 
-    /// Take a loaded state at this time.
+    /// A loaded state at this time.
     ///
     /// # Errors
-    /// When the state cannot be. The port does not change then.
-    pub fn restore(
-        &mut self,
+    /// When the state cannot be.
+    pub fn from_state(
         registers: &Registers,
         keyboard: Option<&Keyboard>,
         now: u64,
-    ) -> Result<(), StateError> {
+    ) -> Result<Self, StateError> {
         if let Some(keyboard) = keyboard {
             keyboard.validate(now)?;
         }
@@ -451,7 +457,20 @@ impl KeyboardPort {
         if !on_time || registers.arrival.is_some() != loaded.can_send() {
             return Err(StateError::InvalidScalar);
         }
-        *self = loaded;
+        Ok(loaded)
+    }
+
+    /// Take a loaded state at this time.
+    ///
+    /// # Errors
+    /// Those of [`Self::from_state`]. The port does not change then.
+    pub fn restore(
+        &mut self,
+        registers: &Registers,
+        keyboard: Option<&Keyboard>,
+        now: u64,
+    ) -> Result<(), StateError> {
+        *self = Self::from_state(registers, keyboard, now)?;
         Ok(())
     }
 }

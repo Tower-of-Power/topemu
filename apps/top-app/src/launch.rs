@@ -65,6 +65,7 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+pub(crate) mod vb;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
@@ -433,6 +434,7 @@ enum Launch {
     Gamecom(Box<gamecom::GamecomStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
+    Vb(vb::VbStart),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -802,6 +804,7 @@ pub(crate) fn sms_settings(
         | Family::Gamecom
         | Family::Odyssey2
         | Family::Intellivision
+        | Family::VirtualBoy
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1898,6 +1901,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Intellivision {
         return intv::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::VirtualBoy {
+        return vb::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2576,6 +2582,8 @@ impl Staged {
                 info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
+            // One model for every country, and no firmware.
+            Launch::Vb(_) => {}
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
@@ -2941,6 +2949,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3212,6 +3221,7 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3249,6 +3259,7 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::A5200(_)
             | Launch::A8(_)
             | Launch::Ngp(_)
@@ -3420,6 +3431,21 @@ impl Staged {
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Vb(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Virtual Boy cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, save_path, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| {
+                    let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
+                    let problem = vb::refused(&error, &self.files.save, file);
+                    Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
+                });
         }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
@@ -3771,7 +3797,7 @@ mod elf_fixture;
 pub(crate) mod mars_fixture;
 
 #[cfg(test)]
-mod identity_tests;
+pub(crate) mod identity_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
