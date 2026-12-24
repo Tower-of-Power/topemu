@@ -7,8 +7,8 @@ use top_state::{
 use top_systems::{
     Play, RunOutcome, Time,
     marty::{
-        BEHAVIOUR_EPOCH, Buttons, Launch, MACHINE_TAG, Machine, Marty, MartyExt, Part, Roms, Start,
-        Unit, blank_serial_rom,
+        BEHAVIOUR_EPOCH, Battery, Buttons, Kept, Launch, MACHINE_TAG, Machine, Marty, MartyExt,
+        Part, Roms, Start, Unit, blank_serial_rom,
     },
 };
 
@@ -41,8 +41,13 @@ fn launch(power: PowerOn) -> Launch {
     Launch {
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
+        battery: Battery::default(),
         clock: Start::Kept {
-            registers: [0; 13],
+            chip: Kept {
+                digits: [0; 13],
+                divider: 12,
+                armed: true,
+            },
             away: 0,
         },
         units: [Unit::Console(Buttons::NONE), Unit::Empty],

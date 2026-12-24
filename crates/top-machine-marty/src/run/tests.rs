@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::vec;
+use alloc::{boxed::Box, vec};
 
 use top_core::Play;
 use top_marty::clock::{CPU, FIELD};
-use top_marty::pad::Buttons;
+use top_marty::memory::Battery;
+use top_marty::{pad::Buttons, rtc};
 use top_state::StateHash;
 
 use super::*;
 use crate::machine::tests::show_launch;
-use crate::testing::launch;
+use crate::testing::{Code, launch};
 
 fn power_on() -> System<Marty> {
     Marty::power_on(show_launch(), NonZeroU64::MIN).unwrap()
@@ -183,4 +184,52 @@ fn a_player_changes_a_unit_at_a_cut() {
         ));
     }
     run_to(&mut system, FIELD + 1);
+}
+
+#[test]
+fn the_battery_carries_the_memories_and_the_clock_to_the_next_start() {
+    let mut code = Code::default();
+    // The settings memory at its port; then the tens of the year, digit 12.
+    code.start().out(0x3000, 0x5a);
+    // The chip is not ready at the start of a second. IN AL, DX; TEST AL, 80h;
+    // JZ to IN
+    code.input(0x0070).bytes(&[0xa8, 0x80, 0x74, 0xfb]);
+    for (port, value) in [
+        (0x80, 0x80),
+        (0x70, 12),
+        (0x80, 0x81),
+        (0x80, 0x80),
+        (0x70, 9),
+        (0x80, 0x82),
+        (0x80, 0x80),
+    ] {
+        code.out(port, value);
+    }
+    code.wait_for_ever();
+    let mut first = Marty::power_on(launch(&[(0, &code)]), NonZeroU64::MIN).unwrap();
+    run_to(&mut first, FIELD);
+    let machine = first.machine();
+    let [settings, backup] = machine
+        .memory()
+        .battery_backed()
+        .map(top_state::MemBlock::bytes);
+    assert_eq!(settings[0], 0x5a);
+    let (registers, chip) = (machine.clock().registers(), machine.clock().kept());
+    assert_eq!((registers[12], machine.clock().date_writes()), (9, 1));
+
+    let mut kept_backup = backup.to_vec();
+    kept_backup[0x5fff] = 0x77;
+    let mut next = launch(&[(0, Code::default().wait_for_ever())]);
+    next.battery = Battery {
+        settings: settings.try_into().ok().map(Box::new),
+        backup: Some(kept_backup.try_into().unwrap()),
+    };
+    next.clock = rtc::Start::Kept { chip, away: 2 };
+    let second = Marty::power_on(next, NonZeroU64::MIN).unwrap();
+    let machine = second.machine();
+    assert_eq!(machine.memory().setting(0), 0x5a);
+    assert_eq!(machine.memory().battery_backed()[1].bytes()[0x5fff], 0x77);
+    let mut later = registers;
+    later[0] += 2;
+    assert_eq!(machine.clock().registers(), later);
 }

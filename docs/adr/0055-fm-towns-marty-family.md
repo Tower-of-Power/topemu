@@ -312,7 +312,9 @@ and MACH3. Milestone 1 of the plan has no machine.
   drives, and an empty card slot
 - a pad in either port, and the keyboard controller without a keyboard
 - settings memory, backup memory and the clock chip. The host gives the date once,
-  at power on, as an input of the launch
+  at power on, as an input of the launch, or what the battery kept: the bytes of
+  the two memories, and the registers of the clock with its running second. They are not identity, because
+  a state brings its own (added 2026-12-24, #4234)
 - one Exact profile
 - power on, reset, run, stop, save and restore
 

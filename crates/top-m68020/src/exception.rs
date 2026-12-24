@@ -5,10 +5,17 @@
 //! counter and a format word. The format word holds a 4-bit frame format
 //! in bits 15 to 12 and the vector offset (vector number times four) in
 //! bits 11 to 0; `RTE` reads it to know how much to unstack and takes the
-//! format error exception for a format it does not know. Vectors are read
-//! from `VBR + 4 * number`, except the two reset vectors, which are read
-//! from address 0. (Official \[1] section 6, "Exception stack frames" and
-//! the vector assignment table.)
+//! format error exception for a format it does not know. A format error
+//! during `RTE` leaves the rejected frame intact and stacks the address
+//! of `RTE`. A privilege violation stacks the address of the first word
+//! of the privileged instruction. Vectors are read from `VBR + 4 *
+//! number`, except the two reset vectors, which are read from address 0.
+//! (Official \[1] sections 6.1.6, 6.1.8 and 6.1.12, and table 6-5.)
+//!
+//! Section 6.1.8 says a format error saves a short bus-fault frame.
+//! Table 6-5 lists format error with the four-word frame. Which frame
+//! the processor writes is `U-4970`. This crate currently writes the
+//! four-word frame.
 
 /// An exception vector number.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

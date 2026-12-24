@@ -299,6 +299,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         // do not come from a layout.
         top_content::Family::Gamecom
         | top_content::Family::Intellivision
+        | top_content::Family::Psx
         | top_content::Family::VirtualBoy
         | top_content::Family::Channelf => Layout::Gamecom,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
@@ -1029,6 +1030,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
+        }
+        if crate::launch::psx::game_key(key) {
+            return Some(System::Psx);
         }
         if crate::launch::a8::console_key(key) {
             return Some(System::Atari8Bit);

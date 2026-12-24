@@ -72,6 +72,7 @@
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
 //! - `U-4960`: reserved values in a full extension word.
 //! - `U-4965`: ones in the reserved bits of a second word.
+//! - `U-4970`: stack frame written by a format error.
 //!
 //! # References
 //!
@@ -93,12 +94,15 @@ pub mod bus;
 pub mod cond;
 pub mod cpu;
 pub mod decode;
+mod disasm;
 pub mod ea;
 pub mod exception;
 pub mod ext;
 pub mod pending;
 pub mod second;
 pub mod state;
+
+pub use disasm::{Disassembly, disassemble};
 
 #[cfg(test)]
 mod tests;
