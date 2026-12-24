@@ -60,7 +60,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | 0049 | Fairchild Channel F family | `channelf` |
 | 0051 | WonderSwan family | `wswan` |
 | 0061 | N-Gage family | `ngage` |
-| 0064 | One declaration per family for the desktop | – |
 
 A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new

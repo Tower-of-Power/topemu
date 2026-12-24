@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0064 — One declaration per family on the desktop
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
@@ -420,6 +420,11 @@ package and a built-in entry change no signature: only a new kind of medium adds
 a variant. `ContentId` and its parts are step 1 of ADR-0066, which step 7 needs.
 `top-runtime` assembles the list, as ADR-0066 §2.12 says.
 
+There is one definition of the resolved content. **ADR-0066 owns it**: `ContentId`
+is its step 1, and the assembly in `top-runtime` is its step 2. If one of its
+steps has a type for the opened media, step 7 uses that type and adds nothing
+beside it. `Content` and `Medium` above then only say what the type must hold.
+
 | Stays above, in `top-app` | Why |
 | --- | --- |
 | Pages, longer texts, the medium line, failure texts | They use the interface language, and `top-runtime` may not depend on `top-i18n` (`tools/arch_lint.py`). So failures go up as typed values |
@@ -431,6 +436,15 @@ I looked for a dependency that prevents the move and found none. `Config`,
 `Clock`, `AudioDevice` and `RuntimeOptions` are in `top-runtime`, and the search
 for firmware files is in `top-content`. `spawn` is generic over the clock today;
 `Clock` has two methods and is safe as a trait object.
+
+The box costs nothing that a player could measure. The loop of the runtime
+already holds the clock as `&dyn Clock` (`Driver` in
+`crates/top-runtime/src/driver.rs`, `Stage` in `bench/stage.rs`), so only the
+parameter of `spawn` changes. The clock is asked a few times for each field (at
+its start, when it is paced, and when a wait ends) and more often only while a
+wait spins through its last 100 µs. Logs and the performance panel add a fixed
+number for each field. It is never asked for each instruction: no `CoreSession`
+receives a clock, in any family.
 
 | Host | After step 7 |
 | --- | --- |
@@ -698,7 +712,7 @@ entry is open at that time.
 | **2. The crate** | `top-families` with 26 + 8 files; `Family` and `System` generated; labels, keys, colours move | new crate; `identify.rs`, `content.rs`, `systems.rs`, `shading.rs`, `library/cache.rs` | Two enums, `ROWS`, `CATALOG`, `info`, `family_key`, `shader_key`, `system_for_family`, the cache list | Order test of §4 | Yes: its enum rows become one file |
 | **3. Copies** | Class e and the "has none" lists read the declaration or a catch-all | `compare.rs`, `performance.rs`, `cover.rs`, `sidebar/content.rs`, `cheats.rs`, `launch.rs`, `ffi.rs`, both tools | 25 places | The refused families of each host, recorded before | Deletes rows |
 | **4. Firmware** | `Slot::Own`, with a list of images; Game.com and Odyssey² move | `firmware.rs`, its two family files, `bios.rs` | Five slots and their arms, `is_odyssey2` | Hashes equal the machine crates' own tables; the size rule below | Only with firmware |
-| **5. Declared devices** | `Layout::Declared` is the answer for a family without an older layout; pages, port titles, reset and the settings page for all games read `FamilyRuntime::ports`. `config.rs` and `profiles.rs` are closed for new rows. Game.com and Odyssey² do not move. It makes the directory `top-runtime/src/family/` with `ports` alone, unless step 7 came first. Needs steps 3 and 4 of ADR-0065; if they already bring a part of this, the step is the rest | `input.rs`, `library.rs`, `controls.rs`, `desktop.rs`, `game_switch.rs` | Nothing. The forty fields of `config.rs` stay and get no neighbour | The two config-file tests of §3. A test family with a declared device writes `input.` keys and no table; no page of an older system changes | Yes: it drops its layout, its profile, its tables and its button names, and keeps its `DeviceControls` |
+| **5. Declared devices** | `Layout::Declared` is the answer for a family without an older layout; pages, port titles, reset and the settings page for all games read `FamilyRuntime::ports`. `config.rs` and `profiles.rs` are closed for new rows. Game.com and Odyssey² do not move. It makes the directory `top-runtime/src/family/` with `ports` alone, unless step 7 came first. Needs steps 3 and 4 of ADR-0065; if they already bring a part of this, the step is the rest. **Both change the same pages.** When both are open, the first to land writes `FamilyRuntime::ports` and the second adapts to it. The two threads tell each other when the work starts, not at the rebase | `input.rs`, `library.rs`, `controls.rs`, `desktop.rs`, `game_switch.rs` | Nothing. The forty fields of `config.rs` stay and get no neighbour | The two config-file tests of §3. A test family with a declared device writes `input.` keys and no table; no page of an older system changes | Yes: it drops its layout, its profile, its tables and its button names, and keeps its `DeviceControls` |
 | **6. Detection** | `resolve_declared`; two families move | `identify.rs` | Two resolvers, the mark function and their list rows | §5.4 | Its resolver becomes `Claims` |
 | **7. Code** | The two directories of §2.5; `Launch::Family`; sessions are built in `top-runtime` from ADR-0066's content; Game.com and Odyssey² move. `top-run` and the sweep run every declared family. The test-family and merge checks of §10. Needs step 1 of ADR-0066 | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs`, `game_switch.rs`, both tools | Dispatch rows, the settings-page fields, the tests of a game's key by its prefix | The launch tests of both families move unedited; both tools give the same results for the older families | Moves two files |
 | **9. Discs** | `FamilyDecl::disc`; `Own(Family)` in `DiscFamily`, `ListedDisc`, `DiscKind` and `ConsoleBoot`; probes collected from `disc/family/`. No older disc system moves (§6.3) | `disc/family.rs`, `library.rs`, `launch.rs`, `settings_key.rs`, `layout.rs`, `loading.rs`, `library_view.rs`, `game_switch.rs`, `game_list.rs`, `shell.rs`, `status.rs` | Nothing of the older systems. A declared family writes 42 places less | §6.3 | A disc family: 42 places become one field and, if it needs one, a probe |
@@ -780,7 +794,9 @@ export, which is a separate core.
 - Half of the disc places say "PC-FX is one of the disc systems" in another
   enum: `DiscFamily`, `ListedDisc`, `DiscKind`, `ConsoleBoot`.
 - PC-FX has no `Family`. Its games carry `Family::NeoGeoCd` as a placeholder, so
-  eleven lines ask instead whether the game's key is one of PC-FX's. A new console
+  eleven lines ask instead whether the game's key is one of PC-FX's. The 3DO does
+  the same. That debt is
+  [#3902](https://github.com/Tower-of-Power/topemu/issues/3902). A new console
   has a `Family` (§2.2) and needs none of them.
 - Thirty places are its two memories. The common start takes **one** save file
   for a session, so a console with one memory of its own writes none of these.
@@ -842,11 +858,21 @@ their arms stay. `hashes::DiscKind` stays too: it lists what one online service
 supports. Several drives, changing discs and swapping sets are what the session
 and `MediaControl` offer.
 
-*What it needs first.* `SectorKind` in `top-disc` has `Mode1` and `Audio` on that
-commit, and the reader for probes refuses everything but Mode 1. PlayStation and
-CD-i discs have Mode 2 sectors. Their kinds come with the disc work of those
-families; the reader then gives a probe the user data of a Mode 2 Form 1 sector
-too. A family whose discs are Mode 1 does not wait for that.
+*What it needs first.* PlayStation and CD-i discs have Mode 2 sectors. On that
+commit `top-disc` can read them: `mode2::format` tells Mode 1, formless, Form 1
+and Form 2 apart from the bytes of a frame, and `mode2::data` gives the user data.
+`SectorKind` stays as it is, because its `Mode1` means "data" there. Two things
+in `top-content` are missing:
+
+- The CUE and CHD readers take only Mode 1 and audio tracks. The CHD reader
+  refuses Mode 2 by name.
+- The reader for probes (`mode1_payload` in `disc/family.rs`) checks only
+  `SectorKind` and always takes bytes 16 to 2063. In a Form 1 sector the user data
+  starts at byte 24, so a probe would get eight bytes of subheader first. It has
+  to ask `mode2::format`.
+
+The first family with such a disc brings both. A family whose discs are Mode 1
+does not wait for them.
 
 *Proof.*
 
