@@ -1001,14 +1001,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     at: None,
                     // Atari 2600, Atari 7800 and Atari Lynx have no soft reset
                     // (ADR-0027 D11, ADR-0038). Reset here is the power switch.
-                    // So is the ColecoVision's until its button is there (#3651).
                     kind: top_host_api::HostEventKind::Reset(
                         if matches!(
                             game.family,
                             top_content::Family::Atari2600
                                 | top_content::Family::Atari7800
                                 | top_content::Family::Lynx
-                                | top_content::Family::ColecoVision
                         ) {
                             top_host_api::ResetKind::PowerOn
                         } else {
