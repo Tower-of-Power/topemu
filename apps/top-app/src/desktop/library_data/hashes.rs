@@ -507,7 +507,8 @@ impl<'a> Saves<'a> {
                 | Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket
-                | Family::NeoGeoPocketColor,
+                | Family::NeoGeoPocketColor
+                | Family::Psx,
             ) => self.folders.library_has_save(
                 self.config,
                 key,

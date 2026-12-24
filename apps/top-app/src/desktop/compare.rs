@@ -366,6 +366,7 @@ fn system_name(running: &Running) -> &'static str {
             top_ui::shell::DiscKind::X32Cd { .. } => "32X CD",
             top_ui::shell::DiscKind::Tdo => "3DO",
             top_ui::shell::DiscKind::PcFx { .. } => crate::launch::pcfx::NAME,
+            top_ui::shell::DiscKind::Psx => Family::Psx.label(),
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
@@ -398,7 +399,10 @@ fn shared_store(running: &Running) -> Option<&'static str> {
     }
     running.cd.as_ref().and_then(|cd| {
         Some(match cd.reading.kind {
-            top_ui::shell::DiscKind::Tdo | top_ui::shell::DiscKind::Fds => return None,
+            // The cards of a PlayStation are read at the start and not written.
+            top_ui::shell::DiscKind::Tdo
+            | top_ui::shell::DiscKind::Fds
+            | top_ui::shell::DiscKind::Psx => return None,
             top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
             top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
             top_ui::shell::DiscKind::MegaLd => MLD_BRAM,

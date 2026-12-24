@@ -64,6 +64,9 @@ pub struct FamilyDecl {
     /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and
     /// ADR-0027.
     pub frame_cut: u8,
+    /// Whether one file can be a game of the family, so that the system picker
+    /// offers it. A family of discs says no: its discs are recognised.
+    pub single_file: bool,
 }
 
 impl FamilyDecl {
@@ -72,6 +75,7 @@ impl FamilyDecl {
         key: "",
         label: "",
         frame_cut: 1,
+        single_file: true,
     };
 }
 
@@ -245,6 +249,12 @@ impl Family {
     #[must_use]
     pub const fn frame_cut(self) -> u8 {
         self.decl().frame_cut
+    }
+
+    /// See [`FamilyDecl::single_file`].
+    #[must_use]
+    pub const fn single_file(self) -> bool {
+        self.decl().single_file
     }
 
     /// Either `HuCard` row: one native family, one session.

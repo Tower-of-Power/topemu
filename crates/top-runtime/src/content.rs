@@ -43,9 +43,9 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
     rows
 };
 
-/// Whether the family joined after the picker's rows were written. Four older
-/// families have no row of their own: no player chooses the 32X or the Neo Geo
-/// CD for a file, and the SG-1000 and the SC-3000 are offered by console.
+/// Whether the family joined after the picker's rows were written and has a
+/// row. Three older families of files have none of their own: no player chooses
+/// the 32X, and the SG-1000 and the SC-3000 are offered by console.
 const fn is_newer(family: Family) -> bool {
     let mut at = 0;
     while at < OLDER.len() {
@@ -54,10 +54,7 @@ const fn is_newer(family: Family) -> bool {
         }
         at += 1;
     }
-    !matches!(
-        family,
-        Family::S32x | Family::NeoGeoCd | Family::Sg1000 | Family::Sc3000
-    )
+    family.single_file() && !matches!(family, Family::S32x | Family::Sg1000 | Family::Sc3000)
 }
 
 const fn same(a: &str, b: &str) -> bool {
@@ -155,8 +152,9 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         return FamilyChoice::Auto;
     };
     match Family::from_key(key) {
-        // The picker offers neither, so neither was ever read back.
-        Some(Family::S32x | Family::NeoGeoCd) => FamilyChoice::Auto,
+        // The picker offers none of them: a cartridge file cannot be one.
+        Some(Family::S32x) => FamilyChoice::Auto,
+        Some(family) if !family.single_file() => FamilyChoice::Auto,
         Some(family) => FamilyChoice::Explicit(family),
         None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
