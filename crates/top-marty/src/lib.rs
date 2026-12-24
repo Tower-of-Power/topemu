@@ -361,6 +361,11 @@
 //! 65. **Sprite drawing time.** The engine reads an entry when its time starts
 //!     and spreads the pixels over that time, so new offsets move the pixels
 //!     still to come. `single-source (Geartowns)`, U-4747.
+//! 66. **Sprite slow-down.** A processor cycle on video memory or sprite memory
+//!     holds a transfer back, a write longer than a read. A console lost 0.6 to
+//!     1.1 ms to a loop of reads and 2.3 to 3.0 ms to one of writes in 26 ms,
+//!     `single-source (FMT)`. The time of a cycle is fitted to that,
+//!     `single-source (Geartowns)`. Other users of the memory are U-4749.
 //!
 //! # Known unknowns
 //!
@@ -390,6 +395,7 @@
 //! - U-4746: the font port at the end of the font and outside it, and its writes.
 //! - U-4747: when a sprite entry is read and its pixels are drawn.
 //! - U-4748: the low two bits of the number of a direct colour pattern.
+//! - U-4749: which other accesses hold the sprite engine back.
 //!
 //! # References
 //!
