@@ -49,8 +49,14 @@ pub struct Registers {
     pub region_base: u32,
     /// `FPU_SHAD_SCALE`.
     pub shadow_scale: u32,
+    /// `FPU_CULL_VAL`.
+    pub cull: u32,
     /// `FPU_PARAM_CFG`.
     pub param_config: u32,
+    /// `HALF_OFFSET`.
+    pub half_offset: u32,
+    /// `ISP_BACKGND_D`.
+    pub background_depth: u32,
     /// `ISP_BACKGND_T`.
     pub background_tag: u32,
     /// `ISP_FEED_CFG`.
