@@ -80,7 +80,8 @@
 //! 13. **Reset and power.** Port `0020h` bit 0 resets the processor and bit 6,
 //!     also at `0022h`, switches the console off. The read gives the causes
 //!     since the last read, bit 0 for software and bit 1 for a processor
-//!     shutdown. `official` \[1]. A processor reset also puts the map
+//!     shutdown. `official` for the computers \[1], `single-source
+//!     (Geartowns)` for the console. A processor reset also puts the map
 //!     switches, the dictionary bank and the font window back to zero; the
 //!     memories, the protections and the devices keep their state.
 //!     `single-source (Geartowns)`.
@@ -90,12 +91,15 @@
 //! 15. **Serial identification.** 256 bits at `0032h`, the last byte of the
 //!     dump first and each byte from its lowest bit. A falling reset goes to
 //!     the first bit, a rising clock to the next. Without a dump the board
-//!     shows the maker, the machine and a serial number of zero.
-//!     `single-source (Geartowns)`; the pins are `official` \[1].
+//!     shows the maker, the machine and a serial number of zero. The data line
+//!     keeps the current bit while the ROM is not selected.
+//!     `single-source (Geartowns)`; the pins are `official` for the
+//!     computers \[1].
 //! 16. **Capability bits.** `0024h` reads `2Fh`, `0025h` `7Fh`, `05EDh` the 16
 //!     clocks of the wait port, `single-source (Geartowns)`. `0028h` bit 0
 //!     masks the non-maskable interrupt and the other bits read as ones,
-//!     `single-source (FMT)`.
+//!     `single-source (FMT)`; bit 0 reads back what was written,
+//!     `single-source (Geartowns)`.
 //! 17. **Second interval timer.** `006Ah` and `006Bh` hold a period in
 //!     microseconds and read it back. Clearing bit 7 of `0068h` starts a full
 //!     interval; each end requests interrupt 0. A new period waits for the
