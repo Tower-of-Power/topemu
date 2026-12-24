@@ -3987,6 +3987,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-vb"
+version = "0.1.0"
+dependencies = [
+ "top-v810",
+ "top-vb",
+ "top-vip",
+ "top-vsu",
+]
+
+[[package]]
 name = "top-machine-wswan"
 version = "0.1.0"
 dependencies = [

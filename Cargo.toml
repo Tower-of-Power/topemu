@@ -43,6 +43,7 @@ members = [
     "crates/top-coleco",
     "crates/top-machine-coleco",
     "crates/top-machine-tdo",
+    "crates/top-machine-vb",
     "crates/top-odyssey",
     "crates/top-machine-odyssey",
     "crates/top-a7800",
