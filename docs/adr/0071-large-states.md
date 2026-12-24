@@ -651,6 +651,15 @@ What follows:
   MiB of zeros twice, byte by byte. Step 1 removes that.
 - The scan needs no summary.
 
+### 10.2 Step 4 on Neo Geo CD, 2026-12-24
+
+The bar was a capture at most 0.3 % of a field dearer than the old ring's, and no
+jump back more than 10 % dearer. Two rows of the program that writes many pages
+missed it and were accepted by the guardian: a capture costs 0.341 % more, and
+going back 200 cuts 14.9 % more. The table is in pull request #4092. The
+follow-up drops one copy of each changed page and joins records at closer
+distances; its bar is the original one.
+
 ## 11. What changes for families on main
 
 | Family | Saved bytes | Behaviour |
