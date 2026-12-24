@@ -51,10 +51,9 @@
 
 use top_x86::{AF, CF, PF, SF, Width, ZF, binary, logic, step, sub};
 
-use super::{Checked, Effect, Execution, Exit, Target, UNKNOWN};
+use super::{Checked, Effect, Execution, Target, UNKNOWN};
 use crate::access::Intent;
 use crate::bus::Bus;
-use crate::census::Feature;
 use crate::decode::Place;
 use crate::regs::{DF, FLAGS_ONES, Seg, gpr};
 use crate::table::Map;
@@ -118,8 +117,6 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::Two, 0xb4) => self.load_far(Seg::Fs)?,
             (Map::Two, 0xb5) => self.load_far(Seg::Gs)?,
             (Map::Two, 0xb6 | 0xb7 | 0xbe | 0xbf) => self.move_extend(opcode, reg)?,
-            (Map::Two, 0x21 | 0x23) => return Err(Exit::Missing(Feature::DebugRegisters)),
-            (Map::Two, 0x24 | 0x26) => return Err(Exit::Missing(Feature::TestRegisters)),
             _ => return Err(UNKNOWN),
         }
         self.advance();
@@ -270,7 +267,7 @@ impl<B: Bus> Execution<'_, '_, B> {
             let selector = self.registers.seg[seg as usize].selector;
             let width = match dst {
                 Target::Register(_) => self.operand(),
-                Target::Memory(_) => width,
+                Target::Memory { .. } => width,
             };
             self.store(dst, u32::from(selector), width);
         }

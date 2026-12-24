@@ -1348,11 +1348,15 @@ fn second(edge: u64) -> Time {
 }
 
 fn twin_system() -> System<Twin> {
+    two_crystals()
+}
+
+fn two_crystals<C: Composition<Machine = Machine>>() -> System<C> {
     let machine = system(4).into_machine(&KEY).unwrap();
     let identity = MachineIdentity {
         fingerprint: FINGERPRINT,
         behaviour_epoch: 7,
-        tables: Twin::table(TableKind::Exact).fingerprint(),
+        tables: C::table(TableKind::Exact).fingerprint(),
         continuations: &[],
         host_event_capacity: 1,
     };
@@ -1373,14 +1377,14 @@ fn joint_pass<C: Composition>(
 }
 
 /// Run a pass from the published cut to `cut` and publish it.
-fn joint_step(
-    system: &mut System<Twin>,
+fn joint_step<C: Composition<Machine = Machine> + MachineOwner<Key = owner::Key>>(
+    system: &mut System<C>,
     cut: Time,
     commit: impl FnOnce(&mut Execution<'_, Inspect<Journal>>),
 ) {
     let mut receipts = system.joint_receipts();
-    let report = joint_pass::<Twin>(&receipts, commit);
-    assert!(receipts.accept::<Twin>(system.machine(), &report.pass.receipts, &report.second, cut));
+    let report = joint_pass::<C>(&receipts, commit);
+    assert!(receipts.accept::<C>(system.machine(), &report.pass.receipts, &report.second, cut));
     let mut access = system.access(&KEY);
     access.begin_pass().commit(cut);
     assert!(access.accept_joint_receipts(&receipts));
@@ -1483,6 +1487,92 @@ fn a_joint_cut_compares_both_domains_exactly() {
             assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, 8, Some(0x40)));
         });
         assert_eq!(instants(&system.joint_receipts()), kept, "{cut:?}");
+    }
+}
+
+/// [`Twin`] with the device faults of [`Faulty`], the earlier one at edge 4.
+struct FaultyTwin;
+
+impl Composition for FaultyTwin {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = Twin::REFERENCE_DOMAIN;
+    const SECOND_DOMAIN: Option<top_time::DomainId> = Twin::SECOND_DOMAIN;
+
+    fn joint_order(machine: &Machine, a: Time, b: Time) -> Option<Ordering> {
+        Twin::joint_order(machine, a, b)
+    }
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        Synthetic::table(kind)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        true
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        Faulty::run(machine, run, from);
+    }
+}
+
+impl MachineOwner for FaultyTwin {
+    type Key = owner::Key;
+}
+
+/// Announce an instruction end and a handler entry in each domain: at edge 4
+/// of the reference domain, and at `edge` of the second one.
+fn announce_both_domains(run: &mut Execution<'_, Inspect<Journal>>, edge: u64) {
+    run.announce_boundary(0, 4, None);
+    run.announce_boundary(0, 4, Some(0x20));
+    assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, edge, None));
+    assert!(run.announce_second_boundary(SECOND_SLOT, SECOND_MASTER, edge, Some(0x40)));
+}
+
+#[test]
+fn a_plain_run_filters_both_domains_like_a_stoppable_one() {
+    // Edge 4 of the reference domain is edge 10 of the second one.
+    for edge in [9, 10, 11] {
+        for cut in [3, 4, 5].map(time) {
+            let mut plain = twin_system();
+            joint_step(&mut plain, time(1), |run| announce_both_domains(run, edge));
+            assert_eq!(plain.joint_receipts().announcements().count(), 4);
+            let mut slot = plain.slot();
+            assert_eq!(
+                plain.run_until(&mut Play, cut, &mut slot),
+                RunOutcome::Reached(cut)
+            );
+
+            let mut stoppable = twin_system();
+            joint_step(&mut stoppable, time(1), |run| {
+                announce_both_domains(run, edge);
+            });
+            joint_step(&mut stoppable, cut, |_| {});
+            assert_eq!(
+                instants(&plain.joint_receipts()),
+                instants(&stoppable.joint_receipts()),
+                "second edge {edge}, cut {cut:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_faulted_plain_run_filters_both_domains_at_its_cut() {
+    for (edge, kept) in [
+        (9, vec![time(4)]),
+        (10, vec![time(4), second(10)]),
+        (11, vec![time(4), second(11), second(11)]),
+    ] {
+        let mut system = two_crystals::<FaultyTwin>();
+        joint_step(&mut system, time(1), |run| announce_both_domains(run, edge));
+        let mut slot = system.slot();
+        let outcome = system.run_until(&mut Play, time(10), &mut slot);
+        assert!(matches!(outcome, RunOutcome::DeviceStopped { cut, .. } if cut == time(4)));
+        assert_eq!(instants(&system.joint_receipts()), kept, "{edge}");
     }
 }
 

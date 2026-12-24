@@ -4,7 +4,9 @@
 use crate::{
     Bus, Class, Core, Event, Halt, Instruction, Op, Path, Phase, Profile, Space, Width, WordBus,
     bus::{Transfer, Use},
-    condition, float, psw,
+    condition, float,
+    profile::Own,
+    psw,
 };
 
 pub(crate) fn width(op: Op) -> Width {
@@ -386,7 +388,7 @@ impl<P: Profile> Core<P> {
                 }
             }
             25 => self.s.adtre = value & !1,
-            _ => {}
+            _ => self.own.load(id, value),
         }
         false
     }

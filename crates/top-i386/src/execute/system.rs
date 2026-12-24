@@ -47,11 +47,18 @@
 //!     segment part and the privilege level alone, so the code goes on in its
 //!     old segment until the first far transfer.
 //!
-//! The debug and test registers have their own ticket: until then they report
-//! [`super::Step::Missing`].
+//! 11. **Debug registers** \[1, `MOV` and 12.2]\[3, 2.12.3.2]: level 0 or real
+//!     mode only, else exception 13 with code 0. With `GD` set in `DR7` every
+//!     such `MOV` raises exception 1 as a fault, also in real mode. That the
+//!     level counts first is `inferred`. `RF` masks this fault as \[1,
+//!     12.3.1.1] says of every debug fault (U-4736). `DR4` and `DR5` are `DR6`
+//!     and `DR7`. Undefined bits stay zero (`inferred`, U-4736).
+//! 12. **Test registers** \[1, 10.6]\[3, 2.11.2]: the same levels. A write to
+//!     `TR6` runs its command at once; [`crate::translate`] has the rules.
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
+//! \[3] Intel, *Intel386 DX Microprocessor*, 231630-011.
 
 use top_x86::{Width, ZF};
 
@@ -63,8 +70,12 @@ use crate::bus::Bus;
 use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
-use crate::regs::{CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, Mode, Registers, TableRegister};
+use crate::regs::{
+    CR0_EM, CR0_ET, CR0_MP, CR0_PE, CR0_PG, CR0_TS, DR6_DEFINED, DR7_DEFINED, DR7_GD, Mode, RF,
+    Registers, TableRegister,
+};
 use crate::table::Map;
+use crate::translate::TEST_DATA;
 
 /// Busy bit of a task state segment, in the access byte.
 pub(super) const BUSY: u8 = 2;
@@ -95,6 +106,8 @@ impl<B: Bus> Execution<'_, '_, B> {
                 self.store(dst, value, Width::Dword);
             }
             (Map::Two, 0x22) => self.load_control(field)?,
+            (Map::Two, opcode @ (0x21 | 0x23)) => self.move_debug(field, opcode == 0x23)?,
+            (Map::Two, opcode @ (0x24 | 0x26)) => self.move_test(field, opcode == 0x26)?,
             _ => return Err(UNKNOWN),
         }
         self.advance();
@@ -319,6 +332,57 @@ impl<B: Bus> Execution<'_, '_, B> {
         }
         *control(self.registers, field)? = value;
         Ok(())
+    }
+
+    fn move_debug(&mut self, field: u8, load: bool) -> Checked<()> {
+        self.privileged()?;
+        if self.registers.dr7 & DR7_GD != 0 && !self.registers.flag(RF) {
+            return Err(Fault::new(Exception::Debug).into());
+        }
+        if load {
+            let source = self.place(Width::Dword, Intent::Read)?;
+            let value = self.load(source, Width::Dword);
+            let (register, defined) = debug(self.registers, field);
+            *register = value & defined;
+        } else {
+            let dst = self.place(Width::Dword, Intent::Write)?;
+            let value = *debug(self.registers, field).0;
+            self.store(dst, value, Width::Dword);
+        }
+        Ok(())
+    }
+
+    fn move_test(&mut self, field: u8, load: bool) -> Checked<()> {
+        self.privileged()?;
+        if !matches!(field, 6 | 7) {
+            return Err(UNKNOWN);
+        }
+        let command = field == 6;
+        if load {
+            let source = self.place(Width::Dword, Intent::Read)?;
+            let value = self.load(source, Width::Dword);
+            let r = &mut *self.registers;
+            if command {
+                (r.tr6, r.tr7) = self.tlb.test(value, r.tr7);
+            } else {
+                r.tr7 = value & TEST_DATA;
+            }
+        } else {
+            let dst = self.place(Width::Dword, Intent::Write)?;
+            let r = &self.registers;
+            let value = if command { r.tr6 } else { r.tr7 };
+            self.store(dst, value, Width::Dword);
+        }
+        Ok(())
+    }
+}
+
+/// Debug register of a `ModRM` field, with its defined bits.
+fn debug(registers: &mut Registers, field: u8) -> (&mut u32, u32) {
+    match field {
+        0..=3 => (&mut registers.breakpoint[usize::from(field)], u32::MAX),
+        4 | 6 => (&mut registers.dr6, DR6_DEFINED),
+        _ => (&mut registers.dr7, DR7_DEFINED),
     }
 }
 

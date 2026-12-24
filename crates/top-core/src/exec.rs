@@ -1354,6 +1354,17 @@ impl Boundary {
         }
     }
 
+    /// Whether a joint history keeps this boundary at a cut. `order` compares
+    /// its instant with the cut. At the cut a handler entry stays, because the
+    /// handler has not run, and an instruction end is consumed.
+    const fn stays(&self, order: Ordering) -> bool {
+        match order {
+            Ordering::Greater => true,
+            Ordering::Equal => self.handler.is_some(),
+            Ordering::Less => false,
+        }
+    }
+
     pub(crate) fn handler_fact(self) -> Option<top_bus::observe::ObservationFact> {
         let (pc, accepted_at) = self.handler?;
         Some(top_bus::observe::ObservationFact::handler(
@@ -1619,15 +1630,10 @@ impl JointReceipts {
         // `None` refuses the update. Both histories are complete before either
         // is stored.
         let retain = |slot: &mut Option<Boundary>| {
-            if let Some(boundary) = *slot {
-                let keep = match C::joint_order(machine, boundary.at, cut)? {
-                    Ordering::Greater => true,
-                    Ordering::Equal => boundary.handler.is_some(),
-                    Ordering::Less => false,
-                };
-                if !keep {
-                    *slot = None;
-                }
+            if let Some(boundary) = *slot
+                && !boundary.stays(C::joint_order(machine, boundary.at, cut)?)
+            {
+                *slot = None;
             }
             Some(())
         };
@@ -3023,22 +3029,50 @@ impl BoundaryHistory {
         self.irq_at = irq_at;
     }
 
-    fn retain_exact<X: Exec>(&mut self, run: &Execution<'_, X>, cut: Time) {
-        let Some(cd) = &run.cd else {
-            self.retain(&run.boundaries, run.irq_at, run.time(run.target));
-            return;
-        };
-        let keep = |b: &Boundary| match cd.timebase.cmp(b.at, cut) {
-            Ordering::Greater => true,
-            Ordering::Equal => b.handler.is_some(),
-            Ordering::Less => false,
-        };
-        for (old, new) in self.boundaries.iter_mut().zip(&run.boundaries) {
-            *old = new.or(*old).filter(keep);
+    /// Accept the announcements of a run without an observation bank. Such a
+    /// run announces nothing in the second domain, but it consumes what an
+    /// earlier stoppable run left there. `reference_cut` is the cut on the
+    /// reference grid.
+    #[inline]
+    fn retain_plain<C: Composition, X: Exec>(
+        &mut self,
+        machine: &C::Machine,
+        run: &Execution<'_, X>,
+        reference_cut: Time,
+        cut: Time,
+    ) {
+        if C::SECOND_DOMAIN.is_some() {
+            self.retain_joint(run, |b| {
+                // The timebase of a machine is fixed, so an instant outside it
+                // is owed to nobody.
+                C::joint_order(machine, b.at, cut).is_some_and(|order| b.stays(order))
+            });
+        } else {
+            self.retain(&run.boundaries, run.irq_at, reference_cut);
         }
-        self.cd = cd.history;
+    }
+
+    fn retain_exact<C: Composition, X: Exec>(
+        &mut self,
+        machine: &C::Machine,
+        run: &Execution<'_, X>,
+        cut: Time,
+    ) {
+        if let Some(cd) = &run.cd {
+            self.cd = cd.history;
+            self.retain_joint(run, |b| b.stays(cd.timebase.cmp(b.at, cut)));
+        } else {
+            self.retain_plain::<C, X>(machine, run, run.time(run.target), cut);
+        }
+    }
+
+    /// Merge the reference announcements of a run, then filter both histories.
+    fn retain_joint<X: Exec>(&mut self, run: &Execution<'_, X>, keep: impl Fn(&Boundary) -> bool) {
+        for (old, new) in self.boundaries.iter_mut().zip(&run.boundaries) {
+            *old = new.or(*old).filter(&keep);
+        }
         for b in self.cd.boundaries.iter_mut().flatten() {
-            *b = b.filter(keep);
+            *b = b.filter(&keep);
         }
         self.irq_at = run.irq_at;
     }
@@ -3292,10 +3326,15 @@ impl<C: Composition> System<C> {
             );
         }
         if X::STEPPED && run.cd.is_some() {
-            self.receipts.retain_exact(&run, target);
-        } else {
             self.receipts
-                .retain(&run.boundaries, run.irq_at, run.time(reference_target));
+                .retain_exact::<C, X>(&self.machine.sys, &run, target);
+        } else {
+            self.receipts.retain_plain::<C, X>(
+                &self.machine.sys,
+                &run,
+                run.time(reference_target),
+                target,
+            );
         }
         self.machine.set_cut(target);
         RunOutcome::Reached(target)
@@ -3351,7 +3390,8 @@ impl<C: Composition> System<C> {
                     stop = earlier;
                     continue;
                 }
-                self.receipts.retain_exact(&retained, cut);
+                self.receipts
+                    .retain_exact::<C, X>(&self.machine.sys, &retained, cut);
                 break;
             }
         }
@@ -3402,7 +3442,8 @@ impl<C: Composition> System<C> {
             self.machine.begin_provisional();
             match C::run_interval(&mut self.machine.sys, &mut retained, reference_from, stop.0) {
                 Ok(()) if retained.device_stop.is_none() => {
-                    self.receipts.retain_exact(&retained, stop.0);
+                    self.receipts
+                        .retain_exact::<C, X>(&self.machine.sys, &retained, stop.0);
                     self.machine.set_cut(stop.0);
                     return Ok(stop);
                 }

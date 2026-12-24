@@ -6,7 +6,7 @@ use std::vec::Vec;
 
 use top_x86::Width;
 
-use super::{Census, Feature, flags, parity};
+use super::{Census, Feature, Note, flags, parity};
 use crate::decode::{Source, decode};
 use crate::execute::bench::{Bench, GLOBAL, at};
 use crate::regs::{AF, CF, CR0_EM, OF, PF, Registers, SF, Seg, VM, ZF, gpr};
@@ -105,6 +105,9 @@ fn flag_effects() {
         ("LAHF", &[0x9f], 0, (ALL & !OF, 0, 0)),
         ("CMC", &[0xf5], 0, (CF, CF, 0)),
         ("MOV", &[0x88, 0xc0], 0, none),
+        ("MOV from CR0", &[0x0f, 0x20, 0xc0], 0, (0, 0, ALL)),
+        ("MOV to DR7", &[0x0f, 0x23, 0xf8], 0, (0, 0, ALL)),
+        ("MOV from TR6", &[0x0f, 0x24, 0xf0], 0, (0, 0, ALL)),
     ];
     for &(name, code, ecx, expected) in cases {
         assert_eq!(effects(code, ecx), expected, "{name}");
@@ -120,25 +123,23 @@ fn rows<'a>(report: &'a str, group: &str) -> Vec<&'a str> {
 
 #[test]
 fn first_stop_and_small_report() {
-    let mut b = Bench::new(&[0x90, 0x0f, 0x21, 0xc0]);
+    let mut b = Bench::new(&[0x90, 0x0f, 0x21, 0xc0, 0x90]);
     let mut cpu = cpu(&b);
     let mut census = Census::new();
     let mut port = Port::counted(&mut b.ram, &mut census);
     assert_eq!(cpu.step(&mut port, false), Event::Instruction);
-    for _ in 0..2 {
-        assert_eq!(
-            cpu.step(&mut port, false),
-            Event::Missing(Feature::DebugRegisters)
-        );
-    }
+    // No program reaches a missing feature any more.
+    port.note(|| Note::Missing(Feature::Instruction, &cpu.registers));
+    assert_eq!(cpu.step(&mut port, false), Event::Instruction);
+    port.note(|| Note::Missing(Feature::Instruction, &cpu.registers));
     assert_eq!(
         census.report("test-hash").to_string(),
         concat!(
             "media\ttest-hash\n",
-            "stop\tdebug registers\t0100:00000201\t00001201\treal\t0\n",
-            "mode.real.0\t1\n",
-            "register.21\t2\n",
-            "missing.debug registers\t2\n",
+            "stop\tunknown instruction\t0100:00000201\t00001201\treal\t0\n",
+            "mode.real.0\t2\n",
+            "register.21\t1\n",
+            "missing.unknown instruction\t2\n",
         ),
     );
 }
@@ -155,13 +156,8 @@ fn escape_opcodes_and_register_move_attempts() {
     for _ in 0..8 {
         assert_eq!(cpu.step(&mut port, false), Event::Instruction);
     }
-    for feature in [
-        Feature::DebugRegisters,
-        Feature::TestRegisters,
-        Feature::TestRegisters,
-    ] {
-        assert_eq!(cpu.step(&mut port, false), Event::Missing(feature));
-        cpu.registers.eip += 3;
+    for _ in 0..3 {
+        assert_eq!(cpu.step(&mut port, false), Event::Instruction);
     }
     let report = census.report("-").to_string();
     assert_eq!(
@@ -181,10 +177,7 @@ fn escape_opcodes_and_register_move_attempts() {
         rows(&report, "register."),
         ["register.23\t1", "register.24\t1", "register.26\t1"]
     );
-    assert_eq!(
-        rows(&report, "missing."),
-        ["missing.debug registers\t1", "missing.test registers\t2"]
-    );
+    assert!(rows(&report, "missing.").is_empty());
 }
 
 #[test]
@@ -339,20 +332,16 @@ fn faults_in_delivery_and_stop_in_virtual_8086_mode() {
     b.r.idtr.limit = 14 * 8 - 1;
     b.segment(8, 0x1000, 0xffff, 0x9a);
     b.gate(0x6000 + 13 * 8, 8, 0x300, 0x86, 0);
-    b.ram.bytes[0x1300..0x1303].copy_from_slice(&[0x0f, 0x21, 0xc0]);
     let mut cpu = cpu(&b);
     let mut census = Census::new();
     let mut port = Port::counted(&mut b.ram, &mut census);
     assert_eq!(cpu.step(&mut port, false), Event::Interrupt(13));
     cpu.registers.eflags |= VM;
-    assert_eq!(
-        cpu.step(&mut port, false),
-        Event::Missing(Feature::DebugRegisters)
-    );
+    port.note(|| Note::Missing(Feature::Instruction, &cpu.registers));
     let report = census.report("-").to_string();
     assert_eq!(
         rows(&report, "stop"),
-        ["stop\tdebug registers\t0008:00000300\t00001300\tvirtual8086\t3",]
+        ["stop\tunknown instruction\t0008:00000300\t00001300\tvirtual8086\t3",]
     );
     assert!(rows(&report, "mode.").is_empty());
     assert_eq!(rows(&report, "exception."), ["exception.0d\t1"]);
