@@ -422,7 +422,10 @@ impl TimelineHasher {
 pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha256, DiscError> {
     let mut hash = Sha256::new();
     hash.update(b"TOP-CD-CANON\0");
-    let version = if built.sessions.is_empty() {
+    let density_layout = toc.layout().filter(|layout| layout.density().is_some());
+    let version = if density_layout.is_some() {
+        3u32
+    } else if built.sessions.is_empty() {
         1u32
     } else {
         2u32
@@ -444,7 +447,9 @@ pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha25
             hash.update(point.absolute.to_le_bytes());
         }
     }
-    if version == 2 {
+    if let Some(layout) = density_layout {
+        hash.update(layout.identity_bytes());
+    } else if version == 2 {
         let layout = toc.layout().ok_or_else(|| {
             DiscError::new(
                 ErrorKind::InvalidTimeline,
