@@ -34,7 +34,7 @@ fn a_screen_overlay_belongs_to_one_game() {
     assert_eq!(overlays.shown, Some(0));
     overlays.shown = None;
     app.handle_screen_overlay(ScreenOverlayAction::Change {
-        overlays,
+        overlays: Box::new(overlays),
         settled: true,
     });
     assert_eq!(shown(&mut app), [false, true]);
@@ -43,7 +43,10 @@ fn a_screen_overlay_belongs_to_one_game() {
     let options = |key: &str| Overlays::read(&saved.settings.game_options[key]);
     assert_eq!(options(&keys[0]).shown, None);
     assert!(options(&keys[0]).slots[0].is_some());
-    assert_eq!(options(&keys[1]).drawn().unwrap().file, file.to_str().unwrap());
+    assert_eq!(
+        options(&keys[1]).drawn().unwrap().file,
+        file.to_str().unwrap()
+    );
 
     // A file that cannot be read shows nothing and stops nothing.
     let broken = write(&scratch.0, "broken.png", b"not a picture");
@@ -53,7 +56,7 @@ fn a_screen_overlay_belongs_to_one_game() {
 
     // A game with nothing left has no entry in the settings.
     app.handle_screen_overlay(ScreenOverlayAction::Change {
-        overlays: Overlays::default(),
+        overlays: Box::default(),
         settled: true,
     });
     assert!(!app.config.settings.game_options.contains_key(&keys[0]));

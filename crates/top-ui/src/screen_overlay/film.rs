@@ -349,7 +349,7 @@ mod tests {
                         rotation,
                         Some(&red),
                     );
-                    let half = |length: u32| (length + 1) / 2;
+                    let half = |length: u32| length.div_ceil(2);
                     let left = picture.x + half(picture.width);
                     let top = picture.y + (picture.height * 250 + 500) / 1000;
                     let bottom = picture.y + (picture.height * 750 + 500) / 1000;
@@ -373,7 +373,7 @@ mod tests {
             width: 8,
             height: 6,
         };
-        let mut plain = |sheet: Option<&Sheet>| {
+        let plain = |sheet: Option<&Sheet>| {
             compose(
                 &mut Reference::default(),
                 &mut Film::default(),
@@ -410,7 +410,7 @@ mod tests {
         };
         let (mut backend, mut film) = (Reference::default(), Film::default());
         let red = sheet(ColorImage::filled([2, 2], RED), Look::default());
-        let mut draw = |backend: &mut Reference, film: &mut Film| {
+        let draw = |backend: &mut Reference, film: &mut Film| {
             compose(
                 backend,
                 film,

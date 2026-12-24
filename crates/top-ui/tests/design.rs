@@ -5821,7 +5821,7 @@ fn the_screen_overlay_window_asks_for_a_file_and_changes_a_sheet() {
         assert_eq!(
             action,
             Some(ScreenOverlayAction::Change {
-                overlays: expected,
+                overlays: Box::new(expected),
                 settled: true
             })
         );

@@ -226,7 +226,10 @@ pub enum ScreenOverlayAction {
     Choose(u8),
     /// Show these sheets. `settled` is false while a slider is dragged, when
     /// there is no need to save them yet.
-    Change { overlays: Overlays, settled: bool },
+    Change {
+        overlays: Box<Overlays>,
+        settled: bool,
+    },
 }
 
 /// The window's own state.
@@ -305,7 +308,7 @@ impl ScreenOverlay {
         // The pass after a drag ends reports it once more, to be saved.
         let settling = std::mem::replace(&mut self.moving, dragged) && !dragged;
         (settling || edited != *model.overlays).then_some(ScreenOverlayAction::Change {
-            overlays: edited,
+            overlays: Box::new(edited),
             settled: !dragged,
         })
     }
