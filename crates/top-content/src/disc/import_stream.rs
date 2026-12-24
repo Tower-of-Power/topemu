@@ -6,9 +6,9 @@ use super::{
     ANOMALY_CAP, Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, CueSheet, DECODER,
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
-    budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready, decode,
-    ensure_running, fill_one, io_at, lone_binary_member, manifest, normalize, plan_member, prepare,
-    store_decoded, timeline,
+    budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready, declared_mode2,
+    decode, ensure_running, fill_one, io_at, lone_binary_member, manifest, normalize, plan_member,
+    prepare, store_decoded, timeline,
 };
 
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
@@ -477,6 +477,7 @@ fn hash_stream(
             files[track.file_index].update(bytes);
             if track.data
                 && file.width == 2352
+                && !declared_mode2(&file.tracks, track.number)
                 && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
             {
                 anomalies.push(note);

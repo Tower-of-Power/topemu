@@ -685,6 +685,18 @@ struct Source {
     sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    fn declared_mode2(&self, frame: u32) -> bool {
+        self.built.track_at(frame).is_some_and(|track| {
+            let format = &self.tracks[usize::from(track.number) - 1];
+            let main = if frame < track.index_one {
+                format.gap_main
+            } else {
+                format.main
+            };
+            matches!(main, Main::Mode2Raw)
+        })
+    }
+
     fn cdi_ready(&self) -> Result<bool, DiscError> {
         use crate::disc::family::boot;
 
@@ -1142,7 +1154,7 @@ fn hash_source(
             hasher.push(&frame.raw, sector_evidence.main);
         }
         if frame.kind == SectorKind::Mode1
-            && frame.raw[15] != top_disc::mode2::MODE
+            && !source.declared_mode2(absolute)
             && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
         {
             anomalies.push(note);

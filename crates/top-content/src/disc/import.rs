@@ -580,6 +580,13 @@ struct FilePlan<'a> {
     token: &'a str,
     frames: u32,
     width: u32,
+    tracks: &'a [CueTrack],
+}
+
+fn declared_mode2(tracks: &[CueTrack], number: u8) -> bool {
+    tracks
+        .iter()
+        .any(|track| track.number == number && track.kind == TrackKind::Mode2Raw)
 }
 
 struct Placement<'a> {
@@ -1354,6 +1361,7 @@ fn fill_one(
         token: &token,
         frames: plan_frames,
         width: plan_width,
+        tracks: &file.tracks,
     };
     let (hash, second) = {
         let mut reader = HashingFile::start(&mut file.file, &path, len, &probe)?;
@@ -1469,6 +1477,7 @@ fn place_decoded(
             token: &file.token,
             frames: file.frames,
             width: file.width,
+            tracks: &file.tracks,
         };
         let absolutes = stored_absolutes(cue, &plan, &built.tracks, file_index)?;
         for (index, absolute) in absolutes.into_iter().enumerate().rev() {
@@ -1644,12 +1653,14 @@ fn fill_binary(
             return Err(gap(cue, plan, track.number, frame));
         }
         let stored = track.stored_gap.saturating_add(track.program);
+        let check_mode1 = track.data && !declared_mode2(plan.tracks, track.number);
         for offset in 0..stored {
             if offset % CANCEL_STRIDE == 0 {
                 ensure_running(options)?;
             }
             let absolute = abs_stored(track, offset)?;
-            let raw = read_binary_sector(reader, plan.width, track, absolute, anomalies)?;
+            let raw =
+                read_binary_sector(reader, plan.width, track, absolute, check_mode1, anomalies)?;
             put(placed.sectors, absolute, &raw)?;
             frame = frame.saturating_add(1);
         }
@@ -1665,6 +1676,7 @@ fn read_binary_sector(
     width: u32,
     track: &BuiltTrack,
     absolute: u32,
+    check_mode1: bool,
     anomalies: &mut Anomalies,
 ) -> Result<[u8; SECTOR], DiscError> {
     if width == payload_width()? {
@@ -1680,9 +1692,7 @@ fn read_binary_sector(
             .map_err(|_| overflow("raw audio tail"))?
     };
     reader.read_exact(&mut raw[..count])?;
-    if track.data
-        && let Some(note) = coding::header_anomaly(&raw, absolute)?
-    {
+    if check_mode1 && let Some(note) = coding::header_anomaly(&raw, absolute)? {
         anomalies.push(note);
     }
     Ok(raw)
