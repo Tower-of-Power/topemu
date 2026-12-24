@@ -9,6 +9,7 @@
 )]
 
 mod integer;
+mod manual;
 mod translation;
 
 use top_ppc::reg::msr;

@@ -26,19 +26,25 @@
 //! 4. The architecture leaves the upper half of `frD` undefined after
 //!    `mffs`, `fctiw` and `fctiwz`, and `FPRF` after the last two. Here the
 //!    half is zero and `FPRF` keeps its value (U-5011).
-//! 5. `FPSCR[NI]` is stored and has no effect (U-5012).
+//! 5. While `FPSCR[NI]` is set a denormal result is replaced by a zero of
+//!    the same sign \[1] p. 2-24. The status bits stay those of the denormal
+//!    result, and denormal operands are used as they are (U-5012).
 //! 6. `fres` and `frsqrte` need the estimate tables of the 603 and are
 //!    reported as not implemented (U-5013).
 //! 7. `lfs` and `stfs` move bits between the formats without rounding and
 //!    without exceptions. `stfs` of a magnitude below 2^-149 is undefined;
-//!    a signed zero is stored.
+//!    a signed zero is stored \[2] app. D.6, D.7.
+//! 8. A floating-point load or store needs a word-aligned address. With
+//!    page translation a double must not cross into the next page either
+//!    \[1] p. 4-26, 4-28.
 
 use top_softfloat::{Class, Env, F32, F64, Flags, Float, Rounding, ToInt};
 
 use crate::bus::{Bus, Size};
 use crate::decode::{Insn, Op};
-use crate::exception::{Exception, ProgramCause};
+use crate::exception::{Exception, Fault, ProgramCause, alignment};
 use crate::exec::Cpu;
+use crate::mmu::bat_lookup;
 use crate::reg::{cr, fpscr as bit, msr};
 
 /// The conditions `top_softfloat` reports and their `FPSCR` bits.
@@ -130,12 +136,7 @@ impl Cpu {
     /// Execute a floating-point instruction with `MSR[FP]` set. Returns
     /// `false`, with nothing changed, for one that is not implemented.
     #[allow(clippy::too_many_lines, reason = "one arm per instruction")]
-    pub(crate) fn float<B: Bus>(
-        &mut self,
-        bus: &mut B,
-        op: Op,
-        i: Insn,
-    ) -> Result<bool, Exception> {
+    pub(crate) fn float<B: Bus>(&mut self, bus: &mut B, op: Op, i: Insn) -> Result<bool, Fault> {
         use Op as O;
         let register = |field: usize| F64(self.reg.fpr[field]);
         let (a, b, c) = (register(i.a()), register(i.b()), register(i.c()));
@@ -146,10 +147,18 @@ impl Cpu {
                 let indexed = matches!(op, O::Lfsx | O::Lfsux | O::Lfdx | O::Lfdux);
                 let ea = self.float_address(i, indexed, update);
                 let double = matches!(op, O::Lfd | O::Lfdu | O::Lfdx | O::Lfdux);
+                let size = if double { Size::Double } else { Size::Word };
+                let refused = alignment(i.0, ea);
+                if self.misaligned_float(ea, size) {
+                    return Err(refused.into());
+                }
+                let value = self
+                    .load_wide(bus, ea, size)
+                    .map_err(|fault| fault.or_direct_store(refused))?;
                 self.reg.fpr[i.d()] = if double {
-                    self.load_wide(bus, ea, Size::Double)?
+                    value
                 } else {
-                    widen_bits(self.load(bus, ea, Size::Word)?)
+                    widen_bits(value as u32)
                 };
                 if update {
                     self.reg.gpr[i.a()] = ea;
@@ -168,13 +177,17 @@ impl Cpu {
                 let indexed = matches!(op, O::Stfsx | O::Stfsux | O::Stfdx | O::Stfdux | O::Stfiwx);
                 let ea = self.float_address(i, indexed, update);
                 let value = self.reg.fpr[i.d()];
-                match op {
-                    O::Stfd | O::Stfdu | O::Stfdx | O::Stfdux => {
-                        self.store_wide(bus, ea, Size::Double, value)?;
-                    }
-                    O::Stfiwx => self.store(bus, ea, Size::Word, value as u32)?,
-                    _ => self.store(bus, ea, Size::Word, narrow_bits(value))?,
+                let (size, value) = match op {
+                    O::Stfd | O::Stfdu | O::Stfdx | O::Stfdux => (Size::Double, value),
+                    O::Stfiwx => (Size::Word, value),
+                    _ => (Size::Word, u64::from(narrow_bits(value))),
+                };
+                let refused = alignment(i.0, ea);
+                if self.misaligned_float(ea, size) {
+                    return Err(refused.into());
                 }
+                self.store_wide(bus, ea, size, value)
+                    .map_err(|fault| fault.or_direct_store(refused))?;
                 if update {
                     self.reg.gpr[i.a()] = ea;
                 }
@@ -320,6 +333,15 @@ impl Cpu {
         })
     }
 
+    /// Note 8.
+    fn misaligned_float(&self, ea: u32, size: Size) -> bool {
+        ea & 3 != 0
+            || (size == Size::Double
+                && ea & 0xFFF == 0xFFC
+                && self.reg.msr & msr::DR != 0
+                && bat_lookup(&self.reg.dbat, ea, self.reg.supervisor()).is_none())
+    }
+
     /// `±(frA * frC ± frB)`. The final sign change does not apply to NaNs.
     fn fused<D: Float>(&mut self, i: Insn, subtract: bool, negate: bool) -> Result<(), Exception> {
         let register = |field: usize| F64(self.reg.fpr[field]);
@@ -335,6 +357,12 @@ impl Cpu {
     /// Write an arithmetic result with its status (note 2).
     fn deliver<D: Float>(&mut self, i: Insn, (value, flags): (D, Flags)) -> Result<(), Exception> {
         let raised = self.raise(flags);
+        let value = if self.reg.fpscr & bit::NI != 0 && value.classify() == Class::Subnormal {
+            // Note 5.
+            D::from_raw(u64::from(value.is_negative()) << (D::FRACTION + D::EXPONENT))
+        } else {
+            value
+        };
         if raised & (bit::VE | bit::ZE) == 0 {
             self.reg.fpr[i.d()] = Env::new().convert::<D, F64>(value).0.0;
             self.reg.fpscr = (self.reg.fpscr & !bit::FPRF) | result_class(value);
