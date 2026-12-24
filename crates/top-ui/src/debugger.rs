@@ -943,7 +943,10 @@ impl Debugger {
         let cpus = probe.cpus();
         if cpus.is_empty() {
             ui.label("This machine has no processor.");
-            return None;
+            let signals = probe.odyssey_ext()?.odyssey_signals().ok()?;
+            let command = self.signal_controls(ui);
+            tools::odyssey::show(ui, &signals);
+            return command;
         }
         self.cpu = self.cpu.min(cpus.len() - 1);
         self.memory.truncate(cpus.len());
@@ -1033,6 +1036,31 @@ impl Debugger {
                 self.stop_log(ui);
             });
         cmd
+    }
+
+    /// Run and step a machine that has no processor.
+    fn signal_controls(&self, ui: &mut Ui) -> Option<Command> {
+        let stopped = !self.running;
+        let mut command = None;
+        ui.horizontal_wrapped(|ui| {
+            let run = if stopped {
+                ("Continue", Command::Continue)
+            } else {
+                ("Pause", Command::Pause)
+            };
+            if ui.button(run.0).clicked() {
+                command = Some(run.1);
+            }
+            for (label, unit) in [
+                ("Step line", StepUnit::Line),
+                ("Step field", StepUnit::Field),
+            ] {
+                if ui.add_enabled(stopped, Button::new(label)).clicked() {
+                    command = Some(Command::Step(unit));
+                }
+            }
+        });
+        command
     }
 
     #[allow(clippy::too_many_lines)] // The run, step and beam controls share one row of buttons.

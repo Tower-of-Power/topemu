@@ -153,6 +153,7 @@ pub use md_replay::{MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
+pub mod odyssey;
 pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
