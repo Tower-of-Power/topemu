@@ -25,7 +25,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use top_content::{Locator, Source};
+use top_content::Locator;
 use top_ui::game_list::{LastPlayed, System};
 
 /// The file's name in the data root.
@@ -227,6 +227,8 @@ pub(super) fn last_played(seconds: i64) -> Option<LastPlayed> {
 
 #[cfg(test)]
 mod tests {
+    use top_content::Source;
+
     use super::*;
 
     const NOW: i64 = 1_734_567_890;
