@@ -7,6 +7,7 @@
 //! named constants or carry a comment that points at U-4360.
 
 use top_state::Pod;
+use top_x86::{Disp16, ea16};
 
 use crate::{
     alu,
@@ -324,39 +325,21 @@ impl<B: Bus> Run<'_, B> {
     fn modrm(&mut self) -> ModRm {
         let byte = self.fetch8();
         let reg = (byte >> 3) & 7;
-        let rm = byte & 7;
-        let mode = byte >> 6;
-        if mode == 3 {
+        let Some(ea) = ea16(byte) else {
             return ModRm {
                 reg,
-                place: Place::Reg(rm),
+                place: Place::Reg(byte & 7),
             };
-        }
-        let bx = self.cpu.regs.gpr[gpr::BX];
-        let bp = self.cpu.regs.gpr[gpr::BP];
-        let si = self.cpu.regs.gpr[gpr::SI];
-        let di = self.cpu.regs.gpr[gpr::DI];
-        let (mut offset, mut seg, pair) = match rm {
-            0 => (bx.wrapping_add(si), Seg::Ds, true),
-            1 => (bx.wrapping_add(di), Seg::Ds, true),
-            2 => (bp.wrapping_add(si), Seg::Ss, true),
-            3 => (bp.wrapping_add(di), Seg::Ss, true),
-            4 => (si, Seg::Ds, false),
-            5 => (di, Seg::Ds, false),
-            6 => (bp, Seg::Ss, false),
-            _ => (bx, Seg::Ds, false),
         };
-        match mode {
-            0 => {
-                if rm == 6 {
-                    offset = self.fetch16();
-                    seg = Seg::Ds;
-                }
-            }
-            1 => offset = offset.wrapping_add(self.fetch_signed()),
-            _ => offset = offset.wrapping_add(self.fetch16()),
-        }
-        if pair {
+        let disp = match ea.disp {
+            Disp16::None => 0,
+            Disp16::Byte => self.fetch_signed(),
+            Disp16::Word => self.fetch16(),
+        };
+        let r = &self.cpu.regs.gpr;
+        let offset = ea.offset(r[gpr::BX], r[gpr::BP], r[gpr::SI], r[gpr::DI], disp);
+        let seg = if ea.stack { Seg::Ss } else { Seg::Ds };
+        if ea.two_registers() {
             self.clocks += 2;
         }
         ModRm {

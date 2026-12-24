@@ -4767,6 +4767,7 @@ name = "top-v30mz"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-x86",
 ]
 
 [[package]]
@@ -4853,6 +4854,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-x86"
+version = "0.1.0"
 
 [[package]]
 name = "top-xa-adpcm"

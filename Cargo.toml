@@ -128,6 +128,7 @@ members = [
     "crates/top-dc",
     "crates/top-i386",
     "crates/top-v30mz",
+    "crates/top-x86",
     "crates/top-marty",
     "crates/top-wswan",
     "crates/top-machine-wswan",

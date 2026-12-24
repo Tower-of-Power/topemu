@@ -5,7 +5,8 @@
 //! # Used in
 //!
 //! Bandai WonderSwan (ASWAN), WonderSwan Color (SPHINX) and SwanCrystal
-//! (SPHINX2). This is the project's first 8086-family core.
+//! (SPHINX2). What it shares with other 8086-family processors, the `ModRM`
+//! forms and the flag arithmetic, is in `top-x86`.
 //!
 //! # Overview
 //!
