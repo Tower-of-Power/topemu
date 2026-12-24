@@ -856,12 +856,12 @@ The guardian answered on 2026-12-24.
   so the game does not ask again. The mark for a game with saves in the library
   looks at the plain stem only.
 - Steps 8, 9 and 10b are not built.
-- Next step (2026-12-24): work on this decision stops here. Step 9 is next: the
-  options that hold a path (`companion_cue`, `x32cd_mode1_v1`, the modem's game)
-  read as attachments, with the assembly of ADR-0041; its proof is that old
-  settings files start the same machine under the same stems. Step 10b waits for
-  steps 7 and 9 of ADR-0070 and for a session of the FM Towns Marty. Step 11 is
-  not started.
+- What the open steps wait for (2026-12-24). Step 9 is the options that hold a
+  path (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as
+  attachments, and waits for the assembly of ADR-0041 step 8; its proof is that
+  old settings files start the same machine under the same stems. Step 10b waits
+  for steps 7 and 9 of ADR-0070 and for a session of the FM Towns Marty. Step 11
+  needs neither.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the
