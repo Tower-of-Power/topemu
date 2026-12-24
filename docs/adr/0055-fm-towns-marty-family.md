@@ -33,11 +33,18 @@ same input gives another result when the host picks another T.
 | --- | --- | --- |
 | `top-x86` | library | Flag arithmetic and 16-bit address forms of the 8086 family. |
 | `top-i386` | chip | The processor. |
-| `top-i8259`, `top-i8253`, `top-upd71071`, `top-i8251`, `top-mb8877`, `top-msm58321`, `top-mb87078` | chip | Interrupt controller, interval timer, DMA, serial interface, floppy controller, clock chip, electronic volume. |
+| `top-i8259`, `top-i8253`, `top-upd71071`, `top-i8251`, `top-mb8877`, `top-msm58321`, `top-mb87078` | chip | Interrupt controller, interval timer, DMA, serial interface (superseded, see the correction below), floppy controller, clock chip, electronic volume. |
 | `top-opn2`, `top-audio` | chip | FM chip; PCM channel logic, once it is split from the Mega CD's output stage (plan decision D13). |
 | `top-disc` | library | Disc images. |
 | `top-marty` | family | Board: clocks, maps, console timers, video, sprites, CD controller, drives, pads, firmware set, and the wiring between the chips. |
 | `top-machine-marty` | machine | The assembly: scheduling, state adapters, media, launch. Not started. |
+
+*Correction, 2026-12-24, accepted by the architecture guardian under the
+owner's delegation.* The console has no serial port. Ports `0A00h` to `0A0Bh`
+are open (quirk 88 of `top-marty`,
+[U-4759](../unknowns/U-4759-marty-serial-ports.md), #3972). The mentions of a
+serial interface in §1, §3, §4 and §8 are superseded: no machine uses
+`top-i8251`, and path `[11, 0, 0, 0]` stays unused.
 
 No chip names another chip. `top-marty` does not name `top-i386`: the machine
 connects the processor's `Bus` to the board.
@@ -133,7 +140,7 @@ cross the horizon.
 | `[8, 0, 0, 0]` | Floppy controller; the drive is `[8, 1, 0, 0]` |
 | `[9, p, 0, 0]` | Unit in pad port p (1 or 2) |
 | `[10, 0, 0, 0]` | Keyboard controller; the keyboard is `[10, 1, 0, 0]` |
-| `[11, 0, 0, 0]` | Serial interface; what is plugged in is `[11, 1, 0, 0]` |
+| `[11, 0, 0, 0]` | Serial interface; what is plugged in is `[11, 1, 0, 0]` (superseded, see the correction in §1) |
 | `[12, 0, 0, 0]` | IC card slot; the card is `[12, 1, 0, 0]` |
 | `[13, 0, 0, 0]` | Settings and backup memory; the clock chip is `[13, 1, 0, 0]` |
 | `[14, 0, 0, 0]` | Audio path |
@@ -176,7 +183,8 @@ for the end of a write.
    is split in two, with the state between them saved, before the machine uses it.
 5. **Same tick.** Events are applied in this order: field generator, sprite
    engine, timers, FM and PCM chips, CD controller, floppy controller, keyboard
-   and serial interfaces, DMA, interrupt controllers, processor. A cause comes
+   and serial interfaces (the last superseded, see the correction in §1), DMA,
+   interrupt controllers, processor. A cause comes
    before the unit that collects it.
 6. **Halt.** The machine always calls the step at a boundary. If the answer is
    `Halted` or `Shutdown`, the devices run to the next event that can change what
@@ -308,7 +316,8 @@ Each of these is a later ticket of the plan, or no part of it:
 - the waits that the sprite engine, the display and refresh put on the processor.
   They come with MACH2, which raises the behaviour epoch if a state file has been
   published by then
-- mouse, keyboard, six-button pad, IC cards and serial devices
+- mouse, keyboard, six-button pad, IC cards and serial devices (the last
+  superseded, see the correction in §1)
 - the Car Marty and the memory expansion
 - a Play profile, which PERF1 decides
 - a free replacement for the firmware (U-4717)
