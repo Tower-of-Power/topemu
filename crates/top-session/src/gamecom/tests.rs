@@ -161,7 +161,7 @@ fn a_bad_cartridge_is_refused() {
         GamecomSession::boot(
             Model::PocketPro,
             firmware.clone(),
-            Some(vec![0; cartridge].into()),
+            [Some(vec![0; cartridge].into()), None],
             GamecomPalette::default(),
             NonZeroU64::MIN,
         )
@@ -177,6 +177,39 @@ fn a_bad_cartridge_is_refused() {
         Err(GamecomBootError::Cartridge(CartridgeError::NotPowerOfTwo(
             3
         )))
+    );
+}
+
+/// The order of the two cartridges is part of the machine, so a state of one
+/// arrangement is refused by the other.
+#[test]
+fn a_second_cartridge_makes_another_machine() {
+    let firmware = GamecomFirmware {
+        internal: vec![0xff; 0x1000].into(),
+        system: vec![0; 0x4_0000].into(),
+    };
+    let image = |fill: u8| Some(vec![fill; 0x8000].into_boxed_slice());
+    let boot = |model, cartridges| {
+        GamecomSession::boot(
+            model,
+            firmware.clone(),
+            cartridges,
+            GamecomPalette::default(),
+            NonZeroU64::MIN,
+        )
+    };
+    let mut both = boot(Model::Original, [image(1), image(2)]).unwrap();
+    let state = both.save_bytes(StateContext::File).unwrap();
+    let state = || StateSource::Bytes(&state);
+    both.load_state(StateContext::File, state()).unwrap();
+    for other in [[image(1), None], [image(2), image(1)], [image(1), image(3)]] {
+        let mut other = boot(Model::Original, other).unwrap();
+        assert!(other.load_state(StateContext::File, state()).is_err());
+    }
+    let refused = boot(Model::PocketPro, [image(1), image(2)]).err().unwrap();
+    assert!(
+        alloc::format!("{refused:?}").contains("NoSlot(1)"),
+        "{refused:?}"
     );
 }
 

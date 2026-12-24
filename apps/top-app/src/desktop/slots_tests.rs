@@ -92,7 +92,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let later = SlotNumber::new(4).unwrap();
     let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
-            &folders, config, &key, Some(top_content::Family::Jaguar), false,
+            &folders, config, &key, Some(top_content::Family::Jaguar), false, None,
         ).unwrap()
     };
     let write = |path: &Path, bytes: &[u8], seconds| {

@@ -29,3 +29,10 @@ option-gamecom-palette = Screen colors
 option-gamecom-palette-lcd = Like the real screen
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = Gray
+
+## Second cartridge slot.
+
+# Context: Name of the Game.com's second cartridge slot, on the game's page (group library-attached) and inside launch-failure text. Room: ~24 characters.
+library-slot-gamecom-second = Second cartridge slot
+# Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
+error-gamecom-no-slot = The Game.com Pocket Pro has one cartridge slot. Take the cartridge out of “{ $slot }” on the game's page, or choose the Game.com as the console.

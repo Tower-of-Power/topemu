@@ -3,12 +3,17 @@
 //! ROM images; a launch without them is refused and names what is missing.
 //! The model is read when the game starts, the colours apply at once.
 
-use std::{io, num::NonZeroU64, path::Path};
+use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 
-use top_content::{Family, FamilyResolution, Source};
+use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
 use top_host_api::{OptionCategory, OptionDef};
 use top_i18n::t;
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::gamecom as rt};
+use top_runtime::{
+    Clock, Runtime, RuntimeOptions,
+    attachment::{Attachment, Change, Placed, image_medium, read_image, slot_stem},
+    config::Config,
+    launch::gamecom as rt,
+};
 use top_session::gamecom::{Cartridge, CartridgeError, Model};
 use top_session::{
     GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, GamecomSession,
@@ -18,12 +23,23 @@ use top_ui::settings::DataFolder;
 
 use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
+    attached::{self, Slot},
     diagnostic_log::Firmware,
-    folders::Folders,
+    folders::{Folders, GameFiles},
     load_error::{self, Problem},
 };
 
 const GENERAL: &str = "general";
+
+/// The role of the game's own cartridge.
+const FIRST: &str = "cartridge";
+
+/// The first slot holds the game itself. The Pocket Pro has no second one.
+pub(crate) const SLOTS: &[Slot] = &[Slot {
+    family: Family::Gamecom,
+    role: "cartridge.2",
+    label: "library-slot-gamecom-second",
+}];
 
 /// Read one setting, the game's own value before the value for all games.
 fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
@@ -80,11 +96,18 @@ pub(crate) struct GamecomStart {
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
     paths: [std::path::PathBuf; 2],
+    /// The cartridge the player put in the second slot.
+    second: Option<Arc<[u8]>>,
 }
 
 impl GamecomStart {
     #[allow(clippy::result_large_err)] // Cold launch-error path.
-    fn new(config: &Config, key: &str, bios_dir: &Path) -> Result<Self, Problem> {
+    fn new(
+        config: &Config,
+        key: &str,
+        bios_dir: &Path,
+        second: Option<Arc<[u8]>>,
+    ) -> Result<Self, Problem> {
         let (firmware, paths) =
             rt::resolve_firmware(|slot| crate::bios::path(config, slot.key()), bios_dir)
                 .map_err(Problem::gamecom_firmware)?;
@@ -95,6 +118,7 @@ impl GamecomStart {
                 .unwrap_or_default(),
             firmware,
             paths,
+            second,
         })
     }
 
@@ -114,7 +138,7 @@ impl GamecomStart {
         GamecomSession::boot(
             self.model,
             self.firmware.clone(),
-            Some(bytes.into()),
+            [Some(bytes.into()), self.second.as_deref().map(Into::into)],
             self.palette,
             NonZeroU64::MIN,
         )
@@ -133,11 +157,24 @@ impl GamecomStart {
 }
 
 #[allow(clippy::result_large_err)] // Cold launch-error path.
-fn check_cartridge(bytes: &[u8]) -> Result<(), Problem> {
+pub(crate) fn check_cartridge(bytes: &[u8]) -> Result<(), Problem> {
     match Cartridge::new(bytes.into()) {
         Ok(_) => Ok(()),
         Err(error) => Err(Problem::gamecom_cartridge(error)),
     }
+}
+
+/// The cartridge the player put in the second slot, read and checked.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+fn second_cartridge(config: &Config, key: &str) -> Result<Option<Arc<[u8]>>, Problem> {
+    let Some(found) = attached::read(config, key, Family::Gamecom)?.pop() else {
+        return Ok(None);
+    };
+    if model(config, key).slots() < 2 {
+        return Err(Problem::gamecom_no_slot(&SLOTS[0]));
+    }
+    check_cartridge(&found.payload)?;
+    Ok(Some(found.payload.into()))
 }
 
 /// Stage a cartridge before touching any running game.
@@ -151,8 +188,9 @@ pub(super) fn stage(
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     check_cartridge(&bytes).map_err(&refuse)?;
-    let start = GamecomStart::new(config, &key, &folders.path(DataFolder::Bios, config))
-        .map_err(&refuse)?;
+    let second = second_cartridge(config, &key).map_err(&refuse)?;
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
     // A trial boot, so that a refusal leaves the running game alone.
     start
         .boot(&bytes)
@@ -161,7 +199,11 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
 
-    let files = super::own_save_files(folders, config, Family::Gamecom, &key);
+    let files = state_files(
+        folders,
+        config,
+        &stem(config, &key, image_medium(FIRST, &bytes)),
+    );
     let label = start.model_label();
     let board = BoardStatus {
         short: label.into(),
@@ -190,6 +232,62 @@ pub(super) fn stage(
     })
 }
 
+/// The stem of a game's states (ADR-0066 §3.3). `first` is its own cartridge.
+fn stem(config: &Config, key: &str, first: MediumId) -> String {
+    let plain = format!("gamecom-{key}");
+    // A start has refused a value that is not readable before it comes here.
+    let Ok(Some(second)) = Attachment::stored(config, key, SLOTS[0].role) else {
+        return plain;
+    };
+    let media = [
+        Placed {
+            medium: first,
+            attached: None,
+        },
+        Placed {
+            medium: second.medium,
+            attached: Some(Change::PowerOn),
+        },
+    ];
+    let profile = Profile::from_key("tiger.gamecom").expect("a system of the library");
+    slot_stem(plain, "gamecom", profile, &media)
+}
+
+/// The states of a game in the library. With a second cartridge their name also
+/// needs the size of the first, so this may read the file.
+pub(crate) fn library_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    source: Option<&Source>,
+) -> GameFiles {
+    let second = Attachment::stored(config, key, SLOTS[0].role);
+    let first = source
+        .filter(|_| matches!(second, Ok(Some(_))))
+        .and_then(|source| read_image(FIRST, source).ok());
+    match first {
+        Some(first) => state_files(folders, config, &stem(config, key, first.medium)),
+        None => save_files(folders, config, key),
+    }
+}
+
+/// Savestate paths of a game with nothing in the second slot.
+pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+    state_files(folders, config, &format!("gamecom-{key}"))
+}
+
+/// Savestate paths under a stem. No cartridge of this console keeps a save, so
+/// the save path is never written.
+fn state_files(folders: &Folders, config: &Config, stem: &str) -> GameFiles {
+    let saves = folders.path(DataFolder::Saves, config);
+    let states = folders.path(DataFolder::States, config);
+    GameFiles {
+        save: saves.join(format!("{stem}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
+        notice: None,
+    }
+}
+
 /// A headless session with the same settings and firmware choice.
 ///
 /// # Errors
@@ -197,8 +295,9 @@ pub(super) fn stage(
 pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<GamecomSession> {
     let refused = |problem: Problem| io::Error::other(problem.summary);
     check_cartridge(rom).map_err(refused)?;
+    let second = second_cartridge(config, key).map_err(refused)?;
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    GamecomStart::new(config, key, bios_dir)
+    GamecomStart::new(config, key, bios_dir, second)
         .map_err(refused)?
         .boot(rom)
 }
@@ -215,7 +314,7 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: Cartridge
 
 #[cfg(test)]
 mod tests {
-    use top_content::{Family, FamilyProvenance, firmware::gamecom::IMAGES};
+    use top_content::{FamilyProvenance, firmware::gamecom::IMAGES};
     use top_ui::game_list::System;
 
     use super::*;
@@ -265,6 +364,99 @@ mod tests {
             .expect("not a cartridge size");
         assert!(!refusal.problem.firmware);
         assert!(refusal.problem.summary.contains("32769"));
+    }
+
+    /// Synthetic cartridges: the slots read no program here.
+    const A: [u8; 0x8000] = [0xa1; 0x8000];
+    const B: [u8; 0x8000] = [0xb2; 0x8000];
+
+    fn attach(config: &mut Config, dir: &Path, first: &[u8], second: &[u8]) -> std::path::PathBuf {
+        let path = dir.join("second.tgc");
+        std::fs::write(&path, second).unwrap();
+        let found = read_image(SLOTS[0].role, &Source::file(&path)).unwrap();
+        Attachment::new(found.medium, &found.source).store(config, &crate::game_key(first));
+        path
+    }
+
+    fn file_name(files: &GameFiles) -> String {
+        files.slots[0].file_name().unwrap().to_str().unwrap().into()
+    }
+
+    /// ADR-0066 §3.3: a game alone keeps its key and its slots. A second
+    /// cartridge gives other slots under the same key, so the same settings.
+    #[test]
+    fn a_second_cartridge_has_its_own_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let mut config = Config::default();
+        let [a, b] = [A, B].map(|bytes| crate::game_key(&bytes));
+        let first = dir.path().join("first.tgc");
+        std::fs::write(&first, A).unwrap();
+        let source = Source::file(&first);
+        let of = |config: &Config| file_name(&library_files(&folders, config, &a, Some(&source)));
+        assert_eq!(of(&config), format!("gamecom-{a}.slot1.state"));
+        assert_eq!(
+            stem(&config, &a, image_medium(FIRST, &A)),
+            format!("gamecom-{a}")
+        );
+
+        attach(&mut config, dir.path(), &A, &B);
+        let with_b = stem(&config, &a, image_medium(FIRST, &A));
+        let set = with_b.strip_prefix("gamecom-set-").expect("a set");
+        assert_eq!(set.len(), 64);
+        assert_eq!(of(&config), format!("{with_b}.slot1.state"));
+
+        // The same two the other way round are another machine.
+        attach(&mut config, dir.path(), &B, &A);
+        assert_ne!(stem(&config, &b, image_medium(FIRST, &B)), with_b);
+        // And without it the first slots are back.
+        assert!(Attachment::remove(&mut config, &a, SLOTS[0].role));
+        assert_eq!(of(&config), format!("gamecom-{a}.slot1.state"));
+    }
+
+    /// Rule B7: the slot, the size and the hash, and no path.
+    #[test]
+    fn another_file_in_the_place_of_the_second_cartridge_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        let path = attach(&mut config, dir.path(), &A, &B);
+        let refused = |config: &Config| {
+            let refusal = stage_file(config, dir.path(), A.into()).err().unwrap();
+            assert_eq!(refusal.key, Some(crate::game_key(&A)));
+            refusal.problem
+        };
+        // It is there, so the next thing that is missing is the firmware.
+        assert!(refused(&config).firmware);
+
+        std::fs::write(&path, A).unwrap();
+        let problem = refused(&config);
+        assert!(!problem.firmware);
+        assert_eq!(problem.attached_slots(), [&SLOTS[0]]);
+        assert!(problem.attached_file_helps());
+        let digest = crate::game_key(&B);
+        for part in ["Second cartridge slot", "32768", "SHA-256", &digest] {
+            assert!(problem.summary.contains(part), "{}", problem.summary);
+        }
+        let folder = dir.path().to_string_lossy();
+        assert!(!problem.summary.contains(&*folder));
+        assert!(!problem.detail.contains(&*folder));
+    }
+
+    #[test]
+    fn a_console_with_one_slot_refuses_a_second_cartridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        attach(&mut config, dir.path(), &A, &B);
+        config
+            .options
+            .insert(GAMECOM_MODEL_KEY.into(), "pocket_pro".into());
+        let problem = stage_file(&config, dir.path(), A.into())
+            .err()
+            .unwrap()
+            .problem;
+        assert!(problem.summary.contains("Second cartridge slot"));
+        assert_eq!(problem.attached_slots(), [&SLOTS[0]]);
+        assert!(!problem.attached_file_helps());
     }
 
     #[test]
