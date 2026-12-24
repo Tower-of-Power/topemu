@@ -66,7 +66,9 @@ pub struct Address {
     pub base: Option<u8>,
     /// Index register.
     pub index: Option<u8>,
-    /// Left shift of the index, 0-3.
+    /// Left shift, 0-3, of the index, or of the base when there is no index.
+    /// The data sheet calls the second case undefined \[2]; it is what a
+    /// 386EX does \[3].
     pub scale: u8,
     /// Displacement, sign-extended to 32 bits.
     pub displacement: u32,
@@ -81,10 +83,14 @@ impl Address {
     #[must_use]
     pub const fn offset(&self, registers: &[u32; 8]) -> u32 {
         let mut sum = self.displacement;
-        if let Some(base) = self.base {
+        let (plain, scaled) = match self.index {
+            Some(_) => (self.base, self.index),
+            None => (None, self.base),
+        };
+        if let Some(base) = plain {
             sum = sum.wrapping_add(registers[(base & 7) as usize]);
         }
-        if let Some(index) = self.index {
+        if let Some(index) = scaled {
             sum = sum.wrapping_add(registers[(index & 7) as usize] << self.scale);
         }
         if self.wide { sum } else { sum & 0xffff }
@@ -208,10 +214,10 @@ impl<S: Source> Reader<'_, S> {
         if rm == ESP {
             let sib = self.byte()?;
             base = Some(sib & 7);
+            scale = sib >> 6;
             let field = (sib >> 3) & 7;
             if field != ESP {
                 index = Some(field);
-                scale = sib >> 6;
             }
         }
         // Without a displacement, EBP as a base means "displacement only".
@@ -238,17 +244,14 @@ impl<S: Source> Reader<'_, S> {
         })
     }
 
-    fn modrm(&mut self, registers: bool, wide: bool) -> Result<ModRm, Stop<S::Fault>> {
-        let byte = self.byte()?;
-        let (mode, field, rm) = (byte >> 6, (byte >> 3) & 7, byte & 7);
-        let place = if registers || mode == 3 {
-            Place::Register(rm)
-        } else if wide {
-            Place::Memory(self.address32(mode, rm)?)
+    /// Address bytes of a `ModRM` byte that names memory.
+    fn memory(&mut self, byte: u8, wide: bool) -> Result<Address, Stop<S::Fault>> {
+        let (mode, rm) = (byte >> 6, byte & 7);
+        if wide {
+            self.address32(mode, rm)
         } else {
-            Place::Memory(self.address16(mode, rm)?)
-        };
-        Ok(ModRm { field, place })
+            self.address16(mode, rm)
+        }
     }
 }
 
@@ -294,41 +297,50 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
         return Err(Stop::Undefined);
     }
 
-    let modrm = match form {
+    let has_modrm = matches!(
+        form,
         Form::ModRm
-        | Form::Registers
-        | Form::ModRmImm8
-        | Form::ModRmImmZ
-        | Form::TestImm8
-        | Form::TestImmZ => {
-            let mut modrm = reader.modrm(form == Form::Registers, address32)?;
-            let in_memory = matches!(modrm.place, Place::Memory(_));
-            if !field_defined(map, opcode, modrm.field)
-                || (!in_memory && memory_only(map, opcode, modrm.field))
-            {
-                return Err(Stop::Undefined);
-            }
-            if let (Place::Memory(address), Some(segment)) = (&mut modrm.place, prefixes.segment) {
+            | Form::Registers
+            | Form::ModRmImm8
+            | Form::ModRmImmZ
+            | Form::TestImm8
+            | Form::TestImmZ
+    );
+    let modrm_byte = if has_modrm {
+        Some(reader.byte()?)
+    } else {
+        None
+    };
+    // The opcode, the field and the mode decide whether the instruction exists.
+    let (field, in_memory) = match modrm_byte {
+        Some(byte) => ((byte >> 3) & 7, form != Form::Registers && byte < 0xc0),
+        None => (0, false),
+    };
+    if !field_defined(map, opcode, field)
+        || (has_modrm && !in_memory && memory_only(map, opcode, field))
+        || (prefixes.lock && !(in_memory && lockable(map, opcode, field)))
+    {
+        return Err(Stop::Undefined);
+    }
+    let modrm = match modrm_byte {
+        Some(byte) if in_memory => {
+            let mut address = reader.memory(byte, address32)?;
+            if let Some(segment) = prefixes.segment {
                 address.segment = segment;
             }
-            Some(modrm)
-        }
-        _ => None,
-    };
-    if prefixes.lock {
-        let allowed = match modrm {
             Some(ModRm {
                 field,
-                place: Place::Memory(_),
-            }) => lockable(map, opcode, field),
-            _ => false,
-        };
-        if !allowed {
-            return Err(Stop::Undefined);
+                place: Place::Memory(address),
+            })
         }
-    }
+        Some(byte) => Some(ModRm {
+            field,
+            place: Place::Register(byte & 7),
+        }),
+        None => None,
+    };
 
-    let test = matches!(modrm, Some(ModRm { field: 0, .. }));
+    let test = field < 2;
     let mut second = 0;
     let immediate = match form {
         Form::ModRmImm8 | Form::Imm8 => u32::from(reader.byte()?),
@@ -434,6 +446,9 @@ mod tests {
         // [ECX*2+disp32], no base
         let a = address(&[0x8b, 0x04, 0x4d, 0, 1, 0, 0], true);
         assert_eq!((a.offset(&regs), a.segment), (0x120, Seg::Ds));
+        // No index and a scale: the base is scaled.
+        let a = address(&[0x8b, 0x04, 0x61], true);
+        assert_eq!((a.offset(&regs), a.segment), (0x20, Seg::Ds));
         // [disp32] with an override
         let a = address(&[0x65, 0x8b, 0x05, 4, 0, 0, 0], true);
         assert_eq!((a.offset(&regs), a.segment), (4, Seg::Gs));
@@ -443,7 +458,7 @@ mod tests {
     fn group_three_has_an_immediate_for_test_only() {
         assert_eq!(run(&[0xf7, 0xc0, 1, 2], false).unwrap().length, 4);
         assert_eq!(run(&[0xf7, 0xd0], false).unwrap().length, 2);
-        assert_eq!(run(&[0xf6, 0xc8, 0], false), Err(Stop::Undefined));
+        assert_eq!(run(&[0xf6, 0xc8, 0], false).unwrap().length, 3);
     }
 
     #[test]
@@ -463,6 +478,10 @@ mod tests {
             &[0xf0, 0x90],
             &[0xf0, 0x01, 0xc0],
             &[0x0f, 0x20, 0xc8],
+            &[0xf0, 0x0f, 0xa3, 0x08],
+            // The field is enough: the address bytes are missing.
+            &[0xc7, 0x8e],
+            &[0xf0, 0x8b, 0x86],
         ] {
             assert_eq!(run(bytes, false), Err(Stop::Undefined));
         }

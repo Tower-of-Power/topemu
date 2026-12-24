@@ -20,7 +20,7 @@ pub const FRAME: u32 = 0xffff_f000;
 pub const FAULT_PROTECTION: u16 = 1 << 0;
 /// Page fault error code bit: the access was a write.
 pub const FAULT_WRITE: u16 = 1 << 1;
-/// Page fault error code bit: the processor was at level 3.
+/// Page fault error code bit: the access had the rights of level 3.
 pub const FAULT_USER: u16 = 1 << 2;
 
 /// A memory access as the page rules see it.
@@ -28,8 +28,10 @@ pub const FAULT_USER: u16 = 1 << 2;
 pub struct Access {
     /// Write or read-modify-write.
     pub write: bool,
-    /// Made at privilege level 3. References to descriptor tables and task
-    /// state segments count as level 0 at any level.
+    /// Made with the rights of level 3. This is not always the current level:
+    /// references to descriptor tables and task state segments, and to the
+    /// inner stack while a call or interrupt changes level, count as level 0
+    /// \[1, section 6.4.3].
     pub user: bool,
 }
 

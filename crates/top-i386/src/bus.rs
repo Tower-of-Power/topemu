@@ -34,8 +34,11 @@ pub trait Bus {
     /// Write a byte or a word to the I/O space. Returns the wait clocks.
     fn port_out(&mut self, port: u16, value: u16, word: bool, clock: u32) -> u32;
 
-    /// The processor accepted the maskable interrupt: return its vector.
-    fn interrupt_acknowledge(&mut self, clock: u32) -> u8;
+    /// One of the two acknowledge cycles of a maskable interrupt, with four
+    /// idle clocks between them \[2, figure 5.13]. The processor ignores the
+    /// data of the first (`second` clear) and takes the vector from the low
+    /// byte of the second.
+    fn interrupt_acknowledge(&mut self, second: bool, clock: u32) -> Reply;
 }
 
 /// Answer to a read cycle.
@@ -57,8 +60,8 @@ pub struct Cycle {
 }
 
 /// Cut an operand of 1, 2 or 4 bytes into bus cycles, lowest address first.
-/// An aligned word takes one cycle, an aligned doubleword two, and an odd
-/// address adds one. The order for an odd address is U-4721.
+/// A byte or an aligned word takes one cycle and a doubleword at an even
+/// address two; an odd address adds one to a word or doubleword. The order for an odd address is U-4721.
 ///
 /// The addresses are not masked: with paging on, the caller translates each
 /// page of an operand that crosses a page boundary.

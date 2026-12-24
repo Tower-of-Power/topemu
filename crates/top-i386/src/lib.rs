@@ -25,7 +25,7 @@
 //! | [`paging`] | table addresses, permissions, page fault codes |
 //! | [`exception`] | vectors, error codes, double-fault rule |
 //! | [`table`] | form of every opcode, register field and `LOCK` rules |
-//! | [`decode`] | instruction decoder |
+//! | [`mod@decode`] | instruction decoder |
 //!
 //! # Register map
 //!
@@ -46,9 +46,9 @@
 //!
 //! 1. **Reset** \[1, 10.1]: `EFLAGS` 2, `EIP` `FFF0h`, `CS` selector `F000h`
 //!    with a base of `FFFF0000h`, data segments 0, `IDTR` base 0 and limit
-//!    `3FFh`. `EDX` names the part. The first fetch is at physical `FFFFF0h`.
-//!    The online copy of the manual prints the selector as `000H`; `F000h` is
-//!    `inferred` from the first fetch address.
+//!    `3FFh`, `CR0.ET` set \[2, table 2.8]. `EDX` names the part. The first
+//!    fetch is at physical `FFFFF0h`. The online copy of \[1] prints the
+//!    selector as `000H`; \[2] has `F000h`.
 //! 2. **Hidden segment parts** \[1, 5.1.4]: address formation uses only them.
 //!    They survive a mode switch until the segment register is loaded again.
 //! 3. **Limits** \[1, 6.3.1]: an operand must lie wholly inside the segment.
@@ -59,35 +59,46 @@
 //!    contributory fault or a page fault, or a page fault during a page fault.
 //!    A page fault during a contributory fault is delivered normally. Any
 //!    exception during the delivery of a double fault stops the processor.
-//! 6. **Undefined opcodes**: blank cells of the opcode maps, blank group
+//! 6. **Undefined opcodes**: blank cells of the second opcode map, blank group
 //!    entries, a register where only memory is allowed, and `LOCK` before an
-//!    instruction outside its list or with a register destination.
+//!    instruction outside its list or with a register destination. `LOCK BT`
+//!    is undefined, `single-source (SingleStepTests)`: \[1] lists it as valid,
+//!    \[2] is not clear, and it faults in every capture of \[3].
 //! 7. **Length** \[1, 9.8.13]: at most 15 bytes with prefixes, else exception
-//!    13. Only redundant prefixes can reach it.
+//!    13.
 //! 8. **`MOV` with control, debug and test registers** \[1, `MOV`]: the operand
 //!    is always a 32-bit register. The decoder ignores the mode field, which
 //!    the manual says is always 11 (`inferred` for other values, U-4720).
 //! 9. **`SS` is the default segment** when `BP`, `EBP` or `ESP` is the base
 //!    \[1, 17.2.1]. An index in `EBP` does not count.
 //! 10. **`POPF`** \[1, `POPF`]: protected bits stay as they are, without an
-//!     exception.
-//! 11. **Bus** \[2]: operands at an odd address take one more cycle than
-//!     aligned ones.
+//!     exception. In virtual 8086 mode with `IOPL` below 3 the instruction
+//!     raises exception 13 instead.
+//! 11. **Bus** \[2, 5.2]: a word or doubleword at an odd address takes one
+//!     more cycle than at an even one.
+//! 12. **Encodings that \[1] leaves blank** and a 386EX executes \[3],
+//!     `single-source (SingleStepTests)`: `82h` is `80h`; `D6h` sets `AL` from
+//!     carry; `F1h` raises exception 1; `/6` of the shifts is `/4`; `/1` of
+//!     `F6h` and `F7h` is `TEST`; `0F07h` loads the whole state from memory. An
+//!     SIB byte with a scale and no index scales the base.
+//! 13. **Interrupt acknowledge** \[2, figure 5.13]: two cycles; the vector
+//!     comes with the second.
 //!
 //! # Known unknowns
 //!
 //! - U-4700: which features the console's software uses.
 //! - U-4719: the undefined bits of `CR0` after reset.
-//! - U-4720: encodings that the manual leaves blank.
+//! - U-4720: whether the SX agrees with the 386EX on blank encodings.
 //! - U-4721: order of the bus cycles of an operand at an odd address.
 //!
 //! # References
 //!
 //! 1. Intel, *80386 Programmer's Reference Manual*, 1986. Read in the online
 //!    copy at <https://pdos.csail.mit.edu/6.828/2018/readings/i386/toc.htm>.
-//! 2. Intel, *386 SX Microprocessor* data sheet.
-//! 3. `SingleStepTests/80386`, commit `96d4dca7`: instruction vectors, for the
-//!    execution tickets.
+//! 2. Intel, *Intel386 SX Microprocessor* data sheet, order number 240187-008:
+//!    <https://www.ardent-tool.com/CPU/docs/Intel/386/datasheets/240187-008.pdf>.
+//! 3. `SingleStepTests/80386`, commit `96d4dca7`: instruction vectors
+//!    captured on a 386EX, and their opcode table.
 //! 4. Geartowns, commit `c2fcd462`: reset value of `EDX`. Read for
 //!    behaviour; no code is taken from it.
 //!

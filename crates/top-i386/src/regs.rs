@@ -50,8 +50,9 @@ pub const CR0_PG: u32 = 1 << 31;
 
 /// Mask of a physical address on the SX: 24 bits \[2].
 pub const ADDRESS_MASK: u32 = 0x00ff_ffff;
-/// `EDX` after reset: component 23h (386SX), stepping 08h \[4].
-/// `single-source (Geartowns)`.
+/// `EDX` after reset: component 23h (386SX), revision 08h, steppings C
+/// to E \[2, table 5.7]. That the console has one of them is
+/// `single-source (Geartowns)` \[4].
 pub const EDX_RESET: u32 = 0x2308;
 
 /// Indices of the general registers, in encoding order.
@@ -208,6 +209,12 @@ pub struct Registers {
     /// Translation cache test data, `TR7`.
     #[id(16)]
     pub tr7: u32,
+    /// Privilege level of the running code in protected mode. It is state of
+    /// its own: far transfers and task switches set it with `CS`, before the
+    /// stack segment is checked, and entering protected mode leaves it 0
+    /// whatever the selector holds.
+    #[id(17)]
+    pub level: u8,
 }
 
 /// Access byte the hidden parts get at reset and in real mode: present, level
@@ -215,7 +222,7 @@ pub struct Registers {
 pub const REAL_ACCESS: u8 = 0x93;
 
 impl Registers {
-    /// State after the reset input \[1, section 10.1]. The code segment base
+    /// State after the reset input \[1, section 10.1]\[2, table 2.8]. The code segment base
     /// is not the selector times 16 until the first far transfer, so the first
     /// fetch is at physical `FFFFF0h` on the 24-bit bus.
     ///
@@ -247,7 +254,7 @@ impl Registers {
                 base: 0,
                 limit: 0x03ff,
             },
-            cr0: 0,
+            cr0: CR0_ET,
             cr2: 0,
             cr3: 0,
             breakpoint: [0; 4],
@@ -255,6 +262,7 @@ impl Registers {
             dr7: 0,
             tr6: 0,
             tr7: 0,
+            level: 0,
         }
     }
 
@@ -277,14 +285,13 @@ impl Registers {
     }
 
     /// Current privilege level. Real mode acts as level 0 and virtual 8086
-    /// mode as level 3. In protected mode it is the level of the stack
-    /// segment, which always equals the current level.
+    /// mode as level 3.
     #[must_use]
     pub const fn cpl(&self) -> u8 {
         match self.mode() {
             Mode::Real => 0,
             Mode::Virtual8086 => 3,
-            Mode::Protected => (self.seg[Seg::Ss as usize].access >> 5) & 3,
+            Mode::Protected => self.level,
         }
     }
 
@@ -371,6 +378,7 @@ mod tests {
         assert_eq!(linear & ADDRESS_MASK, 0x00ff_fff0);
         assert_eq!(r.mode(), Mode::Real);
         assert_eq!(r.cpl(), 0);
+        assert_eq!(r.cr0 & 0xff, 0x10);
     }
 
     #[test]
