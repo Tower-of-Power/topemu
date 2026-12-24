@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0069 — The session clock: where a calendar starts and how it goes on
 
-- Status: Proposed
+- Status: Accepted (2026-12-24, by the architecture guardian under the owner's
+  delegation, who read it whole at d1e21c489 and accepted it with edits, applied
+  here)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3393, epic #3062; [ADR-0003](0003-state-model.md) §10,
@@ -16,8 +18,9 @@
   cabinet starts at local time); [ADR-0025](0025-game-boy-family.md) §7.1 (the two
   clock events); [ADR-0019](0019-neo-geo-pocket-family.md) "RTC lifecycle" rule 2
   (a fixed date is not saved)
-- Neighbour: ADR-0070 (#3287, save media, in preparation) decides where clock
-  data is kept. §5 draws the line
+- Neighbour: ADR-0070 (save media, #3287) decides where clock data is kept. §5
+  draws the line. Both records call the host time beside a clock's data the
+  **stamp**
 
 Code was read at `efc2d0daf`. Nothing here was compiled or run: signatures and
 sizes are **UNVERIFIED** until their step lands.
@@ -150,6 +153,7 @@ pub struct ClockStart {
     pub source: ClockSource,
     pub now: CivilTime,
     /// One row for each clock that had saved data, by the role of its medium.
+    /// Sorted by role, no role twice.
     pub away: Vec<(String, u64)>,
 }
 
@@ -159,7 +163,7 @@ pub enum ClockNotice { HostWentBack, NoStamp }
 pub fn resolve(
     choice: ClockChoice,                // Host(HostInstant), Fixed(..), Entered(..)
     kept: &[(&str, Option<u64>)],       // role, stamp
-) -> (ClockStart, Vec<(String, ClockNotice)>);
+) -> Result<(ClockStart, Vec<(String, ClockNotice)>), RoleTwice>;
 ```
 
 - S1. **The issue asks for four origins; two of them are not origins.** "Kept with
@@ -205,6 +209,15 @@ halt their registers and get set by the guest, each in its own way. A shared
 counter would need an offset for each chip, and that offset would be a second copy
 of the chip's registers.
 
+- S10. **`away` is sorted by role and holds no role twice.** `resolve` sorts the
+  rows and refuses a double. The text of a role is that of ADR-0070 M1: the key of
+  the medium's declaration, for a unit with `@` and its path. One function beside
+  that declaration makes it, for `durable` rows and for this list. This record does
+  not define the text again and no code here builds one, so the two cannot differ.
+- S11. **Headless programs and tests start with `Fixed`.** `top-run`, `top-bench`
+  and every test harness use it unless a flag asks for the host. Otherwise two runs
+  of one bench row would differ by the date.
+
 ## 4. Decision: going on
 
 - A1. **Only emulated time.** Fast-forward makes a clock run fast and a pause stops
@@ -213,10 +226,16 @@ of the chip's registers.
   their present value, with `away` 0. A machine without a clock chip gets `now`
   plus the emulated seconds since its first tick 0. The host is not read again, so
   a movie can hold a power cycle.
-- A3. **Catch-up happens in one place: the start.** The seconds away are computed
-  once, stand in the record, are shown in the session's information and are in the
-  movie. Loading a state, resuming a pause, waking the host and releasing a bench
-  seat add nothing.
+- A3. **Catch-up happens in two places: the start, and the insertion of a unit.**
+  At the start the seconds away are computed once, stand in the record, are shown
+  in the session's information and are in the movie. A unit with a clock that comes
+  in while the machine runs was away too: the event `Insert` of ADR-0070 §2.4 (wire
+  tag 46) has a field `away: u64`. The host side computes it with the same `resolve`
+  before it sends the event, and it is recorded with the event. Its layout is
+  ADR-0070's. In a session that started with `Fixed` or `Entered` it is 0 and the
+  unit keeps its own date; a unit without saved clock data starts as shipped.
+  Loading a state, resuming a pause, waking the host and releasing a bench seat add
+  nothing.
 - A4. **The host's clock went back** (the stamp is later than now): `away` is 0,
   the clock keeps its value, and the player gets one notice.
 - A5. **The explicit change** is one event:
@@ -241,6 +260,9 @@ pub enum ClockAct {
 - A7. `path` is the console for a clock in the console or its cartridge, and the
   device's own path for a clock in a memory unit. In a fused link session it is the
   port number of that console, as for other events (ADR-0042 §2.4, `ports`).
+  Two clocks can answer to one path, one in the console and one in the cartridge.
+  `Set` and `Advance` go to every clock under that path that is not a device at a
+  deeper path.
 - A8. The desktop builds three commands from it: *Set the clock to now*, *Set the
   clock…* and *Advance the clock…*. The last one is useful with a counter that has
   no date.
@@ -275,16 +297,22 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   would lie in the future, and another emulator that reads the same file could
   turn the clock back.
 - K3. **The base** is a pair (host time, cut) at which the guest's clock and the
-  host's are taken to run side by side. It is set at the start. It is set again
+  host's are taken to run side by side. It is set at the start, and for a unit that
+  comes in later at its insertion. It is set again
   when a state of another session is loaded, when the guest writes the date, and
   after `Clock::Set`. `Advance` does not move it.
   *Why the guest's write counts:* a player pauses for two hours and then sets the
   right time in the game. With the old base the next start would add two hours that
-  they already corrected. The session sees the write through a counter of date
-  writes that the chip keeps in its state.
+  they already corrected. The session sees the write through the **date-write
+  counter** that the chip keeps in its state. It counts guest writes that load the
+  time or date counters, and nothing else. ADR-0070 C4 uses the same word for the
+  same counter.
 - K4. **When it is written.** A clock that only ticks does not make a medium dirty.
-  A guest write to the date, control or alarm does. The part is also written with
-  the next real write and at close.
+  A step of the date-write counter does. So does a changed value in a control or
+  alarm cell: ADR-0070 finds that by comparing the cells that do not tick, not by
+  the counter. So a game that writes the same control register in every field
+  neither moves the base nor writes the file each time. The part is also written
+  with the next real write, when a unit is taken out, and at close.
 - K5. **The encoder may answer "keep the part as it was"** (S9). In a file where
   the clock's registers lie among other data, such as an M48T08 image, the family's
   codec puts the old cells back.
@@ -293,7 +321,8 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   for the player.
 - K7. **Sealed runs.** For playback, a netplay peer and a bench that rebuilds a
   recorded start, this side ignores the stamp: `resolve` is not called, and `away`
-  comes from the record. ADR-0070's side hands over the recorded bytes unchanged
+  comes from the record, for a unit that comes in later from its `Insert` in the
+  log. ADR-0070's side hands over the recorded bytes unchanged
   and gives that session no right to write.
 
 ## 6. Decision: movies, bench, netplay and claims
@@ -303,11 +332,13 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   | Key | Value |
   | --- | --- |
   | `clock.start` | source: `u8`, then civil seconds: `u64`, big-endian |
-  | `clock.away.<role>` | seconds: `u64`, big-endian; `<role>` is the role of the `durable` image with that clock |
+  | `clock.away.<role>` | seconds: `u64`, big-endian; `<role>` is S10's text for the medium that the clock belongs to. A clock part beside its memory has no `durable` row of its own (ADR-0070 M2) |
 
   They bind like the rest of `boot`. The player starts from them and does not read
   the host. A console without a clock writes neither.
-- M2. **The `options` digest of a seat leaves out** the keys that begin with
+- M2. **A seat digest names what a state cannot carry or check by itself; what the
+  state carries (running clocks, working images) or checks at a load stays out.** So
+  the `options` digest leaves out the keys that begin with
   `clock.` and the rows of the clock option. That digest is in the bench identity
   and a bench file loads only on an equal one. With the date inside, a bench file of
   two GBA games would never load on another day. A movie still compares the keys one
@@ -364,6 +395,8 @@ passes an offset of 0 and stays at UTC for new clocks. Its documentation says so
 - **Why constants and not a new identity.** A state from a session with a kept
   cabinet has the byte 2 today, and a SNES state from a first session has
   `FactoryCold`. With those constants they load after the change. No epoch changes.
+  Each constant leaves the identity the next time that family's epoch changes for
+  another reason.
 - **What is lost:** Neo Geo states from a first session (byte 1) and from sessions
   with a fixed date (byte 0). The first kind is refused in every later session
   today. The second kind loads today in another session with a fixed date, and will
@@ -401,6 +434,34 @@ clock hangs on its firmware's own settings page is set there as well; both write
 same registers. The information page of a session shows the source of the date, the
 seconds away at the start and the present date of the guest.
 
+The option row (`<slug>.rtc`), its fixed date and the three commands come from **a
+declaration** and not from desktop code for each family. No desktop file names a
+family for the clock. The runtime's family file answers it, beside `ports()`:
+
+```rust
+// FamilyRuntime (ADR-0065 step 4a)
+fn clocks(&self) -> &'static [ClockDecl] { &[] }
+
+// top-host-api, module `clock`
+pub struct ClockDecl {
+    pub path: DevicePath,
+    /// The key of the medium that the clock's data belongs to (ADR-0070).
+    pub role: &'static str,
+    pub kind: ClockKind,
+}
+pub enum ClockKind {
+    /// It has a date. `fixed` is where the option "fixed" starts it.
+    Date { fixed: CivilTime },
+    /// It counts and has no date (MBC3): no `Set`.
+    Counter,
+}
+```
+
+There is one row per clock. The slug is that of `FamilyDecl::key`. The row is not in
+`FamilyDecl` itself, because that crate may depend on no workspace crate and the row
+holds a `DevicePath` and a `CivilTime`. ADR-0070's list of media is on the same
+trait, and the role ties a medium's clock part to its clock row.
+
 ## 9. Order of work
 
 "Turn" means that the step touches shared desktop, runtime or movie files and asks
@@ -408,7 +469,7 @@ the guardian first.
 
 | # | Content | Touches | Turn | Proof |
 | --- | --- | --- | --- | --- |
-| 1 | `civil`, and `clock` with `ClockStart`, `resolve` and the base of K3 | `top-time`, `top-host-api` | no | every day from 1970 to 2199 goes there and back; `civil` agrees with the four present copies on fixed dates; tables for `resolve`: kept, new, no stamp, host went back, fixed, entered; K2 with pause, fast-forward, rewind and guest write |
+| 1 | `civil`, and `clock` with `ClockStart`, `resolve`, the base of K3 and `ClockDecl` | `top-time`, `top-host-api` | no | every day from 1970 to 2199 goes there and back; `civil` agrees with the four present copies on fixed dates; tables for `resolve`: kept, new, no stamp, host went back, fixed, entered, unsorted roles, a role twice; K2 with pause, fast-forward, rewind and guest write |
 | 2 | CD-i, the first customer: launch takes `CivilTime` and the seconds away; the chip gets an advance that is not one step per second | `top-m48t08`, `top-machine-cdi`; placed with the CD-i thread | no | advance equals counting over month, year and leap ends; a stopped clock stands; two host dates with one record give one state hash |
 | 3 | **GBA, the first of the five** | `top-session/src/gba`, `top-runtime/src/launch/gba*`, `apps/top-app/src/launch/gba.rs` | yes, small | the present file tests unchanged; the same file, time and zone give the same registers as before, except for K2's stamp after a pause |
 | 4 | Neo Geo Pocket | its session, runtime and launch files | yes, small | the same; a session with a fixed date leaves the clock part of the profile byte-equal |
@@ -417,7 +478,7 @@ the guardian first.
 | 7 | Game Boy and Super Game Boy | the same, and the claim rule I2 | yes, small | every footer form imports as before; a claim starts with a kept clock and refuses `Entered` |
 | 8 | M1 and M2 | `top-runtime/src/movie.rs`, the function that makes the digests | yes | one movie on two host dates gives equal hashes; a bench file of two clock games loads on another day; `boot` still binds in a movie |
 | 9 | The event, **wire tag 45** (assigned to this record, not on main), in the sessions of steps 3 to 7 | `top-host-api/src/wire.rs`, those sessions | no | golden bytes for 45, older rows unchanged; admission as in A6; a recorded change replays |
-| 10 | The commands and the information page of §8 | desktop, `locales` | yes | each command makes one event; a settings change offers no restart |
+| 10 | The option row, the commands and the information page of §8, from `clocks()` | `FamilyRuntime`, the family files, desktop, `locales` | yes | each command makes one event; no desktop file names a family for the clock; a settings change offers no restart |
 | 11 | "Same clock" on the bench | `top-runtime/src/bench`, desktop | yes | two seats, one date; refused while a seat is held |
 
 - **The GBA is first** because its clock has a file of its own, its option already
@@ -481,6 +542,10 @@ No other emulator was read for this text.
 7. No crate of the core layer names `HostInstant` or a stamp. The existing lint on
    dependencies already keeps `top-host-api` out of them.
 8. `Hardcore` starts with a kept clock and refuses `Entered` and tag 45.
+9. `top-run` and `top-bench` give equal results for one row on two host dates when
+   no flag asks for the host.
+10. A unit with a clock that is put in during play goes on by the seconds it was
+    away, and the recorded log gives the same date on another day.
 
 ## Unverified and open questions
 
@@ -489,8 +554,8 @@ No other emulator was read for this text.
 | O1 | Do the state files of the Neo Geo and SNES fail as §1.1 reads? | steps 5 and 6, with a test written before the change |
 | O2 | How does another emulator treat a stamp in the future? K2 avoids the case and does not depend on it | nobody needs to |
 | O3 | Which machine's software asks for the date itself (S4), and which years does it accept? A firmware of 1994 may refuse 2026 | each family, in its ADR or its chip's header |
-| O4 | A clock in each Dreamcast memory unit | the Dreamcast family |
+| O4 | Does each Dreamcast memory unit have a clock? If so, A3, A7 and K7 cover it | the Dreamcast family |
 | O5 | The seconds away change the guest's alarms: is the wake of a powered-off machine modelled? | the Neo Geo Pocket has [U-1333](../unknowns/U-1333-ngp-rtc-crystal-and-off-domain.md); no other family needs it now |
-| O6 | The `media` digest of a seat has the hashes of its saves (ADR-0042 §2.4). A bench file may therefore refuse to load after a game saved, clock or not | ADR-0070 or an amendment of ADR-0042; not decided here |
+| O6 | The `media` digest of a seat has the hashes of its saves | assigned to ADR-0070 by M2's principle: the `sha256` of a durable image leaves that digest |
 
 No new hardware unknown was found that needs a number.
