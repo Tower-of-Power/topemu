@@ -589,3 +589,39 @@ fn only_a_run_without_a_listener_takes_the_dspp_tick_of_a_deadline() {
         end
     );
 }
+
+#[test]
+fn the_host_sees_every_fifo_change_of_the_dspp() {
+    // Pop EI 0 empty, push EO 0, flush it, and count for a while.
+    let mut program = vec![0x9900, 0x80F0, 0x9BF0, 0xC123, 0x9BFD, 0xC001];
+    program.extend([0x4620, 0x8900, 0xC001].repeat(20));
+    program.push(0x8400);
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, edge) = busy_dspp(execution, 0);
+        load_dspp_program(&mut sys, &program);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        let mut seen = Vec::new();
+        let mut at = edge;
+        for step in (1..=9).cycle().take(200) {
+            at += step * tick;
+            run_to(&mut sys, at);
+            let (input, output) = sys.tdo_dspp().host_fifo_status();
+            for (address, status) in (0x0340_0380..)
+                .step_by(4)
+                .zip(input)
+                .chain((0x0340_03C0..).step_by(4).zip(output))
+            {
+                assert_eq!(
+                    sys.tdo_peek_word(address),
+                    u32::from(status),
+                    "{execution:?}"
+                );
+            }
+            if seen.last() != Some(&(input[0], output[0])) {
+                seen.push((input[0], output[0]));
+            }
+        }
+        // The queue of EO 0 fills up, then overflows.
+        assert!(seen.len() > 4, "{execution:?}: {seen:?}");
+    }
+}

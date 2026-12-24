@@ -500,12 +500,13 @@ impl TdoMachine {
         }
     }
 
+    /// Returns whether the tick had FIFO activity.
     fn step_dspp_tick<D: super::debug::Tap>(
         &mut self,
         audws_falling: bool,
         debug: &mut D,
         hooks: impl Hooks,
-    ) {
+    ) -> bool {
         let _dspp = enter_dspp(hooks, &self.bus.dspp, 1);
         if D::ENABLED {
             debug.dspp_tick(self.bus.audio.dspp_next_tick);
@@ -520,12 +521,24 @@ impl TdoMachine {
             let rising = self.bus.dspp.fifo_errors() & !previous_errors;
             faults::fifo_faults(debug, self.bus.audio.dspp_next_tick, rising);
         }
+        let fifo_activity = events.fifo_activity;
         self.apply_dspp_events(events);
         self.bus.audio.dspp_next_tick = self
             .bus
             .audio
             .dspp_next_tick
             .saturating_add(self.bus.dspp_period);
+        fifo_activity
+    }
+
+    /// Shows the host the DSPP after ticks of its own. Its FIFO status bytes
+    /// change in ticks with FIFO activity only. Other writers show their own.
+    fn show_dspp(&mut self, fifo_activity: bool) {
+        if fifo_activity {
+            self.bus.sync_dspp_to_clio();
+        } else {
+            self.bus.sync_dspp_run_to_clio();
+        }
     }
 
     fn apply_dspp_events(&mut self, events: top_dspp::TickEvents) {
@@ -552,12 +565,13 @@ impl TdoMachine {
         hooks: impl Hooks,
     ) {
         let mut stepped = false;
+        let mut fifo_activity = false;
         while self.bus.audio.dspp_next_tick < limit {
-            self.step_dspp_tick(false, debug, hooks);
+            fifo_activity |= self.step_dspp_tick(false, debug, hooks);
             stepped = true;
         }
         if stepped {
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         }
     }
 
@@ -572,7 +586,7 @@ impl TdoMachine {
         let x25m_due = at == self.bus.audio.dspp_next_tick;
         if x25m_due {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
-            self.step_dspp_tick(audws_edge, debug, hooks);
+            let fifo_activity = self.step_dspp_tick(audws_edge, debug, hooks);
             if audws_due {
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
@@ -582,7 +596,7 @@ impl TdoMachine {
                 let dac_period = self.bus.current_dac_period();
                 self.bus.audio.push_dac_sample(at, dac_period, sample);
             }
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         } else if audws_due {
             if self.bus.clio.audout_enabled() {
                 if let Some(frame) = self.bus.dspp.audws_falling_edge() {
@@ -602,7 +616,7 @@ impl TdoMachine {
             };
             let dac_period = self.bus.current_dac_period();
             self.bus.audio.push_dac_sample(at, dac_period, sample);
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(false);
         }
     }
 
@@ -1618,6 +1632,7 @@ impl TdoMachine {
         let inputs = self.arm_inputs();
         let dspp_start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
+        let mut fifo_activity = false;
         let mut at = end;
         let mut arm_at = self.arm.now();
         loop {
@@ -1625,6 +1640,9 @@ impl TdoMachine {
             // of the next device deadline is reserved for the full edge path.
             let limit = if arm_at < end { arm_at + 1 } else { dspp_end };
             if let Some(event_at) = self.advance_play_dspp(limit, &mut issued, hooks) {
+                // Only the last tick of a run can have FIFO activity, and it
+                // ends the run with an event.
+                fifo_activity = true;
                 at = event_at;
                 break;
             }
@@ -1639,7 +1657,7 @@ impl TdoMachine {
             }
             arm_at = next_arm;
         }
-        self.sync_dspp_window(dspp_start, issued);
+        self.sync_dspp_window(dspp_start, issued, fifo_activity);
         at
     }
 
@@ -1665,13 +1683,13 @@ impl TdoMachine {
         let start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
         let event = self.advance_play_dspp(limit, &mut issued, hooks);
-        self.sync_dspp_window(start, issued);
+        self.sync_dspp_window(start, issued, event.is_some());
         event
     }
 
-    fn sync_dspp_window(&mut self, start: u64, issued: bool) {
+    fn sync_dspp_window(&mut self, start: u64, issued: bool, fifo_activity: bool) {
         if issued {
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         } else if self.bus.audio.dspp_next_tick != start {
             self.bus.clio.sync_dspp_noise(self.bus.dspp.noise());
         }

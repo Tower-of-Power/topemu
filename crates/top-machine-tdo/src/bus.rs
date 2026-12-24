@@ -357,8 +357,14 @@ impl TdoBus {
 
     /// Synchronizes CLIO's host-visible DSPP status registers and FIFO flags from `Dspp`.
     pub(super) fn sync_dspp_to_clio(&mut self) {
+        let (input_status, output_status) = self.dspp.host_fifo_status();
+        self.clio.sync_dspp_fifos(input_status, output_status);
+        self.sync_dspp_run_to_clio();
+    }
+
+    /// As [`Self::sync_dspp_to_clio`], after ticks without FIFO activity.
+    pub(super) fn sync_dspp_run_to_clio(&mut self) {
         let pipeline = self.dspp.peek_pipeline();
-        let (input_status, output_status, fifo_errors) = self.dspp.host_fifo_status();
         let mirror = DsppHostMirror {
             semaphore: self.dspp.peek_semaphore(),
             noise: self.dspp.noise(),
@@ -368,9 +374,7 @@ impl TdoBus {
             running: self.dspp.running(),
             interrupt_word: self.dspp.peek_eo(0x3EE),
             reload: self.dspp.peek_eo(0x3EF),
-            fifo_errors,
-            ei_fifo_stat: input_status,
-            eo_fifo_stat: output_status,
+            fifo_errors: self.dspp.fifo_errors(),
         };
         self.clio.sync_dspp_host(&mirror);
     }

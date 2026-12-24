@@ -50,10 +50,6 @@ pub struct DsppHostMirror {
     pub reload: u16,
     /// Sticky EI underflow (`12:0`) and EO overflow (`19:16`) bits in `BADBITS` positions.
     pub fifo_errors: u32,
-    /// Live EI FIFO status bytes (`0x0380..=0x03B0`).
-    pub ei_fifo_stat: [u8; 13],
-    /// Live EO FIFO status bytes (`0x03C0..=0x03CC`).
-    pub eo_fifo_stat: [u8; 4],
 }
 
 impl Clio {
@@ -214,8 +210,15 @@ impl Clio {
         self.state.noise = noise;
     }
 
-    /// Synchronizes CLIO's host-visible DSPP latches and FIFO status arrays
-    /// from the board-owned DSPP core.
+    /// Synchronizes the live EI (`0x0380..=0x03B0`) and EO (`0x03C0..=0x03CC`)
+    /// FIFO status bytes from the board-owned DSPP core.
+    pub fn sync_dspp_fifos(&mut self, ei: [u8; 13], eo: [u8; 4]) {
+        self.state.ei_fifo_stat = ei;
+        self.state.eo_fifo_stat = eo;
+    }
+
+    /// Synchronizes CLIO's host-visible DSPP latches from the board-owned DSPP
+    /// core. The FIFO status bytes have [`Self::sync_dspp_fifos`].
     pub fn sync_dspp_host(&mut self, mirror: &DsppHostMirror) {
         self.state.semaphore = mirror.semaphore;
         self.state.noise = mirror.noise;
@@ -223,8 +226,6 @@ impl Clio {
         self.state.dspp_nr = mirror.nr;
         self.state.dspp_int = mirror.interrupt_word;
         self.state.dspp_reload = mirror.reload;
-        self.state.ei_fifo_stat = mirror.ei_fifo_stat;
-        self.state.eo_fifo_stat = mirror.eo_fifo_stat;
         self.sync_dspp_fifo_errors(mirror.fifo_errors);
         self.state.dspp_gw = (self.state.dspp_gw & !(DSPPGW_SLEEP | DSPPGW_RUN))
             | if mirror.sleeping { DSPPGW_SLEEP } else { 0 }

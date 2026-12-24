@@ -983,10 +983,9 @@ fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
         interrupt_word: 0xBEEF,
         reload: 400,
         fifo_errors: (1 << 3) | (1 << 17),
-        ei_fifo_stat: [0x11; 13],
-        eo_fifo_stat: [0x12; 4],
     };
     clio.sync_dspp_host(&mirror);
+    clio.sync_dspp_fifos([0x11; 13], [0x12; 4]);
     assert_eq!(clio.peek_word(0x17d0), 0x0004_1234);
     assert_eq!(clio.peek_word(0x17f0), 0x5678);
     assert_eq!(clio.peek_word(0x17f4), 0x0042);
