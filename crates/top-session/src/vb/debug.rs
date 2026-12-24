@@ -686,7 +686,7 @@ fn set_register(cpu: &mut NvcCpu, name: &str, value: u32) -> bool {
 }
 
 impl VbSession {
-    fn machine(&self) -> &Machine {
+    pub(super) const fn machine(&self) -> &Machine {
         self.system.machine()
     }
 
@@ -918,7 +918,18 @@ impl Probe for VbSession {
     /// The last whole frame. [`Probe::field`] has room for one picture, and a
     /// frame has two, so it stays empty.
     fn field_info(&self) -> Option<top_host_api::FieldInfo> {
-        self.picture.info()
+        let info = self.picture.info()?;
+        Some(top_host_api::FieldInfo {
+            index: info.index,
+            start: Time::pcfx(info.start),
+            end: Time::pcfx(info.end),
+            parity: info.parity,
+            aligned: info.aligned,
+            start_cut: info.start_cut,
+            complete: info.complete,
+            standard: info.standard,
+            aperture: info.aperture,
+        })
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<top_host_api::LastWriter, DebugError> {
