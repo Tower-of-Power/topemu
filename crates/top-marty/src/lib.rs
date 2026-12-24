@@ -30,6 +30,7 @@
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
 //! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads, writes |
+//! | [`card`] | IC card slot: window, bank, status |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -497,6 +498,17 @@
 //!     the drive then reads it. `single-source (Geartowns)`, which from the
 //!     first formatted track on also reads the other tracks of such a disk;
 //!     here only the formatted ones, `choice`.
+//! 81. **IC card slot.** The window at `D00000h` shows 1 MiB of a card of up to
+//!     64 MiB; port `0490h` has the bank in bits 0 to 5. Port `0491h` bit 0
+//!     shows the attribute memory instead. Port `048Ah` has a change flag in
+//!     bit 7, which a read clears, and in bits 2 and 1 the card detect lines,
+//!     high without a card. The window reads ones and takes no write without a
+//!     card, past its end and in the attribute memory. The battery and ready
+//!     bits are zero (U-4753). `consensus` \[3]\[4]. Without a card the
+//!     protection bit reads one, `single-source (FMT)`. A processor reset does
+//!     not reach the slot. A reset of the board clears the bank and the
+//!     attribute bit but keeps the change flag. The size of a card is a
+//!     multiple of 1 KiB. `single-source (Geartowns)`.
 //!
 //! # Known unknowns
 //!
@@ -531,6 +543,7 @@
 //! - U-4750: when the CD drive gives subcode, and how its flags clear.
 //! - U-4751: the readback of video registers through port `FDA4h`.
 //! - U-4752: the de-emphasis of CD audio.
+//! - U-4753: battery, ready and attribute memory of an IC card.
 //!
 //! # References
 //!
@@ -549,7 +562,8 @@
 //!    `disc3-sound-cd/t36_pregap.c`, `disc3-sound-cd/t33_ym.c`,
 //!    `disc3-sound-cd/t313_irq.c`, `disc2-video/t29_sprite.c`,
 //!    `disc2-video/t210_regs.c`, `disc5-pass-fail/c29_sprite.c`,
-//!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`.
+//!    `disc5-pass-fail/c210_regs.c`, `disc4-input-storage/t44_drive.c`,
+//!    `disc4-input-storage/t49_card.c`, `disc5-pass-fail/c49_card.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
@@ -558,13 +572,14 @@
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
 //!    `drive/fdc_inline.h`, `drive/mb8877.h`,
-//!    `drive/mb8877.cpp`.
+//!    `drive/mb8877.cpp`, `drive/memory_card.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
 //!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
 //!    `rtl/mainboard/towns_intctrl.sv`, `rtl/gatearray/towns_sprite.sv`,
-//!    `rtl/gatearray/towns_vram_ctrl.sv`.
+//!    `rtl/gatearray/towns_vram_ctrl.sv`,
+//!    `rtl/mainboard/towns_iccard.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -583,6 +598,7 @@
 
 extern crate alloc;
 
+pub mod card;
 pub mod cd;
 pub mod clock;
 pub mod dma;
