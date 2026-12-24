@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-libretro-host]
+deps = ["top-host-api", "top-libretro-abi"]
+test_only_deps = ["top-content", "top-session", "top-systems"]

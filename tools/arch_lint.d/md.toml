@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_sites."crates/top-core/src/md/chips.rs"]
+FnMut = "raster and FIFO events of an observed run"
+[dyn_sites."crates/top-core/src/md/machine.rs"]
+FnMut = "diagnostic drain, once per host poll"
+[dyn_sites."crates/top-core/src/md/scheduler.rs"]
+FnMut = "bus and interrupt events of an observed run"
+[dyn_sites."crates/top-vdp/src/ports/render.rs"]
+FnMut = "raster events of an observed run"
+
+[inspect_observers]
+SharedObserver = ["crates/top-session/src/debug.rs"]

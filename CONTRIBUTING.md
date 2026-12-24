@@ -57,6 +57,11 @@ one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
 even one it physically contains: the family composes the two, or the shared
 part moves into a library.
 
+Lint rows that are not a layer declaration (a `dyn` site, a debugger observer,
+an island cell, the edges of a crate outside these layers) go in
+`tools/arch_lint.d/<family>.toml` or `tools/arch_lint.d/<crate>.toml`, never in
+`tools/arch_lint.py`. The header of that script lists the tables.
+
 A family crate may also carry `contains = ["top-<family>"]`, which allows an
 edge to another family crate. It states physical containment: the console has
 that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+# The disc importer produces the core's normalized media types (ADR-0016: a
+# typed media interface carries the normalized frame to the board; the core
+# never depends on top-content).
+[crates.top-content]
+deps = ["top-cart", "top-music", "top-systems"]
+test_only_deps = ["top-mmi-synth"]

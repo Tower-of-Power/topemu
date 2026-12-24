@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+A7800Probe = "captured page view, built for a debugger event"
+CartridgeInspect = "cartridge view for the debugger, outside the bus path"
+
+[dyn_sites."crates/top-bus/src/a7800.rs"]
+Any = "typed debugger page, opened by the session"
+[dyn_sites."crates/top-core/src/a7800/ext.rs"]
+FnMut = "board events of an observed run"
+[dyn_sites."crates/top-core/src/a7800/session.rs"]
+FnMut = "board events of an observed run"
+[dyn_sites."crates/top-core/src/a7800/slots.rs"]
+FnMut = "board events of an observed run"

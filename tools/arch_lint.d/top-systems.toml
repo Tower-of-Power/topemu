@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-systems]
+foundation = true
+deps = ["top-core"]

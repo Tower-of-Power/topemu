@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+# The bench law (ADR-0040 §2.2): never the kernel, never a family.
+[crates.top-workbench]
+deps = ["top-host-api", "top-time"]

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_sites."crates/top-core/src/ngcd/drive.rs"]
+FnMut = "diagnostic drain, once per host poll"
