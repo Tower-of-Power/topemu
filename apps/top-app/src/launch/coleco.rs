@@ -25,8 +25,8 @@ use crate::{
 /// What this console answers where a controller layout is asked for. It has
 /// none: its session declares its controls and keys, and the runtime binds
 /// them (ADR-0065, ADR-0067). This function ends with `Layout::Declared`
-/// (ADR-0064 step 5). Until then `has_layout` keeps the bindings of this layout
-/// from being shown, read or written for the console.
+/// (ADR-0064 step 5). Until then the ports it declares keep the
+/// bindings of this layout from being shown, read or written for the console.
 pub(crate) const fn stand_in_layout() -> top_runtime::input::Layout {
     top_runtime::input::Layout::MegaDrive
 }

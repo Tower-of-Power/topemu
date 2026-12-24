@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::consts::data_type;
+use crate::objects::Objects;
+use crate::objects::tests::objects;
 use crate::texture::{Pixels, TEXTURE_2D};
 
 const RED: u16 = 0xF800;
@@ -8,7 +10,7 @@ const MIXED: u16 = (10 << 11) + (20 << 5) + 30;
 
 struct Gl {
     context: Context,
-    textures: Textures,
+    objects: Objects,
     surface: Framebuffer,
 }
 
@@ -20,13 +22,13 @@ impl Gl {
         surface.pixel_mut(3, 3).unwrap().color = MIXED;
         Self {
             context: Context::initial(),
-            textures: Textures::default(),
+            objects: objects(),
             surface,
         }
     }
 
     fn copy(&mut self, internal: u32, region: Region) -> u32 {
-        self.textures.copy_image(
+        self.objects.edit_textures().copy_image(
             &mut self.context,
             &self.surface,
             TEXTURE_2D,
@@ -34,22 +36,24 @@ impl Gl {
             0,
             &region,
         );
+        self.objects.assert_stored();
         self.context.get_error()
     }
 
     fn copy_sub(&mut self, offset: [i32; 2], region: Region) -> u32 {
-        self.textures.copy_sub_image(
+        self.objects.edit_textures().copy_sub_image(
             &mut self.context,
             &self.surface,
             TEXTURE_2D,
             offset,
             &region,
         );
+        self.objects.assert_stored();
         self.context.get_error()
     }
 
     fn image(&self) -> &Image {
-        self.textures.get(0).unwrap().base().unwrap()
+        self.objects.textures().get(0).unwrap().base().unwrap()
     }
 }
 
@@ -100,7 +104,7 @@ fn errors_of_the_whole_image() {
         gl.copy(format::RGB, Region { level: -1, ..area }),
         error::INVALID_VALUE
     );
-    assert!(gl.textures.get(0).unwrap().base().is_none());
+    assert!(gl.objects.textures().get(0).unwrap().base().is_none());
 }
 
 #[test]
@@ -116,8 +120,10 @@ fn a_part_is_replaced_at_the_resolution_of_the_image() {
         kind: data_type::UNSIGNED_BYTE,
         data: None,
     };
-    let (context, textures) = (&mut gl.context, &mut gl.textures);
-    textures.image(context, TEXTURE_2D, format::RGB, 0, &pixels);
+    let (context, objects) = (&mut gl.context, &mut gl.objects);
+    objects
+        .edit_textures()
+        .image(context, TEXTURE_2D, format::RGB, 0, &pixels);
     assert_eq!(gl.copy_sub([1, 0], area), 0);
     assert_eq!(gl.copy_sub([0, 1], region(3, 3, 1, 1)), 0);
     let texels = &gl.image().texels;
@@ -140,8 +146,10 @@ fn a_part_needs_a_format_without_alpha() {
         kind: data_type::UNSIGNED_BYTE,
         data: None,
     };
-    let (context, textures) = (&mut gl.context, &mut gl.textures);
-    textures.image(context, TEXTURE_2D, format::RGBA, 0, &pixels);
+    let (context, objects) = (&mut gl.context, &mut gl.objects);
+    objects
+        .edit_textures()
+        .image(context, TEXTURE_2D, format::RGBA, 0, &pixels);
     assert_eq!(
         gl.copy_sub([0, 0], region(0, 0, 1, 1)),
         error::INVALID_OPERATION

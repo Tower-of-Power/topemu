@@ -67,7 +67,7 @@ pub use x32cd::{
     S32xCdMode1Config,
 };
 
-pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
+pub use access::{EditError, HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
 pub use exec::{
     AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,

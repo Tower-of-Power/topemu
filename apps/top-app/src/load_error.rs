@@ -46,6 +46,8 @@ pub(crate) enum ProblemKind {
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
+    /// The bytes of a file no Virtual Boy cartridge can have.
+    VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     ColecoFirmware(top_runtime::launch::coleco::FirmwareError),
     /// A `ColecoVision` image that fits no known cartridge board.
@@ -253,6 +255,9 @@ impl ProblemKind {
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
+            Self::VbCartridge(size) => {
+                t!(locale => "error-vb-cart-size", size = size.to_string())
+            }
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::ColecoFirmware(error) => coleco_firmware_text(locale, error),
             Self::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty) => {
@@ -937,6 +942,15 @@ impl Problem {
             ProblemKind::IntvCartridge(error),
             "",
             format!("Intellivision cartridge: {error}"),
+        )
+    }
+
+    /// `size` is the length of the file in bytes.
+    pub(crate) fn vb_cartridge(size: usize) -> Self {
+        Self::typed(
+            ProblemKind::VbCartridge(size),
+            "",
+            format!("Virtual Boy cartridge of {size} bytes"),
         )
     }
 
@@ -2046,6 +2060,7 @@ pub(crate) mod tests {
             ),
             ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::VbCartridge(1025),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

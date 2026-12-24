@@ -664,6 +664,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Intellivision {
             return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
         }
+        if resolution.payload.family == top_content::Family::VirtualBoy {
+            return self.open_vb(config.unwrap_or(&defaults), &key, rom);
+        }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
@@ -1126,6 +1129,28 @@ impl<B: GfxBackend> Runner<'_, B> {
             },
             move |_| Ok(session),
         )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_vb(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: Vec<u8>,
+    ) -> io::Result<()> {
+        let save = top_runtime::launch::vb::save_filename(&rom);
+        self.game = Some(GameRuntime::new(
+            crate::launch::vb::VbStart::new(config, key).spawn(
+                MonotonicClock::default(),
+                self.saves.as_ref().map(|saves| saves.join(save)),
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+                rom,
+            )?,
+        ));
         self.field_step_only = true;
         Ok(())
     }

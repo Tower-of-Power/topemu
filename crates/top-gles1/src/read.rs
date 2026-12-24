@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::consts::{data_type, error, format};
 use crate::framebuffer::Framebuffer;
-use crate::limits::BUFFER_BYTES;
+use crate::limits::MACHINE_BYTES;
 use crate::output::unpack;
 use crate::state::Context;
 use crate::texture::{layout, resize, row_stride};
@@ -54,7 +54,7 @@ impl Context {
             return;
         }
         let row_bytes = width.saturating_mul(bytes);
-        if row_bytes.saturating_mul(height) > BUFFER_BYTES {
+        if row_bytes.saturating_mul(height) > MACHINE_BYTES {
             return self.record_error(error::OUT_OF_MEMORY);
         }
         let stride = row_stride(row_bytes, self.misc.pack_alignment);

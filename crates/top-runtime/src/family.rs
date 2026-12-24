@@ -14,16 +14,21 @@
 //! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
 //!    page then shows its declared controls.
 
-mod coleco;
-
 use std::{collections::BTreeSet, ptr};
 
 use top_content::Family;
 use top_host_api::{DeviceControls, DeviceKeys, DevicePath, PortSet};
 
+mod coleco;
+mod intv;
+mod vb;
+
 /// The families that answer here. The others keep the mapping page they have.
-pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] =
-    &[(Family::ColecoVision, &coleco::ColecoVision)];
+pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::ColecoVision, &coleco::ColecoVision),
+    (Family::Intellivision, &intv::Intellivision),
+    (Family::VirtualBoy, &vb::VirtualBoy),
+];
 
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
