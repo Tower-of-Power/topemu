@@ -3726,7 +3726,7 @@ mod elf_fixture;
 pub(crate) mod mars_fixture;
 
 #[cfg(test)]
-mod identity_tests;
+pub(crate) mod identity_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

@@ -9,9 +9,8 @@ use std::{
 
 use top_content::{
     FamilyResolution, Source,
-    vb::{DEFAULT_RAM_BYTES, PakError},
+    vb::{DEFAULT_RAM_BYTES, LaunchError, PakError},
 };
-use top_core::vb::LaunchError;
 use top_host_api::OptionDef;
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::vb as rt};
 use top_session::vb::{OPTION_KEYS, vb_option_schema};
@@ -168,8 +167,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = vec![0; 0x400];
         let staged = stage_file(&Config::default(), dir.path(), rom.clone())
-            .ok()
-            .expect("a cartridge is all it needs");
+            .unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary));
         assert!(staged.save_enabled);
         let save = &staged.files.save;
         // The runtime names the file the same way for a headless run.

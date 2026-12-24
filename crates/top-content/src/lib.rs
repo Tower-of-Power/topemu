@@ -17,6 +17,7 @@ pub mod a2600 {
 /// Why a Virtual Boy game pak cannot be plugged in, and its usual save size.
 pub mod vb {
     pub use top_cart::vb::{DEFAULT_RAM_BYTES, PakError};
+    pub use top_core::vb::LaunchError;
 }
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
