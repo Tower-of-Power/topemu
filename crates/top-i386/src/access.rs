@@ -31,6 +31,8 @@
 //!    away between operands, not between the cycles of one operand, and not
 //!    inside a locked sequence. [`Port`] tells the board through
 //!    [`Bus::hold_allowed`].
+//! 7. **Ports**: an I/O operand is cut into cycles as a memory operand is. One
+//!    that runs past port `FFFFh` continues at port 0 (`inferred`).
 //!
 //! [`Port::read`] and [`Port::write`] need an operand that is contiguous in
 //! physical memory. With paging on, an operand that crosses a page has two
@@ -240,6 +242,37 @@ impl<'a, B: Bus> Port<'a, B> {
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
             let wait = self.bus.write(at, part, cycle.word, purpose, self.clock);
+            self.finish(wait);
+        }
+        self.keep(address, width, false);
+    }
+
+    /// Read an operand from the I/O space, cut into cycles as in memory.
+    pub fn input(&mut self, first: u16, width: Width) -> u32 {
+        let address = u32::from(first);
+        let mut value = 0;
+        self.keep(address, width, true);
+        for cycle in cycles(address, width.bytes()) {
+            let reply = self
+                .bus
+                .port_in(cycle.address as u16, cycle.word, self.clock);
+            self.finish(reply.wait);
+            let part = if cycle.word { 0xffff } else { 0xff } & u32::from(reply.value);
+            value |= part << (8 * cycle.address.wrapping_sub(address));
+        }
+        self.keep(address, width, false);
+        value
+    }
+
+    /// Write an operand to the I/O space.
+    pub fn output(&mut self, first: u16, value: u32, width: Width) {
+        let address = u32::from(first);
+        self.keep(address, width, true);
+        for cycle in cycles(address, width.bytes()) {
+            let part = value >> (8 * cycle.address.wrapping_sub(address));
+            let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
+            let at = cycle.address as u16;
+            let wait = self.bus.port_out(at, part, cycle.word, self.clock);
             self.finish(wait);
         }
         self.keep(address, width, false);
