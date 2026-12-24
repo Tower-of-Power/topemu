@@ -1,16 +1,16 @@
 ---
 system: coleco
 component: "MegaCart"
-question: "Which addresses select a bank on boards smaller than 1 MiB, does a write select too, and does a read of a hot address return the old or the new bank?"
-impact: medium
-impact_note: "banked homebrew"
-filed_from: "[top-coleco](../../crates/top-coleco/src/cart.rs) (ColecoVision skeleton)"
+question: "Does a write to a hot address select a bank?"
+impact: low
+impact_note: "homebrew that writes near the top of memory"
+filed_from: "[top-coleco](../../crates/top-coleco/src/cart.rs) (issue #2818)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-4004 — MegaCart hot range per ROM size, write triggers and select order
+# U-4004 — MegaCart write triggers
 
-- **Question** — Which addresses select a bank on boards smaller than 1 MiB, does a write select too, and does a read of a hot address return the old or the new bank?
-- **Why it matters** — A wrong hot range switches banks when software only meant to read data, or fails to switch.
-- **What the references say** — A compatible board documents `$FFE0–FFFF` for 512 KiB and switching on a read. Forum excerpts give `$FFF8` for 128 KiB and `$FFF0` for 256 KiB, and say the last 64 bytes of every bank are reserved. A flash cart's description says only that an access switches.
-- **How it could be settled** — The MegaCart FAQ document from its forum thread, read by a person; the reference emulators; a board on hardware.
-- **Current implementation choice** — Any access to `$FFC0–FFFF` selects the bank given by the low address bits masked with the bank count, and a read returns the newly selected bank.
+- **Question** — Does a write to a hot address select a bank?
+- **Why it matters** — A write that selects a bank by accident changes the code under the program.
+- **What the references say** — The rest is settled (`consensus`): all four emulators decode `$FFC0–FFFF` for every size, mask the low address bits with the bank count and return the new bank (Gearcoleco `src/MegaCartMapper.h:72`, JollyCV `src/jcv_coleco.c:295`, openMSX `src/memory/RomColecoMegaCart.cc:43`, MAME `src/devices/bus/coleco/cartridge/megacart.cpp`). Only Gearcoleco selects on a write (`src/MegaCartMapper.h:109`); the other three select on a read only. Pins: Gearcoleco `b67899a6`, JollyCV `2f2d8569`, openMSX `4a718ba5`, MAME `43299ee9` (see CLEAN-ROOM.md).
+- **How it could be settled** — A board on hardware. The slot carries no write signal, so a write should look like a read to the board.
+- **Current implementation choice** — A write selects, as in the reference emulator.

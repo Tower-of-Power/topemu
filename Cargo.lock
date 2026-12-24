@@ -3809,6 +3809,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-coleco"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-coleco",
+ "top-psg",
+ "top-state",
+ "top-time",
+ "top-vdp",
+ "top-z80",
+]
+
+[[package]]
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
