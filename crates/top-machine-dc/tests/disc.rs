@@ -207,7 +207,7 @@ fn the_music_of_a_disc_reaches_the_host() {
     let mut machine = Machine::new(player()).unwrap();
     let mut heard = Heard(Vec::new());
     machine
-        .run(Time::dc(SECOND / 10 * 14), &mut heard, |_| {})
+        .run(Time::dc(SECOND / 10 * 14), &mut heard, &mut ())
         .unwrap();
     let sound = heard.0;
     let start = sound.iter().position(|&side| side > 0x3000).unwrap();

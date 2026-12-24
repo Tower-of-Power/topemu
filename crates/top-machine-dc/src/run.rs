@@ -5,6 +5,7 @@ use core::num::NonZeroU64;
 
 use top_bus::DevicePath;
 use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::work::Workers;
 use top_core::run::RunMark;
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, ResourceTable, Rewind, RunFault,
@@ -16,7 +17,7 @@ use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
 use top_time::{DcTimebase, DomainId, Time};
 
-use crate::machine::{BuildError, Halt, Machine, Setup};
+use crate::machine::{BuildError, Caller, Halt, Machine, Setup};
 use crate::output;
 use crate::state::{Scalars, TABLE};
 
@@ -85,6 +86,21 @@ impl Dc {
     }
 }
 
+/// The kernel as the caller of a run.
+struct Pass<'a, 'x, X: Exec>(&'a mut Execution<'x, X>);
+
+impl<X: Exec> Caller for Pass<'_, '_, X> {
+    fn step(&mut self, tick: u64) {
+        self.0
+            .count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+        self.0.note_commit(CPU, tick);
+    }
+
+    fn workers(&self) -> &dyn Workers {
+        self.0.policy().workers()
+    }
+}
+
 /// Runs the machine to the exclusive target of the pass, or to an instruction
 /// that is not there, or to where the host cannot read the disc (crate notes 15
 /// and 17).
@@ -93,10 +109,8 @@ fn execute<X: Exec>(
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
 ) -> Result<(), (Time, RunFault)> {
-    let result = machine.run(Time::dc(exec.target()), sink, |tick| {
-        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-        exec.note_commit(CPU, tick);
-    });
+    let target = Time::dc(exec.target());
+    let result = machine.run(target, sink, &mut Pass(exec));
     match result {
         Ok(()) => Ok(()),
         Err(Halt::Unimplemented(_)) => Err((
