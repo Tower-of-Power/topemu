@@ -183,7 +183,8 @@ fn a_short_line_loses_a_slot_at_its_end_and_a_long_one_does_not() {
     assert!(pal.owners.contains(&(10, 0xE0, Owner::CopperLost)));
 
     let mut ntsc = Bench::new(0, &list);
-    // The first line of this field is long, and so are the even ones.
+    // Line 0 is long, and so are the other even ones.
+    ntsc.counter.long_line = true;
     assert_eq!(
         ntsc.run(12),
         [(10, 0xE0, MARK, 1), (11, 0x00, NEXT, 2)],

@@ -47,9 +47,8 @@ fn busy() -> Requests {
     }
 }
 
-fn normal() -> Option<(u16, u16)> {
-    Some((0x38, 0xD0))
-}
+/// `DDFSTRT` and `DDFSTOP` of a normal picture.
+const NORMAL: Option<(u16, u16)> = Some((0x38, 0xD0));
 
 fn count(line: &[Owner], wanted: impl Fn(&Owner) -> bool) -> usize {
     line.iter().filter(|owner| wanted(owner)).count()
@@ -65,7 +64,7 @@ fn print(owners: &[Owner]) -> String {
 
 #[test]
 fn the_line_has_the_counts_of_the_manual() {
-    let line = line(ALL, normal(), 4, busy());
+    let line = line(ALL, NORMAL, 4, busy());
     assert_eq!(count(&line, |o| *o == Owner::Refresh), 4);
     assert_eq!(count(&line, |o| *o == Owner::Disk), 3);
     assert_eq!(count(&line, |o| matches!(o, Owner::Audio(_))), 4);
@@ -75,7 +74,7 @@ fn the_line_has_the_counts_of_the_manual() {
 
 #[test]
 fn the_line_prints_as_the_diagram_of_the_manual() {
-    let line = line(ALL, normal(), 6, busy());
+    let line = line(ALL, NORMAL, 6, busy());
     assert_eq!(
         print(&line[..0x48]),
         "-- RF -- RF -- RF -- DK -- DK -- DK -- A0 -- A1 \
@@ -100,16 +99,16 @@ fn each_channel_goes_away_with_its_enable_and_with_the_master() {
         (AUD0EN, |o| *o == Owner::Audio(0)),
         (AUD0EN << 3, |o| *o == Owner::Audio(3)),
     ];
-    let full = line(ALL, normal(), 4, busy());
+    let full = line(ALL, NORMAL, 4, busy());
     for (enable, kind) in channels {
-        let without = line(ALL & !enable, normal(), 4, busy());
+        let without = line(ALL & !enable, NORMAL, 4, busy());
         assert!(count(&full, kind) > 0);
         for (before, after) in full.iter().zip(&without) {
             let expected = if kind(before) { Owner::Free } else { *before };
             assert_eq!(*after, expected);
         }
     }
-    let off = line(ALL & !DMAEN, normal(), 4, busy());
+    let off = line(ALL & !DMAEN, NORMAL, 4, busy());
     assert_eq!(count(&off, |o| *o == Owner::Refresh), 4);
     assert_eq!(count(&off, |o| *o == Owner::Free), 223);
 }
@@ -120,7 +119,7 @@ fn the_copper_takes_free_even_clocks_only() {
         copper: true,
         ..busy()
     };
-    let owners = line(ALL, normal(), 6, requests);
+    let owners = line(ALL, NORMAL, 6, requests);
     for (clock, owner) in owners.iter().enumerate() {
         if *owner == Owner::Copper {
             assert!(clock % 2 == 0 || clock == 0xE1);
@@ -128,7 +127,7 @@ fn the_copper_takes_free_even_clocks_only() {
     }
     // Two of the four even clocks of a six-plane block are left.
     assert_eq!(count(&owners[0x38..0xD8], |o| *o == Owner::Copper), 2 * 20);
-    let off = line(ALL & !COPEN, normal(), 6, requests);
+    let off = line(ALL & !COPEN, NORMAL, 6, requests);
     assert_eq!(count(&off, |o| *o == Owner::Copper), 0);
 }
 
