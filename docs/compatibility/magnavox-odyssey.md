@@ -17,10 +17,12 @@ describes the console as the model has it.
 - **In the box.** The details of a card list its games and what each one had in
   its box: screen sheets, boards, dice and playing cards.
 - **Saved states** work, one set for each card.
+- **SPEED and CENTER** are in the **Console controls** window, over the running
+  game. The Controls page can give them a key, a button or a stick as well.
 - **Settings.** The circuit board and the vertical hold, for all cards or for
   one card. Both are read when the card starts.
-- **Cards 9 and 10** start, but the rifle is not available yet, so nothing can
-  be hit.
+- **Cards 9 and 10** start with the rifle plugged in. Aim and fire with the
+  mouse: a shot counts when the picture is bright enough under the pointer.
 
 ## How the console works
 
@@ -31,6 +33,12 @@ describes the console as the model has it.
   a ball and a wall. There is no sound and no score.
 - **The rest of the game** is on the table: a plastic sheet on the screen,
   dice, chips and printed cards. TopEmu includes none of them.
+- **Your own sheet.** To lay an image of a sheet over the picture, start the
+  game and open **View > Screen overlay**, or the same row in the command
+  palette. Choose a PNG file, then set its place, its opacity and the room
+  light, which is how much the sheet shows where the picture is dark. Each game
+  has eight slots. Which part of the picture a real sheet covered is not known,
+  so an image starts on the whole picture.
 
 ## Controls
 
@@ -89,12 +97,5 @@ serve it again.
 - **Rifle.** A second shot soon after the first is weaker on a real rifle. The
   model treats every shot alike
   ([U-4248](../unknowns/U-4248-odyssey-rifle-window.md)).
-
-## Not yet covered
-
-- SPEED and CENTER on the screen. They have no key or button until you give
-  them one on the Controls page.
-- The rifle.
-- A place for your own screen sheet over the picture.
 
 Owner-verified results: none recorded yet.

@@ -309,6 +309,14 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
              ffffffff 0000ffff 80000000 7fffffff 00000000 00000007 00000008 00000009",
         ),
         (
+            // An empty card slot.
+            K::Attach {
+                path: DevicePath::port(2),
+                device: 0,
+            },
+            "002b 00000002 000000 00000000",
+        ),
+        (
             K::Keys {
                 path: DevicePath {
                     port: 0x0102_0304,
@@ -318,6 +326,27 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "002c 01020304 050600 \
              8000000000000001 0000000000000001 0000000000000000 8000000000000000",
+        ),
+        (
+            K::Insert {
+                path: DevicePath {
+                    port: 0x0102_0304,
+                    sockets: [5, 6, 0],
+                },
+                device: 0x0708_090a,
+                medium: bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+                    .try_into()
+                    .unwrap(),
+                image: bytes("fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0")
+                    .try_into()
+                    .unwrap(),
+                protected: true,
+                away: 0x0b0c_0d0e_0f10_1112,
+            },
+            "002e 01020304 050600 0708090a \
+             000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
+             fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0 \
+             01 0b0c0d0e0f101112",
         ),
     ]
 }
@@ -392,7 +421,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=44).filter(|tag| ![28, 43].contains(tag)).collect();
+    let all: Vec<u16> = (1..=46).filter(|tag| ![28, 45].contains(tag)).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -452,9 +481,9 @@ fn unknown_and_damaged_events_are_refused() {
     let refused = |hex: &str| decode_event(&mut &bytes(hex)[..]).unwrap_err();
     // Tag 0 is never assigned. Extend this when a tag is added.
     assert_eq!(refused("00 0000"), WireError::UnknownTag(0));
-    // Tag 43 is reserved for `Attach`.
-    assert_eq!(refused("00 002b"), WireError::UnknownTag(43));
+    // Tag 45 is reserved for a clock that the player sets (ADR-0069).
     assert_eq!(refused("00 002d"), WireError::UnknownTag(45));
+    assert_eq!(refused("00 002f"), WireError::UnknownTag(47));
     assert_eq!(refused("00 ffff 00"), WireError::UnknownTag(0xffff));
     assert_eq!(refused("00 0017 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("02 001e 00"), WireError::Malformed);
