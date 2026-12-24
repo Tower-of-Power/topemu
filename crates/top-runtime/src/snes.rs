@@ -599,6 +599,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One trace compares the old and the new rule field by field.
     fn the_shared_deinterlacer_weaves_the_picture_the_session_used_to_weave() {
         use crate::video::{Picture, frames};
         use top_gfx::{
@@ -606,7 +607,7 @@ mod tests {
             deinterlace::{Deinterlacer, Interlace},
         };
         use top_host_api::{
-            AudioSink, CoreSession, EffectSink, ExecutionPhase, FrameOut, Parity, PcmBatch,
+            AudioSink, CoreSession, EffectSink, ExecutionPhase, FrameOutputs, Parity, PcmBatch,
             RunControl, VideoOut,
         };
         struct Sink;
@@ -635,7 +636,7 @@ mod tests {
         for _ in 0..table.len() + 2 {
             let mut audio = Sink;
             let mut effects = Sink;
-            let mut out = FrameOut {
+            let mut out = FrameOutputs {
                 video: VideoOut::Duplicate,
                 audio: &mut audio,
                 effects: &mut effects,
