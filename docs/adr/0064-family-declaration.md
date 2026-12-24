@@ -5,7 +5,10 @@
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
-  #3849 (Odyssey² / Videopac); [ADR-0023](0023-i18n-fluent.md) §3
+  #3849 (Odyssey² / Videopac); the PC-FX desktop code on main (§6.3);
+  [ADR-0065](0065-controls-pointers-and-vibration.md) (what a controller has),
+  [ADR-0066](0066-content-identity-and-media-list.md) (what a title is made
+  of); [ADR-0023](0023-i18n-fluent.md) §3
   (a directory of catalogue files), [ADR-0048](0048-odyssey2-family.md),
   [ADR-0052](0052-gamecom-family.md); "Family debugger extensions" and
   "Registering family, chip and library crates" in
@@ -13,8 +16,9 @@
 - Amends: the sentence in CONTRIBUTING that says what a library crate may name
   (§2.2)
 
-Every statement about today's code was read at commit `d916a73a5`. Nothing here
-was compiled, run or measured. What rests on that is marked **UNVERIFIED**.
+Every statement about today's code was read at commit `d916a73a5`, and those
+about PC-FX, ADR-0065 and ADR-0066 at `7e13a433f`. Nothing here was compiled, run
+or measured. What rests on that is marked **UNVERIFIED**.
 
 ## 0. Decision in brief
 
@@ -24,14 +28,17 @@ was compiled, run or measured. What rests on that is marked **UNVERIFIED**.
    from the file names. Every saved name comes from a string in the file, never
    from a variant or its position.
 3. Real code stays code. It sits in one file per layer, collected the same way:
-   `crates/top-runtime/src/family/<slug>.rs` and
-   `apps/top-app/src/family/<slug>.rs`.
-4. Other per-family enums (`Slot`, `Layout`, `Profile`, `KeypadKind`, `Launch`,
-   `ProblemKind`, `Command`, `performance::System`) keep the variants they have
-   and gain **one** open variant for all declared families.
-5. Eight steps, each without a behaviour change. A cartridge family stops
-   needing a turn after step 7, or after step 8 if its controller has a keypad
-   or keyboard. Disc families need one more step, which has no list yet (§6.3).
+   `crates/top-runtime/src/family/<slug>.rs` builds the session, and
+   `apps/top-app/src/family/<slug>.rs` holds the family's own texts.
+4. Other per-family enums (`Slot`, `Layout`, `Launch`, `ProblemKind`,
+   `performance::System`, `DiscFamily`, `ListedDisc`, `DiscKind`, `ConsoleBoot`)
+   keep the variants they have and gain **one** open variant for all declared
+   families.
+5. The declaration says nothing about controls: ADR-0065 declares them, once.
+   What a title is made of has the meaning ADR-0066 gives it.
+6. Steps 1 to 7 and 9, each without a behaviour change. A cartridge family stops
+   needing a turn after steps 5 and 7, and a disc family after step 9. A family with a
+   keypad or keyboard waits for #3341 (§2.7).
 
 ## 1. Context and inventory
 
@@ -95,7 +102,8 @@ the shader row is one shared option. The declaration has no field for them.
 | Performance label, two rows of the sweep's `--family`, the place of a test | 4 | Optional; Game.com left them out |
 
 The first four rows are 33 of the 42 places. ColecoVision and
-Intellivision controllers have keypads too, so this is a common case.
+Intellivision controllers have keypads too, so this is a common case. #3341
+decides it (§2.7).
 
 #3849 also changed `crates/top-ui/src/shell.rs`, `crates/top-ui/tests/design.rs`
 and `crates/top-session/src/odyssey2/`, which its table does not name.
@@ -153,79 +161,155 @@ crates/top-families/
 A file in `family/` exports `SYSTEM` and `FAMILY`. A file in `listed/` exports
 `SYSTEM` only. The directory decides membership, so the script needs no parser.
 
+**`listed/` is frozen at these eight.** They are further profiles of a `Family`
+that exists, or older disc systems that never got one. A new console gets a
+`Family` and a file in `family/`, whether it starts from a cartridge, a disc, a
+package or nothing.
+
 CONTRIBUTING says a library "names no chip, family or machine". The lint does
 not check that sentence; review does. It gains: "`top-families` is the
-exception: it holds names and other data about systems, and no behaviour."
+exception: it holds names and other data about systems, and no behaviour. It
+depends on no workspace crate. No chip, family or machine crate depends on it,
+except `top-cart`."
+
+`top-cart` is the exception because it holds identification today, and
+identification needs the names and the claims. A machine crate that read the
+declarations would be rebuilt whenever any family changes a text, and could
+start to depend on what the desktop calls things. A row in `tools/arch_lint.py`
+checks both rules.
 
 ### 2.3 Types
 
 ```rust
 /// One row of the library.
 pub struct SystemDecl {
-    pub key: &'static str,        // "tiger.gamecom"; also "shader.tiger.gamecom"
-    pub label: &'static str,      // sidebar name; the visible order sorts by it
+    pub key: &'static str,
+    pub label: &'static str,
     pub short: &'static str,
     pub mark: &'static str,
-    pub colour: Colour,           // Rgb(r, g, b), or a slot of the theme
-    pub cover: Cover,             // Tall or Standard
-    pub report: Report,           // tag and label of a problem report; `mark` if unset
-    pub aliases: &'static [&'static str],  // more names in cover catalogues
-    pub settings: bool,           // has a settings page and stands in pickers
+    pub colour: Colour,
+    pub cover: Cover,
+    pub report: Report,
+    pub aliases: &'static [&'static str],
+    pub settings: bool,
 }
 
 /// What the desktop knows about a family that has its own files.
 pub struct FamilyDecl {
-    pub key: &'static str,        // "gamecom"; every other saved name follows
-    pub label: &'static str,      // name in messages and in the system picker
-    pub frame_cut: u8,
-    pub parts: Option<&'static str>,       // the console, on the performance page
-    pub claims: Claims,                    // §5
-    pub firmware: &'static [FirmwareRow],
-    pub controls: Controls,
-    pub keyboard: Option<&'static Keyboard>,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub parts: Option<&'static str>,
+    pub claims: Claims,                      // §5
+    pub firmware: &'static [FirmwareSlot],
+    pub content: ContentDecl,                // meaning: ADR-0066 §2.11
+    pub disc: Option<DiscDecl>,              // §6.3, added by step 9
 }
 
-pub struct FirmwareRow {
-    pub key: &'static str,        // "gamecom-internal"
-    pub label: &'static str,      // English; translated through the key
+pub struct FirmwareSlot {
+    pub key: &'static str,
+    pub label: &'static str,
     pub note: &'static str,
+    pub images: &'static [FirmwareImage],
+}
+pub struct FirmwareImage {
     pub revision: &'static str,
     pub len: u64,
-    pub sha1: &'static str,       // the only image the slot takes
+    pub sha1: &'static str,
 }
 
-pub enum Controls {
-    Older,                        // the hand-written match, for the 24 older families
-    Like(Family),                 // the pages and defaults of another family
-    Own(&'static OwnControls),
-}
-
-pub struct OwnControls {
-    pub ports: &'static [&'static str],        // one title per port
-    pub rows: &'static [(Pad, &'static str)],  // page order
-    pub defaults: Defaults,
-}
-
-pub enum Defaults {
-    TwelveButtons,                          // the shared twelve-button set
-    /// Per port and row, a USB usage. Saved as pad button, key, next row.
-    PerRow(&'static [&'static [u16]]),
-}
-
-pub struct Keyboard {
-    pub size: KeySize,                              // Pad or Wide
-    pub rows: &'static [&'static [(&'static str, u8)]],  // printed mark, code
-    pub keys: &'static [(u8, &'static str, u16)],   // code, name, USB usage
+pub struct ContentDecl {
+    pub own: &'static [OwnMedium],
+    pub slots: &'static [MediumSlot],
+    pub sidecars: &'static [&'static str],
 }
 ```
+
+| Field | What it is |
+| --- | --- |
+| `SystemDecl::key` | Permanent text of the system, `tiger.gamecom`. Settings, `shader.<key>`, and the profile text of ADR-0066 (§3) |
+| `label` | Name in the sidebar. The visible order sorts by it |
+| `short` | Name where there is little room, and in cover catalogues |
+| `mark` | Four or five letters in the round badge |
+| `colour` | `Rgb(r, g, b)`, or a colour slot of the theme |
+| `cover` | Shape of a box picture: `Tall` or `Standard` |
+| `report` | Tag and label of a problem report; `mark` when it is not set |
+| `aliases` | Further names of the system in cover catalogues |
+| `settings` | Whether it has a settings page and stands in the pickers |
+| `FamilyDecl::key` | The family's short word, `gamecom`. Every name of §2.4 follows from it. It is the `<slug>` in ADR-0066's key forms |
+| `label` | Name in messages, in the system picker and in a movie |
+| `parts` | What the performance page calls the time spent in the console itself, such as "Console (8048, 8244 / 8245)". Without it the page uses the common label of that stage |
+| `claims` | The evidence that selects the family for a file |
+| `firmware` | The images the player supplies, one row per place in the machine |
+| `FirmwareSlot::key` | Its key in `[bios]` of the settings, `gamecom-internal` |
+| `label`, `note` | English texts of the row. The page looks for a translation by key first |
+| `images` | Every image the slot accepts, the preferred one first. Nothing else is accepted |
+| `revision` | What the page calls that image, such as "v1.01" |
+| `len`, `sha1` | Exact length and hash of the image |
+| `ContentDecl::own` | The medium of an entry: role and key form (bare, or `<slug>-<kind>-…`). More than one when the family starts from more than one kind of file |
+| `slots` | Further media: role, label message, what is accepted, when it may change |
+| `sidecars` | Extensions of files that describe the medium beside them |
+| `disc` | How a disc of the family is known, and what the desktop offers for it |
+
+An earlier draft had `frame_cut`. It is gone: `Family::frame_cut` says which
+revision of the frame-cut rule in ADR-0005 a family uses, only tests read it,
+and its default is right for a new family.
 
 `SystemDecl::BASE` and `FamilyDecl::BASE` hold the defaults, and a file ends
 with `..FamilyDecl::BASE`. A new field therefore touches no family file. Keys and
 labels are empty in `BASE`, and the generated table refuses an empty one at
 compile time.
 
-`Pad` repeats the twelve names of `top_runtime::input::Button`, which saves
-them through `serde`. One conversion in `top-runtime` joins the two.
+**Firmware.** PlayStation, Saturn, Dreamcast and CD32 have many revisions of one
+image, so a slot takes a list. The BIOS page keeps one row for each slot. The
+row shows the file in use and its revision. Its list offers every accepted
+image found in the folder, with the revision as the name. The player's choice
+wins; without one, the first of `images` that is present is used. A slot with
+nothing shows `note`, and a refusal names the lengths and revisions it takes. An
+image for one region is a slot of its own, as for the Mega CD.
+
+**Content.** ADR-0066 owns the meaning of roles, key forms, slots, sidecars,
+canonical forms, built-in entries and importers. This ADR owns where they are
+written: the words are in `ContentDecl`, and the three that are code (canonical
+form, list of built-in entries, importer) are functions of the family's runtime
+file (§2.5).
+
+#### Controls
+
+There is one source for what a controller has: its `DeviceControls` (ADR-0065
+§2), a constant next to the family's session. The declaration of a family holds
+**no** control data. A new family writes no button names here, no binding table,
+no default keys, no `Layout` row, no `Profile` value and no branch in `latch`:
+
+| Thing | Comes from |
+| --- | --- |
+| Rows and their names | `ControlSpec::label`, or the text `control-<device key>-<control key>` |
+| Default keys and buttons | `ControlSpec::hint` |
+| Names in settings | `input.<device key>.<port>….<control key>` (ADR-0065 §11) |
+| Which devices a port takes | `PortSet::devices` and `PortSet::controls` |
+| Bits in the event | `ControlKind` |
+
+The settings page for all games is open while no game runs, so no session can
+be asked. The family's runtime file therefore gives the same constants by
+reference (`FamilyRuntime::ports`, §2.5). A test compares them with what the
+session's `PortSet` answers.
+
+`Layout` gains one value, `Layout::Declared`. It has no table and no default of
+its own. The code that asks for a layout gets it for every family that has no
+older layout.
+
+**Game.com and Odyssey² stay on the older path.** They keep their `Layout`, their
+two tables in the settings and their pad events until a step 10 of ADR-0065
+moves them, if one does. Step 5 does not touch them. Reasons:
+
+- They would be moved twice otherwise: into a table of this ADR now, and to
+  declared devices later.
+- ADR-0065 moves an old family only when the player gains something. A
+  direction pad with buttons gains nothing.
+- The Game.com records movies in a private format, and such a family must be on
+  the ADR-0042 container before its sender changes (ADR-0065 §10).
+- Two rows that nobody edits cost no turn. No family after them adds a third.
+
+The keys of the Odyssey² keyboard are #3341 (§2.7).
 
 ### 2.4 Names that follow from `key`
 
@@ -241,67 +325,216 @@ them:
 | Device profile, overlay setting, window title id | `<key>-keyboard`, `<key>_keyboard_overlay`, `<key>-keyboard-title` | — | yes |
 | Firmware text id | `settings-bios-slot-<row key>` | yes | yes |
 
-Some older families break these rules (`bindings` for the Mega Drive, `sg1000`
-against `sg` in the speed history). They keep their literal arms.
+The two rows about binding tables and keyboards describe the older path. A new
+family has neither. Some older families break these rules (`bindings` for the
+Mega Drive, `sg1000` against `sg` in the speed history). They keep their literal
+arms.
+
+**One name per new family.** For a family declared after this ADR, four strings
+are equal: the file stem in `family/`, `FamilyDecl::key`, the `<slug>` of
+`schemas/<slug>.lock` and the `<slug>` of `locales/<lang>/<slug>.ftl`. It is the
+`<slug>` of `docs/research/<slug>/` too. A test in `top-families` checks this for
+every file in `family/`. It has a list of the older families that differ, by
+name (such as `atari7800`, `a78` and `a7800`). The list may only get shorter.
 
 ### 2.5 The code of a family
 
-Each layer above has a directory of family files and an entry type. The same
-short build script, included from one file, collects each directory.
+**Building a session from content belongs in `top-runtime`.** `top-app` keeps
+what only a desktop has. Each has a directory of family files, collected by the
+same short build script. A family with nothing to add in `top-app` has no file
+there and gets the defaults.
 
 ```rust
-// apps/top-app/src/family.rs. A family file exports `pub(crate) static ENTRY`.
-pub(crate) trait FamilyEntry: Sync {
-    fn stage(&self, request: &StageRequest<'_>) -> Result<FamilyStaged, Refusal>;
-    fn headless(&self, config: &Config, key: &str, rom: &[u8]) -> io::Result<GameRuntime>;
-    fn options(&self) -> (Vec<OptionCategory>, Vec<OptionDef>);
-    fn cartridge_status(&self, _config: &Config, _key: &str, _rom: &[u8])
-        -> Option<(String, bool)> { None }
+// crates/top-runtime/src/family.rs
+// A family file exports `pub static RUNTIME`, and holds the family's
+// `RuntimeSession` and rewind implementations.
+pub trait FamilyRuntime: Sync {
+    /// The devices each port takes, by reference to the session's constants.
+    fn ports(&self) -> &'static [PortDecl];
+    /// Settings of the family, English, without a page.
+    fn options(&self) -> Vec<OptionDef>;
+    /// Read settings, firmware and content, and check them. Starts nothing.
+    fn prepare(&self, start: &StartRequest<'_>)
+        -> Result<Box<dyn FamilyStart>, StartError>;
+    /// The parts of ADR-0066 that are code.
+    fn built_in(&self) -> Vec<BuiltInEntry> { Vec::new() }
+    fn canonical(&self, _medium: &Medium) -> Option<Vec<u8>> { None }
 }
 
-/// A game ready to start; what `Launch::Family` holds.
-pub(crate) trait FamilyStart: Send + Sync {
-    fn spawn(&self, clock: BoxClock, options: RuntimeOptions, rom: Vec<u8>)
+pub struct StartRequest<'a> {
+    pub config: &'a Config,
+    /// The settings key of the entry (ADR-0066 §2.4).
+    pub key: &'a str,
+    pub content: &'a Content,
+    /// Folder of the firmware files. A choice of the player is in `config`.
+    pub firmware: &'a Path,
+}
+
+/// What the entry and its settings resolved to (ADR-0066).
+pub struct Content {
+    pub id: ContentId,
+    /// One for each `id.media`, in that order. May be empty.
+    pub media: Vec<Medium>,
+}
+pub enum Medium {
+    Bytes(Arc<[u8]>),
+    Disc(ResidentDisc),
+    /// A medium that is not a file, such as a card with links.
+    BuiltIn,
+}
+
+/// A console ready to start, any number of times.
+pub trait FamilyStart: Send + Sync {
+    /// The session alone: a trial start, a tool, a test.
+    fn session(&self) -> io::Result<Box<dyn CoreSession>>;
+    fn spawn(&self, clock: BoxClock, save: Option<PathBuf>, options: RuntimeOptions)
         -> io::Result<(Runtime, FrameReceiver)>;
-    fn diagnostic(&self) -> FamilyDiagnostic;      // console name, firmware lines
+    /// Model, titles of the media, firmware in use: for logs and the status line.
+    fn facts(&self) -> StartFacts;
 }
 
-/// A failure with words of its own, formatted again when the language changes.
-pub(crate) trait FamilyProblem: fmt::Debug {
-    fn text(&self, locale: &LocaleSnapshot) -> String;
-    fn is_firmware(&self) -> bool { false }
+pub enum StartError {
+    /// A slot has no image, or one it does not take.
+    Firmware { slot: Slot, found: FirmwareFault },
+    /// A typed error of the family about its content.
+    Content(Box<dyn std::error::Error + Send + Sync>),
+    Start(io::Error),
 }
 
-// crates/top-runtime/src/family.rs. A family file exports `pub static HOOKS`
-// and holds its `RuntimeSession` and rewind implementations.
-pub struct RuntimeHooks {
-    pub input: Option<fn() -> Box<dyn FamilyInput>>,   // only with a keyboard
+// apps/top-app/src/family.rs. A family file exports `pub(crate) static DESKTOP`.
+pub(crate) trait FamilyDesktop: Sync {
+    /// Sort the settings into pages and give them longer texts.
+    fn arrange(&self, rows: Vec<OptionDef>) -> (Vec<OptionCategory>, Vec<OptionDef>)
+        { one_page(rows) }
+    /// The line about the medium, and whether it states a problem.
+    fn medium_line(&self, _config: &Config, _key: &str, _content: &Content)
+        -> Option<(String, bool)> { None }
+    /// Words of the family for a failure. `None` uses the shared text.
+    fn problem(&self, _error: &StartError, _locale: &LocaleSnapshot)
+        -> Option<String> { None }
 }
 ```
+
+`Content` is there from the first version, and it may be empty. So a disc, a
+package and a built-in entry change no signature: only a new kind of medium adds
+a variant. `ContentId` and its parts are step 1 of ADR-0066, which step 7 needs.
+`top-runtime` assembles the list, as ADR-0066 §2.12 says.
+
+| Stays above, in `top-app` | Why |
+| --- | --- |
+| Pages, longer texts, the medium line, failure texts | They use the interface language, and `top-runtime` may not depend on `top-i18n` (`tools/arch_lint.py`). So failures go up as typed values |
+| Which folders hold saves, states and firmware | The desktop's folder settings. The paths go down as arguments |
+| The audio device, the controller input, the frame wake-up | The desktop's. They go down in `RuntimeOptions`, which has a silent device as its default |
+| Library row, status bar, compare screen | Presentation |
+
+I looked for a dependency that prevents the move and found none. `Config`,
+`Clock`, `AudioDevice` and `RuntimeOptions` are in `top-runtime`, and the search
+for firmware files is in `top-content`. `spawn` is generic over the clock today;
+`Clock` has two methods and is safe as a trait object.
+
+| Host | After step 7 |
+| --- | --- |
+| Desktop and headless | One lookup in the table |
+| `top-run` | Already depends on `top-runtime`. It runs every declared family and refuses the older ones it refuses today |
+| The compatibility sweep | The same. It gains a dependency on `top-runtime` without default features; today it has none |
+| The bench stage | Holds no list of families. It takes any seat that `spawn` gives. Its only family arm is a keyboard command (§2.7) |
+| The libretro export | **Cannot use this.** The lint forbids `top-libretro` to depend on `top-runtime`: front ends use the session layer. It keeps the short list of families it runs, and refuses all others by name (step 3). Exporting a family is separate work |
+
+A family without its firmware is reported by a tool as "needs firmware" with the
+slot, not as unsupported.
 
 Shared code then does once what every family copies today: the companion-disc
 refusal, the file names, the seventeen fields of `Staged`, the headless runtime
 with a silent audio device, and "no achievements, no Mega Drive settings, no
 enhanced PSG".
 
-`spawn` is generic over the clock today. `Clock` has two methods and is safe as
-a trait object, so the entry takes a boxed one.
-
 ### 2.6 One open variant
 
-| Enum | Variant | Table that replaces its arms |
+| Enum | Variant | What replaces its arms |
 | --- | --- | --- |
 | `firmware::Slot` | `Own(Family, u8)` | `FamilyDecl::firmware[n]` |
-| `input::Layout` | `Own(Family)` | `OwnControls` |
-| `profiles::Profile` | `Own(Family)` | `Keyboard` |
-| `KeypadKind` | `Own(Family)` | `Keyboard` |
+| `input::Layout` | `Declared` | `DeviceControls` (ADR-0065) |
 | `performance::System` | `Own(Family)` | five common stages and `parts` |
 | `Launch` | `Family(Box<dyn FamilyStart>)` | — |
-| `ProblemKind` | `Family(Box<dyn FamilyProblem>)` | — |
-| `runtime::Command` | `FamilyKeys(u64)` | — |
+| `ProblemKind` | `Family(Family, StartError)` | `FamilyDesktop::problem` |
+| `DiscFamily`, `ListedDisc`, `DiscKind`, `ConsoleBoot` | `Own(Family)` | `FamilyDecl::disc` (step 9) |
 
 A `match` on these enums stays exhaustive. It has one arm for all declared
-families, and a new family adds no arm.
+families, and a new family adds no arm. The controller enum
+`top_runtime::input::profiles::Profile` gets none: a declared device has no
+value there (ADR-0065 §11).
+
+### 2.7 What #3341 needs from the declaration
+
+**Not decided here.** ADR-0065 §9 gives keys whose meaning comes from a legend
+or a character to #3341: "its own event and its own part of the declaration, at
+the same `DevicePath`". This section is input for that design. It says what the
+two registration lists show and proposes a shape. Until #3341 is decided, a
+family with a keypad or a keyboard keeps the turn.
+
+*What one keyboard cost.* Odyssey² edited 34 places for its 49 keys:
+
+| Layer | Places | What they say |
+| --- | ---: | --- |
+| `keypad.rs` in `top-ui` | 9 | Rows, columns, marks, key size, place, title, window id, one test |
+| `input.rs` | 6 | State of the keys, when the host keyboard is read, release, latch |
+| `input/profiles.rs` | 5 | The keys as a bindable device: name, saved key, actions |
+| Command and its routes | 4 | `Command`, dispatch, bench seat, movie door |
+| Desktop | 10 | Overlay setting, capture, reserved keys, titles, bindable device |
+
+Most of it is a table of keys written in several forms, and "this family has a
+keyboard".
+
+*Proposal: the shape.* A second constant beside `DeviceControls`, given by
+`PortSet` at the same path. It is not a field of `FamilyDecl`: a controller has
+its keys whichever family file names it, and controls have one source.
+
+```rust
+// top-host-api, beside `DeviceControls`
+pub struct DeviceKeys {
+    /// The same key as the device's `DeviceControls`.
+    pub key: &'static str,
+    pub size: KeySize,                                  // Pad or Wide
+    /// The panel, row by row: printed mark and code. A code may stand twice.
+    pub rows: &'static [&'static [(&'static str, u8)]],
+    pub keys: &'static [KeySpec],
+}
+pub struct KeySpec {
+    pub code: u8,              // stable: movies and settings hold it
+    pub label: &'static str,   // "Y / YES"
+    pub usage: u16,            // default key of the host, by position
+}
+// PortSet
+fn keys(&self, _path: DevicePath) -> Option<&'static DeviceKeys> { None }
+```
+
+*Proposal: the event.* One event of its own holds all keys that are down for one
+`DevicePath`, as `Device` holds one whole sample. It is not a runtime command
+with a `u64`: 49 codes fit in 64 bits, an ADB keyboard's do not, and a command is
+not in a movie. The architecture guardian assigns the tag.
+
+| From the declaration | Then no family writes |
+| --- | --- |
+| `rows`, `size` | The panel, its place, its marks |
+| `keys` | The bindable device, its names and its saved names |
+| `keys(path)` is `Some` | Overlay setting, capture rule, window title, routes of the command |
+
+*Facts from Odyssey² that the shape must hold.* Y and YES are one contact, and so
+are N and NO, so one code has two marks. RESET is a key of the panel and not a
+contact of the matrix. The keyboard belongs to the console and not to a port
+(`DevicePath::CONSOLE`). Two joysticks work beside it.
+
+*Left to #3341.*
+
+- Which device has the host's keyboard, and which shortcuts stay with the
+  desktop. This was behaviour in the family's code, and should be one rule.
+- Layout by position or by character.
+- A legend or a picture for each game (ColecoVision, Intellivision, Jaguar,
+  Atari 5200 have them).
+- Digits from a controller, for a player without a keyboard.
+- Two keypads at once, one for each player.
+- The ghost keys of a matrix: whether the machine or the event resolves them.
+- When the older keypads and the Odyssey² keyboard move, if they do.
 
 ## 3. What stays an enum
 
@@ -309,9 +542,10 @@ families, and a new family adds no arm.
 | --- | --- | --- | --- |
 | `Family` | Closed, generated | Settings, cache, file names, through `family_key` | `FamilyDecl::key` |
 | `System` | Closed, generated | Settings, shader keys, library view | `SystemDecl::key` |
-| `Slot` | Closed plus `Own` | `[bios]` in the config | `FirmwareRow::key` |
-| `Layout` | Closed plus `Own` | Config table names | `FamilyDecl::key` |
-| `Profile` | Closed plus `Own` | Settings | `<key>-keyboard` |
+| `top_content::Profile` (ADR-0066) | A `System` that is not the row "All" | Content identities, `-set-` keys, movies | `SystemDecl::key` |
+| `Slot` | Closed plus `Own` | `[bios]` in the config | `FirmwareSlot::key` |
+| `Layout` | Closed plus `Declared`, which is never saved | Config table names of the older families | literal |
+| `input::profiles::Profile` | Closed, no open variant | Settings of the older devices | literal |
 | Movie manifest | A string, `Family::label()` | `RecordFromPowerOn::system` | `FamilyDecl::label` |
 
 `Family` stays an enum because code above it is right to ask for one system by
@@ -319,6 +553,27 @@ name, and a misspelt variant must not compile. It is not `serde`, it has no
 `repr`, and no code casts it to a number (searched). Its variant order may
 change. `System` is used as an array index and as a map key, both only in
 memory.
+
+**There is no third list of systems.** `Family` comes from `family/`. `System`
+comes from `family/` and `listed/` together. The content profile of ADR-0066 is
+the text `SystemDecl::key` (its rule I8), so `top_content::Profile` is made from
+`System` once step 2 has generated it, and the test that compares the two lists
+goes. A row in `listed/` is a further profile: `sega.mcd` and `sega.32xcd` are
+profiles of the Mega Drive's family, and the older disc systems are profiles
+without a `Family`. `SystemDecl::key` is **permanent**, because ADR-0066 hashes
+it into identities: it is never renamed and never used for another system. The
+row "All" of the sidebar is not a system, has no file, and stays by hand.
+
+The desktop has another type called `Profile`,
+`top_runtime::input::profiles::Profile`. It names a controller and has nothing
+to do with this one.
+
+**A display name is an identity in one place.** A movie's manifest stores
+`Family::label()`. That is a known weakness: a better name for a system would
+make its old movies foreign. The profile key of ADR-0066 is the right value, and
+the movie producers can take it when they move to that identity. Until then no
+step here may change the label of an older family, and the snapshot holds every
+label.
 
 **Proof that no saved name changes.** Step 1 records the names of every family
 and system in one snapshot file each: keys, labels, slot keys and sizes, config
@@ -330,6 +585,12 @@ Two more tests cover whole files: a config with one binding row for every
 layout, for all games and for one game, reads and saves to the same bytes; and
 a config without rows saves none.
 
+**Exceptions to "no saved name changes".** None in this ADR. If a step 10 of
+ADR-0065 moves Game.com or Odyssey² to declared devices, their
+`<key>_bindings` and `game_<key>_bindings` give way to `input.<device key>.…`.
+That step states how the old tables are read, and is the only thing that may
+edit those lines of the snapshot.
+
 ## 4. Order
 
 | Order | Comes from today | Afterwards | Same because |
@@ -338,7 +599,7 @@ a config without rows saves none.
 | Settings (`System::CATALOG`) | The same without `Atari8Bit` | `ROWS` filtered by `settings` | Checked: the same 33 rows in the same order |
 | System picker (`CARTRIDGE_SYSTEMS`) | Hand-written, **no rule** | The 33 rows are frozen. A new family goes after `gamecom` and before the board profiles, by key | The old rows are not touched |
 | BIOS page (`Slot::ALL`) | Hand-written | Legacy rows, then declared rows by key and position | Game.com's rows already stand before Odyssey²'s, at the end |
-| Controls (`Layout::ALL`) | Hand-written | Legacy rows, then declared ones by key | Nobody sees it. The config goes through a sorted `toml::Table`; `preserve_order` is off in `cargo metadata` |
+| Controls (`Layout::ALL`) | Hand-written | The older rows, frozen. `Declared` is not among them: it has no table | Nobody sees it. The config goes through a sorted `toml::Table`; `preserve_order` is off in `cargo metadata` |
 | Device profiles | Sorted by group | The same sort | The sort key stays |
 | Detection | The order of calls in `resolve_other` | §5.2 | §5.3 |
 
@@ -436,14 +697,41 @@ entry is open at that time.
 | **1. Lengths and snapshots** | The six arrays become slices, so no length is written. The snapshots are recorded | `firmware.rs`, `input.rs`, `input/profiles.rs`, `content.rs`, `systems.rs`, their readers | Six lengths | The snapshots are made from the code before the change | Six lines; drops its lengths |
 | **2. The crate** | `top-families` with 26 + 8 files; `Family` and `System` generated; labels, keys, colours move | new crate; `identify.rs`, `content.rs`, `systems.rs`, `shading.rs`, `library/cache.rs` | Two enums, `ROWS`, `CATALOG`, `info`, `family_key`, `shader_key`, `system_for_family`, the cache list | Order test of §4 | Yes: its enum rows become one file |
 | **3. Copies** | Class e and the "has none" lists read the declaration or a catch-all | `compare.rs`, `performance.rs`, `cover.rs`, `sidebar/content.rs`, `cheats.rs`, `launch.rs`, `ffi.rs`, both tools | 25 places | The refused families of each host, recorded before | Deletes rows |
-| **4. Firmware** | `Slot::Own`; Game.com and Odyssey² move | `firmware.rs`, its two family files, `bios.rs` | Five slots and their arms, `is_odyssey2` | Hashes equal the machine crates' own tables; the size rule below | Only with firmware |
-| **5. Controls** | Config tables become one map; `Layout::Own`; two families move | `config.rs`, `input.rs`, `library.rs`, `controls.rs` | Forty fields, their defaults and accessors | The two config-file tests of §3 | Yes: eight places become none |
+| **4. Firmware** | `Slot::Own`, with a list of images; Game.com and Odyssey² move | `firmware.rs`, its two family files, `bios.rs` | Five slots and their arms, `is_odyssey2` | Hashes equal the machine crates' own tables; the size rule below | Only with firmware |
+| **5. Declared devices** | `Layout::Declared` is the answer for a family without an older layout; pages, port titles, reset and the settings page for all games read `FamilyRuntime::ports`. `config.rs` and `profiles.rs` are closed for new rows. Game.com and Odyssey² do not move. It makes the directory `top-runtime/src/family/` with `ports` alone, unless step 7 came first. Needs steps 3 and 4 of ADR-0065; if they already bring a part of this, the step is the rest | `input.rs`, `library.rs`, `controls.rs`, `desktop.rs`, `game_switch.rs` | Nothing. The forty fields of `config.rs` stay and get no neighbour | The two config-file tests of §3. A test family with a declared device writes `input.` keys and no table; no page of an older system changes | Yes: it drops its layout, its profile, its tables and its button names, and keeps its `DeviceControls` |
 | **6. Detection** | `resolve_declared`; two families move | `identify.rs` | Two resolvers, the mark function and their list rows | §5.4 | Its resolver becomes `Claims` |
-| **7. Code** | The two directories of §2.5; `Launch::Family`; two families move | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs` | Dispatch rows, the settings-page fields | The launch tests of both families move unedited | Moves two files |
-| **8. Keyboards** | `Profile::Own`, `KeypadKind::Own`, `Command::FamilyKeys`; Odyssey² moves | `keypad.rs`, `a5200.rs`, `input.rs`, `profiles.rs`, `input_profiles.rs`, `driver.rs`, `deck.rs`, `bench/stage.rs` | The Odyssey² arms | Its input and keypad tests; movies record nothing new | Only with a keyboard |
+| **7. Code** | The two directories of §2.5; `Launch::Family`; sessions are built in `top-runtime` from ADR-0066's content; Game.com and Odyssey² move. `top-run` and the sweep run every declared family. The test-family and merge checks of §10. Needs step 1 of ADR-0066 | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs`, `game_switch.rs`, both tools | Dispatch rows, the settings-page fields, the tests of a game's key by its prefix | The launch tests of both families move unedited; both tools give the same results for the older families | Moves two files |
+| **9. Discs** | `FamilyDecl::disc`; `Own(Family)` in `DiscFamily`, `ListedDisc`, `DiscKind` and `ConsoleBoot`; probes collected from `disc/family/`. No older disc system moves (§6.3) | `disc/family.rs`, `library.rs`, `launch.rs`, `settings_key.rs`, `layout.rs`, `loading.rs`, `library_view.rs`, `game_switch.rs`, `game_list.rs`, `shell.rs`, `status.rs` | Nothing of the older systems. A declared family writes 42 places less | §6.3 | A disc family: 42 places become one field and, if it needs one, a probe |
+
+There is no step 8. It was the keyboards, which are #3341 now (§2.7).
 
 Step 1 is useful alone: it ends the silent merge. Steps 4, 5 and 6 are
-independent and can run in parallel after step 3.
+independent. They can be *written* at the same time after step 3, and land one
+after the other.
+
+**Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
+edits. Each asks the architecture guardian for the turn before its last rebase,
+and names the open desktop entries that it will meet.
+
+**Step 2 has a pass or fail rule.** The generated `mod` lines hold the path of
+the checkout, and the shared build cache may take that as a difference. Measure
+it: two worktrees at one commit, build the first, then the second. In the second
+the cache must hit for `top-cart` and every crate above it as it does on main
+before the step. If it does not, the same pull request uses one hand-written
+`mod` line per layer instead, without asking again.
+
+**Step 4 and #3401.** The step does not close that issue. It gives declared
+families one catalogue: role, accepted images by hash, order of preference, and
+one row on the page. #3401 keeps: images that must fit together, images that
+stand in for each other, which are needed for a model or a region, packages of
+many files under one hash, and one message for all systems that names role, model
+and region. The separate catalogues of the older families stay with it too.
+
+The hash of an image is also in the machine crate, which may not name
+`top-families`. The test that compares both is in `top-content`: it is above the
+machine layer, sees the machine crates through the facade `top-systems` (the
+lint lets crates above that layer name the facade), and sees the declarations
+through `top-cart`.
 
 *Size rule in step 4.* `detected` takes an unverified file for a slot when no
 other slot has that size. Odyssey² slots are left out by name; the general rule
@@ -454,42 +742,134 @@ them. 2,048 bytes is not unique anyway: three of the eight have it.
 
 ### 6.2 When the turn ends
 
-- After **step 7**: cartridge families with a plain controller.
-- After **step 8**: cartridge families with a keypad or keyboard.
-- Until then the one-at-a-time rule stays. After step 1 a missed length can no
-  longer merge silently, and after step 5 most conflicts are gone.
+| Family | The turn ends |
+| --- | --- |
+| Starts from a cartridge, a card, a package or a built-in entry | After steps 5 and 7, whichever is later. Step 5 waits for ADR-0065; step 7 does not wait for step 5 |
+| Starts from a disc | After step 9 as well |
+| Has a keypad or a keyboard | When #3341 is on main; the rest of its entry ends as above |
+
+Until then the one-at-a-time rule stays. After step 1 a missed length can no
+longer merge silently, and after step 5 most conflicts are gone.
 
 The 24 older families have a data file from step 2 on. Their other code moves
 only when someone changes it for another reason. No step converts them all.
 
-### 6.3 Disc families
+### 6.3 Disc families (step 9)
 
-About half of the waiting families start from a disc: PlayStation, Saturn,
-Dreamcast, CD-i, CD32, Pippin and Marty. Neither list covers a disc, so this
-inventory does not either. These places repeat a list of disc systems today:
+Seven waiting families start from a disc: PlayStation, Saturn, Dreamcast, CD-i,
+CD32, Pippin and Marty. PC-FX is the newest disc system on main (its variant of
+`DiscFamily` was added last), so its code is the list. It never had one: the
+places below were found by reading every line on main at `7e13a433f` that names
+it.
 
-| Type | Where |
+**170 places in 43 files.** The appendix has each one.
+
+| Class | Places | | Step | Places |
+| --- | ---: | --- | --- | ---: |
+| a, data | 27 | | 2 to 7, the same as a cartridge | 90 |
+| b, a choice among shared behaviours | 34 | | **9, only for a disc** | **42** |
+| c, real code, or a call to it | 52 | | #3287, storage of its own | 30 |
+| d, a `match` to keep | 1 | | stays: debugger, movie door, README | 8 |
+| e, the family list again | 56 | | | |
+
+Not counted: tests of its own, the panels of its debugger, and its libretro
+export, which is a separate core.
+
+*What the list shows.*
+
+- Half of the disc places say "PC-FX is one of the disc systems" in another
+  enum: `DiscFamily`, `ListedDisc`, `DiscKind`, `ConsoleBoot`.
+- PC-FX has no `Family`. Its games carry `Family::NeoGeoCd` as a placeholder, so
+  eleven lines ask instead whether the game's key is one of PC-FX's. A new console
+  has a `Family` (§2.2) and needs none of them.
+- Thirty places are its two memories. The common start takes **one** save file
+  for a session, so a console with one memory of its own writes none of these.
+  More than one, or one that is shared between games, is #3287 and not this
+  step. A family that needs it takes a turn for those files only.
+
+*The declaration.*
+
+```rust
+pub struct DiscDecl {
+    /// Bytes at a fixed place in a data track. One match is enough.
+    pub marks: &'static [DiscMark],
+    /// Offered for a disc that has only audio tracks.
+    pub audio: bool,
+    /// The console starts without a disc, from the menu.
+    pub empty: bool,
+}
+pub struct DiscMark {
+    pub sector: u32,              // from INDEX 01 of the track
+    pub at: u16,                  // in the 2,048 bytes of user data
+    pub bytes: &'static [u8],
+}
+```
+
+PC-FX would write
+`marks: &[DiscMark { sector: 0, at: 0, bytes: b"PC-FX:Hu_CD-ROM" }]`,
+`audio: true`, `empty: true`, and in `ContentDecl::own` the kinds `disc` and
+`exe`.
+
+*Evidence that is not a mark* is code, such as a file in the root directory, a
+partition map or a marker in the second session. It goes in
+`crates/top-content/src/disc/family/<slug>.rs`, which is collected like the other
+two directories. The file exports one function, which reads user data or raw
+sectors and answers yes or no. What it learns beyond that is not carried along:
+the family reads its boot record again in `prepare`. So `DiscEvidence` gets no
+field for each family.
+
+*The rule.*
+
+1. Every data track is looked at, for marks first and then with the family's
+   function. A read error of the medium stops the import, as today.
+2. One family found: it is the answer. Two or more: `Ambiguous`, and the player
+   chooses in the dialog of today. The order is the six older families, then
+   the declared ones by key.
+3. A playlist belongs to the declared family of its first disc. Without one it
+   is a Mega CD set, as today. This is PC-FX's rule with the name taken out.
+4. A disc with only audio offers the systems of today in today's order, then the
+   declared ones with `audio: true`.
+5. An explicit choice of Mega CD for a disc of a declared family is refused, as
+   for PC-FX.
+6. The key is `<slug>-disc-<fingerprint>` and, without a disc, `<slug>-empty`
+   (ADR-0066 K2, K5).
+
+`DiscFamily::bit` uses the position in `ALL` instead of the variant's number,
+and a constant check stops the build at more than 128.
+
+*Not in this step.* No older disc system moves: the eight files in `listed/` and
+their arms stay. `hashes::DiscKind` stays too: it lists what one online service
+supports. Several drives, changing discs and swapping sets are what the session
+and `MediaControl` offer.
+
+*What it needs first.* `SectorKind` in `top-disc` has `Mode1` and `Audio` on that
+commit, and the reader for probes refuses everything but Mode 1. PlayStation and
+CD-i discs have Mode 2 sectors. Their kinds come with the disc work of those
+families; the reader then gives a probe the user data of a Mode 2 Form 1 sector
+too. A family whose discs are Mode 1 does not wait for that.
+
+*Proof.*
+
+| Test | Rule |
 | --- | --- |
-| `DiscFamily`, with a hand-counted `ALL: [Self; 6]` | `crates/top-content/src/disc/family.rs:248` |
-| `ListedDisc`, ten variants | `apps/top-app/src/library.rs:99` |
-| `DiscKind`, seven variants | `crates/top-ui/src/shell/status.rs` |
-| `DiscKind`, three variants | `apps/top-app/src/desktop/library_data/hashes.rs` |
+| Older discs | Recorded before the change: one synthetic disc for each older signature, for each pair of two, audio only, empty, and data without a signature. Family, candidates and their order, diagnostics, library row and offered systems are the same afterwards |
+| Marks table | No mark is part of another family's mark, and each has eight bytes or more |
+| Foreign disc | Each declared family's mark together with each older signature is `Ambiguous` |
+| Test family | A family that exists only in the test, with a mark and `empty: true`, gets a library row, a key, a menu item, a place in the dialog, and starts |
 
-They gain everything in steps 1 to 8 except identification and the disc picker.
-A ninth step adds `disc: Option<DiscClaims>` once the first disc family delivers
-its list. `DiscFamily::ALL` loses its length in step 1.
-
-The Magnavox Odyssey has no program files, and Zeebo's titles are not
-cartridges. Both need a library entry that does not start from a file. That is
-outside this ADR.
+**Entries without a file.** ADR-0066 answers them. A built-in entry (Magnavox
+Odyssey) or an imported package (Zeebo) is content like any other: the family
+declares it (§2.3), `prepare` gets it, and step 7 is enough. Neither needs this
+step.
 
 ## 7. What a new family writes
 
 | File | Content |
 | --- | --- |
 | `crates/top-families/src/family/<slug>.rs` | The declaration |
-| `crates/top-runtime/src/family/<slug>.rs` | Session glue, firmware search, keyboard input |
-| `apps/top-app/src/family/<slug>.rs` | Stage, start, options, cartridge line, failure texts |
+| `crates/top-runtime/src/family/<slug>.rs` | Firmware search, start, options, session glue, built-in entries |
+| `apps/top-app/src/family/<slug>.rs` | Only if it has words of its own: pages, medium line, failure texts |
+| `crates/top-content/src/disc/family/<slug>.rs` | Only if a mark cannot identify its disc |
 | `locales/<lang>/<slug>.ftl` and `.lock` | Texts, as today |
 | `docs/compatibility/<slug>.md` | Its page, as today |
 | Snapshot files | Its names and its detection |
@@ -497,7 +877,8 @@ outside this ADR.
 **Lines outside the family's files: zero in code, one in `README.md`** (the
 systems table). The compatibility index goes: the folder is the index. The
 machine crate's line in `crates/top-systems` and its session module come earlier,
-with the machine, and are not part of the desktop entry.
+with the machine, and are not part of the desktop entry. The `DeviceControls` of
+its controllers are in the session module.
 
 ### 7.1 Game.com
 
@@ -528,44 +909,35 @@ pub const FAMILY: FamilyDecl = FamilyDecl {
         ..Claims::BASE
     },
     firmware: &[
-        FirmwareRow {
+        FirmwareSlot {
             key: "gamecom-internal",
             label: "Game.com internal ROM",
             note: "Needed to run Game.com games.",
-            revision: "Stock",
-            len: 0x1000,
-            sha1: "03368237e8fed4a8724f3b4a1596cf4b17c96d33",
+            images: &[FirmwareImage {
+                revision: "Stock",
+                len: 0x1000,
+                sha1: "03368237e8fed4a8724f3b4a1596cf4b17c96d33",
+            }],
         },
-        FirmwareRow {
+        FirmwareSlot {
             key: "gamecom-system",
             label: "Game.com system ROM",
             note: "Needed to run Game.com games.",
-            revision: "Stock",
-            len: 0x4_0000,
-            sha1: "97f782e72d738f4d7b861363266bf46b438d9b50",
+            images: &[FirmwareImage {
+                revision: "Stock",
+                len: 0x4_0000,
+                sha1: "97f782e72d738f4d7b861363266bf46b438d9b50",
+            }],
         },
     ],
-    controls: Controls::Own(&OwnControls {
-        ports: &["Game.com controls"],
-        rows: &[
-            (Pad::Up, "Up"),
-            (Pad::Down, "Down"),
-            (Pad::Left, "Left"),
-            (Pad::Right, "Right"),
-            (Pad::A, "A"),
-            (Pad::B, "B"),
-            (Pad::X, "C"),
-            (Pad::Y, "D"),
-            (Pad::Select, "Menu"),
-            (Pad::Start, "Pause"),
-            (Pad::L, "Sound"),
-            (Pad::R, "Power"),
-        ],
-        defaults: Defaults::TwelveButtons,
-    }),
     ..FamilyDecl::BASE
 };
 ```
+
+`ContentDecl::BASE` is one cartridge with the bare key, so the file does not
+name it. Its second slot, `cartridge.2`, is step 7 of ADR-0066 and adds
+`content: ContentDecl { slots: &[…], ..ContentDecl::BASE }`. The buttons stay
+where they are today (§2.3).
 
 ### 7.2 Odyssey² / Videopac
 
@@ -592,98 +964,58 @@ pub const FAMILY: FamilyDecl = FamilyDecl {
     // A dump is program code from its first byte: there is no mark.
     claims: Claims { extensions: &["o2"], ..Claims::BASE },
     firmware: &[
-        FirmwareRow {
+        FirmwareSlot {
             key: "odyssey2-firmware",
             label: "Odyssey² / Videopac G7000 firmware",
             note: "Required 1,024-byte processor ROM of the Odyssey², the Videopac G7000 and the Brazilian Odyssey.",
-            revision: "Odyssey² / G7000",
-            len: 1024,
-            sha1: "b2e1955d957a475de2411770452eff4ea19f4cee",
+            images: &[FirmwareImage {
+                revision: "Odyssey² / G7000",
+                len: 1024,
+                sha1: "b2e1955d957a475de2411770452eff4ea19f4cee",
+            }],
         },
-        FirmwareRow {
+        FirmwareSlot {
             key: "odyssey2-c52-firmware",
             label: "Videopac C52 firmware",
             note: "Required 1,024-byte processor ROM of the Philips C52.",
-            revision: "C52",
-            len: 1024,
-            sha1: "a6120aed50831c9c0d95dbdf707820f601d9452e",
+            images: &[FirmwareImage {
+                revision: "C52",
+                len: 1024,
+                sha1: "a6120aed50831c9c0d95dbdf707820f601d9452e",
+            }],
         },
-        FirmwareRow {
+        FirmwareSlot {
             key: "odyssey2-characters",
             label: "Odyssey² / Videopac character ROM",
             note: "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
-            revision: "8244 / 8245",
-            len: 512,
-            sha1: "415382715455b47b69401b3d60bd8f0036dd7fef",
+            images: &[FirmwareImage {
+                revision: "8244 / 8245",
+                len: 512,
+                sha1: "415382715455b47b69401b3d60bd8f0036dd7fef",
+            }],
         },
     ],
-    controls: Controls::Own(&OwnControls {
-        ports: &["Port 1", "Port 2"],
-        rows: &[
-            (Pad::Up, "Up"),
-            (Pad::Down, "Down"),
-            (Pad::Left, "Left"),
-            (Pad::Right, "Right"),
-            (Pad::B, "Fire"),
-        ],
-        defaults: Defaults::PerRow(&[
-            &[0x52, 0x51, 0x50, 0x4f, 0x04],
-            &[0x0c, 0x0e, 0x0d, 0x0f, 0x11],
-        ]),
-    }),
-    keyboard: Some(&KEYBOARD),
     ..FamilyDecl::BASE
-};
-
-/// A code is `row × 8 + column` of the matrix; 48 is RESET. Y and YES are one
-/// contact, and so are N and NO.
-const KEYBOARD: Keyboard = Keyboard {
-    size: KeySize::Wide,
-    rows: &[
-        &[("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5),
-          ("6", 6), ("7", 7), ("8", 8), ("9", 9), ("0", 0)],
-        &[("+", 16), ("-", 40), ("×", 41), ("÷", 42), ("=", 43),
-          ("YES", 44), ("NO", 45), ("CLEAR", 46), ("ENTER", 47), ("RESET", 48)],
-        &[("Q", 24), ("W", 17), ("E", 18), ("R", 19), ("T", 20),
-          ("Y", 44), ("U", 21), ("I", 22), ("O", 23), ("P", 15)],
-        &[("A", 32), ("S", 25), ("D", 26), ("F", 27), ("G", 28),
-          ("H", 29), ("J", 30), ("K", 31), ("L", 14), ("?", 13)],
-        &[("Z", 33), ("X", 34), ("C", 35), ("V", 36), ("B", 37),
-          ("N", 45), ("M", 38), (".", 39), ("SPACE", 12)],
-    ],
-    keys: &[
-        (0, "0", 0x27), (1, "1", 0x1e), (2, "2", 0x1f), (3, "3", 0x20),
-        (4, "4", 0x21), (5, "5", 0x22), (6, "6", 0x23), (7, "7", 0x24),
-        (8, "8", 0x25), (9, "9", 0x26), (12, "SPACE", 0x2c), (13, "?", 0x38),
-        (14, "L", 0x0f), (15, "P", 0x13), (16, "+", 0x57), (17, "W", 0x1a),
-        (18, "E", 0x08), (19, "R", 0x15), (20, "T", 0x17), (21, "U", 0x18),
-        (22, "I", 0x0c), (23, "O", 0x12), (24, "Q", 0x14), (25, "S", 0x16),
-        (26, "D", 0x07), (27, "F", 0x09), (28, "G", 0x0a), (29, "H", 0x0b),
-        (30, "J", 0x0d), (31, "K", 0x0e), (32, "A", 0x04), (33, "Z", 0x1d),
-        (34, "X", 0x1b), (35, "C", 0x06), (36, "V", 0x19), (37, "B", 0x05),
-        (38, "M", 0x10), (39, ".", 0x37), (40, "-", 0x2d), (41, "×", 0x55),
-        (42, "÷", 0x54), (43, "=", 0x2e), (44, "Y / YES", 0x1c), (45, "N / NO", 0x11),
-        (46, "CLEAR", 0x2a), (47, "ENTER", 0x28), (48, "RESET", 0x4c),
-    ],
 };
 ```
 
-Which keys reach the console while the keyboard is not captured is behaviour. It
-stays in the family's `FamilyInput`.
+Its joysticks and its keyboard keep their code of today until ADR-0065 or #3341
+moves them.
 
 ## 8. Costs
 
 | Cost | Size | Answer |
 | --- | --- | --- |
-| Rebuilds | An edit to any declaration rebuilds `top-cart` and the 41 workspace packages above it (counted with `cargo metadata`). Today an edit to a BIOS note rebuilds only `top-app` | A family's entry already edits `identify.rs`, with the same reach. Later edits to texts are rare |
+| Rebuilds | An edit to any declaration rebuilds `top-cart` and the 41 workspace packages above it (counted with `cargo metadata`). Today an edit to a BIOS note rebuilds only `top-app` | A family's entry already edits `identify.rs`, with the same reach. Later edits to texts are rare. Moving identification out of `top-cart` would shorten it, and is not part of this |
 | First build | One small crate and two more build scripts. **UNVERIFIED** | Measure in step 2 |
 | Binary size | 34 constant rows and one table per trait. Expected to be a few tens of KiB at most. **UNVERIFIED** | Measure in steps 2 and 7 |
-| Formatting | `cargo fmt` does not follow `mod` lines written by a build script; `family.rs` in `top-host-api` keeps its `mod` lines by hand for that reason | `tools/arch_lint.py` runs `rustfmt --check` on the three directories |
+| Formatting | `cargo fmt` does not follow `mod` lines written by a build script; `family.rs` in `top-host-api` keeps its `mod` lines by hand for that reason | `tools/arch_lint.py` runs `rustfmt --check` on the collected directories |
 | Editor support | Go-to-definition on a generated enum opens a generated file. **UNVERIFIED** in the editors used here | The module header says where the files are |
-| Absolute paths | The generated `mod` lines carry the checkout's path. The effect on shared build caches is **UNVERIFIED** | Measure in step 2; the fallback is one hand-written `mod` line per layer |
+| Absolute paths | The generated `mod` lines carry the checkout's path. The effect on shared build caches is **UNVERIFIED** | Step 2 measures it with a pass or fail rule (§6.1) |
 | Reading | `match family` shows every answer on one screen; a table does not | Snapshot files show one family at a time, which a `match` does not |
 | Lost compiler errors | A new family no longer stops the build at every `match` | Each default is the safe answer: no cheats, no achievements, refused by hosts that do not run it. An empty required field does not compile |
-| A hash in two places | Firmware hashes are also in the machine crate, which the declaration cannot name | One test in `top-content` compares them |
+| A hash in two places | Firmware hashes are also in the machine crate, which the declaration cannot name | One test in `top-content` compares them (§6.1) |
+| The sweep links `top-runtime` | More to build for that tool. **UNVERIFIED** | It is a tool, and it ends a list of refused families |
 
 **Debugger:** nothing changes. `with_families!` lists chips as well as families,
 and its rows name Rust types. It keeps its hand-written table and stays outside
@@ -710,36 +1042,53 @@ while a game runs, and no layout or tag changes.
 | Trait objects for the data too | Constant tables can be read in `const` code and by tests that loop over all families |
 | Converting all 26 families at once | A large change with no user benefit, in the files that everyone edits |
 | Moving the older resolvers into claims | Their order encodes evidence that took bug reports to find (§5.3) |
+| Controls in the declaration too | ADR-0065 declares them. Two sources would disagree, and a table made now would be migrated again |
+| Building sessions in `top-app` | Every other host would keep a list of families it cannot run |
+| A field per family for what a disc probe learned | It would bring back a shared struct that every disc family edits |
 | Only fixing the array lengths | It ends the silent merge, not the turn. It is step 1 |
 
 ## 10. Acceptance
 
-1. The snapshots of step 1 are unedited after step 8.
+1. The snapshots of step 1 are unedited after step 9.
 2. A test family, added only as files in a temporary copy of the tree, appears
-   in the sidebar, the settings, the picker and the BIOS page.
+   in the sidebar, the settings, the picker and the BIOS page, and its device,
+   declared once by its session, has a mapping page.
 3. Two branches that each add a family merge without a conflict in code, in
    either order, and the result compiles.
-4. No array of families, systems, slots, layouts or profiles has a written
-   length.
-5. CONTRIBUTING describes the three code files of §7, and the turn rule ends.
+4. No array of families, systems, slots, layouts, profiles or disc families has
+   a written length.
+5. No file outside a session module names a button of a declared family.
+6. `top-run` and the sweep start every declared family, or name the firmware
+   slot it lacks.
+7. CONTRIBUTING describes the files of §7, and the turn rule ends as in §6.2.
 
-## 11. Open questions for the guardian
+Numbers 2 and 3 need a whole build of the desktop. They run **once**, at step 7,
+on a turn for measurements that the architecture guardian places, and not in the
+worktree of the step.
 
-| | Question | Recommendation |
+## 11. Questions and answers
+
+The architecture guardian answered on 2026-12-24.
+
+| | Question | Answer |
 | --- | --- | --- |
-| Q1 | May a library crate hold data about systems (§2.2)? | Yes, `top-families` only, by name in CONTRIBUTING. The alternative makes `top-ui` depend on `top-cart` |
-| Q2 | Generated `mod` lines and a `rustfmt` check in the lint, or one hand-written `mod` line per layer? | Generated. Hand-written lines bring back three places that conflict |
-| Q3 | Two enums from two directories, or give the eight disc systems a `Family`? | Two directories. A new `Family` variant changes what `game.family` says for Mega CD and 3DO, which is behaviour |
-| Q4 | Should Game.com's extension yield to another system's mark, as Odyssey²'s does? | Yes, but in its own pull request after step 6. `Name::Holds` exists only to keep today's answer |
-| Q5 | Do families wait for steps 1 to 8? | No. One family at a time continues, and each rebases as §6.1 says. Steps 1 to 3 go first because they shorten every later entry |
-| Q6 | Who delivers the disc list for step 9? | The first disc family to reach the desktop writes its list in its pull request, as Game.com did |
-| Q7 | Does the README line stay? | Yes. It is one obvious line of prose for readers, and a wrong merge there breaks nothing |
+| Q1 | May a library crate hold data about systems? | Yes, `top-families` only, by name in CONTRIBUTING, with the limits of §2.2 |
+| Q2 | Generated `mod` lines, or one hand-written line per layer? | Generated, if step 2 passes its rule. Otherwise the hand-written line, in the same pull request |
+| Q3 | Two directories, or a `Family` for the eight listed systems? | Two directories. `listed/` is frozen |
+| Q4 | Should Game.com's extension yield to another system's mark, as Odyssey²'s does? | Yes, in its own pull request after step 6. `Name::Holds` exists only to keep today's answer |
+| Q5 | Do families wait for these steps? | No. One family at a time continues, and each rebases as §6.1 says |
+| Q6 | Who delivers the disc list? | This ADR, from PC-FX (§6.3) |
+| Q7 | Does the README line stay? | Yes |
 
 ## Appendix: every registration place
 
 Numbers are the lines given in the two pull requests, not lines on main. Classes
-are those of §1.1. "Step" is the step of §6.1 that removes the place; "—" means
-that it stays.
+are those of §1.1. "Step" is the step of §6.1 after which a **new** family does
+not write the place. "K" is #3341 (§2.7), "S" is #3287, and "—" means that the
+place stays. For the controls (step 5) and the keyboard (K) the two families
+themselves keep their rows (§2.3).
+
+### Cartridge families: Game.com and Odyssey²
 
 **`crates/top-cart/src/identify.rs`**
 
@@ -775,8 +1124,8 @@ that it stays.
 | `Slot` variants | 365 | 373 | a | 4 | `Slot::Own(Family, u8)` |
 | `Slot::ALL` length | 382 | — | e | 1 | a slice |
 | `Slot::ALL` rows | 405 | 416 | e | 4 | legacy rows, then `firmware` of every declaration |
-| `Slot::key` | 435 | 449 | a | 4 | `FirmwareRow::key` |
-| `Slot::size` | 459 | 476 | a | 4 | `FirmwareRow::len` |
+| `Slot::key` | 435 | 449 | a | 4 | `FirmwareSlot::key` |
+| `Slot::size` | 459 | 476 | a | 4 | the lengths of `images` |
 | `Slot::is_odyssey2` | — | 493 | e | 4 | deleted; its three readers use "hash only" |
 | `Dump::identify` | 938 | 965 | b | 4 | one lookup by length and hash |
 | `validate_slot`: accepted by hash only | 966 | 986 | b | 4 | always true for a declared row |
@@ -788,14 +1137,14 @@ that it stays.
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
 | import or module line | 18 | 21 | e | 5 | deleted |
-| field, every game | 226 | 218 | a | 5 | a row of one map, under `<key>_bindings` |
-| field, one game | 282 | — | a | 5 | a row of one map, under `game_<key>_bindings` |
-| default, every game | 340 | 340 | a | 5 | `Layout::defaults` |
-| default, one game | 365 | — | a | 5 | empty map |
-| `bindings` | 398 | 400 | e | 5 | map lookup |
-| `bindings_mut` | 422 | 425 | e | 5 | map lookup |
-| `game_bindings` | 447 | 451 | e | 5 | map lookup |
-| `game_bindings_mut` | 471 | 476 | e | 5 | map lookup |
+| field, every game | 226 | 218 | a | 5 | none: a declared device has no table |
+| field, one game | 282 | — | a | 5 | none |
+| default, every game | 340 | 340 | a | 5 | `Hint` (ADR-0065) |
+| default, one game | 365 | — | a | 5 | none |
+| `bindings` | 398 | 400 | e | 5 | none |
+| `bindings_mut` | 422 | 425 | e | 5 | none |
+| `game_bindings` | 447 | 451 | e | 5 | none |
+| `game_bindings_mut` | 471 | 476 | e | 5 | none |
 
 **`crates/top-runtime/src/content.rs`**
 
@@ -810,29 +1159,29 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| module lines | — | 13 | e | 8 | collected from the directory |
-| `Layout` | 137 | 143 | a | 5 | `Layout::Own(Family)` |
+| module lines | — | 13 | e | K | collected from the directory |
+| `Layout` | 137 | 143 | a | 5 | `Layout::Declared` |
 | `Layout::ALL` length | 142 | — | e | 1 | a slice |
-| `Layout::ALL` row | 161 | 167 | e | 5 | legacy rows, then families with `Controls::Own` |
-| `Layout::ports` | 173 | — | a | 5 | the length of `OwnControls::ports` |
-| `Layout::config_keys` | 199 | 206 | a | 5 | made from `key` |
-| `Layout::defaults` | 252 | 244 | a | 5 | `OwnControls::defaults` |
-| default controls, function | 532 | 475 | a | 5 | `OwnControls::defaults` |
-| `Input`: the family's state | — | 1202 | c | 8 | `Box<dyn FamilyInput>` |
-| `Input::for_layout` | — | 1249 | c | 8 | `RuntimeHooks::input` |
-| `Input::reads_matrix` | — | 1260 | c | 8 | `FamilyInput::reads_keyboard` |
-| `Input::loaded` | — | 1349 | c | 8 | `FamilyInput::release` |
-| `Input::latch` | — | 1434 | c | 8 | `FamilyInput::latch` |
+| `Layout::ALL` row | 161 | 167 | e | 5 | none |
+| `Layout::ports` | 173 | — | a | 5 | `PortSet` |
+| `Layout::config_keys` | 199 | 206 | a | 5 | none |
+| `Hint` (ADR-0065) | 252 | 244 | a | 5 | `Hint` (ADR-0065) |
+| default controls, function | 532 | 475 | a | 5 | `Hint` (ADR-0065) |
+| `Input`: the family's state | — | 1202 | c | K | state of the common key panel |
+| `Input::for_layout` | — | 1249 | c | K | the same |
+| `Input::reads_matrix` | — | 1260 | c | K | `PortSet::keys` answers |
+| `Input::loaded` | — | 1349 | c | K | the common key panel |
+| `Input::latch` | — | 1434 | c | K | the common key event |
 
 **`crates/top-runtime/src/input/profiles.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `Profile` | — | 51 | a | 8 | `Profile::Own(Family)` |
-| `Profile::ALL` | — | 90 | e | 8 | legacy rows, then families with a keyboard |
-| `Profile::name` | — | 130 | a | 8 | made from the label |
-| `Profile::key` | — | 171 | a | 8 | made from `key` |
-| `Profile::actions` | — | 263 | a | 8 | `Keyboard::keys` |
+| `Profile` | — | 51 | a | K | none |
+| `Profile::ALL` | — | 90 | e | K | none |
+| `Profile::name` | — | 130 | a | K | none |
+| `Profile::key` | — | 171 | a | K | made from `key` |
+| `Profile::actions` | — | 263 | a | K | `DeviceKeys::keys` |
 
 **`crates/top-runtime/src/launch/mod.rs`**
 
@@ -851,25 +1200,25 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| command dispatch | — | 1253 | c | 8 | one arm, `Command::FamilyKeys` |
+| command dispatch | — | 1253 | c | K | one arm for the common command |
 
 **`crates/top-runtime/src/lib.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `Command` | — | 180 | c | 8 | `Command::FamilyKeys(u64)` |
+| `Command` | — | 180 | c | K | one common command |
 
 **`crates/top-runtime/src/bench/stage.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `seat_command` | — | 1410 | c | 8 | one arm, `Command::FamilyKeys` |
+| `seat_command` | — | 1410 | c | K | one arm for the common command |
 
 **`crates/top-runtime/src/movie/deck.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `door`: which commands a movie records | — | 238 | d | 8 | stays exhaustive over `Command`; one arm for all families |
+| `door`: which commands a movie records | — | 238 | d | K | stays exhaustive over `Command` |
 
 **`crates/top-session/src/gamecom/mod.rs`**
 
@@ -910,15 +1259,15 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `KeypadKind` | — | 49 | a | 8 | `KeypadKind::Own(Family)` |
-| rows | — | 129 | a | 8 | `Keyboard::rows` |
-| columns | — | 136 | a | 8 | `Keyboard::rows` |
-| key size | — | 143 | b | 8 | `Keyboard::size` |
-| place | — | 152 | b | 8 | `Keyboard::size` |
-| title | — | 159 | a | 8 | a string id made from `key` |
-| marks | — | 171 | a | 8 | `Keyboard::rows` |
-| window id | — | 344 | a | 8 | made from `key` |
-| test | — | 606 | c | 8 | every key of every declared keyboard is offered once |
+| `KeypadKind` | — | 49 | a | K | one panel for every `DeviceKeys` |
+| rows | — | 129 | a | K | `DeviceKeys::rows` |
+| columns | — | 136 | a | K | `DeviceKeys::rows` |
+| key size | — | 143 | b | K | `DeviceKeys::size` |
+| place | — | 152 | b | K | `DeviceKeys::size` |
+| title | — | 159 | a | K | a string id made from `key` |
+| marks | — | 171 | a | K | `DeviceKeys::rows` |
+| window id | — | 344 | a | K | made from `key` |
+| test | — | 606 | c | K | every key of every declared keyboard is offered once |
 
 **`crates/top-libretro/src/ffi.rs`**
 
@@ -931,16 +1280,16 @@ that it stays.
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
 | `bios_row_belongs_to` | 999 | 1000 | e | 4 | the slot knows its family |
-| `slot_label` | 1080 | 1083 | a | 4 | `FirmwareRow::{label, note}` |
+| `slot_label` | 1080 | 1083 | a | 4 | `FirmwareSlot::{label, note}` |
 
 **`apps/top-app/src/desktop/a5200.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `ODYSSEY2_OVERLAY_KEY` | — | 59 | a | 8 | made from `key` |
-| `overlay_key` | — | 65 | a | 8 | made from `key` |
-| `keys_command` | — | 76 | c | 8 | `Command::FamilyKeys` |
-| `keypad` | — | 103 | b | 8 | `keyboard` is declared |
+| `ODYSSEY2_OVERLAY_KEY` | — | 59 | a | K | made from `key` |
+| `overlay_key` | — | 65 | a | K | made from `key` |
+| `keys_command` | — | 76 | c | K | the common command |
+| `keypad` | — | 103 | b | K | the device has keys |
 
 **`apps/top-app/src/desktop/cheats.rs`**
 
@@ -958,8 +1307,8 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `input_layout` | 293 | 292 | b | 5 | `FamilyDecl::controls` |
-| `sc_capture` | — | 334 | b | 8 | `keyboard` is declared |
+| `input_layout` | 293 | 292 | b | 5 | the default, `Layout::Declared` |
+| `sc_capture` | — | 334 | b | K | the device has keys |
 
 **`apps/top-app/src/desktop/game_runtime.rs`**
 
@@ -971,16 +1320,16 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `ports` | — | 36 | b | 8 | one arm, `Profile::Own` |
-| `group` | — | 164 | a | 8 | the label |
-| `compatible_profiles` | 251 | 241 | b | 8 | the family's own profile, when declared |
-| `capture_device` | — | 514 | b | 8 | the reserved-key rule of every declared keyboard |
+| `ports` | — | 36 | b | K | none |
+| `group` | — | 164 | a | K | the label |
+| `compatible_profiles` | 251 | 241 | b | K | none |
+| `capture_device` | — | 514 | b | K | the reserved-key rule of every declared keyboard |
 
 **`apps/top-app/src/desktop/layout.rs`**
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| the keyboard-capture title | — | 127 | b | 8 | `keyboard` is declared |
+| the keyboard-capture title | — | 127 | b | K | the device has keys |
 
 **`apps/top-app/src/desktop/library_data/hashes.rs`**
 
@@ -993,7 +1342,7 @@ that it stays.
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
 | `save_files` | 222 | 223 | a | 7 | made from `key` |
-| `read_board` | — | 252 | c | 7 | `FamilyEntry::cartridge_status` |
+| `read_board` | — | 252 | c | 7 | `FamilyDesktop::medium_line` |
 
 **`apps/top-app/src/desktop/library_view_tests.rs`**
 
@@ -1015,7 +1364,7 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| cartridge page | — | 735 | c | 7 | `FamilyEntry::cartridge_status` |
+| cartridge page | — | 735 | c | 7 | `FamilyDesktop::medium_line` |
 | which game a changed setting reaches | — | 979 | a | 7 | the prefix `key` |
 
 **`apps/top-app/src/headless.rs`**
@@ -1033,7 +1382,7 @@ that it stays.
 | `Launch` | 430 | 432 | e | 7 | `Launch::Family(Box<dyn FamilyStart>)` |
 | `sms_settings` | 797 | 800 | e | 3 | catch-all: not a Sega 8-bit family |
 | stage a file | 1862 | 1871 | c | 7 | one lookup in the entry table |
-| `diagnostic_media` | 2515 | 2529 | c | 7 | `FamilyStart::diagnostic` |
+| `diagnostic_media` | 2515 | 2529 | c | 7 | `FamilyStart::facts` |
 | `achievement_media`: none | 2882 | 2893 | b | 3 | a default of `None` |
 | `md`: none | 3144 | 3156 | e | 3 | a default of `None` |
 | `enhanced_psg`: none | 3178 | 3191 | e | 3 | a default of `false` |
@@ -1043,10 +1392,10 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| button names | 1282 | — | a | 5 | `OwnControls::rows` |
-| `binding_section` | 1401 | 1411 | a | 5 | `OwnControls::rows` |
-| `port_title` | 1483 | 1473 | a | 5 | `OwnControls::ports` |
-| layouts without a choice of device | 1659 | 1672 | b | 5 | the default for `Layout::Own` |
+| button names | 1282 | — | a | 5 | `ControlSpec` |
+| `binding_section` | 1401 | 1411 | a | 5 | `ControlSpec` |
+| `port_title` | 1483 | 1473 | a | 5 | `PortSet` |
+| layouts without a choice of device | 1659 | 1672 | b | 5 | `PortSet::devices` |
 
 **`apps/top-app/src/library/cache.rs`**
 
@@ -1058,9 +1407,9 @@ that it stays.
 
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
-| `ProblemKind` | 44 | 46 | c | 7 | `Family(Box<dyn FamilyProblem>)` |
+| `ProblemKind` | 44 | 46 | c | 7 | `Family(Family, StartError)` |
 | texts | 245 | 248 | c | 7 | one arm each |
-| firmware text | 409 | 446 | c | 7 | `FamilyProblem::text`; a new family may use a shared text |
+| firmware text | 409 | 446 | c | 7 | `FamilyDesktop::problem`; `None` uses a shared text |
 | constructors | 790 | 840 | c | 7 | one constructor |
 | test list | 1906 | — | e | 7 | loops over the declared families |
 
@@ -1073,7 +1422,7 @@ that it stays.
 | settings page: struct field | 321 | 324 | c | 7 | one map, `System` to page |
 | settings page: local | 408 | 412 | c | 7 | the same map |
 | settings page: struct expression | 476 | — | c | 7 | the same map |
-| settings page: function | 585 | 603 | c | 7 | `FamilyEntry::options` |
+| settings page: function | 585 | 603 | c | 7 | `FamilyRuntime::options`, `FamilyDesktop::arrange` |
 | settings page: `resolve` | 917 | 935 | c | 7 | the same map |
 | test list | 1138 | 1159 | e | 7 | loops over the declared families |
 
@@ -1105,3 +1454,393 @@ that it stays.
 | Place | Game.com | Odyssey² | Class | Step | Afterwards |
 | --- | ---: | ---: | --- | --- | --- |
 | index row | 23 | — | e | 7 | deleted: the folder is the index |
+
+### Disc family: PC-FX
+
+Numbers are lines on main at `7e13a433f`. A row covers the lines that stand
+together with it.
+
+**`crates/top-content/src/disc/family.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| module line and exports | 241 | e | 9 | collected from the directory |
+| `DiscFamily` | 254 | e | 9 | `DiscFamily::Own(Family)` |
+| `DiscFamily::ALL` row | 264 | e | 9 | the six rows, then families with `disc` |
+| `DiscFamily::label` | 280 | a | 9 | `FamilyDecl::label` |
+| `DiscEvidence`: the family's field | 506 | c | 9 | none: the family reads its record again when it starts |
+| `no_data`: the field | 632 | c | 9 | none |
+| `identify_tracks`: probe call | 683 | b | 9 | one loop over marks and probes |
+| `identify_tracks`: candidate bit | 690 | e | 9 | the same loop |
+
+**`crates/top-content/src/disc/mod.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| exports | 144 | e | 9 | none |
+
+**`crates/top-content/src/lib.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| module line of the program reader | 49 | c | — | the family's own file already |
+| exports | 69 | e | 9 | none |
+
+**`crates/top-content/src/firmware.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| module line of the firmware list | 328 | e | 4 | `FamilyDecl::firmware` |
+
+**`crates/top-runtime/src/config.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| field, every game | 244 | a | 5 | none: a declared device has no table |
+| field, one game | 300 | a | 5 | none |
+| default, every game | 352 | a | 5 | `Hint` (ADR-0065) |
+| default, one game | 378 | a | 5 | none |
+| `bindings` | 412 | e | 5 | none |
+| `bindings_mut` | 437 | e | 5 | none |
+| `game_bindings` | 463 | e | 5 | none |
+| `game_bindings_mut` | 488 | e | 5 | none |
+
+**`crates/top-runtime/src/input.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `Layout` | 133 | a | 5 | `Layout::Declared` |
+| `Layout::ALL` row | 163 | e | 5 | none |
+| `Layout::config_keys` | 202 | a | 5 | none |
+| `Layout::defaults` | 220 | a | 5 | `Hint` (ADR-0065) |
+| `latch`: switches above the pad buttons | 1466 | b | 5 | action bits 16 and up |
+| `latch`: the mouse | 1724 | c | 5 | `ControlKind::Relative` |
+
+**`crates/top-runtime/src/input/profiles.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `Profile` | 44 | a | 5 | none: a declared device has no profile |
+| `Profile::ALL` | 86 | e | 5 | none |
+| `Profile::name` | 126 | a | 5 | none |
+| `Profile::key` | 167 | a | 5 | none |
+| `Profile::attached` | 215 | b | 5 | none |
+| `Profile::actions` | 288 | a | 5 | `ControlSpec` |
+
+**`crates/top-runtime/src/lib.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| module line | 45 | e | 7 | collected from the directory |
+| exports | 77 | e | 7 | none |
+| `Command`: count activity for a panel | 138 | c | — | family debugger, outside this ADR |
+| `Command`: export the memory card | 197 | c | S | #3287 |
+
+**`crates/top-runtime/src/session.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `runtime_rewind!` row | 115 | c | 7 | moves to the family's runtime file |
+| `RuntimeSession`: three storage methods | 601 | c | S | #3287 |
+| `RuntimeSession`: export the memory card | 679 | c | S | #3287 |
+
+**`crates/top-runtime/src/driver.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `AuxiliarySave` | 62 | c | S | #3287 |
+| `SavePath` | 71 | c | S | #3287 |
+| `start` | 86 | c | S | #3287 |
+| `open_save` | 169 | c | S | #3287 |
+| `open_session_with` | 275 | c | S | #3287 |
+| `open_auxiliary` and `open_pcfx_backup` | 394 | c | S | #3287 |
+| `command`: count activity | 1206 | c | — | family debugger, outside this ADR |
+| `command`: export the memory card | 1264 | c | S | #3287 |
+| `offer` | 2747 | c | S | #3287 |
+| `acknowledge` | 2805 | c | S | #3287 |
+
+**`crates/top-runtime/src/io_worker.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `SaveSource` | 26 | c | S | #3287 |
+| two start functions | 59 | c | S | #3287 |
+
+**`crates/top-runtime/src/io_worker/ngcd_card.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `ProfileCard`: field and open | 66 | c | S | #3287 |
+| `open_store` | 96 | c | S | #3287 |
+| length error | 157 | c | S | #3287 |
+| `replace_locked` | 216 | c | S | #3287 |
+| conflict text | 291 | c | S | #3287 |
+
+**`crates/top-runtime/src/movie/deck.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `door`: which commands a movie records | 221 | d | — | stays exhaustive over `Command` |
+
+**`crates/top-runtime/src/performance.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| stages of the family | 26 | a | 3 | the five common stages |
+| length of a field | 40 | a | 3 | the session's frame rate |
+
+**`crates/top-ui/src/game_list.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `ConsoleBoot` | 226 | e | 9 | `ConsoleBoot::Own(Family)` |
+| `ConsoleBoot::ALL` | 236 | e | 9 | the five rows, then families with `empty` |
+| `message_id` | 247 | a | 9 | made from `key` |
+
+**`crates/top-ui/src/game_list/cover.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `BoxAspect::of` | 86 | a | 3 | `SystemDecl::cover` |
+| `system_of` | 134 | a | 3 | `short`, `label` and `aliases` |
+
+**`crates/top-ui/src/game_list/sidebar/content.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `report_system` | 1146 | a | 3 | `mark`, or `report` when it differs |
+
+**`crates/top-ui/src/game_list/systems.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `System` | 50 | e | 2 | generated from the file names |
+| `ROWS` row | 98 | e | 2 | generated, sorted by label |
+| `System::info` | 135 | a | 2 | `SystemDecl` |
+| `CATALOG` row | 353 | e | 2 | the rows with `settings: true` |
+
+**`crates/top-ui/src/shell.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `debugger_available` | 205 | b | 9 | no debugger, unless the family has one |
+| `events_available` | 236 | b | 9 | the same |
+| `ShellCommand`: export the memory card | 377 | c | S | #3287 |
+| `ShellCommand`: start the console | 380 | e | 9 | `StartConsole(ConsoleBoot)` |
+| disc menu | 2441 | b | 9 | one arm |
+| memory-card menu | 2487 | c | S | #3287 |
+| `console_command` | 3480 | e | 9 | none |
+
+**`crates/top-ui/src/shell/status.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `DiscKind` | 203 | e | 9 | `DiscKind::Own(Family)` |
+| `supports_rewind` | 220 | b | 9 | one arm, true |
+| `debugger_notice` | 231 | b | 9 | one arm, none |
+
+**`tools/top-run/src/ngcd.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| refused disc families | 201 | e | 3 | a catch-all arm that refuses by name |
+
+**`apps/top-app/src/bios.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `pcfx_board`: slot by key | 24 | a | 4 | `FirmwareSlot::key` |
+| `Picker` | 549 | e | 4 | `Slot::Own` |
+| `edit` | 664 | e | 4 | the same |
+| `show_picker` | 705 | e | 4 | the same |
+| `choose` | 737 | b | 4 | one check by length and hash |
+| `store` | 803 | e | 4 | search by key |
+| `bios_row_belongs_to` | 984 | e | 4 | the slot knows its family |
+| `snapshot`: rows | 1150 | e | 4 | one loop over the slots |
+
+**`apps/top-app/src/desktop.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `is_pcfx` | 781 | e | 7 | the family of the running game |
+| `input_layout` | 805 | b | 5 | the default, `Layout::Declared` |
+| `poll_choices`: file for the card | 1505 | c | S | #3287 |
+| `about`: rewind note | 1705 | b | 9 | one arm |
+| command: export the card | 1997 | c | S | #3287 |
+| command: start the console | 2001 | e | 9 | one arm |
+
+**`apps/top-app/src/desktop/bram.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `choose_bram`: file name | 41 | a | S | #3287 |
+| two functions of the card | 55 | c | S | #3287 |
+| `bram_choice` | 108 | c | S | #3287 |
+| `refuse_live_backup` | 129 | c | S | #3287 |
+
+**`apps/top-app/src/desktop/cheats.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `sync_cheats`: none | 421 | b | 3 | a default of `None` |
+
+**`apps/top-app/src/desktop/compare.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `system_name` | 361 | e | 3 | `Family::label` |
+| name of the storage | 403 | a | S | #3287 |
+| `shared_store` | 423 | b | S | #3287 |
+| `staged_store` | 435 | b | S | #3287 |
+
+**`apps/top-app/src/desktop/controls.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `relative_mouse` | 375 | b | 5 | a device with `ControlKind::Relative` |
+| `game_family`: excluded by key | 939 | e | 7 | the family of the running game |
+| `game_system` | 978 | e | 7 | the same |
+| `controls_page`: port options | 1154 | b | 5 | `PortSet::devices` |
+| `controls_page`: device without a pad page | 1251 | b | 5 | the page of ADR-0065 |
+| `reset_game_input` | 1876 | b | 5 | keys that start with `input.` |
+
+**`apps/top-app/src/desktop/game_runtime.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| ask for the activity counts | 293 | c | — | family debugger, outside this ADR |
+
+**`apps/top-app/src/desktop/game_switch.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| title of the game | 536 | c | 7 | `FamilyStart::facts` |
+| hash for cheats | 555 | b | 7 | the medium of ADR-0066 |
+| started without a disc | 595 | b | 7 | the media list is empty |
+| publish symbols | 711 | c | — | family debugger, outside this ADR |
+| `start_options`: layout | 746 | b | 5 | the default, `Layout::Declared` |
+| `staged_disc` | 1241 | c | 9 | one arm from `FamilyStart::facts` |
+
+**`apps/top-app/src/desktop/input_profiles.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `group` | 162 | a | 5 | none |
+| `compatible_profiles` | 239 | b | 5 | none |
+| `pad_layout` | 286 | b | 5 | none |
+| `standard_pad` | 302 | b | 5 | none |
+
+**`apps/top-app/src/desktop/layout.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| systems offered for an audio disc | 1541 | e | 9 | the list, then families with `audio` |
+
+**`apps/top-app/src/desktop/library_view.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `system_label` | 43 | e | 9 | one arm |
+| `catalogue_system` | 248 | e | 9 | one arm |
+
+**`apps/top-app/src/desktop/library_view_tests.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| test list, `System` to disc | 849 | e | 2 | loops over every system |
+
+**`apps/top-app/src/desktop/loading.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| start the console | 458 | c | 9 | one function for every declared family |
+
+**`apps/top-app/src/desktop/performance.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `performance::System` | 37 | e | 3 | `Own(Family)` |
+| `for_game` | 45 | e | 3 | `Own(family)` |
+| `includes` | 96 | b | 3 | the five common stages |
+| `view`: length of a field | 442 | b | 3 | the session's frame rate |
+| key of the history file | 636 | e | 3 | `FamilyDecl::key` |
+
+**`apps/top-app/src/desktop/settings_ui.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `refresh_cartridge_page`: none | 584 | b | 7 | the default |
+| `apply`: port choice of one game | 1130 | b | 5 | `PortSet::set_device` |
+| `running_system` | 1333 | e | 7 | the family of the running game |
+
+**`apps/top-app/src/headless.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `open`: which files are discs | 580 | e | 9 | the content kind of ADR-0066 |
+| headless launch | 823 | c | 7 | one function; the family gives the session |
+
+**`apps/top-app/src/launch.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| module lines | 60 | e | 7 | collected from the directory |
+| `is_single_rom`: a program file | 270 | b | 9 | `Claims::extensions` and a mark |
+| `Launch` | 421 | e | 7 | `Launch::Family(Box<dyn FamilyStart>)` |
+| `stage_game_traced`: a program file | 954 | c | 9 | `Claims::extensions` and a mark |
+| `stage_disc`: a playlist of the family | 1077 | b | 9 | the family of the first disc, when it is declared |
+| `stage_disc`: "open it again" text | 1141 | e | 9 | one text with the label |
+| `stage_disc`: not an explicit Mega CD | 1150 | e | 9 | any family but the older three |
+| `stage_selected_disc` | 1273 | c | 9 | one arm, `Own` |
+| `diagnostic_media` | 2496 | c | 7 | `FamilyStart::facts` |
+| titles and card of a start | 2595 | c | 7 | `FamilyStart::facts` |
+| two functions for symbols | 2603 | c | — | family debugger, outside this ADR |
+| `system_label` | 2679 | e | 7 | `Family::label` |
+| `achievement_media`: none | 2899 | b | 3 | a default of `None` |
+| `md`: none | 3146 | e | 3 | a default of `None` |
+| `enhanced_psg`: none | 3181 | e | 3 | a default of `false` |
+| start the runtime | 3254 | c | 7 | `FamilyStart::spawn` |
+
+**`apps/top-app/src/launch/settings_key.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| the key of a disc | 43 | c | 9 | `ContentDecl::own` (ADR-0066 K2) |
+
+**`apps/top-app/src/library.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `ListedDisc` | 104 | e | 9 | `ListedDisc::Own(Family)` |
+| `inspect_disc`: identified | 362 | e | 9 | one arm |
+| `inspect_disc`: a playlist of the family | 397 | b | 9 | the family of the first disc, when it is declared |
+| `classify`: a program file | 591 | c | 9 | `Claims::extensions` and a mark |
+| `disc_system` | 647 | e | 9 | `Family::system` |
+| button names | 1366 | a | 5 | `ControlSpec::label` |
+| `binding_section` | 1414 | a | 5 | `ControlSpec` |
+| `port_title`, two matches | 1474 | a | 5 | `PortSet` |
+| ports with a choice of device | 1657 | b | 5 | `PortSet::devices` |
+| test list | 3502 | c | 9 | the family's detection snapshot |
+
+**`apps/top-app/src/shading.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| `shader_key` | 84 | e | 2 | `"shader."` and the system key |
+| settings page: struct field | 305 | c | 7 | one map, `System` to page |
+| settings page: rows | 437 | c | 7 | `FamilyRuntime::options` |
+| settings page: struct expression | 471 | c | 7 | the same map |
+| settings page: `resolve` | 916 | c | 7 | the same map |
+| test list | 1165 | e | 7 | loops over the declared families |
+
+**`apps/top-app/src/launch/pcfx.rs`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| a cartridge family as a placeholder | 664 | b | 2 | the family has its own `Family` |
+
+**`README.md`**
+
+| Place | Line | Class | Step | Afterwards |
+| --- | ---: | --- | --- | --- |
+| systems table | 15 | a | — | stays a line in the README (§7) |
