@@ -94,7 +94,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-4240: continuity of the card connector pins, and the BK12 sheets.
+//! - U-4240: continuity of the card connector pins on a real board.
 //! - U-4241: sync pulse widths and shape.
 //! - U-4242: delay curve of the spot generator and nominal spot sizes.
 //! - U-4243: vertical lock and lines per field on each run.

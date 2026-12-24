@@ -285,7 +285,25 @@ freezes it (U-4240):
 | 38 | RESET contact of both players, to ground while held | `inferred` |
 | 40 | Foot of the ball's vertical divider (4.7 kΩ, R8) on BLAK; not connected on BK12 | `inferred` |
 | 1, 7, 43 | Not connected on BLAK (printed NC) | `official` |
-| 41 | Rifle supply wire W3 on BLAK | `official` |
+| 41 | Rifle supply wire W3 on BLAK; not connected on BK12 | `official` |
+| 29 | Vertical sync, at the ball generator's VERT IN side; no card uses it. Not connected on BK12 | `inferred` |
+| 32 | 1.2 kΩ (R1) into the ball's horizontal capacitor, past the SPEED control; no card uses it. Not connected on BK12 | `inferred` |
+
+**BK12** ([SM] 6500-11 to 6500-13, `inferred` from the drawing). The gate
+matrix, both flip-flops, the ENGLISH diodes, the RESET contacts and the
+crowbar are wired as on BLAK, so the table above holds for the pins the
+cards use. What differs:
+
+- supply 6.2 V; gate matrix pull-ups 2.7 kΩ instead of 4.7 kΩ;
+- pin 44 goes to a divider between supply and ground (R56 12 kΩ, R55
+  15 kΩ) and no longer to R14;
+- pin 24, the rifle supply, also turns on a transistor (Q3, through R59)
+  that adds 47 µF to the ball's vertical node: with a rifle card the ball
+  drifts more slowly;
+- the ball charges through 1 kΩ, the ENGLISH wiper through 10 kΩ;
+- wall width resistors 15 kΩ and 270 kΩ, position resistor 39 kΩ;
+- the network between the sync generators (R60, D9, D10, C22; U-4243);
+- the printed card 4 has the link 21-23.
 
 What these pins say about each card. The first three columns rest on
 labelled pins; the last two rest on `inferred` pins and are a working
