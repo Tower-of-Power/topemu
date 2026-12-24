@@ -3821,6 +3821,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-ima-adpcm"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-intv"
 version = "0.1.0"
 dependencies = [

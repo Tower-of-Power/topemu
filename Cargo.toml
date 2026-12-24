@@ -82,6 +82,7 @@ members = [
     "crates/top-m48t08",
     "crates/top-scc68070",
     "crates/top-xa-adpcm",
+    "crates/top-ima-adpcm",
     "crates/top-mcd212",
     "crates/top-lspc",
     "crates/top-k2ge",
