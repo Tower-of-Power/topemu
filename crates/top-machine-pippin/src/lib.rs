@@ -171,7 +171,8 @@
 //!
 //! # Known unknowns
 //!
-//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is assumed.
+//! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is that
+//!   of one console.
 //! - U-5015: clocks of a multiply. U-5020: clock tree.
 //! - U-5022: memory of the models other than the Atmark, which are refused.
 //! - U-5023: interrupt of the video controller; none is raised.
@@ -239,4 +240,4 @@ pub const MACHINE_TAG: [u8; 4] = *b"PIPN";
 /// First behaviour profile of the console (ADR-0058 §3).
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 /// Lower half of the processor version register (U-5001).
-pub const PROCESSOR_REVISION: u16 = 1;
+pub const PROCESSOR_REVISION: u16 = 0x0302;
