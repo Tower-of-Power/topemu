@@ -1,0 +1,63 @@
+family ngpc "Neo Geo Pocket Color" frame-cut=1
+picker ngpc "Neo Geo Pocket Color"
+mark ngpc 32768 0:204c4943454e53454420425920534e4b20434f52504f524154494f4e40002000 35:10
+detect game.ngc auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.ngc auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.ngc auto - | md | md Header
+detect game.ngc auto - | vectors | md Vectors
+detect game.ngc auto - | 32x | 32x Header
+detect game.ngc auto - | sms | sms Header
+detect game.ngc auto - | gg | gg Header
+detect game.ngc auto - | gb | gb Header
+detect game.ngc auto - | gbc | gbc Header
+detect game.ngc auto - | nes unif | nes Header
+detect game.ngc auto - | fds quick-disk | fds Header
+detect game.ngc auto - | lynx bll | lynx Header
+detect game.ngc auto - | a78 | a78 Header
+detect game.ngc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.ngc auto - | ngp | ngp Header
+detect game.ngc auto - | ngpc | ngpc Header
+detect game.ngc auto - | gamecom | gamecom Header
+detect game.ngc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.ngc auto ngpc | plain varied small vectors tmr gb gbc nes unif fds quick-disk cart-a52 cart-a8 gba jag jag-program zip | ngpc Declaration
+detect game.ngc auto ngpc | md 32x sms gg | ngpc Declaration conflict
+detect game.ngc auto ngpc | lynx bll | lynx Header conflict
+detect game.ngc auto ngpc | a78 | a78 Header conflict
+detect game.ngc auto ngpc | ngp | ngp Header
+detect game.ngc auto ngpc | ngpc | ngpc Header
+detect game.ngc auto ngpc | gamecom | gamecom Header conflict
+detect game.ngc ngpc - | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngpc jag jag-program gamecom zip | ngpc Explicit
+detect game.ngc ngpc - | md 32x sms gg a78 ngp | ngpc Explicit conflict
+detect game.ngc ngpc ngpc | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngpc jag jag-program gamecom zip | ngpc Explicit
+detect game.ngc ngpc ngpc | md 32x sms gg a78 ngp | ngpc Explicit conflict
+detect game.npc auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.npc auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.npc auto - | md | md Header
+detect game.npc auto - | vectors | md Vectors
+detect game.npc auto - | 32x | 32x Header
+detect game.npc auto - | sms | sms Header
+detect game.npc auto - | gg | gg Header
+detect game.npc auto - | gb | gb Header
+detect game.npc auto - | gbc | gbc Header
+detect game.npc auto - | nes unif | nes Header
+detect game.npc auto - | fds quick-disk | fds Header
+detect game.npc auto - | lynx bll | lynx Header
+detect game.npc auto - | a78 | a78 Header
+detect game.npc auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.npc auto - | ngp | ngp Header
+detect game.npc auto - | ngpc | ngpc Header
+detect game.npc auto - | gamecom | gamecom Header
+detect game.npc auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto ngpc | plain varied small vectors tmr gb gbc nes unif fds quick-disk gba jag jag-program zip | ngpc Declaration
+detect game.bin auto ngpc | md 32x sms gg | ngpc Declaration conflict
+detect game.bin auto ngpc | lynx bll | lynx Header conflict
+detect game.bin auto ngpc | a78 | a78 Header conflict
+detect game.bin auto ngpc | cart-a52 | refused Ambiguous { first: Atari5200, second: NeoGeoPocketColor }
+detect game.bin auto ngpc | cart-a8 | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocketColor }
+detect game.bin auto ngpc | ngp | ngp Header
+detect game.bin auto ngpc | ngpc | ngpc Header
+detect game.bin auto ngpc | gamecom | gamecom Header conflict
+detect game.bin ngpc - | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngpc jag jag-program gamecom zip | ngpc Explicit
+detect game.bin ngpc - | md 32x sms gg a78 ngp | ngpc Explicit conflict
+detect game.bin ngpc ngpc | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngpc jag jag-program gamecom zip | ngpc Explicit
+detect game.bin ngpc ngpc | md 32x sms gg a78 ngp | ngpc Explicit conflict

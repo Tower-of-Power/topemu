@@ -1,0 +1,6 @@
+system 3do.tdo "3DO" "3DO" 3DO d69f49 catalog
+page 3do.tdo shader.3do.tdo layout=Snes console=- controls=- enhanced-psg=false
+options 3do.tdo tdo.model=auto tdo.firmware=configured tdo.clock=1 tdo.guest_faults=off tdo.port1=pad tdo.port2=none tdo.interlace=single shader=off
+bios 3do.tdo tdo.system_rom tdo.kanji_rom
+bios-row tdo.kanji_rom "3DO Kanji ROM2"
+bios-row tdo.system_rom "3DO System ROM1"

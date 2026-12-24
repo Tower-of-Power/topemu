@@ -61,7 +61,8 @@ pub(super) fn shelves(library: &GameList, visible: usize) -> Vec<Shelf> {
             .collect(),
     );
     for system in System::ROWS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|system| *system != System::All)
     {
         add(
