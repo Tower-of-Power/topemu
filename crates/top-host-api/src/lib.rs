@@ -360,8 +360,9 @@ pub enum HostEventKind {
         down: KeySet,
     },
     /// The device at this path changes while the machine runs (ADR-0065 §7).
-    /// `device` is the id of its declaration, 0 for nothing. It takes out
-    /// anything, a card too, but puts in only what holds no data: that is
+    /// `device` is the id of its declaration in the port, 0 for nothing. With 0
+    /// it takes anything out, a card too. With another id it plugs in only what
+    /// holds no data: a medium with bytes of its own goes in with
     /// [`Self::Insert`].
     Attach {
         path: DevicePath,
@@ -369,16 +370,17 @@ pub enum HostEventKind {
     },
     /// A medium with bytes of its own goes in while the machine runs: a card or
     /// a floppy (ADR-0070 §2.4). The bytes are not here. The host gives them to
-    /// the session first, and one that does not have `image` answers
-    /// [`EventError::Refused`] and changes nothing.
+    /// the session first. An event that names an image the session was not given
+    /// is refused with [`EventError::Refused`], and nothing changes.
     Insert {
         path: DevicePath,
-        /// The id of its declaration, never 0.
+        /// The id of its declaration in the port.
         device: u32,
         /// Which medium it is: the tag of a unit, or the digest of a base.
         medium: [u8; 32],
         /// SHA-256 of the image that it holds now, all parts.
         image: [u8; 32],
+        /// The player's write-protect switch: the machine cannot write to it.
         protected: bool,
         /// Seconds that its clock part was away; 0 without one. The host works
         /// them out (ADR-0069) and a replay takes these.
