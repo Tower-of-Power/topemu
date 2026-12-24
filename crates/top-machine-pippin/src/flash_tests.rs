@@ -72,6 +72,21 @@ fn the_chip_is_on_the_top_lane_with_its_bits_reversed() {
 }
 
 #[test]
+fn a_write_beside_the_chip_does_not_reach_it() {
+    let mut machine = with_image(Program::new().word(LOOP), &image()).unwrap();
+    // Between the parts of a command, on each of the other lanes.
+    for (address, value) in [(0x5555, 0xAA), (0x2AAA, 0x55), (0x5555, 0x90)] {
+        write(&mut machine, address, value);
+        for lane in 1..4 {
+            let done = machine.board.write(BASE + lane, Size::Byte, 0);
+            assert_eq!((done, machine.board.refusal), (Ok(()), None));
+        }
+    }
+    let code = read(&mut machine, BASE, Size::Byte) as u8;
+    assert_eq!(code, MAKER.reverse_bits());
+}
+
+#[test]
 fn a_new_console_has_an_erased_storage() {
     let machine = Program::new().machine();
     let array = machine.board().flash().chip().array().bytes();

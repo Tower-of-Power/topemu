@@ -396,6 +396,7 @@ impl Flash {
                 state.identify = true;
                 return;
             }
+            // Every value is data here, F0 too, or it could not be stored.
             (Step::Program, ..) => return self.program(now, address, value),
             (Step::EraseSecond, 0x555, 0x10) => {
                 state.sectors = 0xFF;
