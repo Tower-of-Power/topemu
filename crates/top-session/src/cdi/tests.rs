@@ -11,6 +11,7 @@ use top_host_api::{ControlError, DeviceInput, DevicePath, Parity};
 use top_time::civil::CivilTime;
 
 use super::*;
+use crate::{WriteAck, save_set::DetachReason};
 
 const RETAIN: RunControl = RunControl {
     video: true,
@@ -32,9 +33,9 @@ fn halves(long: u32) -> [u16; 2] {
     [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
 }
 
-/// Red at full level as the backdrop, then the display mode, then sleep.
-fn program(mode: u16) -> Arc<[u8]> {
-    let mut words = vec![];
+/// What the caller wants first, then red at full level as the backdrop, then the display mode, then sleep.
+fn program(mode: u16, first: &[u16]) -> Arc<[u8]> {
+    let mut words = first.to_vec();
     // MOVE.L value, address: the control program of channel 1.
     for (value, at) in [(0xd800_000c_u32, 0x400_u32), (0, 0x404)] {
         words.push(0x23fc);
@@ -55,14 +56,18 @@ fn program(mode: u16) -> Arc<[u8]> {
 }
 
 fn session(standard: CdiStandard, mode: u16) -> CdiSession {
-    with_discs(standard, mode, 0)
+    launched(standard, program(mode, &[]), 0)
 }
 
 /// The discs have one silent audio track, each of another length.
 fn with_discs(standard: CdiStandard, mode: u16, count: u32) -> CdiSession {
+    launched(standard, program(mode, &[]), count)
+}
+
+fn launched(standard: CdiStandard, rom: Arc<[u8]>, count: u32) -> CdiSession {
     let machine = Machine::new(Launch {
         config: Config { standard },
-        system_rom: Some(program(mode)),
+        system_rom: Some(rom),
         battery: None,
         now: CivilTime::Y2000,
         away: None,
@@ -70,7 +75,7 @@ fn with_discs(standard: CdiStandard, mode: u16, count: u32) -> CdiSession {
         pointers: [true, false],
     })
     .unwrap();
-    CdiSession::boot(machine, NonZeroU64::MIN).unwrap()
+    CdiSession::boot(machine, NonZeroU64::MIN, SaveSet::new()).unwrap()
 }
 
 fn plain() -> CdiSession {
@@ -369,4 +374,67 @@ fn a_player_without_a_disc_has_no_media_control() {
     ] {
         assert_eq!(event(&mut session, kind), Err(EventError::Unsupported));
     }
+}
+
+#[test]
+fn a_write_to_the_battery_ram_reaches_its_file_and_the_clock_does_not() {
+    const CELL: u16 = 5;
+    let offered = |session: &mut CdiSession| {
+        let offer = session.saves().offer(NVRAM)?;
+        session
+            .saves()
+            .acknowledge(NVRAM, offer.write, WriteAck::Complete);
+        Some(offer.image)
+    };
+    // MOVE.B #$5a, cell: a byte for a word.
+    let store = [0x13fc, 0x005a, 0x0032, 2 * CELL];
+    let mut session = launched(CdiStandard::Hz50, program(ON, &store), 0);
+    assert_eq!(
+        offered(&mut session),
+        None,
+        "a new battery RAM makes no file"
+    );
+    let before = session.save_bytes(StateContext::File).unwrap();
+
+    // A prediction is never written.
+    let mut quiet = Frames(0, 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut quiet,
+        effects: &mut NoEffects,
+    };
+    let ahead = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAIN
+    };
+    assert_eq!(session.run_frame(ahead, &mut out), RunOutcome::FrameDone);
+    assert_eq!(offered(&mut session), None);
+    session
+        .load_bytes(StateContext::SameInstance, &before)
+        .unwrap();
+
+    run(&mut session);
+    let written = offered(&mut session).unwrap();
+    assert_eq!(written.len(), 0x2000);
+    assert_eq!(written[usize::from(CELL)], 0x5a);
+    let after = session.save_bytes(StateContext::File).unwrap();
+
+    // More than a second.
+    for _ in 0..60 {
+        run(&mut session);
+    }
+    let image = session.system.machine().board().battery().image();
+    assert!(image[..] != written[..], "the clock runs");
+    assert_eq!(offered(&mut session), None);
+
+    // A state of another time of day leaves the file attached. One without
+    // the write does not.
+    session.load_bytes(StateContext::File, &after).unwrap();
+    assert_eq!(session.saves().detached(NVRAM), None);
+    run(&mut session);
+    assert_eq!(offered(&mut session), None);
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(session.saves().detached(NVRAM), Some(DetachReason::Loaded));
+    run(&mut session);
+    assert_eq!(offered(&mut session), None);
 }

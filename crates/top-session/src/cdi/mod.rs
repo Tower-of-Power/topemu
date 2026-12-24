@@ -12,8 +12,11 @@
 //!    open the tray at a cut, put another disc of the set in it and close it
 //!    again; the index after the last disc leaves it empty. A disc that the
 //!    host cannot read stops the run with a media fault.
-//! 4. **Battery RAM.** It is a part of the states, and is not yet written to
-//!    a save file.
+//! 4. **Battery RAM.** One save medium with the whole image of the chip, 8 KiB.
+//!    The clock is inside it. Its running makes no write: the image is taken
+//!    again when the program wrote the memory, a setting of the clock or the
+//!    date, so its time is that of the last such write. No stamp goes with
+//!    it, so who starts a player from the file gives the date anew.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -34,6 +37,7 @@ use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
     FrameDigests, Pcm,
+    save_set::SaveSet,
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
@@ -41,10 +45,13 @@ use crate::{
 mod input;
 mod media;
 mod present;
+mod saves;
 #[cfg(test)]
 mod tests;
 
 pub use input::{CDI_POINTER, POINTER};
+pub use saves::NVRAM;
+
 use present::{MAX_HEIGHT, MAX_WIDTH, Picture};
 
 const MAGIC: &[u8; 8] = b"TOPCDI\0\x01";
@@ -80,19 +87,29 @@ pub struct CdiSession {
     pcm: Pcm,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
+    saves: SaveSet,
+    told: saves::Told,
     info: CoreInfo,
 }
 
 impl CdiSession {
-    /// Switch a player on.
+    /// Switch a player on. The battery RAM goes into `saves`, which is empty.
     ///
     /// # Errors
     /// Returns the kernel's error for a state layout it cannot represent.
-    pub fn boot(machine: Machine, instance: NonZeroU64) -> Result<Self, StateError> {
+    pub fn boot(
+        machine: Machine,
+        instance: NonZeroU64,
+        mut saves: SaveSet,
+    ) -> Result<Self, StateError> {
         let system = Cdi::power_on(machine, instance).map_err(positional_error)?;
+        let battery = system.machine().board().battery();
+        saves.add(NVRAM, &battery.image());
         Ok(Self {
             recovery: Box::new(system.slot()),
             picture: Picture::new(rows(&system)),
+            told: saves::Told::of(&system),
+            saves,
             system,
             instance,
             pcm: Pcm {
@@ -231,6 +248,7 @@ impl CdiSession {
             .cdi_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        self.saves_restored(context);
         Ok(())
     }
 
@@ -338,6 +356,9 @@ impl CoreSession for CdiSession {
         let shown = ctl.phase != ExecutionPhase::Speculative;
         if let Err(stop) = self.run_field(ctl.video && shown) {
             return RunOutcome::Stopped(stop);
+        }
+        if ctl.phase == ExecutionPhase::Retained {
+            self.confirm_saves();
         }
         if ctl.audio && shown && self.pcm.complete {
             out.audio.push(PcmBatch {

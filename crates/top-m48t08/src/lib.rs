@@ -74,6 +74,10 @@
 //!     time, [`M48t08::image`] puts the running counters into halted cells
 //!     and leaves R and W set. Software that finds a halt after a power-on
 //!     reads the time of the save, and not that of the halt (`choice`).
+//! 11. **What a new battery file is for.** Time that only goes on is none
+//!     (ADR-0070 C7): [`M48t08::changed_since`] leaves out the digits of the
+//!     clock and the halt bits, which software sets at each look at the time.
+//!     A date that software writes shows in [`M48t08::date_writes`].
 //!
 //! ## Known unknowns
 //!
@@ -375,6 +379,30 @@ impl M48t08 {
             }
         }
         image
+    }
+
+    /// Whether the battery image says more than an earlier one, apart from
+    /// the time (quirk 11).
+    #[must_use]
+    pub fn changed_since(&self, earlier: &[u8]) -> bool {
+        let now = self.image();
+        let Some((memory, clock)) = earlier.split_at_checked(CONTROL) else {
+            return true;
+        };
+        let lasting = [
+            !(CONTROL_WRITE | CONTROL_READ),
+            SECONDS_STOP,
+            0,
+            0,
+            DAY_FREQUENCY_TEST,
+            0,
+            0,
+            0,
+        ];
+        let mut clocks = now[CONTROL..].iter().zip(clock).zip(lasting);
+        now[..CONTROL] != *memory
+            || clock.len() != lasting.len()
+            || clocks.any(|((now, then), mask)| (now ^ then) & mask != 0)
     }
 
     /// Replaces the array from a battery file and loads the counters from
