@@ -17,7 +17,7 @@ use crate::{
     irq::{Controller, Kind, Source},
     keys::{self, Button, Held},
     map::{PortOwner, Region, port_owner, region, soc_port_exists},
-    serial::{Baud, Control as SerialControl, Status},
+    serial::{Baud, Control as SerialControl, Port as SerialPort, Status},
     sound::{
         HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, noise_step, speaker_sample,
         sweep_step, wave_address, wave_period, wave_sample,
@@ -481,6 +481,47 @@ fn serial_port() {
     assert_eq!(Baud::B38400.byte_clocks(), 800);
     assert_eq!(Status::new(control, true, false, true).0, 0xC5);
     assert_eq!(Status::new(SerialControl(0x80), false, true, false).0, 0x82);
+}
+
+/// The send buffer is full for ten bits, at each speed.
+#[test]
+fn serial_send() {
+    for (control, test_speed, clocks) in
+        [(0x80, false, 3200), (0xC0, false, 800), (0x80, true, 160)]
+    {
+        let mut port = SerialPort::default();
+        assert!(!port.send_line());
+        assert_eq!(port.status().0, 0);
+        port.write_control(control);
+        assert!(port.send_line());
+        assert_eq!(port.status().0, control | 4);
+        port.write_data(0x5A, test_speed);
+        assert_eq!(port.status().0, control);
+        assert_eq!(port.advance(clocks - 1), None);
+        assert!(!port.send_line());
+        assert_eq!(port.advance(1), Some(0x5A));
+        assert!(port.send_line());
+        assert_eq!(port.advance(1), None);
+    }
+}
+
+/// A byte that finds the receive buffer full is lost.
+#[test]
+fn serial_receive() {
+    let mut port = SerialPort::default();
+    port.receive(1);
+    port.write_control(0x80);
+    assert!(!port.receive_line());
+    port.receive(2);
+    assert!(port.receive_line());
+    assert_eq!(port.status().0, 0x85);
+    port.receive(3);
+    assert_eq!(port.status().0, 0x87);
+    assert_eq!(port.read_data(), 2);
+    assert!(!port.receive_line());
+    assert_eq!(port.status().0, 0x86);
+    port.write_control(0xA0);
+    assert_eq!(port.status().0, 0x84);
 }
 
 // --- Sound ---------------------------------------------------------------

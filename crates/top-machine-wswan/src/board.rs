@@ -12,6 +12,7 @@ use top_wswan::{
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
     model::Model,
+    serial,
     system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::{Control, Timer},
     timing,
@@ -49,6 +50,7 @@ pub struct Board {
     pub ports: [u8; SOC_PORTS],
     pub held: Held,
     pub key_select: u8,
+    pub serial: serial::Port,
     /// Current line, port `0x02`.
     pub line: u8,
     /// Port side of the internal EEPROM, ports `0xBA-0xBE`.
@@ -89,6 +91,7 @@ impl Board {
             ports: [0; SOC_PORTS],
             held: Held(0),
             key_select: 0,
+            serial: serial::Port::default(),
             line: 0,
             eeprom: eeprom::Port::new(),
             // An erased part reads all ones; the factory content is not
@@ -220,6 +223,21 @@ impl Board {
         self.model.open_bus_port_value(self.colour_mode())
     }
 
+    /// Lets `clocks` processor clocks pass for the units that do not run by
+    /// lines. Nothing is on the other end of the serial cable, so the bytes
+    /// sent are lost (plan ticket LINK1).
+    pub fn advance(&mut self, clocks: u32) {
+        if self.serial.advance(clocks).is_some() {
+            self.serial_lines();
+        }
+    }
+
+    fn serial_lines(&mut self) {
+        let (send, receive) = (self.serial.send_line(), self.serial.receive_line());
+        self.irq.set_level(Source::SerialSend, send);
+        self.irq.set_level(Source::SerialReceive, receive);
+    }
+
     /// Events at the start of a line (quirk 1 of the crate header).
     pub fn begin_line(&mut self) {
         let next = u32::from(self.line) + 1;
@@ -251,7 +269,7 @@ impl Board {
         }
     }
 
-    fn soc_read(&self, index: u8) -> u8 {
+    fn soc_read(&mut self, index: u8) -> u8 {
         if !map::soc_port_exists(self.model, index) || map::soc_port_write_only(index) {
             return self.open_port();
         }
@@ -278,6 +296,12 @@ impl Board {
             port::IRQ_ENABLE => self.irq.enable(),
             port::IRQ_STATUS => self.irq.pending(),
             port::KEYS => keys::read(self.key_select, self.held),
+            port::SERIAL_DATA => {
+                let value = self.serial.read_data();
+                self.serial_lines();
+                value
+            }
+            port::SERIAL_CONTROL => self.serial.status().0,
             _ => self.ports[usize::from(index)],
         }
     }
@@ -307,6 +331,15 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
+            port::SERIAL_DATA => {
+                let test = SystemTest(self.ports[usize::from(port::SYSTEM_TEST)]);
+                self.serial.write_data(value, test.serial_test());
+                self.serial_lines();
+            }
+            port::SERIAL_CONTROL => {
+                self.serial.write_control(value);
+                self.serial_lines();
+            }
             port::GDMA_CONTROL => {
                 self.ports[usize::from(index)] = value;
                 if GeneralControl(value).enable() {
