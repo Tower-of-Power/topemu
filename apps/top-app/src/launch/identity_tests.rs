@@ -322,6 +322,14 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
     }
 }
 
+#[test]
+fn a_channel_f_start_with_an_empty_slot_keeps_its_state_files() {
+    let player = Player::new();
+    let key = top_runtime::content_key::CHANNELF_EMPTY;
+    let files = channelf::save_files(&player.folders, &player.config, key);
+    assert_eq!(player.slot(&files), "channelf-empty.slot1.state");
+}
+
 /// A start with no cartridge has no file to hash, so its word is its name.
 #[test]
 fn an_xegs_console_start_keeps_its_state_files() {

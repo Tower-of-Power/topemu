@@ -182,6 +182,61 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     app.close().unwrap();
 }
 
+/// A Channel F slot is written with a picture, listed again after a restart,
+/// and loaded. The firmware is a program of this project.
+#[test]
+fn a_channelf_slot_is_saved_listed_and_loaded() {
+    let scratch = Scratch::new("channelf-slot");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cart = write(&scratch.0, "cart.chf", &[0x2b; 0x800]);
+    let open = |app: &mut Desktop| {
+        let staged = crate::launch::channelf::tests::stage_authored(
+            &app.config.settings,
+            &app.folders,
+            &cart,
+        );
+        app.finish_open(staged).unwrap();
+        assert!(app.dialog.is_none());
+        command(&mut game(app).core, Command::Pause);
+    };
+    open(&mut app);
+    assert_eq!(game(&mut app).family, top_content::Family::Channelf);
+    let slot = SlotNumber::default();
+    assert!(game(&mut app).slots[slot.index()].is_none());
+    let path = game(&mut app).slot_path(slot);
+    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("channelf-"));
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    let saved = game(&mut app).core.runtime.status();
+    assert!(saved.slot_ready);
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the Channel F slot", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    assert!(path.is_file());
+
+    app.close().unwrap();
+    open(&mut app);
+    assert!(game(&mut app).slots[slot.index()].is_some(), "listed from its file");
+    let listed = super::slots::Slot::read(&path).unwrap().unwrap();
+    assert!(listed.latest(slot, None).is_some(), "with a picture");
+    for _ in 0..4 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved.cut);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the restored Channel F", || {
+        game(&mut app).core.runtime.status().cut == saved.cut
+    });
+    app.close().unwrap();
+}
+
 #[test]
 fn desktop_reopens_migrated_battery_and_slot_after_a_rom_rename() {
     let scratch = Scratch::new("desktop-migrated");
