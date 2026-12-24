@@ -38,6 +38,8 @@ use top_x86::Width;
 use super::{Checked, Execution, Exit, UNKNOWN};
 use crate::access::Fault;
 use crate::bus::Bus;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Mode, Seg, Segment, VIRTUAL_ACCESS};
@@ -167,7 +169,10 @@ impl<B: Bus> Execution<'_, '_, B> {
         if !descriptor.present() {
             return Err(names(absent, selector));
         }
-        self.mark((entry, descriptor), selector, ACCESSED)
+        let segment = self.mark((entry, descriptor), selector, ACCESSED)?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
+        Ok(segment)
     }
 }
 

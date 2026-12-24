@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Intel 80386SX CPU core (FM Towns Marty) for TopEmu"
 
+[features]
+census = []
+
 [dependencies]
 top-state = { path = "../top-state" }
 top-x86 = { path = "../top-x86" }

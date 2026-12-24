@@ -66,6 +66,8 @@ use super::{Checked, Execution, Exit, Target, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::{Far, Note};
 use crate::descriptor::{Descriptor, Kind, Selector};
 use crate::exception::Exception;
 use crate::regs::{Seg, Segment, VIRTUAL_ACCESS, VM, gpr};
@@ -142,7 +144,11 @@ impl<B: Bus> Execution<'_, '_, B> {
                 check(allowed, Exception::GeneralProtection, selector)?;
                 check(descriptor.present(), Exception::NotPresent, selector)?;
                 let size = self.operand();
-                self.same_level(entry, offset & size.mask(), size, call)
+                self.same_level(entry, offset & size.mask(), size, call)?;
+                #[cfg(feature = "census")]
+                self.port
+                    .note(|| Note::Far(if call { Far::Call } else { Far::Jump }, false));
+                Ok(())
             }
             Kind::CallGate { wide } => {
                 let visible = self.visible(selector, descriptor);
@@ -165,7 +171,10 @@ impl<B: Bus> Execution<'_, '_, B> {
                     self.inner_level(code, gate.offset, width(wide), gate.parameters)
                 } else {
                     self.same_level(code, gate.offset, width(wide), call)
-                }
+                }?;
+                #[cfg(feature = "census")]
+                self.port.note(|| Note::Far(Far::CallGate, inner));
+                Ok(())
             }
             Kind::TaskGate | Kind::Tss { .. } => Err(Exit::Missing(Feature::TaskSwitch)),
             _ => Err(names(Exception::GeneralProtection, selector)),
@@ -197,7 +206,10 @@ impl<B: Bus> Execution<'_, '_, B> {
             descriptor,
         } = entry;
         let selector = Selector(selector.0 & !3 | u16::from(level));
-        self.tables(|this| this.mark((address, descriptor), selector, ACCESSED))
+        let segment = self.tables(|this| this.mark((address, descriptor), selector, ACCESSED))?;
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Segment(descriptor));
+        Ok(segment)
     }
 
     fn same_level(&mut self, code: Entry, offset: u32, size: Width, call: bool) -> Checked<()> {
@@ -409,6 +421,13 @@ impl<B: Bus> Execution<'_, '_, B> {
         if let Some(flags) = flags {
             self.registers.eflags = flags;
         }
+        #[cfg(feature = "census")]
+        self.port.note(|| {
+            Note::Far(
+                if interrupt { Far::Iret } else { Far::Ret },
+                level != old_level,
+            )
+        });
         Ok(())
     }
 
@@ -436,6 +455,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         for (seg, selector) in order.into_iter().zip(segments) {
             r.seg[seg as usize] = Segment::real(selector, VIRTUAL_ACCESS);
         }
+        #[cfg(feature = "census")]
+        self.port.note(|| Note::Far(Far::Iret, true));
         Ok(())
     }
 

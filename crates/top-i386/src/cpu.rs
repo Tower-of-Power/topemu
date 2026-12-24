@@ -71,6 +71,8 @@ use top_x86::Width;
 use crate::access::{Fault, Port};
 use crate::bus::{Bus, Purpose};
 use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::exception::{Exception, Outcome};
 use crate::execute::gate::{self, Call};
 use crate::execute::{Effect, Step, step};
@@ -91,6 +93,8 @@ const fn fault_call(fault: Fault, next: u32) -> Call {
         fault: Some(fault),
         software: false,
         external: true,
+        #[cfg(feature = "census")]
+        instruction: None,
     }
 }
 
@@ -174,6 +178,17 @@ impl Cpu {
     /// Deliver the first pending event or run one instruction. `interrupt` is
     /// the level of the maskable interrupt input.
     pub fn step<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
+        #[cfg(feature = "census")]
+        let before = self.registers;
+        let event = self.boundary(port, interrupt);
+        #[cfg(feature = "census")]
+        if let Event::Missing(feature) = event {
+            port.note(|| Note::Missing(feature, &before));
+        }
+        event
+    }
+
+    fn boundary<B: Bus>(&mut self, port: &mut Port<'_, B>, interrupt: bool) -> Event {
         let nmi = self.nmi && !self.in_nmi && self.hold != Hold::All;
         if self.activity == Activity::Shutdown {
             if nmi && self.can_end_shutdown() {
@@ -213,7 +228,12 @@ impl Cpu {
                 }
                 return event;
             }
-            Step::Interrupt { vector, next } => {
+            Step::Interrupt {
+                vector,
+                next,
+                #[cfg(feature = "census")]
+                instruction,
+            } => {
                 return self.deliver(
                     port,
                     Call {
@@ -222,6 +242,8 @@ impl Cpu {
                         fault: None,
                         software: true,
                         external: false,
+                        #[cfg(feature = "census")]
+                        instruction: Some(instruction),
                     },
                 );
             }
@@ -245,6 +267,8 @@ impl Cpu {
     }
 
     fn single_step<B: Bus>(&mut self, port: &mut Port<'_, B>) -> Event {
+        #[cfg(feature = "census")]
+        port.note(|| Note::Exception(Exception::Debug.vector()));
         let event = self.deliver(port, self.external(Exception::Debug.vector()));
         if !matches!(event, Event::Missing(_)) {
             self.trap = false;
@@ -270,15 +294,25 @@ impl Cpu {
             fault: None,
             software: false,
             external: true,
+            #[cfg(feature = "census")]
+            instruction: None,
         }
     }
 
     /// Enter the handler of an event, or do what replaces it.
     fn deliver<B: Bus>(&mut self, port: &mut Port<'_, B>, call: Call) -> Event {
+        #[cfg(feature = "census")]
+        if call.fault.is_some() {
+            port.note(|| Note::Exception(call.vector));
+        }
         let event = match self.registers.mode() {
             Mode::Real => self.deliver_real(port, &call),
             Mode::Protected | Mode::Virtual8086 => self.deliver_protected(port, call),
         };
+        #[cfg(feature = "census")]
+        if let Event::Interrupt(vector) = event {
+            port.note(|| Note::Handler(vector));
+        }
         match event {
             Event::Interrupt(_) => self.activity = Activity::Running,
             Event::Shutdown => self.activity = Activity::Shutdown,
@@ -289,10 +323,17 @@ impl Cpu {
     }
 
     fn deliver_real<B: Bus>(&mut self, port: &mut Port<'_, B>, call: &Call) -> Event {
+        #[cfg(feature = "census")]
+        let before = self.registers;
         let found = self.in_table(call.vector);
         let (vector, next) = if found {
             (call.vector, call.next)
         } else {
+            #[cfg(feature = "census")]
+            {
+                port.note(|| Note::DeliveryFault(Exception::DoubleFault.vector()));
+                port.note(|| Note::Exception(Exception::DoubleFault.vector()));
+            }
             (Exception::DoubleFault.vector(), self.registers.eip)
         };
         if !self.in_table(vector) || !self.enter(port, vector, next) {
@@ -300,6 +341,10 @@ impl Cpu {
         }
         if call.software && found {
             self.registers.eflags &= !RF;
+            #[cfg(feature = "census")]
+            if let Some(instruction) = &call.instruction {
+                port.note(|| Note::Instruction(&before, &self.registers, instruction));
+            }
         }
         Event::Interrupt(vector)
     }
@@ -309,10 +354,16 @@ impl Cpu {
     fn deliver_protected<B: Bus>(&mut self, port: &mut Port<'_, B>, mut call: Call) -> Event {
         let restart = self.registers.eip;
         loop {
+            #[cfg(feature = "census")]
+            let before = self.registers;
             let second = match gate::call(&mut self.registers, &mut self.tlb, port, &call) {
                 Step::Done => {
                     if call.software {
                         self.registers.eflags &= !RF;
+                    }
+                    #[cfg(feature = "census")]
+                    if let Some(instruction) = &call.instruction {
+                        port.note(|| Note::Instruction(&before, &self.registers, instruction));
                     }
                     return Event::Interrupt(call.vector);
                 }
@@ -320,6 +371,8 @@ impl Cpu {
                 Step::Missing(feature) => return Event::Missing(feature),
                 Step::Interrupt { .. } => return Event::Missing(Feature::Instruction),
             };
+            #[cfg(feature = "census")]
+            port.note(|| Note::DeliveryFault(second.exception.vector()));
             let first = call.fault.map(|fault| fault.exception);
             let fault = match first.map_or(Outcome::Serial, |e| e.followed_by(second.exception)) {
                 Outcome::Serial => second,
@@ -327,6 +380,8 @@ impl Cpu {
                 Outcome::Shutdown => return Event::Shutdown,
             };
             call = fault_call(fault, restart);
+            #[cfg(feature = "census")]
+            port.note(|| Note::Exception(call.vector));
         }
     }
 

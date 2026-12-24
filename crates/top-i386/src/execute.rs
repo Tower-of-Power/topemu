@@ -44,6 +44,8 @@ use top_x86::{CF, OF, PF, SF, Width, ZF};
 use crate::access::{Fault, Intent, Port, Span};
 use crate::bus::{Bus, Purpose};
 use crate::census::Feature;
+#[cfg(feature = "census")]
+use crate::census::Note;
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
@@ -62,7 +64,12 @@ pub(crate) enum Step {
     Fault(Fault),
     /// It calls an interrupt procedure, which returns to `next`. The registers
     /// are those before it; the caller delivers the interrupt.
-    Interrupt { vector: u8, next: u32 },
+    Interrupt {
+        vector: u8,
+        next: u32,
+        #[cfg(feature = "census")]
+        instruction: Instruction,
+    },
     /// This crate does not execute it yet. No register changed, and
     /// memory only in the accessed and dirty bits of page tables.
     Missing(Feature),
@@ -143,6 +150,10 @@ pub(crate) fn step<B: Bus>(
         Ok(instruction) => instruction,
         Err(fault) => return (Step::Fault(fault), Effect::None),
     };
+    #[cfg(feature = "census")]
+    let before = *registers;
+    #[cfg(feature = "census")]
+    port.note(|| Note::Attempt(&instruction));
     let mut execution = Execution {
         registers,
         tlb,
@@ -159,9 +170,20 @@ pub(crate) fn step<B: Bus>(
         execution.port.lock(false);
     }
     let step = match result {
-        Ok(()) => Step::Done,
+        Ok(()) => {
+            #[cfg(feature = "census")]
+            execution
+                .port
+                .note(|| Note::Instruction(&before, execution.registers, &instruction));
+            Step::Done
+        }
         Err(Exit::Fault(fault)) => Step::Fault(fault),
-        Err(Exit::Interrupt { vector, next }) => Step::Interrupt { vector, next },
+        Err(Exit::Interrupt { vector, next }) => Step::Interrupt {
+            vector,
+            next,
+            #[cfg(feature = "census")]
+            instruction,
+        },
         Err(Exit::Missing(feature)) => Step::Missing(feature),
     };
     (step, execution.effect)

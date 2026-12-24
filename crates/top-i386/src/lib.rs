@@ -11,7 +11,8 @@
 //! asks the port permission bitmap. Task switches, debug and test registers and
 //! instruction clocks arrive with the CPU tickets of
 //! `docs/research/marty/plan.md`; until then such an instruction reports
-//! [`Event::Missing`].
+//! [`Event::Missing`]. The optional `census` feature records processor use
+//! through [`Port::counted`].
 //!
 //! # Overview
 //!
@@ -523,6 +524,8 @@ pub mod translate;
 
 pub use access::{Fault, Intent, Port, Span};
 pub use bus::{Bus, Cycle, Purpose, Reply, cycles};
+#[cfg(feature = "census")]
+pub use census::Census;
 pub use census::Feature;
 pub use cpu::{Cpu, Event};
 pub use decode::{Instruction, Source, Stop, decode};

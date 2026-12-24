@@ -181,6 +181,8 @@ fn refused(mut m: Machine, external: bool) -> Fault {
         fault: None,
         software: !external,
         external,
+        #[cfg(feature = "census")]
+        instruction: None,
     };
     let step = call(
         &mut m.b.r,
@@ -328,6 +330,8 @@ fn the_whole_frame_needs_room() {
                 fault: error.then_some(Fault::new(GENERAL)),
                 software: false,
                 external: true,
+                #[cfg(feature = "census")]
+                instruction: None,
             };
             let step = call(
                 &mut m.b.r,
