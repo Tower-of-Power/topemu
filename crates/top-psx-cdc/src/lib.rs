@@ -135,10 +135,16 @@
 //! 14. **Lid.** Opening it stops the drive and sends a type 5 response with
 //!     status bits 0 and 4 and error `0x08`. Status bit 4 stays set after the
 //!     lid closes until the no-operation command has returned it.
-//! 15. **Test command.** Functions `04`, `05`, `20`, `21` and `22` answer.
-//!     The others, the unlock commands and the video CD command answer as
-//!     unsupported here (plan ticket D11). `05` counts at most one reading of
-//!     the lead-in since `04` (`choice`).
+//! 15. **Test command.** `04` and `05` clear and return the counters of the
+//!     licence characters; the count is at most one reading of the lead-in
+//!     (`choice`). `20` to `22` return the version, two switches and the
+//!     region, `23` to `25` the names of three chips. Version `0xc0` lacks
+//!     `22` to `25`. Which version has which names is `inferred` from the
+//!     boards; Mednafen agrees for the first version `0xc2`. `03` stops the
+//!     motor. The others of `00` to `03` and `10` to `1a`, and `50`, move
+//!     single parts of the drive: they answer and do nothing here, and
+//!     `50` without a value is refused. All other functions, and the video CD
+//!     command, answer as unsupported.
 //! 16. **Reset** answers and then puts the settings back. The document asks
 //!     programs to wait one eighth of a second after it; a command sent
 //!     earlier is taken here (`choice`). It leaves status bit 4 set, as an
@@ -248,6 +254,17 @@
 //!     only compressed audio. The decoder goes on in both cases, and status
 //!     bit 2 is set while a compressed sector plays.
 //!
+//! ## Unlocking
+//!
+//! 32. Commands `0x50` to `0x56` in order, with the words the document lists
+//!     as parameters, let the read commands accept a disc without the licence
+//!     of the console. `0x50` starts over at any time (`choice`, U-4549). Any
+//!     other command of the group out of order, or with other words, locks the
+//!     drive again, and so do `0x57` and the reset command; the lid does not.
+//!     They always answer with error `0x40`. Identification and the counters
+//!     of test `05` do not change. Japanese controllers and version `0xc0`
+//!     ignore the sequence. A console starts locked.
+//!
 //! # Known unknowns
 //!
 //! - U-4543: what the result queue returns after an acknowledge drained it.
@@ -256,6 +273,7 @@
 //! - U-4546: which commands fail without a disc.
 //! - U-4547: what follows a failed GetQ or session command.
 //! - U-4548: emphasis, and the filter at 18.9 kHz.
+//! - U-4549: edges of the unlock sequence.
 //! - U-4540, U-4542: seek and spin-up times. U-4541: sub-CPU versions.
 //!
 //! # References

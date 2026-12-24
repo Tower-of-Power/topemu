@@ -39,6 +39,8 @@ const LOOK_UP: u32 = 6 * 33_868_800;
 const NO_SESSION: [u8; 2] = [0x40, 0x20];
 /// The position after power on: the first program frame.
 const START: [u8; 3] = [0, 2, 0];
+/// Commands of the whole unlock sequence.
+const UNLOCKED: u8 = 7;
 /// The version whose controllers lack the later commands.
 const FIRST_VERSION: u8 = 0xc0;
 
@@ -73,6 +75,16 @@ impl Area {
             Self::Europe => *b"SCEE",
         }
     }
+
+    /// The last words of the unlock sequence, or `None` where it has no
+    /// effect (note 32).
+    const fn unlock_words(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Unnamed | Self::Japan => None,
+            Self::NorthAmerica => Some(b"of America"),
+            Self::Europe => Some(b"(Europe)"),
+        }
+    }
 }
 
 /// What distinguishes one controller from another. It is part of the
@@ -82,6 +94,20 @@ pub struct Identity {
     /// Year, month, day and version, as the test command returns them.
     pub version: [u8; 4],
     pub area: Area,
+}
+
+impl Identity {
+    /// The names of the servo amplifier, the signal processor and the
+    /// decoder (note 15). The first version does not know them.
+    const fn chips(self) -> Option<[&'static [u8]; 3]> {
+        match self.version {
+            [_, _, _, FIRST_VERSION] => None,
+            [_, _, _, 0xc1] => Some([b"CXD1782BR", b"CXD2510Q", b"CXD1199BQ"]),
+            [0x97, 0x08, _, _] => Some([b"CXD1817Q"; 3]),
+            [_, _, _, 0xc2] => Some([b"CXD2545Q", b"CXD2545Q", b"CXD1815Q"]),
+            _ => Some([b"CXD2940Q"; 3]),
+        }
+    }
 }
 
 /// Every stored value of the sub-CPU.
@@ -123,6 +149,9 @@ pub struct ControllerState {
     entry: [u8; 11],
     /// The licence was read since the counters were last cleared.
     licence_seen: bool,
+    /// Commands of the unlock sequence that came in order; seven unlock the
+    /// drive.
+    unlocking: u8,
 }
 
 pod_struct!(ControllerState {
@@ -132,7 +161,7 @@ pod_struct!(ControllerState {
     12 => first: u32, 13 => second_number: u8, 14 => second: u32,
     15 => position_new: bool, 16 => gap: u32, 17 => report: u8,
     18 => report_bytes: [u8; 8], 19 => report_count: u8, 20 => entry: [u8; 11],
-    21 => licence_seen: bool,
+    21 => licence_seen: bool, 22 => unlocking: u8,
 });
 
 impl ControllerState {
@@ -158,6 +187,7 @@ impl ControllerState {
         report_count: 0,
         entry: [0; 11],
         licence_seen: false,
+        unlocking: 0,
     };
 }
 
@@ -294,6 +324,7 @@ impl Controller {
             || !second
             || bcd_frames(state.position).is_none()
             || state.gap > GAP
+            || state.unlocking > UNLOCKED
             || !report.contains(&state.report)
             || usize::from(state.report_count) > state.report_bytes.len()
         {
@@ -615,9 +646,13 @@ impl Controller {
                     self.drive.start();
                 }
             }
-            Command::Test => return self.test(parameters[0], media),
-            // Without the hardware behind them (note 15).
-            Command::VideoCd | Command::Secret(_) => return self.refuse(error::BAD_COMMAND),
+            Command::Test => return self.test(parameters, media),
+            Command::Secret(part) => {
+                self.unlock(part, parameters);
+                return self.refuse(error::BAD_COMMAND);
+            }
+            // Without the hardware behind it (note 15).
+            Command::VideoCd => return self.refuse(error::BAD_COMMAND),
             _ => {
                 return match media {
                     Some(media) => self.with_disc(command, parameters, host, media),
@@ -684,7 +719,8 @@ impl Controller {
                 };
             }
             Command::ReadN | Command::ReadS => {
-                if !self.licensed(media) && self.s.mode & mode::CDDA == 0 {
+                let accepted = self.licensed(media) || self.s.unlocking == UNLOCKED;
+                if !accepted && self.s.mode & mode::CDDA == 0 {
                     return self.refuse(error::BAD_COMMAND);
                 }
                 self.read(host);
@@ -857,10 +893,43 @@ impl Controller {
         media.lead_in().wobble == Some(self.identity.area.licence())
     }
 
+    /// One command of the unlock sequence (note 32).
+    fn unlock(&mut self, part: u8, parameters: &[u8]) {
+        let Some(region) = self.identity.area.unlock_words() else {
+            return;
+        };
+        if self.identity.version[3] == FIRST_VERSION {
+            return;
+        }
+        let words: [&[u8]; UNLOCKED as usize] = [
+            b"",
+            b"Licensed by",
+            b"Sony",
+            b"Computer",
+            b"Entertainment",
+            region,
+            b"",
+        ];
+        let next = part == 0 || part == self.s.unlocking;
+        let right = next && words.as_slice().get(usize::from(part)) == Some(&parameters);
+        self.s.unlocking = if right { part + 1 } else { 0 };
+    }
+
     /// The test command (note 15).
-    fn test(&mut self, function: u8, media: Option<&CdMedia>) -> Reply {
+    fn test(&mut self, parameters: &[u8], media: Option<&CdMedia>) -> Reply {
+        let function = parameters[0];
         let acknowledge = |bytes: &[u8]| Reply::new(Interrupt::Acknowledge, bytes);
         match function {
+            0x03 if self.drive.spin_up == 0 => {
+                self.drive.stop();
+                self.accepted()
+            }
+            0x50 if parameters.len() == 1 => self.refuse(error::WRONG_COUNT),
+            0x00..=0x03 | 0x10..=0x1a | 0x50 => self.accepted(),
+            0x23..=0x25 => match self.identity.chips() {
+                Some(names) => acknowledge(names.as_slice()[usize::from(function - 0x23)]),
+                None => self.refuse(error::BAD_PARAMETER),
+            },
             0x04 => {
                 self.s.licence_seen = false;
                 self.accepted()

@@ -643,6 +643,66 @@ fn sessions() {
     assert_eq!(bench.next(), (5, vec![0x06, 0x20]));
 }
 
+/// Sends the unlock sequence with these last words.
+fn unlock(bench: &mut Bench, region: &[u8]) {
+    let words: [&[u8]; 7] = [
+        b"",
+        b"Licensed by",
+        b"Sony",
+        b"Computer",
+        b"Entertainment",
+        region,
+        b"",
+    ];
+    for (number, words) in (0x50..).zip(words) {
+        assert_eq!(bench.ask(number, words), (5, vec![0x03, 0x40]));
+    }
+}
+
+/// Whether a read command is refused.
+fn refuses(bench: &mut Bench) -> bool {
+    bench.ask(0x02, &msf(190));
+    bench.ask(0x06, &[]) == (5, vec![0x03, 0x40])
+}
+
+/// Note 32.
+#[test]
+fn the_unlock_sequence() {
+    let mut bench = Bench::new(unlicensed());
+    assert!(refuses(&mut bench));
+    unlock(&mut bench, b"of America");
+    assert!(refuses(&mut bench));
+    unlock(&mut bench, b"(Europe)");
+    // Identification still tells the truth.
+    bench.ask(0x1a, &[]);
+    assert_eq!(bench.next().0, 5);
+    assert!(!refuses(&mut bench));
+    assert_eq!(bench.next().0, 1);
+    assert_eq!(bench.take(), user_data(190));
+    bench.ask(0x09, &[]);
+    bench.next();
+    bench.ask(0x57, &[]);
+    assert!(refuses(&mut bench));
+}
+
+/// Note 32: controllers without the sequence stay locked.
+#[test]
+fn some_controllers_do_not_unlock() {
+    for (area, last) in [(Area::Japan, 0xc2), (Area::Europe, 0xc0)] {
+        let identity = Identity {
+            version: [0x97, 0x01, 0x10, last],
+            area,
+        };
+        let mut bench = Bench::cold(unlicensed());
+        bench.controller = Controller::new(identity, true);
+        bench.run(SECOND);
+        for region in [b"Inc.".as_slice(), b"(Europe)"] {
+            unlock(&mut bench, region);
+            assert!(refuses(&mut bench));
+        }
+    }
+}
+
 /// Plays the compressed sector of a disc and returns what was heard of it.
 fn listen(disc: CdMedia, mode: u8, filter: [u8; 2], prepare: impl Fn(&mut Bench)) -> Bench {
     let mut bench = Bench::new(disc);
