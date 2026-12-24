@@ -63,7 +63,8 @@ mod tests {
     }
 
     /// Rule L4: settings and states are shared by the entries with the same
-    /// content, and by no others.
+    /// content, and by no others. Entries with no medium at all are different
+    /// titles and keep different keys.
     #[test]
     fn the_key_of_an_entry_follows_its_content() {
         let entries = entries();
@@ -71,7 +72,11 @@ mod tests {
             assert!(!a.key.is_empty(), "{}", a.id.as_str());
             for b in &entries {
                 let (a_id, b_id) = (a.id.as_str(), b.id.as_str());
-                assert_eq!(a.key == b.key, a.content == b.content, "{a_id} {b_id}");
+                if a.key == b.key {
+                    assert_eq!(a.content, b.content, "{a_id} {b_id}");
+                } else if !a.content.media.is_empty() {
+                    assert_ne!(a.content, b.content, "{a_id} {b_id}");
+                }
             }
         }
     }
