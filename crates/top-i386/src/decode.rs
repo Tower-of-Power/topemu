@@ -366,6 +366,9 @@ pub fn decode<S: Source>(source: &mut S, big: bool) -> Result<Instruction, Stop<
 }
 
 #[cfg(test)]
+mod lengths;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -381,7 +384,7 @@ mod tests {
         }
     }
 
-    fn run(bytes: &[u8], big: bool) -> Result<Instruction, Stop<()>> {
+    pub(super) fn run(bytes: &[u8], big: bool) -> Result<Instruction, Stop<()>> {
         let mut source = Bytes(bytes);
         let result = decode(&mut source, big);
         if let Ok(instruction) = &result {

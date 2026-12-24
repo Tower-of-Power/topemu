@@ -202,6 +202,14 @@ impl<'a, B: Bus> Port<'a, B> {
         self.waits += wait;
     }
 
+    /// Read an aligned word of code at a physical address. It takes no clocks:
+    /// the counts of the manual assume that the instruction is already in the
+    /// queue. The prefetch ticket adds the stalls.
+    pub(crate) fn fetch(&mut self, address: u32) -> u32 {
+        let at = address & ADDRESS_MASK;
+        u32::from(self.bus.read(at, true, Purpose::Fetch, self.clock).value)
+    }
+
     /// Read an operand at a physical address.
     pub fn read(&mut self, address: u32, width: Width, purpose: Purpose) -> u32 {
         let mut value = 0;
