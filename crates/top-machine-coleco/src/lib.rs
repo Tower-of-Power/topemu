@@ -15,8 +15,8 @@
 //! cycles. [`Machine`] adds the processor, the outstanding cycle and the two
 //! interrupt lines, and [`Coleco`] runs it on the kernel. One Exact profile,
 //! with saved states, a native raster, 48 kHz sound and timed host input.
-//! **Not written yet:** debugger stops and the module's sound in the mix
-//! (plan tickets DBG1 and SGM2). No firmware image has been run on it.
+//! **Not written yet:** the module's sound in the mix (plan ticket
+//! SGM2). No firmware image has been run on it.
 //!
 //! ## Behaviour and quirks
 //!
@@ -71,6 +71,8 @@
 //!     power-on mapping and its sound chip is reset; its RAM stays (as the
 //!     reference emulator maps it, U-4005).
 //!
+//! 12. **Debugger.** Module [`debug`] has the events and the stops.
+//!
 //! ## Known unknowns
 //!
 //! - U-4001 — exact length of the sound chip stall.
@@ -90,6 +92,9 @@
 extern crate alloc;
 
 pub mod board;
+pub mod debug;
+#[cfg(test)]
+mod debug_tests;
 mod input;
 mod machine;
 mod output;
