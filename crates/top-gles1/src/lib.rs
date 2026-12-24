@@ -7,7 +7,7 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! Points, lines and the draw command that joins the stages do not exist yet (phase G of the
+//! Reading pixels back, `OES_draw_texture` and saved states do not exist yet (phase G of the
 //! plan). What there is:
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
@@ -22,11 +22,12 @@
 //!   the lighting equation ([`light`]) and its fog factor. [`assembly`] groups vertices
 //!   into points, lines and triangles, [`clip`] cuts them to the view volume, and [`window`]
 //!   gives window coordinates, facing and culling.
-//! - Rasterisation: [`raster`] finds the pixels of a polygon and [`interpolate`] the values at
-//!   each of them. [`sample`] filters a texture and [`environment`] combines it with the
+//! - Rasterisation: [`raster`] finds the pixels of a polygon, [`line`] and [`point`] those of the
+//!   other primitives, and [`interpolate`] the values at each of them. [`sample`] filters a texture and [`environment`] combines it with the
 //!   fragment's colour.
 //! - Fragments to pixels: [`output`] tests a fragment and writes it to the [`framebuffer`],
 //!   through [`blend`] when that is enabled.
+//! - [`draw`] joins all of these into the draw commands.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -112,6 +113,25 @@
 //!     levels are the most that leave a 5:6:5 image unchanged when it is drawn with dithering,
 //!     which is on at the start.
 //! 29. The first contents of every buffer are zeros.
+//! 30. A draw reads its vertices as the primitives need them, in order. When an array reaches
+//!     outside its memory, the draw ends there and the primitives before it stay drawn. Vertices
+//!     left over at the end are not read. A draw without a vertex array draws nothing.
+//! 31. A draw leaves the current colour, normal and texture coordinates as they were. The
+//!     specification makes them undefined when their array is enabled (§2.8).
+//! 32. Points and lines are 1 to 1024 pixels wide ([`limits::MAX_WIDTH`]), and smooth lines,
+//!     smooth points and point sprites have any width in steps of 1/16 pixel. The console's
+//!     limits are not documented. As for the viewport, a limit below them would spoil pictures;
+//!     one above them only shows in a program that asks for more than the console had. When the
+//!     minimum of the point parameters is above the maximum, the maximum decides.
+//! 33. The coverage of a pixel by a smooth point or line is the share of its 16 × 16 sub-pixel
+//!     squares whose centre is inside the shape. A pixel without one gets no fragment.
+//! 34. A plain line draws the pixels of the diamond-exit rule itself, computed exactly in
+//!     integers, with the ends moved as §3.4.1 describes. The copies that make a line wide have
+//!     the values of the lowest one. Values along a line are held between those of its ends:
+//!     the centre of the first or last pixel can be a little beyond them.
+//! 35. The polygon offset takes the slope of equation 3.7, from the rounded corners of the
+//!     clipped polygon, and counts units of 1/65535, one step of the depth buffer. Depth is
+//!     clamped after it is added.
 //!
 //! # Open rules (what the specification leaves to the implementation)
 //!
@@ -121,22 +141,19 @@
 //!
 //! - O1. Closed: rule 20.
 //! - O2. Closed: rule 21.
-//! - O3. Lines: any algorithm within one unit and one fragment of the diamond-exit rule, with
-//!   one fragment per major-axis step and no gap or double at a shared end (§3.4.1).
-//! - O4. Points and lines: the size and width ranges, and the gradations of the smooth ones
-//!   (§3.3, §3.4.2, table 6.21); how coverage of smooth primitives is computed (§3.2).
+//! - O3. Closed: rule 34.
+//! - O4. Closed: rules 32 and 33.
 //! - O5. Closed: rule 22.
-//! - O6. Depth: the smallest resolvable difference `r` used by the polygon offset (§3.5.2).
-//! - O7. Closed: rule 24. Lines (equation 3.15) come with the lines.
+//! - O6. Closed: rule 35.
+//! - O7. Closed: rule 24, for polygons and lines.
 //! - O8. Closed: rule 24. Mipmap generation has no filter here, because the console has none
 //!   (rule 5).
 //! - O9. Closed: rule 23.
 //! - O10. Closed: rules 4 and 18.
 //! - O11. Closed: rule 26.
 //! - O12. Closed: rule 28. Without dithering the component is truncated, which is not open.
-//! - O13. Results the specification calls undefined: an attenuated point size with minimum
-//!   above maximum (§3.3) and pixels read from outside the framebuffer (§4.3.1). For the first
-//!   contents of the buffers, rule 29.
+//! - O13. Pixels read from outside the framebuffer (§4.3.1), which the specification calls
+//!   undefined. Its other undefined results have rules 29 and 32.
 //!
 //! # Known unknowns
 //!
@@ -144,7 +161,8 @@
 //!   cut depends on it.
 //! - The vendor's compressed texture formats are decoded as the vendor's own tool does
 //!   ([`atitc`]). Whether the graphics core rounds in the same way is part of U-5431.
-//! - The console's maximum viewport size (rule 7) is not documented.
+//! - The console's maximum viewport size (rule 7) and its largest points and lines (rule 32) are
+//!   not documented.
 //! - Which state queries the console answers ("some", per the guide) is not listed.
 //!
 //! # References
@@ -180,6 +198,7 @@ pub mod buffer;
 pub mod client;
 pub mod clip;
 pub mod consts;
+pub mod draw;
 pub mod egl;
 pub mod environment;
 mod fog;
@@ -187,10 +206,12 @@ pub mod framebuffer;
 pub mod interpolate;
 pub mod light;
 pub mod limits;
+pub mod line;
 pub mod matrix;
 mod names;
 pub mod output;
 pub mod parameter;
+pub mod point;
 pub mod raster;
 mod real;
 pub mod sample;

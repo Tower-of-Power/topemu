@@ -32,9 +32,8 @@ pub const F_0_8: F = 0x3F4C_CCCD;
 /// `180.0`.
 pub const F_180: F = 0x4334_0000;
 
-/// Largest point size: the specification minimum of table 6.21, because the console's own
-/// range is not documented (crate header, rule 2).
-pub const MAX_POINT_SIZE: F = F_ONE;
+/// Largest point size, [`crate::limits::MAX_WIDTH`].
+pub const MAX_POINT_SIZE: F = 0x4480_0000;
 
 /// A 4 × 4 matrix in the column-major order of the specification.
 pub type Matrix = [F; 16];
