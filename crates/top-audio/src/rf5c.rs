@@ -12,6 +12,8 @@ pub const WAVE_BYTES: usize = 0x10000;
 /// Fraction bits of a wave address.
 const FRACTION: u32 = 11;
 pub const ADDRESS_MASK: u32 = (1 << 27) - 1;
+/// Address bits inside a 4 KiB block of wave RAM.
+const BLOCK: u32 = 12 + FRACTION;
 
 /// What differs between the chips. The compiler resolves it for each chip.
 pub trait Model {
@@ -45,8 +47,14 @@ impl Channel {
         self.addr = (self.st as u32) << (8 + FRACTION);
     }
 
-    const fn step(&mut self) {
-        self.addr = (self.addr + self.fd as u32) & ADDRESS_MASK;
+    /// Go one step on. `left` gets the number of the block if the step ends in
+    /// another one.
+    fn step(&mut self, left: impl FnOnce(u32)) {
+        let from = self.addr;
+        self.addr = (from + u32::from(self.fd)) & ADDRESS_MASK;
+        if (from ^ self.addr) >> BLOCK != 0 {
+            left(from >> BLOCK);
+        }
     }
 }
 
@@ -65,12 +73,15 @@ pub struct Voices<'a> {
 impl Voices<'_> {
     /// Step every sounding channel by one frame. `voice` gets the number of the
     /// channel, its registers and its sample, unless the loop address holds a
-    /// marker too. Returns the count of wave RAM reads.
+    /// marker too. `left` gets the number of each 4 KiB block that a channel
+    /// leaves by a step, or by a marker on the last byte of the block. Returns
+    /// the count of wave RAM reads.
     #[inline]
     pub fn frame<M: Model>(
         &mut self,
         wave: &[u8],
         mut voice: impl FnMut(usize, &Channel, u8),
+        mut left: impl FnMut(u32),
     ) -> u8 {
         let mut fetches = 0;
         if !*self.on {
@@ -84,14 +95,17 @@ impl Voices<'_> {
             let mut sample = wave[(c.addr >> FRACTION) as usize];
             fetches += 1;
             if sample == 0xff {
+                if (c.addr >> FRACTION) & 0xfff == 0xfff {
+                    left(c.addr >> BLOCK);
+                }
                 c.addr = u32::from(c.ls) << FRACTION;
                 sample = wave[usize::from(c.ls)];
                 fetches += 1;
                 if M::JUMP_STEPS && sample != 0xff {
-                    c.step();
+                    c.step(&mut left);
                 }
             } else {
-                c.step();
+                c.step(&mut left);
             }
             if sample != 0xff {
                 voice(n, c, sample);

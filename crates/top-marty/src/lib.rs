@@ -30,7 +30,8 @@
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
 //! | [`fm`] | FM chip: clock, ports, output samples |
-//! | [`pcm`] | PCM chip: clock, registers, wave memory, output samples |
+//! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
+//! | [`sound`] | interrupt line that the two sound chips share |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
@@ -272,6 +273,15 @@
 //!     the chip. It reads as `FFh` while the chip runs, and a write always
 //!     works: `single-source (Geartowns)`. The memory holds `FFh` at power-on
 //!     and keeps its content in a reset, `consensus` \[3]\[4].
+//! 48. **PCM interrupts.** Port `04EBh` has one flag for each 8 KiB of wave
+//!     memory. It rises when a channel leaves a 4 KiB block of that region and
+//!     the bit of port `04EAh` is set at that moment, `official`; \[2] agrees.
+//!     A read of the flags clears them, `official`, and a write does nothing,
+//!     `consensus` \[3]\[4]. The mask reads back, `single-source (FMT)`. What
+//!     counts as leaving is in `top_audio::rf5c68`.
+//! 49. **Sound interrupt.** Line 13 is high while a timer flag of the FM chip or
+//!     a PCM flag is set. Port `04E9h` tells which: bit 0 the FM chip, bit 3
+//!     the PCM chip, the others zero. `official`; \[2] agrees.
 //!
 //! # Known unknowns
 //!
@@ -300,7 +310,8 @@
 //!    `disc5-pass-fail/c24_crtc.c`, `disc5-pass-fail/c21_sync.c`, `disc1-cpu-board/t13_bus.c`,
 //!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`,
 //!    `disc5-pass-fail/c23_irq.c`, `disc5-pass-fail/c44_drive.c`,
-//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`.
+//!    `disc5-pass-fail/c310_errors.c`, `disc3-sound-cd/t33_ym.c`,
+//!    `disc3-sound-cd/t313_irq.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
@@ -310,7 +321,7 @@
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
-//!    `rtl/chips/rf5c68/rf5c68.sv`.
+//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -339,6 +350,7 @@ pub mod map;
 pub mod memory;
 pub mod pcm;
 pub mod port;
+pub mod sound;
 pub mod system;
 pub mod timers;
 pub mod video;

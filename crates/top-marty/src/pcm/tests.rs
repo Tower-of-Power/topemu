@@ -105,8 +105,11 @@ fn the_window_shows_a_bank_while_the_chip_is_stopped() {
 fn other_ports_do_nothing() {
     let mut pcm = playing();
     let before = *pcm.state();
-    for port in [0x04ef, 0x04f9, 0x04ff, 0x05f0] {
+    for port in [0x04e9, 0x04ec, 0x04ef, 0x04f9, 0x04ff, 0x05f0] {
         pcm.write(port, 0x55);
+    }
+    for port in 0x04f0..=0x04f8 {
+        assert_eq!(pcm.read(port), 0xff);
     }
     assert_eq!(*pcm.state(), before);
 }
@@ -137,6 +140,22 @@ fn a_restored_chip_goes_on_the_same() {
     let end = 20 * PCM_SAMPLE;
     assert_eq!(collect(&mut copy, end), collect(&mut pcm, end));
     assert_eq!(copy.state(), pcm.state());
+}
+
+#[test]
+fn a_restored_chip_keeps_its_interrupts() {
+    let mut pcm = playing();
+    pcm.write(MASK, 0x21);
+    // The channel ends on a marker in the last byte of block 1.
+    pcm.write(0x04f4, 0xff);
+    pcm.write(0x04f5, 0x1f);
+    let now = 12 * PCM_SAMPLE;
+    collect(&mut pcm, now);
+    assert!(pcm.interrupt());
+    let mut copy = Pcm::new();
+    copy.restore(pcm.state(), now).unwrap();
+    assert_eq!((copy.read(MASK), copy.read(FLAGS)), (0x21, 0x01));
+    assert!(!copy.interrupt());
 }
 
 #[test]
