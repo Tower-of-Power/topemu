@@ -25,6 +25,7 @@ enum System {
     Atari2600,
     Atari5200,
     Atari8Bit,
+    Gamecom,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -62,6 +63,7 @@ impl System {
                 Family::Atari2600 => Self::Atari2600,
                 Family::Atari5200 => Self::Atari5200,
                 Family::Atari8Bit => Self::Atari8Bit,
+                Family::Gamecom => Self::Gamecom,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
@@ -110,7 +112,7 @@ impl System {
                     | Stage::TdoDspp
             );
         }
-        if matches!(self, Self::GameBoyAdvance | Self::Atari5200) {
+        if matches!(self, Self::GameBoyAdvance | Self::Atari5200 | Self::Gamecom) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -655,6 +657,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
                 (Family::Atari8Bit, _) => "a8",
+                (Family::Gamecom, _) => "gamecom",
                 (Family::Jaguar, _) => "jag",
             }
         };

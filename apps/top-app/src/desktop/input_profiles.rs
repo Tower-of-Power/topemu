@@ -248,6 +248,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::GameBoyColor
                     | System::Gba
                     | System::Lynx
+                    | System::Gamecom
                     | System::All => false,
                 }
             })

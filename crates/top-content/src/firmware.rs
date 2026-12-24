@@ -32,7 +32,8 @@
 //!
 //! ```text
 //! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
-//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios
+//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
+//!             GamecomInternal, GamecomSystem
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -314,6 +315,7 @@
 pub mod a2600;
 pub mod a8;
 pub mod fds;
+pub mod gamecom;
 pub mod gb;
 pub mod gba;
 pub mod images;
@@ -360,6 +362,10 @@ pub enum Slot {
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
+    /// The ROM inside the Game.com's processor.
+    GamecomInternal,
+    /// The Game.com's system ROM.
+    GamecomSystem,
 }
 
 impl Slot {
@@ -373,7 +379,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -396,6 +402,8 @@ impl Slot {
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
+        Self::GamecomInternal,
+        Self::GamecomSystem,
     ];
 
     #[must_use]
@@ -424,6 +432,8 @@ impl Slot {
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
+            Self::GamecomInternal => "gamecom-internal",
+            Self::GamecomSystem => "gamecom-system",
         }
     }
 
@@ -446,6 +456,8 @@ impl Slot {
             Self::A8Basic => a8::BASIC_LEN as u64,
             Self::A8XegsGame => a8::GAME_LEN as u64,
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
+            Self::GamecomInternal => gamecom::INTERNAL_LEN,
+            Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -923,6 +935,7 @@ impl Dump {
             .or_else(|| lynx::identify(size, &hash))
             .or_else(|| gba::identify(size, &hash))
             .or_else(|| a8::identify(size, &hash))
+            .or_else(|| gamecom::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -950,6 +963,8 @@ impl Dump {
                     | Slot::A7800HscRom
                     | Slot::A5200Stock
                     | Slot::A5200Open
+                    | Slot::GamecomInternal
+                    | Slot::GamecomSystem
             ))
             && self.known.is_none()
         {
@@ -1110,6 +1125,8 @@ impl Folder {
                                 | Slot::A7800HscRom
                                 | Slot::A5200Stock
                                 | Slot::A5200Open
+                                | Slot::GamecomInternal
+                                | Slot::GamecomSystem
                         ),
                     |known| {
                         known.slot == slot

@@ -35,11 +35,12 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
+pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{
-        Cartridge, CartridgeError, FIRMWARE, Firmware, FirmwareRole, Gamecom, GamecomExt, Inputs,
-        Key, Machine, Media, Model, Pointer, PowerOnError, TICKS_PER_SECOND,
+        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Key, Machine, Media, Pointer,
+        PowerOnError, TICKS_PER_SECOND,
     },
 };
 use top_host_api::{
@@ -377,7 +378,7 @@ const PAD_KEYS: [(u8, Key); 12] = [
     (8, Key::A),
     (9, Key::C),
     (10, Key::Sound),
-    (15, Key::Power),
+    (11, Key::Power),
 ];
 
 fn keys(buttons: u16) -> u16 {
@@ -560,15 +561,18 @@ pub fn gamecom_option_schema() -> Vec<OptionDef> {
     vec![
         option(
             GAMECOM_MODEL_KEY,
-            "Console model",
-            &[("original", "Game.com"), ("pocket_pro", "Pocket Pro")],
+            "Console",
+            &[
+                ("original", "Game.com"),
+                ("pocket_pro", "Game.com Pocket Pro"),
+            ],
             true,
             EnhancementClass::Configuration,
         ),
         option(
             GAMECOM_PALETTE_KEY,
-            "Screen colours",
-            &[("lcd", "Panel"), ("grey", "Grey")],
+            "Screen colors",
+            &[("lcd", "Like the real screen"), ("grey", "Gray")],
             false,
             EnhancementClass::FinalPresentation,
         ),

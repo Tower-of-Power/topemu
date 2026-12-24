@@ -39,6 +39,7 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod jag;
@@ -426,6 +427,7 @@ enum Launch {
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
+    Gamecom(Box<gamecom::GamecomStart>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -792,6 +794,7 @@ pub(crate) fn sms_settings(
         | Family::GameBoy
         | Family::GameBoyColor
         | Family::Lynx
+        | Family::Gamecom
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1856,6 +1859,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Jaguar {
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
+    if resolution.family == Family::Gamecom {
+        return gamecom::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2506,6 +2512,10 @@ impl Staged {
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
+            Launch::Gamecom(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2869,6 +2879,7 @@ impl Staged {
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::Gamecom(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3130,6 +3141,7 @@ impl Staged {
             | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::Gamecom(_)
             | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -3163,6 +3175,7 @@ impl Staged {
             | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::Gamecom(_)
             | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -3294,6 +3307,17 @@ impl Staged {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "An Atari 5200 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Gamecom(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Game.com cartridge cannot start with a companion disc.",
                 )));
             }
             return start
