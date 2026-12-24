@@ -239,7 +239,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_ports(&self, system: System) -> Option<&'static [PortDecl]> {
         self.families
             .iter()
-            .find(|(family, _)| crate::shading::system_for_family(*family) == system)
+            .find(|(family, _)| family.system() == system)
             .map(|(_, family)| family.ports())
     }
 

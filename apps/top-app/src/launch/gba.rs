@@ -641,6 +641,9 @@ mod tests {
             panic!("stock must refuse without a dump");
         };
         assert!(refusal.problem.firmware);
-        assert_eq!(refusal.problem.firmware_system, Some(System::Gba));
+        assert_eq!(
+            refusal.problem.firmware_system,
+            Some(System::GameBoyAdvance)
+        );
     }
 }
