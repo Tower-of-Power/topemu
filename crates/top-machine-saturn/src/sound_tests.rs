@@ -239,3 +239,36 @@ fn a_cut_changes_nothing_and_a_forged_processor_is_refused() {
         .sound
         .reset(time, true, late)));
 }
+
+#[test]
+fn every_request_of_a_field_has_the_time_of_the_saturn() {
+    // For ever: addq.b #1, d0; bpl over the reset; reset; move.w $10041E,
+    // $10041E; addq.l #1, LOOPS.w. Each half of 256 rounds loops or restarts.
+    let program = [
+        0x5200, 0x6A02, 0x4E70, 0x33F9, 0x0010, 0x041E, 0x0010, 0x041E, 0x52B8, 0x1000, 0x60EA,
+    ];
+    let mut machine = held(&rom(false, |_| {}), &program);
+    let time = machine.devices.time;
+    let field = 263 * time.line();
+    let hw = &mut machine.devices.hw;
+    let pins = &mut hw.board.sound;
+    pins.reset(time, true, 0);
+    let (mut requests, mut last) = (0_u64, 0);
+    sound::run_seen(
+        &mut hw.sound_cpu,
+        pins,
+        &mut hw.scsp,
+        time,
+        field,
+        &mut |request| {
+            let at = request.request;
+            assert_eq!(at, Time::saturn(at.edge));
+            assert!(at.edge >= last && at.edge < field);
+            last = at.edge;
+            requests += 1;
+        },
+    );
+    assert!(requests > field / time.sound_cpu_clock() / 20);
+    assert!(count(&machine, LOOPS) > 300);
+    assert!(count(&machine, STARTS) > 200);
+}

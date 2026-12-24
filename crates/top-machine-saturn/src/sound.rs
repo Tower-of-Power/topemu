@@ -178,6 +178,18 @@ pub fn run(
     time: SaturnTimebase,
     until: u64,
 ) {
+    run_seen(cpu, pins, scsp, time, until, &mut |_| {});
+}
+
+/// [`run`], with a look at each request of the processor.
+pub(crate) fn run_seen(
+    cpu: &mut M68000,
+    pins: &mut SoundPins,
+    scsp: &mut Scsp,
+    time: SaturnTimebase,
+    until: u64,
+    seen: &mut impl FnMut(&CycleReq),
+) {
     while !pins.hung && cpu.now() < until {
         let level = u8::try_from(scsp.sound_interrupt()).unwrap_or(7);
         pins.set_level(level, cpu.now());
@@ -186,6 +198,7 @@ pub fn run(
             period: time.sound_cpu_clock(),
             leave: false,
             restart: None,
+            seen,
         };
         let steps = u32::MAX;
         let stop = cpu.run(&mut bus, &pins.inputs, Limit { until, steps });
@@ -207,16 +220,17 @@ pub fn run(
     }
 }
 
-struct SoundBus<'a> {
+struct SoundBus<'a, F> {
     scsp: &'a mut Scsp,
     period: u64,
     /// The pins may have changed, so the processor has to stop.
     leave: bool,
     /// The end of a pulse of the `RESET` instruction.
     restart: Option<u64>,
+    seen: &'a mut F,
 }
 
-impl SoundBus<'_> {
+impl<F> SoundBus<'_, F> {
     fn word(&self, address: u32) -> u16 {
         if address < RAM_BYTES {
             let at = address as usize & !1;
@@ -259,9 +273,10 @@ impl SoundBus<'_> {
     }
 }
 
-impl Bus for SoundBus<'_> {
+impl<F: FnMut(&CycleReq)> Bus for SoundBus<'_, F> {
     fn cycle(&mut self, request: &CycleReq) -> Access {
         debug_assert_eq!(request.request.domain, DomainId::Saturn);
+        (self.seen)(request);
         let address = request.addr;
         let (clocks, data) = match request.kind {
             CycleKind::Pin => (u64::from(request.extra_clocks), request.data),

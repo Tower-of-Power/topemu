@@ -2,8 +2,8 @@
 //! The SH7604 marks its requests as Mega Drive time. Only the `processor`
 //! module of the machine may touch such a request, and no Saturn module may
 //! build that time (`docs/process/HACKS.md`). The 68000 marks its requests with
-//! the domain of its clock, so the `sound` module may use them. It asserts the
-//! label on each one.
+//! the domain of its clock, so the `sound` module may use them. Its tests
+//! check the label on each request of a field.
 
 use std::{
     fs,
