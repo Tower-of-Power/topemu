@@ -27,8 +27,8 @@
 //!    answered from the record, and the others go to the board.
 //! 6. **Defects.** The same answers lead to the same calls. A call whose kind or
 //!    clock differs from its record is a defect, and so are a step with more
-//!    calls than the processor promises, a call that goes back in time, and
-//!    waits that no board can mean. Space and time are checked before a call
+//!    calls than the processor promises, a call that goes back in time, a new
+//!    call at a tick that the board has passed in an earlier run, and waits that no board can mean. Space and time are checked before a call
 //!    reaches the board. The step stays open, and each further run finds the
 //!    defect again.
 //! 7. **State.** Between two runs the state is the processor, [`State`] and
@@ -144,7 +144,8 @@ pub enum Defect {
     Mismatch,
     /// The step has more calls than [`Processor::LONGEST_STEP`].
     TooLong,
-    /// A call is before the one that came before it.
+    /// A call is before the one that came before it, or a call that is not in
+    /// the record is at a tick that the board has passed.
     Backwards,
     /// The board added more clocks to the step than it can.
     Wait,
@@ -168,6 +169,8 @@ pub struct Attempt<'a, B> {
     capacity: usize,
     start: u64,
     clock: u64,
+    /// Target of the run before: the board has passed every earlier tick.
+    from: u64,
     target: u64,
     /// Tick of the last call that reached the board, or the boundary before
     /// the step.
@@ -211,6 +214,9 @@ impl<B> Attempt<'_, B> {
             self.stop = Some(Stop::Target);
             return Answer::default();
         };
+        if granted < self.from {
+            return self.defect(Defect::Backwards);
+        }
         let delay = u32::try_from((granted - at) / self.clock).unwrap_or(u32::MAX);
         let mut answer = self.board.call(access, granted);
         answer.wait = answer.wait.saturating_add(delay);
@@ -287,6 +293,20 @@ impl State {
             && (self.open || closed);
         valid.then_some(()).ok_or(StateError::InvalidScalar)
     }
+
+    /// Whether a run to `target` can end like this, with a first step at tick 0
+    /// of the grid. An open step began before the target. Otherwise the
+    /// processor is at the target, or it rests until its first clock behind it.
+    #[must_use]
+    pub const fn fits<P: Processor>(&self, target: u64) -> bool {
+        let boundary = self.boundary;
+        self.start % P::CLOCK == 0
+            && if self.open {
+                boundary < target
+            } else {
+                boundary >= target && boundary - target < P::CLOCK
+            }
+    }
 }
 
 /// How far a run came.
@@ -354,13 +374,15 @@ impl<P: Processor> Steps<P> {
     }
 
     /// Run the open step, or a new one with this level of the interrupt input.
-    /// The boundary of a new step must be before the target.
+    /// The boundary of a new step must be before the target. `from` is the target
+    /// of the run before.
     ///
     /// # Errors
     /// The processor broke a promise. The board has seen the calls until then.
     pub fn run<B: Board<P::Access>>(
         &mut self,
         level: bool,
+        from: u64,
         target: u64,
         board: &mut B,
     ) -> Result<Progress<P::Event>, Defect> {
@@ -380,6 +402,7 @@ impl<P: Processor> Steps<P> {
             capacity: P::LONGEST_STEP,
             start: self.state.start,
             clock: P::CLOCK,
+            from,
             target,
             last: self.state.boundary,
             waits: 0,
