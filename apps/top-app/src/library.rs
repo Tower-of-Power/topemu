@@ -1266,6 +1266,15 @@ const JAG_ROWS: [(Button, &str); 9] = [
     (Button::Start, "Pause"),
 ];
 
+/// An Odyssey² joystick: four directions and one button.
+const ODYSSEY2_ROWS: [(Button, &str); 5] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Fire"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1399,6 +1408,7 @@ pub(crate) fn binding_section(
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Gamecom => GAMECOM_ROWS.as_slice(),
+        Layout::Odyssey2 => ODYSSEY2_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
         Layout::PcFx => PCFX_ROWS.as_slice(),
@@ -1460,6 +1470,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Nes
             | Layout::Atari5200
             | Layout::Jaguar
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1470,6 +1481,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Nes
             | Layout::Atari5200
             | Layout::Jaguar
+            | Layout::Odyssey2
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1657,6 +1669,7 @@ where
                 | Layout::GameBoyAdvance
                 | Layout::Lynx
                 | Layout::Gamecom
+                | Layout::Odyssey2
                 | Layout::Libretro => None,
             };
             let mark_six =

@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx|odyssey2]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--svp-irom FILE]
@@ -137,11 +137,12 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("nes") => FamilyChoice::Explicit(Family::Nes),
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
                         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
+                        Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
                         Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes, lynx, pce or sgx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes, lynx, odyssey2, pce or sgx"
                                 .into(),
                         ),
                     };
@@ -536,6 +537,7 @@ const fn name(family: Family) -> &'static str {
         Family::Atari8Bit => "a8",
         Family::Jaguar => "jag",
         Family::Gamecom => "gamecom",
+        Family::Odyssey2 => "odyssey2",
         Family::PcEngine => "pce",
         Family::SuperGrafx => "sgx",
     }
@@ -577,7 +579,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::Atari8Bit
                 | Family::Atari7800
                 | Family::Jaguar
-                | Family::Gamecom) => Route::Unsupported(family),
+                | Family::Gamecom
+                | Family::Odyssey2) => Route::Unsupported(family),
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket

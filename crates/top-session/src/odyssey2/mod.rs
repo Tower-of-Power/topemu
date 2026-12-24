@@ -8,8 +8,10 @@
 //!   line does not have it. The colours are those of
 //!   [`crate::video::ODYSSEY2_RGBI`]. A cell has the shape that the sampling
 //!   rates of ITU-R BT.601 give it: 6/7 on NTSC, about 1.04 on PAL.
-//! - **Input.** An event acts at the cut it arrives at. The machine has no
-//!   queue for input inside a field.
+//! - **Input.** An event acts at the cut it arrives at, because the runtime
+//!   sends every event at the cut and a queue of our own would hold nothing.
+//!   When the runtime times input inside a field, the families adopt one
+//!   shared queue, as an appended state chunk with an epoch step.
 //! - **ROMs.** [`Odyssey2Boot::original`] accepts only the dumps the model
 //!   needs, by content. The session itself runs whatever its boot holds, so
 //!   that tests can use programs of our own.
@@ -43,7 +45,7 @@ mod input;
 mod tests;
 
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
-pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY};
+pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
 
 const MAGIC: &[u8; 8] = b"TOPODY2\x01";
 /// Size of the picture, in half dots and lines.
@@ -114,7 +116,7 @@ impl Odyssey2Session {
             held: input::Held::default(),
             swapped: false,
             devices: input::devices(),
-            options: input::options(),
+            options: input::option_schema(),
             info: CoreInfo {
                 name: "TopEmu Odyssey²".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -159,6 +161,8 @@ impl Odyssey2Session {
     /// that is not a boundary comes out incomplete.
     fn run_field(&mut self) -> Result<(), top_host_api::StopReason> {
         let from = self.cut();
+        // Known: a stop at the very end of the 64-bit time grid still drops
+        // the retained picture here, before the field is refused.
         self.digests = None;
         self.capture.view = None;
         self.shown = false;

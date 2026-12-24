@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The controller screens of a running game: the on-screen keypad and the
-//! player's picture over it (Atari 5200 and Jaguar), and the 5200's joystick
-//! calibration.
+//! player's picture over it (Atari 5200, Jaguar and the keyboard of the
+//! Odyssey²), and the 5200's joystick calibration.
 
 use std::{
     io::{self, Cursor},
@@ -55,11 +55,25 @@ struct Picture {
 
 /// The per-game option naming the player's picture above a Jaguar keypad.
 const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
+/// The same for the Odyssey² keyboard, whose games came with overlays.
+const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
 const fn overlay_key(kind: KeypadKind) -> &'static str {
     match kind {
         KeypadKind::Atari5200 => launch::OVERLAY_KEY,
         KeypadKind::Jaguar => JAG_OVERLAY_KEY,
+        KeypadKind::Odyssey2 => ODYSSEY2_OVERLAY_KEY,
+    }
+}
+
+/// The runtime command for the keys held on screen. A 5200 or Jaguar mask has
+/// no bit above the sixteenth.
+pub(super) fn keys_command(kind: KeypadKind, port: u8, keys: u64) -> Command {
+    let pad = u16::try_from(keys).unwrap_or(0);
+    match kind {
+        KeypadKind::Atari5200 => Command::A5200Keypad { port, keys: pad },
+        KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
+        KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(keys),
     }
 }
 
@@ -82,9 +96,12 @@ impl super::Running {
     }
 
     /// The keypad this game's controllers have, and the ports that have it.
-    fn keypad(&self) -> Option<(KeypadKind, Vec<u8>, Option<&'static str>)> {
+    pub(super) fn keypad(&self) -> Option<(KeypadKind, Vec<u8>, Option<&'static str>)> {
         if let Some(running) = self.a5200 {
             return Some((KeypadKind::Atari5200, running.ports(), running.labels));
+        }
+        if self.family == top_content::Family::Odyssey2 {
+            return Some((KeypadKind::Odyssey2, vec![0], None));
         }
         let ports = self.jag_keypad_ports();
         (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
@@ -316,16 +333,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Tell the running game which on-screen keys are held on a port.
-    fn send_keys(&mut self, port: u8, keys: u16) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        let command = if game.a5200.is_some() {
-            Command::A5200Keypad { port, keys }
-        } else {
-            Command::JagKeypad { port, keys }
-        };
-        self.send_controller(command);
+    fn send_keys(&mut self, port: u8, keys: u64) {
+        if let Some((kind, ..)) = self.game.as_ref().and_then(super::Running::keypad) {
+            self.send_controller(keys_command(kind, port, keys));
+        }
     }
 
     fn send_controller(&mut self, command: Command) {

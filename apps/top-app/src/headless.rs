@@ -643,6 +643,9 @@ impl<B: GfxBackend> Runner<'_, B> {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
         }
+        if resolution.payload.family == top_content::Family::Odyssey2 {
+            return self.open_odyssey2(config.unwrap_or(&defaults), &key, &rom);
+        }
         if resolution.payload.family == top_content::Family::GameBoyAdvance {
             let config = config.unwrap_or(&defaults);
             self.game = Some(GameRuntime::new(crate::launch::gba::headless(
@@ -1060,6 +1063,26 @@ impl<B: GfxBackend> Runner<'_, B> {
         rom: &[u8],
     ) -> io::Result<()> {
         let session = crate::launch::gamecom::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_odyssey2(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let session = crate::launch::odyssey2::headless(config, key, rom)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,

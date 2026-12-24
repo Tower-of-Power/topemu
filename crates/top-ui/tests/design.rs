@@ -5709,7 +5709,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         [
             KeypadAction::Keys {
                 port: 0,
-                keys: PadKey::Hash.mask()
+                keys: PadKey::Hash.mask().into()
             },
             KeypadAction::Keys { port: 0, keys: 0 },
         ]
@@ -5749,7 +5749,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         [
             KeypadAction::Keys {
                 port: 0,
-                keys: PadKey::Two.mask()
+                keys: PadKey::Two.mask().into()
             },
             KeypadAction::Keys { port: 0, keys: 0 },
             KeypadAction::Close,

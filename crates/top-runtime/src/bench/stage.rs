@@ -1407,6 +1407,10 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.set_jag_keys(port, keys));
             }
+            Command::Odyssey2Keyboard(keys) => {
+                self.controls
+                    .update(index, |input| input.set_odyssey2_keys(keys));
+            }
             Command::A5200Sticks(sticks) => {
                 self.controls
                     .update(index, |input| input.set_a5200_sticks(sticks));

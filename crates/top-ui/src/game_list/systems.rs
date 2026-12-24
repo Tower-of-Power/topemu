@@ -53,6 +53,7 @@ pub enum System {
     JaguarCd,
     Atari8Bit,
     Gamecom,
+    Odyssey2,
 }
 
 pub struct SystemInfo {
@@ -80,7 +81,7 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 34] = [
+    pub const ROWS: [Self; 35] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
@@ -90,6 +91,7 @@ impl System {
         Self::JaguarCd,
         Self::Lynx,
         Self::Atari8Bit,
+        Self::Odyssey2,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
@@ -164,6 +166,13 @@ impl System {
                 "Atari XEGS",
                 Color32::from_rgb(192, 145, 105),
                 "A8",
+            ),
+            Self::Odyssey2 => info(
+                "magnavox.odyssey2",
+                "Magnavox / Philips - Odyssey² / Videopac",
+                "Odyssey²",
+                Color32::from_rgb(206, 170, 108),
+                "O²",
             ),
             Self::Jaguar => info(
                 "atari.jaguar",
@@ -329,7 +338,7 @@ impl System {
 
     /// Systems offered in pickers and settings. A system without a machine to
     /// launch stays out.
-    pub const CATALOG: [Self; 32] = [
+    pub const CATALOG: [Self; 33] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
@@ -337,6 +346,7 @@ impl System {
         Self::Jaguar,
         Self::JaguarCd,
         Self::Lynx,
+        Self::Odyssey2,
         Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,

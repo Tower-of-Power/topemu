@@ -37,6 +37,7 @@ enum System {
     Pcfx,
     PcEngine,
     Jaguar,
+    Odyssey2,
 }
 
 impl System {
@@ -74,6 +75,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
+                Family::Odyssey2 => Self::Odyssey2,
                 Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -112,7 +114,10 @@ impl System {
                     | Stage::TdoDspp
             );
         }
-        if matches!(self, Self::GameBoyAdvance | Self::Atari5200 | Self::Gamecom) {
+        if matches!(
+            self,
+            Self::GameBoyAdvance | Self::Atari5200 | Self::Gamecom | Self::Odyssey2
+        ) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Jaguar) {
@@ -230,6 +235,7 @@ impl System {
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Odyssey2) => "Console (8048, 8244 / 8245)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
             Stage::Scheduler if matches!(self, Self::GameBoyAdvance) => {
                 "Console (ARM7TDMI, PPU, APU)"
@@ -653,6 +659,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
+                (Family::Odyssey2, _) => "odyssey2",
                 (Family::PcEngine, _) => "pce",
                 (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",

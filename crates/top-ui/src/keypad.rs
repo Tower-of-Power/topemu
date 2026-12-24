@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The on-screen controller keypad of the Atari 5200 (ADR-0036 section 6) and
-//! the Jaguar.
+//! the Jaguar, and the keyboard of the Odyssey².
 //!
 //! # Overview
 //!
 //! Every 5200 controller has Start, Pause, Reset and twelve number keys, and
 //! many games do not start without them. A Jaguar pad has the twelve number
-//! keys. This floating window offers them over the running game: the game is
+//! keys. The Odyssey² has a membrane keyboard on the console, and every game
+//! starts with a digit. This floating window offers them over the running game: the game is
 //! not paused and the keyboard stays with the game. Keys carry the game's own
 //! names when the catalogue knows them. The player may add a picture of their
 //! own above the keys, such as a scan of the game's overlay card.
@@ -43,6 +44,9 @@ pub enum KeypadKind {
     /// The twelve number keys; bit 0 is `1`, then across and down to `#` at
     /// bit 11.
     Jaguar,
+    /// The 48 keys of the Odyssey² keyboard and RESET. A bit is a key code
+    /// (`row × 8 + column`), and bit 48 is RESET.
+    Odyssey2,
 }
 
 /// The Jaguar keys as the pad lays them out.
@@ -53,22 +57,121 @@ const JAG_MARKS: [[&str; 3]; 4] = [
     ["*", "0", "#"],
 ];
 
+/// The Odyssey² keyboard as printed on the console, with the key code of each
+/// mark. Y and YES are one contact, and so are N and NO.
+const ODYSSEY2_KEYS: [&[(&str, u8)]; 5] = [
+    &[
+        ("1", 1),
+        ("2", 2),
+        ("3", 3),
+        ("4", 4),
+        ("5", 5),
+        ("6", 6),
+        ("7", 7),
+        ("8", 8),
+        ("9", 9),
+        ("0", 0),
+    ],
+    &[
+        ("+", 16),
+        ("-", 40),
+        ("×", 41),
+        ("÷", 42),
+        ("=", 43),
+        ("YES", 44),
+        ("NO", 45),
+        ("CLEAR", 46),
+        ("ENTER", 47),
+        ("RESET", 48),
+    ],
+    &[
+        ("Q", 24),
+        ("W", 17),
+        ("E", 18),
+        ("R", 19),
+        ("T", 20),
+        ("Y", 44),
+        ("U", 21),
+        ("I", 22),
+        ("O", 23),
+        ("P", 15),
+    ],
+    &[
+        ("A", 32),
+        ("S", 25),
+        ("D", 26),
+        ("F", 27),
+        ("G", 28),
+        ("H", 29),
+        ("J", 30),
+        ("K", 31),
+        ("L", 14),
+        ("?", 13),
+    ],
+    &[
+        ("Z", 33),
+        ("X", 34),
+        ("C", 35),
+        ("V", 36),
+        ("B", 37),
+        ("N", 45),
+        ("M", 38),
+        (".", 39),
+        ("SPACE", 12),
+    ],
+];
+
 impl KeypadKind {
     const fn rows(self) -> usize {
         match self {
             Self::Atari5200 => ROWS.len(),
             Self::Jaguar => JAG_MARKS.len(),
+            Self::Odyssey2 => ODYSSEY2_KEYS.len(),
+        }
+    }
+
+    const fn columns(self, row: usize) -> usize {
+        match self {
+            Self::Atari5200 | Self::Jaguar => 3,
+            Self::Odyssey2 => ODYSSEY2_KEYS[row].len(),
+        }
+    }
+
+    const fn key_size(self) -> egui::Vec2 {
+        match self {
+            Self::Atari5200 | Self::Jaguar => vec2(KEY_WIDTH, KEY_HEIGHT),
+            Self::Odyssey2 => vec2(56., 40.),
+        }
+    }
+
+    /// Where the window sits. The wide keyboard leaves the top of the picture
+    /// free, where games print what is typed.
+    const fn place(self) -> (Align2, egui::Vec2) {
+        match self {
+            Self::Atari5200 | Self::Jaguar => (Align2::RIGHT_CENTER, vec2(-space::LG, 0.)),
+            Self::Odyssey2 => (Align2::CENTER_BOTTOM, vec2(0., -space::LG)),
+        }
+    }
+
+    fn title(self) -> String {
+        match self {
+            Self::Atari5200 | Self::Jaguar => t!("keypad-title"),
+            Self::Odyssey2 => t!("odyssey2-keyboard-title"),
         }
     }
 
     /// The mark printed on a key and the bit it reports.
-    fn cap(self, row: usize, column: usize) -> (String, u16) {
+    fn cap(self, row: usize, column: usize) -> (String, u64) {
         match self {
             Self::Atari5200 => {
                 let key = ROWS[row][column];
-                (face(key), key.mask())
+                (face(key), key.mask().into())
             }
             Self::Jaguar => (JAG_MARKS[row][column].into(), 1 << (row * 3 + column)),
+            Self::Odyssey2 => {
+                let (mark, code) = ODYSSEY2_KEYS[row][column];
+                (mark.into(), 1 << code)
+            }
         }
     }
 }
@@ -157,7 +260,7 @@ pub enum KeypadAction {
     /// The keys now held on one port; zero releases them.
     Keys {
         port: u8,
-        keys: u16,
+        keys: u64,
     },
     ChoosePicture,
     RemovePicture,
@@ -174,7 +277,7 @@ pub struct Keypad {
     takes_pad: bool,
     port: u8,
     /// The keys last reported as held.
-    held: u16,
+    held: u64,
     /// The controller's selection, as `(row, column)`.
     selected: (usize, usize),
 }
@@ -229,7 +332,7 @@ impl Keypad {
         let mut pressed = None;
         let mut close = false;
         if self.takes_pad {
-            (pressed, close) = self.navigate(ctx, model.kind.rows());
+            (pressed, close) = self.navigate(ctx, model.kind);
         }
         close |= ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         let mut open = true;
@@ -238,13 +341,15 @@ impl Keypad {
         let id = match model.kind {
             KeypadKind::Atari5200 => "a5200 keypad",
             KeypadKind::Jaguar => "jaguar keypad",
+            KeypadKind::Odyssey2 => "odyssey2 keyboard",
         };
-        let shown = Window::new(t!("keypad-title"))
+        let (align, offset) = model.kind.place();
+        let shown = Window::new(model.kind.title())
             .id(Id::unique(id))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::RIGHT_CENTER, vec2(-space::LG, 0.))
+            .anchor(align, offset)
             .show(ctx, |ui| {
                 design::comfortable(ui);
                 if model.ports.len() > 1 {
@@ -299,7 +404,7 @@ impl Keypad {
 
     /// Report the held keys when they change, and a tap the host would miss
     /// because the key went down and up within one pass.
-    fn report(&mut self, down: u16, tapped: u16, actions: &mut Vec<KeypadAction>) {
+    fn report(&mut self, down: u64, tapped: u64, actions: &mut Vec<KeypadAction>) {
         let port = self.port;
         let missed = tapped & !(self.held | down);
         if missed != 0 {
@@ -328,16 +433,17 @@ impl Keypad {
         ui.add_space(space::XS);
     }
 
-    fn keys(&self, ui: &mut Ui, model: &KeypadModel<'_>, down: &mut u16, tapped: &mut u16) {
+    fn keys(&self, ui: &mut Ui, model: &KeypadModel<'_>, down: &mut u64, tapped: &mut u64) {
         egui::Grid::new("a5200 keypad keys")
             .spacing(vec2(space::XS, space::XS))
             .show(ui, |ui| {
                 for row in 0..model.kind.rows() {
-                    for column in 0..3 {
+                    for column in 0..model.kind.columns(row) {
                         let (legend, bits) = model.kind.cap(row, column);
                         let name = model.labels.and_then(|labels| name_of(labels, &legend));
                         let selected = self.takes_pad && self.selected == (row, column);
-                        let response = key_button(ui, &legend, name, selected);
+                        let response =
+                            key_button(ui, model.kind.key_size(), &legend, name, selected);
                         if response.is_pointer_button_down_on() {
                             *down |= bits;
                         }
@@ -377,7 +483,7 @@ impl Keypad {
     /// Move and press with a controller. The pads also send arrow, Enter and
     /// Escape keys to the interface; those are taken here so that they do not
     /// act a second time on the window underneath.
-    fn navigate(&mut self, ctx: &Context, rows: usize) -> (Option<(usize, usize)>, bool) {
+    fn navigate(&mut self, ctx: &Context, kind: KeypadKind) -> (Option<(usize, usize)>, bool) {
         ctx.input_mut(|input| {
             for key in [
                 Key::ArrowUp,
@@ -393,6 +499,7 @@ impl Keypad {
         let mut pressed = None;
         let mut close = false;
         // A keypad left on the last row of a longer layout stays inside.
+        let rows = kind.rows();
         self.selected.0 = self.selected.0.min(rows - 1);
         for event in pad_actions(ctx).into_iter().filter(|event| event.pressed) {
             let (row, column) = self.selected;
@@ -400,23 +507,31 @@ impl Keypad {
                 PadAction::Up => self.selected.0 = row.saturating_sub(1),
                 PadAction::Down => self.selected.0 = (row + 1).min(rows - 1),
                 PadAction::Left => self.selected.1 = column.saturating_sub(1),
-                PadAction::Right => self.selected.1 = (column + 1).min(2),
+                PadAction::Right => self.selected.1 = column + 1,
                 PadAction::Confirm if !event.repeat => pressed = Some(self.selected),
                 PadAction::Back | PadAction::QuickMenu if !event.repeat => close = true,
                 _ => {}
             }
+            let last = kind.columns(self.selected.0) - 1;
+            self.selected.1 = self.selected.1.min(last);
         }
         (pressed, close)
     }
 }
 
 /// One key: its mark, and the game's name for it below.
-fn key_button(ui: &mut Ui, mark: &str, name: Option<&str>, selected: bool) -> Response {
+fn key_button(
+    ui: &mut Ui,
+    size: egui::Vec2,
+    mark: &str,
+    name: Option<&str>,
+    selected: bool,
+) -> Response {
     let spoken = match name {
         Some(name) => t!("keypad-key-named", key = mark, name = name),
         None => mark.to_owned(),
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(KEY_WIDTH, KEY_HEIGHT), Sense::CLICK);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &spoken));
     let visuals = ui.style().interact(&response);
@@ -439,7 +554,7 @@ fn key_button(ui: &mut Ui, mark: &str, name: Option<&str>, selected: bool) -> Re
         );
         let small = egui::TextStyle::Small.resolve(ui.style());
         let mut job =
-            egui::text::LayoutJob::simple(name.to_owned(), small, ink, KEY_WIDTH - space::XS);
+            egui::text::LayoutJob::simple(name.to_owned(), small, ink, size.x - space::XS);
         job.wrap.max_rows = 2;
         job.halign = egui::Align::Center;
         let galley = ui.painter().layout_job(job);
@@ -488,17 +603,29 @@ mod tests {
     }
 
     #[test]
+    fn the_odyssey2_keyboard_offers_every_contact() {
+        let kind = KeypadKind::Odyssey2;
+        let marks = (0..kind.rows())
+            .flat_map(|row| (0..kind.columns(row)).map(move |column| kind.cap(row, column)));
+        let (count, bits) = marks.fold((0, 0), |(count, bits), (_, bit)| (count + 1, bits | bit));
+        // 49 marks on 46 contacts of the matrix and RESET.
+        assert_eq!(count, 49);
+        assert_eq!(bits, (1 << 49) - 1 - (0b11 << 10));
+    }
+
+    #[test]
     fn a_quick_click_still_reaches_the_game() {
         let mut keypad = Keypad::default();
         keypad.open(false);
         let mut actions = Vec::new();
-        keypad.report(0, PadKey::Five.mask(), &mut actions);
+        let five = u64::from(PadKey::Five.mask());
+        keypad.report(0, five, &mut actions);
         assert_eq!(
             actions,
             [
                 KeypadAction::Keys {
                     port: 0,
-                    keys: PadKey::Five.mask()
+                    keys: five
                 },
                 KeypadAction::Keys { port: 0, keys: 0 },
             ]
@@ -510,8 +637,8 @@ mod tests {
         let mut keypad = Keypad::default();
         keypad.open(true);
         let mut actions = Vec::new();
-        keypad.report(PadKey::Two.mask(), 0, &mut actions);
-        keypad.report(PadKey::Two.mask(), 0, &mut actions);
+        keypad.report(PadKey::Two.mask().into(), 0, &mut actions);
+        keypad.report(PadKey::Two.mask().into(), 0, &mut actions);
         assert_eq!(actions.len(), 1);
         assert_eq!(
             keypad.close(),

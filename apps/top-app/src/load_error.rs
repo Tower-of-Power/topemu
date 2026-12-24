@@ -43,6 +43,7 @@ pub(crate) enum ProblemKind {
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
     GamecomCartridge(top_session::gamecom::CartridgeError),
+    Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
@@ -244,6 +245,7 @@ impl ProblemKind {
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
             Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
+            Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
@@ -436,6 +438,37 @@ fn gamecom_firmware_text(
             locale => "error-gamecom-firmware-unusable",
             image = name(*slot, image),
             detail = detail.as_str()
+        ),
+    }
+}
+
+/// The ROM is named by its length and content, never by a file.
+fn odyssey2_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::odyssey2::Odyssey2FirmwareError,
+) -> String {
+    use top_runtime::launch::odyssey2::RomProblem;
+    let slot = slot_name(locale, error.slot);
+    let bytes = error.slot.size().to_string();
+    match &error.problem {
+        RomProblem::Missing => t!(
+            locale => "error-odyssey2-firmware-missing",
+            slot = slot.as_str(),
+            bytes = bytes,
+            sha1 = error.sha1()
+        ),
+        RomProblem::Wrong { found, sha1 } => t!(
+            locale => "error-odyssey2-firmware-wrong",
+            slot = slot.as_str(),
+            bytes = bytes,
+            sha1 = error.sha1(),
+            found = found.to_string(),
+            found_sha1 = sha1.as_str()
+        ),
+        RomProblem::Unreadable(kind) => t!(
+            locale => "error-odyssey2-firmware-unreadable",
+            slot = slot.as_str(),
+            detail = kind.to_string()
         ),
     }
 }
@@ -802,6 +835,17 @@ impl Problem {
             "",
             format!("Game.com cartridge: {error:?}"),
         )
+    }
+
+    pub(crate) fn odyssey2_firmware(
+        error: top_runtime::launch::odyssey2::Odyssey2FirmwareError,
+    ) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Odyssey2),
+            ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
+        }
     }
 
     pub(crate) fn a7800(problem: A7800Problem, detail: impl Into<String>) -> Self {
