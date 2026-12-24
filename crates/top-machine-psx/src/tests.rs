@@ -4,26 +4,30 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_psx::{
-    Board as Model, ConsoleProfile, ConsoleRegion,
+    Board as Model, ConsoleProfile, ConsoleRegion, DigitalPad,
     clock::SAMPLE_DIVIDER,
     dma::{CHCR_BUSY, LIST_END, ordering_table_word, transfer_clocks},
     map::FIRMWARE_LEN,
+    pad::button,
 };
-use top_r3000::cop0::{Excode, SR_IEC};
+use top_r3000::{
+    Bus, Width,
+    cop0::{Excode, SR_IEC},
+};
 
-use crate::{BuildError, Horizon, Machine};
+use crate::{BuildError, Horizon, Machine, Tray};
 
 const T0: u32 = 8;
 const T1: u32 = 9;
 const T2: u32 = 10;
 
 /// A program as instruction words.
-#[derive(Default)]
-struct Program(Vec<u32>);
+#[derive(Clone, Default)]
+pub(crate) struct Program(pub(crate) Vec<u32>);
 
 impl Program {
     /// Selects the RAM size of retail firmware.
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let mut program = Self::default();
         program.store(0x1f80_1060, 0x0b88);
         program
@@ -36,10 +40,29 @@ impl Program {
     }
 
     /// `SW value, 0(address)` through T0 and T1.
-    fn store(&mut self, address: u32, value: u32) {
+    pub(crate) fn store(&mut self, address: u32, value: u32) {
         self.set(T0, address);
         self.set(T1, value);
         self.0.push(0xac00_0000 | T0 << 21 | T1 << 16);
+    }
+
+    /// `SH value, 0(address)`.
+    pub(crate) fn store_half(&mut self, address: u32, value: u32) {
+        self.store(address, value);
+        self.replace_last(0xa400_0000);
+    }
+
+    /// `SB value, 0(address)`.
+    pub(crate) fn store_byte(&mut self, address: u32, value: u32) {
+        self.store(address, value);
+        self.replace_last(0xa000_0000);
+    }
+
+    /// Gives the last store another operation.
+    fn replace_last(&mut self, operation: u32) {
+        if let Some(word) = self.0.last_mut() {
+            *word = operation | *word & 0x03ff_ffff;
+        }
     }
 
     /// `LW` from a device address and `SW` to RAM.
@@ -57,16 +80,25 @@ impl Program {
         self.0.push(0x4080_0000 | T0 << 16 | 12 << 11);
     }
 
-    fn build(mut self, region: ConsoleRegion) -> (Machine, usize) {
+    fn build(self, region: ConsoleRegion) -> (Machine, usize) {
+        self.build_for(Model::Pu18, region)
+    }
+
+    fn build_for(self, board: Model, region: ConsoleRegion) -> (Machine, usize) {
         let length = self.0.len();
+        let profile = ConsoleProfile::new(board, region);
+        (Machine::new(profile, self.image()).unwrap(), length)
+    }
+
+    /// The program as a firmware image that ends in a closing loop.
+    pub(crate) fn image(mut self) -> Box<[u8]> {
         // A branch to itself and its delay slot.
         self.0.extend([0x1000_ffff, 0]);
         let mut image = vec![0; FIRMWARE_LEN as usize];
         for (bytes, word) in image.chunks_exact_mut(4).zip(self.0) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
-        let profile = ConsoleProfile::new(Model::Pu18, region);
-        (Machine::new(profile, image.into()).unwrap(), length)
+        image.into()
     }
 
     /// Runs the program to its closing loop on an NTSC console.
@@ -256,7 +288,7 @@ fn a_command_list_fills_the_picture() {
     program.0.extend([0; 2]);
     program.copy(0x1f80_1070, 0x8000_0100);
     let machine = program.run();
-    let pixel = |x: usize, y: usize| machine.board().video_memory()[y * 1024 + x];
+    let pixel = |x: usize, y: usize| machine.board().video_memory().get(y * 1024 + x);
     assert_eq!(pixel(16, 4), 0x001f);
     assert_eq!(pixel(31, 5), 0x001f);
     assert_eq!((pixel(32, 4), pixel(16, 6)), (0, 0));
@@ -324,6 +356,113 @@ fn the_vertical_blank_interrupts_the_processor() {
     let closing = 0xbfc0_0000 + 4 * length as u32;
     assert!((closing..=closing + 4).contains(&exception.epc));
     assert!(blank);
+}
+
+/// A machine that waits in its closing loop, with the window and the
+/// interrupts of the CD controller open.
+fn disc_bench(board: Model, region: ConsoleRegion) -> Machine {
+    let mut program = Program::start();
+    program.store(0x1f80_1018, 0x0002_0843);
+    let (mut machine, length) = program.build_for(board, region);
+    for _ in 0..length {
+        machine.step().unwrap();
+    }
+    disc_write(&mut machine, 0, 1);
+    disc_write(&mut machine, 2, 0x1f);
+    disc_write(&mut machine, 0, 0);
+    machine
+}
+
+fn disc_write(machine: &mut Machine, port: u32, value: u32) {
+    let board = machine.board_mut();
+    board.store(0x1f80_1800 + port, Width::Byte, value).unwrap();
+    board.finish(0);
+}
+
+/// Runs to the interrupt of the CD controller. Returns the clocks that
+/// passed, the response type and its bytes.
+fn disc_answer(machine: &mut Machine) -> (u64, u32, Vec<u32>) {
+    let start = machine.board().clock();
+    let limit = start + 200_000;
+    while machine.board_mut().load(0x1f80_1070, Width::Word).unwrap() & 4 == 0 {
+        assert!(machine.board().clock() < limit, "no response");
+        machine.step().unwrap();
+    }
+    let clocks = machine.board().clock() - start;
+    disc_write(machine, 0, 1);
+    let board = machine.board_mut();
+    let mut read = |port: u32| board.load(0x1f80_1800 + port, Width::Byte).unwrap();
+    let kind = read(3) & 7;
+    let mut bytes = Vec::new();
+    while read(0) & 0x20 != 0 {
+        bytes.push(read(1));
+    }
+    (clocks, kind, bytes)
+}
+
+#[test]
+fn the_disc_controller_answers_with_an_interrupt() {
+    for (board, region, version) in [
+        (Model::Pu7, ConsoleRegion::Japan, [0x94, 0x09, 0x19, 0xc0]),
+        (Model::Pu18, ConsoleRegion::Japan, [0x96, 0x09, 0x12, 0xc2]),
+        (Model::Pu18, ConsoleRegion::Europe, [0x97, 0x01, 0x10, 0xc2]),
+        (Model::Pm41, ConsoleRegion::Europe, [0x99, 0x02, 0x01, 0xc3]),
+    ] {
+        let mut machine = disc_bench(board, region);
+        disc_write(&mut machine, 2, 0x20);
+        disc_write(&mut machine, 1, 0x19);
+        let (clocks, kind, bytes) = disc_answer(&mut machine);
+        // The loop looks once for each instruction, and those are slow.
+        assert!((0x5cf4..0x5cf4 + 500).contains(&clocks), "{clocks}");
+        assert_eq!((kind, bytes), (3, version.to_vec()));
+    }
+}
+
+#[test]
+fn an_opened_lid_interrupts() {
+    let mut machine = disc_bench(Model::Pu18, ConsoleRegion::NorthAmerica);
+    machine.set_tray(Tray::Open);
+    assert_eq!(disc_answer(&mut machine), (0, 5, vec![0x11, 0x08]));
+}
+
+/// Sends bytes to connector 0 as the firmware does: each one after the
+/// acknowledge of the last. Returns the answers.
+fn pad_exchange(machine: &mut Machine, sent: &[u8]) -> Vec<u32> {
+    let port = |machine: &mut Machine, offset: u32, value: u32| {
+        let board = machine.board_mut();
+        board
+            .store(0x1f80_1040 + offset, Width::Half, value)
+            .unwrap();
+        board.finish(0);
+    };
+    port(machine, 0xe, 0x0088);
+    port(machine, 0xa, 0);
+    let mut answers = Vec::new();
+    for (index, &byte) in sent.iter().enumerate() {
+        port(machine, 0xa, 0x1013);
+        let board = machine.board_mut();
+        board.store(0x1f80_1070, Width::Word, !0x80).unwrap();
+        port(machine, 0x0, u32::from(byte));
+        machine.run(3_000).unwrap();
+        let board = machine.board_mut();
+        let requests = board.load(0x1f80_1070, Width::Word).unwrap();
+        // Every byte but the last is acknowledged.
+        assert_eq!(requests & 0x80 != 0, index + 1 < sent.len(), "{index}");
+        answers.push(board.load(0x1f80_1040, Width::Byte).unwrap());
+    }
+    answers
+}
+
+#[test]
+fn a_program_reads_the_pad() {
+    let mut machine = Program::start().run();
+    let read = [0x01, 0x42, 0, 0, 0];
+    // Nothing is plugged in: no acknowledge after the first byte.
+    assert_eq!(pad_exchange(&mut machine, &read[..1]), [0xff]);
+    machine.set_pad(0, Some(DigitalPad::new()));
+    machine.set_buttons(0, button::START | button::CROSS);
+    let answers = pad_exchange(&mut machine, &read);
+    assert_eq!(answers, [0xff, 0x41, 0x5a, 0xf7, 0xbf]);
 }
 
 #[test]

@@ -10,6 +10,7 @@
 )]
 
 use top_psx_spu::{MEMORY, SoundMemory, Spu, State};
+use top_state::MemId;
 
 const KEY_ON: u32 = 0x188;
 const KEY_OFF: u32 = 0x18c;
@@ -28,14 +29,17 @@ const SAMPLES: usize = 0x1000;
 
 struct Bench {
     spu: Spu,
-    memory: Box<SoundMemory>,
+    memory: SoundMemory,
 }
 
 impl Bench {
     fn new() -> Self {
         let mut bench = Self {
             spu: Spu::new(),
-            memory: vec![0; MEMORY].into_boxed_slice().try_into().unwrap(),
+            memory: SoundMemory::new(MemId {
+                path: [3, 0, 0, 0],
+                key: 1,
+            }),
         };
         bench.spu.write(CONTROL, 0xc000);
         bench.spu.write(0x180, 0x3fff);
@@ -59,11 +63,18 @@ impl Bench {
         self.spu.write(KEY_ON, 1);
     }
 
+    /// A run of sound memory.
+    fn cells(&self, range: core::ops::Range<usize>) -> Vec<u16> {
+        range.map(|at| self.memory.get(at)).collect()
+    }
+
     /// Stores a block of equal samples.
     fn block(&mut self, number: usize, header: u16, nibble: u16) {
         let at = SAMPLES + number * 8;
-        self.memory[at] = header;
-        self.memory[at + 1..at + 8].fill(nibble * 0x1111);
+        self.memory.set(at, header);
+        for next in at + 1..at + 8 {
+            self.memory.set(next, nibble * 0x1111);
+        }
     }
 
     fn step(&mut self) -> [i16; 2] {
@@ -196,10 +207,10 @@ fn queue_transfer_and_interrupt() {
     for value in 1..=4 {
         bench.spu.write(DATA, value);
     }
-    assert_eq!(bench.memory[0x800], 0);
+    assert_eq!(bench.memory.get(0x800), 0);
     assert!(!bench.spu.interrupt());
     bench.step();
-    assert_eq!(bench.memory[0x800..0x805], [1, 2, 3, 4, 0]);
+    assert_eq!(bench.cells(0x800..0x805), [1, 2, 3, 4, 0]);
     assert!(bench.spu.interrupt());
     assert_eq!(bench.spu.read(STATUS) & 0x7f, 0x50);
     bench.spu.write(CONTROL, 0xc010);
@@ -219,9 +230,12 @@ fn dma_words_go_both_ways() {
     for word in [0x2222_1111, 0x4444_3333, 0x6666_5555] {
         bench.spu.dma_write(word, &mut bench.memory);
     }
-    assert_eq!(bench.memory[MEMORY - 4..], [0x1111, 0x2222, 0x3333, 0x4444]);
+    assert_eq!(
+        bench.cells(MEMORY - 4..MEMORY),
+        [0x1111, 0x2222, 0x3333, 0x4444]
+    );
     // The address wraps to the start of memory.
-    assert_eq!(bench.memory[..2], [0x5555, 0x6666]);
+    assert_eq!(bench.cells(0..2), [0x5555, 0x6666]);
     bench.spu.write(TRANSFER, 0xffff);
     assert_eq!(bench.spu.dma_read(&bench.memory), 0x2222_1111);
 }
@@ -237,8 +251,8 @@ fn disc_input_is_captured_and_mixed() {
     let output = bench.spu.step(&mut bench.memory, [0x1000, 0x1000], [0; 2]);
     // Muted voices do not mute the disc (note 14).
     assert_eq!(output, [0x7ff, -0x1000]);
-    assert_eq!(bench.memory[1], 0x1000);
-    assert_eq!(bench.memory[0x201], 0x1000);
+    assert_eq!(bench.memory.get(1), 0x1000);
+    assert_eq!(bench.memory.get(0x201), 0x1000);
     bench.run(0x100);
     assert_eq!(bench.spu.read(STATUS) & 0x800, 0);
     bench.spu.write(0x1ac, 4);
@@ -270,7 +284,7 @@ fn noise_follows_the_parity_rule() {
     bench.step();
     // Voice 1 is captured after its envelope of 0x7fff.
     let expected = (i32::from(register as i16) * 0x7fff) >> 15;
-    assert_eq!(bench.memory[0x400 + 20], expected as u16);
+    assert_eq!(bench.memory.get(0x400 + 20), expected as u16);
 }
 
 /// Note 11: the number of shifts in a period.
@@ -320,7 +334,7 @@ fn reverb_returns_an_echo() {
     for _ in 0..80 {
         bench.spu.step(&mut bench.memory, [0x2000, 0x2000], [0; 2]);
     }
-    assert_ne!(bench.memory[0x3_c800..0x3_c840], [0; 0x40]);
+    assert_ne!(bench.cells(0x3_c800..0x3_c840), [0; 0x40]);
     // Stop the direct sound; the echo is 0x100 * 4 halfwords old.
     let mut heard = [false; 2];
     for _ in 0..0x900 {
@@ -350,7 +364,9 @@ fn state_round_trip() {
     bench.play(0x000f, 0x1fc0);
     bench.run(33);
     let mut other = Bench::new();
-    other.memory = bench.memory.clone();
+    for (at, value) in bench.memory.iter().enumerate() {
+        other.memory.set(at, value);
+    }
     other.spu.restore(bench.spu.state()).unwrap();
     assert_eq!(other.run(50), bench.run(50));
     assert_eq!(other.spu, bench.spu);

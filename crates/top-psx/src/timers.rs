@@ -421,7 +421,7 @@ impl Timer {
 }
 
 /// The three timers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timers {
     timers: [Timer; 3],
 }
@@ -429,6 +429,12 @@ pub struct Timers {
 pod_struct!(Timers {
     1 => timers: [Timer; 3],
 });
+
+impl Default for Timers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Timers {
     /// Three timers in their initial state.

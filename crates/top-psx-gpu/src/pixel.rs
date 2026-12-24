@@ -80,7 +80,7 @@ impl<'a> Canvas<'a> {
             }
         };
         if let Some(blend) = self.paint.blend.filter(|_| mixes) {
-            value = (value & MASK) | mix(blend, self.memory[at], value);
+            value = (value & MASK) | mix(blend, self.memory.get(at), value);
         }
         write(self.memory, at, value, self.rule);
     }
@@ -91,14 +91,17 @@ impl<'a> Canvas<'a> {
         let u = u32::from(u);
         let read = |column| {
             let line = texture.page.1 + u32::from(v);
-            self.memory[index(texture.page.0 + column, line)]
+            self.memory.get(index(texture.page.0 + column, line))
         };
         let entry = match texture.depth {
             Depth::Four => read(u / 4) >> (u % 4 * 4) & 0xf,
             Depth::Eight => read(u / 2) >> (u % 2 * 8) & 0xff,
             Depth::Direct => return read(u),
         };
-        self.memory[index(texture.palette.0 + u32::from(entry), texture.palette.1)]
+        self.memory.get(index(
+            texture.palette.0 + u32::from(entry),
+            texture.palette.1,
+        ))
     }
 
     /// Multiplies a texel by a colour (note 19).

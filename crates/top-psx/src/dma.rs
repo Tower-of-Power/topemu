@@ -237,7 +237,7 @@ pub enum Plan {
 }
 
 /// The three registers of one channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Channel {
     madr: u32,
     bcr: u32,

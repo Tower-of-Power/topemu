@@ -716,7 +716,7 @@ fn parallel_port() {
 
 #[test]
 fn boot_status_and_debug_serial_chip() {
-    let mut bare = Expansion2::default();
+    let mut bare = Expansion2::new(false);
     assert_eq!(bare.write(expansion::BOOT_STATUS, 7), None);
     assert_eq!(bare.boot_status(), 7);
     assert_eq!(bare.write(expansion::SERIAL_DATA, b'a'), None);

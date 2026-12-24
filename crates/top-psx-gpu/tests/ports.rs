@@ -3,13 +3,21 @@
 //! cites.
 
 use top_psx_gpu::{Framing, Generation, Gpu, HEIGHT, PIXELS, State, Step, VideoMemory, WIDTH};
-use top_state::{Pod, Put};
+use top_state::{MemId, Pod, Put};
 
 /// Status after a reset, from the document.
 const STATUS_RESET: u32 = 0x1480_2000;
 
-fn memory() -> Box<VideoMemory> {
-    vec![0u16; PIXELS].try_into().expect("whole memory")
+fn memory() -> VideoMemory {
+    VideoMemory::new(MemId {
+        path: [2, 0, 0, 0],
+        key: 1,
+    })
+}
+
+/// A run of pixels.
+fn row(memory: &VideoMemory, pixels: core::ops::Range<usize>) -> Vec<u16> {
+    pixels.map(|pixel| memory.get(pixel)).collect()
 }
 
 fn later() -> Gpu {
@@ -312,20 +320,24 @@ fn texture_window_and_page() {
 fn fill_alignment() {
     let (mut gpu, mut vram) = (later(), memory());
     // The mask settings are ignored.
-    vram[at(16, 2)] = 0x8000;
+    vram.set(at(16, 2), 0x8000);
     send(
         &mut gpu,
         &mut vram,
         &[0xe600_0003, 0x02f8_1008, 0x0002_001f, 0x0001_0011],
     );
     let colour = 1 | (2 << 5) | (31 << 10);
-    assert!(vram[at(16, 2)..at(48, 2)].iter().all(|&p| p == colour));
-    assert_eq!((vram[at(15, 2)], vram[at(48, 2)]), (0, 0));
-    assert_eq!((vram[at(16, 1)], vram[at(16, 3)]), (0, 0));
+    assert!(
+        row(&vram, at(16, 2)..at(48, 2))
+            .iter()
+            .all(|&p| p == colour)
+    );
+    assert_eq!((vram.get(at(15, 2)), vram.get(at(48, 2))), (0, 0));
+    assert_eq!((vram.get(at(16, 1)), vram.get(at(16, 3))), (0, 0));
     // Zero sizes draw nothing; 0x400 and 512 are cut to zero.
     for size in [0, 0x0001_0000, 0x10, 0x0001_0400, 0x0200_0010] {
         send(&mut gpu, &mut vram, &[0x0200_00ff, 0, size]);
-        assert_eq!(vram[0], 0);
+        assert_eq!(vram.get(0), 0);
     }
     // The right edge wraps to the same line; 0x3f1 rounds up to all.
     send(
@@ -334,15 +346,15 @@ fn fill_alignment() {
         &[0x0200_00ff, 0x01ff_03f0, 0x0002_0020],
     );
     let red = 0x1f;
-    assert_eq!((vram[at(1023, 511)], vram[at(15, 511)]), (red, red));
-    assert_eq!((vram[at(1023, 0)], vram[at(15, 0)]), (red, red));
-    assert_eq!((vram[at(16, 0)], vram[at(1007, 0)]), (0, 0));
+    assert_eq!((vram.get(at(1023, 511)), vram.get(at(15, 511))), (red, red));
+    assert_eq!((vram.get(at(1023, 0)), vram.get(at(15, 0))), (red, red));
+    assert_eq!((vram.get(at(16, 0)), vram.get(at(1007, 0))), (0, 0));
     send(
         &mut gpu,
         &mut vram,
         &[0x0200_00ff, 0x0005_0000, 0x0001_03f1],
     );
-    assert!(vram[at(0, 5)..at(0, 6)].iter().all(|&p| p == red));
+    assert!(row(&vram, at(0, 5)..at(0, 6)).iter().all(|&p| p == red));
 }
 
 #[test]
@@ -361,11 +373,11 @@ fn copies_from_and_to_the_cpu() {
         ],
     );
     let row = [
-        vram[at(1022, 511)],
-        vram[at(1023, 511)],
-        vram[at(0, 511)],
-        vram[at(1, 511)],
-        vram[at(0, 0)],
+        vram.get(at(1022, 511)),
+        vram.get(at(1023, 511)),
+        vram.get(at(0, 511)),
+        vram.get(at(1, 511)),
+        vram.get(at(0, 0)),
     ];
     assert_eq!(row, [0x1111, 0x2222, 0x3333, 0, 0]);
     assert_eq!(gpu.read_status(), STATUS_RESET);
@@ -392,32 +404,32 @@ fn copies_from_and_to_the_cpu() {
         send(&mut gpu, &mut vram, &[word]);
     }
     assert_eq!(gpu.read_status(), STATUS_RESET | 5);
-    assert_eq!(vram[at(1022, HEIGHT - 1)], 0xffff);
-    assert_eq!(vram[at(1023, HEIGHT - 1)], 3);
+    assert_eq!(vram.get(at(1022, HEIGHT - 1)), 0xffff);
+    assert_eq!(vram.get(at(1023, HEIGHT - 1)), 3);
 }
 
 #[test]
 fn mask_rules() {
     let (mut gpu, mut vram) = (later(), memory());
-    vram[0] = 0x8001;
-    vram[1] = 0x0002;
+    vram.set(0, 0x8001);
+    vram.set(1, 0x0002);
     // Check: marked pixels stay.
     send(
         &mut gpu,
         &mut vram,
         &[0xe600_0002, 0xa000_0000, 0, 0x0001_0002, 0x0005_0006],
     );
-    assert_eq!(vram[..2], [0x8001, 0x0005]);
+    assert_eq!(row(&vram, 0..2), [0x8001, 0x0005]);
     // Set: every written pixel gets the bit, in both kinds of copy.
     send(
         &mut gpu,
         &mut vram,
         &[0xe600_0001, 0xa000_0000, 0, 0x0001_0002, 0x0005_0006],
     );
-    assert_eq!(vram[..2], [0x8006, 0x8005]);
-    vram[at(0, 9)] = 0x0007;
-    vram[at(1, 9)] = 0x0008;
-    vram[at(5, 9)] = 0x8000;
+    assert_eq!(row(&vram, 0..2), [0x8006, 0x8005]);
+    vram.set(at(0, 9), 0x0007);
+    vram.set(at(1, 9), 0x0008);
+    vram.set(at(5, 9), 0x8000);
     send(
         &mut gpu,
         &mut vram,
@@ -429,14 +441,14 @@ fn mask_rules() {
             0x0001_0002,
         ],
     );
-    assert_eq!(vram[at(4, 9)..at(6, 9)], [0x8007, 0x8000]);
+    assert_eq!(row(&vram, at(4, 9)..at(6, 9)), [0x8007, 0x8000]);
 }
 
 #[test]
 fn copies_inside_video_memory() {
     let (mut gpu, mut vram) = (later(), memory());
-    for (pixel, value) in vram[..4].iter_mut().zip(1..) {
-        *pixel = value;
+    for (pixel, value) in (0..4).zip(1..) {
+        vram.set(pixel, value);
     }
     // Source and target wrap at the edges on their own.
     send(
@@ -444,12 +456,14 @@ fn copies_inside_video_memory() {
         &mut vram,
         &[0x8000_0000, 0, 0x01ff_03ff, 0x0002_0002],
     );
-    assert_eq!((vram[at(1023, 511)], vram[at(0, 511)]), (1, 2));
-    assert_eq!((vram[at(1023, 0)], vram[0]), (0, 0));
+    assert_eq!((vram.get(at(1023, 511)), vram.get(at(0, 511))), (1, 2));
+    assert_eq!((vram.get(at(1023, 0)), vram.get(0)), (0, 0));
     // One pixel to the right: the first pixel spreads (U-4523).
-    vram[..4].copy_from_slice(&[1, 2, 3, 4]);
+    for (pixel, value) in (0..4).zip(1..) {
+        vram.set(pixel, value);
+    }
     send(&mut gpu, &mut vram, &[0x8000_0000, 0, 1, 0x0001_0003]);
-    assert_eq!(vram[..4], [1, 1, 1, 1]);
+    assert_eq!(row(&vram, 0..4), [1, 1, 1, 1]);
 }
 
 #[test]

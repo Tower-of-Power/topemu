@@ -4057,6 +4057,8 @@ dependencies = [
 name = "top-machine-psx"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-gte",
  "top-mdec",
  "top-psx",
@@ -4064,6 +4066,7 @@ dependencies = [
  "top-psx-gpu",
  "top-psx-spu",
  "top-r3000",
+ "top-state",
  "top-time",
 ]
 
@@ -4882,6 +4885,7 @@ dependencies = [
  "top-machine-gamecom",
  "top-machine-intv",
  "top-machine-odyssey2",
+ "top-machine-psx",
  "top-machine-tdo",
  "top-state",
 ]

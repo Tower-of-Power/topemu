@@ -107,7 +107,7 @@ impl<'a> ParallelPort<'a> {
 }
 
 /// The registers of region 2.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Expansion2 {
     boot_status: u8,
     serial_chip: bool,

@@ -52,19 +52,31 @@
 //! 9. **Drawing takes no time** (U-4521).
 //! 10. **Unused addresses** of the I/O page read zero and ignore stores
 //!     (`single-source (Mednafen)` \[2], U-4582).
+//! 11. **CD controller version.** Each main board gets one of the versions
+//!     that \[4] lists for it, with the region text of the console. The
+//!     document names none for the early PU-8 board, which gets that of the
+//!     PU-7 (`choice`). Where it lists several, the choice between them is
+//!     ours too (U-4541).
+//!
+//! 12. **Saved state.** The machine stops between steps only, so a state holds
+//!     no half of one. A cut of the kernel can fall anywhere: the state then
+//!     holds the end of the step that crosses it, and the next run starts
+//!     there. No cut can separate two devices inside a round, because the round
+//!     has no point where the machine gives control back.
 //!
 //! # What is not written yet
 //!
-//! - State (plan ticket A2) and the picture and sound outputs of the session
-//!   (A5). [`Machine::take_audio`] hands out the samples.
-//! - Commands of the CD controller: a written command stays pending.
-//! - Everything that plugs in. The controller port answers `0xff`, and the
-//!   parallel port is empty.
+//! - The picture output of the session (plan ticket A5). [`Sink`] hands out
+//!   the sound.
+//! - The reset button.
+//! - A disc: the drive is empty, with its lid closed or open.
+//! - Memory cards and everything for the parallel port. A digital pad fits in
+//!   either connector.
 //!
 //! # Known unknowns
 //!
 //! - U-4501: access times. U-4521: drawing time. U-4582: unused addresses.
-//! - U-4587: how far the processor runs during a transfer.
+//! - U-4541: controller versions. U-4587: how far the processor runs during a transfer.
 //!
 //! # References
 //!
@@ -72,8 +84,10 @@
 //!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cpu.c:1220-1255,1395-1500`.
 //! 2. The same, `libretro.c:1960-2420`.
 //! 3. The same, `mednafen/psx/gpu.c:1227-1350`.
+//! 4. `psx-spx`, "CDROM Drive" (test command),
+//!    <https://psx-spx.consoledev.net/cdromdrive/>. Community specification.
 //!
-//! All three were read for behaviour.
+//! The first three were read for behaviour.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -89,11 +103,23 @@ extern crate alloc;
 mod beam;
 pub mod board;
 mod machine;
+mod run;
+mod state;
 mod transfer;
 
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 
 pub use beam::Beam;
 pub use board::Board;
 pub use machine::{BuildError, Horizon, Machine};
+pub use run::{PowerOnError, Psx, PsxExt, Sink};
+pub use state::{Parameters, Scalars};
+pub use top_psx_cdc::Tray;
+
+/// Machine tag in saved states (ADR-0053 §3).
+pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
+/// First behaviour profile of the console (ADR-0053 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

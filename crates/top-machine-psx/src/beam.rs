@@ -3,6 +3,7 @@
 
 use top_psx::{VideoStandard, clock::DOT_DIVIDERS};
 use top_psx_gpu::Display;
+use top_state::Pod;
 use top_time::PsxTimebase;
 
 /// Video clocks of the horizontal blank (crate note 4).
@@ -22,19 +23,27 @@ pub(crate) struct Edges {
 }
 
 /// The display position.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Beam {
+    #[id(1)]
     line: u16,
     /// Lines of the present field.
+    #[id(2)]
     lines: u16,
+    #[id(3)]
     odd_field: bool,
+    #[id(4)]
     in_hblank: bool,
+    #[id(5)]
     in_vblank: bool,
     /// Ticks since the start of the line.
+    #[id(6)]
     into: u64,
     /// Ticks from the start of the line to the next horizontal edge.
+    #[id(7)]
     edge: u64,
     /// Whole dots of this line that the dot counter has reported.
+    #[id(8)]
     dots: u32,
 }
 
@@ -96,6 +105,17 @@ impl Beam {
     #[must_use]
     pub const fn in_vblank(&self) -> bool {
         self.in_vblank
+    }
+
+    /// Whether a beam can be here. Standard and width can change inside a
+    /// line, so this does not look at the display mode.
+    pub(crate) fn is_valid(&self, time: PsxTimebase) -> bool {
+        let longest = u64::from(VideoStandard::Ntsc.line_half_clocks()) * time.video_clock() / 2;
+        self.line < self.lines
+            && self.lines <= VideoStandard::Pal.lines_progressive()
+            && self.into < self.edge
+            && self.edge <= longest
+            && u64::from(self.dots) <= self.edge / time.video_clock()
     }
 
     /// Ticks to the next horizontal edge.

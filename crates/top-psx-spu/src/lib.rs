@@ -186,6 +186,8 @@ mod reverb;
 mod spu;
 mod voice;
 
+use top_state::{MemBlock, MemClass, MemId};
+
 pub use envelope::{Envelope, Volume};
 pub use reverb::Reverb;
 pub use spu::{QUEUE, Spu, State};
@@ -200,8 +202,51 @@ pub const VOICES: usize = 24;
 /// Halfwords of sound memory.
 pub const MEMORY: usize = 0x4_0000;
 
-/// Sound memory. The machine owns it.
-pub type SoundMemory = [u16; MEMORY];
+/// Sound memory. The machine owns it. The halfwords are stored low byte
+/// first, as the processor's bus orders them.
+pub struct SoundMemory(MemBlock);
+
+impl SoundMemory {
+    /// A memory of zeros. `id` names it in the saved state.
+    #[must_use]
+    pub fn new(id: MemId) -> Self {
+        Self(MemBlock::new(id, MemClass::Volatile, MEMORY * 2))
+    }
+
+    /// The halfword at a halfword address.
+    ///
+    /// # Panics
+    /// Panics if `at` is past the end.
+    #[must_use]
+    pub fn get(&self, at: usize) -> u16 {
+        let bytes = self.0.bytes();
+        u16::from_le_bytes([bytes[at * 2], bytes[at * 2 + 1]])
+    }
+
+    /// Replaces it.
+    ///
+    /// # Panics
+    /// Panics if `at` is past the end.
+    pub fn set(&mut self, at: usize, value: u16) {
+        assert!(self.0.write(at * 2, &value.to_le_bytes()));
+    }
+
+    /// All of them in order.
+    pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
+        let pairs = self.0.bytes().chunks_exact(2);
+        pairs.map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    }
+
+    /// The memory as the state codec sees it.
+    #[must_use]
+    pub const fn block(&self) -> &MemBlock {
+        &self.0
+    }
+
+    pub const fn block_mut(&mut self) -> &mut MemBlock {
+        &mut self.0
+    }
+}
 
 /// The watched address (note 1).
 #[derive(Clone, Copy, Debug)]

@@ -17,7 +17,7 @@ pub(crate) enum Role {
 }
 
 /// Follows the word stream of port 0.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Framing {
     /// Bits 31..24 of the open command.
     command: u8,
