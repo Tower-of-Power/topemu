@@ -561,7 +561,11 @@ fn same_as_apart(prepare: impl Fn(&mut TdoMachine, u64)) {
 
 #[test]
 fn the_dspp_tick_of_an_audio_frame_edge_follows_the_edge() {
-    same_as_apart(|m, edge| m.bus.audio.next_dac_tick = edge);
+    same_as_apart(|m, edge| {
+        // The edge restarts the program, before the tick.
+        m.bus.dspp.set_audlock(true);
+        m.bus.audio.next_dac_tick = edge;
+    });
 }
 
 #[test]
