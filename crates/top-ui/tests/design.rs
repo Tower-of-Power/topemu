@@ -5903,9 +5903,27 @@ fn the_console_panel_moves_a_knob_and_a_switch() {
         actions.extend(panel.show(ui.ctx(), &rows, true));
     });
     assert_eq!(actions, []);
+    // The movie's line made the window wider and taller. It keeps the width,
+    // and its height takes a pass to come back, so the switch has moved.
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
-    let click = shown.click(Role::CheckBox, "Expert");
-    gallery.page([click], |ui| {
+    let settled = gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    // A real press: an accessibility click presses no pointer.
+    let at = settled.node(Role::CheckBox, "Expert").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(at.x0, at.x1) as f32 * SCALE,
+        f64::midpoint(at.y0, at.y1) as f32 * SCALE,
+    ];
+    let button = |pressed| UiEvent::PointerButton {
+        pos,
+        button: top_ui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gallery.page([UiEvent::PointerMoved(pos), button(true)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([button(false)], |ui| {
         actions.extend(panel.show(ui.ctx(), &rows, false));
     });
     gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));

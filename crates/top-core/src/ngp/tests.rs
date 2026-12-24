@@ -10,7 +10,12 @@ fn layout() {
             1,
             top_state::file::layout::<top_cart::ngp::Flash>(),
         ),
-        (*b"NRTC", 2, top_state::file::layout::<Rtc>()),
+        (
+            *b"NRTC",
+            2,
+            top_state::file::layout::<top_ngp::rtc::RtcV2>(),
+        ),
+        (*b"NRTC", 3, top_state::file::layout::<Rtc>()),
         (*b"NSDN", 1, top_state::file::layout::<OffState>()),
         (*b"NHLE", 1, top_state::file::layout::<HleState>()),
         (
@@ -176,7 +181,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0xed90_f6fb_9e1c_8b21);
+    assert_eq!(expected, 0x4431_49c5_bca3_43f2);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -651,13 +656,13 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0x9a66_d7fc_25d3_f858,
+            0x2471_176b_9d1c_f601,
         ),
         (
             Model::Ngpc,
             "ngpc.bin",
             "edc13192054a59be49c6d55f83b70e2510968e86",
-            0xfcfb_dfc8_8685_85e6,
+            0x8a15_4729_a1b0_c6dd,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
@@ -1119,7 +1124,8 @@ fn rejects_future_shared_hold_without_a_grant() {
     assert_eq!(hash(&mut live), before);
 }
 
-/// The checked-in File of the epoch-9 `hello` fixture, when it is present.
+/// The checked-in File of the epoch-9 `hello` fixture, when it is present. Its
+/// calendar chunk is `NRTC` v2, so loading it also proves that migration.
 fn epoch_9_fixture() -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/ngp-hello-epoch-9.topstate");
@@ -1176,8 +1182,8 @@ fn hello_file_continues_from_tick_16384() {
 }
 
 // The checked-in epoch-9 fixture proves later builds still read this File.
-// Regenerate with `NGP_WRITE_FIXTURE=1` on the `hello_file_fixture_writer`
-// test, then commit the bytes.
+// Do not write it again: a new one would hold `NRTC` v3 and prove less.
+// `hello_file_fixture_writer` with `NGP_WRITE_FIXTURE=1` is for the next epoch.
 #[test]
 fn hello_file_epoch_9_fixture_continues() {
     let Some(bytes) = epoch_9_fixture() else {

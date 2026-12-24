@@ -8,9 +8,9 @@
 //!   corner and y grows downwards. A pixel is sampled at its centre.
 //! - **Colour.** Textures, vertex colours and read-backs are 8-bit sRGB
 //!   with premultiplied alpha. A mesh blends as `src + dst * (1 - src.a)`
-//!   on the encoded values. A backend neither linearises nor
-//!   un-premultiplies, so an additive colour (zero alpha, non-zero colour)
-//!   survives (ADR-0006 §3.4).
+//!   on the encoded values, or as [`Blend::Multiply`] says. A backend
+//!   neither linearises nor un-premultiplies, so an additive colour (zero
+//!   alpha, non-zero colour) survives (ADR-0006 §3.4).
 //! - **Rows.** Uploads and read-backs are tightly packed, top row first.
 //! - **Rotation** is counter-clockwise, as libretro counts it ([`Rotation`]).
 
@@ -144,6 +144,11 @@ const _: () = assert!(size_of::<Vertex2D>() == 20);
 pub enum Blend {
     /// `src + dst * (1 - src.a)` on the encoded values.
     Premultiplied,
+    /// `dst * (src + 1 - src.a)` on the encoded values: `src` is a tinted
+    /// film in front of the target, and `src.a` says how much of it there
+    /// is (ADR-0074). The target keeps its own alpha. Zero alpha with zero
+    /// colour changes nothing.
+    Multiply,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum SourceRef<'a> {

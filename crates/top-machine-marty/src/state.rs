@@ -11,8 +11,9 @@
 //!    processor at the start of the step and the record of the step.
 //! 3. **Derived.** The next wake of the board and the next end of a line are not
 //!    saved. They follow from the devices.
-//! 4. **Media.** The drives of this machine are empty, so a state with a disk in
-//!    the drive is refused.
+//! 4. **Media.** A state with a floppy in the drive needs the same floppy there,
+//!    and one with an empty drive needs an empty one. The rules are in
+//!    [`disk`](crate::disk).
 
 use sha2::{Digest, Sha256};
 use top_core::{Resource, ResourceTable};
@@ -22,7 +23,7 @@ use top_marty::bus::Bus;
 use top_marty::card::CardSlot;
 use top_marty::cd::Cd;
 use top_marty::dma::Dma;
-use top_marty::floppy::{Floppy, Medium as Disk};
+use top_marty::floppy::Floppy;
 use top_marty::fm::{Fm, FmState};
 use top_marty::interrupt::Interrupts;
 use top_marty::keyboard::{Keyboard, KeyboardPort, Registers};
@@ -48,12 +49,14 @@ use top_time::{MartyTimebase, Time};
 
 use crate::BEHAVIOUR_EPOCH;
 use crate::board::Launch;
+use crate::disk::DiskScalars;
 use crate::machine::Machine;
 use crate::step::State as Steps;
 use crate::video::{Given, LINES};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
-const POSITIONAL_REVISION: u16 = 1;
+/// 2: the floppy and the block of its writes.
+const POSITIONAL_REVISION: u16 = 2;
 const WIRING: &[u8] = b"FM Towns Marty; i386SX 16 MHz, 2 MiB main memory, 512 KiB video memory, \
     YM3438, RF5C68, two MB87078, CD, floppy, IC card slot";
 
@@ -248,6 +251,8 @@ pub struct Scalars {
     card: CardSlot,
     #[id(22)]
     rtc: Rtc,
+    #[id(23)]
+    disk: DiskScalars,
 }
 
 macro_rules! instances {
@@ -279,6 +284,7 @@ macro_rules! instances {
         );
         $visit!(cd, Cd, [7, 0, 0, 0], *b"MTCD", 1_u16);
         $visit!(floppy, Floppy, [8, 0, 0, 0], *b"MTFD", 1_u16);
+        $visit!(disk, DiskScalars, [8, 1, 0, 0], *b"MTDK", 1_u16);
         $visit!(pads, PadScalars, [9, 0, 0, 0], *b"MTPO", 1_u16);
         $visit!(unit1, UnitState, [9, 1, 0, 0], *b"MTPU", 1_u16);
         $visit!(unit2, UnitState, [9, 2, 0, 0], *b"MTPU", 1_u16);
@@ -376,6 +382,7 @@ impl Machine {
             volume1: volumes[1],
             cd: board.cd,
             floppy: board.floppy,
+            disk: board.disk.scalars(),
             pads: PadScalars {
                 output: board.pads.output(),
             },
@@ -443,6 +450,7 @@ impl Stateful for Machine {
         board.video.given = s.video.given;
         board.cd = s.cd;
         board.floppy = s.floppy;
+        board.disk.restore(&s.disk);
         board.pads.restore(s.pads.output);
         board.card = s.card;
         board.rtc = s.rtc;
@@ -474,6 +482,7 @@ impl Stateful for Machine {
         // The mixer has the levels of every source until now.
         require(s.cd.heard() == now)?;
         s.floppy.validate(now)?;
+        s.disk.validate()?;
         s.unit1.unit(now)?;
         s.unit2.unit(now)?;
         KeyboardPort::from_state(&s.keyboard_port, s.keyboard.as_ref(), now)?;
@@ -487,7 +496,7 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        require(s.floppy.medium() == Disk::None)
+        require(self.board.disk.takes(&s.floppy, &s.disk))
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -495,6 +504,7 @@ impl Stateful for Machine {
         f(self.steps.record());
         f(&self.board.video.vram);
         f(self.board.pcm.wave());
+        f(self.board.disk.place.block());
         let kept = self.board.memory.battery_backed();
         kept.into_iter().for_each(f);
     }
@@ -505,6 +515,7 @@ impl Stateful for Machine {
         f(self.steps.record_mut());
         f(&mut self.board.video.vram);
         f(self.board.pcm.wave_mut());
+        f(self.board.disk.place.block_mut());
         let kept = self.board.memory.battery_backed_mut();
         kept.into_iter().for_each(f);
     }
