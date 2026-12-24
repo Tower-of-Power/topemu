@@ -343,7 +343,7 @@ behaviour will be pinned by our own cartridges plus a reference emulator.
 | openMSX | GPL-2.0-or-later | ColecoVision machine with Super Game Module and MegaCart; strongest TMS9918A timing research |
 | MAME (`coleco`) | BSD-3-Clause driver | breadth: clones, driving module, roller |
 | blueMSX | GPL-2.0 | historical second voice |
-| ColEm | source visible, non-commercial | black box only |
+| ColEm | source visible, non-commercial | may be read; no code copied |
 | CoolCV | closed | black box only |
 
 Proposed for the CLEAN-ROOM table: **Gearcoleco** as reference, then
