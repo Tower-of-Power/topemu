@@ -4,7 +4,7 @@
 //! specification (crate header, reference 1).
 
 /// The response type in bits 2..0 of the interrupt flags
-/// (`doc, summary`).
+/// (crate header, note 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Interrupt {
@@ -23,8 +23,6 @@ pub enum Interrupt {
 /// A command the controller documents.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
-    /// `0x00`.
-    Sync,
     /// `0x01`: returns the status byte.
     Nop,
     /// `0x02`: sets the target position (minute, second, sector).
@@ -90,13 +88,13 @@ pub enum Command {
 
 impl Command {
     /// The command a number selects, or `None` for a number the
-    /// documentation does not define. Numbers `0x58..=0x5f` are
+    /// documentation lists as unused; those answer with the unknown command
+    /// error. Numbers `0x58..=0x5f` are
     /// documented as crashing the sub-CPU and are reported as undefined
     /// here.
     #[must_use]
     pub const fn from_number(number: u8) -> Option<Self> {
         Some(match number {
-            0x00 => Self::Sync,
             0x01 => Self::Nop,
             0x02 => Self::Setloc,
             0x03 => Self::Play,

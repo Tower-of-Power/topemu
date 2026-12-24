@@ -1057,6 +1057,16 @@ impl Stateful for Machine {
         s.validate_links(c)
     }
 
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        let mut compared = *s;
+        compared.host_cd.md = compared.host_cd.md.compared();
+        f(
+            [0; 4],
+            Self::CHUNK,
+            top_state::scalar_hash([0; 4], Self::CHUNK, &compared),
+        );
+    }
+
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.md.blocks(&mut f);
         self.slot.island.blocks(&mut f);

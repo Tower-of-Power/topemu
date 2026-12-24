@@ -3299,6 +3299,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-brew"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-bus"
 version = "0.1.0"
 dependencies = [
@@ -3467,6 +3474,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-cp1610"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-disc"
 version = "0.1.0"
 dependencies = [
@@ -3563,7 +3577,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gles1"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-gsu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-gte"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -3787,6 +3815,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-odyssey"
+version = "0.1.0"
+dependencies = [
+ "top-odyssey",
+]
+
+[[package]]
 name = "top-machine-tdo"
 version = "0.1.0"
 dependencies = [
@@ -3833,6 +3868,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mcd212"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3842,6 +3884,13 @@ dependencies = [
  "sha2 0.10.9",
  "top-host-api",
  "top-probe",
+]
+
+[[package]]
+name = "top-mcs48"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4091,6 +4140,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-psx-cdc"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-rcheevos"
 version = "0.1.0"
 dependencies = [
@@ -4161,6 +4217,13 @@ dependencies = [
  "top-time",
  "top-workbench",
  "ureq",
+]
+
+[[package]]
+name = "top-scu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4453,6 +4516,13 @@ dependencies = [
  "top-tlcs900",
  "top-ym2413",
  "top-z80",
+]
+
+[[package]]
+name = "top-vr4300"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]

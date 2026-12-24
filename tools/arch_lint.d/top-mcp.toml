@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Front-ends sit on the session layer, never on top-runtime.
+[crates.top-mcp]
+foundation = true
+deps = ["top-enhance", "top-host-api", "top-media", "top-probe", "top-session", "top-systems"]

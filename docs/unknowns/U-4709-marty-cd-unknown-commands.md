@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — Disassembly of the system ROM's CD routines, described in our own words.
 
-**Current implementation choice** — The measured answer and no other effect.
+**Current implementation choice** — The answer that the public test discs expect, and no other effect.

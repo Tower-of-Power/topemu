@@ -5,7 +5,7 @@
 use crate::{
     alu,
     bus::{Bus, ExpanderOp, Fetch, Inputs, Port},
-    cpu::{Mcs48, PSW_AC, PSW_BS, PSW_CY, PSW_F0, PSW_ONE, TimerMode},
+    cpu::{Mcs48, PRESCALER_START, PSW_AC, PSW_BS, PSW_CY, PSW_F0, PSW_ONE, TimerMode},
     table::{Entry, Mnemonic as M, Operand as O, TABLE},
 };
 
@@ -32,7 +32,7 @@ impl Mcs48 {
             (M::Strt, O::Counter) => self.state.timer_mode = TimerMode::Counter,
             (M::Strt, O::Timer) => {
                 self.state.timer_mode = TimerMode::Timer;
-                self.state.prescaler = 0;
+                self.state.prescaler = PRESCALER_START;
             }
             (M::Stop, _) => self.state.timer_mode = TimerMode::Stopped,
             (M::Ent0, _) => {
@@ -160,8 +160,8 @@ impl Mcs48 {
             }
             (M::Ret, _) => self.pop(false),
             (M::Retr, _) => {
-                self.pop(true);
                 self.state.in_service = false;
+                self.pop(true);
             }
 
             // Jumps inside the page (note 4).
@@ -185,7 +185,7 @@ impl Mcs48 {
                 self.state.a = self.read_program(bus, address, Fetch::Table);
             }
             (M::Movp3, _) => {
-                let address = (self.state.pc & 0x0800) | 0x0300 | u16::from(self.state.a);
+                let address = 0x0300 | u16::from(self.state.a);
                 self.state.a = self.read_program(bus, address, Fetch::Table);
             }
             (M::Jmpp, _) => {
@@ -216,7 +216,7 @@ impl Mcs48 {
                 self.state.a = self.port_latch(port) & bus.read_port(port);
             }
             (M::Outl, O::PortA(number)) => {
-                self.write_port_latch(bus, port_of(number), self.state.a)
+                self.write_port_latch(bus, port_of(number), self.state.a);
             }
             (M::Orl, O::PortImm(number)) => {
                 let port = port_of(number);
@@ -227,19 +227,18 @@ impl Mcs48 {
                 self.write_port_latch(bus, port, self.port_latch(port) & operand);
             }
 
-            // Expander ports 4 to 7 (note 10). The port 2 latch is left
-            // unchanged (U-4202).
+            // Expander ports 4 to 7 (note 10).
             (M::Movd, O::AExpander(port)) => {
-                self.state.a = bus.expander(ExpanderOp::Read, port, 0) & 0x0f;
+                self.state.a = self.expander(bus, ExpanderOp::Read, port);
             }
             (M::Movd, O::ExpanderA(port)) => {
-                bus.expander(ExpanderOp::Write, port, self.state.a & 0x0f);
+                self.expander(bus, ExpanderOp::Write, port);
             }
             (M::Orld, O::ExpanderA(port)) => {
-                bus.expander(ExpanderOp::Or, port, self.state.a & 0x0f);
+                self.expander(bus, ExpanderOp::Or, port);
             }
             (M::Anld, O::ExpanderA(port)) => {
-                bus.expander(ExpanderOp::And, port, self.state.a & 0x0f);
+                self.expander(bus, ExpanderOp::And, port);
             }
 
             // No other two-cycle form exists in the table.
@@ -305,6 +304,16 @@ impl Mcs48 {
     /// operand byte (note 4, U-4201).
     fn jump_in_page(&mut self, operand_address: u16, target: u8) {
         self.state.pc = (operand_address & 0x0f00) | u16::from(target);
+    }
+
+    /// One expander access. It goes through the low nibble of the port 2
+    /// latch, which keeps the data written, or ones after a read (note 10).
+    fn expander<B: Bus>(&mut self, bus: &mut B, op: ExpanderOp, port: u8) -> u8 {
+        let read = matches!(op, ExpanderOp::Read);
+        let data = if read { 0x0f } else { self.state.a & 0x0f };
+        let answer = bus.expander(op, port, data) & 0x0f;
+        self.write_port_latch(bus, Port::P2, (self.state.p2 & 0xf0) | data);
+        answer
     }
 
     const fn port_latch(&self, port: Port) -> u8 {

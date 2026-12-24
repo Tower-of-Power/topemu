@@ -23,14 +23,15 @@
 //! register of the microcomputer; it is main/32 after reset \[1] p. 83.
 //! One memory access takes two system-clock cycles. The core fetches the
 //! next opcode while it executes the current instruction; the data
-//! book's example is a two-byte move in four cycles \[1] p. 83. This crate
-//! counts no time: the board owns the clock, and no per-instruction cycle
-//! table was found (U-4421).
+//! book's example is a two-byte move in four cycles \[1] p. 83. Each step
+//! reports its system-clock cycles; the board owns the clock.
 //!
 //! Evidence tags: `official (family)` = the Sharp data book for the
 //! sibling parts \[1]; `single-source` = the homebrew notes \[2];
-//! `inferred` = this crate's reading, a placeholder until a reference
-//! emulator is read by a research agent (plan D1).
+//! `single-source (MAME)` = the reference emulator \[5], read for this
+//! crate and restated here; `inferred` = this crate's own reading.
+//! The reference says it was written without a processor manual, from
+//! program behaviour, and that its cycle counts are guesses.
 //!
 //! # Register / port map
 //!
@@ -58,10 +59,15 @@
 //! # Behaviour and quirks
 //!
 //! 1. **Registers are RAM.** A general register access is a memory
-//!    access at `(PS0 & F8h) + n`. The same bytes can be reached as
-//!    register-file operands and by any memory addressing mode, and the
-//!    program must keep them apart \[1] pp. 77, 82. This crate keeps no
-//!    copy (plan D3).
+//!    access at `(PS0 & F8h) + n` \[1] pp. 77, 82. This crate keeps no
+//!    copy (plan D3). Addresses `0000h..000Fh` in any operand, and for
+//!    the stack, name the registers of the current window
+//!    (`single-source (MAME)`). A window that starts below `0080h`
+//!    covers RAM behind the register file, not the control registers:
+//!    such an access carries [`Access::Register`]. The reference keeps
+//!    that RAM apart from the RAM a program reaches by address at
+//!    `0080h` and above; the data book says it is the same RAM, and this
+//!    crate follows the data book (U-4423).
 //! 2. **Control registers live in the register file.** PS0, PS1, SYS,
 //!    SPH and SPL are readable and writable as register-file bytes \[1]
 //!    p. 78. The core owns them and answers their addresses itself; the
@@ -73,11 +79,28 @@
 //!    and IRET pops PS1 and then PC \[1] pp. 79, 135. PS0 is not saved.
 //! 5. **Opcode map.** The first byte selects the form. The byte values
 //!    and operand layouts are `single-source` \[2] and are in
-//!    [`table::TABLE`]. Forms the notes leave unfinished are marked
-//!    [`table::Evidence::Open`] and are not executed (U-4422).
-//! 6. **Flags.** PS1 bit meanings are `official (family)` \[1] p. 79. No
-//!    document read says which instruction changes which flag. The rules
-//!    in this crate are `inferred` (U-4423).
+//!    [`table::TABLE`]. The forms the notes leave unfinished come from
+//!    \[5] and are marked [`table::Evidence::Reference`]. Only `2D` and
+//!    `3D` stay open; they are not executed (U-4422).
+//! 6. **Flags.** PS1 bit meanings are `official (family)` \[1] p. 79.
+//!    Which instruction changes which flag is `single-source (MAME)`:
+//!
+//!    ```text
+//!    Instructions                C  Z  S  V  D  H  B
+//!    ADD ADC, word forms         *  *  *  *  0  *  -
+//!    SUB SBC, word forms         *  *  *  *  1  *  -
+//!    CMP CMPW                    *  *  *  *  -  -  -
+//!    AND OR XOR COM              -  *  *  0  -  -  -
+//!    ANDW ORW XORW               -  *  -  0  -  -  -
+//!    NEG RR RL RRC RLC           *  *  *  *  -  -  -
+//!    SRL SRA SLL                 *  *  *  0  -  -  -
+//!    INC DEC INCW DECW           -  *  *  *  -  -  -
+//!    DA                          *  *  *  -  -  -  -
+//!    MULT BTST BCMP              -  *  -  0  -  -  -
+//!    DIV (V: divisor was zero)   -  *  -  *  -  -  -
+//!    BMOV to B, BAND BOR BXOR    -  *  -  0  -  -  *
+//!    all other instructions      -  -  -  -  -  -  -
+//!    ```
 //! 7. **Illegal instruction.** A byte that is no instruction raises a
 //!    non-maskable interrupt \[1] p. 75. [`Sm85::step`] reports it and the
 //!    board enters the interrupt.
@@ -86,11 +109,21 @@
 //! 9. **Reset.** PC = 1020h, I = 0; the general registers, SP, PS0 and
 //!    the rest of PS1 are undefined \[1] p. 90.
 //!
+//! 10. **Multiply and divide.** MULT takes the low byte of the
+//!     destination pair as a factor and stores 16 bits. DIV divides a
+//!     pair by one byte: the immediate, or the low byte of the source
+//!     pair, whose high byte then takes the remainder. A zero divisor
+//!     sets V and changes no operand (`single-source (MAME)`).
+//! 11. **Index field zero.** In the indexed modes a register field of
+//!     zero means no index: the operand is an absolute address, and for
+//!     the bit instructions an address in page `FFh`
+//!     (`single-source (MAME)`; \[1] p. 77 says R0 cannot index).
+//!
 //! # Known unknowns
 //!
 //! - U-4421: cycle count of each instruction.
-//! - U-4422: opcode forms the notes do not establish.
-//! - U-4423: flag results, byte orders and other inferred semantics.
+//! - U-4422: opcodes `2D` and `3D`.
+//! - U-4423: places where the sources disagree on semantics.
 //! - U-4425: interrupt sources, vector order and entry details on the SM8521.
 //!
 //! # References
@@ -102,6 +135,9 @@
 //! 3. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
 //!    obtained; seen as a search snippet only.
 //! 4. Project research note, `docs/research/gamecom/README.md`.
+//! 5. MAME, `src/devices/cpu/sm8500/sm8500.cpp` and `sm85ops.h` at commit
+//!    `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    <https://github.com/mamedev/mame>. Behaviour read; no code taken.
 
 #![no_std]
 #![forbid(unsafe_code)]

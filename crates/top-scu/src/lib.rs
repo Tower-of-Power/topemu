@@ -21,9 +21,9 @@
 //!   see the [`dsp`] module.
 //! - **Bus bridge.** A-bus access timing and refresh settings.
 //!
-//! The chip is clocked by the system clock. The DSP executes one instruction
-//! per two system clocks (reading of \[1]; to be confirmed with the page
-//! open, research ticket R-01).
+//! The chip is clocked by the system clock (28 MHz class). The DSP's operand
+//! buses run at half of it (14 MHz class), \[1] p. 79: one instruction per two
+//! system clocks is a reading of that figure.
 //!
 //! ## Register / port map
 //!
@@ -66,30 +66,47 @@
 //!    request, system manager, pad, level-2 DMA end, level-1 DMA end, level-0
 //!    DMA end, DMA illegal, sprite draw end. External source `m` uses vector
 //!    `50h + m`; sources 0..3 are level 7, 4..7 level 4, 8..15 level 1.
-//!    Official \[1].
+//!    Official \[1] p. 27, table 2.1.
 //! 2. **External vectors.** The vectors do not follow the SH7604 automatic
 //!    rule, so the master SH-2 must run in external vector mode and the SCU
 //!    answers the acknowledge cycle. Derived from \[1] and \[3] §5.
 //! 3. **Status and mask.** A pending source stays in IST until it is
 //!    accepted or software clears it by writing 0 to its bit; writing 1
 //!    leaves it. Whether acceptance clears the bit at the acknowledge cycle
-//!    or at the level change is not stated: U-4833.
+//!    or at the level change is not stated: U-4833. \[1] p. 59, table 3.8.
 //! 4. **Reset values.** The address add registers reset to `101h`, the mode
 //!    registers to 7 and the mask register to `BFFFh` (every source masked).
-//!    Reading of \[1], page owed.
+//!    Official \[1] pp. 42, 46 and 57.
 //! 5. **DMA count.** Level 0 counts 20 bits, levels 1 and 2 count 12 bits; a
 //!    count of zero means the maximum (`100000h` or `1000h` bytes). Official \[1].
-//! 6. **DMA legality.** Which source and destination areas, add values and
-//!    modes are legal on each bus, and what an illegal setup does (the "DMA
-//!    illegal" interrupt), is only partly documented: U-4830. This crate
-//!    stores the registers and starts nothing until ticket SCU-05.
+//! 6. **DMA legality.** \[2] forbids a write to the A-bus, a read from VDP2
+//!    and any access to low work RAM (items 1, 2 and 4). The read add value
+//!    may be 0 or 1 only in the A-bus input/output area and is 1 elsewhere
+//!    (16, 17). The write add code is 2, except 0 or 2 in the A-bus
+//!    input/output area and any code on the B-bus (18, 19). At most two
+//!    levels run at once (20), level 2 must not start while level 1 runs
+//!    (35), one trigger is held while a level runs (22), and an indirect
+//!    table entry is three long words, count, write address and read address
+//!    with an end flag in bit 31, in a table aligned to its size (25). What a
+//!    setup that breaks a rule does is U-4830. This crate stores the
+//!    registers and starts nothing until ticket SCU-05.
 //! 7. **Timer 0** is reset at V-blank-out and incremented at each
 //!    H-blank-in; it interrupts when it equals T0C. **Timer 1** reloads T1S
-//!    at H-blank-in and counts down at the dot clock, interrupting at zero.
-//!    Official \[1]; the dot at which each event lands is U-4802 (filed with
+//!    at H-blank-in and counts down at 7 MHz (the dot clock), interrupting at
+//!    zero. Official \[1] p. 55; the dot at which each event lands is U-4802 (filed with
 //!    the board).
 //! 8. **DSP control port** (PPAF): see the [`dsp`] module. Flag behaviour
 //!    and writes while the program runs: U-4832.
+//! 9. **Write-only registers.** `DnAD`, `DnEN`, `DnMD`, DSTP, PPD, PDA, T0C, T1S,
+//!    T1MD, IMS, ASR0, ASR1 and AREF are write only; the other registers can
+//!    be read. Official \[1] §3.2 to §3.7. What a read of a write-only
+//!    register returns is U-4801.
+//!
+//! 10. **Corrections in the final specifications** \[2]. The byte count
+//!     registers are not guaranteed to read back (item 15); DSTP and part of
+//!     DSTA are withdrawn (14, 13); software must not write IST (7); T0C = 0
+//!     matches with V-blank-out and T0C = 1 at the H-blank-in before line 1
+//!     (30); timer 1 loads only when stopped and T1S = 0 counts 512 (31).
 //!
 //! ## Known unknowns
 //!
@@ -100,10 +117,10 @@
 //! ## References
 //!
 //! 1. Sega, *SCU User's Manual*, third version: register map, interrupt
-//!    table, DMA, timers and DSP chapters. Page numbers are owed (research
-//!    ticket R-01 in `docs/research/saturn/plan.md`).
+//!    table, DMA, timers and DSP chapters. Document ST-097-R5-072694; page
+//!    numbers are the printed ones.
 //! 2. Sega, *SCU Final Specifications* technical bulletin: DMA restrictions
-//!    and DSP corrections.
+//!    and DSP corrections. Document ST-210-110194.
 //! 3. Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0, §5
 //!    (interrupt controller, external vector mode).
 //! 4. Tower of Power, `docs/research/saturn/README.md` §5.
@@ -112,8 +129,9 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod dsp;
+pub mod exec;
 
-use top_state::{StateError, Stateful, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
 /// Number of DMA levels.
 pub const DMA_LEVELS: usize = 3;
@@ -164,6 +182,11 @@ pub mod reg {
     pub const RSEL: u32 = 0xC4;
     pub const VER: u32 = 0xC8;
 }
+
+/// T1MD bit 0: both timers run.
+const T1MD_ENABLE: u32 = 1;
+/// T1MD bit 8: timer 1 interrupts only on the line timer 0 matched.
+const T1MD_MATCHED_LINE: u32 = 1 << 8;
 
 /// Internal interrupt sources, numbered as their IMS and IST bits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,7 +298,7 @@ pub enum StartFactor {
 }
 
 /// The six registers of one DMA level, as written.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaLevel {
     /// `DnR`, 27 bits.
     pub read_address: u32,
@@ -454,7 +477,8 @@ impl ScuState {
             status: 0,
             abus_ack: 0,
             abus_set: [0; 2],
-            abus_refresh: 0,
+            // ARFEN is set at power-on, final specifications item 33.
+            abus_refresh: 0x10,
             sdram_select: 0,
             dsp: dsp::DspState::power_on(),
         }
@@ -520,6 +544,68 @@ impl Scu {
         self.state.status &= !request.status_bit;
     }
 
+    /// The raster reached V-blank-out: raises the interrupt and clears
+    /// timer 0, which matches here when T0C is 0 (quirk 10).
+    pub fn v_blank_out(&mut self) {
+        self.raise(Source::VBlankOut);
+        self.state.timer0 = 0;
+        self.compare_timer0();
+    }
+
+    /// The raster reached H-blank-in: raises the interrupt, advances timer 0
+    /// and loads timer 1 when it is stopped and the timers are enabled.
+    pub fn h_blank_in(&mut self) {
+        self.raise(Source::HBlankIn);
+        self.state.timer0 = (self.state.timer0 + 1) & 0x3FF;
+        self.compare_timer0();
+        let s = &mut self.state;
+        if s.timer1 == 0 && s.timer1_mode & T1MD_ENABLE != 0 {
+            s.timer1 = if s.timer1_set == 0 { 512 } else { s.timer1_set };
+        }
+    }
+
+    /// Advance timer 1 by `counts` periods of its 7 MHz clock. It stops at
+    /// zero and interrupts there, on every line or, with T1MD bit 8, only
+    /// while timer 0 matches.
+    pub fn advance_timer1(&mut self, counts: u32) {
+        let s = &mut self.state;
+        if s.timer1 == 0 {
+            return;
+        }
+        s.timer1 = s.timer1.saturating_sub(counts);
+        let selected = s.timer1_mode & T1MD_MATCHED_LINE == 0 || s.timer0 == s.timer0_compare;
+        if s.timer1 == 0 && s.timer1_mode & T1MD_ENABLE != 0 && selected {
+            self.raise(Source::Timer1);
+        }
+    }
+
+    fn compare_timer0(&mut self) {
+        let s = &self.state;
+        if s.timer1_mode & T1MD_ENABLE != 0 && s.timer0 == s.timer0_compare {
+            self.raise(Source::Timer0);
+        }
+    }
+
+    /// Run one DSP instruction, if the DSP is executing or a single step was
+    /// requested. Returns `true` when a DMA instruction started: the board
+    /// then moves the data with [`Scu::dsp_mut`]. ENDI raises the DSP end
+    /// interrupt here.
+    pub fn step_dsp(&mut self) -> bool {
+        match self.state.dsp.step() {
+            exec::Event::EndInterrupt => {
+                self.raise(Source::DspEnd);
+                false
+            }
+            exec::Event::Transfer => true,
+            exec::Event::None => false,
+        }
+    }
+
+    /// The DSP, for the board's side of a DSP DMA instruction.
+    pub fn dsp_mut(&mut self) -> &mut dsp::DspState {
+        &mut self.state.dsp
+    }
+
     /// Long read of the register at `offset` (a multiple of four below
     /// `D0h`). Registers that \[1] marks write-only, and offsets with no
     /// register, return `None`: the board decides the bus value (U-4801).
@@ -535,26 +621,16 @@ impl Scu {
                     reg::DNR => Some(d.read_address),
                     reg::DNW => Some(d.write_address),
                     reg::DNC => Some(d.count),
-                    reg::DNAD => Some(d.add),
-                    reg::DNEN => Some(d.enable),
-                    reg::DNMD => Some(d.mode),
                     _ => None,
                 }
             }
             reg::DSTA => Some(s.dma_status),
             reg::PPAF => Some(s.dsp.control_read()),
             reg::PDD => Some(s.dsp.data_port_read()),
-            reg::T0C => Some(s.timer0_compare),
-            reg::T1S => Some(s.timer1_set),
-            reg::T1MD => Some(s.timer1_mode),
-            reg::IMS => Some(s.mask),
             reg::IST => Some(s.status),
             reg::AIACK => Some(s.abus_ack),
-            reg::ASR0 => Some(s.abus_set[0]),
-            reg::ASR1 => Some(s.abus_set[1]),
-            reg::AREF => Some(s.abus_refresh),
             reg::RSEL => Some(s.sdram_select),
-            reg::VER => Some(u32::from(self.config.version)),
+            reg::VER => Some(u32::from(self.config.version & 0xF)),
             _ => None,
         }
     }
@@ -678,7 +754,9 @@ impl Stateful for Scu {
             && st.status & !IST_MASK == 0
             && st.timer0_compare <= 0x3FF
             && st.timer1_set <= 0x1FF
-            && st.timer1_mode & !0x101 == 0;
+            && st.timer1_mode & !0x101 == 0
+            && st.timer0 <= 0x3FF
+            && st.timer1 <= 512;
         let dma_fits = st.dma.iter().enumerate().all(|(level, d)| {
             d.read_address & !DMA_ADDRESS_MASK == 0
                 && d.write_address & !DMA_ADDRESS_MASK == 0
@@ -687,10 +765,19 @@ impl Stateful for Scu {
                 && d.enable & !DMA_ENABLE_MASK == 0
                 && d.mode & !DMA_MODE_MASK == 0
         });
-        if registers_fit && dma_fits {
+        if registers_fit && dma_fits && st.dsp.fits() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
         }
     }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 }
+
+#[cfg(test)]
+mod exec_tests;
+#[cfg(test)]
+mod tests;
