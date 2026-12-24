@@ -828,6 +828,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Atari8Bit => (Some(Family::Atari8Bit), None),
         System::Jaguar => (Some(Family::Jaguar), None),
         System::Lynx => (Some(Family::Lynx), None),
+        System::Coleco => (Some(Family::Coleco), None),
         System::Gamecom => (Some(Family::Gamecom), None),
         System::Odyssey2 => (Some(Family::Odyssey2), None),
         System::Intellivision => (Some(Family::Intellivision), None),
