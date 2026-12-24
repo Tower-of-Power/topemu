@@ -293,7 +293,7 @@ impl Board {
                 u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
             Region::SpRegisters => self.signal.interface.read(index),
-            Region::SpProgramCounter if index & 7 == 0 => self.signal.core.registers.pc,
+            Region::SpProgramCounter if address & 0x1c == 0 => self.signal.core.registers.pc,
             Region::DpCommand => self.display.interface.read(index),
             Region::Mi => self.mi.read(address),
             Region::Vi => self.vi.read(index),
@@ -317,7 +317,7 @@ impl Board {
                 let request = self.signal.interface.write(index, word);
                 (Source::Sp, request.into())
             }
-            Region::SpProgramCounter if index & 7 == 0 => return self.signal.core.set_pc(word),
+            Region::SpProgramCounter if address & 0x1c == 0 => return self.signal.core.set_pc(word),
             Region::DpCommand => return self.display.interface.write(index, word),
             Region::Mi => return self.mi.write(address, word),
             Region::Vi => (Source::Vi, self.vi.write(index, word)),
@@ -475,7 +475,7 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
             let lanes = value << (8 * (8 - bytes - (physical & 7)));
             (lanes >> 32) as u32
         } else {
-            crate::ram::bus_word(physical, value as u32, bytes)
+            crate::ram::bus_word(physical, (value & 0xffff_ffff) as u32, bytes)
         };
         self.write_word(region, physical, word);
     }
