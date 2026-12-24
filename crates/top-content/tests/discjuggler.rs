@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! DiscJuggler version and boot-layout samples assembled from synthetic sectors.
+//! `DiscJuggler` version and boot-layout samples assembled from synthetic sectors.
 
 use std::fs;
 
