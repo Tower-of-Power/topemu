@@ -60,7 +60,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | 0049 | Fairchild Channel F family | `channelf` |
 | 0051 | WonderSwan family | `wswan` |
 | 0061 | N-Gage family | `ngage` |
-| 0062 | Zeebo family | `zeebo` |
 | 0065 | Controls beyond the pad, pointers and vibration (all families) | - |
 | 0066 | Content: an identity and a list of media | - |
 

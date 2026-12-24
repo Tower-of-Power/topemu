@@ -42,7 +42,7 @@ Owner questions: **Q-A** the posture on the licence interface and signature file
 | `top-zeebo` | family | the hardware: inventory, clocks, surface, the gamepad. It never names the operating environment. |
 | `top-machine-zeebo` | machine | the only crate that names both `top-zeebo` and `top-brew`: maps pad controls to key events, checks the limits of one against the other, holds the package format and the substitutions list; assembly on the kernel: scheduling, state, session hooks, video and audio out, package and peripheral attachment. |
 
-The family ADR is reserved as ADR-0062; its first decision is the split above (hardware family, operating-system component, machine crate that joins them).
+The family record is [ADR-0062](../../adr/0062-zeebo-family.md). Its first decision is the split above (hardware family, operating-system component, machine crate that joins them).
 
 Pattern sources: `top-a8` and `top-machine-a8` for the family and machine split; the kernel public API plan and ADR-0041 for assembly and pluggable parts; ADR-0044 for the draw list. Integration (workspace members, `DomainId`, the `top-systems` facade, schemas, locales, the arch lint table, the desktop) is a separate step with numbers the guardian assigns.
 
@@ -92,7 +92,7 @@ Sizes: S (a day), M (a few days), L (a week or two), XL (more). A range such as 
 | R-25 | Model 1 feasibility record: what documentation would reopen it | S | — |
 | R-26 | Family ADR (boundary, determinism, substitutions, integrity) | M | R-01..R-25 |
 
-**Checkpoint C0 (go / no-go).** Go only if R-09, R-10, R-03 and R-22 are answered from sources and Q-A is decided. If titles turn out to be unusable without a rights analysis the project will not do, the system stops here as a research record.
+**Checkpoint C0 (go / no-go).** Go only if R-09, R-10, R-03 and R-22 are answered from sources and Q-A is decided. If titles turn out to be unusable without a rights analysis the project will not do, the system stops here as a research record. The first machine of ADR-0062 §8 does not wait for this checkpoint: it runs an applet of this project. Q-A gates importing and starting a title of a user.
 
 ### Phase A: processor (34 tickets)
 
