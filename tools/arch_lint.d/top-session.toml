@@ -3,3 +3,6 @@
 foundation = true
 deps = ["top-enhance", "top-host-api", "top-media", "top-probe", "top-systems"]
 test_only_deps = ["top-mmi-synth"]
+
+[single_view_sinks."crates/top-session/src/palette.rs"]
+Writer = "one picture with its palette track"
