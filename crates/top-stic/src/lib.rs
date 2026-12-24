@@ -63,20 +63,21 @@
 //!    of vertical blank, right after the last visible line:
 //!
 //!    ```text
-//!    0        interrupt request; it ends when acknowledged, at the latest at 2920
+//!    0        interrupt request; it ends when acknowledged, at the latest at 2907
 //!    2900     registers close; the display-enable strobe is evaluated
-//!    3796     GROM and GRAM close; short bus request, 68 cycles
-//!    3916 + h + 114 v + 912 n     bus request of card row n (0..11), 108 cycles
-//!    14860    bus request of 38 cycles, only when v = 0
+//!    3796     GROM and GRAM close; short bus request, 57 cycles
+//!    3939 + h/4 + 114 v + 912 n   bus request of card row n (0..11), 110 cycles
+//!    14883    bus request of 44 cycles, only when v = 0
 //!    14934    next frame
 //!    ```
 //!
 //!    `h` and `v` are the delay registers. The end of the graphics window is
-//!    consensus (3 780 to 3 796 in \[2]\[3]\[5]\[6]). The register window,
-//!    the lengths of the requests and the position of the first row are
-//!    from \[5] alone. The time the processor loses agrees between sources to
-//!    about one percent: \[3] measured 1 362 cycles with a vertical delay
-//!    and 1 416 without, this table takes 1 364 and 1 402 (U-4300).
+//!    consensus (3 780 to 3 796 in \[2]\[3]\[5]\[6]). The row requests are
+//!    110 cycles in \[3], \[6] and \[8]; \[3] puts row 0 at 3 933. The
+//!    register window, the first and last request and the position of row 0
+//!    are from \[8] alone, which replaces the older \[5]. The requests add up
+//!    to 1 377 cycles with a vertical delay and 1 421 without. A program on a
+//!    console measured a loss of 1 362 and 1 416 \[3] (U-4300).
 //! 2. **Display enable.** A write to address `$20` during the register
 //!    window enables the picture of the frame that window belongs to. Without
 //!    it the frame shows the border colour only, no bus request happens and
@@ -91,12 +92,14 @@
 //!    background words into its row buffer, which it replays for the sixteen
 //!    lines of the row. The processor grants only after an interruptible
 //!    instruction, whether or not interrupts are enabled, and is stopped
-//!    until the request ends. A grant later than 68 cycles into the request
-//!    does not advance the position in the background table, so the next card
-//!    row repeats the same words and the rest of the picture moves down
-//!    (consensus \[2]\[3]\[5] for the effect; the deadline is 57 in \[2] and
-//!    68 in \[5]). Which of the two neighbouring rows shows the repeat, and
-//!    when inside the request the words are read, is U-4300.
+//!    until the request ends. After a grant later than 68 cycles into the
+//!    request the card row shows the words of the row before again, and the
+//!    position in the background table does not advance, so the rest of the
+//!    picture moves down (consensus \[2]\[3]\[8] for the effect; the
+//!    deadline is 57 in \[2] and 68 in \[8]). The first row then shows what
+//!    the buffer still holds, the last row of the frame before (assumed in
+//!    \[8]). The words are taken here at the end of the deadline, when the
+//!    processor is stopped and cannot change them.
 //! 5. **Colour Stack.** Four colours form a circular stack that restarts at
 //!    the first entry every frame. A card with bit 13 set advances the
 //!    stack before it is drawn. In squares cells colours 0..6 are solid
@@ -153,10 +156,11 @@
 //! - \[5] jzIntv 1.0 beta 3, `src/stic/stic.c` lines 45-85, 120-235 and 1925-2165, `src/stic/stic.h` lines 206-217, `src/cp1600/cp1600.c` lines 200-300. Read for behaviour.
 //! - \[6] MAME, `src/mame/mattel/stic.h` lines 37-51, `src/mame/mattel/stic.cpp` (`read`, `write`), `src/mame/mattel/intv_m.cpp` (`interrupt`, `btb_fill`). Read for behaviour.
 //! - \[7] jzIntv 1.0 beta 3, `src/stic/collision_notes.txt`, prose notes.
+//! - \[8] jzIntv release 2020-07-12, `src/stic/stic_timings.h` and `src/stic/stic.c` lines 2283-2620. Read for behaviour.
 //!
 //! # Provenance
 //!
-//! Written from the documents above. \[5] and \[6] were read for behaviour
+//! Written from the documents above. \[5], \[6] and \[8] were read for behaviour
 //! and constants; no code was copied or translated.
 
 #![no_std]

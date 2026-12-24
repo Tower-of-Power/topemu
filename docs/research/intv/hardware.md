@@ -237,15 +237,15 @@ consensus \[4]\[5]\[15]\[16]; the marks give the source of each count.
 | --- | --- | --- |
 | 0 | Interrupt request. The processor enters the handler at `$1004` when its current instruction allows; the acknowledge ends the request | consensus |
 | 2 900 | STIC registers close. A write to `$20` before this point turns the picture of this frame on | single \[4]\[15], "about 2 000" from memory in \[5] |
-| 2 920 | The request ends if it was not acknowledged | single \[15]; \[16] holds it for 3 790 |
-| 3 796 | GROM and GRAM close; a short bus request of 68 cycles | 3 780 to 3 796 consensus; the short request in \[15]\[16] |
-| 3 916 + `h` + 114 `v` + 912 `n` | Bus request of card row `n` (0 to 11), 108 cycles; `h` and `v` are the delay registers | \[15]; \[16] starts at about 3 891 and uses 110 cycles |
-| 14 860 | Extra bus request of 38 cycles, only when `v` is zero | \[15]; \[16] uses a full length |
+| 2 907 | The request ends if it was not acknowledged | single \[15]; \[16] holds it for 3 790 |
+| 3 796 | GROM and GRAM close; a short bus request of 57 cycles | 3 780 to 3 796 consensus; the short request in \[15]\[16] |
+| 3 939 + `h`/4 + 114 `v` + 912 `n` | Bus request of card row `n` (0 to 11), 110 cycles; `h` and `v` are the delay registers | \[15]; \[5] starts at 3 933 and \[16] at about 3 891, both with 110 cycles |
+| 14 883 | Extra bus request of 44 cycles, only when `v` is zero | \[15]; \[16] uses a full length |
 | 14 934 | Next frame (262 lines of 57 cycles) | consensus |
 
 - **Stolen time is the cross-check.** \[5] gives 13 518 cycles per frame left
   to the program with no vertical delay and 13 572 with one, so 1 416 and
-  1 362 are lost. The table gives 1 402 and 1 364. An earlier version of this
+  1 362 are lost. The requests of the table add up to 1 421 and 1 377. An earlier version of this
   section had the extra request the wrong way round.
 - **No picture.** Without the write to `$20` the frame shows the border
   colour, no bus request happens, and registers and graphics memories stay
@@ -579,8 +579,8 @@ emulator's documented behaviour is the contract.
     <https://docs.libretro.com/library/freeintv/>.
 14. Wikipedia, "Intellivision" and "Standard Television Interface Chip"
     (model list, library counts, clock figures).
-15. jzIntv 1.0 beta 3, `src/stic/stic.c`, `src/stic/stic.h` and
-    `src/cp1600/cp1600.c`, read for behaviour and constants,
+15. jzIntv release 2020-07-12, `src/stic/stic_timings.h` and
+    `src/stic/stic.c`, and 1.0 beta 3, `src/cp1600/cp1600.c`, read for behaviour and constants,
     <http://spatula-city.org/~im14u2c/intv/>.
 16. MAME, `src/mame/mattel/stic.{h,cpp}`, `src/mame/mattel/intv.cpp`,
     `src/mame/mattel/intv_m.cpp` and `src/devices/bus/intv/`, read for

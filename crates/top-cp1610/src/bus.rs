@@ -105,7 +105,7 @@ pub trait Bus {
 }
 
 /// Request inputs, at the start of a machine cycle.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Lines {
     /// Maskable interrupt request (`INTRM`) asserted.
     #[id(1)]

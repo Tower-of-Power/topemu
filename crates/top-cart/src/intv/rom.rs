@@ -55,14 +55,38 @@ pub enum RomError {
     TableChecksum,
 }
 
-/// A 64K-word memory with a window for every 256-word page of the processor's
-/// address space.
+/// The bank registers: the page of the store where each 2K range of the
+/// address space starts when it is banked.
+pub type Banks = [u8; RANGES];
+
+/// Every range mapped to itself, the state after loading.
+pub const HOME_BANKS: Banks = {
+    let mut banks = [0; RANGES];
+    let mut range = 1;
+    while range < RANGES {
+        banks[range] = banks[range - 1] + 8;
+        range += 1;
+    }
+    banks
+};
+
+/// A loaded container: the contents of a 64K-word store and a window for every
+/// 256-word page of the processor's address space.
+///
+/// The container does not change. The board that owns the store and the
+/// [`Banks`] asks it which word an address opens on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intellicart {
-    store: Box<[u16]>,
+    image: Box<[u16]>,
     attributes: [u8; PAGES],
-    /// Page of the store where each 2K range starts when it is banked.
-    banks: [u8; RANGES],
+}
+
+/// Applies a processor write to the bank registers, if it selects a bank.
+pub fn select_bank(banks: &mut Banks, address: u16, data: u16) {
+    if let 0x0040..=0x005f = address {
+        let range = usize::from((address & 0x0f) << 1 | (address >> 4) & 1);
+        [banks[range], _] = data.to_le_bytes();
+    }
 }
 
 struct Reader<'a> {
@@ -156,53 +180,61 @@ impl Intellicart {
                 }
             }
         }
-        let mut banks = [0; RANGES];
-        for (bank, page) in banks.iter_mut().zip((0u8..=0xff).step_by(8)) {
-            *bank = page;
-        }
         Ok(Self {
-            store,
+            image: store,
             attributes,
-            banks,
         })
+    }
+
+    /// The contents of the store after loading.
+    #[must_use]
+    pub fn image(&self) -> &[u16] {
+        &self.image
+    }
+
+    /// The attribute bits of every page of the address space.
+    #[must_use]
+    pub const fn attributes(&self) -> &[u8; PAGES] {
+        &self.attributes
+    }
+
+    /// Whether any window stores writes.
+    #[must_use]
+    pub fn writable(&self) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| attribute & WRITE != 0)
     }
 
     fn attribute(&self, address: u16) -> u8 {
         self.attributes[usize::from(address >> 8)]
     }
 
-    /// The word of the store a processor address opens on.
-    fn slot(&self, address: u16) -> usize {
-        let slot = if self.attribute(address) & BANKED == 0 {
+    fn slot(&self, banks: &Banks, address: u16) -> u16 {
+        if self.attribute(address) & BANKED == 0 {
             address
         } else {
-            let bank = self.banks[usize::from(address >> 11)];
+            let bank = banks[usize::from(address >> 11)];
             (u16::from(bank) << 8).wrapping_add(address & 0x07ff)
-        };
-        usize::from(slot)
+        }
     }
 
-    /// The value the cartridge drives at `address`, if it answers.
+    /// The word of the store that answers a read at `address`, if any.
     #[must_use]
-    pub fn read(&self, address: u16) -> Option<u16> {
-        (self.attribute(address) & READ != 0).then(|| self.store[self.slot(address)])
+    pub fn read_slot(&self, banks: &Banks, address: u16) -> Option<u16> {
+        (self.attribute(address) & READ != 0).then(|| self.slot(banks, address))
     }
 
-    /// A processor write, which can also be a bank select.
-    pub fn write(&mut self, address: u16, data: u16) {
-        if let 0x0040..=0x005f = address {
-            let range = usize::from((address & 0x0f) << 1 | (address >> 4) & 1);
-            [self.banks[range], _] = data.to_le_bytes();
-        }
+    /// The word of the store a write at `address` changes, and the bits it
+    /// keeps. A bank select in the same write comes first ([`select_bank`]).
+    #[must_use]
+    pub fn write_slot(&self, banks: &Banks, address: u16) -> Option<(u16, u16)> {
         let attribute = self.attribute(address);
-        if attribute & WRITE != 0 {
-            let mask = if attribute & NARROW == 0 {
-                0xffff
-            } else {
-                0x00ff
-            };
-            let slot = self.slot(address);
-            self.store[slot] = data & mask;
-        }
+        let mask = if attribute & NARROW == 0 {
+            0xffff
+        } else {
+            0x00ff
+        };
+        (attribute & WRITE != 0).then(|| (self.slot(banks, address), mask))
     }
 }
