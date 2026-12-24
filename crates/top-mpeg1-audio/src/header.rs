@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The four-byte frame header (crate header, frame map).
 
+use crate::input::FrameHeader;
+
 pub(crate) const HEADER_BYTES: usize = 4;
 /// Layer II at 384 kbit/s and 32 kHz, with the padding slot.
 pub(crate) const MAX_FRAME_BYTES: usize = 1729;
@@ -151,14 +153,23 @@ impl Header {
         [third, fourth]
     }
 
-    /// The bits that stay the same in all frames of a stream. Never zero.
-    pub(crate) const fn key(self) -> u32 {
-        self.word & KEY_MASK
-    }
-
-    /// Whether `key` is one that [`Self::key`] can return.
+    /// Whether `key` is one that [`FrameHeader::key`] can return.
     pub(crate) fn is_key(key: u32) -> bool {
         // Any bit rate index will do.
         key & !KEY_MASK == 0 && Self::parse(key | 0x1000).is_some()
+    }
+}
+
+impl FrameHeader for Header {
+    fn from_word(word: u32) -> Option<Self> {
+        Self::parse(word)
+    }
+
+    fn length(self) -> usize {
+        self.frame_bytes()
+    }
+
+    fn key(self) -> u32 {
+        self.word & KEY_MASK
     }
 }
