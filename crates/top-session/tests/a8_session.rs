@@ -1594,14 +1594,14 @@ fn cdl_and_trace_follow_physical_banks_across_a_stop_without_changing_the_run() 
     assert!(row.registers.is_some());
 
     let source = machine.cdl_export_source().unwrap();
-    let mut banks = source.split("\n; Payload ").skip(1);
-    let unexplored = banks.next().unwrap();
+    let mut sections = source.split("\n; Payload ").skip(1);
+    let unexplored = sections.next().unwrap();
     assert!(unexplored.starts_with("$000000, bank $00, CPU $A000"));
     assert!(unexplored.contains(".byte $A9, $00, $60"));
-    let executed = banks.nth(1).unwrap();
+    let executed = sections.nth(1).unwrap();
     assert!(executed.starts_with("$004000, bank $02, CPU $A000"));
     assert!(executed.contains("LDA #$02"));
-    let pending = banks.next().unwrap();
+    let pending = sections.next().unwrap();
     assert!(pending.starts_with("$006000, bank $03, CPU $A000"));
     assert!(pending.contains(".byte $A9, $03, $60"));
 
