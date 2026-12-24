@@ -52,7 +52,7 @@ pub struct BoardScalars {
     #[id(7)]
     pointer_two: Pointer,
     #[id(8)]
-    battery: top_m48t08::Time,
+    battery: top_m48t08::State,
     #[id(9)]
     audio: Attenuator,
 }
@@ -126,7 +126,7 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
 impl Board {
     #[must_use]
     pub fn scalars(&self) -> BoardScalars {
-        let mut battery = top_m48t08::Time::default();
+        let mut battery = top_m48t08::State::NEW;
         self.battery.save_scalars(&mut battery);
         let mut disc = top_cdic::State::RESET;
         self.cdic.save_scalars(&mut disc);

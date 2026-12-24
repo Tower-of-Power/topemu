@@ -16,8 +16,9 @@
 //! \[1] §3.1, §3.2.
 //!
 //! The chip does not know the time of the host. Seconds arrive through
-//! [`M48t08::tick_second`], driven by emulated time; the session provides
-//! the starting date (plan decision D12, KERNEL-GAP 6).
+//! [`M48t08::tick_second`], driven by emulated time. At the start the
+//! machine gives a date ([`M48t08::set_date`]) or the seconds that the clock
+//! ran while the player was off ([`M48t08::advance`]), as ADR-0069 says.
 //!
 //! ## Register map
 //!
@@ -65,6 +66,13 @@
 //! 8. **Power.** Below the power-fail voltage the part deselects and
 //!    protects itself, and it has a power-fail interrupt output. Official
 //!    \[1] §2.3, §2.4. Not modelled: the emulated supply does not sag.
+//! 9. **Setting a date.** The year is taken modulo 100. The day of the week
+//!    counts from 1 on Sunday (`choice`: the chip gives the number no
+//!    meaning). A date changes neither ST nor the control register, and like
+//!    any update it does not reach halted cells.
+//! 10. **The battery image has only the cells.** An image that was taken
+//!     while the cells were halted has the time of the halt, so the clock
+//!     goes on from there. The part itself would keep its counters.
 //!
 //! ## Known unknowns
 //!
@@ -87,6 +95,7 @@
 mod tests;
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
+use top_time::civil::CivilTime;
 
 /// Bytes of the memory array, clock cells included.
 pub const SIZE: usize = 0x2000;
@@ -148,11 +157,38 @@ impl Default for Time {
     }
 }
 
+/// What the chip holds beside its array.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct State {
+    pub counters: Time,
+    /// Times that the guest loaded the counters (quirk 2). A session tells
+    /// from it that the guest set the clock (ADR-0069 K3).
+    pub date_writes: u64,
+}
+
+pod_struct!(State {
+    1 => counters: Time,
+    2 => date_writes: u64,
+});
+
+impl State {
+    /// A part as shipped.
+    pub const NEW: Self = Self {
+        counters: Time::MIDNIGHT,
+        date_writes: 0,
+    };
+}
+
 /// Binary value of a BCD byte. Digits above 9 are taken at face value
 /// (quirk 7).
 #[must_use]
 pub const fn from_bcd(value: u8) -> u8 {
     (value >> 4) * 10 + (value & 0xf)
+}
+
+/// BCD of a value below 100.
+const fn to_bcd(value: u8) -> u8 {
+    value / 10 * 16 + value % 10
 }
 
 /// The next BCD value and whether the field wrapped from `last` to `first`.
@@ -165,6 +201,10 @@ const fn bcd_next(value: u8, first: u8, last: u8) -> (u8, bool) {
         (value.wrapping_add(1), false)
     }
 }
+
+/// Days after which date, day of the week and leap years repeat: seven
+/// centuries of 100 years with 25 leap days each.
+const CALENDAR_DAYS: u64 = 7 * 36_525;
 
 /// Last date of a month, in BCD (quirk 6).
 #[must_use]
@@ -194,23 +234,49 @@ impl Time {
         year: 0,
     };
 
+    /// The date and time of day that the counters show for a civil time
+    /// (quirk 9).
+    #[must_use]
+    pub fn at(now: CivilTime) -> Self {
+        let civil = now.civil();
+        Self {
+            seconds: to_bcd(civil.second),
+            minutes: to_bcd(civil.minute),
+            hours: to_bcd(civil.hour),
+            day: civil.weekday + 1,
+            date: to_bcd(civil.day),
+            month: to_bcd(civil.month),
+            // Two digits.
+            year: to_bcd(u8::try_from(civil.year % 100).unwrap_or(0)),
+        }
+    }
+
     /// Advances the counters by one second.
-    pub fn advance(&mut self) {
+    pub const fn advance(&mut self) {
         let (seconds, carry) = bcd_next(self.seconds, 0x00, 0x59);
         self.seconds = seconds & SECONDS_MASK;
-        if !carry {
-            return;
+        if carry {
+            self.next_minute();
         }
+    }
+
+    const fn next_minute(&mut self) {
         let (minutes, carry) = bcd_next(self.minutes, 0x00, 0x59);
         self.minutes = minutes & MINUTES_MASK;
-        if !carry {
-            return;
+        if carry {
+            self.next_hour();
         }
+    }
+
+    const fn next_hour(&mut self) {
         let (hours, carry) = bcd_next(self.hours, 0x00, 0x23);
         self.hours = hours & HOURS_MASK;
-        if !carry {
-            return;
+        if carry {
+            self.next_day();
         }
+    }
+
+    const fn next_day(&mut self) {
         let (day, _) = bcd_next(self.day, 0x01, 0x07);
         self.day = day & DAY_MASK;
         let (date, carry) = bcd_next(self.date, 0x01, last_date(self.month, self.year));
@@ -226,6 +292,41 @@ impl Time {
         let (year, _) = bcd_next(self.year, 0x00, 0x99);
         self.year = year;
     }
+
+    /// The same as [`Self::advance`] once for each second, in the largest
+    /// steps that start on a boundary: at most one a day, whatever the
+    /// counters hold.
+    pub fn advance_by(&mut self, mut seconds: u64) {
+        while seconds > 0 {
+            let step = match (self.hours, self.minutes, self.seconds) {
+                (0, 0, 0) if seconds >= 86_400 => {
+                    let mut days = seconds / 86_400;
+                    // Values out of range are gone long before one round.
+                    if days >= 2 * CALENDAR_DAYS {
+                        days = CALENDAR_DAYS + days % CALENDAR_DAYS;
+                    }
+                    for _ in 0..days {
+                        self.next_day();
+                    }
+                    seconds %= 86_400;
+                    continue;
+                }
+                (_, 0, 0) if seconds >= 3_600 => {
+                    self.next_hour();
+                    3_600
+                }
+                (_, _, 0) if seconds >= 60 => {
+                    self.next_minute();
+                    60
+                }
+                _ => {
+                    self.advance();
+                    1
+                }
+            };
+            seconds -= step;
+        }
+    }
 }
 
 /// The array in the save state. Durable: it is the battery file.
@@ -238,6 +339,7 @@ const RAM: MemId = MemId {
 pub struct M48t08 {
     ram: MemBlock,
     counters: Time,
+    date_writes: u64,
 }
 
 impl Default for M48t08 {
@@ -254,6 +356,7 @@ impl M48t08 {
         let mut chip = Self {
             ram: MemBlock::new(RAM, MemClass::Durable, SIZE),
             counters: Time::MIDNIGHT,
+            date_writes: 0,
         };
         chip.update_cells();
         chip.put(SECONDS, SECONDS_STOP);
@@ -280,9 +383,34 @@ impl M48t08 {
         self.counters
     }
 
-    /// Sets the counters from the session's starting date and updates the
-    /// cells unless they are halted.
-    pub fn set_counters(&mut self, time: Time) {
+    /// Times that the guest loaded the counters.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
+    }
+
+    /// Replaces date and time (quirk 9).
+    pub fn set_date(&mut self, now: CivilTime) {
+        self.set_counters(Time::at(now));
+    }
+
+    /// Starts the oscillator, as software does for a new part (quirk 3).
+    pub fn start(&mut self) {
+        self.put(SECONDS, self.cell(SECONDS) & !SECONDS_STOP);
+    }
+
+    /// Goes on by whole seconds, as [`Self::tick_second`] once for each.
+    pub fn advance(&mut self, seconds: u64) {
+        if self.stopped() {
+            return;
+        }
+        self.counters.advance_by(seconds);
+        if !self.halted() {
+            self.update_cells();
+        }
+    }
+
+    fn set_counters(&mut self, time: Time) {
         self.counters = time;
         if !self.halted() {
             self.update_cells();
@@ -303,6 +431,7 @@ impl M48t08 {
         self.put(index, value);
         if index == CONTROL && was_writing && value & CONTROL_WRITE == 0 {
             self.load_counters();
+            self.date_writes = self.date_writes.wrapping_add(1);
         }
     }
 
@@ -320,13 +449,7 @@ impl M48t08 {
 
     /// One second of emulated time.
     pub fn tick_second(&mut self) {
-        if self.stopped() {
-            return;
-        }
-        self.counters.advance();
-        if !self.halted() {
-            self.update_cells();
-        }
+        self.advance(1);
     }
 
     fn cell(&self, index: usize) -> u8 {
@@ -365,24 +488,29 @@ impl M48t08 {
 }
 
 impl Stateful for M48t08 {
-    type Scalars = Time;
+    type Scalars = State;
     type Config = ();
     const CHUNK: [u8; 4] = *b"M48T";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &()
     }
 
     fn save_scalars(&self, out: &mut Self::Scalars) {
-        *out = self.counters;
+        *out = State {
+            counters: self.counters,
+            date_writes: self.date_writes,
+        };
     }
 
     fn load_scalars(&mut self, source: &Self::Scalars) {
-        self.counters = *source;
+        self.counters = source.counters;
+        self.date_writes = source.date_writes;
     }
 
     fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
+        let st = &st.counters;
         let fields = [
             (st.seconds, SECONDS_MASK),
             (st.minutes, MINUTES_MASK),

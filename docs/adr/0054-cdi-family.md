@@ -83,7 +83,9 @@ Rules:
    deadline against it and refuses one past the end.
 3. **Calendar.** The battery RAM has a crystal of its own. Software sees only
    whole seconds, so the machine calls the chip every 423,360,000,000 ticks. The
-   first date comes from the session, never from the host clock.
+   first date comes from the session, never from the host clock. A clock
+   without saved data starts at that date and runs (ADR-0069 S4); one with
+   saved data goes on from it.
 4. **UART.** The board may feed the UART from 4.9152 MHz (U-4606). That period
    is 86,132.8125 ticks. Its edges are placed on the grid with a saved
    rational remainder, as for The Voice in ADR-0048.
