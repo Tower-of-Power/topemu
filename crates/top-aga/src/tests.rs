@@ -2,10 +2,14 @@
 //! Unit tests for the register map, the Copper model, the beam, the
 //! fixed slots, the Blitter data path and the colour table.
 
-use crate::beam::{FixedSlot, Slot, Standard, fixed_slot};
+extern crate std;
+
+use std::vec::Vec;
+
+use crate::beam::{FixedSlot, Slot, Standard, fixed_slot, refresh_register};
 use crate::blitter::{fill, logic};
 use crate::copper::{Compare, Instruction, move_allowed};
-use crate::counter::{Counter, Edge, LOLDIS, PAL, Totals};
+use crate::counter::{Blank, Counter, Edge, LOLDIS, PAL, Totals};
 use crate::lisa::{
     BPLCON3_RESET, BPLCON4_RESET, BRDRBLNK, ECSENA, LOCT, Palette, TRANSPARENT, bank,
     effective_bplcon3, plane_count,
@@ -184,11 +188,11 @@ fn lisa_control_fields() {
 #[test]
 fn palette_loads_both_halves() {
     let mut palette = Palette::black();
-    palette.write(0, 1, 0x0F84);
+    palette.write(0, 0, 1, 0x0F84);
     assert_eq!(palette.rgb(1), 0x00FF_8844);
-    palette.write(LOCT, 1, 0x0123);
+    palette.write(0, LOCT, 1, 0x0123);
     assert_eq!(palette.rgb(1), 0x00F1_8243);
-    palette.write(0x2000, 0, 0x8FFF);
+    palette.write(0, 0x2000, 0, 0x8FFF);
     assert_eq!(palette.entry[32], 0x00FF_FFFF | TRANSPARENT);
     assert_eq!(palette.rgb(32), 0x00FF_FFFF);
     assert_eq!(palette.rgb(0), 0);
@@ -327,4 +331,85 @@ fn lisa_keeps_old_copper_lists_safe() {
     assert_eq!(effective_bplcon3(0, 0xFFFF), 0xFFC8);
     assert_eq!(effective_bplcon3(ECSENA, 0xFFFF), 0xFFFF);
     assert_eq!(effective_bplcon3(0, BPLCON3_RESET | BRDRBLNK), 0x0C00);
+}
+
+/// The registers on the address bus in the refresh slots of a whole field,
+/// from the slot decided first after the line number has changed.
+fn strobes(beamcon0: u16, long_field: bool) -> Vec<(u16, u8, Reg)> {
+    let totals = Totals::fixed(beamcon0);
+    let mut counter = Counter {
+        clock: 1,
+        line: totals.last_line + u16::from(long_field),
+        long_field,
+        long_line: false,
+    };
+    let mut seen = Vec::new();
+    loop {
+        let edge = counter.step(totals, false);
+        if edge.field && !seen.is_empty() {
+            return seen;
+        }
+        let slot = Slot::decided(&counter, totals);
+        if let Some(reg) = refresh_register(slot, &counter, totals) {
+            seen.push((counter.line, slot.clock, reg));
+        }
+    }
+}
+
+#[test]
+fn the_refresh_slots_carry_the_strobe_of_the_line() {
+    for (beamcon0, long_field, equalisation, blank_end, lines) in [
+        (PAL, false, 8, 25, 312),
+        (PAL, true, 7, 25, 313),
+        (0, false, 8, 20, 262),
+        (0, true, 7, 20, 263),
+    ] {
+        let seen = strobes(beamcon0, long_field);
+        assert_eq!(seen.len(), 4 * lines);
+        for refresh in seen.chunks(4) {
+            let (line, last, strobe) = refresh[0];
+            let expected = if line <= equalisation {
+                Reg::STREQU
+            } else if line <= blank_end {
+                Reg::STRVBL
+            } else {
+                Reg::STRHOR
+            };
+            assert_eq!(strobe, expected, "line {line}");
+            // The first refresh slot ends the line before. PAL lines are all
+            // short; NTSC lines alternate, so a long one follows a short one.
+            let after_short = beamcon0 != PAL && last == 0xE2;
+            let second = if after_short { Reg::STRLONG } else { Reg::NOOP };
+            assert_eq!(refresh[1], (line, 0x01, second));
+            assert_eq!(refresh[2], (line, 0x03, Reg::NOOP));
+            assert_eq!(refresh[3], (line, 0x05, Reg::NOOP));
+        }
+    }
+    let totals = Totals::fixed(PAL);
+    let counter = Counter::default();
+    assert_eq!(refresh_register(Slot::short(7), &counter, totals), None);
+}
+
+#[test]
+fn vertical_blank_goes_from_the_last_line_to_its_own_last_line() {
+    for (beamcon0, end) in [(PAL, 25), (0, 20)] {
+        let totals = Totals::fixed(beamcon0);
+        for long_field in [false, true] {
+            let last_line = totals.last_line + u16::from(long_field);
+            let at = |line| {
+                let counter = Counter {
+                    line,
+                    long_field,
+                    ..Counter::default()
+                };
+                counter.blank(totals)
+            };
+            assert_eq!(at(0), Blank::Inside);
+            assert_eq!(at(end - 1), Blank::Inside);
+            assert_eq!(at(end), Blank::Last);
+            assert_eq!(at(end + 1), Blank::Outside);
+            assert_eq!(at(last_line - 1), Blank::Outside);
+            assert_eq!(at(last_line), Blank::Inside);
+        }
+    }
 }

@@ -354,21 +354,10 @@ fn inspect_disc(
     };
     let mut game = listed(Source::file(path), size, None, None);
     if let Some((canonical, evidence)) = &primary {
-        game.disc = match evidence.identification {
-            DiscIdentification::Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
-            DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
-            DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
-            DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
-            DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
-            DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
-            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-            DiscIdentification::Unidentified
-            | DiscIdentification::AudioOnly
-            | DiscIdentification::Empty => None,
-        };
+        game.disc = listed_disc(evidence.identification);
         if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
             // The dialog that asks for the system offers them in this order.
-            game.candidate = candidates.as_slice().first().copied().map(disc_system);
+            game.candidate = candidates.iter().find_map(disc_system);
         }
         if game.disc == Some(ListedDisc::Tdo) {
             game.details.header_name = crate::launch::tdo::opera_title(evidence);
@@ -442,6 +431,26 @@ fn inspect_disc(
     }
     game.disc = Some(ListedDisc::MegaCd);
     Ok(Some(game))
+}
+
+fn listed_disc(identification: top_content::DiscIdentification) -> Option<ListedDisc> {
+    use top_content::DiscIdentification::{Ambiguous, AudioOnly, Empty, Identified, Unidentified};
+
+    match identification {
+        Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
+        Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
+        Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
+        Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
+        Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
+        Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
+        Ambiguous { .. } => Some(ListedDisc::Ambiguous),
+        Identified(
+            DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast,
+        )
+        | Unidentified
+        | AudioOnly
+        | Empty => None,
+    }
 }
 
 fn probe_disc(
@@ -638,15 +647,18 @@ fn companion_badge(path: &Path, choice: Option<&str>) -> Option<top_ui::game_lis
     Pair::resolve(path, choice, || top_runtime::mdcd::companion_cue(path)).badge()
 }
 
-const fn disc_system(family: DiscFamily) -> System {
-    match family {
+const fn disc_system(family: DiscFamily) -> Option<System> {
+    Some(match family {
         DiscFamily::Sega => System::MegaCd,
         DiscFamily::NeoGeoCd => System::NeoGeoCd,
         DiscFamily::Tdo => System::Tdo,
         DiscFamily::JaguarCd => System::JaguarCd,
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::PcFx,
-    }
+        DiscFamily::Cdi | DiscFamily::PlayStation | DiscFamily::Saturn | DiscFamily::Dreamcast => {
+            return None;
+        }
+    })
 }
 
 /// A system's place in the fixed order that lists a file fitting several:
@@ -678,7 +690,7 @@ fn candidate_system(error: FamilyError, evidence: Option<FamilyCandidates>) -> O
         FamilyError::AmbiguousAtari | FamilyError::Foreign(_) => return None,
     };
     [first, second]
-        .map(crate::shading::system_for_family)
+        .map(top_content::Family::system)
         .into_iter()
         .min_by_key(|&system| preference(system))
 }
@@ -1253,6 +1265,21 @@ const A52_ROWS: [(Button, &str); 8] = [
     (Button::Select, "Pause"),
 ];
 
+/// An Atari XEGS port: the joystick or the paddles, and the console's keys,
+/// which either pad works.
+const A8_ROWS: [(Button, &str); 10] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Trigger"),
+    (Button::A, "Second paddle button"),
+    (Button::Start, "Start"),
+    (Button::Select, "Select"),
+    (Button::X, "Option"),
+    (Button::R, "Reset"),
+];
+
 /// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
 /// Option and Pause. The twelve keypad keys are on the keypad device rows.
 const JAG_ROWS: [(Button, &str); 9] = [
@@ -1403,6 +1430,7 @@ pub(crate) fn binding_section(
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::Atari5200 => A52_ROWS.as_slice(),
+        Layout::Atari8Bit => A8_ROWS.as_slice(),
         Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
@@ -1470,6 +1498,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Atari8Bit
             | Layout::Jaguar
             | Layout::Odyssey2
             | Layout::PcFx,
@@ -1481,6 +1510,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Atari8Bit
             | Layout::Jaguar
             | Layout::Odyssey2
             | Layout::PcFx,
@@ -1663,6 +1693,9 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Jaguar => crate::launch::jag::PORTS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Atari8Bit => crate::launch::a8::PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

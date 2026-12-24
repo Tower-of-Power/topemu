@@ -1,11 +1,43 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Slots: the files a player's saves are listed from.
+//!
+//! A slot is a session's File state with a label, the number of the pictured
+//! field, a content hash and a small picture. [`inspect_slot`] reads those
+//! without a machine. They come in one of two forms:
+//!
+//! - A session that encodes its own slots adds the session chunks `META` and
+//!   `THMB` to its `TOPS` image (`docs/specs/STATE-FILE-FORMAT.md`).
+//! - Any other file is put in an envelope by [`wrap_slot`]. Its bytes are not
+//!   changed, so the session may start them with a magic of its own.
+//!
+//! # Envelope, version 1
+//!
+//! All integers are big-endian.
+//!
+//! ```text
+//! magic    8 bytes   "TOPWRAP" and a zero
+//! version  u16       1
+//! field    u64       number of the pictured field
+//! content  32 bytes  content hash; all zeros: the session names none
+//! length   u32       bytes of the label
+//! label    UTF-8
+//! picture  96 * 72 * 3 bytes of RGB8, top row first, as in `THMB`
+//! file     the session's file, up to the checksum
+//! checksum u64       XXH64 with seed 0 of everything before it
+//! ```
+//!
+//! A cut with no picture yet has a black one. Nothing here comes from the host's
+//! clock. [`slot_file`] gives the session's file back. A file without an envelope
+//! is its own content, so files from before the envelope still load. A reader
+//! refuses a version it does not know as incompatible.
 use alloc::{vec, vec::Vec};
 use top_core::{
     CdFileTools, CdMachine, Md, MdCd, MdFileTools, MdMachine, S32xCd, S32xCdFileTools,
     S32xCdMachine, Slot, System,
 };
 use top_host_api::{
-    CoreSession, FrameRef, StateContext, StateError, StateSink, StateSource, StateToken,
+    CoreSession, FrameRef, PixelFormat, StateContext, StateError, StateSink, StateSource,
+    StateToken,
 };
 use top_state::{
     Scratch,
@@ -26,11 +58,17 @@ const THMB: Key = key(*b"THMB");
 // THMB v1: tightly packed RGB8, top row first, sampled from the resolved surface.
 const WIDTH: usize = 96;
 const HEIGHT: usize = 72;
+const PICTURE: usize = WIDTH * HEIGHT * 3;
+
+const ENVELOPE: &[u8; 8] = b"TOPWRAP\0";
+const ENVELOPE_VERSION: u16 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SlotInfo<'a> {
     /// Index of the field pictured in the slot.
     pub field: u64,
+    /// The session's hash of the game. All zeros mean that it is unknown. The
+    /// session's own file still refuses another game.
     pub content: [u8; 32],
     pub label: &'a str,
     pub thumbnail_rgb: &'a [u8],
@@ -48,7 +86,88 @@ pub fn inspect_slot<'a>(
     input: &'a [u8],
     directory: &'a mut Directory,
 ) -> Result<SlotInfo<'a>, StateError> {
+    if let Some((info, _)) = open_envelope(input)? {
+        return Ok(info);
+    }
     metadata(file::session_chunks(input, directory).map_err(file_error)?)
+}
+
+/// The metadata and the session's file of an envelope. `None` for a file that
+/// has none.
+fn open_envelope(input: &[u8]) -> Result<Option<(SlotInfo<'_>, &[u8])>, StateError> {
+    let Some(rest) = input.strip_prefix(ENVELOPE) else {
+        return Ok(None);
+    };
+    let (version, rest) = rest.split_first_chunk().ok_or(StateError::Invalid)?;
+    if u16::from_be_bytes(*version) != ENVELOPE_VERSION {
+        return Err(StateError::Incompatible);
+    }
+    let (sealed, sum) = input.split_last_chunk().ok_or(StateError::Invalid)?;
+    if top_state::xxh64(0, sealed) != u64::from_be_bytes(*sum) {
+        return Err(StateError::Invalid);
+    }
+    let parts = || {
+        let (field, rest) = rest.split_first_chunk()?;
+        let (content, rest) = rest.split_first_chunk()?;
+        let (length, rest) = rest.split_first_chunk()?;
+        let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+        let (label, rest) = rest.split_at_checked(length)?;
+        let (thumbnail_rgb, rest) = rest.split_at_checked(PICTURE)?;
+        let file = &rest[..rest.len().checked_sub(sum.len())?];
+        let info = SlotInfo {
+            field: u64::from_be_bytes(*field),
+            content: *content,
+            label: core::str::from_utf8(label).ok()?,
+            thumbnail_rgb,
+        };
+        Some((info, file))
+    };
+    parts().map(Some).ok_or(StateError::Invalid)
+}
+
+/// The session's file in a slot: what is inside an envelope, or all of a file
+/// that has none.
+/// # Errors
+/// Refuses a damaged envelope and one of an unknown version.
+pub fn slot_file(input: &[u8]) -> Result<&[u8], StateError> {
+    Ok(open_envelope(input)?.map_or(input, |(_, file)| file))
+}
+
+/// Put a session's file in an envelope that [`inspect_slot`] can list. Without
+/// a picture the slot has a black one.
+/// # Errors
+/// Refuses a label too long for the format.
+pub fn wrap_slot(
+    field: u64,
+    content: [u8; 32],
+    label: &str,
+    picture: Option<FrameRef<'_>>,
+    file: &[u8],
+) -> Result<Vec<u8>, StateError> {
+    let length = u32::try_from(label.len()).map_err(|_| StateError::Invalid)?;
+    let picture = picture
+        .filter(|frame| frame.width != 0 && frame.height != 0)
+        .map_or_else(|| vec![0; PICTURE], thumbnail);
+    let version = ENVELOPE_VERSION.to_be_bytes();
+    let (field, length) = (field.to_be_bytes(), length.to_be_bytes());
+    let parts: [&[u8]; 8] = [
+        ENVELOPE,
+        &version,
+        &field,
+        &content,
+        &length,
+        label.as_bytes(),
+        &picture,
+        file,
+    ];
+    let size = parts.iter().map(|part| part.len()).sum::<usize>();
+    let mut bytes = Vec::with_capacity(size + size_of::<u64>());
+    for part in parts {
+        bytes.extend_from_slice(part);
+    }
+    let sum = top_state::xxh64(0, &bytes);
+    bytes.extend_from_slice(&sum.to_be_bytes());
+    Ok(bytes)
 }
 
 fn metadata<'a>(
@@ -78,7 +197,7 @@ fn metadata<'a>(
         content: *hash,
         label: core::str::from_utf8(label).map_err(|_| StateError::Invalid)?,
         thumbnail_rgb: thumbnail
-            .filter(|t| t.len() == WIDTH * HEIGHT * 3)
+            .filter(|t| t.len() == PICTURE)
             .ok_or(StateError::Invalid)?,
     })
 }
@@ -111,16 +230,39 @@ pub(crate) fn encode_slot(
 }
 
 pub(crate) fn thumbnail(frame: FrameRef<'_>) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity(WIDTH * HEIGHT * 3);
+    let size = if frame.format == PixelFormat::Xrgb8888 {
+        4
+    } else {
+        2
+    };
+    let mut rgb = Vec::with_capacity(PICTURE);
     for y in 0..HEIGHT {
         let row = y * frame.height as usize / HEIGHT * frame.pitch as usize;
         for x in 0..WIDTH {
-            let at = row + x * frame.width as usize / WIDTH * 4;
-            let word = u32::from_ne_bytes(frame.pixels[at..at + 4].try_into().unwrap());
-            rgb.extend_from_slice(&word.to_be_bytes()[1..]);
+            let at = row + x * frame.width as usize / WIDTH * size;
+            rgb.extend(rgb8(frame.format, &frame.pixels[at..at + size]));
         }
     }
     rgb
+}
+
+/// One pixel in the host's byte order.
+fn rgb8(format: PixelFormat, pixel: &[u8]) -> [u8; 3] {
+    let green_bits = match format {
+        PixelFormat::Xrgb8888 => {
+            let [_, red, green, blue] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+            return [red, green, blue];
+        }
+        PixelFormat::Rgb565 => 6,
+        PixelFormat::Rgb1555 => 5,
+    };
+    let word = u16::from_ne_bytes(pixel.try_into().unwrap());
+    let widen = |shift: u32, bits: u32| {
+        let most = (1 << bits) - 1;
+        let value = (u32::from(word) >> shift) & most;
+        (value * 255 / most).to_le_bytes()[0]
+    };
+    [widen(5 + green_bits, 5), widen(5, green_bits), widen(0, 5)]
 }
 
 /// Whether a 32X picture covers a whole field, so its cut can become a slot.

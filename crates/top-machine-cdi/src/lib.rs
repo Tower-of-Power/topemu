@@ -13,12 +13,15 @@
 //! ## State of this crate
 //!
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
-//! with one. [`Machine`] is both together, and [`Cdi`] runs it on the
-//! kernel. They are generic over the profile of the processor: the one of
-//! the board, `Cpu<Scc68070>`, is not in `top-m68000` yet, and the tests use
-//! a plain 68000 and a scripted master. **Not written yet:** the machine
-//! with its own processor, state files, sound, and everything that needs a
-//! disc or a cartridge. No system ROM has been run on it.
+//! with any bus master that has the pins of the 68000. [`Machine`] is the
+//! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
+//! kernel. That profile puts 32-bit addresses on the bus and stacks frames of
+//! its own, but it still has the times of a plain 68000 and that one's frame for
+//! a bus error; both come with the next steps of #3384. **Not written yet:** a
+//! change of disc while the player is on, CD-i Ready discs, and everything that
+//! needs a cartridge. No system ROM has been run on it. State files work, but
+//! none is meant to last: the processor's behaviour, and with it what its chunk
+//! means, still changes until #3384 is done.
 //!
 //! ## Behaviour and quirks
 //!
@@ -81,10 +84,50 @@
 //!     as incomplete. The number of the field is machine state, since
 //!     fields differ in length.
 //! 13. **Power on.** DRAM starts clear (`choice`; real cells come up with
-//!     something else). The battery RAM keeps what the host gives, and the
-//!     date comes from the host too, since the player's clock runs while it
-//!     is off (ADR-0054 §2). Neither is part of the launch identity: the
-//!     standard, the system ROM and the kind of processor are.
+//!     something else). The battery RAM keeps what the host gives, and its
+//!     clock goes on by the seconds the player was off. A clock without saved
+//!     data starts at the session's date and runs, although the part is
+//!     shipped with its oscillator stopped (`choice`; ADR-0054 §2). What
+//!     system software makes of a year after 1999 is U-4677. None of this is
+//!     part of the launch identity: the standard and the system ROM are.
+//!
+//! 14. **Drive.** The CDIC asks for a sector at the end of each of the 75
+//!     periods in a second. The board reads it from the host first: if that
+//!     fails, the run stops at the cut of that tick, nothing of the tick has
+//!     happened, and the next run asks again. Outside the disc, with the tray
+//!     open and without a disc, no sector comes and the CDIC goes on waiting
+//!     (`choice`, U-4678). The time to the first sector is quirk 4 of
+//!     `top-cdic`. Every frame is delivered as it is on the disc, whatever
+//!     kind the command asked for, as in the reference \[1]. The samples of an
+//!     audio frame are words with the high byte first (`inferred` from the
+//!     same reference). R to W reach the chip only from a frame that has any
+//!     of them set (`choice`, U-4678).
+//! 15. **Table of contents.** Lead-in frames are not in a disc image. The
+//!     board builds their Q channel from the tracks: each entry in three
+//!     frames, first the audio tracks, then `$A0`, `$A1` and `$A2`. CD-i
+//!     tracks are not listed: `$A0` gives the number after the last of them
+//!     and disc type `$10`, and `$A1` the last audio track, or the same number
+//!     as `$A0` without one. `official` \[4] §2.5 and figures II.2 and II.4. A disc of
+//!     another type lists all its tracks. When the importer does not know the
+//!     type, a data track in front means CD-i (`choice`). The entry follows
+//!     from the time asked for, which is also the running time, and the main
+//!     channel is zero (`choice`, U-4678).
+//! 16. **Discs in the state.** The launch takes the discs of a title and closes
+//!     the tray on the first. A state holds the tray and the position of its
+//!     disc, never a byte of the disc. The list of media holds the system ROM
+//!     and then every disc of the set by its fingerprint, so a state goes with
+//!     the set and not with the disc that was in the drive.
+//! 17. **Sound.** A sector that starts to play is decoded at once, and a new
+//!     one replaces what is left of it. Its samples then pass the 50/15 µs
+//!     de-emphasis if it asks for it, the converter of `top-xa-adpcm` to
+//!     44.1 kHz if it is ADPCM, the attenuator, and the converter of
+//!     `top-audio` to the 48 kHz grid of the host. Frame n belongs to tick n
+//!     of that grid. One attenuation step is 1 dB (`single-source` \[1]). CD
+//!     audio takes the same way; its emphasis is bit 0 of the control field
+//!     in its Q channel. Muting leaves the four values alone. When a program
+//!     stops an audio map, the sector that plays is heard to its end, as in
+//!     the reference. The filters are ideal ones and their place is a
+//!     `choice` (U-4644, U-4679).
 //!
 //! ## Known unknowns
 //!
@@ -93,26 +136,35 @@
 //! - U-4606 — clock of the UART on this board.
 //! - U-4626 — accesses that arrive inside a DRAM slot.
 //! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
+//! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
+//! - U-4677 — the years that system software accepts from the clock.
+//! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
+//! - U-4679 — order, steps and filters of the audio path after the CDIC.
 //!
 //! ## References
 //!
 //! - \[1] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`:
 //!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
-//!   `src/mame/philips/cdicdic.cpp:1180-1202`;
+//!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
-//!   `src/mame/philips/cdislavehle.cpp:301-306`, `498-528`. Behaviour read;
+//!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
 //!   no code taken.
 //! - \[2] Philips Semiconductors, *SCC68070 Product specification*, April
 //!   1993, §5.6, §7, §8.3, §9.
 //! - \[3] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
+//! - \[4] *CD-i Full Functional Specification* (Green Book), chapter II.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod drive;
+#[cfg(test)]
+mod drive_tests;
 mod machine;
 #[cfg(test)]
 mod machine_tests;
@@ -120,12 +172,16 @@ mod output;
 #[cfg(test)]
 mod output_tests;
 mod run;
+mod sound;
+#[cfg(test)]
+mod sound_tests;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
-pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters};
+pub use drive::Tray;
+pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};

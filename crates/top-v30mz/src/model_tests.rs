@@ -8,7 +8,7 @@ use super::{
     STACK_TOP, TestBus, arithmetic, data, extra, machine, run_with, stack,
 };
 use crate::{
-    Cpu, Event, Registers, Seg, Step,
+    Cpu, Event, Queue, Registers, Seg, Step,
     regs::{AF, CF, DF, OF, PF, SF, ZF, gpr},
 };
 
@@ -37,6 +37,7 @@ impl Rig {
         self.bus.writes.clear();
         self.cpu.regs.set_seg(Seg::Cs, CODE_SEGMENT);
         self.cpu.regs.ip = CODE_OFFSET;
+        self.cpu.queue = Queue::EMPTY;
         self.cpu.regs.gpr[gpr::SP] = STACK_TOP;
         self.cpu.regs.set_flag(ARITHMETIC, false);
         self.cpu.regs.set_flag(flags, true);
@@ -506,7 +507,7 @@ fn every_memory_operand() {
 fn words_wrap() {
     // MOV AX, [0xffff].
     let (_, bus, _) = run_with(&[0xa1, 0xff, 0xff], |_, _| {});
-    assert_eq!(bus.reads[3..], [data(0xffff), data(0)]);
+    assert_eq!(bus.reads[..], [data(0xffff), data(0)]);
     let (_, bus, _) = run_with(&[0xa3, 0x0f, 0x00], |cpu, _| {
         cpu.regs.set_seg(Seg::Ds, 0xffff);
         cpu.regs.gpr[gpr::AX] = 0x1234;

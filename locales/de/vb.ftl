@@ -6,6 +6,22 @@
 
 # Context: Launch-failure reason: no Virtual Boy cartridge has this size; $size is the size in bytes as plain digits. Room: a paragraph.
 error-vb-cart-size = Diese Datei hat { $size } Bytes. Das ist nicht die Größe eines Virtual-Boy-Moduls.
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed up. Room: ~28 characters.
+control-vb-pad-left-up = Linkes Steuerkreuz: oben
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed down. Room: ~28 characters.
+control-vb-pad-left-down = Linkes Steuerkreuz: unten
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed left. Room: ~28 characters.
+control-vb-pad-left-left = Linkes Steuerkreuz: links
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed right. Room: ~28 characters.
+control-vb-pad-left-right = Linkes Steuerkreuz: rechts
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed up. Room: ~28 characters.
+control-vb-pad-right-up = Rechtes Steuerkreuz: oben
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed down. Room: ~28 characters.
+control-vb-pad-right-down = Rechtes Steuerkreuz: unten
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed left. Room: ~28 characters.
+control-vb-pad-right-left = Rechtes Steuerkreuz: links
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed right. Room: ~28 characters.
+control-vb-pad-right-right = Rechtes Steuerkreuz: rechts
 # Context: Virtual Boy setting: how the two pictures of the console, one for each eye, are shown. Room: ~28 characters.
 option-vb-3d = 3-D-Bild
     .help = Wie das Bild für jedes Auge gezeigt wird. Bei den Brillen gehört das rote oder grüne Glas vor das linke Auge.

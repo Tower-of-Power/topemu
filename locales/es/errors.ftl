@@ -233,6 +233,8 @@ error-a7800-conflict = La cabecera del archivo y la base de datos de cartuchos n
 error-a7800-signature-refused = La BIOS de la consola rechazó este cartucho y pasó al modo Atari 2600, así que el juego no puede funcionar. El archivo puede estar dañado o sin firma; solo la BIOS NTSC comprueba una firma.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = El juego cambió la consola al vídeo de Atari 2600, así que no puede continuar como juego de Atari 7800.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Otro programa o controlador cambió la forma en que esta aplicación hace los cálculos, así que el juego se detuvo antes de que fallara. Rebobina o carga un estado guardado. Si vuelve a ocurrir, reinicia { -product-name }.
 
 ## PC Engine CD.
 

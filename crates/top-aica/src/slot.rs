@@ -195,6 +195,42 @@ impl SlotRegs {
         field(self.raw[6], 0, 10)
     }
 
+    /// Holds the low-frequency oscillator at its start.
+    #[must_use]
+    pub const fn lfo_reset(&self) -> bool {
+        field(self.raw[7], 15, 1) != 0
+    }
+
+    /// Rate of the low-frequency oscillator.
+    #[must_use]
+    pub const fn lfo_rate(&self) -> u16 {
+        field(self.raw[7], 10, 5)
+    }
+
+    /// Wave that bends the pitch.
+    #[must_use]
+    pub const fn lfo_pitch_wave(&self) -> u16 {
+        field(self.raw[7], 8, 2)
+    }
+
+    /// Depth of the pitch wave.
+    #[must_use]
+    pub const fn lfo_pitch_depth(&self) -> u16 {
+        field(self.raw[7], 5, 3)
+    }
+
+    /// Wave that attenuates the slot.
+    #[must_use]
+    pub const fn lfo_amplitude_wave(&self) -> u16 {
+        field(self.raw[7], 3, 2)
+    }
+
+    /// Depth of the attenuation wave.
+    #[must_use]
+    pub const fn lfo_amplitude_depth(&self) -> u16 {
+        field(self.raw[7], 0, 3)
+    }
+
     /// DSP input select (which of the 16 mix inputs).
     #[must_use]
     pub const fn dsp_input(&self) -> u16 {
@@ -241,5 +277,16 @@ impl SlotRegs {
     #[must_use]
     pub const fn filter_level(&self, n: usize) -> u16 {
         field(self.raw[11 + n % 5], 0, 13)
+    }
+
+    /// Filter rates: attack, decay 1, decay 2, release.
+    #[must_use]
+    pub const fn filter_rates(&self) -> [u16; 4] {
+        [
+            field(self.raw[16], 8, 5),
+            field(self.raw[16], 0, 5),
+            field(self.raw[17], 8, 5),
+            field(self.raw[17], 0, 5),
+        ]
     }
 }

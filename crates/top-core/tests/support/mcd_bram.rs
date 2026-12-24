@@ -233,7 +233,7 @@ fn b4_raw_round_trip_blank_and_invalid_length_transactional() {
     for len in [0, 8191, 8193] {
         assert_eq!(
             fresh.import_cd_bram(&vec![0xff; len]),
-            Err(CdBramError { actual: len })
+            Err(crate::EditError::Rejected(CdBramError { actual: len }))
         );
         assert_eq!(fresh.export_cd_bram(), image);
     }

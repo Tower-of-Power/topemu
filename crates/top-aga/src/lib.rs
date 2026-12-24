@@ -25,9 +25,9 @@
 //! `X`. (Official \[1].)
 //!
 //! The crate is not complete. It holds the register map, the beam counters,
-//! the owner of each DMA slot, the Copper, the bit-plane DMA, the Blitter's
-//! data path and the colour table. The rest is in tickets A-4 to A-22 and
-//! L-1 to L-16 of the plan.
+//! the owner of each DMA slot, the Copper, the bit-plane and sprite DMA, the
+//! Blitter's data path, the bit-plane shifters and the colours of the
+//! bit planes. The rest is in tickets A-4 to A-22 and L-7 to L-16 of the plan.
 //!
 //! # Register map
 //!
@@ -84,6 +84,10 @@
 //! - `U-4909`: hardware evidence for the Copper's slots.
 //! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
 //! - `U-4967`: a bit-plane fetch interrupted and started again in a line.
+//! - `U-4968`: writes next to the DMA slot that uses the register, and the
+//!   lines of the vertical blank strobes.
+//! - `U-4993`: corner cases of the colour modes.
+//! - `U-4994`: corner cases of sprites, collisions and the border.
 //!
 //! # References
 //!
@@ -115,15 +119,20 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod access;
 pub mod beam;
 pub mod blit;
 pub mod blitter;
 pub mod copper;
 pub mod counter;
+pub mod interrupts;
+pub mod joy;
+pub mod late;
 pub mod lisa;
 pub mod planes;
 pub mod regs;
 pub mod slot;
+pub mod sprites;
 
 #[cfg(test)]
 mod tests;

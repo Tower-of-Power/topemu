@@ -3,8 +3,9 @@
 //!
 //! # Used in
 //!
-//! Host disc import for Sega CD, Neo Geo CD, 3DO, PC Engine CD and PC-FX family
-//! selection. The PC-FX boot record is specified in `family/pcfx.rs`. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
+//! Host disc import for console family selection. The CD-i, `PlayStation` and
+//! Saturn signatures are specified in `family/boot.rs`, and the PC-FX boot
+//! record in `family/pcfx.rs`. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
 //! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.
 //!
 //! # Overview
@@ -236,6 +237,9 @@ use top_core::{
     Frame, SectorKind,
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
+use top_disc::mode2::{self, Form, SectorFormat};
+pub(super) mod boot;
+pub use boot::{CdiEvidence, dreamcast_boot_sector};
 mod pce_cd;
 pub use pce_cd::{GamesExpressEvidence, PceCdEvidence};
 mod pcfx;
@@ -252,6 +256,10 @@ pub enum DiscFamily {
     JaguarCd,
     PceCd,
     PcFx,
+    Cdi,
+    PlayStation,
+    Saturn,
+    Dreamcast,
 }
 
 impl DiscFamily {
@@ -262,6 +270,10 @@ impl DiscFamily {
         Self::JaguarCd,
         Self::PceCd,
         Self::PcFx,
+        Self::Cdi,
+        Self::PlayStation,
+        Self::Saturn,
+        Self::Dreamcast,
     ];
 
     const fn bit(self) -> u128 {
@@ -278,7 +290,20 @@ impl DiscFamily {
             Self::JaguarCd => "Jaguar CD",
             Self::PceCd => "PC Engine CD",
             Self::PcFx => "PC-FX",
+            Self::Cdi => "CD-i",
+            Self::PlayStation => "PlayStation",
+            Self::Saturn => "Saturn",
+            Self::Dreamcast => "Dreamcast",
         }
+    }
+
+    /// Families with disc evidence here and no disc launch path in the hosts.
+    #[must_use]
+    pub const fn is_import_only(self) -> bool {
+        matches!(
+            self,
+            Self::Cdi | Self::PlayStation | Self::Saturn | Self::Dreamcast
+        )
     }
 }
 
@@ -501,12 +526,30 @@ pub struct DiscEvidence {
     /// Board and bootability of a PC-FX disc. Present exactly when
     /// [`DiscFamily::PcFx`] is a candidate.
     pub pcfx: Option<PcfxDisc>,
+    /// CD-i format evidence, retained with any other matching family.
+    pub cdi: CdiEvidence,
     /// Why an audio CHD may lack a proven session timeline.
     pub session_diagnostic: super::SessionDiagnostic,
     later_data: bool,
 }
 
 impl DiscEvidence {
+    pub(super) fn note_cdi_ready(&mut self) {
+        self.cdi.ready = true;
+        self.add_candidate(DiscFamily::Cdi);
+    }
+
+    fn add_candidate(&mut self, candidate: DiscFamily) {
+        let bits = match self.identification {
+            DiscIdentification::Identified(family) => family.bit(),
+            DiscIdentification::Ambiguous { candidates } => candidates
+                .iter()
+                .fold(0, |bits, family| bits | family.bit()),
+            _ => 0,
+        };
+        self.identification = from_candidates(bits | candidate.bit());
+    }
+
     /// Check the layout supported by Sega CD, Neo Geo CD and 3DO launch.
     ///
     /// # Errors
@@ -536,7 +579,7 @@ impl DiscEvidence {
     }
 }
 
-/// Probe normalized data track program sectors relative to each INDEX 01.
+/// Probe normalized data track program sectors and a stored CD-i Ready pregap.
 ///
 /// # Errors
 /// Reports a host failure reading admitted media.
@@ -558,18 +601,50 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
         disc.toc()
             .read_normalized(at, &mut frame)
             .map_err(|error| read_error(&error))?;
-        mode1_payload(at, &frame)
+        data_payload(at, &frame)
     })?;
     evidence.session_diagnostic = disc.manifest().session_diagnostic;
+    if !tracks[0].data
+        && boot::ready_index_one(tracks[0].index_one)
+        && disc.manifest().layout.track(1).is_some_and(|track| {
+            track.stored_start <= boot::READY_LABEL_FRAME
+                && track.stored_pregap == top_core::CdRawStatus::Stored
+        })
+    {
+        let mut frame = Frame::default();
+        disc.toc()
+            .read_normalized(boot::READY_LABEL_FRAME, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        if boot::ready_label(&frame.raw) {
+            evidence.note_cdi_ready();
+        }
+    }
     if jaguar_marker(disc.toc())? {
-        let bits = match evidence.identification {
-            DiscIdentification::Identified(family) => family.bit(),
-            DiscIdentification::Ambiguous { candidates } => candidates
-                .iter()
-                .fold(0, |bits, family| bits | family.bit()),
-            _ => 0,
-        };
-        evidence.identification = from_candidates(bits | DiscFamily::JaguarCd.bit());
+        evidence.add_candidate(DiscFamily::JaguarCd);
+    }
+    let layout = &disc.manifest().layout;
+    let dreamcast_tracks = layout
+        .area_toc(top_disc::Density::High)
+        .map(|area| area.first_track..=area.last_track)
+        .or_else(|| {
+            // A MIL-CD boots from the data in its last session.
+            let sessions = layout.sessions();
+            let last = sessions.last().filter(|_| sessions.len() > 1)?;
+            Some(last.first_track..=last.last_track)
+        });
+    if let Some(boot_tracks) = dreamcast_tracks
+        && let Some(track) = tracks
+            .iter()
+            .find(|track| track.data && boot_tracks.contains(&track.number))
+    {
+        let at = track.index_one;
+        let mut frame = Frame::default();
+        disc.toc()
+            .read_normalized(at, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        if dreamcast_boot_sector(&data_payload(at, &frame)?) {
+            evidence.add_candidate(DiscFamily::Dreamcast);
+        }
     }
     Ok(evidence)
 }
@@ -627,6 +702,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         opera: OperaProbe::default(),
         pce_cd: PceCdEvidence::default(),
         pcfx: None,
+        cdi: CdiEvidence::default(),
         session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
     }
@@ -639,17 +715,35 @@ pub(super) fn read_error(error: &top_core::MediaFault) -> DiscError {
     )
 }
 
-pub(super) fn mode1_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> {
+/// The 2,048 user bytes a boot block is read from. The sector's own bytes say
+/// where they start: at 16, or at 24 after a Mode 2 subheader. A Form 2 sector
+/// gives the first 2,048 of its 2,324 data bytes, a formless one those after
+/// its header.
+pub(super) fn user_bytes(raw: &[u8; mode2::SECTOR_BYTES]) -> Block {
+    let data = match mode2::format(raw) {
+        SectorFormat::Mode2Form1 => mode2::data(raw, Form::One),
+        SectorFormat::Mode2Form2 => mode2::data(raw, Form::Two),
+        SectorFormat::NoSync
+        | SectorFormat::Mode1
+        | SectorFormat::Mode2Formless
+        | SectorFormat::Other(_) => mode2::formless_data(raw),
+    };
+    *data
+        .first_chunk()
+        .expect("every data field holds 2,048 bytes")
+}
+
+pub(super) fn data_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> {
     if frame.kind != SectorKind::Mode1 {
         return Err(DiscError::new(
             ErrorKind::UnsupportedLayout,
-            format!("expected a Mode 1 sector at frame {at}"),
+            format!("expected a data sector at frame {at}"),
         ));
     }
-    Ok(frame.raw[16..2064].try_into().unwrap())
+    Ok(user_bytes(&frame.raw))
 }
 
-/// A validated Mode 1 program extent. Readers are called only for offsets
+/// A validated data program extent. Readers are called only for offsets
 /// within this track and relative to its INDEX 01.
 pub(super) struct ProbeTrack {
     pub number: u8,
@@ -669,6 +763,18 @@ pub(super) fn identify_tracks(
     let mut bits = 0;
     for track in std::iter::once(first).chain(tracks) {
         let mut read = |lba| read(track.number, lba);
+        if boot::saturn_boot_sector(&read(0)?) {
+            bits |= DiscFamily::Saturn.bit();
+        }
+        boot::cdi_plain(track.blocks, &mut read, &mut evidence.cdi)?;
+        match boot::probe_iso(
+            &mut DataTrack::new(track.blocks, &mut read),
+            &mut evidence.cdi,
+        ) {
+            Ok(true) => bits |= DiscFamily::PlayStation.bit(),
+            Ok(false) | Err(ProbeError::Malformed) => {}
+            Err(ProbeError::Read(error)) => return Err(error),
+        }
         if !evidence.later_data {
             bits |= probe_track_one(track.blocks, &mut read, &mut evidence)?;
         }
@@ -686,6 +792,9 @@ pub(super) fn identify_tracks(
     }
     if evidence.pcfx.is_some() {
         bits |= DiscFamily::PcFx.bit();
+    }
+    if evidence.cdi.plain || evidence.cdi.bridge {
+        bits |= DiscFamily::Cdi.bit();
     }
     evidence.identification = from_candidates(bits);
     Ok(evidence)
@@ -708,7 +817,7 @@ fn probe_track_one(
     let mut data = DataTrack::new(blocks, &mut read);
     let sector = data.block(0).map_err(|error| match error {
         ProbeError::Malformed => {
-            DiscError::new(ErrorKind::InvalidTimeline, "missing Mode 1 program block")
+            DiscError::new(ErrorKind::InvalidTimeline, "missing data program block")
         }
         ProbeError::Read(error) => error,
     })?;

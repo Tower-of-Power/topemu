@@ -1,22 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host events to controller changes.
 //!
-//! No event of its own: the pad, the twelve-key keypad, the wheel and the
-//! ball are events other families already use. When the shared keypad (#3341)
-//! and named-control (#3334) contracts exist, [`ColecoSession::controller_event`]
-//! is the only function that changes.
+//! Every unit has a declaration ([`devices`](super::devices)) and takes the
+//! `Device` event of ADR-0065, not `Pad`. The keypads take `Keys`
+//! ([`keys`](super::keys), ADR-0067) and the older `AtariKeypad`; both write
+//! the same held keys and the last event wins. Everything acts at the cut.
 //!
-//! | Event | Hand Controller | Super Action Controller | Expansion Module #2 | Roller Controller |
-//! | --- | --- | --- | --- | --- |
-//! | `Pad` directions | stick | stick | | stick of that connector |
-//! | `Pad` B, A | left, right button | yellow, red | pedal (B) | left, right button |
-//! | `Pad` Y, X | | purple, blue | | |
-//! | `AtariKeypad` | keypad | keypad | | keypad |
-//! | `AtariDriving` | | roller | wheel, pedal | |
-//! | `Trackball` | | roller (horizontal) | wheel (horizontal) | ball |
+//! The machine holds the contacts, so this module keeps no copy: a loaded
+//! state answers with its own.
 //!
-//! Steps that arrive together are spread over the field after the event, so
-//! that the console sees each pulse. Which way is forward is U-4009.
+//! Encoder steps that arrive together are spread over the field after the
+//! event, so that the console sees each pulse. Which way is forward is U-4009.
 
 use alloc::vec::Vec;
 
@@ -28,10 +22,17 @@ use top_core::{
     },
 };
 use top_host_api::{
-    ControlError, EventError, HostEventKind, PortDevice as HostDevice, PortSet, Time,
+    ControlError, DeviceControls, DeviceInput, DevicePath, EventError, HostEventKind,
+    PortDevice as HostDevice, PortSet, Time,
+    controls::admit_device,
+    keys::{DeviceKeys, KeySet, admit_keys},
 };
 
-use super::ColecoSession;
+use super::{
+    ColecoSession,
+    devices::{self, bit},
+    keys,
+};
 
 pub const COLECO_NONE: u32 = ControllerKind::Empty as u32;
 pub const COLECO_HAND: u32 = ControllerKind::Hand as u32;
@@ -41,28 +42,11 @@ pub const COLECO_ROLLER: u32 = ControllerKind::Roller as u32;
 
 /// Encoder steps one event can ask for. More would not fit the machine's
 /// queue for two axes, and the rest of the motion is dropped.
-pub const MAX_STEPS_PER_FIELD: u16 = 24;
+pub const MAX_STEPS_PER_FIELD: u32 = 24;
 
 const PORTS: [ControllerPort; 2] = [ControllerPort::One, ControllerPort::Two];
 
-/// Bits of `HostEventKind::Pad`.
-mod pad {
-    pub const B: u16 = 1 << 0;
-    pub const Y: u16 = 1 << 1;
-    pub const UP: u16 = 1 << 4;
-    pub const DOWN: u16 = 1 << 5;
-    pub const LEFT: u16 = 1 << 6;
-    pub const RIGHT: u16 = 1 << 7;
-    pub const A: u16 = 1 << 8;
-    pub const X: u16 = 1 << 9;
-}
-
-/// Contacts the host holds on each connector. The pad and the keypad arrive
-/// as separate events and share one unit.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Held([ControllerLevels; 2]);
-
-pub(super) fn devices() -> Vec<HostDevice> {
+pub(super) fn device_list() -> Vec<HostDevice> {
     [
         (COLECO_NONE, "Disconnected"),
         (COLECO_HAND, "Hand Controller"),
@@ -104,29 +88,63 @@ pub(super) fn released(system: &System<Coleco>) -> ControllerBay {
     }
 }
 
-/// Rows `1 2 3`, `4 5 6`, `7 8 9`, `* 0 #` with the left column in bit 0.
-const KEYS: [[Key; 3]; 4] = [
+/// Every key, at the place of its declared code.
+const KEYS: [Key; 12] = [
+    Key::Digit0,
+    Key::Digit1,
+    Key::Digit2,
+    Key::Digit3,
+    Key::Digit4,
+    Key::Digit5,
+    Key::Digit6,
+    Key::Digit7,
+    Key::Digit8,
+    Key::Digit9,
+    Key::Star,
+    Key::Hash,
+];
+
+/// The rows of `AtariKeypad`, with the left column in bit 0.
+const ROWS: [[Key; 3]; 4] = [
     [Key::Digit1, Key::Digit2, Key::Digit3],
     [Key::Digit4, Key::Digit5, Key::Digit6],
     [Key::Digit7, Key::Digit8, Key::Digit9],
     [Key::Star, Key::Digit0, Key::Hash],
 ];
 
-fn hold_pad(levels: &mut ControllerLevels, buttons: u16) {
-    let down = |mask| buttons & mask != 0;
-    for (direction, mask) in [
-        (Direction::Up, pad::UP),
-        (Direction::Down, pad::DOWN),
-        (Direction::Left, pad::LEFT),
-        (Direction::Right, pad::RIGHT),
-    ] {
-        levels.hand.set_direction(direction, down(mask));
+const DIRECTIONS: [(Direction, u8); 4] = [
+    (Direction::Up, bit::UP),
+    (Direction::Down, bit::DOWN),
+    (Direction::Left, bit::LEFT),
+    (Direction::Right, bit::RIGHT),
+];
+
+/// Set the declared contacts and leave the keypad alone.
+fn hold(levels: &mut ControllerLevels, actions: u32) {
+    let closed = |bit: u8| actions & (1 << bit) != 0;
+    for (direction, bit) in DIRECTIONS {
+        levels.hand.set_direction(direction, closed(bit));
     }
-    levels.hand.set_left_fire(down(pad::B));
-    levels.hand.set_right_fire(down(pad::A));
-    levels.purple = down(pad::Y);
-    levels.blue = down(pad::X);
-    levels.pedal = down(pad::B);
+    levels.hand.set_left_fire(closed(bit::LEFT_FIRE));
+    levels.hand.set_right_fire(closed(bit::RIGHT_FIRE));
+    levels.purple = closed(bit::PURPLE);
+    levels.blue = closed(bit::BLUE);
+    levels.pedal = closed(bit::LEFT_FIRE);
+}
+
+/// The reverse of [`hold`]. A contact the unit lacks is never closed.
+fn actions(levels: &ControllerLevels) -> u32 {
+    let hand = levels.hand;
+    DIRECTIONS
+        .map(|(direction, bit)| (hand.direction(direction), bit))
+        .into_iter()
+        .chain([
+            (hand.left_fire() || levels.pedal, bit::LEFT_FIRE),
+            (hand.right_fire(), bit::RIGHT_FIRE),
+            (levels.purple, bit::PURPLE),
+            (levels.blue, bit::BLUE),
+        ])
+        .fold(0, |bits, (closed, bit)| bits | u32::from(closed) << bit)
 }
 
 fn port(port: u32) -> Result<ControllerPort, EventError> {
@@ -142,55 +160,52 @@ impl ColecoSession {
         at: Option<Time>,
         kind: &HostEventKind,
     ) -> Result<(), EventError> {
-        let at = at.unwrap_or(self.cut());
-        let mut held = self.input;
-        let mut changes = Vec::new();
         match *kind {
-            HostEventKind::Pad {
-                port: index,
-                buttons,
-            } => {
-                let connector = port(index)?;
-                let levels = &mut held.0[connector.index()];
-                hold_pad(levels, buttons);
-                changes.push((at, connector, ControllerChange::Levels(*levels)));
+            HostEventKind::Device { path, input } => {
+                admit_device(&*self, self.cut(), at, path, &input)?;
+                self.sample(port(path.port)?, &input)
+            }
+            HostEventKind::Keys { path, down } => {
+                admit_keys(&*self, self.cut(), at, path, &down)?;
+                self.hold_keys(port(path.port)?, down)
             }
             HostEventKind::AtariKeypad { port: index, rows } => {
-                let connector = port(index)?;
-                let levels = &mut held.0[connector.index()];
-                for (row, keys) in rows.into_iter().zip(KEYS) {
+                let mut down = KeySet::EMPTY;
+                for (row, keys) in rows.into_iter().zip(ROWS) {
                     for (column, key) in keys.into_iter().enumerate() {
-                        levels.hand.set_key(key, row & (1 << column) != 0);
+                        if row & (1 << column) != 0 {
+                            down = down.with(key as u8);
+                        }
                     }
                 }
-                changes.push((at, connector, ControllerChange::Levels(*levels)));
+                let path = DevicePath::port(index);
+                admit_keys(&*self, self.cut(), at, path, &down)?;
+                self.hold_keys(port(index)?, down)
             }
-            HostEventKind::AtariDriving {
-                port: index,
-                steps,
-                fire,
-            } => {
-                let connector = port(index)?;
-                let levels = &mut held.0[connector.index()];
-                levels.pedal = fire;
-                changes.push((at, connector, ControllerChange::Levels(*levels)));
-                self.spread(&mut changes, at, connector, steps);
-            }
-            HostEventKind::Trackball { port: index, input } => {
-                let connector = port(index)?;
-                let [x, y] = input.delta;
-                if self.system.coleco_controller(connector) == ControllerKind::Roller {
-                    self.spread(&mut changes, at, ControllerPort::One, x);
-                    self.spread(&mut changes, at, ControllerPort::Two, y);
-                } else {
-                    self.spread(&mut changes, at, connector, x);
-                }
-            }
-            _ => return Err(EventError::Unsupported),
+            _ => Err(EventError::Unsupported),
         }
-        self.push(at, &changes)?;
-        self.input = held;
-        Ok(())
+    }
+
+    /// Take one sample of a whole unit. All of it is queued, or none.
+    fn sample(&mut self, connector: ControllerPort, input: &DeviceInput) -> Result<(), EventError> {
+        let at = self.cut();
+        let mut levels = self.system.coleco_contacts(connector);
+        hold(&mut levels, input.actions);
+        let mut changes = Vec::from([(at, connector, ControllerChange::Levels(levels))]);
+        self.spread(&mut changes, at, connector, input.axes[0]);
+        // Only the ball has a second axis, on the other connector (U-4011).
+        self.spread(&mut changes, at, ControllerPort::Two, input.axes[1]);
+        self.push(at, &changes)
+    }
+
+    /// Hold exactly these keys. The unit makes their code (ADR-0067 §3).
+    fn hold_keys(&mut self, connector: ControllerPort, down: KeySet) -> Result<(), EventError> {
+        let at = self.cut();
+        let mut levels = self.system.coleco_contacts(connector);
+        for key in KEYS {
+            levels.hand.set_key(key, down.contains(key as u8));
+        }
+        self.push(at, &[(at, connector, ControllerChange::Levels(levels))])
     }
 
     /// Press the reset button at a tick and hold it for one field: the host
@@ -209,7 +224,7 @@ impl ColecoSession {
         changes: &mut Vec<(Time, ControllerPort, ControllerChange)>,
         at: Time,
         connector: ControllerPort,
-        steps: i16,
+        steps: i32,
     ) {
         let count = steps.unsigned_abs().min(MAX_STEPS_PER_FIELD);
         let field = self.video().field_ticks();
@@ -267,7 +282,7 @@ impl PortSet for ColecoSession {
         }
         let at = self.cut();
         let levels = |port: ControllerPort| {
-            let held = self.input.0[port.index()];
+            let held = self.system.coleco_contacts(port);
             (at, port, ControllerChange::Levels(held))
         };
         let mut changes = Vec::from([(at, connector, ControllerChange::Attach(kind))]);
@@ -278,5 +293,49 @@ impl PortSet for ColecoSession {
             changes.push(levels(connector));
         }
         self.push(at, &changes).map_err(|_| ControlError::Refused)
+    }
+
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        let connector = port(path.port).ok().filter(|_| path.sockets == [0; 3])?;
+        match (self.system.coleco_controller(connector), connector) {
+            (ControllerKind::Empty, _) => None,
+            (ControllerKind::SuperAction, _) => Some(&devices::SUPER_ACTION),
+            (ControllerKind::Driving, _) => Some(&devices::DRIVING),
+            (ControllerKind::Roller, ControllerPort::One) => Some(&devices::ROLLER),
+            // The second hand controller in the Roller Controller.
+            (ControllerKind::Hand, _) | (ControllerKind::Roller, ControllerPort::Two) => {
+                Some(&devices::HAND)
+            }
+        }
+    }
+
+    fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        self.controls(path)?;
+        let connector = port(path.port).ok()?;
+        Some(DeviceInput {
+            actions: actions(&self.system.coleco_contacts(connector)),
+            ..DeviceInput::default()
+        })
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        let unit = self.controls(path)?;
+        [
+            &keys::HAND_KEYS,
+            &keys::SUPER_ACTION_KEYS,
+            &keys::ROLLER_KEYS,
+        ]
+        .into_iter()
+        .find(|keys| keys.key == unit.key)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let hand = self.system.coleco_contacts(port(path.port).ok()?).hand;
+        Some(
+            KEYS.into_iter()
+                .filter(|&key| hand.key(key))
+                .fold(KeySet::EMPTY, |down, key| down.with(key as u8)),
+        )
     }
 }

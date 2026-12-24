@@ -126,9 +126,22 @@
 //!     byte in the 255-byte mode (official \[1] p. 71). No device model has
 //!     more than 15, so the 255-byte mode works like the 15-byte mode here.
 //!
+//! 14. **Clock.** SETTIME takes year, weekday and month, day, hour, minute and
+//!     second in the form of OREG1 to OREG7. A cold reset sets Friday
+//!     1993-12-31 23:59:59 and marks the clock as not set. Leap years are right
+//!     until 2099. Official \[1] p. 46. SETTIME starts a new second. Reading of
+//!     \[3].
+//! 15. **Battery.** It keeps the clock, which is the seven bytes and the mark
+//!     that SETTIME was done, and the four bytes of SETSMEM, which are no part
+//!     of the clock. Official \[1].
+//! 16. **Start.** The clock takes its first date from the session and never
+//!     reads another clock (ADR-0069). A date given by the session counts as
+//!     set, so the console does not ask for it. A choice.
+//!
 //! ## Known unknowns
 //!
 //! - U-4850: command durations and the timing of INTBACK passes.
+//! - U-4853: dates that do not exist, and the years after 2099.
 //!
 //! ## References
 //!
@@ -143,6 +156,7 @@
 
 pub mod intback;
 pub mod port;
+pub mod rtc;
 
 use intback::{Next, RESULT_BYTES, duration, step};
 use port::Ports;
@@ -415,6 +429,8 @@ pub struct SmpcState {
     pub collection_time: u32,
     /// `frame_time` at which the next optimised collection starts.
     pub start_at: u32,
+    /// How many times SETTIME loaded the date (ADR-0069 K3).
+    pub date_writes: u64,
 }
 
 pod_struct!(SmpcState {
@@ -460,11 +476,12 @@ pod_struct!(SmpcState {
     40 => started_at: u32,
     41 => collection_time: u32,
     42 => start_at: u32,
+    43 => date_writes: u64,
 });
 
 impl SmpcState {
-    /// State at power-on with a fitted battery that never had SETTIME. The
-    /// session supplies the real clock and memory afterwards (kernel gap G8).
+    /// State after a cold reset. The session gives the date and the memory
+    /// with [`Smpc::start`].
     #[must_use]
     pub const fn power_on() -> Self {
         Self {
@@ -479,7 +496,7 @@ impl SmpcState {
             exle: 0,
             reset_enabled: false,
             clock_set: false,
-            clock: [0x19, 0x94, 0x61, 0x01, 0, 0, 0],
+            clock: rtc::COLD,
             clock_phase: 0,
             memory: [0; 4],
             remaining: 0,
@@ -510,6 +527,7 @@ impl SmpcState {
             started_at: 0,
             collection_time: 0,
             start_at: 0,
+            date_writes: 0,
         }
     }
 }
@@ -543,6 +561,7 @@ impl Smpc {
             clock,
             clock_phase,
             memory,
+            date_writes,
             ..
         } = self.state;
         self.state = SmpcState {
@@ -550,6 +569,7 @@ impl Smpc {
             clock,
             clock_phase,
             memory,
+            date_writes,
             ..SmpcState::power_on()
         };
     }
@@ -581,7 +601,7 @@ impl Smpc {
                 s.next_command = value;
                 s.command_waits = true;
                 if s.step == step::IDLE {
-                    Self::start(s, &self.config);
+                    Self::take_command(s, &self.config);
                 }
             }
             reg::SF => s.busy = true,
@@ -599,7 +619,7 @@ impl Smpc {
     }
 
     /// Take the waiting command.
-    fn start(s: &mut SmpcState, config: &Config) {
+    fn take_command(s: &mut SmpcState, config: &Config) {
         s.command_waits = false;
         s.blank_pending = false;
         s.comreg = s.next_command;
@@ -645,10 +665,8 @@ impl Smpc {
     /// command that ended in the interval. At most one effect comes from a call:
     /// a board that needs its exact time advances by [`Smpc::next_event`] at
     /// most. After a write, a change of the blank or of the pins, a call with
-    /// 0 lets the program see it.
-    ///
-    /// SETTIME and the clock tick are plan ticket SMPC-05: until then SETTIME
-    /// ends with the command echo in OREG31 and nothing else.
+    /// 0 lets the program see it. The clock has its own crystal, see
+    /// [`Smpc::advance_clock`].
     pub fn advance(&mut self, periods: u32, inputs: Inputs, ports: &mut impl Ports) -> Effect {
         let mut left = periods;
         loop {
@@ -662,7 +680,7 @@ impl Smpc {
             }
             let next = match s.step {
                 step::IDLE if s.command_waits => {
-                    Self::start(s, &self.config);
+                    Self::take_command(s, &self.config);
                     Next::Run
                 }
                 step::IDLE => Next::Wait,
@@ -713,8 +731,12 @@ impl Smpc {
                 s.memory = [s.ireg[0], s.ireg[1], s.ireg[2], s.ireg[3]];
                 Effect::None
             }
+            Some(Command::Settime) => {
+                s.set_clock(s.ireg);
+                Effect::None
+            }
             // INTBACK took its own path above.
-            Some(Command::Settime | Command::Intback) | None => Effect::None,
+            Some(Command::Intback) | None => Effect::None,
         };
         if effect == Effect::None {
             Next::Run
@@ -727,9 +749,8 @@ impl Smpc {
 impl Stateful for Smpc {
     type Scalars = SmpcState;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"SMPC";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SASM";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -751,7 +772,8 @@ impl Stateful for Smpc {
             && st.button_blanks <= 4
             && st.iosel <= 3
             && st.exle <= 3
-            && st.clock_phase < 32_768
+            && st.clock_phase < rtc::HZ
+            && rtc::exists(st.clock)
         {
             Ok(())
         } else {
@@ -766,5 +788,7 @@ impl Stateful for Smpc {
 
 #[cfg(test)]
 mod port_tests;
+#[cfg(test)]
+mod rtc_tests;
 #[cfg(test)]
 mod tests;

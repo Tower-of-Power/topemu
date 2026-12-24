@@ -30,7 +30,9 @@
 //!    limit `$18`. (Consensus \[9]\[11] for this chipset; the original one
 //!    differs.)
 //! 3. The hardware limits are `$18` and `$D8`. `HARDDIS` in `BEAMCON0`
-//!    removes them. (Official \[1]\[2].)
+//!    removes them. (Official \[1]\[2].) So do `VARBEAMEN` in `BEAMCON0` and
+//!    `SHRES` and `UHRES` in `BPLCON0`. (Single source \[9]
+//!    `custom.cpp:3501-3507`; \[11] removes them for `HARDDIS` only.)
 //! 4. When the conditions stop to hold, the unit in progress ends normally
 //!    and one more follows, of which 8 clocks run. (Official \[1] for the
 //!    standard windows: `$38` to `$D0` gives 20 words. \[1] table 3-14 gives
@@ -54,10 +56,10 @@
 //!    runs to its own stop; \[9] ends it after two units, and \[11] starts it
 //!    only at every second clock. `U-4967`.
 //!
-//! The caller applies the delays between a register write and its effect:
-//! two clocks for `DDFSTRT` and `DDFSTOP` and three for `BPLCON0`. They and
-//! a write to a pointer in the slot that uses it are ticket A-9. For `FMODE`
-//! 1 to 3 the sequence is complete, but the pointers are correct only when
+//! A write to a pointer or a modulo one slot before the fetch that uses it
+//! comes too late, see [`crate::late`]. The caller applies the delays of the
+//! other registers: two clocks for `DDFSTRT` and `DDFSTOP` and three for
+//! `BPLCON0`. For `FMODE` 1 to 3 the sequence is complete, but the pointers are correct only when
 //! they and the modulos are multiples of the fetch width; ticket A-8 has the
 //! rest.
 //!
@@ -65,6 +67,7 @@
 //!
 //! - `U-4901`: the patterns of `FMODE` 1 to 3, and quirk 7.
 //! - `U-4967`: a fetch interrupted and started again within a line.
+//! - `U-4968`: hardware evidence for the writes that come too late.
 //!
 //! References are numbered in the crate header.
 
@@ -75,10 +78,14 @@ use top_state::pod_struct;
 
 use crate::beam::{FETCH_HARD_START, FETCH_HARD_STOP, Slot};
 use crate::blit::ADDRESS_MASK;
+use crate::late::{LateWrite, with_high, with_low};
+use crate::lisa::{SHRES, UHRES};
 use crate::slot::{FINAL_UNIT, Fetch, Pattern};
 
 /// `BEAMCON0`: no hardware limits.
 pub const HARDDIS: u16 = 0x4000;
+/// `BEAMCON0`: the beam counters use the programmed totals.
+pub const VARBEAMEN: u16 = 0x0080;
 /// `FMODE`: bit-plane scan doubling (quirk 6).
 pub const BSCAN2: u16 = 0x4000;
 
@@ -103,7 +110,7 @@ pub struct Control {
     pub dma: bool,
     /// The line is inside the vertical display window.
     pub window: bool,
-    /// `HARDDIS` is set.
+    /// The hardware limits are off, [`unlimited`].
     pub unlimited: bool,
 }
 
@@ -142,7 +149,12 @@ pub struct PlaneDma {
     pub offset: u8,
     /// Clocks left after the window has closed, 0 while it is open (quirk 8).
     pub closing: u8,
+    /// The last write to a pointer or a modulo.
+    pub late: LateWrite,
 }
+
+/// Number of the first modulo in [`PlaneDma::late`], after the pointers.
+const LATE_MODULO: u8 = 8;
 
 pod_struct!(PlaneDma {
     1 => pointer: [u32; 8],
@@ -152,11 +164,13 @@ pod_struct!(PlaneDma {
     5 => run: u8 => 0..4,
     6 => offset: u8 => 0..32,
     7 => closing: u8 => 0..3,
+    8 => late: LateWrite,
 });
 
 impl PlaneDma {
     /// Steps the sequencer to `slot`. Call it once per colour clock.
     pub fn advance(&mut self, slot: Slot, control: Control) -> Step {
+        self.late.step();
         self.follow(slot, control);
         if self.run == IDLE {
             return Step::default();
@@ -230,11 +244,15 @@ impl PlaneDma {
     /// `modulo` is the register to add, from [`modulo_register`], when
     /// [`Step::modulo`] is set.
     pub fn fetch(&mut self, plane: u8, words: u8, modulo: Option<usize>) -> u32 {
-        let pointer = &mut self.pointer[usize::from(plane & 7)];
-        let address = *pointer;
+        let plane = plane & 7;
         let modulo = modulo.map_or(0, |index| {
-            i16::from_be_bytes((self.modulo[index & 1] & 0xFFFE).to_be_bytes())
+            let late = self.late.overrides(LATE_MODULO + u8::from(index & 1 != 0));
+            let value = late.unwrap_or_else(|| u32::from(self.modulo[index & 1]));
+            let [_, _, high, low] = value.to_be_bytes();
+            i16::from_be_bytes([high, low & 0xFE])
         });
+        let pointer = &mut self.pointer[usize::from(plane)];
+        let address = self.late.overrides(plane).unwrap_or(*pointer);
         *pointer = address
             .wrapping_add(2 * u32::from(words))
             .wrapping_add_signed(i32::from(modulo))
@@ -242,17 +260,37 @@ impl PlaneDma {
         address
     }
 
-    /// A write to `BPLxPTH` of `plane`, 0 to 7.
+    /// A write to `BPLxPTH` of `plane`, 0 to 7, in the slot of the last
+    /// [`Self::advance`].
     pub fn write_pointer_high(&mut self, plane: u8, value: u16) {
-        let pointer = &mut self.pointer[usize::from(plane & 7)];
-        *pointer = ((u32::from(value) << 16) | (*pointer & 0xFFFF)) & ADDRESS_MASK;
+        self.write_pointer(plane, |pointer| with_high(pointer, value));
     }
 
-    /// A write to `BPLxPTL` of `plane`, 0 to 7.
+    /// A write to `BPLxPTL` of `plane`, as [`Self::write_pointer_high`].
     pub fn write_pointer_low(&mut self, plane: u8, value: u16) {
-        let pointer = &mut self.pointer[usize::from(plane & 7)];
-        *pointer = ((*pointer & 0xFFFF_0000) | u32::from(value)) & ADDRESS_MASK;
+        self.write_pointer(plane, |pointer| with_low(pointer, value));
     }
+
+    fn write_pointer(&mut self, plane: u8, change: impl Fn(u32) -> u32) {
+        let pointer = &mut self.pointer[usize::from(plane & 7)];
+        self.late.record(plane & 7, *pointer);
+        *pointer = change(*pointer) & ADDRESS_MASK;
+    }
+
+    /// A write to `BPL1MOD` (0) or `BPL2MOD` (1), as
+    /// [`Self::write_pointer_high`].
+    pub fn write_modulo(&mut self, index: usize, value: u16) {
+        let modulo = &mut self.modulo[index & 1];
+        let number = LATE_MODULO + u8::from(index & 1 != 0);
+        self.late.record(number, u32::from(*modulo));
+        *modulo = value;
+    }
+}
+
+/// Whether the hardware limits are off (quirk 3).
+#[must_use]
+pub const fn unlimited(beamcon0: u16, bplcon0: u16) -> bool {
+    beamcon0 & (HARDDIS | VARBEAMEN) != 0 || bplcon0 & (SHRES | UHRES) != 0
 }
 
 /// The modulo `plane` (0 to 7) uses in `line`: 0 for `BPL1MOD`, 1 for

@@ -2,14 +2,26 @@
 //! The units behind the processor and the routing of each access.
 
 use top_pippin::{
-    dma::Channel,
+    clock::ClockGenerator,
+    dma::{Channel, Direction, Progress},
     interrupt::InterruptController,
-    map::{DmaChannel, Interrupt, Region, Unit},
+    map::{DmaChannel, Interrupt, Region, Unit, VIDEO_INTERRUPT},
     memory::Memory,
+    video::{Unmodelled, VideoController},
 };
 use top_ppc::{Access, Bus, BusFault, Size};
+use top_scc8530::{CHANNEL_A, CHANNEL_B};
 
-use crate::reach::{Master, Reach, Refusal, reach};
+use crate::{
+    beam::Beam,
+    desktop::Desktop,
+    disc::Disc,
+    flash::Storage,
+    output::Picture,
+    reach::{Master, Reach, Refusal, reach},
+    serial::Serial,
+    sound::Sound,
+};
 
 /// The interrupt source of each DMA channel.
 const SOURCES: [Interrupt; 11] = [
@@ -27,12 +39,44 @@ const SOURCES: [Interrupt; 11] = [
 ];
 /// Number of DMA channels.
 pub(crate) const CHANNELS: usize = SOURCES.len();
+/// The channel of the SCSI controller with the drive.
+const DISC_CHANNEL: usize = DmaChannel::ScsiFast as usize;
+/// Each channel of the serial controller with its output and input channel and
+/// its interrupt.
+const SERIAL: [(usize, DmaChannel, DmaChannel, Interrupt); 2] = [
+    (
+        CHANNEL_A,
+        DmaChannel::SerialATransmit,
+        DmaChannel::SerialAReceive,
+        Interrupt::SerialA,
+    ),
+    (
+        CHANNEL_B,
+        DmaChannel::SerialBTransmit,
+        DmaChannel::SerialBReceive,
+        Interrupt::SerialB,
+    ),
+];
+/// The channels of the audio codec.
+const SOUND_OUT: usize = DmaChannel::AudioOut as usize;
+const SOUND_IN: usize = DmaChannel::AudioIn as usize;
 
 /// Everything on the board but the processor.
 pub struct Board {
     pub(crate) memory: Memory,
     pub(crate) interrupts: InterruptController,
     pub(crate) channels: [Channel; CHANNELS],
+    pub(crate) video: VideoController,
+    pub(crate) generator: ClockGenerator,
+    pub(crate) beam: Beam,
+    pub(crate) picture: Picture,
+    pub(crate) desktop: Desktop,
+    pub(crate) disc: Disc,
+    pub(crate) sound: Sound,
+    pub(crate) flash: Storage,
+    pub(crate) serial: Serial,
+    /// Tick up to which the raster has run: the start of the present part.
+    pub(crate) now: u64,
     /// The access that stops the run, until the machine takes it.
     pub(crate) refusal: Option<Refusal>,
     /// Stores by a channel inside an access of the processor, which cannot
@@ -96,15 +140,38 @@ fn channel_register(offset: u32) -> Option<(usize, u32)> {
     (channel < CHANNELS).then_some((channel, inside & 0xFF))
 }
 
+/// `size` bytes at `offset` of the little-endian registers that `read` gives
+/// by the offset of their word. `None` when no register is there.
+fn lanes(offset: u32, size: Size, read: impl FnOnce(u32) -> Option<u32>) -> Option<u64> {
+    let first = (offset & 3) as usize;
+    let bytes = read(offset & !3)?.to_le_bytes();
+    let lanes = bytes.get(first..first + size.bytes() as usize)?;
+    let value = lanes.iter();
+    Some(value.fold(0, |value, &byte| value << 8 | u64::from(byte)))
+}
+
 impl Board {
-    pub(crate) const fn new(memory: Memory) -> Self {
-        Self {
+    pub(crate) fn new(memory: Memory) -> Self {
+        let mut board = Self {
             memory,
             interrupts: InterruptController::new(),
             channels: [const { Channel::new() }; CHANNELS],
+            video: VideoController::new(),
+            generator: ClockGenerator::new(),
+            beam: Beam::new(),
+            picture: Picture::default(),
+            desktop: Desktop::new(),
+            disc: Disc::new(),
+            sound: Sound::new(),
+            flash: Storage::new(),
+            serial: Serial::new(),
+            now: 0,
             refusal: None,
             stored: [None; 2],
-        }
+        };
+        board.drive_disc_lines();
+        board.drive_serial_lines();
+        board
     }
 
     /// The memories and the host bridge.
@@ -124,18 +191,247 @@ impl Board {
         &self.channels
     }
 
+    /// The video controller and its colour table.
+    #[must_use]
+    pub const fn video(&self) -> &VideoController {
+        &self.video
+    }
+
+    /// The position of the raster.
+    #[must_use]
+    pub const fn beam(&self) -> &Beam {
+        &self.beam
+    }
+
+    /// The VIA and the Cuda.
+    #[must_use]
+    pub const fn desktop(&self) -> &Desktop {
+        &self.desktop
+    }
+
+    /// The SCSI controller and the CD-ROM drive.
+    #[must_use]
+    pub const fn disc(&self) -> &Disc {
+        &self.disc
+    }
+
+    /// The flash storage.
+    #[must_use]
+    pub const fn flash(&self) -> &Storage {
+        &self.flash
+    }
+
+    /// The serial controller.
+    #[must_use]
+    pub const fn serial(&self) -> &Serial {
+        &self.serial
+    }
+
+    /// The audio codec.
+    #[must_use]
+    pub const fn sound(&self) -> &Sound {
+        &self.sound
+    }
+
+    /// Runs the devices to tick `now` and the edges on it. All but the
+    /// raster stop at their last change; [`Self::settle`] brings them to the
+    /// tick.
+    ///
+    /// The disc has no line to the others but through the interrupt
+    /// controller and its channel, which come after all of them, so its
+    /// changes need no order with theirs. The same is true of the serial
+    /// controller, the codec, which runs on its own ([`Sound::run`]), and the
+    /// flash storage, which only the processor sees.
+    pub(crate) fn run_devices(&mut self, now: u64) {
+        while let Some(due) = self.disc.due(now) {
+            self.run_disc(due);
+        }
+        while let Some(due) = self.serial.due(now) {
+            self.run_serial(due);
+        }
+        while let Some(due) = self.desktop.due(now) {
+            self.run_raster(due);
+            self.run_desktop(due);
+        }
+        self.run_raster(now);
+        self.flash.run(now);
+    }
+
+    /// Runs every device but the codec to tick `now`, with nothing left
+    /// behind it.
+    pub(crate) fn settle(&mut self, now: u64) {
+        self.run_devices(now);
+        self.run_disc(now);
+        self.run_serial(now);
+        self.run_desktop(now);
+    }
+
+    /// Runs the serial controller to a tick with no change of its own before
+    /// it.
+    fn run_serial(&mut self, now: u64) {
+        self.serial.run(now);
+        self.drive_serial_lines();
+    }
+
+    fn drive_serial_lines(&mut self) {
+        for (channel, output, _, interrupt) in SERIAL {
+            self.interrupts
+                .drive(interrupt, self.serial.interrupt(channel));
+            self.serial
+                .drive_status(channel, &mut self.channels[output as usize]);
+        }
+    }
+
+    /// An access of the processor to the serial controller, at the start of the
+    /// present part. The chip has eight data lines.
+    fn serial_read(&mut self, unit: Unit, offset: u32, size: Size) -> Option<u8> {
+        if size != Size::Byte {
+            return None;
+        }
+        self.run_serial(self.now);
+        let value = self.serial.read(unit, offset);
+        self.drive_serial_lines();
+        value
+    }
+
+    fn serial_write(&mut self, unit: Unit, offset: u32, size: Size, value: u8) -> bool {
+        if size != Size::Byte {
+            return false;
+        }
+        self.run_serial(self.now);
+        let done = self.serial.write(unit, offset, value);
+        self.drive_serial_lines();
+        done
+    }
+
+    /// Runs the SCSI controller and the drive to a tick with no change of
+    /// theirs before it.
+    fn run_disc(&mut self, now: u64) {
+        self.disc.run(now);
+        self.drive_disc_lines();
+    }
+
+    fn drive_disc_lines(&mut self) {
+        self.interrupts
+            .drive(Interrupt::ScsiFast, self.disc.controller().interrupt());
+        self.disc.drive_status(&mut self.channels[DISC_CHANNEL]);
+    }
+
+    /// An access of the processor to the SCSI controller, at the start of the
+    /// present part. The chip has eight data lines.
+    fn disc_read(&mut self, offset: u32, size: Size) -> Option<u8> {
+        if size != Size::Byte {
+            return None;
+        }
+        self.run_disc(self.now);
+        let value = self.disc.read(offset);
+        self.drive_disc_lines();
+        value
+    }
+
+    fn disc_write(&mut self, offset: u32, size: Size, value: u8) -> bool {
+        if size != Size::Byte {
+            return false;
+        }
+        self.run_disc(self.now);
+        let done = self.disc.write(offset, value);
+        self.drive_disc_lines();
+        done
+    }
+
+    /// Runs the VIA and the Cuda to a tick with no change of theirs before
+    /// it. The raster is there.
+    fn run_desktop(&mut self, now: u64) {
+        self.desktop.run(now, &mut self.generator, &mut self.beam);
+        self.interrupts
+            .drive(Interrupt::Via, self.desktop.via.interrupt());
+    }
+
+    /// An access of the processor to the VIA, at the start of the present
+    /// part. The chip has eight data lines.
+    fn via_read(&mut self, offset: u32, size: Size) -> Option<u8> {
+        if size != Size::Byte {
+            return None;
+        }
+        self.run_desktop(self.now);
+        let value = self.desktop.read(offset);
+        self.interrupts
+            .drive(Interrupt::Via, self.desktop.via.interrupt());
+        Some(value)
+    }
+
+    fn via_write(&mut self, offset: u32, size: Size, value: u8) -> bool {
+        if size != Size::Byte {
+            return false;
+        }
+        self.run_desktop(self.now);
+        self.desktop.write(offset, value);
+        self.interrupts
+            .drive(Interrupt::Via, self.desktop.via.interrupt());
+        true
+    }
+
+    /// Runs the raster to tick `now` and the edges on it.
+    fn run_raster(&mut self, now: u64) {
+        self.now = now;
+        while self.beam.line_ends_by(now) {
+            self.picture
+                .read(&self.beam, &self.video, self.memory.frame_buffer().bytes());
+            let blank = self.beam.in_vertical_blank();
+            self.beam.next_line(self.generator.clock());
+            if self.beam.in_vertical_blank() && !blank {
+                self.video.enter_blank();
+                self.drive_video_line();
+            }
+        }
+    }
+
+    const fn drive_video_line(&mut self) {
+        self.interrupts
+            .drive(VIDEO_INTERRUPT, self.video.interrupt());
+    }
+
+    fn write_video(&mut self, address: u32, offset: u32, size: Size, value: u32) {
+        match self.video.write(offset, size, value) {
+            Ok(false) => self.drive_video_line(),
+            Ok(true) => {
+                let timing = self.video.timing();
+                if self.beam.program(self.now, timing, self.generator.clock()) {
+                    self.picture.restart(self.now);
+                }
+            }
+            Err(Unmodelled::Register) => {
+                let master = Master::Processor;
+                self.refusal = Some(access(Unit::Video, address, size, true, master));
+            }
+            Err(reason) => self.refusal = Some(Refusal::Picture { address, reason }),
+        }
+    }
+
     /// Crate note 9.
     pub(crate) fn reset(&mut self) {
+        self.video = VideoController::new();
+        self.generator = ClockGenerator::new();
+        if self.beam.program(self.now, None, self.generator.clock()) {
+            self.picture.restart(self.now);
+        }
+        self.desktop.reset();
         self.memory.bridge = top_pippin::bridge::HostBridge::new();
         self.interrupts = InterruptController::new();
         for channel in &mut self.channels {
             channel.reset();
         }
+        self.sound.reset();
+        self.disc.reset();
+        self.drive_disc_lines();
+        self.serial.reset();
+        self.drive_serial_lines();
     }
 
     /// Lets every channel do one step, in the order of their numbers.
     /// `stored` hears of each store.
     pub(crate) fn serve_channels(&mut self, mut stored: impl FnMut(u32, u32)) {
+        let (mut moved, mut sent) = (false, false);
         for (number, channel) in self.channels.iter_mut().enumerate() {
             let mut bus = ChannelBus {
                 memory: &mut self.memory,
@@ -143,10 +439,41 @@ impl Board {
                 channel: number as u8,
                 stored: &mut stored,
             };
-            let progress = channel.step(&mut bus);
-            if progress == (top_pippin::dma::Progress::Ran { interrupt: true }) {
-                self.interrupts.drive(SOURCES[number], true);
+            match channel.step(&mut bus) {
+                Progress::Ran { interrupt: true } => {
+                    self.interrupts.drive(SOURCES[number], true);
+                }
+                Progress::Transfer(direction) if number == DISC_CHANNEL => {
+                    moved = self.disc.transfer(self.now, direction, channel, &mut bus);
+                }
+                Progress::Transfer(Direction::ToDevice) if number == SOUND_OUT => {
+                    self.sound.fill(channel, &mut bus);
+                }
+                Progress::Transfer(Direction::ToMemory) if number == SOUND_IN => {
+                    self.sound.drain(channel, &mut bus);
+                }
+                Progress::Transfer(direction) => {
+                    let serial = SERIAL.iter().find(|(_, output, input, _)| {
+                        let own = match direction {
+                            Direction::ToDevice => *output,
+                            Direction::ToMemory => *input,
+                        };
+                        number == own as usize
+                    });
+                    if let Some(&(line, ..)) = serial {
+                        sent |= self
+                            .serial
+                            .transfer(self.now, line, direction, channel, &mut bus);
+                    }
+                }
+                _ => {}
             }
+        }
+        if moved {
+            self.drive_disc_lines();
+        }
+        if sent {
+            self.drive_serial_lines();
         }
     }
 
@@ -157,18 +484,6 @@ impl Board {
             Some((channel, register)) => self.channels[channel].read(register),
             None => self.interrupts.read(offset),
         }
-    }
-
-    /// Reads `size` bytes at `offset`, or `None` when no register is there.
-    fn io_read(&self, offset: u32, size: Size) -> Option<u64> {
-        let first = (offset & 3) as usize;
-        let bytes = self.io_register(offset & !3)?.to_le_bytes();
-        let lanes = bytes.get(first..first + size.bytes() as usize)?;
-        Some(
-            lanes
-                .iter()
-                .fold(0, |value, &byte| value << 8 | u64::from(byte)),
-        )
     }
 
     /// Writes a whole register. Returns `false` when there is none.
@@ -209,7 +524,17 @@ impl Bus for Board {
         };
         let value = match reach(unit) {
             Reach::Bridge => return self.memory.read(address, size, kind),
-            Reach::IoController => self.io_read(offset, size),
+            Reach::IoController => lanes(offset, size, |word| self.io_register(word)),
+            Reach::Sound => lanes(offset, size, |word| self.sound.read(word)),
+            Reach::Video => {
+                let blank = self.beam.in_vertical_blank();
+                self.video.read(offset, size, blank).map(u64::from)
+            }
+            Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
+            Reach::Via => self.via_read(offset, size).map(u64::from),
+            Reach::Disc => self.disc_read(offset, size).map(u64::from),
+            Reach::Serial => self.serial_read(unit, offset, size).map(u64::from),
+            Reach::Flash => Some(self.flash.read(offset, size)),
             Reach::Refused(_) => None,
         };
         Ok(value.unwrap_or_else(|| {
@@ -225,6 +550,21 @@ impl Bus for Board {
         let done = match reach(unit) {
             Reach::Bridge => return self.memory.write(address, size, value),
             Reach::IoController => self.io_write(offset, size, value),
+            Reach::Sound => {
+                size == Size::Word && self.sound.write(offset, (value as u32).swap_bytes())
+            }
+            Reach::Video => {
+                self.write_video(address, offset, size, value as u32);
+                return Ok(());
+            }
+            Reach::ColourTable => self.video.write_colour(offset, size, value as u32),
+            Reach::Via => self.via_write(offset, size, value as u8),
+            Reach::Disc => self.disc_write(offset, size, value as u8),
+            Reach::Serial => self.serial_write(unit, offset, size, value as u8),
+            Reach::Flash => {
+                self.flash.write(self.now, offset, size, value);
+                true
+            }
             Reach::Refused(_) => false,
         };
         if !done {

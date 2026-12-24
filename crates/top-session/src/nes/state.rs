@@ -198,6 +198,7 @@ impl NesSession {
     }
 
     /// Restore a prior retained field boundary and truncate the abandoned branch.
+    /// Shows the picture that was on screen at that cut, if one was drawn there.
     ///
     /// # Errors
     /// Refuses unavailable history, invalid state and rewind under integrity claims.
@@ -205,13 +206,17 @@ impl NesSession {
         self.gate.check().map_err(|_| StateError::Refused)?;
         let cut = self.cut();
         let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        history.restore_cut(cut, fields, |bytes| {
+        let (_, picture) = history.restore_cut(cut, fields, |bytes| {
             self.system
                 .nes_decode(bytes, &mut self.states.scratch)
                 .map_err(positional_error)
         })?;
         self.gate.invalidate_cold_boot();
+        // This clears the picture, so the one of the cut comes after it.
         self.restored();
+        if let Some(stored) = picture {
+            self.desktop.restore_picture(&stored);
+        }
         Ok(())
     }
 

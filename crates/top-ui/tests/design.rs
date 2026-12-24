@@ -20,6 +20,7 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, TapeKey};
 use top_session::MdSettings;
 use top_ui::{
     Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    a8_keyboard::{A8Keyboard, A8KeyboardModel},
     accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate},
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
@@ -1491,7 +1492,7 @@ fn library_zero_count_systems_dim_without_disappearing() {
         let i = (y * state.size[0] as usize + x) * 4;
         <[u8; 4]>::try_from(&state.pixels[i..i + 4]).unwrap()
     };
-    let color = System::S32x.info().color;
+    let color = top_ui::game_list::system_color(System::S32x);
     assert_eq!(system_dot(&open, "Sega - 32X, 2 games"), color.to_array());
 
     let search = [true, false].map(|pressed| UiEvent::Key {
@@ -7037,5 +7038,36 @@ fn jaguar_launch_refusals() {
         });
         shown.node(Role::Dialog, title);
         shown.dump(scene);
+    }
+}
+
+#[test]
+fn atari_xegs_console_bar_and_on_screen_keyboard() {
+    let mut gallery = gallery();
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        console: Some(ConsoleReading::xegs(true)),
+        ..ATARI_BOARD
+    };
+    let state = gallery.settled(atari(&EMPTY, &board));
+    for name in ["Reset", "Start", "Select", "Option", "On-screen keyboard"] {
+        state.node(Role::Button, name);
+    }
+    state.node(Role::CheckBox, "Keyboard");
+    state.dump("xegs-console-bar");
+
+    let mut keyboard = A8Keyboard::default();
+    keyboard.open(true);
+    for (attached, scene) in [(true, "xegs-keyboard"), (false, "xegs-keyboard-unplugged")] {
+        let keys = A8KeyboardModel { attached };
+        let mut draw = |ui: &mut egui::Ui| {
+            keyboard.show(ui.ctx(), keys);
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.see().page([], &mut draw);
+        state.node(Role::Button, "Return");
+        assert_eq!(state.find(Role::Button, "Plug in").is_some(), !attached);
+        state.dump(scene);
     }
 }

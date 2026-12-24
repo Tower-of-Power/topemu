@@ -2,13 +2,23 @@
 
 use alloc::{format, vec::Vec};
 
+use top_pippin::video::Timing;
+use top_ppc::Size;
+use top_state::MemId;
+
+use top_time::civil::CivilTime;
+
 use super::*;
-use crate::tests::Program;
+use crate::{Launch, tests::Program};
 
 fn machine(module_mib: usize, first: u8) -> Machine {
     let mut rom = Program::new().image();
     rom[0] = first;
-    Machine::new(Model::Atmark, module_mib, rom).unwrap()
+    Machine::new(Launch {
+        module_mib,
+        ..Launch::new(Model::Atmark, rom, CivilTime::Y2000)
+    })
+    .unwrap()
 }
 
 #[test]
@@ -45,7 +55,19 @@ fn every_instance_is_registered_in_path_order() {
         [
             ([0, 0, 0, 0], *b"PNBD"),
             ([1, 0, 0, 0], *b"P603"),
+            ([2, 0, 0, 0], *b"PNVD"),
+            ([2, 1, 0, 0], *b"PNCK"),
             ([3, 0, 0, 0], *b"PNIO"),
+            ([4, 2, 0, 0], *b"PNMS"),
+            ([4, 2, 1, 3], *b"PNCD"),
+            ([5, 0, 0, 0], *b"PNVI"),
+            ([5, 1, 0, 0], *b"PNCU"),
+            ([6, 1, 0, 0], *b"PNPT"),
+            ([6, 2, 0, 0], *b"PNPT"),
+            ([7, 0, 0, 0], *b"PNAC"),
+            ([8, 0, 0, 0], *b"PNSC"),
+            ([9, 0, 0, 0], *b"PNFL"),
+            ([11, 0, 0, 0], *b"PNAP"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -82,7 +104,19 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::pippin(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 9] = [
+    let refused: [fn(&mut Scalars); 12] = [
+        // A flash operation that ended before the cut.
+        |s| {
+            let array = MemId {
+                path: [0; 4],
+                key: 1,
+            };
+            let mut chip = top_am29f010::Flash::new(array, 0);
+            for (address, value) in [(0x555, 0xAA), (0x2AA, 0x55), (0x555, 0xA0), (0, 0)] {
+                chip.write(0, address, value);
+            }
+            s.flash = chip.state();
+        },
         |s| s.board.model = 1,
         |s| s.board.banks[2] = 0x40_0000,
         |s| s.board.clock = LONGEST_PART,
@@ -96,6 +130,32 @@ fn an_impossible_state_is_refused() {
         },
         |s| s.cpu.reg.pc = 2,
         |s| s.cpu.revision = 7,
+        // An output that is on without a raster, and the reverse.
+        |s| {
+            let writes = [
+                (0x3C, 640),
+                (0x40, 800),
+                (0x58, 480),
+                (0x64, 525),
+                (0x20, 0x10),
+            ];
+            for (offset, value) in writes {
+                let video = &mut s.video.controller;
+                video.write(offset, Size::Word, value << 20).unwrap();
+            }
+        },
+        |s| {
+            let timing = Timing {
+                pixels: 40,
+                lines: 6,
+                left: 10,
+                right: 18,
+                top: 2,
+                bottom: 5,
+            };
+            let clock = s.generator.clock();
+            s.video.beam.program(0, Some(timing), clock);
+        },
     ];
     for (index, change) in refused.into_iter().enumerate() {
         assert!(check(0, change).is_err(), "{index}");
@@ -114,7 +174,44 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and a cut is a core clock.
     assert!(check(CORE, |_| {}).is_err());
-    assert_eq!(check(CORE, |s| s.board.clock = 1), Ok(()));
-    assert!(check(1, |s| s.board.clock = 1).is_err());
+    let ahead = |s: &mut Scalars| {
+        (s.board.clock, s.cuda.at, s.scsi.at) = (1, CORE, CORE);
+        s.serial.at = CORE;
+        s.sound.frame = 1;
+    };
+    assert_eq!(check(CORE, ahead), Ok(()));
+    // The VIA with the Cuda, the disc, the serial controller and the sound have
+    // run to the cut.
+    let behind: [fn(&mut Scalars); 4] = [
+        |s| s.cuda.at = 0,
+        |s| s.scsi.at = 0,
+        |s| s.serial.at = 0,
+        |s| s.sound.frame = 0,
+    ];
+    for change in behind {
+        let mut scalars = machine.scalars();
+        ahead(&mut scalars);
+        change(&mut scalars);
+        let checked = Machine::validate_cut(&scalars, &machine.params, Time::pippin(CORE));
+        assert!(checked.is_err());
+    }
+    assert!(check(0, |s| s.scsi.at = 1).is_err());
+    assert!(check(1, ahead).is_err());
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, Time::md(0)).is_err());
+}
+
+/// The values are those of `top_state::file::PowerOn`, whose own tests pin
+/// them.
+#[test]
+fn memory_starts_with_the_fill_of_its_page() {
+    let machine = machine(0, 0);
+    let memory = machine.board.memory();
+    for block in [memory.ram(), memory.frame_buffer()] {
+        let id = block.id();
+        for offset in [0, 63, 64, 0x1001, block.len() - 1] {
+            let expected = POWER.page_byte(id.path, 1, 1, offset as u64);
+            assert_eq!(block.bytes()[offset], expected, "{offset:#x}");
+        }
+        assert_ne!(block.bytes()[..64], block.bytes()[PAGE..PAGE + 64]);
+    }
 }

@@ -6,6 +6,22 @@
 
 # Context: Launch-failure reason: no Virtual Boy cartridge has this size; $size is the size in bytes as plain digits. Room: a paragraph.
 error-vb-cart-size = Este arquivo tem { $size } bytes, que não é o tamanho de um cartucho de Virtual Boy.
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed up. Room: ~28 characters.
+control-vb-pad-left-up = Direcional esquerdo: cima
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed down. Room: ~28 characters.
+control-vb-pad-left-down = Direcional esquerdo: baixo
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed left. Room: ~28 characters.
+control-vb-pad-left-left = Direcional esquerdo: esquerda
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the left pad, pressed right. Room: ~28 characters.
+control-vb-pad-left-right = Direcional esquerdo: direita
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed up. Room: ~28 characters.
+control-vb-pad-right-up = Direcional direito: cima
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed down. Room: ~28 characters.
+control-vb-pad-right-down = Direcional direito: baixo
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed left. Room: ~28 characters.
+control-vb-pad-right-left = Direcional direito: esquerda
+# Context: Name of a control of the Virtual Boy controller, which has two direction pads: the right pad, pressed right. Room: ~28 characters.
+control-vb-pad-right-right = Direcional direito: direita
 # Context: Virtual Boy setting: how the two pictures of the console, one for each eye, are shown. Room: ~28 characters.
 option-vb-3d = Imagem 3-D
     .help = Como a imagem de cada olho é mostrada. Nos óculos, a lente vermelha ou verde fica no olho esquerdo.
