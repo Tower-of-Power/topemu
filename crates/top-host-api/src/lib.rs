@@ -359,6 +359,31 @@ pub enum HostEventKind {
         path: DevicePath,
         down: KeySet,
     },
+    /// The device at this path changes while the machine runs (ADR-0065 §7).
+    /// `device` is the id of its declaration, 0 for nothing. It takes out
+    /// anything, a card too, but puts in only what holds no data: that is
+    /// [`Self::Insert`].
+    Attach {
+        path: DevicePath,
+        device: u32,
+    },
+    /// A medium with bytes of its own goes in while the machine runs: a card or
+    /// a floppy (ADR-0070 §2.4). The bytes are not here. The host gives them to
+    /// the session first, and one that does not have `image` answers
+    /// [`EventError::Refused`] and changes nothing.
+    Insert {
+        path: DevicePath,
+        /// The id of its declaration, never 0.
+        device: u32,
+        /// Which medium it is: the tag of a unit, or the digest of a base.
+        medium: [u8; 32],
+        /// SHA-256 of the image that it holds now, all parts.
+        image: [u8; 32],
+        protected: bool,
+        /// Seconds that its clock part was away; 0 without one. The host works
+        /// them out (ADR-0069) and a replay takes these.
+        away: u64,
+    },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
         port: u32,
