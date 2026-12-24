@@ -1,0 +1,20 @@
+---
+system: marty
+component: "Memory"
+question: "Did a 4 MB configuration of the console exist, and how is it reported?"
+impact: low
+impact_note: "an optional machine setting"
+filed_from: "[research note](../research/marty/README.md)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-4711 — Expansion RAM for the console
+
+**Question** — Did a 4 MB configuration of the console exist, and how is it reported?
+
+**Why it matters** — An optional machine setting.
+
+**What the references say** — MAME and Geartowns (`ref: Geartowns@c2fcd462ea2c471ac5675fb8b00b38a5607a2acc`) offer 4 MB and describe an expansion card; the second reports the size at port 05E8h only when the card is present. An encyclopedia article says the console cannot be expanded.
+
+**How it could be settled** — A period catalogue, or a photograph of the card.
+
+**Current implementation choice** — 2 MB; 4 MB is not offered until a source is found.

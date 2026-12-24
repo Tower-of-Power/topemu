@@ -375,7 +375,12 @@ pub(crate) enum AchievementMedia<'a> {
     },
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+/// The active-entry list's row of a patch applied from a file (ADR-0042 §2.4).
+pub(crate) fn file_patch(base: &[u8], patch: &[u8], result: &[u8]) -> Vec<Entry> {
+    vec![patch_entry(0, [base, patch, result].map(sha256).to_vec())]
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     Sha256::digest(bytes).into()
 }
@@ -2948,11 +2953,11 @@ impl Staged {
 
     /// Mark this launch as the patched `image`. A family that hands its
     /// cartridge over at staging kept no bytes here, so the image fills them.
-    /// `lineage` holds the digests of the base and of each patch in order.
-    pub fn set_patch(&mut self, title: String, image: Vec<u8>, mut lineage: Vec<[u8; 32]>) {
+    /// `content` says how the image came about: see [`file_patch`] and
+    /// [`overlay::Overlaid`].
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>, content: Vec<Entry>) {
         self.patch_title = Some(title);
-        lineage.push(sha256(&image));
-        self.content = vec![patch_entry(0, lineage)];
+        self.content = content;
         if self.bytes.is_empty() {
             self.bytes = image;
         }
@@ -4198,11 +4203,13 @@ pub(crate) mod tests {
         };
 
         let mut patched = stage();
-        patched.set_patch("Patch".into(), image.clone(), vec![[1; 32], [2; 32]]);
+        let content = file_patch(b"base", b"patch", &image);
         assert_eq!(
-            patched.content,
-            [patch_entry(0, vec![[1; 32], [2; 32], sha256(&image)])]
+            content[0].digests,
+            [sha256(b"base"), sha256(b"patch"), sha256(&image)]
         );
+        patched.set_patch("Patch".into(), image.clone(), content.clone());
+        assert_eq!(patched.content, content);
         assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
         // Jaguar staging hands the cartridge over and keeps no bytes.
         let mut handed_over = stage();

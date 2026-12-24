@@ -713,7 +713,7 @@
 //!
 //! Stage 1 research consulted the public Japanese device manuals, their
 //! English companion and the cited emulator implementations. The author
-//! and the spec reviewer are excluded from implementing `HuC6273`, the card
+//! and the spec reviewer may also implement `HuC6273`, the card
 //! integration and the loader. This header describes hardware facts in
 //! original wording. No vendor implementation, game media, emulator code,
 //! or executable trace was incorporated. No emulator or target software

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Instruction fields and the decode table (`official-recalled` \[1] ch. 3
-//! and the opcode maps of its instruction appendix).
+//! Instruction fields and the decode table (`official` \[1] figure 16-1 for
+//! the integer unit and CP0, section 17.6 for coprocessor 1).
 //!
 //! Every instruction is one 32-bit word. Bits 31..26 select a row of the
 //! primary map; rows 0 and 1 are sub-maps on bits 5..0 and 20..16; rows 16 and
@@ -145,6 +145,9 @@ pub enum Op {
     Tlbwr,
     Tlbp,
     Eret,
+    /// A CP0 function code with no operation. The manual marks these codes as
+    /// invalid but not raising the reserved-instruction exception.
+    Cop0Invalid,
     // Coprocessor 1.
     Mfc1,
     Dmfc1,
@@ -323,7 +326,8 @@ const fn decode_cop0(word: u32) -> Op {
             6 => Op::Tlbwr,
             8 => Op::Tlbp,
             24 => Op::Eret,
-            _ => Op::Rsvd,
+            16 => Op::Rsvd,
+            _ => Op::Cop0Invalid,
         },
         _ => Op::Rsvd,
     }
@@ -337,8 +341,7 @@ const fn decode_cop1(word: u32) -> Op {
         4 => Op::Mtc1,
         5 => Op::Dmtc1,
         6 => Op::Ctc1,
-        // Bits 20..18 are zero in the manual's encoding; other values are
-        // U-5104 and decode as reserved until settled.
+        // Values above 3 raise the reserved-instruction exception.
         8 => match rt(word) {
             0 => Op::Bc1f,
             1 => Op::Bc1t,
@@ -384,17 +387,35 @@ pub const fn clocks(op: Op) -> u32 {
     }
 }
 
-/// Pipeline clocks of a floating-point arithmetic instruction, for the
-/// entries recalled with confidence. `None` means the value has to be read
-/// from the manual's table by ticket R-SPEC-FPU; it is never guessed.
+/// Pipeline clocks of a floating-point instruction (`official` \[1] table
+/// 7-14). A following instruction that uses the result waits one more.
+/// `None` means the table has no entry: the operation is not defined for
+/// that operand format, or `op` is not a floating-point operation.
 #[must_use]
 pub const fn float_clocks(op: Op, format: Format) -> Option<u32> {
     match (op, format) {
         (Op::FAdd | Op::FSub, Format::Single | Format::Double) => Some(3),
-        (Op::FMul, Format::Single) => Some(5),
         (Op::FMul, Format::Double) => Some(8),
         (Op::FDiv | Op::FSqrt, Format::Single) => Some(29),
         (Op::FDiv | Op::FSqrt, Format::Double) => Some(58),
+        (Op::FAbs | Op::FMov | Op::FNeg | Op::FCmp, Format::Single | Format::Double)
+        | (Op::CvtD, Format::Single) => Some(1),
+        (Op::CvtS, Format::Double) => Some(2),
+        (Op::FMul, Format::Single)
+        | (
+            Op::RoundL
+            | Op::TruncL
+            | Op::CeilL
+            | Op::FloorL
+            | Op::RoundW
+            | Op::TruncW
+            | Op::CeilW
+            | Op::FloorW
+            | Op::CvtW
+            | Op::CvtL,
+            Format::Single | Format::Double,
+        )
+        | (Op::CvtS | Op::CvtD, Format::Word | Format::Long) => Some(5),
         _ => None,
     }
 }

@@ -81,6 +81,9 @@
 //! in the run that created this crate and must be re-read against it
 //! (plan ticket R-05) before behaviour depends on them.
 
+#![no_std]
+#![forbid(unsafe_code)]
+
 pub mod packet;
 pub mod regs;
 

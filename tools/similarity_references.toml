@@ -1,23 +1,37 @@
 # SPDX-License-Identifier: MPL-2.0
 # Reference sources for tools/similarity_scan.py, taken from the baseline table
-# in docs/process/CLEAN-ROOM.md. Nothing here is ever downloaded by the tool or
-# stored in this repository: check each entry out into <references>/<name>,
-# outside the repository, at the commit below.
+# in docs/process/CLEAN-ROOM.md and the emulator lists in docs/research. Nothing
+# here is ever downloaded by the tool or stored in this repository: check each
+# entry out into <references>/<name>, outside the repository, at the commit below.
 #
 #   name            directory name, and the name printed in the report
 #   url             upstream
 #   commit          pinned revision, checked against the checkout. When the
 #                   baseline table gives no revision, this is the one that our
-#                   module headers cite
+#                   module headers or research notes cite; when none is cited,
+#                   the head of the default branch on the day the entry was added
 #   archive_sha256  for a release archive instead of a git repository
 #   paths           optional globs (`*` also matches `/`) that limit the scan
 #   scope, note     for the reader
 #
 # An entry with neither commit nor archive_sha256 is reported as NOT PINNED.
-# Black-box references (BigPEmu, Phoenix, BGB, Emulicious, snes9x) have no
-# entry: nobody reads their source, so there is nothing to compare with.
-# Gopher2600 (Go) and js7800 (JavaScript) have none either: the tool reads C,
-# C++ and Rust.
+# Every reference whose source is public may be read, so it has an entry.
+# Closed-source references (BigPEmu, Phoenix, BGB, Emulicious, CD-i Emulator,
+# redream, Demul, XEBRA, no$psx, CoolCV, SSF, Nova, Infuse) have none: there is
+# no source to compare with.
+#
+# The scan reads C, C++ and Rust only. Outside it, relying on review:
+#   HDL             fx68k, Minimig-AGA, the videopac FPGA core, the Channel F
+#                   core and the MiSTer cores (CD-i, FM Towns Marty,
+#                   Intellivision, Saturn, WonderSwan)
+#   other languages Gopher2600 (Go), js7800 (JavaScript), Deecy (Zig), O2Hawk
+#                   and ChannelFHawk in BizHawk (C#)
+#
+# Public source without an entry, also relying on review:
+#   ColEm           one unversioned page that carries only the latest archive;
+#                   no pinned hash
+#   FreeDO/4DO, Bliss, Reality Boy, the 32X fork of Genesis Plus GX
+#                   the repository names them without an address or a revision
 
 [[reference]]
 name = "blastem"
@@ -227,3 +241,238 @@ name = "virtualjaguar"
 url = "https://github.com/libretro/virtualjaguar-libretro"
 commit = "128e158ea460cdf0ff76b1341b7ff12f1bc6c78e"
 scope = "Atari Jaguar"
+
+[[reference]]
+name = "snes9x"
+url = "https://github.com/snes9xgit/snes9x"
+commit = "921f9f7b83660eb44ad263022a57a4a029057c37"
+scope = "SNES comparison"
+note = "Release 1.63."
+
+[[reference]]
+name = "gearcoleco"
+url = "https://github.com/drhelius/Gearcoleco"
+commit = "b67899a61853a2c2eae04223e24b966ae075c5b4"
+scope = "ColecoVision"
+
+[[reference]]
+name = "jollycv"
+url = "https://gitlab.com/jgemu/jollycv"
+commit = "2f2d856909144d54cd7e6d558d84949d7c4e1ab9"
+scope = "ColecoVision comparison"
+
+[[reference]]
+name = "openmsx"
+url = "https://github.com/openMSX/openMSX"
+commit = "4a718ba53c9014aa5b44ae56af87945dca98829f"
+scope = "ColecoVision comparison"
+
+[[reference]]
+name = "bluemsx"
+url = "https://github.com/libretro/blueMSX-libretro"
+commit = "75de53a3c851e1e951f09add6b59314cdf06b46b"
+scope = "ColecoVision comparison"
+
+[[reference]]
+name = "o2em"
+url = "https://github.com/libretro/libretro-o2em"
+commit = "14629e951febf3ff15d3ecb47cc8b4d010e8f535"
+scope = "Odyssey 2 comparison"
+
+[[reference]]
+name = "freechaf"
+url = "https://github.com/libretro/FreeChaF"
+commit = "76c7a84f1f7e80f3e6f2bba96fe100cb24e99124"
+scope = "Channel F comparison"
+
+[[reference]]
+name = "jzintv"
+url = "http://spatula-city.org/~im14u2c/intv/dl/jzintv-20200712-src.zip"
+scope = "Intellivision"
+note = "Release archive 20200712. Record archive_sha256 when it is first unpacked for a scan."
+
+[[reference]]
+name = "freeintv"
+url = "https://github.com/libretro/FreeIntv"
+commit = "73d7dc863e0cadc798c0cdf110901dd0a0ed8c36"
+scope = "Intellivision comparison"
+
+[[reference]]
+name = "mesence"
+url = "https://github.com/nesdev-org/MesenCE"
+commit = "317f89dbb269feb3cb1e86861ffc4e3cdd9b9372"
+scope = "WonderSwan"
+note = "Release 2.2.0. A Mesen2 fork: expect every match twice."
+
+[[reference]]
+name = "red-viper"
+url = "https://github.com/skyfloogle/red-viper"
+commit = "5473dac850527c0406d26dd15c710fec96fd8f12"
+scope = "Virtual Boy comparison"
+
+[[reference]]
+name = "duckstation"
+url = "https://github.com/stenzek/duckstation"
+commit = "c5a0ba997fe9c3f2e58bf057d2f027f81c1bac32"
+scope = "PlayStation comparison"
+
+[[reference]]
+name = "openbios"
+url = "https://github.com/pcsx-redux/nugget"
+commit = "d985d45c49f68d27dd576b74acc1310eec29f597"
+paths = ["openbios/*"]
+scope = "PlayStation firmware"
+note = "Only the OpenBIOS directory of the nugget repository."
+
+[[reference]]
+name = "pcsx-redux"
+url = "https://github.com/pcsx-redux/pcsx-redux"
+commit = "b8b1997ca0235fa240c61103f26e54fb2f44915e"
+scope = "PlayStation comparison"
+
+[[reference]]
+name = "beetle-psx"
+url = "https://github.com/libretro/beetle-psx-libretro"
+commit = "afb665d0b73fe47baac70106baf85802ac0f57a2"
+scope = "PlayStation comparison"
+note = "Mednafen's module: expect matches twice."
+
+[[reference]]
+name = "avocado"
+url = "https://github.com/JaCzekanski/Avocado"
+commit = "d7fcf9060ac741f7beb81ee1269665b4f47b8fbd"
+scope = "PlayStation comparison"
+
+[[reference]]
+name = "rustation-ng"
+url = "https://github.com/simias/rustation-ng"
+commit = "2137d3a9b8a7b0f188fcc4c2fb8ff3218fc3b71f"
+scope = "PlayStation comparison"
+note = "Written in Rust: high transliteration risk."
+
+[[reference]]
+name = "angrylion"
+url = "https://github.com/ata4/angrylion-rdp-plus"
+commit = "9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc"
+scope = "Nintendo 64 RDP and VI"
+
+[[reference]]
+name = "parallel-rdp"
+url = "https://github.com/Themaister/parallel-rdp"
+commit = "1cecd042b2619bc505c12bfdc713808386f2b54d"
+scope = "Nintendo 64 RDP comparison"
+note = "The GLSL shaders are not read by the scan."
+
+[[reference]]
+name = "cen64"
+url = "https://github.com/n64dev/cen64"
+commit = "e0641c8452a3ae8edcd2bf4e46794bb4eaafc076"
+scope = "Nintendo 64 comparison"
+
+[[reference]]
+name = "gopher64"
+url = "https://github.com/gopher64/gopher64"
+commit = "922368c71c05f7df145b3168c6f6c071b99d8cd5"
+scope = "Nintendo 64 comparison"
+note = "Written in Rust: high transliteration risk."
+
+[[reference]]
+name = "kronos"
+url = "https://github.com/FCare/Kronos"
+commit = "e21fe2f983165eb80800d1916d59234680ebaa45"
+scope = "Saturn and SH-2 comparison"
+
+[[reference]]
+name = "yabause"
+url = "https://github.com/Yabause/yabause"
+commit = "7e38821dbac265490f115e163c523a939acda759"
+scope = "Saturn comparison"
+note = "Kronos is a fork: expect matches twice."
+
+[[reference]]
+name = "flycast"
+url = "https://github.com/flyinghead/flycast"
+commit = "6c97987589022eb883dcdc02c02ed69f1c44d247"
+scope = "Dreamcast"
+
+[[reference]]
+name = "washingtondc"
+url = "https://github.com/washingtondc-emu/washingtondc"
+commit = "3ec558bef53215c4bf346fff4b564b7f75e0618e"
+scope = "Dreamcast comparison"
+
+[[reference]]
+name = "winuae"
+url = "https://github.com/tonioni/WinUAE"
+commit = "07491870b61a20a4b6febf977dacbc2bec25437e"
+scope = "Amiga CD32"
+
+[[reference]]
+name = "fs-uae"
+url = "https://github.com/FrodeSolheim/fs-uae"
+commit = "5812fc1f51a6823d71bea638f03b3aeb569bd3aa"
+scope = "Amiga CD32 comparison"
+note = "A port of WinUAE: expect matches twice."
+
+[[reference]]
+name = "amiberry"
+url = "https://github.com/BlitterStudio/amiberry"
+commit = "f0ceb0862cf5b3a6452c06c5f23d6373de16a0f6"
+scope = "Amiga CD32 comparison"
+note = "A port of WinUAE: expect matches twice."
+
+[[reference]]
+name = "vamiga"
+url = "https://github.com/dirkwhoffmann/vAmiga"
+commit = "6691bdd8687f3762bad7cab25feca662964dfb01"
+scope = "Amiga CD32 comparison"
+
+[[reference]]
+name = "zcdi"
+url = "https://github.com/pastisme/zcdi"
+commit = "b098fe2db3184b54dd8b58c2919d600b12487cf1"
+scope = "CD-i comparison"
+
+[[reference]]
+name = "cedimu"
+url = "https://github.com/Stovent/CeDImu"
+commit = "8e49f99d1473341ff76c6afee2f11c935ed17ceb"
+scope = "CD-i comparison"
+
+[[reference]]
+name = "geartowns"
+url = "https://github.com/drhelius/Geartowns"
+commit = "c2fcd462ea2c471ac5675fb8b00b38a5607a2acc"
+scope = "FM Towns Marty"
+
+[[reference]]
+name = "tsugaru"
+url = "https://github.com/captainys/TOWNSEMU"
+commit = "778cfd689891dbc055a0403b5ea31cc10bae3410"
+scope = "FM Towns Marty comparison"
+
+[[reference]]
+name = "eka2l1"
+url = "https://github.com/EKA2L1/EKA2L1"
+commit = "847a4d6b309b1de870aa7f8c48b978791d35e9ec"
+scope = "N-Gage"
+
+[[reference]]
+name = "ngemu"
+url = "https://github.com/NGEmu/NGEmu"
+commit = "8f6fa5d9e09ffa26df1d1ed08c30fe4368bd4317"
+scope = "N-Gage comparison"
+
+[[reference]]
+name = "dingusppc"
+url = "https://github.com/dingusdev/dingusppc"
+commit = "82aa59be4a51fd1c891925433d8afe2f6477fb49"
+scope = "Pippin"
+
+[[reference]]
+name = "qemu"
+url = "https://gitlab.com/qemu-project/qemu"
+commit = "096b0687e608d8b29fb16768af27c46bb4a44da1"
+paths = ["target/ppc/*", "fpu/*"]
+scope = "PowerPC comparison for the Pippin"
+note = "Only the PowerPC processor and the soft-float code."

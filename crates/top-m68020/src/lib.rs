@@ -66,6 +66,7 @@
 //! # Known unknowns
 //!
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
+//! - `U-4960`: reserved values in a full extension word.
 //!
 //! # References
 //!

@@ -66,9 +66,9 @@
 //! (`d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`), Gopher2600
 //! (`ad4c8d52bc797dff10d2a2c8e95a0de679235fa2`), MAME (`c94e98df8fa5e863db1cd7eca379200a96936d6a`,
 //! `harmony_melody.cpp` and `lpc210x.cpp` only) and the NXP LPC2103 errata sheet. Their
-//! source was read for behaviour only; nothing was copied. **The author of this
-//! specification must not implement the components it describes.** Implementers (I-ARM1
-//! #418 and I-ARMCART #420) work from these headers and the tests, and never open another
+//! source was read for behaviour only; nothing was copied. Whoever read it may also
+//! implement the components described here. The implementations (I-ARM1 #418 and
+//! I-ARMCART #420) are written from these headers and the tests, and never copy another
 //! emulator's source.
 //!
 //! The ARM manuals (ARM7TDMI-S TRM, ARM Architecture Reference Manual) and the NXP LPC2103

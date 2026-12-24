@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+GbaLinkOutput = "per-seat frame and audio sink of a linked session"
+GbaProbeSink = "stop rules of an observed run; a plain run has none"
+
+[dyn_sites."crates/top-core/src/gba/board.rs"]
+FnMut = "optional event trace, absent in Play"
+
+[std_sites]
+"crates/top-session/src/gba/link/tests.rs" = "test-only, larger stack for the four-seat state tests in unoptimized builds"

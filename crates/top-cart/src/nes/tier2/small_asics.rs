@@ -88,10 +88,10 @@
 //!
 //! # Known unknowns
 //!
-//! - `91`: the address mask of the outer bank register, and what the counter
+//! - `91` (`U-3482`): the address mask of the outer bank register, and what the counter
 //!   does after a request.
-//! - `156`: the control of the `/IRQ` pin.
-//! - `518`: items 6 and 9, and the timing and sound of the speech chip.
+//! - `156` (`U-3483`): the control of the `/IRQ` pin.
+//! - `518` (`U-3484`): items 6 and 9, and the timing and sound of the speech chip.
 //!
 //! # References
 //!

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Proc-macro crate (ADR-0003 section 12): build-time only, no workspace
+# dependencies, outside CORE_LAYER.
+[crates.top-state-derive]
+deps = []

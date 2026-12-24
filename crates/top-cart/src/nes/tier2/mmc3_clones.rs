@@ -136,16 +136,16 @@
 //!
 //! # Known unknowns
 //!
-//! - Whether the Waixing boards also decode the values 2 and 3 of `$A000` as
+//! - `U-3488`: whether the Waixing boards also decode the values 2 and 3 of `$A000` as
 //!   one-screen modes. Page 1 mentions that one emulator does so. Only the two
 //!   `MMC3` values are modelled.
-//! - PRG-RAM of 74 and 192: neither page describes it. The `MMC3` rule applies.
-//! - The meaning of the solder pads of 115, and PRG-ROM above 256 KiB on 114.
-//! - The page of 114 calls its decoding mask probable.
-//! - The menu read of some GA23C cartridges at `$5000-$5FFF` (DIP switches or
+//! - PRG-RAM of 74 and 192 (`U-3489`): neither page describes it. The `MMC3` rule applies.
+//! - `U-3490`: the meaning of the solder pads of 115, and PRG-ROM above 256 KiB on 114.
+//! - The page of 114 calls its decoding mask probable (`U-3490`).
+//! - `U-3491`: the menu read of some GA23C cartridges at `$5000-$5FFF` (DIP switches or
 //!   solder pads). It is open bus here. The page counts it to the cartridge, not
 //!   to the mapper. GA23C cartridges with CHR-RAM are refused.
-//! - Mapper 215: whether a reset also changes `$5000` and `$5007`. The index table
+//! - Mapper 215 (`U-3492`): whether a reset also changes `$5000` and `$5007`. The index table
 //!   of its mode 1 is the inverse of the one of mapper 114, submapper 0, although
 //!   the addresses are the same. Each table is used as its page gives it.
 //!

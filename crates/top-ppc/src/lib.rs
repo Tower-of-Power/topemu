@@ -6,11 +6,11 @@
 //! parameters of the same core, not as copies (plan decision D1 in
 //! `docs/research/pippin/plan.md`).
 //!
-//! **State of this crate: skeleton.** It is not a workspace member yet and
-//! has never been compiled or tested. The register model, the decode
-//! tables, the exception model and the address-translation structures are
-//! written from the manuals. The executor covers the integer, branch and
-//! system instructions and reports everything else as
+//! **State of this crate: skeleton.** The register model, the exception
+//! model and the address-translation structures are written from recalled
+//! manual content. The opcode numbers, the special-purpose register
+//! numbers and the `MSR` bits are checked against public tools \[3] \[4]. The executor covers the integer, branch,
+//! system and floating-point instructions and reports everything else as
 //! [`Step::Unimplemented`]; it never guesses. The disassembler prints base
 //! mnemonics.
 //!
@@ -98,6 +98,8 @@
 //! - U-5003: the exact rule that chooses the TLB way to replace.
 //! - U-5004: whether `tlbia` is implemented on the 603.
 //! - U-5005: reservation granularity and which events clear it.
+//! - U-5011: undefined halves after `mffs` and `fctiw`. U-5012: `NI` mode.
+//! - U-5013: estimate tables of `fres` and `frsqrte`.
 //! - U-5020: bus clock of the board (time base and decrementer rate).
 //!
 //! ## References
@@ -110,10 +112,14 @@
 //!   Environments for 32-Bit Microprocessors* (MPCFPE32B/AD): ch. 2, 6, 7,
 //!   8 and appendix A (opcode tables).
 //!
-//! Both were recalled, not re-read, in the session that wrote this
-//! skeleton. No emulator source, vendor source or firmware disassembly was
-//! opened. Every table in this crate is to be checked against appendix A of
-//! \[2] by the ticket that adds the instruction tests (C-26).
+//! - \[3] LLVM 23.1.5 `llvm-mc` for the encodings in `tests/encodings.txt`,
+//!   and GNU binutils `opcodes/ppc-opc.c` for the instructions LLVM does
+//!   not encode for the 603 and for the special-purpose register numbers.
+//! - \[4] Linux 6.1 `arch/powerpc/include/asm/reg.h`: `MSR` bits and
+//!   special-purpose register numbers.
+//!
+//! \[1] and \[2] were recalled, not re-read. The semantics are to be
+//! checked against them by the instruction tests (plan ticket C-26).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -133,6 +139,7 @@ pub mod decode;
 pub mod disasm;
 pub mod exception;
 pub mod exec;
+pub mod fpu;
 pub mod mmu;
 pub mod reg;
 

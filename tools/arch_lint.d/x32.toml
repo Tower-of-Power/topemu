@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+reserved_chips = ["top-32x-vdp", "top-pwm"]
+
+[dyn_sites."crates/top-core/src/x32/mod.rs"]
+FnMut = "diagnostic drain, once per host poll"
+[dyn_sites."crates/top-core/src/x32/pro.rs"]
+Fn = "board factory, once per cartridge mount"
+M92Host = "M92 board behind a cartridge window"
+[dyn_sites."crates/top-x32/src/m92.rs"]
+Host = "M92 board behind a cartridge window"
+
+[inspect_observers]
+Breakpoints = ["crates/top-session/src/mars_debug.rs"]
+
+[island_local_cells."crates/top-core/src/x32/input.rs"]
+cell = "Cell"
+reason = "derived input calendar, dropped on load"
+[island_local_cells."crates/top-core/src/x32/video.rs"]
+cell = "Cell"
+reason = "derived raster calendars, dropped on load"
+
+[derived_power_on]
+"crates/top-core/src/x32/cooperative.rs" = ["Devices", "State"]
+"crates/top-core/src/x32/peer.rs" = ["Turns"]
+"crates/top-core/src/x32/turn.rs" = ["Turns"]
+"crates/top-core/src/x32/video.rs" = ["IrqRaster", "RasterPhase"]

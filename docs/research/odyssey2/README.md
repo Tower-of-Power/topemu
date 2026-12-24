@@ -17,9 +17,9 @@ author opened no emulator source, no HDL, no vendor source and no firmware
 listing. A few facts (the chess module's processor and memory sizes, a list of
 opcode differences of other MCS-48 family members, a claim about which video
 registers stay writable) reached the research only as search-engine extracts
-of comments in an emulator's source. They are marked **tainted** or left out,
-are not used as evidence, and must be derived again from service manuals and
-data sheets before anyone implements them. Two of the enthusiast sources say
+of comments in an emulator's source. They are marked **extract only** or left
+out, are not used as evidence, and must be confirmed from service manuals, data
+sheets or the source itself before they are relied on. Two of the enthusiast sources say
 that their authors studied the firmware or an emulator's notes before testing
 on hardware (\[2], \[15]); their statements are used as hardware observations.
 
@@ -372,7 +372,7 @@ the G7400 adds keys (`unverified` matrix, U-4198).
   plug, its own processor and memory, running a chess program; the console
   only shows the board and reads the keys. `corroborated` \[6]\[12].
 - Processor family (National NSC800, which runs the Z80 instruction set),
-  8 KiB ROM and 2 KiB RAM: **tainted** (seen only as an extract of an
+  8 KiB ROM and 2 KiB RAM: **extract only** (seen only as an extract of an
   emulator comment) and repeated with a question mark by a games database.
   The Philips service manual for the C7010 \[13] is the documentation-class
   source and has the schematic with the two latches between the cartridge
@@ -453,7 +453,7 @@ Named from their documentation only.
 | MAME (`odyssey2`, `videopac`, `videopacp` and relatives) | GPL-2.0-or-later as a whole, most files BSD-3-Clause | The most complete machine list: both video chips, the Voice with a real SP0256, the chess module, the G7400 | Scan-line renderer history; accuracy claims are per change log |
 | O2EM and its libretro port | Artistic licence | Wide compatibility, G7400 mode, long use as the standard emulator | The Voice plays recorded samples; its author base and other developers do not treat it as hardware-accurate \[9] |
 | O2Hawk (BizHawk) | MIT | A second, independent implementation with deterministic movies | G7400, chess and Voice incomplete |
-| videopac FPGA core (and its MiSTer port) | GPL (`unverified`) | Cycle-level structure of the 8244/8245, derived from hardware analysis | HDL: research-only for us, never an implementation source |
+| videopac FPGA core (and its MiSTer port) | GPL (`unverified`) | Cycle-level structure of the 8244/8245, derived from hardware analysis | HDL: may be read as evidence; no HDL transliterated |
 
 Recommendation for the reference row in CLEAN-ROOM.md: **MAME** as the
 contract where documents are silent, **O2Hawk** as the comparison, O2EM for
@@ -491,6 +491,25 @@ note does not edit the table.
 
 Only the unknowns that the phase 3 code meets are filed as files in this
 run; the others are filed by the ticket that first needs them.
+
+## 8. Headless reference runs
+
+MAME runs the console without a window and with firmware of our own, so a
+comparison needs no copyrighted image. It warns about the checksums and
+continues. The options are `-video none -sound none -nothrottle` with an
+`-autoboot_script`; the processor traces add `-debug -debugger none`. The
+machine names are `odyssey2` (8244), `videopac` (8245), `videopacf` (C52),
+`videopacp` and `jopac`.
+
+| Tool | Captures | Compared by |
+|---|---|---|
+| [`tools/odyssey2_oracle.py`](../../../tools/odyssey2_oracle.py) | one still picture per seed from pseudo-random video registers and character data, with the collision register and the status bits of one frame | `crates/top-i8244/tests/reference_frames.rs` |
+| [`tools/mcs48_oracle.py`](../../../tools/mcs48_oracle.py) | one frame of instructions per seed from pseudo-random programs: PC, A, stack pointer, port latches, internal RAM and machine cycles before each instruction | `crates/top-mcs48/tests/reference_trace.rs` |
+
+Each tool describes its file format and its limits. The captures are not
+committed, and both tests are ignored unless they are asked for. The first
+runs used MAME 0.289, a release build, while the source citations are of the
+commit pinned in [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md).
 
 ## References
 

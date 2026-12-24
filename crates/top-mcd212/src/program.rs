@@ -121,7 +121,7 @@ pub enum Area {
 }
 
 /// Display parameters loaded by a nibble-7 instruction.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DisplayParameters {
     /// `CM`: false = 8 bits per pixel at CLK/4, true = 4 bits at CLK/2.
     pub cm: bool,
@@ -238,7 +238,7 @@ impl Plane {
 }
 
 /// One matte register (`D0`–`D7`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Matte {
     /// Operation code, bits 23–20. See [`MatteOp`].
     pub op: u8,
@@ -501,7 +501,7 @@ impl RegisterWrite {
 pub const CLUT_STORED_MASK: u32 = 0x00fc_fcfc;
 
 /// Fields of the cursor control register (`CE`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CursorControl {
     pub enable: bool,
     /// `BLKC`: blink type.

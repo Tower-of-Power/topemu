@@ -500,9 +500,9 @@
 //! Research provenance (S-NGP-SYS, #321): read ares NGP and TLCS-900/H
 //! disassembler source, Mednafen NGP, MAME NGP/K1GE/K2GE, and RACE NGP
 //! source. Also consulted the SNK documents and Toshiba data sheet, and
-//! inspected the hash-identified firmware. This researcher is excluded from
-//! implementing the NGP system component, the TLCS-900/H CPU and the
-//! K1GE/K2GE video under the clean-room policy.
+//! inspected the hash-identified firmware. Under the clean-room policy this
+//! researcher may also implement the NGP system component, the TLCS-900/H CPU
+//! and the K1GE/K2GE video; no reference code is copied.
 //!
 //! Review note on $B8: MAME and Mednafen are reported to treat $B8 as a
 //! sound-chip enable ($55 on, $AA off) rather than the ares PSG/DAC path

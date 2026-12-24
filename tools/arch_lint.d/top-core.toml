@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-core]
+foundation = true
+deps = ["top-audio"]
+# Dev-only test edges of the composition crate (sound-rig conformance,
+# synth/music render fixtures); none of them ship in the core layer.
+test_only_deps = ["top-mmi-synth", "top-music", "top-sound-rig"]
+# Tempdir helper for top-core integration fixtures; never links into the
+# shipped no_std core layer.
+test_only_external_deps = ["tempfile"]
+
+[dyn_sites."crates/top-core/src/exec.rs"]
+FnMut = "diagnostic drain, once per host poll"
+
+[island_local_cells."crates/top-core/src/profile.rs"]
+cell = "Cell"
+reason = "profiling counters, outside the machine image"
+[island_local_cells."crates/top-core/src/structural.rs"]
+cell = "RefCell"
+reason = "structural counters of a measurement run"

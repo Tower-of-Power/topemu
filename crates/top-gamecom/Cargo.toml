@@ -11,8 +11,10 @@ description = "Tiger Game.com board modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-sm85 = { path = "../top-sm85" }
+top-sm8521 = { path = "../top-sm8521" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-sm85", "top-cart"]
+deps = ["top-cart", "top-sm85", "top-sm8521"]

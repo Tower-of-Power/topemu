@@ -9,8 +9,8 @@
 //! overflow-enable bit use bits 22-30 with `OE` in bit 21; the tables
 //! register those at both values.
 //!
-//! The opcode numbers were written from memory of appendix A and are to be
-//! checked line by line against it by the instruction-test ticket (C-26).
+//! Every entry is checked against an independent assembler by
+//! `tests/encodings.rs`.
 //! Reserved-bit checks (a reserved field that must be zero) are not made
 //! here: the executor decides whether a set reserved bit is an illegal
 //! instruction (U-5006).

@@ -5,85 +5,155 @@
 //!
 //! Philips CD-i players with the first board generations (Mono-I among
 //! them), between the drive and the processor. Not wired into a machine
-//! yet: this crate is outside the workspace until the family is integrated.
+//! yet.
 //!
 //! ## Overview
 //!
-//! The chip decodes sectors from the drive, selects them by file and
-//! channel, delivers data sectors to the processor through two buffers, and
-//! decodes ADPCM audio sectors itself through two more. No datasheet or
-//! technical summary is public. Everything here comes from one write-up
-//! \[1], which was made by studying the players' disc drivers and states
-//! that its register descriptions are still to be written. Confidence:
-//! **single source, low**.
+//! The chip takes sectors from the drive, selects them by file and channel,
+//! places data sectors in two buffers for the processor, and decodes ADPCM
+//! audio itself from two more. No datasheet or technical summary is public.
+//! The address map comes from a write-up made by studying the players' disc
+//! drivers \[1]; what the registers do comes from one reference model
+//! \[2]\[3], which this crate takes as its contract. Confidence of every
+//! statement without its own mark: **single source, low**.
 //!
-//! This crate holds the address map and the stored bytes only. No command,
-//! no status bit and no interrupt is modelled, because none is documented
-//! ([U-4640], [U-4641], [U-4642]).
+//! The crate works on bytes. The machine moves the disc image, calls
+//! [`Cdic::tick`] 75 times a second, passes the requested sector to
+//! [`Cdic::deliver`], and copies memory for a DMA start. When an
+//! [`AudioSector`] starts to play, [`Cdic::decode`] returns its samples; the
+//! attenuator, de-emphasis and rate conversion come after the chip.
 //!
 //! ## Register map
 //!
 //! Offsets from the chip base. The chip is 16 bits wide and has no lowest
-//! address line: every address is even. Write-up \[1].
+//! address line: every address is even. Names and offsets \[1], reset
+//! values \[3].
 //!
-//! | Offset | Name | Contents |
+//! | Offset | Name | Reset | Contents |
+//! |---|---|---|---|
+//! | `0x0000–0x09FF` | data buffer 0 | — | 2560 bytes |
+//! | `0x0A00–0x13FF` | data buffer 1 | — | 2560 bytes |
+//! | `0x1400–0x27FF` | — | — | not described, plain memory here |
+//! | `0x2800–0x31FF` | ADPCM buffer 0 | — | 2560 bytes |
+//! | `0x3200–0x3BFF` | ADPCM buffer 1 | — | 2560 bytes |
+//! | `0x3C00` | CMD | `0000` | command code, see below |
+//! | `0x3C02` | TIME | `00000000` | BCD minute, second, frame, unused byte |
+//! | `0x3C06` | FILE | `0000` | file number in the upper byte |
+//! | `0x3C08` | CHAN | `FFFFFFFF` | bit *n* selects channel *n* |
+//! | `0x3C0C` | ACHAN | `FFFF` | bit *n* sends channel *n* to the decoder |
+//! | `0x3C80` | DSEL | — | not described, plain memory here |
+//! | `0x3FF4` | ABUF | `0000` | bit 15: an audio buffer was started |
+//! | `0x3FF6` | XBUF | `0000` | bit 15: a sector arrived |
+//! | `0x3FF8` | DMACTL | — | write starts a DMA copy at chip address bits 13–1 |
+//! | `0x3FFA` | AUDCTL | `0000` | bit 13 play, bit 11 playing, bit 0 finished |
+//! | `0x3FFC` | IVEC | `000F` | low byte: interrupt vector |
+//! | `0x3FFE` | DBUF | `0000` | bit 15 run command, bit 14 reading, bits 2 and 0 last buffer |
+//!
+//! Command codes \[3]:
+//!
+//! | Code | Name | Effect here |
 //! |---|---|---|
-//! | `0x0000–0x09FF` | data buffer 0 | 2560 bytes |
-//! | `0x0A00–0x13FF` | data buffer 1 | 2560 bytes |
-//! | `0x1400–0x27FF` | — | not described |
-//! | `0x2800–0x31FF` | ADPCM buffer 0 | 2560 bytes |
-//! | `0x3200–0x3BFF` | ADPCM buffer 1 | 2560 bytes |
-//! | `0x3C00` | CMD | command |
-//! | `0x3C02` | TIME | disc time, accessed as a long word |
-//! | `0x3C06` | FILE | file select |
-//! | `0x3C08` | CHAN | channel mask, accessed as a long word |
-//! | `0x3C0C` | ACHAN | audio channel mask |
-//! | `0x3C80` | DSEL | data select |
-//! | `0x3FF4` | ABUF | audio buffer |
-//! | `0x3FF6` | XBUF | extra buffer |
-//! | `0x3FF8` | DMACTL | DMA control |
-//! | `0x3FFA` | AUDCTL | audio control |
-//! | `0x3FFC` | IVEC | interrupt vector |
-//! | `0x3FFE` | DBUF | data buffer |
+//! | `23`, `24` | reset mode 1, reset mode 2 | read one sector, only if the drive is idle |
+//! | `27` | read contents | lead-in frames; the contents are in the Q channel |
+//! | `28` | play CD-DA | audio frames |
+//! | `29` | read mode 1 | every sector |
+//! | `2A` | read mode 2 | sectors selected by file and channel |
+//! | `2B` | stop | drive idle |
+//! | `2C` | seek | as `29` |
+//! | `2E` | update | nothing: the selection registers always act at once |
 //!
 //! ## Behaviour and quirks
 //!
 //! 1. **Access width.** Writes are word or long-word aligned; byte reads
 //!    are possible. The drivers use word access except for TIME and CHAN.
-//!    Write-up \[1].
+//!    Write-up \[1]. The model merges byte lanes on a write.
 //! 2. **Register area is partly memory.** A low-level test is reported to
-//!    find chip memory from `0x0000` to `0x3C7F`, so the registers below
-//!    `0x3C80` are memory cells that the chip's internal program reads.
-//!    Write-up \[1]. This crate stores every word of the whole range and
-//!    returns it on read; what the range `0x1400–0x27FF` does is not
-//!    described.
-//! 3. **Unknown bits.** The write-up asks that bits of unknown function be
-//!    kept as written. Storing whole words does that.
-//! 4. **Buffer switch.** During Mode 2 reads the chip moves from the data
-//!    buffers to the ADPCM buffers when the sector's channel is selected
-//!    for direct audio decoding. Write-up \[1]. Not modelled.
-//! 5. **Processor stall.** The chip can delay its bus acknowledge to hold
-//!    the processor briefly; when and for how long is not known
-//!    ([U-4642]). Not modelled.
+//!    find chip memory from `0x0000` to `0x3C7F`. Write-up \[1]. Offsets
+//!    with no name keep the word written to them; the reference returns 0
+//!    for those above `0x3C00`.
+//! 3. **Running a command.** A write to DBUF with bit 15 set runs the code
+//!    in CMD and the bit falls at once. A write with bit 14 clear stops the
+//!    drive and drops a pending sector interrupt.
+//! 4. **Start position.** TIME is the absolute disc time. When bit 7 of the
+//!    frame byte is set the frame counts as 0. The first sector arrives
+//!    after [`SEEK_PERIODS`] sector periods; the reference picked the number
+//!    to keep software running, it is not a measured seek time.
+//! 5. **Sector selection.** In mode 2 the file number must match FILE. Then
+//!    a sector with end of file, trigger or end of record always passes; a
+//!    sector with none of data, audio and video never does; the rest pass
+//!    when their CHAN bit is set. End of file stops the read after the
+//!    sector. The second copy of the subheader is used. A channel number
+//!    the mask has no bit for is not selected here; the reference does not
+//!    define it.
+//! 6. **Direct audio.** A Form 2 audio sector whose ACHAN bit is set goes
+//!    to the ADPCM buffer and plays. The sector's header and first subheader
+//!    stay in the data buffer; the second subheader and the rest are stored
+//!    `0x2800` higher, at the same place in the buffer.
+//! 7. **Buffer contents.** The 12 sync bytes are not stored. Bytes 12–2351
+//!    come first, then the 12 bytes of the Q channel, one per word in the
+//!    low half. For CD-DA with pack data, the 96 pack bytes replace the
+//!    first 96 words, one per word, six bits each.
+//! 8. **Buffer switch.** The buffer number in DBUF bit 0 flips before each
+//!    stored sector; bit 2 says the audio went to the ADPCM buffer. Bit 14
+//!    is set again by every stored sector.
+//! 9. **Audio map.** Setting AUDCTL bit 13 plays sectors the processor put
+//!    in the ADPCM buffers, starting at the address in bits 13, 12, 11 and 9
+//!    and alternating between the two. ABUF bit 15 is set at each buffer
+//!    after the first. A coding byte of `FF` ends the map and sets AUDCTL
+//!    bit 0. Clearing bit 13 stops the map; the next start goes on with the
+//!    buffer that was due.
+//! 10. **Audio pace.** One stored audio sector lasts a whole number of
+//!     sector periods, [`sector_periods`]: 2 for level A stereo, doubled for
+//!     4-bit samples, for the low rate and for mono.
+//! 11. **AUDCTL status.** Reading clears bit 0. Bit 11 reads as 1 while a
+//!     map plays. A write with bit 13 clear and bit 11 set asks for status:
+//!     bit 0 is set if nothing is playing.
+//! 12. **Interrupt.** The output is active while ABUF or XBUF has bit 15
+//!     set. Reading either register clears its bit. The acknowledge cycle
+//!     returns the low byte of IVEC.
+//! 13. **DMA.** Only the start address is modelled. The reference copies the
+//!     whole block at once with the count and direction of the processor's
+//!     DMA channel; the real handshake and the processor stall are unknown
+//!     ([U-4642]).
+//! 14. **Decoder.** The arithmetic is that of `top-xa-adpcm`, with ranges
+//!     13–15 treated as 12. The two predictors are cleared when a map starts
+//!     and kept from one direct sector to the next.
 //!
 //! ## Known unknowns
 //!
-//! - [U-4640]: register bits and command codes.
-//! - [U-4641]: interrupt causes, level and vector use.
+//! - [U-4640]: second source for the register bits and commands; DSEL, the
+//!   unused bits, seek time, commands with no effect here.
+//! - [U-4641]: second source for the interrupt causes.
 //! - [U-4642]: DMA handshake and processor stall.
 //!
 //! ## References
 //!
 //! - \[1] cdifan, *cdichips*, `ims66490cdic.md`.
 //!   <https://github.com/cdifan/cdichips/blob/HEAD/ims66490cdic.md>
+//! - \[2] MAME, `src/mame/philips/cdicdic.h:55-190` at commit
+//!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
+//!   taken.
+//! - \[3] MAME, `src/mame/philips/cdicdic.cpp`, same commit: audio pace
+//!   498–571 and 717–761, selection 636–687, storage 1014–1051, registers
+//!   1053–1268, commands 1280–1360, reset 1431–1476.
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
 //! [U-4642]: ../../../docs/unknowns/U-4642-cdi-cdic-dma-and-stall.md
 
-/// Bytes of the chip's address range and words stored for it.
+#![no_std]
+#![forbid(unsafe_code)]
+
+#[cfg(test)]
+mod tests;
+
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
+use top_xa_adpcm::{
+    Coding, GROUP_BYTES, Predictor, ReservedRange, SAMPLES_PER_UNIT, SOUND_GROUPS, decode_unit,
+};
+
+/// Bytes of the chip's address range.
 pub const SIZE: usize = 0x4000;
-pub const WORDS: usize = SIZE / 2;
 
 /// Bytes of one data or ADPCM buffer.
 pub const BUFFER_BYTES: usize = 0x0a00;
@@ -159,11 +229,363 @@ pub const fn decode(offset: u16) -> Region {
     }
 }
 
-/// The chip as a store of words (quirks 2 and 3). Nothing here acts on a
-/// write.
-#[derive(Clone, Debug)]
+/// Bytes of one raw sector.
+pub const SECTOR_BYTES: usize = 2352;
+/// Sync bytes at the start of a sector, not stored (quirk 7).
+const SYNC_BYTES: usize = 12;
+/// Offsets inside a sector: mode byte and the second subheader.
+const MODE: usize = 15;
+const SUBHEADER: usize = 20;
+/// Offsets inside a buffer: coding byte of the second subheader, sound data.
+const BUFFER_CODING: u16 = 11;
+const BUFFER_SOUND: u16 = 12;
+
+/// Submode bits.
+const END_OF_FILE: u8 = 0x80;
+const FORM_2: u8 = 0x20;
+const TRIGGER: u8 = 0x10;
+const DATA: u8 = 0x08;
+const AUDIO: u8 = 0x04;
+const VIDEO: u8 = 0x02;
+const END_OF_RECORD: u8 = 0x01;
+
+/// Bit 15 of ABUF, XBUF and DBUF.
+pub const FLAG: u16 = 0x8000;
+/// DBUF: the drive is reading.
+pub const DBUF_READING: u16 = 0x4000;
+/// DBUF: the audio of the last sector went to the ADPCM buffer.
+pub const DBUF_AUDIO: u16 = 0x0004;
+/// DBUF: number of the buffer filled last.
+pub const DBUF_BUFFER: u16 = 0x0001;
+/// AUDCTL: play the audio map.
+pub const AUDCTL_PLAY: u16 = 0x2000;
+/// AUDCTL: a map is playing; on a write, ask for status.
+pub const AUDCTL_PLAYING: u16 = 0x0800;
+/// AUDCTL: playing has finished.
+pub const AUDCTL_FINISHED: u16 = 0x0001;
+
+/// Address bits a map start takes from AUDCTL, and the bits that differ
+/// between the two ADPCM buffers.
+const MAP_ADDRESS: u16 = 0x3a00;
+const MAP_SWITCH: u16 = ADPCM_BUFFER_0 ^ ADPCM_BUFFER_1;
+/// No map buffer is due.
+const NO_MAP: u16 = 0xffff;
+/// Coding byte that ends a map.
+const MAP_END: u8 = 0xff;
+
+/// Sector periods between a read command and its first sector (quirk 4).
+pub const SEEK_PERIODS: u8 = 6;
+/// Sector periods the audio of a CD-DA frame occupies the decoder.
+const CDDA_PERIODS: u8 = 2;
+/// Longest value of [`sector_periods`].
+const MAX_PERIODS: u8 = 16;
+
+/// Most sample frames one audio sector holds: 4-bit mono.
+pub const MAX_FRAMES: usize = SOUND_GROUPS * 8 * SAMPLES_PER_UNIT;
+
+/// Command codes.
+pub mod command {
+    pub const RESET_MODE_1: u8 = 0x23;
+    pub const RESET_MODE_2: u8 = 0x24;
+    pub const READ_CONTENTS: u8 = 0x27;
+    pub const PLAY_CDDA: u8 = 0x28;
+    pub const READ_MODE_1: u8 = 0x29;
+    pub const READ_MODE_2: u8 = 0x2a;
+    pub const STOP: u8 = 0x2b;
+    pub const SEEK: u8 = 0x2c;
+    pub const UPDATE: u8 = 0x2e;
+}
+
+/// What the drive has to supply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadKind {
+    /// Lead-in frames, whose Q channel carries the table of contents.
+    Contents,
+    Cdda,
+    Mode1,
+    Mode2,
+}
+
+/// Kind of read a command starts. `None` for the other codes.
+#[must_use]
+pub const fn read_kind(code: u8) -> Option<ReadKind> {
+    match code {
+        command::READ_CONTENTS => Some(ReadKind::Contents),
+        command::PLAY_CDDA => Some(ReadKind::Cdda),
+        command::RESET_MODE_1 | command::RESET_MODE_2 | command::READ_MODE_1 | command::SEEK => {
+            Some(ReadKind::Mode1)
+        }
+        command::READ_MODE_2 => Some(ReadKind::Mode2),
+        _ => None,
+    }
+}
+
+/// A sector the chip wants now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SectorRequest {
+    pub kind: ReadKind,
+    /// Absolute disc time in frames. Program time 00:00 is frame 150.
+    pub frame: u32,
+}
+
+/// A sector from the drive.
+#[derive(Clone, Copy, Debug)]
+pub struct Sector<'a> {
+    /// All 2352 bytes, descrambled.
+    pub raw: &'a [u8; SECTOR_BYTES],
+    /// The Q channel, checksum included.
+    pub q: &'a [u8; 12],
+    /// The other six subcode channels of a CD-DA frame, if the image has
+    /// them.
+    pub packs: Option<&'a [u8; 96]>,
+}
+
+/// An ADPCM sector in chip memory that starts to play.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioSector {
+    /// Chip address of the first sound group; the 18 groups follow.
+    pub address: u16,
+    /// Coding information byte.
+    pub coding: u8,
+}
+
+/// What a delivered sector plays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Playback {
+    /// Nothing starts; audio that is playing goes on.
+    None,
+    /// The sector's own 2352 bytes are samples.
+    Cdda,
+    Adpcm(AudioSector),
+}
+
+/// Result of one sector period.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tick {
+    /// A map buffer that starts to play.
+    pub audio: Option<AudioSector>,
+    /// The sector to pass to [`Cdic::deliver`] in this period.
+    pub request: Option<SectorRequest>,
+}
+
+/// Sector periods one stored audio sector lasts (quirk 10); 0 for a coding
+/// byte the chip cannot play.
+#[must_use]
+pub const fn sector_periods(coding: u8) -> u8 {
+    let width = match (coding >> 4) & 3 {
+        0 => 2,
+        1 | 2 => 1,
+        _ => return 0,
+    };
+    let rate = match (coding >> 2) & 3 {
+        0 | 3 => 1,
+        1 => 2,
+        _ => return 0,
+    };
+    let channels = match coding & 3 {
+        0 => 2,
+        1 => 1,
+        _ => return 0,
+    };
+    2 * width * rate * channels
+}
+
+const fn from_bcd(value: u8) -> u32 {
+    (value >> 4) as u32 * 10 + (value & 0xf) as u32
+}
+
+/// Frame number of a TIME value (quirk 4).
+#[must_use]
+pub const fn frame_of_time(time: u32) -> u32 {
+    let [minutes, seconds, frames, _] = time.to_be_bytes();
+    let frames = if frames & 0x80 == 0 {
+        from_bcd(frames)
+    } else {
+        0
+    };
+    (from_bcd(minutes) * 60 + from_bcd(seconds)) * 75 + frames
+}
+
+const MEMORY: MemId = MemId {
+    path: *b"CDIC",
+    key: 1,
+};
+
+/// Registers and sequencer state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct State {
+    command: u16,
+    time: u32,
+    file: u16,
+    channels: u32,
+    audio_channels: u16,
+    audio_buffer: u16,
+    extra_buffer: u16,
+    audio_control: u16,
+    vector: u16,
+    data_buffer: u16,
+    /// Command the drive is executing, 0 when idle.
+    reading: u8,
+    seek_periods: u8,
+    frame: u32,
+    /// Periods left of the sector that is playing.
+    audio_periods: u8,
+    /// The last map buffer had a playable coding byte.
+    map_started: bool,
+    map_playing: bool,
+    map_address: u16,
+    /// Left and right; mono uses the first.
+    predictors: [Predictor; 2],
+}
+
+pod_struct!(State {
+    1 => command: u16,
+    2 => time: u32,
+    3 => file: u16,
+    4 => channels: u32,
+    5 => audio_channels: u16,
+    6 => audio_buffer: u16,
+    7 => extra_buffer: u16,
+    8 => audio_control: u16,
+    9 => vector: u16,
+    10 => data_buffer: u16,
+    11 => reading: u8,
+    12 => seek_periods: u8,
+    13 => frame: u32,
+    14 => audio_periods: u8,
+    15 => map_started: bool,
+    16 => map_playing: bool,
+    17 => map_address: u16,
+    18 => predictors: [Predictor; 2],
+});
+
+impl Default for State {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
+impl State {
+    pub const RESET: Self = Self {
+        command: 0,
+        time: 0,
+        file: 0,
+        channels: u32::MAX,
+        audio_channels: u16::MAX,
+        audio_buffer: 0,
+        extra_buffer: 0,
+        audio_control: 0,
+        vector: 0x000f,
+        data_buffer: 0,
+        reading: 0,
+        seek_periods: 0,
+        frame: 0,
+        audio_periods: 0,
+        map_started: false,
+        map_playing: false,
+        map_address: NO_MAP,
+        predictors: [Predictor::RESET; 2],
+    };
+
+    fn stop_drive(&mut self) {
+        self.reading = 0;
+        self.seek_periods = 0;
+        self.frame = 0;
+    }
+
+    /// Runs the code in CMD (quirk 3).
+    fn run_command(&mut self) {
+        let [_, code] = self.command.to_be_bytes();
+        if self.command > 0xff {
+            return;
+        }
+        let single = matches!(code, command::RESET_MODE_1 | command::RESET_MODE_2);
+        if code == command::STOP {
+            self.stop_drive();
+        } else if read_kind(code).is_some() && !(single && self.reading != 0) {
+            self.reading = code;
+            self.seek_periods = SEEK_PERIODS;
+            self.frame = frame_of_time(self.time);
+        }
+    }
+
+    /// Selection of a mode 2 sector (quirk 5), from its second subheader.
+    fn selects(&self, [file, channel, submode, _]: [u8; 4]) -> bool {
+        if self.file != u16::from_be_bytes([file, 0]) {
+            return false;
+        }
+        if submode & (END_OF_FILE | TRIGGER | END_OF_RECORD) != 0 {
+            return true;
+        }
+        submode & (DATA | AUDIO | VIDEO) != 0
+            && self
+                .channels
+                .checked_shr(u32::from(channel))
+                .is_some_and(|mask| mask & 1 != 0)
+    }
+
+    /// True when the sector goes to the ADPCM decoder (quirk 6).
+    fn plays(&self, [_, channel, submode, _]: [u8; 4]) -> bool {
+        submode & (FORM_2 | AUDIO) == FORM_2 | AUDIO
+            && self
+                .audio_channels
+                .checked_shr(u32::from(channel))
+                .is_some_and(|mask| mask & 1 != 0)
+    }
+
+    /// Ends a map because audio from the disc takes the decoder.
+    fn drop_map(&mut self) {
+        self.map_playing = false;
+        self.map_address = NO_MAP;
+    }
+
+    fn write_audio_control(&mut self) {
+        if self.audio_control & AUDCTL_PLAY == 0 {
+            if self.audio_control & AUDCTL_PLAYING != 0 && self.audio_periods == 0 {
+                self.audio_control |= AUDCTL_FINISHED;
+            }
+            if self.map_playing {
+                self.map_playing = false;
+                self.audio_periods = 0;
+                self.map_started = false;
+            }
+        } else if !self.map_playing || self.map_address == NO_MAP {
+            if self.map_address == NO_MAP {
+                self.map_address = self.audio_control & MAP_ADDRESS;
+            }
+            self.map_started = false;
+            self.map_playing = true;
+            self.predictors = [Predictor::RESET; 2];
+            self.audio_periods = 1;
+        }
+    }
+}
+
+/// Replaces the byte lanes of `old` that are set in `lanes`.
+const fn merge(old: u16, value: u16, lanes: u16) -> u16 {
+    (old & !lanes) | (value & lanes)
+}
+
+/// Replaces one word of a long register.
+const fn merge_long(old: u32, high: bool, value: u16, lanes: u16) -> u32 {
+    let shift = if high { 16 } else { 0 };
+    (old & !((lanes as u32) << shift)) | (((value & lanes) as u32) << shift)
+}
+
+const fn high(value: u32) -> u16 {
+    let [a, b, _, _] = value.to_be_bytes();
+    u16::from_be_bytes([a, b])
+}
+
+const fn low(value: u32) -> u16 {
+    let [_, _, a, b] = value.to_be_bytes();
+    u16::from_be_bytes([a, b])
+}
+
+/// The chip.
 pub struct Cdic {
-    words: Box<[u16]>,
+    memory: MemBlock,
+    state: State,
 }
 
 impl Default for Cdic {
@@ -173,22 +595,348 @@ impl Default for Cdic {
 }
 
 impl Cdic {
-    /// All words zero. The state after power-on is not documented.
+    /// The chip after reset with its memory zero. The memory contents at
+    /// power-on are not documented.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            words: vec![0; WORDS].into_boxed_slice(),
+            memory: MemBlock::new(MEMORY, MemClass::Volatile, SIZE),
+            state: State::RESET,
         }
     }
 
-    /// Reads the word at an offset from the chip base.
-    #[must_use]
-    pub fn read_word(&self, offset: u16) -> u16 {
-        self.words[usize::from(offset & 0x3ffe) >> 1]
+    /// The reset input. Memory is kept.
+    pub fn reset(&mut self) {
+        self.state = State::RESET;
     }
 
-    /// Stores a word at an offset from the chip base.
-    pub fn write_word(&mut self, offset: u16, value: u16) {
-        self.words[usize::from(offset & 0x3ffe) >> 1] = value;
+    /// Level of the interrupt output (quirk 12).
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        (self.state.audio_buffer | self.state.extra_buffer) & FLAG != 0
     }
+
+    /// Vector for the interrupt acknowledge cycle.
+    #[must_use]
+    pub const fn vector(&self) -> u8 {
+        let [_, vector] = self.state.vector.to_be_bytes();
+        vector
+    }
+
+    /// A word of chip memory, for DMA and for the decoder. The lowest bit
+    /// is ignored and the address wraps at the chip's range.
+    #[must_use]
+    pub fn memory_word(&self, address: u16) -> u16 {
+        let index = usize::from(address & 0x3ffe);
+        let bytes = self.memory.bytes();
+        u16::from_be_bytes([bytes[index], bytes[index + 1]])
+    }
+
+    /// Stores a word of chip memory, for DMA.
+    pub fn set_memory_word(&mut self, address: u16, value: u16) {
+        let stored = self.memory.set16(usize::from(address & 0x3ffe), value);
+        debug_assert!(stored);
+    }
+
+    /// The word a read would return, without its side effects.
+    #[must_use]
+    pub fn peek(&self, offset: u16) -> u16 {
+        let state = &self.state;
+        let Region::Register(register) = decode(offset) else {
+            return self.memory_word(offset);
+        };
+        match register {
+            Register::Command => state.command,
+            Register::TimeHigh => high(state.time),
+            Register::TimeLow => low(state.time),
+            Register::File => state.file,
+            Register::ChannelHigh => high(state.channels),
+            Register::ChannelLow => low(state.channels),
+            Register::AudioChannel => state.audio_channels,
+            Register::DataSelect => self.memory_word(offset),
+            Register::AudioBuffer => state.audio_buffer,
+            Register::ExtraBuffer => state.extra_buffer,
+            Register::DmaControl => 0,
+            Register::AudioControl => {
+                let playing = state.map_playing && state.map_address != NO_MAP;
+                let status = if playing { AUDCTL_PLAYING } else { 0 };
+                (state.audio_control & !AUDCTL_PLAYING) | status
+            }
+            Register::InterruptVector => state.vector,
+            Register::DataBuffer => state.data_buffer,
+        }
+    }
+
+    /// A processor read. Reading ABUF, XBUF or AUDCTL clears its flag
+    /// (quirks 11 and 12).
+    pub fn read(&mut self, offset: u16) -> u16 {
+        let value = self.peek(offset);
+        match decode(offset) {
+            Region::Register(Register::AudioBuffer) => self.state.audio_buffer &= !FLAG,
+            Region::Register(Register::ExtraBuffer) => self.state.extra_buffer &= !FLAG,
+            Region::Register(Register::AudioControl) => {
+                self.state.audio_control &= !AUDCTL_FINISHED;
+            }
+            _ => {}
+        }
+        value
+    }
+
+    /// A processor write of the byte lanes set in `lanes`. Returns the chip
+    /// address of a DMA copy that the write starts (quirk 13).
+    #[must_use]
+    pub fn write(&mut self, offset: u16, value: u16, lanes: u16) -> Option<u16> {
+        let state = &mut self.state;
+        let register = match decode(offset) {
+            Region::Register(register) if register != Register::DataSelect => register,
+            _ => {
+                let word = merge(self.memory_word(offset), value, lanes);
+                self.set_memory_word(offset, word);
+                return None;
+            }
+        };
+        match register {
+            Register::Command => state.command = merge(state.command, value, lanes),
+            Register::TimeHigh => state.time = merge_long(state.time, true, value, lanes),
+            Register::TimeLow => state.time = merge_long(state.time, false, value, lanes),
+            Register::File => state.file = merge(state.file, value, lanes),
+            Register::ChannelHigh => {
+                state.channels = merge_long(state.channels, true, value, lanes);
+            }
+            Register::ChannelLow => {
+                state.channels = merge_long(state.channels, false, value, lanes);
+            }
+            Register::AudioChannel => {
+                state.audio_channels = merge(state.audio_channels, value, lanes);
+            }
+            // Handled above as memory.
+            Register::DataSelect => {}
+            Register::AudioBuffer => state.audio_buffer = merge(state.audio_buffer, value, lanes),
+            Register::ExtraBuffer => state.extra_buffer = merge(state.extra_buffer, value, lanes),
+            Register::DmaControl => return Some(value & 0x3ffe),
+            Register::AudioControl => {
+                state.audio_control = merge(state.audio_control, value, lanes);
+                state.write_audio_control();
+            }
+            Register::InterruptVector => state.vector = merge(state.vector, value, lanes),
+            Register::DataBuffer => {
+                state.data_buffer = merge(state.data_buffer, value, lanes);
+                if state.data_buffer & FLAG != 0 {
+                    state.run_command();
+                    state.data_buffer &= !FLAG;
+                }
+                if state.data_buffer & DBUF_READING == 0 {
+                    state.stop_drive();
+                    state.extra_buffer &= !FLAG;
+                }
+            }
+        }
+        None
+    }
+
+    /// One sector period, 1/75 second. Audio is served before the drive.
+    pub fn tick(&mut self) -> Tick {
+        let audio = self.tick_audio();
+        let state = &mut self.state;
+        let request = read_kind(state.reading).and_then(|kind| {
+            if state.seek_periods == 0 {
+                Some(SectorRequest {
+                    kind,
+                    frame: state.frame,
+                })
+            } else {
+                state.seek_periods -= 1;
+                None
+            }
+        });
+        Tick { audio, request }
+    }
+
+    /// Quirks 9 and 10.
+    fn tick_audio(&mut self) -> Option<AudioSector> {
+        let state = &mut self.state;
+        state.audio_periods = state.audio_periods.saturating_sub(1);
+        if state.audio_periods != 0 || !state.map_playing {
+            return None;
+        }
+        if state.map_address == NO_MAP {
+            state.map_playing = false;
+            state.map_started = false;
+            return None;
+        }
+        let buffer = state.map_address;
+        state.map_address ^= MAP_SWITCH;
+        let turnover = state.map_started;
+        let [_, coding] = self.memory_word(buffer | BUFFER_CODING).to_be_bytes();
+        let state = &mut self.state;
+        if turnover {
+            state.audio_buffer |= FLAG;
+        }
+        if coding == MAP_END {
+            state.map_address = NO_MAP;
+            state.audio_control |= AUDCTL_FINISHED;
+            return None;
+        }
+        state.audio_periods = sector_periods(coding);
+        state.map_started = state.audio_periods != 0;
+        state.map_started.then_some(AudioSector {
+            address: buffer | BUFFER_SOUND,
+            coding,
+        })
+    }
+
+    /// Takes the sector asked for by the last [`Cdic::tick`] (quirks 5–8).
+    /// Ignored while the drive is idle.
+    pub fn deliver(&mut self, sector: Sector<'_>) -> Playback {
+        let state = &mut self.state;
+        let Some(kind) = read_kind(state.reading) else {
+            return Playback::None;
+        };
+        let raw = sector.raw;
+        let subheader = [
+            raw[SUBHEADER],
+            raw[SUBHEADER + 1],
+            raw[SUBHEADER + 2],
+            raw[SUBHEADER + 3],
+        ];
+        let mode2 = kind == ReadKind::Mode2 && raw[MODE] == 2;
+        if mode2 && !state.selects(subheader) {
+            state.frame += 1;
+            return Playback::None;
+        }
+        let adpcm = mode2 && state.plays(subheader);
+        let last = matches!(state.reading, command::RESET_MODE_1 | command::RESET_MODE_2)
+            || (mode2 && subheader[2] & END_OF_FILE != 0);
+
+        state.data_buffer = (state.data_buffer ^ DBUF_BUFFER) & !DBUF_AUDIO;
+        let buffer = if state.data_buffer & DBUF_BUFFER == 0 {
+            DATA_BUFFER_0
+        } else {
+            DATA_BUFFER_1
+        };
+        if adpcm {
+            state.data_buffer |= DBUF_AUDIO;
+        }
+        state.data_buffer |= DBUF_READING;
+        state.extra_buffer |= FLAG;
+        if last {
+            state.stop_drive();
+        } else {
+            state.frame += 1;
+        }
+        let playback = if adpcm {
+            state.drop_map();
+            state.audio_periods = sector_periods(subheader[3]);
+            if state.audio_periods == 0 {
+                Playback::None
+            } else {
+                Playback::Adpcm(AudioSector {
+                    address: (buffer + ADPCM_BUFFER_0) | BUFFER_SOUND,
+                    coding: subheader[3],
+                })
+            }
+        } else if kind == ReadKind::Cdda {
+            state.drop_map();
+            state.audio_periods = CDDA_PERIODS;
+            Playback::Cdda
+        } else {
+            Playback::None
+        };
+        self.store(buffer, if adpcm { ADPCM_BUFFER_0 } else { 0 }, sector);
+        playback
+    }
+
+    /// Decodes a sector that starts to play, into left and right samples at
+    /// the sector's own rate, and returns the number of frames. Call it once
+    /// per [`AudioSector`], in order: the predictors carry over (quirk 14).
+    /// A coding byte the decoder does not know gives no frames.
+    pub fn decode(&mut self, audio: AudioSector, out: &mut [[i16; 2]; MAX_FRAMES]) -> usize {
+        let Some(coding) = Coding::from_byte(audio.coding) else {
+            return 0;
+        };
+        let units = coding.width.units();
+        let channels = if coding.stereo { 2 } else { 1 };
+        let mut frames = 0;
+        for index in 0..SOUND_GROUPS {
+            let group = self.group(audio.address, index);
+            for unit in 0..units {
+                let channel = unit % channels;
+                let samples = decode_unit(
+                    &group,
+                    coding.width,
+                    unit,
+                    ReservedRange::Twelve,
+                    &mut self.state.predictors[channel],
+                );
+                let start = frames + unit / channels * SAMPLES_PER_UNIT;
+                for (frame, sample) in out[start..].iter_mut().zip(samples) {
+                    if coding.stereo {
+                        frame[channel] = sample;
+                    } else {
+                        *frame = [sample; 2];
+                    }
+                }
+            }
+            frames += units / channels * SAMPLES_PER_UNIT;
+        }
+        frames
+    }
+
+    /// Sound group `index` of a sector whose first group is at `address`.
+    fn group(&self, address: u16, index: usize) -> [u8; GROUP_BYTES] {
+        let start = usize::from(address) + index * GROUP_BYTES;
+        let bytes = self.memory.bytes();
+        core::array::from_fn(|n| bytes[(start + n) % SIZE])
+    }
+
+    /// Writes a sector to `buffer`, and everything from the second subheader
+    /// on `offset` bytes higher (quirks 6 and 7).
+    fn store(&mut self, buffer: u16, offset: u16, sector: Sector<'_>) {
+        let start = usize::from(buffer);
+        let rest = start + usize::from(offset) + SUBHEADER - SYNC_BYTES;
+        let (head, tail) = sector.raw[SYNC_BYTES..].split_at(SUBHEADER - SYNC_BYTES);
+        let mut stored = self.memory.write(start, head);
+        stored &= self.memory.write(rest, tail);
+        for (&value, at) in sector.q.iter().zip((rest + tail.len()..).step_by(2)) {
+            stored &= self.memory.set16(at, u16::from(value));
+        }
+        let packs = sector
+            .packs
+            .filter(|_| read_kind(self.state.reading) == Some(ReadKind::Cdda));
+        for (&value, at) in packs.into_iter().flatten().zip((start..).step_by(2)) {
+            stored &= self.memory.set16(at, u16::from(value & 0x3f));
+        }
+        debug_assert!(stored);
+    }
+}
+
+impl Stateful for Cdic {
+    type Scalars = State;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"CDIC";
+    const VERSION: u16 = 2;
+
+    fn config(&self) -> &Self::Config {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.state = *source;
+    }
+
+    fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
+        let drive = st.reading == 0 || read_kind(st.reading).is_some();
+        let map = st.map_address == NO_MAP || st.map_address & !MAP_ADDRESS == 0;
+        if drive && map && st.seek_periods <= SEEK_PERIODS && st.audio_periods <= MAX_PERIODS {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    ordered_blocks!(memory => MEMORY);
 }

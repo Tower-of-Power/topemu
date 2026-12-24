@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Presentation-only enhancements: never a mutable system (no top-core).
+[crates.top-enhance]
+foundation = true
+deps = ["top-probe"]

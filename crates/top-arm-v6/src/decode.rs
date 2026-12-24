@@ -10,9 +10,10 @@
 //! The condition field (bits 31:28) is outside every mask except for the unconditional
 //! instructions, whose rows include `1111`.
 //!
-//! Provenance: encoding diagrams of the manual, part A chapters A3, A4 and A7, written from
-//! the author's recollection in a time-boxed session. Every row is to be re-read against the
-//! manual by ticket R-13 before code is generated from this table (U-5403).
+//! Provenance: each row was checked against the encoding diagram of the instruction's page
+//! in ARM DDI 0100I (chapter A4 for ARM, chapter A7 for Thumb, `A3.16` for the
+//! unconditional space). The `ARMv6K` rows are not in that manual; they follow DDI 0406C
+//! chapter A8. The unit tests hold one word per row as assembled by LLVM's `llvm-mc`.
 
 /// Architecture level at which an instruction first exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,6 +48,9 @@ const fn row(mask: u32, value: u32, name: &'static str, level: Level) -> Row {
         level,
     }
 }
+
+/// Value of the row that stands for the whole parallel add and subtract group.
+const PARALLEL_VALUE: u32 = 0x0600_0010;
 
 /// ARM-state additions.
 pub const ARM_ROWS: &[Row] = &[
@@ -105,7 +109,7 @@ pub const ARM_ROWS: &[Row] = &[
     // Parallel add and subtract: prefix in bits 22:20, operation in bits 7:5. The prefix
     // values 000 and 100 and the operations 101 and 110 are rejected by
     // `simd::Prefix::from_bits` and `simd::Op::from_bits`.
-    row(0x0F80_0010, 0x0600_0010, "parallel add/sub", Level::V6),
+    row(0x0F80_0010, PARALLEL_VALUE, "parallel add/sub", Level::V6),
     row(0x0FF0_00D0, 0x0700_0010, "SMLAD/SMUAD", Level::V6),
     row(0x0FF0_00D0, 0x0700_0050, "SMLSD/SMUSD", Level::V6),
     row(0x0FF0_00D0, 0x0740_0010, "SMLALD", Level::V6),
@@ -118,7 +122,7 @@ pub const ARM_ROWS: &[Row] = &[
 /// Thumb-state additions (16-bit words in the low half).
 pub const THUMB_ROWS: &[Row] = &[
     row(0xFF87, 0x4780, "BLX reg", Level::V5T),
-    row(0xF800, 0xE800, "BLX suffix", Level::V5T),
+    row(0xF801, 0xE800, "BLX suffix", Level::V5T),
     row(0xFF00, 0xBE00, "BKPT", Level::V5T),
     row(0xFFC0, 0x4600, "CPY", Level::V6),
     row(0xFFC0, 0xB200, "SXTH", Level::V6),
@@ -132,9 +136,32 @@ pub const THUMB_ROWS: &[Row] = &[
     row(0xFFE8, 0xB660, "CPS", Level::V6),
 ];
 
-/// The first row of `rows` that `word` matches at or below `level`.
-#[must_use]
-pub fn lookup(rows: &'static [Row], word: u32, level: Level) -> Option<&'static Row> {
+fn first(rows: &'static [Row], word: u32, level: Level) -> Option<&'static Row> {
     rows.iter()
         .find(|r| r.level <= level && word & r.mask == r.value)
+}
+
+/// The added ARM-state instruction `word` encodes at `level`, if any. A word whose condition
+/// field is `1111` can only match a row of the unconditional space; the parallel group is
+/// matched only for its 36 allocated prefix and operation pairs.
+#[must_use]
+pub fn lookup_arm(word: u32, level: Level) -> Option<&'static Row> {
+    let row = first(ARM_ROWS, word, level)?;
+    let unconditional_row = row.mask >> 28 == 0xF && row.value >> 28 == 0xF;
+    if (word >> 28 == 0xF) != unconditional_row {
+        return None;
+    }
+    if row.value == PARALLEL_VALUE
+        && (crate::simd::Prefix::from_bits(word >> 20).is_none()
+            || crate::simd::Op::from_bits(word >> 5).is_none())
+    {
+        return None;
+    }
+    Some(row)
+}
+
+/// The added Thumb-state instruction `half` encodes at `level`, if any.
+#[must_use]
+pub fn lookup_thumb(half: u16, level: Level) -> Option<&'static Row> {
+    first(THUMB_ROWS, u32::from(half), level)
 }

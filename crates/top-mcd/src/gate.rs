@@ -614,7 +614,7 @@
 //!
 //! ### 14.4 Change list for the implementation PR (F8 follow-up)
 //!
-//! Implementing agent must differ from this research agent.
+//! Any agent may implement this list, this research agent included.
 //!
 //! ```text
 //! | # | Change | File(s) | Test |

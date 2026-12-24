@@ -183,10 +183,13 @@ impl Cpu {
         }
     }
 
-    /// Requests are latched on their asserting edge (lib.rs note 9, U-4310).
+    /// Requests are latched on their asserting edge. A maskable request that
+    /// ends before it is taken is forgotten (lib.rs note 9).
     fn latch_requests(&mut self, lines: Lines) {
         if lines.intrm && !self.state.seen.intrm {
             self.state.intrm_pending = true;
+        } else if !lines.intrm {
+            self.state.intrm_pending = false;
         }
         if lines.intr && !self.state.seen.intr {
             self.state.intr_pending = true;
@@ -195,10 +198,12 @@ impl Cpu {
     }
 
     /// Stores the return address through R6 and takes the new program
-    /// counter from the board. The cycle sequence is provisional (U-4310).
+    /// counter from the board, in twelve cycles. The position of the idle
+    /// cycles is provisional (U-4310).
     fn enter_interrupt<B: Bus>(&mut self, cycles: &mut Cycles<'_, B>, maskable: bool) -> Step {
         let stack = self.state.registers.r[SP];
         let pc = self.state.registers.r[PC];
+        cycles.idle(5);
         cycles.cycle(Phase::Intak, stack);
         cycles.idle(1);
         cycles.cycle(Phase::Dw, pc);

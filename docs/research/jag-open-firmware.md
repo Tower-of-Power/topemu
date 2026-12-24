@@ -9,7 +9,7 @@
 
 **Recommendation: go for cartridges, wait for CD.** A small 68000-only ROM can do the documented cartridge handoff. The missing part is the exact state of Tom and Jerry at that moment, so the ROM must establish a documented state of its own and test it. For CD, our specifications do not say which services a game expects the CD BIOS to leave behind.
 
-**Provenance.** This note uses only specifications, ADRs, unknowns and code on main. Its author did not open a console ROM, a CD BIOS, vendor source or another emulator's replacement ROM. An implementer needs this note and the linked specifications, and must keep to the same limits. The usual [clean-room](../process/CLEAN-ROOM.md) separation still applies: whoever wrote a component's specification does not implement that component.
+**Provenance.** This note uses only specifications, ADRs, unknowns and code on main. Its author did not open a console ROM, a CD BIOS, vendor source or another emulator's replacement ROM. An implementer needs this note and the linked specifications. The usual [clean-room](../process/CLEAN-ROOM.md) rule applies: any source may be read to learn, whoever wrote a component's specification may implement it, and no code or firmware is copied.
 
 Each item below is marked:
 
@@ -166,7 +166,7 @@ Sizes are estimates of changed lines, excluding generated image bytes.
 | J3 | `firmware/jag-open`: setup, screen, acceptance rules, handoff, README contract, embedded image | 900–1,500, mostly assembly | J1, J2 |
 | J4 | Open firmware class, catalogue row, explicit selection, identity, claim refusal, interface text | 400–800 | J3. ADR-0035 amendment in the same PR |
 | J5 | Demo cartridges and the list of documented differences. Closes #791 for cartridges | 100–300 | J4 |
-| J6 | CD specification: expansion entry, resident services, boot-track entry state | 300–600 lines of text | Nothing technical. Needs a research agent who will not implement |
+| J6 | CD specification: expansion entry, resident services, boot-track entry state | 300–600 lines of text | Nothing technical |
 | J7 | Open expansion ROM | 2,000–4,000. Low confidence until J6 | J6, J5, U-3810, U-3811 |
 | J8 | Open class on the expansion role and the CD pairing rule | 300–600 | J7. ADR-0035 amendment |
 

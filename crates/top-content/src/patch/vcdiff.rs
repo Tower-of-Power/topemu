@@ -56,7 +56,8 @@
 //!    Skipped.
 //! 7. **Host policy.** An own code table is refused: \[1] §7 defines it, but no
 //!    known tool writes it. The output, and what each of the three kinds
-//!    unpacks to in the whole file, are limited to 64 MiB.
+//!    unpacks to in the whole file, are limited to 64 MiB. So is the
+//!    dictionary of each xz stream, which grows with what the stream gives.
 //!
 //! # Known unknowns
 //!

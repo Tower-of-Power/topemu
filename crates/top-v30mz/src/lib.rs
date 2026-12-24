@@ -5,7 +5,8 @@
 //! # Used in
 //!
 //! Bandai WonderSwan (ASWAN), WonderSwan Color (SPHINX) and SwanCrystal
-//! (SPHINX2). This is the project's first 8086-family core.
+//! (SPHINX2). What it shares with other 8086-family processors, the `ModRM`
+//! forms and the flag arithmetic, is in `top-x86`.
 //!
 //! # Overview
 //!
@@ -87,7 +88,7 @@
 //! # Known unknowns
 //!
 //! - U-4360: clock counts missing from the published table (interrupt entry,
-//!   `SALC`, memory forms of divide) and the position of bus accesses.
+//!   `SALC`) and the position of bus accesses.
 //! - U-4361: lengths and effects of the undefined opcodes, `0xF1`, and the
 //!   undefined encodings of the groups.
 //! - U-4372: per-chip values of the flags the manuals leave undefined, and
@@ -130,8 +131,12 @@
 mod alu;
 mod bus;
 mod cpu;
+pub mod disasm;
 pub mod regs;
 pub mod table;
+
+#[cfg(test)]
+mod tests;
 
 pub use bus::Bus;
 pub use cpu::{

@@ -39,8 +39,8 @@
 //!
 //! # Known unknowns
 //!
-//! - The width of the bank registers and the ROM sizes. The page gives neither.
-//! - Whether the board has more registers. The page says that the layout only
+//! - `U-3493`: the width of the bank registers and the ROM sizes. The page gives neither.
+//! - `U-3493`: whether the board has more registers. The page says that the layout only
 //!   "appears" to be scrambled.
 //!
 //! # References

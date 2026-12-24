@@ -760,13 +760,18 @@ fn dropped_complete_fields_before_a_pause_keep_the_newest_missing_rows() {
                 panic!("missing picture")
             };
             let shown = frame.as_frame();
-            assert_eq!(shown, expected.frame(&canonical.info));
+            // The packet also knows the aspect of the raster it shows.
+            assert_eq!(shown, packet.resolve(&mut Surface::md()));
+            let expected = top_host_api::FrameRef {
+                aspect: shown.aspect,
+                ..expected.frame(&canonical.info)
+            };
+            assert_eq!(shown, expected);
             if index == 0 {
                 first_pixels = shown.pixels.to_vec();
             } else {
                 assert!(!canonical.info.complete && canonical.lines.len() < shown.height as usize);
                 assert_ne!(shown.pixels, first_pixels);
-                assert_eq!(shown, packet.resolve(&mut Surface::md()));
             }
             receiver.recycle(frame);
         }

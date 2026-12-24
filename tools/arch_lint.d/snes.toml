@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+Msu1Source = "MSU-1 pack files, one call per PCM frame or data-port byte"
+DebugObserver = "SNES run observer; a quiet run skips its per-edge hooks"
+
+[dyn_sites."crates/top-core/src/snes/apu.rs"]
+Aram = "echo writes, only while an observer asks for them"
+FnMut = "echo writes, only while an observer asks for them"
+[dyn_sites."crates/top-core/src/snes/fault_probe.rs"]
+FnMut = "bus beats of a fault-probed run"
+[dyn_sites."crates/top-core/src/snes/scheduler.rs"]
+FnMut = "echo writes, only while an observer asks for them"

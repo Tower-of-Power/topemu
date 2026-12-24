@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Operating modes and the 32-bit address segments (`official-recalled` \[1]
-//! ch. 5).
+//! Operating modes and the 32-bit address segments (`official` \[1]
+//! ch. 5 and 6).
 //!
 //! The mode comes from `Status`: kernel when `EXL` or `ERL` is set or `KSU`
 //! is 0, supervisor when `KSU` is 1, user when it is 2. `KSU` value 3 is
