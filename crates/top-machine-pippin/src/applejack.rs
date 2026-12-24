@@ -4,9 +4,9 @@
 //! # Overview
 //!
 //! Both ports are on the one desktop bus of the Cuda. The `AppleJack` has a
-//! trackball, a direction pad and further buttons, 18 switches in all, and
-//! acts as a mouse until the driver in the ROM selects the full form.
-//! (Official \[1].)
+//! trackball, a direction pad, two triggers and seven further buttons. It acts
+//! as a mouse until the driver in the ROM selects the full form. The driver
+//! keeps 18 switches (official \[1]); 13 of them are known (reference \[2]).
 //!
 //! # Register map
 //!
@@ -24,7 +24,8 @@
 //!
 //! The switches have the numbers in [`switch`]. Four bytes in register 0, the
 //! sense of the bits and the numbers 9, 14 and 15 are official (\[1]). The
-//! other numbers and register 1 are reference (\[2]).
+//! other numbers and register 1 are reference (\[2]). No source has a switch
+//! for the numbers 3 to 7; they read 1, released.
 //!
 //! # Behaviour and quirks
 //!
@@ -74,7 +75,7 @@ pub mod switch {
     pub const GREEN: u32 = 1 << 15;
     pub const RIGHT_TRIGGER: u32 = 1 << 16;
     pub const LEFT_TRIGGER: u32 = 1 << 17;
-    /// Every switch that has a name.
+    /// Every switch that is known. Bits 3 to 7 have none.
     pub const ALL: u32 = 0x3_FF07;
 }
 
