@@ -33,7 +33,7 @@
 //! ```text
 //! Physical address           Device
 //! 0x0000_0000-0x03EF_FFFF    RDRAM (4 MiB fitted, 8 MiB with the Expansion Pak)
-//! 0x03F0_0000-0x03FF_FFFF    RDRAM module registers
+//! 0x03F0_0000-0x03FF_FFFF    RDRAM module registers (see `rdram`)
 //! 0x0400_0000-0x0400_1FFF    signal processor memory (data, then instruction)
 //! 0x0404_0000, 0x0408_0000   signal processor registers, program counter
 //! 0x0410_0000, 0x0420_0000   display processor command and span registers
@@ -41,7 +41,7 @@
 //! 0x0440_0000                video interface     (see `vi`)
 //! 0x0450_0000                audio interface     (see `ai`)
 //! 0x0460_0000                peripheral interface (see `pi`)
-//! 0x0470_0000                RDRAM interface
+//! 0x0470_0000                RDRAM interface     (see `ri`)
 //! 0x0480_0000                serial interface    (see `si`)
 //! 0x0500_0000-0x05FF_FFFF    cartridge bus, domain 2: disk drive registers
 //! 0x0600_0000-0x07FF_FFFF    cartridge bus, domain 1: disk drive ROM
@@ -49,11 +49,16 @@
 //! 0x1000_0000-0x1FBF_FFFF    cartridge bus, domain 1: cartridge ROM
 //! 0x1FC0_0000-0x1FC0_07BF    PIF boot ROM
 //! 0x1FC0_07C0-0x1FC0_07FF    PIF RAM
+//! 0x1FC0_0800-0x1FCF_FFFF    PIF range without a known use
 //! 0x1FD0_0000-0x7FFF_FFFF    cartridge bus, domain 1
 //! ```
 //!
 //! The cartridge-bus rows are `doc-verified` \[5]; the rest is `doc-verified`
-//! \[1].
+//! \[1]. For the disk drive registers \[1] says domain 1, against the table
+//! of \[5] and against \[10]. The gaps, `0x040C_0000` to `0x040F_FFFF`,
+//! `0x0490_0000` to `0x04FF_FFFF` and everything from `0x8000_0000` on, have
+//! no device: an access there stops the processor for good, see
+//! [`map::Region::answers`].
 //!
 //! # Behaviour and quirks
 //!
@@ -73,16 +78,19 @@
 //!    one, and a write starts the transfer (`doc-verified` \[5]). Odd
 //!    lengths and misaligned addresses follow the rules in [`pi`].
 //! 6. RDRAM bytes have a ninth bit that only the display processor and the
-//!    video interface use (`doc-verified` \[1], *MIPS Interface*). Storage is ticket IO-01.
-//! 7. What reads of addresses between the fitted RDRAM and `0x03EF_FFFF`
-//!    return is not settled here; [`map::decode`] reports them as RDRAM and
-//!    the board decides (ticket IO-04).
+//!    video interface use (`doc-verified` \[1], *MIPS Interface*). See
+//!    [`rdram`].
+//! 7. Reads of addresses between the fitted RDRAM and `0x03EF_FFFF` return
+//!    zero and writes are lost (`doc-verified` \[11]). The memory is not
+//!    repeated there.
 //!
 //! # Known unknowns
 //!
 //! - U-5155: video interface behaviour for out-of-specification values.
 //! - U-5157: audio lengths of zero or written while two buffers are held.
 //! - U-5158: serial interface 4-byte transfers and address after a transfer.
+//! - U-5159: limit of the module current, and words read without a module.
+//! - U-5160: ninth bits after writes by the processor and the transfers.
 //! - U-5165: peripheral interface transfers towards the cartridge bus.
 //! - U-5166: PIF timing.
 //! - U-5167: MPAL PIF ROM identity.
@@ -110,12 +118,19 @@
 //!    <https://github.com/DragonMinded/libdragon>, commit
 //!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`: `src/audio.c:23-27` (video
 //!    clocks), `include/n64sys.h:47-52` (RCP and processor clocks).
-//! 10. ares, `ares/n64/pi/io.cpp:89-91`, commit
-//!     `99a40a48677075c4b6b120ef69c656fe48fbed98`.
+//! 10. ares, commit `99a40a48677075c4b6b120ef69c656fe48fbed98`:
+//!     `ares/n64/pi/io.cpp:89-91`, `ares/n64/pi/bus.hpp:19-24`,
+//!     `ares/n64/rdram/` and `ares/n64/ri/`. Read for behaviour; no code was
+//!     taken.
+//! 11. N64brew wiki, *RDRAM Interface*,
+//!     <https://n64brew.dev/wiki/RDRAM_Interface>.
+//! 12. N64brew wiki, *RDRAM*, <https://n64brew.dev/wiki/RDRAM>.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
 
 pub mod ai;
 pub mod clock;
@@ -124,5 +139,7 @@ pub mod mi;
 pub mod pi;
 pub mod pif;
 pub mod ram;
+pub mod rdram;
+pub mod ri;
 pub mod si;
 pub mod vi;
