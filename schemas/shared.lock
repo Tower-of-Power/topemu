@@ -82,3 +82,7 @@
 474c5331 1 5a36611f008cb704
 # SP0256 speech processor (ADR-0048 section 2): The Voice, and the Intellivision's Intellivoice later.
 53323536 1 fa1cc6522f4a09ce
+# ARM60 core in the Dreamcast sound chip (ADR-0060 §3)
+41523630 1 7b882cf78d4fc8ee
+# NEC V30MZ with its prefetch queue (ADR-0051 §3).
+5633304d 1 fd891948cdcba7d9

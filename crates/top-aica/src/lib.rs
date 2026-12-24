@@ -104,6 +104,7 @@ pub use arm_bus::{ArmClock, ArmTarget, Side};
 pub use chip::Chip;
 pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
+pub use dsp::SoundMemory;
 pub use play::Playback;
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 

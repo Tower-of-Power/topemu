@@ -11,10 +11,12 @@ use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
 use top_maple::Controller;
-use top_pvr2::series::{Canvas, Series, collect};
+use top_pvr2::series::{Canvas, Series, collect_with};
 use top_sh7750::chip::{BURST, External, Owed};
+use top_state::MemBlock;
 use top_time::DcTimebase;
 
+use crate::output::{Beam, Pending, Sound};
 use crate::schedule::{self, Schedule};
 
 /// Channel of the processor's DMA controller that feeds the tile accelerator.
@@ -25,10 +27,10 @@ const CANVASES: usize = 4;
 
 pub struct Memory {
     pub boot: Box<[u8]>,
-    pub flash: Box<[u8]>,
-    pub main: Box<[u8]>,
-    pub texture: Box<[u8]>,
-    pub sound: Box<[u8]>,
+    pub flash: MemBlock,
+    pub main: MemBlock,
+    pub texture: MemBlock,
+    pub sound: MemBlock,
 }
 
 impl Memory {
@@ -55,8 +57,10 @@ pub struct Console {
     /// The running part has used a device or an on-chip register, so the
     /// schedule and the lines have to be looked at again.
     pub touched: bool,
-    /// Sound samples that the host has not taken yet.
-    pub audio: Vec<[i16; 2]>,
+    pub beam: Beam,
+    pub sound: Sound,
+    /// Picture and sound that the host has not taken yet.
+    pub pending: Pending,
     /// Work space of the renderer: its input and its tiles.
     frozen: Vec<u8>,
     canvases: Vec<Canvas>,
@@ -77,7 +81,9 @@ impl Console {
             schedule: Schedule::power_on(),
             now: 0,
             touched: false,
-            audio: Vec::new(),
+            beam: Beam::default(),
+            sound: Sound::SILENT,
+            pending: Pending::default(),
             frozen: Vec::new(),
             canvases: Vec::new(),
         }
@@ -102,8 +108,14 @@ impl Console {
         let pixel = self.pixel();
         let pixels = (tick - self.schedule.raster) / pixel;
         if pixels > 0 {
+            // The end of a line is an event, so this passes no more than one.
+            let from = self.board.spg;
             self.schedule.raster += pixels * pixel;
             self.board.raster(clocks(pixels));
+            let to = self.board.spg;
+            if to.clock() == 0 {
+                self.line_ended(from, pixel, to.line() == 0);
+            }
         }
         let render = tick / schedule::BUS;
         let passed = render - self.schedule.render;
@@ -133,8 +145,28 @@ impl Console {
         }
     }
 
-    /// An access to `address` begins (crate quirk 2).
-    fn reach(&mut self, address: u32) {
+    /// The pixel clock had a period of `before` until now. A new clock starts
+    /// inside its period, so that the last pixel is less than one ago.
+    pub fn keep_pace(&mut self, before: u64) {
+        let pixel = self.pixel();
+        if pixel != before {
+            let since = (self.now - self.schedule.raster) % pixel;
+            self.schedule.raster = self.now - since;
+        }
+    }
+
+    fn write_with(&mut self, address: u32, write: impl FnOnce(&mut Board, &mut Memories<'_>)) {
+        let device = self.reach(address);
+        let pixel = if device { self.pixel() } else { 0 };
+        write(&mut self.board, &mut self.memory.lend());
+        if device {
+            self.keep_pace(pixel);
+        }
+    }
+
+    /// An access to `address` begins (crate quirk 2). Returns true when it goes
+    /// to a device.
+    fn reach(&mut self, address: u32) -> bool {
         let plain = match address >> 26 {
             1 | 3 => true,
             // While the drive's DMA runs, the ROM raises an error.
@@ -145,11 +177,12 @@ impl Console {
             self.settle(self.now);
             self.touched = true;
         }
+        !plain
     }
 
     /// The render that `STARTRENDER` asked for (crate quirk 6).
     pub fn start_render(&mut self) {
-        let input = graphics::snapshot(&self.board.core, &self.memory.texture);
+        let input = graphics::snapshot(&self.board.core, self.memory.texture.bytes());
         let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
         let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
         if !self.board.start_render(Duration {
@@ -160,7 +193,7 @@ impl Console {
             return;
         }
         self.frozen.clear();
-        self.frozen.extend_from_slice(&self.memory.texture);
+        self.frozen.extend_from_slice(self.memory.texture.bytes());
         self.canvases.resize_with(CANVASES, Canvas::default);
         let input = graphics::snapshot(&self.board.core, &self.frozen);
         let mut series = Series::new(&input.registers);
@@ -172,7 +205,9 @@ impl Console {
             for tile in &mut *tiles {
                 tile.draw(&input);
             }
-            collect(&input, tiles, &mut self.memory.texture);
+            collect_with(&input, tiles, &mut |at, bytes| {
+                let _ = self.memory.texture.write(at, bytes);
+            });
         }
     }
 }
@@ -205,24 +240,27 @@ impl External for Console {
     }
 
     fn write8(&mut self, address: u32, value: u8) {
-        self.reach(address);
-        self.board.write8(address, value, &mut self.memory.lend());
+        self.write_with(address, |board, memory| {
+            board.write8(address, value, memory);
+        });
     }
 
     fn write16(&mut self, address: u32, value: u16) {
-        self.reach(address);
-        self.board.write16(address, value, &mut self.memory.lend());
+        self.write_with(address, |board, memory| {
+            board.write16(address, value, memory);
+        });
     }
 
     fn write32(&mut self, address: u32, value: u32) {
-        self.reach(address);
-        self.board.write32(address, value, &mut self.memory.lend());
+        self.write_with(address, |board, memory| {
+            board.write32(address, value, memory);
+        });
     }
 
     fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
-        self.reach(address);
-        self.board
-            .write_burst(address, data, &mut self.memory.lend());
+        self.write_with(address, |board, memory| {
+            board.write_burst(address, data, memory);
+        });
     }
 
     fn device_write(&mut self, channel: usize, data: &[u8]) {

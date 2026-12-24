@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Processor: saved continuation, the two machine calls, and the
-//! effective-address sequencer of C-3.
+//! effective-address sequencer of C-3 and C-4.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
@@ -25,12 +25,17 @@
 //! Interrupt level and the acknowledge cycle are C-18. [`Cpu::begin_reset`]
 //! starts the reset exception: the registers take the reset values, then
 //! the two long words at addresses 0 and 4 become the interrupt stack
-//! pointer and the program counter. Bus error is a separate machine call
-//! and belongs to C-17; this form has no such input.
+//! pointer and the program counter. [`Cpu::take_exception`] stacks a
+//! format `$0` or `$2` frame and reads the vector through `VBR`.
+//! [`Cpu::begin_rte`] restores that frame. A rejected frame stays on
+//! the stack, and the format-error or privilege frame stacks the
+//! address of `RTE`. Bus error is a separate machine call and belongs
+//! to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
-//! field names its step in [`crate::pending`]. `reset_step` is in use;
-//! the other fields wait for their steps.
+//! field names its step in [`crate::pending`]. `reset_step` and the
+//! exception frame fields are in use; interrupt, timing and `CAS2`
+//! fields wait for their steps.
 //!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
@@ -217,6 +222,76 @@ impl Cpu {
         self.pending.reset_step = crate::pending::RESET_SSP;
     }
 
+    /// Starts exception processing for `vector` with frame `frame`.
+    /// `saved_pc` is the program counter stacked in the frame.
+    /// `instruction_address` is used only by format `$2`. The processor
+    /// enters supervisor state, clears trace, stacks the frame, then
+    /// reads the vector from `VBR`. Formats other than `$0` and `$2`
+    /// are left for a later step. No data transfer may be open: a
+    /// leftover prefetch is abandoned. (Official \[1] sections 6 and
+    /// 6.4.)
+    pub fn take_exception(
+        &mut self,
+        vector: crate::exception::Vector,
+        frame: crate::exception::Frame,
+        saved_pc: u32,
+        instruction_address: u32,
+    ) {
+        if !matches!(
+            frame,
+            crate::exception::Frame::Short | crate::exception::Frame::InstructionAddress
+        ) {
+            return;
+        }
+        self.pending.saved_sr = self.registers.sr;
+        self.pending.saved_pc = saved_pc;
+        self.pending.instruction_address = instruction_address;
+        self.pending.vector = vector.0;
+        self.pending.frame = match frame {
+            crate::exception::Frame::InstructionAddress => 2,
+            _ => 0,
+        };
+        self.pending.frame_left = match frame {
+            crate::exception::Frame::InstructionAddress => 6,
+            _ => 4,
+        };
+        self.pending.exception_step = crate::pending::EXCEPTION_STACK;
+        let sr =
+            (self.registers.sr | crate::state::SR_S) & !(crate::state::SR_T0 | crate::state::SR_T1);
+        self.registers.set_sr(sr);
+        self.registers.stopped = false;
+        self.sequencer = Sequencer::idle();
+        self.bus.transfer = None;
+        self.bus.pipe = crate::bus::Pipe::empty(0);
+    }
+
+    /// Starts `RTE` at `instruction_address`, the address of the `RTE`
+    /// opcode. The processor must be in supervisor state. It reads the
+    /// frame on the active supervisor stack without moving `A7`, then
+    /// restores `SR` and `PC` and adds 8 or 12 to `A7`. An unknown
+    /// format, or a format this step does not restore yet, starts a
+    /// format-error exception and leaves the rejected frame intact.
+    /// Privilege and format error stack `instruction_address`.
+    /// (Official \[1] sections 6.1.6, 6.1.8 and 6.1.12.)
+    pub fn begin_rte(&mut self, instruction_address: u32) {
+        if !self.registers.supervisor() {
+            self.take_exception(
+                crate::exception::Vector::PRIVILEGE,
+                crate::exception::Frame::Short,
+                instruction_address,
+                instruction_address,
+            );
+            return;
+        }
+        self.pending.instruction_address = instruction_address;
+        self.pending.exception_step = crate::pending::EXCEPTION_RTE;
+        self.pending.frame_left = 4;
+        self.pending.frame = 0;
+        self.sequencer = Sequencer::idle();
+        self.bus.transfer = None;
+        self.bus.pipe = crate::bus::Pipe::empty(0);
+    }
+
     /// Completes the waiting cycle and, if bytes remain, opens the next
     /// cycle of the same operand. `port` is the width the device answered.
     /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
@@ -307,6 +382,15 @@ impl Cpu {
                 used += 1;
                 continue;
             }
+            if self.try_exception() {
+                if self.bus.transfer.is_some() {
+                    return Run {
+                        clocks: used,
+                        waiting: self.bus.waiting().is_some(),
+                    };
+                }
+                continue;
+            }
             if self.try_reset_read() {
                 if self.bus.transfer.is_some() {
                     return Run {
@@ -381,7 +465,164 @@ impl Cpu {
             self.registers.pc = transfer.data;
             self.pending.reset_step = crate::pending::RESET_IDLE;
             self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
+            return;
         }
+        if transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_STACK {
+            self.pending.frame_left = self.pending.frame_left.saturating_sub(1);
+            if self.pending.frame_left == 0 {
+                self.pending.exception_step = crate::pending::EXCEPTION_VECTOR;
+            }
+            return;
+        }
+        if !transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_VECTOR {
+            self.registers.pc = transfer.data;
+            self.pending.exception_step = crate::pending::EXCEPTION_IDLE;
+            self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
+            return;
+        }
+        if !transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_RTE {
+            self.finish_rte_read(transfer.data, transfer.size);
+            return;
+        }
+        if !transfer.write
+            && transfer.purpose == crate::bus::PURPOSE_DATA
+            && self.sequencer.place == PLACE_RESOLVE
+        {
+            self.finish_indirect(transfer.data);
+        }
+    }
+
+    /// Opens the next stack write, vector read or `RTE` read.
+    fn try_exception(&mut self) -> bool {
+        if self.bus.transfer.is_some() {
+            return false;
+        }
+        match self.pending.exception_step {
+            crate::pending::EXCEPTION_STACK => {
+                let word = self.next_frame_word();
+                self.registers.a[7] = self.registers.a[7].wrapping_sub(2);
+                self.bus.open(BusUnit::write_request(
+                    self.registers.a[7],
+                    Size::Word,
+                    crate::bus::FC_SUPERVISOR_DATA,
+                    u32::from(word),
+                ));
+                true
+            }
+            crate::pending::EXCEPTION_VECTOR => {
+                let offset = u32::from(self.pending.vector) * 4;
+                let address = self.registers.vbr.wrapping_add(offset);
+                self.bus.open(BusUnit::read_request(
+                    address,
+                    Size::Long,
+                    crate::bus::FC_SUPERVISOR_DATA,
+                ));
+                true
+            }
+            crate::pending::EXCEPTION_RTE => {
+                self.open_rte_read();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The next frame word, from the highest address down to `SR`.
+    fn next_frame_word(&self) -> u16 {
+        let pc = self.pending.saved_pc;
+        let instruction = self.pending.instruction_address;
+        let format = crate::exception::Frame::from_code(u16::from(self.pending.frame))
+            .unwrap_or(crate::exception::Frame::Short)
+            .format_word(crate::exception::Vector(self.pending.vector));
+        match (self.pending.frame, self.pending.frame_left) {
+            (2, 6) => low_word(instruction),
+            (2, 5) => high_word(instruction),
+            (_, 4) => format,
+            (_, 3) => low_word(pc),
+            (_, 2) => high_word(pc),
+            _ => self.pending.saved_sr,
+        }
+    }
+
+    /// Opens the next `RTE` read at an offset from the unchanged
+    /// supervisor stack pointer: `SR`, `PC`, format, then the extra
+    /// words of a longer frame.
+    fn open_rte_read(&mut self) {
+        let (address, size) = match self.pending.frame_left {
+            4 => (self.registers.a[7], Size::Word),
+            3 => (self.registers.a[7].wrapping_add(2), Size::Long),
+            2 => (self.registers.a[7].wrapping_add(6), Size::Word),
+            _ => (self.registers.a[7].wrapping_add(8), Size::Long),
+        };
+        self.bus.open(BusUnit::read_request(
+            address,
+            size,
+            crate::bus::FC_SUPERVISOR_DATA,
+        ));
+    }
+
+    /// Consumes one `RTE` read. `A7` stays at the frame until the format
+    /// is accepted.
+    fn finish_rte_read(&mut self, data: u32, size: u8) {
+        let _ = size;
+        match self.pending.frame_left {
+            4 => {
+                self.pending.saved_sr = low_word(data);
+                self.pending.frame_left = 3;
+            }
+            3 => {
+                self.pending.saved_pc = data;
+                self.pending.frame_left = 2;
+            }
+            2 => {
+                let format = low_word(data) >> 12;
+                let Some(frame) = crate::exception::Frame::from_code(format) else {
+                    self.take_rte_format_error();
+                    return;
+                };
+                if !matches!(
+                    frame,
+                    crate::exception::Frame::Short | crate::exception::Frame::InstructionAddress
+                ) {
+                    self.take_rte_format_error();
+                    return;
+                }
+                self.pending.frame = match frame {
+                    crate::exception::Frame::InstructionAddress => 2,
+                    _ => 0,
+                };
+                if frame == crate::exception::Frame::InstructionAddress {
+                    self.pending.frame_left = 1;
+                    return;
+                }
+                self.complete_rte();
+            }
+            _ => self.complete_rte(),
+        }
+    }
+
+    /// Starts the format-error exception for a rejected `RTE` frame.
+    /// `A7` still points at that frame. (Official \[1] section 6.1.12.)
+    fn take_rte_format_error(&mut self) {
+        let address = self.pending.instruction_address;
+        self.take_exception(
+            crate::exception::Vector::FORMAT_ERROR,
+            crate::exception::Frame::Short,
+            address,
+            address,
+        );
+    }
+
+    /// Restores `SR` and `PC` and frees the accepted frame.
+    fn complete_rte(&mut self) {
+        let words = crate::exception::Frame::from_code(u16::from(self.pending.frame))
+            .unwrap_or(crate::exception::Frame::Short)
+            .words();
+        self.registers.a[7] = self.registers.a[7].wrapping_add(words * 2);
+        self.registers.set_sr(self.pending.saved_sr);
+        self.registers.pc = self.pending.saved_pc;
+        self.pending.exception_step = crate::pending::EXCEPTION_IDLE;
+        self.bus.pipe = crate::bus::Pipe::empty(self.pending.saved_pc);
     }
 
     /// Opens the next reset vector read, if one is due.
@@ -416,6 +657,7 @@ impl Cpu {
     /// True when a prefetch made progress or opened a transfer.
     fn try_prefetch(&mut self) -> bool {
         if self.pending.reset_step != crate::pending::RESET_IDLE
+            || self.pending.exception_step != crate::pending::EXCEPTION_IDLE
             || self.bus.rmw_lock
             || self.bus.transfer.is_some()
             || !self.bus.pipe.has_room()
@@ -442,7 +684,17 @@ impl Cpu {
     }
 
     /// False when the sequencer must wait for a word or a transfer.
+    /// A prefetch may stay open: taking a word and computing an address
+    /// do not need the bus. A pointer read does, so that step waits.
     fn step_resolve(&mut self) -> bool {
+        if self
+            .bus
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.purpose == crate::bus::PURPOSE_DATA)
+        {
+            return false;
+        }
         if usize::from(self.sequencer.word_count) < usize::from(self.sequencer.words_needed) {
             let Some((word, address)) = self.take_word() else {
                 return false;
@@ -451,11 +703,37 @@ impl Cpu {
             self.sequencer.words[index] = word;
             self.sequencer.word_addresses[index] = address;
             self.sequencer.word_count += 1;
+            self.note_full_words();
             self.sequencer.clocks_left = INTERNAL_STEP_CLOCKS;
             return true;
         }
         self.compute_effective();
-        true
+        self.bus.transfer.is_none()
+    }
+
+    /// After the first word of an indexed mode, a full extension may
+    /// need further displacement words.
+    fn note_full_words(&mut self) {
+        if self.sequencer.word_count != 1 {
+            return;
+        }
+        let Some(mode) = Mode::decode(u16::from(self.sequencer.mode_field)) else {
+            return;
+        };
+        if !mode.has_index_extension() {
+            return;
+        }
+        match Extension::decode(self.sequencer.words[0]) {
+            Some(Extension::Full {
+                base_displacement,
+                indirect,
+                ..
+            }) => {
+                self.sequencer.words_needed = 1 + ea::full_extra_words(base_displacement, indirect);
+            }
+            Some(Extension::Brief { .. }) => {}
+            None => self.sequencer.place = PLACE_UNSUPPORTED,
+        }
     }
 
     fn compute_effective(&mut self) {
@@ -487,12 +765,9 @@ impl Cpu {
                     self.registers.a[usize::from(register)].wrapping_add(displacement);
             }
             Mode::Indexed(register) => {
-                let Some(address) = self.brief_address(self.registers.a[usize::from(register)])
-                else {
-                    self.sequencer.place = PLACE_UNSUPPORTED;
+                if !self.resolve_indexed(self.registers.a[usize::from(register)], false) {
                     return;
-                };
-                self.sequencer.address = address;
+                }
             }
             Mode::AbsoluteShort => {
                 self.sequencer.address = ea::sign_extend_word(self.sequencer.words[0]);
@@ -507,11 +782,9 @@ impl Cpu {
                     self.sequencer.word_addresses[0].wrapping_add(displacement);
             }
             Mode::PcIndexed => {
-                let Some(address) = self.brief_address(self.sequencer.word_addresses[0]) else {
-                    self.sequencer.place = PLACE_UNSUPPORTED;
+                if !self.resolve_indexed(self.sequencer.word_addresses[0], true) {
                     return;
-                };
-                self.sequencer.address = address;
+                }
             }
             Mode::Immediate => {
                 self.sequencer.operand = match size {
@@ -527,7 +800,9 @@ impl Cpu {
         self.sequencer.place = PLACE_DONE;
     }
 
-    fn brief_address(&self, base: u32) -> Option<u32> {
+    /// Resolves an indexed mode. False when a memory-indirect read is
+    /// open, or when the extension is reserved (`U-4960`).
+    fn resolve_indexed(&mut self, base: u32, program: bool) -> bool {
         match Extension::decode(self.sequencer.words[0]) {
             Some(Extension::Brief {
                 index,
@@ -536,14 +811,89 @@ impl Cpu {
                 let [byte] = displacement.to_be_bytes();
                 let fill = if displacement < 0 { 0xFF } else { 0 };
                 let disp = u32::from_be_bytes([fill, fill, fill, byte]);
-                Some(
-                    base.wrapping_add(disp)
-                        .wrapping_add(ea::scaled_index(index, &self.registers)),
-                )
+                self.sequencer.address = base
+                    .wrapping_add(disp)
+                    .wrapping_add(ea::scaled_index(index, &self.registers));
+                true
             }
-            // Full format is C-4. Reserved encodings are `U-4960`.
-            Some(Extension::Full { .. }) | None => None,
+            Some(Extension::Full {
+                index,
+                base_suppressed,
+                base_displacement,
+                indirect,
+            }) => {
+                let (base_disp, _) =
+                    ea::take_displacement(&self.sequencer.words, 1, base_displacement);
+                let base = if base_suppressed { 0 } else { base };
+                let index = index.map_or(0, |index| ea::scaled_index(index, &self.registers));
+                let start = base.wrapping_add(base_disp);
+                match indirect {
+                    crate::ext::Indirect::None => {
+                        self.sequencer.address = start.wrapping_add(index);
+                        true
+                    }
+                    crate::ext::Indirect::PreIndexed(_) => {
+                        let _ = self.open_indirect(start.wrapping_add(index), program);
+                        false
+                    }
+                    crate::ext::Indirect::PostIndexed(_) | crate::ext::Indirect::Unindexed(_) => {
+                        let _ = self.open_indirect(start, program);
+                        false
+                    }
+                }
+            }
+            None => {
+                self.sequencer.place = PLACE_UNSUPPORTED;
+                false
+            }
         }
+    }
+
+    /// Opens the long pointer read of a memory-indirect mode. False
+    /// when a prefetch still holds the bus; the address stays ready
+    /// and the read opens on a later step.
+    fn open_indirect(&mut self, address: u32, program: bool) -> bool {
+        self.sequencer.address = address;
+        if self.bus.transfer.is_some() {
+            return false;
+        }
+        let space = if program {
+            BusUnit::program_space(&self.registers)
+        } else {
+            BusUnit::data_space(&self.registers)
+        };
+        self.bus
+            .open(BusUnit::read_request(address, Size::Long, space));
+        true
+    }
+
+    /// Adds the fetched pointer, the index of a postindexed mode and
+    /// the outer displacement.
+    fn finish_indirect(&mut self, pointer: u32) {
+        let Some(Extension::Full {
+            index,
+            base_displacement,
+            indirect,
+            ..
+        }) = Extension::decode(self.sequencer.words[0])
+        else {
+            self.sequencer.place = PLACE_UNSUPPORTED;
+            return;
+        };
+        let (_, next) = ea::take_displacement(&self.sequencer.words, 1, base_displacement);
+        let (outer, _) = ea::take_displacement(
+            &self.sequencer.words,
+            next,
+            ea::outer_displacement(indirect),
+        );
+        let index = match indirect {
+            crate::ext::Indirect::PostIndexed(_) => {
+                index.map_or(0, |index| ea::scaled_index(index, &self.registers))
+            }
+            _ => 0,
+        };
+        self.sequencer.address = pointer.wrapping_add(index).wrapping_add(outer);
+        self.sequencer.place = PLACE_DONE;
     }
 }
 
@@ -598,6 +948,16 @@ fn read_piece(bus: u32, address: u32, moved: u8, port: crate::bus::Port) -> u32 
         piece = (piece << 8) | u32::from(lanes[lane]);
     }
     piece
+}
+
+fn high_word(value: u32) -> u16 {
+    let [hi, lo, _, _] = value.to_be_bytes();
+    u16::from_be_bytes([hi, lo])
+}
+
+fn low_word(value: u32) -> u16 {
+    let [_, _, hi, lo] = value.to_be_bytes();
+    u16::from_be_bytes([hi, lo])
 }
 
 fn size_from_bytes(bytes: u8) -> Size {

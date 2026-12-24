@@ -71,17 +71,36 @@ use crate::sb::{Interrupts, normal};
 
 /// Raster position. Both counters start at the first clock of line 0 of
 /// field 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Spg {
     /// Pixel clock within the line.
     #[id(1)]
+    #[range(0..1024)]
     clock: u32,
     /// Line within the field.
     #[id(2)]
+    #[range(0..1024)]
     line: u32,
     /// The current field is field 2.
     #[id(3)]
     field2: bool,
+}
+
+impl Spg {
+    /// The value before anything has happened.
+    const fn start() -> Self {
+        Self {
+            clock: 0,
+            line: 0,
+            field2: false,
+        }
+    }
+}
+
+impl Default for Spg {
+    fn default() -> Self {
+        Self::start()
+    }
 }
 
 /// Lines of the current field (quirks 2 and 4).
@@ -96,7 +115,9 @@ fn field_lines(regs: &CoreRegs, field2: bool) -> u32 {
     }
 }
 
-fn line_clocks(regs: &CoreRegs) -> u32 {
+/// Pixel clocks of a line (quirk 1).
+#[must_use]
+pub fn line_clocks(regs: &CoreRegs) -> u32 {
     SpgPair(regs.read(SPG_LOAD)).low() + 1
 }
 
@@ -111,6 +132,16 @@ const fn in_window(position: u32, start: u32, end: u32) -> bool {
 }
 
 impl Spg {
+    /// The position at `clock` of `line`.
+    #[must_use]
+    pub const fn at(field2: bool, line: u32, clock: u32) -> Self {
+        Self {
+            clock,
+            line,
+            field2,
+        }
+    }
+
     /// Pixel clock within the line.
     #[must_use]
     pub const fn clock(&self) -> u32 {
@@ -200,6 +231,15 @@ impl Spg {
         } else {
             end
         }
+    }
+
+    /// Clocks until the next field starts. Never zero.
+    #[must_use]
+    pub fn clocks_to_field(&self, regs: &CoreRegs) -> u32 {
+        let length = line_clocks(regs);
+        let lines = field_lines(regs, self.field2);
+        let left = lines.saturating_sub(self.line).max(1);
+        length.saturating_sub(self.clock).max(1) + (left - 1) * length
     }
 
     /// True during horizontal or vertical blanking (quirk 3).

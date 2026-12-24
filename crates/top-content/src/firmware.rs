@@ -35,7 +35,9 @@
 //!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
-//!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom
+//!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
+//!             PsxJapan, PsxAmerica, PsxEurope,
+//!             ChannelfFirst, ChannelfSecond
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -316,6 +318,7 @@
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
 pub mod a8;
+pub mod channelf;
 pub mod fds;
 pub mod gamecom;
 pub mod gb;
@@ -328,6 +331,7 @@ pub mod ngcd;
 pub mod ngp;
 pub mod odyssey2;
 pub mod pcfx;
+pub mod psx;
 pub mod snes;
 pub mod tdo;
 
@@ -366,6 +370,7 @@ pub enum Slot {
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
+    ColecoBios,
     /// The ROM inside the Game.com's processor.
     GamecomInternal,
     /// The Game.com's system ROM.
@@ -385,6 +390,16 @@ pub enum Slot {
     IntvTwoExec,
     /// The graphics ROM, the same in every model.
     IntvGrom,
+    /// The `PlayStation` firmware of Japan.
+    PsxJapan,
+    /// The `PlayStation` firmware of North America, and of the Asian consoles.
+    PsxAmerica,
+    /// The `PlayStation` firmware of Europe.
+    PsxEurope,
+    /// The Channel F firmware chip at address `0000`, in either version.
+    ChannelfFirst,
+    /// The Channel F firmware chip at address `0400`.
+    ChannelfSecond,
 }
 
 impl Slot {
@@ -421,6 +436,7 @@ impl Slot {
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
+        Self::ColecoBios,
         Self::GamecomInternal,
         Self::GamecomSystem,
         Self::Odyssey2Firmware,
@@ -430,6 +446,11 @@ impl Slot {
         Self::IntvSearsExec,
         Self::IntvTwoExec,
         Self::IntvGrom,
+        Self::PsxJapan,
+        Self::PsxAmerica,
+        Self::PsxEurope,
+        Self::ChannelfFirst,
+        Self::ChannelfSecond,
     ];
 
     #[must_use]
@@ -458,6 +479,7 @@ impl Slot {
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
+            Self::ColecoBios => "coleco-bios",
             Self::GamecomInternal => "gamecom-internal",
             Self::GamecomSystem => "gamecom-system",
             Self::Odyssey2Firmware => "odyssey2-firmware",
@@ -467,6 +489,11 @@ impl Slot {
             Self::IntvSearsExec => "intv-exec-sears",
             Self::IntvTwoExec => "intv-exec-2",
             Self::IntvGrom => "intv-grom",
+            Self::PsxJapan => "psx-bios-japan",
+            Self::PsxAmerica => "psx-bios-usa",
+            Self::PsxEurope => "psx-bios-europe",
+            Self::ChannelfFirst => "channelf-1",
+            Self::ChannelfSecond => "channelf-2",
         }
     }
 
@@ -477,7 +504,7 @@ impl Slot {
             Self::SgbBios => snes::SGB1_BIOS_LEN,
             Self::Sgb2Bios => snes::SGB2_BIOS_LEN,
             Self::Mars68k => 256,
-            Self::MarsSlave => 1024,
+            Self::MarsSlave | Self::ChannelfFirst | Self::ChannelfSecond => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::GbaBios => gba::BIOS_LEN,
             Self::Tmss
@@ -498,8 +525,9 @@ impl Slot {
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
             Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
-            Self::IntvExec | Self::IntvSearsExec => 0x2000,
+            Self::ColecoBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
+            Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -511,6 +539,11 @@ impl Slot {
         )
     }
 
+    /// A firmware chip of the Channel F (ADR-0049).
+    const fn is_channelf(self) -> bool {
+        matches!(self, Self::ChannelfFirst | Self::ChannelfSecond)
+    }
+
     /// A ROM of the Odyssey² family (ADR-0048).
     #[must_use]
     pub const fn is_odyssey2(self) -> bool {
@@ -518,6 +551,12 @@ impl Slot {
             self,
             Self::Odyssey2Firmware | Self::C52Firmware | Self::Odyssey2Characters
         )
+    }
+
+    /// The firmware of a `PlayStation` region (ADR-0053).
+    #[must_use]
+    pub const fn is_psx(self) -> bool {
+        matches!(self, Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope)
     }
 
     /// Check the size on the opened file and bound the read, including if the
@@ -535,6 +574,14 @@ impl Slot {
     /// Reports an unreadable file, a wrong size or a match for a different slot.
     pub fn inspect(self, path: &Path) -> io::Result<Dump> {
         self.read_and_identify(path).map(|(_, dump)| dump)
+    }
+
+    /// [`Self::read`] with what is known of the image.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    pub fn read_identified(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
+        self.read_and_identify(path)
     }
 
     fn read_and_identify(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
@@ -614,6 +661,13 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    // Consensus of MAME and openMSX: docs/research/coleco/README.md, firmware.
+    Known {
+        slot: Slot::ColecoBios,
+        sha1: "45bedc4cbdeac66c7df59e9e599195c778d86a92",
+        revision: "Original (60 Hz)",
+        cd: None,
+    },
     Known {
         slot: Slot::A5200Stock,
         sha1: "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530",
@@ -987,6 +1041,8 @@ impl Dump {
             .or_else(|| gamecom::identify(size, &hash))
             .or_else(|| odyssey2::identify(size, &hash))
             .or_else(|| intv::identify(size, &hash))
+            .or_else(|| psx::identify(size, &hash))
+            .or_else(|| channelf::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1008,6 +1064,8 @@ impl Dump {
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if (slot.is_a8()
             || slot.is_odyssey2()
+            || slot.is_psx()
+            || slot.is_channelf()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -1015,6 +1073,7 @@ impl Dump {
                     | Slot::A7800HscRom
                     | Slot::A5200Stock
                     | Slot::A5200Open
+                    | Slot::ColecoBios
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
                     | Slot::IntvExec
@@ -1169,6 +1228,8 @@ impl Folder {
                 && dump.known.map_or(
                     !slot.is_a8()
                         && !slot.is_odyssey2()
+                        && !slot.is_psx()
+                        && !slot.is_channelf()
                         && !matches!(
                             slot,
                             Slot::LynxBoot
@@ -1214,18 +1275,21 @@ impl Folder {
             })
             .min_by_key(|dump| match dump.cd_revision().map(|cd| cd.selection) {
                 Some(CdSelection::Automatic(rank)) => rank,
-                _ => snes::sgb_program_rank(&dump.sha1),
+                _ => psx::known_rank(&dump.sha1)
+                    .unwrap_or_else(|| snes::sgb_program_rank(&dump.sha1)),
             })
         {
             return Some(known);
         }
         let mut candidates = self.candidates(slot);
         let first = candidates.next()?;
-        // The Odyssey² slots never take an unverified image, so they do not
-        // compete for one.
+        // The Odyssey² and Channel F slots never take an unverified image, so
+        // they do not compete for one.
         let unique_size = Slot::ALL
             .iter()
-            .filter(|other| other.size() == slot.size() && !other.is_odyssey2())
+            .filter(|other| {
+                other.size() == slot.size() && !other.is_odyssey2() && !other.is_channelf()
+            })
             .count()
             == 1;
         (unique_size && candidates.next().is_none()).then_some(first)

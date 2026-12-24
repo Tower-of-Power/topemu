@@ -14,7 +14,9 @@ use crate::{
     alu,
     bus::Bus,
     queue::Queue,
-    regs::{AF, CF, DF, IF, MD, OF, PF, Registers, SF, Seg, TF, ZF, gpr},
+    regs::{
+        AF, CF, DF, FLAGS_ONES, FLAGS_WRITABLE, IF, MD, OF, PF, Registers, SF, Seg, TF, ZF, gpr,
+    },
 };
 
 /// Vector of the non-maskable interrupt \[3].
@@ -124,6 +126,19 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// Chunk of the processor in a state file.
+    pub const CHUNK: [u8; 4] = *b"V30M";
+    pub const VERSION: u16 = 1;
+
+    /// Whether a processor of this chip can be in this state.
+    #[must_use]
+    pub const fn valid(&self, chip: Chip) -> bool {
+        self.chip as u8 == chip as u8
+            && self.regs.flags & !FLAGS_WRITABLE == FLAGS_ONES
+            && self.repeat_prefixes < 16
+            && self.queue.valid()
+    }
+
     #[must_use]
     pub const fn new(chip: Chip) -> Self {
         Self {
@@ -245,7 +260,11 @@ impl<B: Bus> Run<'_, B> {
             return Event::Halted;
         }
         let start = self.cpu.regs.ip;
-        let opcode = self.next_opcode(repeat);
+        let Some(opcode) = self.next_opcode(repeat) else {
+            // Only another round of the same bytes can follow.
+            self.defer = true;
+            return Event::Executed;
+        };
         if let Some(vector) = self.execute(opcode, start) {
             return Event::Interrupt(vector);
         }
@@ -257,8 +276,9 @@ impl<B: Bus> Run<'_, B> {
     }
 
     /// The opcode behind the prefixes, or the one of the repeated string
-    /// instruction that goes on.
-    fn next_opcode(&mut self, repeat: u16) -> u8 {
+    /// instruction that goes on. `None` when the whole segment is prefixes:
+    /// the chip never leaves such a stream, and `IP` is back at its start.
+    fn next_opcode(&mut self, repeat: u16) -> Option<u8> {
         let cs = self.cpu.regs.seg(Seg::Cs);
         if repeat != 0 {
             let end = self.cpu.regs.ip.wrapping_add(repeat);
@@ -272,24 +292,24 @@ impl<B: Bus> Run<'_, B> {
                 } else {
                     Rep::NotEqual
                 };
-                return self.cpu.repeat_opcode;
+                return Some(self.cpu.repeat_opcode);
             }
         }
         let ip = self.cpu.regs.ip;
         if !self.cpu.queue.holds(cs, ip) {
             self.cpu.queue.preload(self.bus, cs, ip);
         }
-        // A stream made only of prefixes never ends here, as on the chip.
-        loop {
+        for _ in 0..0x1_0000 {
             let byte = self.fetch8();
             match byte {
                 0x26 | 0x2e | 0x36 | 0x3e => self.seg = Some(Seg::from_bits(byte >> 3)),
                 0xf0 => {}
                 0xf2 => self.rep = Rep::NotEqual,
                 0xf3 => self.rep = Rep::Equal,
-                _ => return byte,
+                _ => return Some(byte),
             }
         }
+        None
     }
 
     /// Clocks in which the instruction leaves the bus to the prefetch queue.

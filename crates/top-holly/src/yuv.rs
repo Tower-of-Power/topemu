@@ -57,7 +57,7 @@ use top_state::Pod;
 
 use crate::core_regs::{CoreRegs, TA_YUV_TEX_BASE, TA_YUV_TEX_CNT, TA_YUV_TEX_CTRL, TaYuvTexCtrl};
 use crate::sb::{Interrupts, normal};
-use crate::vram::{self, Path};
+use crate::vram::{self, Path, TextureMemory};
 
 /// Bytes of one input unit.
 pub const UNIT_BYTES: usize = 32;
@@ -112,11 +112,11 @@ impl YuvConverter {
     /// # Panics
     ///
     /// When `memory` is shorter than [`vram::SIZE`].
-    pub fn feed(
+    pub fn feed<M: TextureMemory + ?Sized>(
         &mut self,
         unit: &[u8; UNIT_BYTES],
         regs: &mut CoreRegs,
-        memory: &mut [u8],
+        memory: &mut M,
         irq: &mut Interrupts,
     ) {
         let ctrl = TaYuvTexCtrl(regs.read(TA_YUV_TEX_CTRL));
@@ -158,13 +158,13 @@ impl YuvConverter {
 
     /// Stores 8 lines. `luma` is where their Y data starts in the buffer.
     /// `chroma_line` is the first U and V line when each serves two lines.
-    fn store_half(
+    fn store_half<M: TextureMemory + ?Sized>(
         &self,
         ctrl: TaYuvTexCtrl,
         luma: usize,
         chroma_line: Option<usize>,
         regs: &CoreRegs,
-        memory: &mut [u8],
+        memory: &mut M,
     ) {
         let base = regs.read(TA_YUV_TEX_BASE) & BASE_MASK;
         let number = position(ctrl, regs.read(TA_YUV_TEX_CNT));

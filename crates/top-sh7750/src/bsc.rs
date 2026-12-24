@@ -112,11 +112,11 @@ pod_struct!(Bsc {
     5 => mcr: u32,
     6 => pcr: u32,
     7 => rtcsr: u32,
-    8 => rtcnt: u32,
-    9 => rtcor: u32,
-    10 => rfcr: u32,
+    8 => rtcnt: u32 => 0..0x100,
+    9 => rtcor: u32 => 0..0x100,
+    10 => rfcr: u32 => 0..0x400,
     11 => sdmr: [u32; 2],
-    12 => phase: u32,
+    12 => phase: u32 => 0..PRESCALER_WRAP,
 });
 
 impl Bsc {

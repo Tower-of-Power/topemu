@@ -216,6 +216,7 @@ fn every_option_is_live_and_a_wrong_value_changes_nothing() {
     );
     for row in schema {
         assert!(!row.takes_effect_on_load);
+        assert!(session.redraws_held_picture(&row.key));
         assert_eq!(session.value(&row.key), Some(row.default.as_str()));
         for value in &row.values {
             set(&mut session, &row.key, &value.key).unwrap();
@@ -226,6 +227,7 @@ fn every_option_is_live_and_a_wrong_value_changes_nothing() {
         assert_eq!(refused, Err(EventError::Unsupported));
         assert_eq!(session.value(&row.key), Some(held.as_str()));
     }
+    assert!(!session.redraws_held_picture("nes.3d"));
     let foreign = set(&mut session, "nes.3d", "left");
     assert_eq!(foreign, Err(EventError::Unsupported));
     assert!(session.retained_picture().is_none());

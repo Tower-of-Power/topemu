@@ -10,6 +10,7 @@ mod channelf;
 mod grid;
 mod mars;
 mod odyssey2;
+pub(crate) mod rgb888;
 pub(crate) mod stereo;
 mod stic;
 mod ti;

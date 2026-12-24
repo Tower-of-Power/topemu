@@ -121,7 +121,7 @@ pub(crate) enum Moving {
 pod_enum!(Moving: u8 { Still = 0, Loading = 1, ToPause = 2, ToPlay = 3, Opening = 4 });
 
 /// The mechanism and what it plays.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Mechanism {
     pub status: DriveStatus,
     pub format: DiscFormat,
@@ -141,6 +141,33 @@ pub(crate) struct Mechanism {
     pub backwards: bool,
     /// The audio status byte of the subcode replies.
     pub audio: u8,
+}
+
+impl Mechanism {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            status: DriveStatus::NoDisc,
+            format: DiscFormat::CdDa,
+            moving: Moving::Still,
+            spinning: false,
+            head: 0,
+            target: 0,
+            start: 0,
+            end: 0,
+            repeat: 0,
+            playable: false,
+            speed: 0,
+            backwards: false,
+            audio: 0,
+        }
+    }
+}
+
+impl Default for Mechanism {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 pod_struct!(Mechanism {
