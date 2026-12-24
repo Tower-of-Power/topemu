@@ -13,10 +13,7 @@
 //!    machine owns them, gives them to a [`Slot`], and hands them out as the
 //!    medium of the cartridge.
 
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "the constants fit"
-)]
+#![allow(clippy::cast_possible_truncation, reason = "the constants fit")]
 
 use top_joybus::{Answer, EEPROM_4K_BYTES, EEPROM_16K_BYTES, Eeprom, Reply, Request};
 use top_state::pod_struct;
