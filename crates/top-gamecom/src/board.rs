@@ -7,8 +7,9 @@ use alloc::{boxed::Box, vec};
 use top_sm85::{Access, Bus, Layout, Sm85, Standby, Step};
 use top_sm8521::{
     dma::{DmaBus, Space},
-    file::{FILE_LEN, MAX_ADVANCE, PORT_DATA, RegisterFile},
+    file::{FILE_LEN, MAX_ADVANCE, MAX_TICKS, PORT_DATA, RegisterFile},
     interrupt::Source,
+    watchdog::Expiry,
 };
 
 use crate::{
@@ -28,8 +29,6 @@ const OPEN: u8 = 0;
 /// System-clock cycles charged for a byte that is no instruction, as the
 /// reference does \[11].
 const TRAP_CYCLES: u32 = 2;
-/// LCH bit 5: a video RAM line is 50 bytes instead of 40.
-const WIDE_LINE: u8 = 0x20;
 
 fn zeroed<const N: usize>() -> Box<[u8; N]> {
     let Ok(array) = vec![0; N].into_boxed_slice().try_into() else {
@@ -58,7 +57,7 @@ impl Memory {
     /// holds one.
     #[must_use]
     pub fn selected_cartridge(&self) -> Option<&Cartridge> {
-        let slot = match self.registers.cells[PORT_DATA + 3] >> 6 {
+        let slot = match self.registers.port_level(3) >> 6 {
             1 => 0,
             2 => 1,
             _ => return None,
@@ -78,21 +77,21 @@ impl Memory {
         }
     }
 
-    /// The registers as the core reads them: the ten sense lines replace
-    /// P0 and the two low bits of P1.
-    fn register(&self, address: u16) -> u8 {
-        let latch = self.registers.read(address);
+    /// The registers as the core reads them: the ten sense lines drive
+    /// the pins of P0 and the two low pins of P1. A select line that is
+    /// not an output selects nothing.
+    fn register(&mut self, address: u16) -> u8 {
         let index = usize::from(address);
         if index != PORT_DATA && index != PORT_DATA + 1 {
-            return latch;
+            return self.registers.read(address);
         }
-        let cells = &self.registers.cells;
-        let select = u16::from_be_bytes([cells[PORT_DATA + 2], cells[PORT_DATA + 1]]);
+        let [low_select, high_select] = [1, 2].map(|port| self.registers.port_level(port));
+        let select = u16::from_be_bytes([high_select, low_select]);
         let [high, low] = sense(select, self.inputs).to_be_bytes();
         if index == PORT_DATA {
-            low
+            self.registers.read_port(0, low)
         } else {
-            (latch & !3) | high
+            self.registers.read_port(1, 0xfc | high)
         }
     }
 }
@@ -107,12 +106,13 @@ impl Bus for Memory {
             Region::Internal if index < INTERNAL_RAM_LEN => self.ram[index],
             // The core cannot read video RAM; one title depends on it [11].
             Region::Internal | Region::VideoRam => OPEN,
-            Region::InternalRom => self.internal_rom[index % INTERNAL_ROM_LEN],
-            Region::Window(_) => self
+            Region::InternalRom | Region::Window(_) => self
                 .registers
                 .mmu
                 .external_address(address)
-                .map_or(OPEN, |external| self.external(external)),
+                .map_or(self.internal_rom[index % INTERNAL_ROM_LEN], |external| {
+                    self.external(external)
+                }),
             Region::Extended => self.extended[index % EXTENDED_RAM_LEN],
         }
     }
@@ -228,18 +228,34 @@ impl Board {
     }
 
     /// Accept a request, then run one instruction, one block copy, or a
-    /// stretch of standby, and return the time in ticks.
+    /// stretch of standby, and return the time it took.
     ///
-    /// `budget` bounds a stretch of standby, in ticks. A request ends it
-    /// early, so waiting costs one call for each request. A stretch is at
-    /// least one system-clock cycle long.
+    /// Time is in main-oscillator periods. `budget` bounds a stretch of
+    /// standby or of warm-up. A request ends it early, so waiting costs one
+    /// call for each request. A stretch of HALT is at least one system-clock
+    /// cycle long.
     ///
     /// # Errors
     /// Stops on an instruction that is not established.
     pub fn step(&mut self, budget: u32) -> Result<u32, Unsupported> {
+        match self.memory.registers.watchdog.take_expiry() {
+            Some(Expiry::Reset) => self.reset(),
+            Some(Expiry::Interrupt) => {
+                self.leave_standby();
+                self.cpu
+                    .interrupt(&mut self.memory, Source::Watchdog.vector());
+            }
+            None => {}
+        }
+        if self.memory.registers.interrupts.pending() {
+            self.leave_standby();
+        }
         let memory = &mut self.memory;
-        if self.cpu.standby() != Standby::Running && memory.registers.interrupts.pending() {
-            self.cpu.wake();
+        if memory.registers.clock.warm_up != 0 {
+            let ticks = budget.clamp(1, memory.registers.clock.warm_up);
+            memory.registers.clock.warm_up -= ticks;
+            memory.registers.run(ticks, true);
+            return Ok(ticks);
         }
         let registers = self.cpu.registers();
         if let Some(source) = memory
@@ -251,7 +267,14 @@ impl Board {
             self.cpu.interrupt(memory, source.vector());
         }
         match self.cpu.step(memory) {
-            Step::Done { cycles, .. } => Ok(memory.registers.advance(u32::from(cycles))),
+            Step::Done { cycles, .. } => {
+                let ticks = memory.registers.advance(u32::from(cycles));
+                if self.cpu.standby() == Standby::Stopped && memory.registers.clock.stop() {
+                    // STOP changed the clock instead of stopping.
+                    self.cpu.wake();
+                }
+                Ok(ticks)
+            }
             Step::Illegal { .. } => {
                 self.cpu
                     .interrupt(memory, Source::IllegalInstruction.vector());
@@ -262,23 +285,37 @@ impl Board {
                 opcode,
             }),
             Step::Standby(Standby::Stopped) => {
-                // Only the sub oscillator runs.
-                let ticks = budget.clamp(1, MAX_ADVANCE);
-                memory.registers.advance_sub(ticks);
+                let limit = budget.clamp(1, MAX_TICKS);
+                let ticks = memory
+                    .registers
+                    .until_request(false)
+                    .map_or(limit, |request| request.min(limit));
+                memory.registers.run(ticks, false);
                 Ok(ticks)
             }
             Step::Standby(_) => {
                 if memory.copy_block() {
                     return Ok(0);
                 }
-                let limit = (budget / memory.registers.clock.ticks()).clamp(1, MAX_ADVANCE);
+                let clock = memory.registers.clock;
+                let limit = (budget / clock.ticks()).clamp(1, MAX_ADVANCE);
                 let cycles = memory
                     .registers
-                    .until_request()
-                    .map_or(limit, |request| request.min(limit));
+                    .until_request(clock.main_runs())
+                    .map_or(limit, |request| request.div_ceil(clock.ticks()).min(limit));
                 Ok(memory.registers.advance(cycles))
             }
         }
+    }
+
+    /// Resume the core. After STOP the main oscillator warms up first.
+    fn leave_standby(&mut self) {
+        match self.cpu.standby() {
+            Standby::Running => return,
+            Standby::Stopped => self.memory.registers.clock.begin_warm_up(),
+            Standby::Halted => {}
+        }
+        self.cpu.wake();
     }
 }
 
@@ -286,11 +323,7 @@ impl Memory {
     /// Run a block copy that was started, and request its interrupt.
     fn copy_block(&mut self) -> bool {
         let mut dma = self.registers.dma;
-        let line = if self.registers.lcd.horizontal & WIDE_LINE == 0 {
-            40
-        } else {
-            50
-        };
+        let line = self.registers.lcd.line_len();
         let ran = dma.run(self, line).is_some();
         if ran {
             self.registers.dma = dma;
