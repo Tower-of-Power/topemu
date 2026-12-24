@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — Recordings of known waveforms, and the PCM tests of the public discs. See also U-0022.
 
-**Current implementation choice** — It behaves as an RF5C68 with a 10-bit output.
+**Current implementation choice** — It behaves as an RF5C68 with a 10-bit output. `crates/top-audio/src/rf5c68.rs` lists the behaviour. It differs from our RF5C164 model in the step after a loop marker, the channel addresses while the chip is stopped, the rounding of negative products, the limiter, and the width of the output.

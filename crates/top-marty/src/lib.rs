@@ -30,6 +30,7 @@
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | command interface of the CD controller |
 //! | [`fm`] | FM chip: clock, ports, output samples |
+//! | [`pcm`] | PCM chip: clock, registers, wave memory, output samples |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, digests |
 //!
@@ -263,11 +264,20 @@
 //!     writes of the processor are further apart. The busy flag shows
 //!     0.75 to 1.5 µs after the write and lasts 32 slots, so a read right after
 //!     a write can miss it, U-4739.
+//! 46. **PCM ports.** Registers 0 to 8 of the chip are at `04F0h`-`04F8h` and
+//!     cannot be read. `consensus` \[3]\[4]. The chip runs at 8 MHz, so a
+//!     sample lasts 384 clocks, 48 µs. `single-source (FMT)`. The behaviour of
+//!     the chip is in `top_audio::rf5c68`.
+//! 47. **Wave memory.** The window shows 4 KiB of the 64 KiB; the bank is in
+//!     the chip. It reads as `FFh` while the chip runs, and a write always
+//!     works: `single-source (Geartowns)`. The memory holds `FFh` at power-on
+//!     and keeps its content in a reset, `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!
 //! - U-4704: 24 and 31 kHz modes in the television field.
 //! - U-4705: exact dot clocks.
+//! - U-4706: the PCM chip marked RU6101MF.
 //! - U-4710: high byte of a DMA address.
 //! - U-4708: seek, spin-up and rotation of the CD drive.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
@@ -295,10 +305,12 @@
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
 //!    `system/io.cpp`, `system/pit.cpp`, `system/pic.cpp`,
 //!    `system/upd71071.cpp`, `cdrom/cdrom.cpp`, `video/video.cpp`,
-//!    `audio/ym3438.cpp`, the wave window of `audio.cpp`.
+//!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, the wave window of
+//!    `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
-//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`.
+//!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
+//!    `rtl/chips/rf5c68/rf5c68.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
@@ -325,6 +337,7 @@ pub mod fm;
 pub mod interrupt;
 pub mod map;
 pub mod memory;
+pub mod pcm;
 pub mod port;
 pub mod system;
 pub mod timers;
