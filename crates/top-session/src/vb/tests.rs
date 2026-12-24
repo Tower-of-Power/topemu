@@ -16,7 +16,7 @@ const RETAIN: RunControl = RunControl {
     phase: ExecutionPhase::Retained,
 };
 
-/// Display on. A column of the left frame buffer gets pixel value 3 in its
+/// Display on, with frame buffer pair 0 shown first (U-4129). A column of the left frame buffer gets pixel value 3 in its
 /// first eight dots and the same column of the right one value 1. Then the
 /// program starts a pad read and copies the last one to the battery RAM, over
 /// and over.

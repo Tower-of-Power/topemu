@@ -150,10 +150,10 @@ impl Pak {
     ///
     /// Rejects a file that is not exactly as long as the RAM.
     pub fn load_ram(&mut self, saved: &[u8]) -> Result<(), PakError> {
-        match &mut self.ram {
-            Some(ram) if ram.len() == saved.len() && ram.write(0, saved) => Ok(()),
-            _ => Err(PakError::SaveSize(saved.len())),
-        }
+        let fits = |ram: &&mut MemBlock| ram.len() == saved.len();
+        let ram = self.ram.as_mut().filter(fits);
+        let stored = ram.is_some_and(|ram| ram.write(0, saved));
+        stored.then_some(()).ok_or(PakError::SaveSize(saved.len()))
     }
 
     /// The same pak in a console that was just switched on. The battery
