@@ -10,6 +10,7 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, ResourceTable, Rewind, RunFault,
     RunOutcome, System, TableKind,
 };
+use top_disc::{LidAction, LidError};
 use top_maple::ControllerCondition;
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
@@ -50,8 +51,8 @@ impl From<StateError> for HostError {
 }
 
 impl Dc {
-    /// Switches a console on at tick zero, without a disc and with nothing in
-    /// its ports.
+    /// Switches a console on at tick zero, with the first disc in the drive and
+    /// nothing in its ports.
     ///
     /// # Errors
     /// Refuses a ROM of the wrong size, or a state layout the kernel cannot
@@ -61,7 +62,7 @@ impl Dc {
     }
 
     /// Switches the console off and on. The new one starts at tick zero with
-    /// the same controllers, flash ROM and date.
+    /// the same controllers, discs, flash ROM and date.
     ///
     /// # Errors
     /// Returns the error of a state layout the kernel cannot represent.
@@ -85,7 +86,8 @@ impl Dc {
 }
 
 /// Runs the machine to the exclusive target of the pass, or to an instruction
-/// that is not there (crate note 15).
+/// that is not there, or to where the host cannot read the disc (crate notes 15
+/// and 17).
 fn execute<X: Exec>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
@@ -101,6 +103,7 @@ fn execute<X: Exec>(
             machine.now(),
             RunFault::UnknownHardware("SH-4 instruction that is not implemented"),
         )),
+        Err(Halt::Media(fault)) => Err((machine.before_event(), RunFault::Media(fault))),
         Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
     }
 }
@@ -170,6 +173,13 @@ pub trait DcExt {
         path: DevicePath,
         input: Option<ControllerCondition>,
     ) -> Result<(), HostError>;
+
+    /// Does one thing to the lid or the disc under it (crate note 16).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine. The inner error is the refusal of the
+    /// lid, which leaves the machine as it is.
+    fn dc_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError>;
 
     /// Runs to the first core clock at or after the exclusive target and gives
     /// picture and sound to `output` (crate notes 12 to 15). After a fault the
@@ -242,6 +252,11 @@ impl DcExt for System<Dc> {
             machine.set_controller(path.port as usize, input);
             Ok(())
         })
+    }
+
+    fn dc_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.move_lid(action)))
     }
 
     fn run_dc_with_output<X: Exec>(
@@ -336,7 +351,7 @@ impl DcExt for System<Dc> {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error> {
-        let params = *self.machine().params();
+        let params = self.machine().params().clone();
         params.with_file_identity(|id| {
             self.access(&owner::KEY).replace_state(|state| {
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
