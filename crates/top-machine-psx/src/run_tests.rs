@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: runs, saved states and host access.
 
-use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use core::{
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_core::{Play, RunOutcome, System};
+use top_disc::{CdMedia, DiscSet, Frame, FrameSource, LidAction, MediaFault, SectorKind};
 use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, pad::button};
 use top_state::{Slot, StateHash, file::Directory};
 use top_time::Time;
 
 use crate::{
-    Machine, Psx, PsxExt, Tray,
-    tests::{Program, card_of},
+    Machine, Psx, PsxExt,
+    run::owner,
+    tests::{Program, card_of, data_disc},
 };
 
 const PROFILE: ConsoleProfile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe);
@@ -89,13 +94,14 @@ fn busy() -> Program {
 }
 
 fn plain() -> Machine {
-    let mut machine = Machine::new(PROFILE, busy().image()).unwrap();
+    let mut machine = Machine::new(PROFILE, busy().image(), DiscSet::default()).unwrap();
     machine.set_pad(0, Some(DigitalPad::new()));
     machine
 }
 
 fn power_on() -> System<Psx> {
-    let mut system = Psx::power_on(PROFILE, busy().image(), NonZeroU64::MIN).unwrap();
+    let mut system =
+        Psx::power_on(PROFILE, busy().image(), DiscSet::default(), NonZeroU64::MIN).unwrap();
     system.psx_set_pad(0, true).unwrap();
     system
 }
@@ -214,7 +220,8 @@ fn the_host_changes_the_machine_at_a_cut() {
     run_to(&mut system, 1_000);
     system.psx_set_buttons(0, button::CROSS).unwrap();
     system.psx_set_buttons(1, button::CROSS).unwrap();
-    system.psx_set_tray(Tray::Open).unwrap();
+    system.psx_move_lid(LidAction::Open).unwrap().unwrap();
+    assert!(system.psx_move_lid(LidAction::Insert(0)).unwrap().is_err());
     let pads = system.machine().board().front.pads();
     let mut pressed = DigitalPad::new();
     pressed.set_buttons(button::CROSS);
@@ -235,4 +242,120 @@ fn the_host_changes_the_machine_at_a_cut() {
 
     system.psx_set_pad(0, false).unwrap();
     assert_eq!(system.machine().board().front.pads(), [None; 2]);
+}
+
+/// A disc image that cannot always be read.
+struct Loose {
+    disc: CdMedia,
+    lost: Arc<AtomicBool>,
+}
+
+impl FrameSource for Loose {
+    fn identity(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+
+    fn media_digest(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        if self.lost.load(Ordering::Relaxed) {
+            return Err(MediaFault {
+                frame,
+                container: "test".into(),
+                path: "disc".into(),
+                code: 5,
+                reason: "gone".into(),
+            });
+        }
+        let sector = self.disc.sector(frame).expect("a frame of the disc");
+        out.raw = sector.raw;
+        out.subcode = sector.subcode;
+        out.kind = SectorKind::Mode1;
+        Ok(())
+    }
+}
+
+fn with_disc() -> (System<Psx>, Arc<AtomicBool>) {
+    let lost = Arc::new(AtomicBool::new(false));
+    let disc = data_disc();
+    let source = Loose {
+        disc: disc.clone(),
+        lost: Arc::clone(&lost),
+    };
+    let disc = CdMedia::new(disc.tracks().into(), disc.lead_out())
+        .unwrap()
+        .with_lead_in(disc.lead_in())
+        .with_frame_source(Arc::new(source))
+        .unwrap();
+    let discs = DiscSet::new(Box::new([disc])).unwrap();
+    let system = Psx::power_on(PROFILE, busy().image(), discs, NonZeroU64::MIN).unwrap();
+    (system, lost)
+}
+
+/// Crate note 18: the run stops at a cut with the error of the host, and what
+/// is saved there goes on wherever the disc can be read.
+#[test]
+fn a_frame_that_cannot_be_read_stops_the_run() {
+    const STOP: u32 = 2_000_000;
+    let tick = plain().board().timebase().system_clock();
+    let (mut system, lost) = with_disc();
+    // A stopped processor, so that the motor starts in few steps.
+    let mut clocks = 0;
+    while clocks < 34_000_000 {
+        let start = |machine: &mut Machine| {
+            machine.board.stopped = STOP;
+            Ok::<_, top_state::StateError>(())
+        };
+        system.access(&owner::KEY).admit(start).unwrap();
+        clocks += u64::from(STOP);
+        run_to(&mut system, clocks * tick);
+    }
+
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let end = Time::psx((clocks + 1_500_000) * tick);
+    run_to(&mut system, end.edge);
+    let expected = hash(&mut system);
+
+    system.load(&mut slot).unwrap();
+    lost.store(true, Ordering::Relaxed);
+    let mut recovery = system.slot();
+    let mut log = Log::default();
+    let outcome = system.run_psx_with_output(&mut Play, end, &mut recovery, &mut log);
+    let RunOutcome::MediaFault { cut, fault } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(fault.code, 5);
+    // The head rests at the start of the program.
+    assert!((141..=150).contains(&fault.frame), "{}", fault.frame);
+    assert!(cut.edge < end.edge);
+    assert_eq!(system.cut(), cut);
+    // The kernel's own loop stops at the same place.
+    let mut other = system.slot();
+    system.save(&mut other).unwrap();
+    let stopped = hash(&mut system);
+    system.load(&mut slot).unwrap();
+    assert_eq!(
+        system.run_until(&mut Play, end, &mut recovery),
+        RunOutcome::MediaFault { cut, fault }
+    );
+    assert_eq!(hash(&mut system), stopped);
+
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = system.psx_save_file(&mut file, &mut scratch).unwrap();
+    let (mut elsewhere, _) = with_disc();
+    let mut directory = Directory::new(entries);
+    elsewhere
+        .psx_load_file(&file[..length], &mut scratch, &mut directory)
+        .unwrap();
+    run_to(&mut elsewhere, end.edge);
+    assert_eq!(hash(&mut elsewhere), expected);
+
+    lost.store(false, Ordering::Relaxed);
+    run_to(&mut system, end.edge);
+    assert_eq!(hash(&mut system), expected);
 }

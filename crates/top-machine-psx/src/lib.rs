@@ -84,10 +84,24 @@
 //!     that was cut short does not count.
 //! 17. **Memory cards.** The machine holds the contents of each slot. A card
 //!     that goes in counts as just plugged in, even if it was there before.
+//! 18. **Reading the disc.** The host fetches a frame up to 65,536 clocks
+//!     before the head reads it, at the start of a part of a step. If that
+//!     fails, nothing of the part has happened: the run ends at this cut with
+//!     the kernel's typed media stop. The fetched frame and the failure are
+//!     the host's, not machine state. A state saved at this cut loads where
+//!     the disc can be read, and the next run there goes on as if the first
+//!     host had read it.
+//! 19. **Lid and discs.** The discs of a launch are an ordered set, and the
+//!     first is in the drive at power on. The host opens the lid, moves a disc
+//!     and closes it, each as an action of its own. The state holds the lid
+//!     and the position of the disc in the set.
+//!     A session makes these moves from the host events `DiscEjected` and
+//!     `DiscIndex`. `psx_set_card` is for building the machine, before its
+//!     first cut: no event for a card in play exists yet (ADR-0053 §3).
 //!
 //! # What is not written yet
 //!
-//! - A disc: the drive is empty, with its lid closed or open.
+//! - Compressed audio from the disc (crate `top-psx-cdc`, note 23).
 //! - Everything for the parallel port. A digital pad fits in either connector
 //!   and a memory card in either slot.
 //! - Card files. The host gives and takes the plain contents of a card.
@@ -135,10 +149,9 @@ mod tests;
 
 pub use beam::Beam;
 pub use board::Board;
-pub use machine::{BuildError, Horizon, Machine};
+pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{Parameters, Scalars};
-pub use top_psx_cdc::Tray;
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
