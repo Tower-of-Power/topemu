@@ -100,7 +100,7 @@ signature, size or cost is **UNVERIFIED** until its step lands.
 | Metal may flush subnormals, may round toward zero, and has no `double`. | Metal Shading Language 4.1 §2.1, §8.1, §8.2 \[4] | read |
 | Metal has 64-bit integers. Unsigned arithmetic wraps. Signed overflow is undefined, and a division by zero gives an unspecified value. | \[4] §2.1 and the section on operators | read |
 | A compute rasteriser for the Nintendo 64 can equal its software reference on several vendors' GPUs. | parallel-rdp README \[6], which also lists one driver whose small integers fail | read; not reproduced |
-| The two hosts really give equal bits for our code. | none | **UNVERIFIED** until step 1 |
+| The two hosts really give equal bits for our code. | the tests of `top-hostfloat`, run on x86-64 and arm64 in debug and release (#3964) | tested 2026-12-24 |
 
 ## 2. Numbers
 
