@@ -1701,8 +1701,8 @@ mod upload_tests {
         let [first, _] = std::mem::take(&mut screen.presenter.sheets);
         let preview = screen.step(Step::Preview(Some(3)));
         screen.presenter.sheets = [first, None];
-        assert!(screen.step(Step::Repeat) == preview);
+        assert!(screen.step(Step::Repeat) == preview, "over a preview");
         screen.presenter.sheets = [None, None];
-        assert!(screen.step(Step::Preview(None)) == plain);
+        assert!(screen.step(Step::Preview(None)) == plain, "without a sheet");
     }
 }

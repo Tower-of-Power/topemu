@@ -148,7 +148,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let Some(key) = self.overlay_key().map(str::to_owned) else {
                     return;
                 };
-                self.store_overlays(key, &overlays);
+                self.store_overlays(&key, &overlays);
                 if settled {
                     self.save_config();
                 }
@@ -156,21 +156,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn store_overlays(&mut self, key: String, overlays: &Overlays) {
+    fn store_overlays(&mut self, key: &str, overlays: &Overlays) {
         let games = &mut self.config.settings.game_options;
-        let options = games.entry(key.clone()).or_default();
+        let options = games.entry(key.to_owned()).or_default();
         overlays.write(options);
         if options.is_empty() {
-            games.remove(&key);
+            games.remove(key);
         }
     }
 
-    pub(super) fn choose_overlay(&mut self, key: String, slot: u8, path: &Path) {
+    pub(super) fn choose_overlay(&mut self, key: &str, slot: u8, path: &Path) {
         // Settings are text: keep the old file when the name is not.
         let Some(file) = path.to_str() else {
             return self.report(t!("screen-overlay-name"));
         };
-        let mut overlays = self.overlays_of(&key);
+        let mut overlays = self.overlays_of(key);
         overlays.choose(slot, file.into());
         self.store_overlays(key, &overlays);
         // The same name can be a new picture.
@@ -204,7 +204,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if let Some(Choice { key, slot, .. }) = self.screen_overlay.choice.take() {
             match answer {
-                Ok(Some(path)) => self.choose_overlay(key, slot, &path),
+                Ok(Some(path)) => self.choose_overlay(&key, slot, &path),
                 Ok(None) => {}
                 Err(error) => self.report(error),
             }

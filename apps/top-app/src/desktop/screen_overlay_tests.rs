@@ -23,9 +23,9 @@ fn a_screen_overlay_belongs_to_one_game() {
         app.presenter.sheets.each_ref().map(Option::is_some)
     };
     assert_eq!(shown(&mut app), [false, false]);
-    app.choose_overlay(keys[1].clone(), 2, &file);
+    app.choose_overlay(&keys[1], 2, &file);
     assert_eq!(shown(&mut app), [false, true]);
-    app.choose_overlay(keys[0].clone(), 0, &file);
+    app.choose_overlay(&keys[0], 0, &file);
     assert_eq!(shown(&mut app), [true, true]);
 
     // The window edits the side that is played.
@@ -50,7 +50,7 @@ fn a_screen_overlay_belongs_to_one_game() {
 
     // A file that cannot be read shows nothing and stops nothing.
     let broken = write(&scratch.0, "broken.png", b"not a picture");
-    app.choose_overlay(keys[0].clone(), 0, &broken);
+    app.choose_overlay(&keys[0], 0, &broken);
     assert_eq!(shown(&mut app), [false, true]);
     pass(&mut app, Vec::new());
 
