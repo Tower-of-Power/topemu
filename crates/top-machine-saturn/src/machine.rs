@@ -35,7 +35,7 @@ use alloc::boxed::Box;
 
 use alloc::vec::Vec;
 
-use top_bus::{CycleKind, Size, Stop};
+use top_bus::{CycleKind, Master, Size, Stop};
 use top_saturn::bus::{Access, Width};
 use top_saturn::map::{ADDRESS_MASK, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
@@ -232,6 +232,8 @@ pub(crate) struct MachineScalars {
     pub scsp: top_scsp::ScspState,
     #[id(8)]
     pub cd: top_cdblock::CdBlockState,
+    #[id(9)]
+    pub sound_cpu: top_m68000::Scalars,
 }
 
 struct Bytes(Vec<u8>);
@@ -673,7 +675,9 @@ impl Machine {
             vdp2: *hw.vdp2.state(),
             scsp: *hw.scsp.state(),
             cd: *hw.cd.state(),
+            sound_cpu: crate::sound::seed(),
         });
+        hw.sound_cpu.save_scalars(&mut out.sound_cpu);
         // The processors save through their own visitor, which adds the class
         // of the continuation.
         for (cpu, image) in self.processors.iter().zip(&mut out.processors) {
@@ -723,6 +727,7 @@ impl Machine {
         hw.vdp2.load_scalars(&scalars.vdp2);
         hw.scsp.load_scalars(&scalars.scsp);
         hw.cd.load_scalars(&scalars.cd);
+        hw.sound_cpu.load_scalars(&scalars.sound_cpu);
         hw.board = scalars.board;
         self.devices.restored();
         Ok(())
@@ -752,6 +757,12 @@ impl Machine {
         top_vdp2::Vdp2::validate(&saved.vdp2, hw.vdp2.config())?;
         top_scsp::Scsp::validate(&saved.scsp, hw.scsp.config())?;
         top_cdblock::CdBlock::validate(&saved.cd, hw.cd.config())?;
+        let sound = &saved.sound_cpu;
+        top_m68000::M68000::validate(sound, hw.sound_cpu.config())?;
+        // Its bus answers at once or not at all.
+        if sound.active_grant().is_some() {
+            return Err(StateError::InvalidScalar);
+        }
         if self.board_fits(saved) {
             Ok(())
         } else {
@@ -789,8 +800,12 @@ impl Machine {
             && ahead(board.word_at)
             && board.dma_at.is_none_or(live)
             && board.blank_from.is_none_or(|at| at <= board.now);
+        let mut sound = crate::sound::processor(time);
+        sound.load_scalars(&saved.sound_cpu);
+        let tick = board.clock.origin().time_of(board.now).edge;
         lines
             && processors
+            && board.sound.fits(time, sound.now(), tick)
             && running
             && units
             && [board.now, board.bus_free, board.scu_free]

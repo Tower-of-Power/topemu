@@ -24,7 +24,7 @@ use crate::{Op, decode, opcode, rd, rs, rt};
 pub const EXCEPTION_CLOCKS: u32 = 2;
 
 /// What the last instruction left behind.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interlock {
     /// General register that was loaded, as a bit mask.
     general: u32,
@@ -32,6 +32,23 @@ pub struct Interlock {
     float: u32,
     /// The data cache was written.
     pub(crate) stored: bool,
+}
+
+impl Default for Interlock {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Interlock {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            general: 0,
+            float: 0,
+            stored: false,
+        }
+    }
 }
 
 pod_struct!(Interlock { 1 => general: u32, 2 => float: u32, 3 => stored: bool });

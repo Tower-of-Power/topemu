@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use top_disc::CdMedia;
 use top_scsi::{cd::Track, position::LEAD_IN_FRAMES, sense::Sense};
 
-use crate::{BUFFER_BYTES, CLOCK_HZ, Cdb, PAGE_BYTES, PAGES, SECTOR_CLOCKS, State, command};
+use crate::{Audio, BUFFER_BYTES, CLOCK_HZ, Cdb, PAGE_BYTES, PAGES, SECTOR_CLOCKS, State, command};
 
 /// A drive model.
 pub struct Profile {
@@ -155,6 +155,7 @@ impl Unit<'_> {
         if self.state.locked {
             return Err(command::LOCKED);
         }
+        self.state.end_audio(Audio::Stopped);
         self.state.eject = true;
         self.state.spinning = false;
         Ok(())

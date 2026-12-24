@@ -115,6 +115,19 @@
 //!     part, and banks 2 to 7 are the whole dump. (Reference \[4],
 //!     corroborated \[2]; the power-on value of the latch is 0 there,
 //!     and no title can see it. U-4194.)
+//! 11. **The Voice** sits in the cartridge slot and has a slot of its own.
+//!     An external write to `$80–$FF` with port 1 b4 and b6 low reaches it.
+//!     Data b5 low holds its SP0256B in reset; high, address bits 0–6
+//!     start a phrase, unless the write is the one that ends the reset. T0
+//!     is low while the chip can take a phrase. (Single-source \[1],
+//!     details from the reference \[4].) The speech ROMs share one serial
+//!     address space: the 2 KiB inside the chip at `$1000`, the module's
+//!     16 KiB at `$4000` and those of a cartridge at `$8000`; the rest
+//!     reads zero. The phrases of the inner ROM choose the others by their
+//!     own jumps, so the bank writes of \[1] need no logic here. The
+//!     cartridge behind the module gets the program bus and port 1 b0 and
+//!     b1, but no external reads or writes: boards that need those do not
+//!     work there. The crystal is 3.12 MHz. (Reference \[4], U-4196.)
 //!
 //! ## Known unknowns
 //!
@@ -123,6 +136,7 @@
 //! - U-4192 — reads that nobody or two devices answer.
 //! - U-4193 — which joystick is player 1; several keys at once.
 //! - U-4194 — dump layouts of cartridges and the boards with a latch.
+//! - U-4196 — The Voice: crystal, serial ROM part and level.
 //!
 //! ## References
 //!
@@ -141,6 +155,7 @@
 //!    and external accesses), machine configurations and firmware
 //!    identities after `:700`; `src/devices/bus/odyssey2/rom.cpp`,
 //!    `ktaa.cpp`, `4in1.cpp` and `rally.cpp` (cartridge boards);
+//!    `voice.cpp` (The Voice);
 //!    `hash/videopac.xml` (dump lengths per board). Read for behaviour; no
 //!    code was taken.
 #![no_std]
@@ -150,6 +165,7 @@ pub mod cartridge;
 pub mod controls;
 pub mod ports;
 pub mod profile;
+pub mod voice;
 
 #[cfg(test)]
 mod tests;
