@@ -9,8 +9,9 @@
 //! path puts them one after the other. (official \[1] §2.4, confidence high)
 //!
 //! The owner keeps the memory, as one block of [`SIZE`] bytes in the order of
-//! the 64-bit path. Textures and display lists use that path, so they are
-//! contiguous in the block. The functions here take the block as a slice.
+//! the 64-bit path. Textures use that path, so they are contiguous in the
+//! block. Frame buffers and display lists use the 32-bit path. The functions
+//! here take the block as a slice.
 //!
 //! ## Register map
 //!

@@ -2634,6 +2634,15 @@ fn atari_2600_bar_buttons_send_console_commands() {
             "{name}"
         );
     }
+    // Power is a reset, which waits until locked games are where they were.
+    let mut waiting = model;
+    for rejoining in [false, true] {
+        waiting.status.rejoining = rejoining;
+        let click = state.click(Role::Button, "Power");
+        let pressed = gallery.frame(waiting, [click], |_, _| {});
+        let sent = pressed.output.commands.contains(&ShellCommand::Reset);
+        assert_eq!(sent, !rejoining);
+    }
     // A switch already in that position sends nothing.
     let click = state.click(Role::Button, "TV type Color");
     let same = gallery.frame(model, [click], |_, _| {});

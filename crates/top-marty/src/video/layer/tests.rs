@@ -68,6 +68,9 @@ fn the_views_reach_every_byte_once_and_wrap() {
     let mut seen = vec![false; VRAM_SIZE];
     for address in 0..VRAM_SIZE as u32 {
         let place = View::Whole.locate(address);
+        // Eight bytes of the view are four of each page.
+        let [group, byte] = [address / 8, address % 8].map(|part| part as usize);
+        assert_eq!(place, byte / 4 * PAGE + group * 4 + byte % 4);
         assert!(!core::mem::replace(&mut seen[place], true));
         assert_eq!(View::Whole.locate(address + VRAM_SIZE as u32), place);
     }
@@ -78,17 +81,23 @@ fn the_views_reach_every_byte_once_and_wrap() {
         assert_eq!(view.locate(PAGE_SIZE - 1), base + PAGE - 1);
         assert_eq!(view.locate(PAGE_SIZE), base);
     }
-    let vram = memory(&[(0, &[7]), (PAGE - 1, &[9]), (PAGE, &[5])]);
-    let row = read(&vram, View::Page(0), Format::Eight, PAGE_SIZE - 1, 0);
-    assert_eq!(row, [9, 7]);
-    // No start and no pixel number is out of range.
-    read::<3>(
+    let vram = memory(&[(0, &[1, 2]), (PAGE - 2, &[3, 4]), (PAGE, &[5, 6])]);
+    let row = read(&vram, View::Page(0), Format::Sixteen, PAGE_SIZE - 2, 0);
+    assert_eq!(row, [0x0403, 0x0201]);
+    // Addresses and pixel numbers wrap: this is six bytes before the start.
+    let vram = memory(&[
+        (0, &[1, 2]),
+        (VRAM_SIZE - 4, &[5, 6, 7, 8]),
+        (PAGE - 2, &[3, 4]),
+    ]);
+    let row = read(
         &vram,
         View::Whole,
         Format::Sixteen,
         u32::MAX - 1,
         u32::MAX - 1,
     );
+    assert_eq!(row, [0x0403, 0x0605, 0x0807, 0x0201]);
 }
 
 #[test]

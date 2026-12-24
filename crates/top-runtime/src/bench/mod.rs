@@ -12,7 +12,9 @@
 //! 2. Every machine is started by the usual `Runtime::spawn…` call with
 //!    [`BenchRuntime::place`] in [`RuntimeOptions::bench`](crate::RuntimeOptions).
 //!    Seats are numbered in that order.
-//! 3. [`BenchRuntime::power_on`] puts them on one timeline, paused.
+//! 3. [`BenchRuntime::power_on`] puts them on one timeline, paused. Machines
+//!    that go on from states they had elsewhere take
+//!    [`BenchRuntime::power_on_rejoining`] instead.
 //!
 //! The [`Runtime`](crate::Runtime) of a seat stays the handle of that machine:
 //! its pictures, events, status, saves and debugger. Drain the events of every
@@ -100,6 +102,16 @@ impl Default for BenchOptions {
     }
 }
 
+/// Seats that take up a state right after power-on. See
+/// [`BenchRuntime::power_on_rejoining`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Rejoin {
+    /// Each of them is sent one [`Command::Load`](crate::Command::Load).
+    pub seats: Vec<SeatIndex>,
+    /// Run once every load has succeeded.
+    pub resume: bool,
+}
+
 #[derive(Debug)]
 pub enum BenchCommand {
     Pause,
@@ -154,6 +166,9 @@ pub enum BenchCommandError {
     /// The bench has not been powered on.
     PoweredOff,
     MustBePaused,
+    /// The machines still wait for the states they are to take up. Nothing was
+    /// done. See [`BenchRuntime::power_on_rejoining`].
+    Rejoining,
     /// There is no earlier cut, or a machine on the bench cannot rewind.
     NoHistory,
     /// The last turn of this seat failed.
@@ -195,10 +210,14 @@ pub struct SeatState {
     pub at: Duration,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent flags of the published state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BenchState {
     pub powered: bool,
     pub paused: bool,
+    /// Some seat still waits for its state ([`Rejoin`]). The bench is paused
+    /// and refuses what would act on its machines.
+    pub rejoining: bool,
     pub status: BenchStatus,
     /// Turns completed since power-on: the coordinate of the timeline.
     pub turns: u64,
@@ -226,6 +245,7 @@ impl Default for BenchState {
         Self {
             powered: false,
             paused: true,
+            rejoining: false,
             status: BenchStatus::Ready,
             turns: 0,
             seats: Vec::new(),
@@ -258,6 +278,7 @@ enum BenchMessage {
     PowerOn {
         phases: Vec<u64>,
         router: InputRouter,
+        rejoin: Rejoin,
         reply: mpsc::Sender<io::Result<()>>,
     },
     Command(u64, BenchCommand),
@@ -381,10 +402,38 @@ impl BenchRuntime {
     /// Refuses a bench without seats, one with a closed seat, a second power-on
     /// and a router that does not fit. A refused bench cannot be used again.
     pub fn power_on(&self, phases: Vec<u64>, router: InputRouter) -> io::Result<()> {
+        self.power_on_rejoining(phases, router, Rejoin::default())
+    }
+
+    /// Like [`Self::power_on`], for machines that go on from states they had
+    /// elsewhere. The caller then sends each seat of `rejoin` its
+    /// [`Command::Load`](crate::Command::Load) as the first command of its
+    /// handle.
+    ///
+    /// Until every one of these loads is answered, the bench is
+    /// [`rejoining`](BenchState::rejoining). It answers
+    /// [`BenchCommandError::Rejoining`] to every command that moves, saves,
+    /// loads, resets, holds, releases or routes to a machine. The handles of
+    /// the seats refuse to run, input events, debugger edits and any other
+    /// load. There is no rewind history yet.
+    ///
+    /// A pause is taken and cancels [`Rejoin::resume`], and so does a load that
+    /// fails. A seat that closes is no longer waited for. The answer to the
+    /// last load comes before the bench goes on.
+    ///
+    /// # Errors
+    /// Those of [`Self::power_on`], and a seat that is not on the bench.
+    pub fn power_on_rejoining(
+        &self,
+        phases: Vec<u64>,
+        router: InputRouter,
+        rejoin: Rejoin,
+    ) -> io::Result<()> {
         let (reply, ready) = mpsc::channel();
         self.message(BenchMessage::PowerOn {
             phases,
             router,
+            rejoin,
             reply,
         })?;
         ready.recv().map_err(|_| gone())?

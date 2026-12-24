@@ -98,6 +98,9 @@ pub enum Controllers {
 #[allow(clippy::struct_excessive_bools)] // Independent readings of the shared timeline.
 pub struct LockedTime {
     pub paused: bool,
+    /// Both games are still on their way to where they were when time was
+    /// locked. Nothing may move, save or load them yet.
+    pub rejoining: bool,
     pub rewinding: bool,
     /// There is history to go back to.
     pub can_rewind: bool,
@@ -341,7 +344,7 @@ impl Shell {
     /// What a compare hotkey does now. Nothing while time is not locked.
     pub(super) fn compare_hotkey(&self, action: Hotkey) -> Option<CompareCommand> {
         let model = self.compare.as_ref()?;
-        let locked = model.locked?;
+        let locked = model.locked.filter(|locked| !locked.rejoining)?;
         let wait =
             |screen: Screen| CompareCommand::Wait(screen, !model.sides[screen.index()].waiting);
         let advance = |screen| {
@@ -553,6 +556,22 @@ impl Shell {
             Icon::Glyph('\u{f1c6}'),
             C::SaveBoth,
         ));
+        if locked.rejoining {
+            for tool in &mut tools {
+                if matches!(
+                    tool.command,
+                    C::Wait(..)
+                        | C::AdvanceOnly(_)
+                        | C::TogglePauseBoth
+                        | C::RewindBoth
+                        | C::LoadBoth
+                        | C::SaveBoth
+                ) {
+                    tool.enabled = false;
+                    tool.hint = Some(t!("shell-compare-rejoining"));
+                }
+            }
+        }
         tools.extend(view_tools());
         tools
     }
@@ -983,6 +1002,36 @@ mod tests {
         assert!(enabled(&tools, C::AdvanceOnly(Screen::One)));
         assert!(enabled(&tools, C::LoadBoth));
         assert!(tools.iter().all(|tool| tool.command != C::RewindBoth));
+    }
+
+    #[test]
+    fn nothing_moves_the_games_before_they_are_where_they_were() {
+        use CompareCommand as C;
+        let mut shell = Shell::default();
+        let mut model = model();
+        let locked = LockedTime {
+            paused: true,
+            can_rewind: true,
+            slot_saved: true,
+            ..LockedTime::default()
+        };
+        for rejoining in [true, false] {
+            model.locked = Some(LockedTime {
+                rejoining,
+                ..locked
+            });
+            for tool in shell.compare_tools(&model, Audience::Developer) {
+                let stays = matches!(
+                    tool.command,
+                    C::Activate(_) | C::Controllers(_) | C::LockTime(_) | C::ChangeGame | C::Leave
+                );
+                assert_eq!(tool.enabled, stays || !rejoining, "{}", tool.name);
+            }
+            shell.set_compare(Some(model.clone()));
+            for key in [Hotkey::CompareHoldOne, Hotkey::CompareAdvanceTwo] {
+                assert_eq!(shell.compare_hotkey(key).is_some(), !rejoining);
+            }
+        }
     }
 
     #[test]

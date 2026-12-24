@@ -928,6 +928,8 @@ shell-compare-release = 画面 { $screen }: 待機中、再び動かす
 shell-compare-advance = 画面 { $screen }: この画面だけ 1 フレーム進める
 # Context: Tooltip of a disabled button that only works while both games are paused. Room: one line.
 shell-compare-needs-pause = 先に一時停止してください。
+# Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
+shell-compare-rejoining = 両方のゲームを元の場面に戻しています。
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = 両方の画面: 一時停止
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

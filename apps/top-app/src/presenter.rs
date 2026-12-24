@@ -758,6 +758,7 @@ pub(crate) fn shell_status<'a>(
             }),
         rewind_memory_limited: status.rewind_memory_limited,
         rewinding: status.rewinding,
+        rejoining: false,
         fast_forward: status
             .fast_forward
             .map(top_runtime::FastForwardSpeed::multiplier),
