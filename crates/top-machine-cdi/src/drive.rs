@@ -123,7 +123,7 @@ impl Drive {
         let mut frame = Frame::default();
         disc.read_normalized(request.frame, &mut frame)?;
         if frame.kind == SectorKind::Audio
-            && !(request.kind != ReadKind::Cdda && hidden_data(request.frame, &mut frame.raw))
+            && (request.kind == ReadKind::Cdda || !hidden_data(request.frame, &mut frame.raw))
         {
             swap(&mut frame.raw);
         }
