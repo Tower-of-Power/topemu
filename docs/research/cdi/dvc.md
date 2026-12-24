@@ -19,7 +19,8 @@ each statement. Marks:
 - **trace**: a driver access recorded in CD-i Emulator and published in \[F2] or \[F3].
 - **inferred**: follows from the above, with the reason given.
 
-The reference sources were read for behaviour. Nothing is copied from them.
+The reference sources were read for behaviour. No code or data is copied from
+them; names of bits and registers are theirs or the driver's.
 
 ## Versions
 
@@ -47,7 +48,7 @@ discs show their pictures with wider pixels so that 352 fill the line \[D1].
 
 | Register window | Target | Mark |
 | --- | --- | --- |
-| `0xE01000`–`0xE01FFF` | pixel clock select, write only: bit 0 set gives the 13.5 MHz clock of Video CD, clear the CD-i clock | reference, trace |
+| `0xE01000`–`0xE01FFF` | pixel clock select, write only: bit 0 set gives the 13.5 MHz clock of Video CD, clear the CD-i clock | reference |
 | `0xE03000`–`0xE03024` | audio decoder | reference, trace |
 | `0xE04000`–`0xE040F4` | video decoder | reference, trace |
 
@@ -61,7 +62,9 @@ real mechanism is not known. The manufacturer has the mechanism: the chip select
 *debug* mode (**official**, \[V1] host interface, \[V2] external interfaces). The
 register that sets the mode is not named. The first accesses recorded from the
 driver are writes of 1 and 4 to `0x0DA` (**trace**, \[F3]); on the MCD270 that
-address is the global control register, so it is the first candidate. U-4680.
+address is the global control register, so it is the first candidate. On an IMPEG
+board the same register gets `0x0201` before the microcode is loaded and
+`0x005C` after it \[F2]. U-4680.
 
 **Interrupts.** The two decoders drive one request, which shares the
 processor's `IN4` with the CD interface. A latch on the main board gives the
@@ -113,7 +116,7 @@ Offsets from `0xE04000`. Names in **bold** are Motorola's.
 | `0x092` | GEN_VID_BUF | reads 0 | reference |
 | `0x098` | GEN_SYSCR | decoder clock, bits 20–6 of a 45 kHz counter; writable | reference |
 | `0x09C` | GEN_SYNC_DIFF | reads 0 on a real player | reference |
-| `0x09E` | GEN_DEC_DELAY | read as 1; on a real player it changes | reference |
+| `0x09E` | GEN_DEC_DELAY | read as 1; a remark in \[F1] says that it changes on a real player | reference |
 | `0x0A0` | GEN_DEC_TIM1 | decoding time stamp, bits 21–7 | reference |
 | `0x0A4` | pictures waiting | | reference |
 | `0x0A8` | GEN_PICT_RATE | period of the stream's pictures in 90 kHz units | reference |
@@ -133,12 +136,17 @@ Offsets from `0xE04000`. Names in **bold** are Motorola's.
 | `0x0F4` | **VFSTART** | start of the video FIFO in the DRAM | sister |
 
 Each picture buffer has a block of 20 bytes with the layout of the temporal
-block (`0x000`, `0x014`, `0x028`, `0x03C`) and `0x050` is the same block again
-for the picture on the screen (**inferred** from the official addresses, which
-are 20 bytes apart). The list in \[F2] starts well but skips addresses inside
+block, with the time code 8 bytes in. The blocks start at `0x000`, `0x014`,
+`0x028` and `0x03C`; one more at `0x050` is for the picture on the screen
+(**inferred** from the official addresses, which are 20 bytes apart). The
+MCD270 also names the word after the video status, the first pixel of the line
+(**B0_BX** at `0x022`, and so on).
+
+The driver also writes `0x002` to `0x006`. Both references keep the value for
+reads; MAME hands it to its decoder in place of a sequence header. The list in \[F2] starts well but skips addresses inside
 buffer 0; the official tables win.
 
-A driver writes `0x2D4` to **ICR**: vector `0x5A`, and 4 in bits 2–0, which is
+A test program of CDi_MiSTer writes `0x2D4` to **ICR** \[F4]: vector `0x5A`, and 4 in bits 2–0, which is
 also the level of `IN4`. That bits 2–0 hold the level is **inferred**.
 
 ### Interrupt bits (`0x060`, `0x062`)
@@ -168,14 +176,14 @@ A bit is set whether or not it is enabled; the driver polls disabled bits
 
 | Bit | Command | Effect in the references |
 | --- | --- | --- |
-| 2–0 | speed | 0 is normal; otherwise slower. MAME multiplies the period by the value, CDi_MiSTer documents value + 1 |
+| 2–0 | speed | 0 is normal. MAME multiplies the period by the value, so 1 is normal too; CDi_MiSTer documents value + 1 |
 | 3 | play | playback starts 1000 periods of 45 kHz later |
 | 4 | pause | playback stops; PAI after 100 periods |
 | 5 | continue | as play, without a change of the size registers |
 | 6 | step | the next picture shows |
 | 7 | stop | playback stops |
 | 8 | clear | the input and picture buffers are emptied |
-| 9, 10 | search | decode starts again at a sequence header (both bits) or a group header (bit 10) |
+| 9, 10 | search | decode starts again at a sequence header (both bits) or a group header (bit 10); MAME only, CDi_MiSTer ignores both |
 | 12 | on | the decoder takes data |
 | 13 | off | the decoder stops and forgets the stream |
 | 15 | DMA | a transfer to this decoder starts |
@@ -204,8 +212,8 @@ the last command must not reach the picture before the command.
 
 Bit 6 selects RGB output (**sister**, \[V2]). Bit 2 set means that pictures wait
 for their time stamps; clear, they show at their own rate. Bits 5–4 are a
-decoder mode, bit 3 a CD-i mode and bits 1–0 a buffer size (**reference**, names
-from the driver). Values seen: `0x882D` in play and `0x8829` in fast forward.
+decoder mode, bit 3 a CD-i mode and bits 1–0 a buffer size (names only, each
+with a question mark in \[F1]). Values seen: `0x882D` in play and `0x8829` in fast forward.
 
 ### Clocks
 
@@ -227,7 +235,8 @@ At most 352 by 288 at 25 Hz or 352 by 240 at 30 Hz, up to 5 Mbit/s, shown at 50
 or 60 Hz, with a border of a set colour (**official**). The modes are play,
 freeze, step, slow and scan (**official**). The picture is behind the planes of
 the MCD212 and shows where that chip gives way to external video
-(**official**, \[V1] figure 3).
+(\[V1], the section on digital switching; it names the MCD211, the earlier
+form of that chip).
 
 The DRAM holds 4 Mbit: the input buffer and the picture stores together
 (**official**). Three stores of 352 by 288 take 456 192 of its 524 288 bytes and
@@ -246,7 +255,7 @@ Offsets from `0xE03000`:
 
 | Offset | Name | Content | Mark |
 | --- | --- | --- | --- |
-| `0x00` | **ADCR** | command: bit 0 stop, bit 1 start, bit 15 DMA | sister; bits reference |
+| `0x00` | **ADCR** | command: bit 0 stop, bit 15 DMA; bit 1 may be start, but the references ignore it | sister; bits 0 and 15 reference |
 | `0x02` | **ADSR** | status, `0x0200` with the bits below | sister; bits reference |
 | `0x04` | **ATIM** | audio timer; the driver writes 7 and reads 7 | sister, reference |
 | `0x06` | **SCC** | system clock counter; read as `0x0900` | sister; value reference |
@@ -303,8 +312,8 @@ DMA as the manual says.
 
 **Attenuation.** The four bytes are, in order, right to right, left to right,
 right to left and left to left. Bit 7 mutes; bits 6–0 are decibels
-(**reference**, from a driver trace). At start both straight paths are at 0 dB
-and both crossed paths are mute.
+(**reference**, from a driver trace). In MAME both straight paths start at 0 dB
+and both crossed paths mute.
 
 **Sound.** Layer II at 44.1 kHz is what discs carry. The MCD270 decodes layers I
 and II, all bit rates and modes, only at 44.1 kHz (**official** for that chip).
@@ -318,6 +327,8 @@ references took from a driver match the MCD270 table wherever both have one.
 That is why **sister** evidence is used for the MCD251, and why it stays marked.
 The two chips do differ: the MCD270 needs its microcode from the host (video at
 `0x800`, `0x1000`, `0x1800`, audio at `0x2000`, `0x2800`, `0x3000`).
+It also has an audio block size (`0x106`) and the start of an audio FIFO in the
+DRAM (`0x114`), for which the older board shows no counterpart.
 
 ## Open points
 
@@ -340,3 +351,4 @@ The two chips do differ: the MCD270 needs its microcode from the host (video at
 - \[F1] CDi_MiSTer, commit `5f4cc9efa645`: `rtl/vmpeg/vmpeg.sv`, `rtl/vmpeg/fma/dsp_registers.sv`, `rtl/vmpeg/fmv/mpeg_video.sv:418`. GPL-3.0. Reference behaviour with remarks from a real CDI 210/05.
 - \[F2] The same, `doc/dvc.md`: units of time, timer value, attenuation trace.
 - \[F3] The same, `doc/scratchpad/Notes.md:115` and `:145`: devices and first writes.
+- \[F4] The same, `sim2/testroms/vmpegtest.asm:21`.

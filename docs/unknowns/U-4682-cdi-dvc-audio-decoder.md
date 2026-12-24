@@ -31,7 +31,8 @@ Still open:
    MCD270 the first two are a timer and a clock counter, which would not stay constant;
 3. status bits 6 and 7, seen on a real player and ignored by the driver;
 4. the part of the DSP56001 in the decoding. After each attenuation change the driver puts it back
-   into 8-bit DMA from the host, so it receives data.
+   into 8-bit DMA from the host, so it receives data;
+5. bit 1 of the command, which the driver sets and the references ignore.
 
 ## Current behaviour
 

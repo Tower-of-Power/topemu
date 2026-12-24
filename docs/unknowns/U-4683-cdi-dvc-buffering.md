@@ -28,7 +28,7 @@ file gives no source for these two numbers (reference behaviour, one witness).
 
 The buffer limit differs: MAME reports a full input at 65,536 bytes and queues eight pictures, and
 CDi_MiSTer reports it above 62,000 (`rtl/vmpeg/fmv/mpeg_video.sv:418`) and limits the correction of a
-picture period to one eighth. The chip has 524,288 bytes for the input and the picture stores together
+picture period to one eighth (`:1000`). The chip has 524,288 bytes for the input and the picture stores together
 (MCD251TS/D). Three pictures of 352 by 288 leave 68,096 of them.
 
 How the board derives the 45 kHz clock is not documented either. The MCD270 makes 90 kHz from the
