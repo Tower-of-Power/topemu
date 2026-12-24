@@ -40,7 +40,7 @@
 //!    reload (consensus \[9]\[10]). For `DSKPT`, the CD32 model likewise
 //!    uses the new value (single source \[9]). vAmiga drops the late disk
 //!    pointer write when its pointer-drop option is enabled, including
-//!    in AGA mode (\[10]).
+//!    in AGA mode (\[10], `U-4980`).
 //!
 //! # References
 //!

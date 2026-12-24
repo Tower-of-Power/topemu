@@ -139,6 +139,7 @@ fn disk_address_changes_on_a_pointer_write_or_a_transferred_word() {
     // If Paula fails to deliver a word for $07, the caller leaves the pointer.
     assert_eq!(dma.disk_address(Slot::short(0x09)), None);
     assert_eq!(dma.disk_pointer, 0x1000);
+    // The following register write occupies $0A, one slot before disk DMA.
     assert!(dma.write(Reg::DSKPTL, 0x2001));
     assert_eq!(dma.disk_address(Slot::short(0x0B)), Some(0x2000));
     assert_eq!(dma.disk_pointer, 0x2002);
