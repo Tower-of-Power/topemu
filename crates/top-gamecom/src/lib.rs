@@ -51,13 +51,12 @@
 //!    32 KiB to 2 MiB; a smaller ROM repeats across the space \[7]\[9].
 //!    A 1.75 MiB ROM fills the top of the space \[11]. Pages below 256 KiB
 //!    of the external bus are the system ROM, never the cartridge \[11].
-//!    The firmware reads a header and validates the cartridge before it
-//!    starts it \[7]\[10]; the header and the check are not documented
-//!    (U-4450).
+//!    The firmware reads a header (quirk 12) and validates the cartridge
+//!    before it starts it \[7]\[10]; the check is not documented (U-4450).
 //! 3. **Keys.** Pad, A, B, C, D, Menu, Sound, Pause and power \[8]\[11],
 //!    in a matrix with the touch panel ([`input::sense`]).
 //! 4. **Touch panel.** Squares of 16 x 16 pixels in 13 columns, the last
-//!    half as wide, and 10 rows \[11]; other sources count 12 columns
+//!    half as wide, and 10 rows \[11]\[12]; other sources count 12 columns
 //!    \[8]\[9] (U-4445). The host side is a pointer over the picture, in
 //!    the shape the project's light guns already use.
 //! 5. **Screen.** 200 x 160, four grey levels at a time \[8]\[9]. The
@@ -77,12 +76,32 @@
 //!     \[3] p. 29. The reference ignores the directions \[11].
 //! 11. **Watchdog.** An overflow resets the board as the reset button
 //!     does, or takes the watchdog vector \[3] pp. 23, 32.
+//! 12. **Cartridge header.** 32 bytes at cartridge address `40000h`, so
+//!     at the start of a 1.75 MiB image and of any image of 256 KiB or
+//!     less, which repeats. The fields are `single-source` \[12]; the
+//!     address is \[7] and \[12]. Words are high byte first (`inferred`:
+//!     the kit's reader and its template agree only that way).
+//!
+//!     ```text
+//!     00h  08h 20h       fixed
+//!     02h  word          entry point; the kit's is in window 1 (4000h)
+//!     04h  03h           fixed
+//!     05h  9 bytes       the text "TigerDMGC"
+//!     0Eh  3 bytes       icon: 16 KiB bank, x, y; 64 x 64 pixels
+//!     11h  9 bytes       title in ASCII
+//!     1Ah  word          program number
+//!     1Ch  97h 00h 00h 00h  as in the kit; meaning not stated
+//!     ```
+//!
+//!     The firmware calls the entry point with the reason in R2: 0 at a
+//!     cold start, 1 from the menu, 2 when the program closes and 3 at a
+//!     reset. The program answers in R0 (`single-source` \[12]).
 //!
 //! # Known unknowns
 //!
 //! - U-4445: the touch reading with two zones pressed.
 //! - U-4446: the reading with several select lines low.
-//! - U-4450: cartridge header and validation.
+//! - U-4450: what the firmware checks in a cartridge.
 //! - U-4451: whether other RAM is kept by the cell.
 //!
 //! # References
@@ -104,6 +123,9 @@
 //! 11. MAME, `src/mame/tiger/gamecom_m.cpp` at commit
 //!     `43299ee947b34307404b8c726a19cefd1357d1ad`,
 //!     <https://github.com/mamedev/mame>. Behaviour read; no code taken.
+//! 12. `GameComHDK`, the template program, its input codes and its ROM
+//!     reader, at commit `35daac567849b7569224e23ca427d843d3ba8b83`,
+//!     <https://github.com/Tpot-SSL/GameComHDK>. Facts only.
 
 #![no_std]
 #![forbid(unsafe_code)]
