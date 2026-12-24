@@ -729,8 +729,8 @@ That is the trait `FamilyRuntime` with its first method, in
 `crates/top-runtime/src/family.rs`, and `PortDecl`: a path, a label and its
 devices, each with an id, a label, and optional references to its
 `DeviceControls` and its `DeviceKeys`. `check_ports` there is the comparison with
-the session of §2.3. What remains of step 5 is `Layout::Declared`, the generated
-parts, and moving the older families.
+the session of §2.3. What remains of step 5 is `Layout::Declared` and the
+generated parts. No older family moves.
 
 There is no step 8. It was the keyboards, which are #3341 now (§2.7).
 
