@@ -5,10 +5,8 @@
 
 Automated sweep: **No sweep yet**.
 
-**The console starts from the desktop and shows its picture, but it takes no
-input yet: no pad, key or mouse reaches the controllers.** The controls come
-with the declared devices of
-[ADR-0065](../adr/0065-controls-pointers-and-vibration.md).
+The desktop starts ColecoVision cartridges and plays them with the stick, the
+side buttons and the keypad of both Hand Controllers.
 
 No retail game has been run: the console's ROM was not available to this
 project. The launch is proven with programs written for it and with the refusal
@@ -26,6 +24,29 @@ below, and nobody has listened to the sound.
 - **Reset.** **Reset** presses the console's button: the processor restarts,
   and the video chip and the sound chip keep their state.
 - **Saved states.**
+- **Controls.** They cannot be changed in the settings yet: the pages come with
+  a later step of
+  [ADR-0065](../adr/0065-controls-pointers-and-vibration.md).
+
+  | Hand Controller | Controller | Keys, player 1 | Keys, player 2 |
+  | --- | --- | --- | --- |
+  | Stick | D-pad | arrows | I J K L |
+  | Left button | bottom face button | S | M |
+  | Right button | right face button | D | full stop |
+
+- **Keypad.** Keyboard keys only. The keypad on the screen, keys on a controller
+  and a page to change them come with later steps of
+  [ADR-0067](../adr/0067-keypads-and-keyboards.md).
+
+  | Keypad | Player 1 | Player 2 |
+  | --- | --- | --- |
+  | 0 to 9 | number row | numeric keypad |
+  | `*` | `[` | numeric `*` |
+  | `#` | `]` | numeric `+` |
+
+  These are places on a US keyboard. The full stop is also the shortcut that
+  advances one frame. Change that shortcut in the settings when the second
+  player uses the keyboard.
 
 ## ROM image
 
@@ -39,7 +60,8 @@ without it is refused and names the missing image.
 
 ## Known limits
 
-- Both controller ports hold a Hand Controller that nobody touches.
+- Both ports hold a Hand Controller. The other controllers cannot be chosen from
+  the desktop, and there is no keypad on the screen.
 - The European 50 Hz console, the Super Game Module and the memory chip that
   some cartridges save to are not available from the desktop.
 - There is no debugger or cheat engine for this console.

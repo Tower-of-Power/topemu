@@ -921,7 +921,7 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
         // Only a console without button rows of its own has no ports.
         assert_eq!(
             app.controls_page().ports.is_empty(),
-            system == System::Intellivision,
+            matches!(system, System::Intellivision | System::ColecoVision),
             "{}",
             system.info().key
         );
