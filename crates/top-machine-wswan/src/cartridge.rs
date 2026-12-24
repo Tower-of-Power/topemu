@@ -381,7 +381,7 @@ impl Cartridge {
     pub fn write_port(&mut self, index: u8, value: u8, clock: u32) {
         match index {
             0xC0..=0xC3 | port::CART_BANK_LINEAR_MIRROR => {
-                self.registers.banks.write_low(index, value)
+                self.registers.banks.write_low(index, value);
             }
             port::CART_EEPROM_DATA..=port::CART_EEPROM_CONTROL => {
                 if let Some((part, eeprom)) = &mut self.eeprom {

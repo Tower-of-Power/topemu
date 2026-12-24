@@ -86,13 +86,15 @@ fn busy() -> Vec<u8> {
             (0x04, 0x08),
             (0x06, 0x10),
             (0x00, 0x07),
-            (0x8F, 0x04),
+            // The wave of channel 1 is at 0x0200, where the counters are.
+            (0x8F, 0x08),
             (0x80, 0x55),
             (0x81, 0x06),
             (0x88, 0xF7),
             (0x89, 0x80),
             (0x90, 0x21),
             (0x91, 0x0F),
+            (0x94, 0x0F),
             (0x4C, 0x08),
             (0x4F, 0x01),
             (0x52, 0x8A),
@@ -125,8 +127,8 @@ fn busy() -> Vec<u8> {
         ],
     ]
     .concat();
-    let back = -(round.len() as i32 + 3);
-    let [low, high] = (back as i16).to_le_bytes();
+    let back = -(i16::try_from(round.len()).unwrap() + 3);
+    let [low, high] = back.to_le_bytes();
     [&setup[..], &round, &[0xE9, low, high]].concat()
 }
 
@@ -375,7 +377,7 @@ fn a_state_belongs_to_its_launch() {
     let other = Cartridge::new(image(&[0xEB, 0xFD]), Mapper::Bandai2003, ram(0x8000));
     let boot = vec![0; 0x2000].into_boxed_slice();
     let with_boot = Wswan::power_on(Model::Sphinx, stock(), Some(boot), NonZeroU64::MIN);
-    let others = [
+    let others = vec![
         power_on(Model::Sphinx2, stock()),
         power_on(Model::Sphinx, slot(Mapper::Bandai2001, ram(0x8000))),
         power_on(Model::Sphinx, slot(Mapper::Bandai2003, ram(0x2_0000))),

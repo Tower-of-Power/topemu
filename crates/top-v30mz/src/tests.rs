@@ -1780,8 +1780,9 @@ fn a_stream_of_prefixes_alone() {
     let (mut cpu, mut bus) = machine(&[]);
     bus.memory.fill(0x26);
     cpu.regs.set_flag(IF, true);
-    for _ in 0..2 {
-        let step = cpu.step(&mut bus, true);
+    // The request comes after the first prefix.
+    for request in [false, true, true] {
+        let step = cpu.step(&mut bus, request);
         assert_eq!(step.event, Event::Executed);
         assert!(step.clocks >= 0x1_0000);
         assert_eq!(cpu.regs.ip, CODE_OFFSET);

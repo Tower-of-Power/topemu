@@ -80,3 +80,5 @@
 4d383738 1 fc94ed2cd2afa5a1
 # OpenGL ES 1.x context, client state and EGL (ADR-0062, M-ZEEBO).
 474c5331 1 5a36611f008cb704
+# NEC V30MZ with its prefetch queue (ADR-0051 §3).
+5633304d 1 fd891948cdcba7d9

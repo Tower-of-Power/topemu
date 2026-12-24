@@ -59,9 +59,6 @@ fn every_instance_is_registered_in_path_order() {
             ([8, 3, 0, 0], *b"WSFL"),
         ]
     );
-    for &(tag, version, digest) in &seen.1 {
-        std::eprintln!("{:08x} {version} {digest:016x}", u32::from_be_bytes(tag));
-    }
     for (tag, version, digest) in seen.1 {
         file::assert_locked_layout(tag, version, digest);
     }
