@@ -13,28 +13,41 @@
 //! |---|---|---|
 //! | TLR | counter bits 7..0 | reload bits 7..0, and loads the counter |
 //! | THR | counter bits 15..8 | reload bits 15..8, and loads the counter |
-//! | TCR | 4 T-Clk-Sel, 3 Tim-Z-Int, 1 Z-Stat, 0 T-Enb | 4 T-Clk-Sel (1 = 20 µs), 3 Tim-Z-Int, 2 Z-Stat-Clr, 0 T-Enb |
+//! | TCR | 4 T-Clk-Sel, 3 Tim-Z-Int, 1 Z-Stat, 0 T-Enb; bits 7..5 and 2 are set | 4 T-Clk-Sel (1 = 20 µs), 3 Tim-Z-Int, 2 Z-Stat-Clr, 0 T-Enb |
 //!
 //! # Behaviour and quirks
 //!
-//! All `doc-recalled` \[1]; ticket VB-TIMER re-reads the section.
+//! From \[1]:
 //!
 //! 1. A tick counter advances every 20 µs, modulo 5, whether or not the
-//!    timer is enabled. The 100 µs period is one in five ticks.
-//! 2. On a counting tick an enabled timer decrements. A counter that is
-//!    already zero reloads instead.
-//! 3. Z-Stat is set when the counter goes from non-zero to zero, not when
-//!    zero is loaded. The interrupt line is Z-Stat and Tim-Z-Int.
-//! 4. Writing Z-Stat-Clr clears Z-Stat and so releases the interrupt.
-//!    The project choice while the rule is open (U-4124): the clear is
-//!    refused while the timer is enabled and the counter is zero.
-//! 5. Changing T-Clk-Sel from 0 to 1 while the tick counter is not zero
-//!    decrements the counter once.
-//! 6. The tick phase at reset is not settled (U-4124); it starts at zero.
+//!    timer is enabled, and starts at zero. The 100 µs rate counts when it
+//!    becomes zero.
+//! 2. An enabled timer decrements. A counter that is already zero reloads
+//!    instead.
+//! 3. A write to TLR or THR changes that half of the reload value, loads
+//!    all 16 bits into the counter and starts the wait interval again.
+//! 4. Z-Stat becomes set whenever the counter is zero while the timer is
+//!    enabled, also when the zero was loaded.
+//! 5. The interrupt is requested when the counter goes from non-zero to
+//!    zero with Tim-Z-Int set, by counting or by a write to TLR or THR. A
+//!    reload of zero does not request it.
+//! 6. Z-Stat-Clr clears Z-Stat and the request if the counter is not zero
+//!    or the timer is disabled. A write that also disables an enabled timer
+//!    clears neither.
+//! 7. Clearing Tim-Z-Int releases the request.
+//! 8. Changing T-Clk-Sel from 0 to 1 while the tick counter is not zero
+//!    decrements the counter once, and that can request the interrupt.
+//! 9. After reset the counter is `0xFFFF` and the reload value is 0, the
+//!    only time the two can differ without counting.
+//!
+//! Project choices (U-4124): the restart of behaviour 3 clears both the
+//! 20 µs phase and the tick counter; behaviour 6 looks at the timer as it
+//! was before the write.
 //!
 //! # Known unknowns
 //!
-//! - U-4124: tick phase at reset and the Z-Stat rules at zero.
+//! - U-4124: the hardware start value of the tick counter and the project
+//!   choices above.
 //!
 //! # References
 //!
@@ -59,11 +72,13 @@ pub const ZERO_INTERRUPT: u8 = 1 << 3;
 pub const FAST: u8 = 1 << 4;
 
 const STORED: u8 = ENABLE | ZERO_INTERRUPT | FAST;
+/// Bits that always read as set.
+const READ_SET: u8 = 0xe0 | ZERO_CLEAR;
 
 /// The timer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timer {
-    /// TCR as it reads.
+    /// The stored bits of TCR and Z-Stat.
     control: u8,
     counter: u16,
     reload: u16,
@@ -71,6 +86,8 @@ pub struct Timer {
     tick: u8,
     /// Processor clocks into the current tick, 0..400.
     clocks: u16,
+    /// The interrupt request.
+    request: bool,
 }
 
 pod_struct!(Timer {
@@ -79,6 +96,7 @@ pod_struct!(Timer {
     3 => reload: u16,
     4 => tick: u8 => 0..SLOW_TICKS,
     5 => clocks: u16 => 0..TICK_CLOCKS,
+    6 => request: bool,
 });
 
 impl Default for Timer {
@@ -88,21 +106,20 @@ impl Default for Timer {
 }
 
 impl Timer {
-    /// Reset state. The counter and reload values after reset are part of
-    /// U-4123; all ones is the project choice so a program that enables
-    /// the timer without loading it does not interrupt at once.
+    /// Reset state (behaviour 9).
     pub const RESET: Self = Self {
         control: 0,
         counter: 0xffff,
-        reload: 0xffff,
+        reload: 0,
         tick: 0,
         clocks: 0,
+        request: false,
     };
 
-    /// The level of the interrupt request line (behaviour 3).
+    /// The level of the interrupt request line (behaviour 5).
     #[must_use]
     pub const fn interrupt(self) -> bool {
-        self.control & (ZERO_STATUS | ZERO_INTERRUPT) == ZERO_STATUS | ZERO_INTERRUPT
+        self.request
     }
 
     /// TLR.
@@ -117,52 +134,75 @@ impl Timer {
         self.counter.to_le_bytes()[1]
     }
 
-    /// TCR. Bits 7..5 and 2 read as zero here; their hardware value is to
-    /// be confirmed by ticket VB-TIMER.
+    /// TCR.
     #[must_use]
     pub const fn read_control(self) -> u8 {
-        self.control
+        self.control | READ_SET
     }
 
     /// A write to TLR.
     pub fn write_low(&mut self, value: u8) {
         let [_, high] = self.reload.to_le_bytes();
         self.reload = u16::from_le_bytes([value, high]);
-        self.counter = self.reload;
+        self.load_written();
     }
 
     /// A write to THR.
     pub fn write_high(&mut self, value: u8) {
         let [low, _] = self.reload.to_le_bytes();
         self.reload = u16::from_le_bytes([low, value]);
-        self.counter = self.reload;
+        self.load_written();
     }
 
-    /// A write to TCR (behaviours 4 and 5).
+    /// Behaviour 3.
+    fn load_written(&mut self) {
+        self.tick = 0;
+        self.clocks = 0;
+        let was = self.counter;
+        self.counter = self.reload;
+        self.settle(was);
+    }
+
+    /// A write to TCR (behaviours 4 and 6 to 8).
     pub fn write_control(&mut self, value: u8) {
-        let was_fast = self.control & FAST != 0;
-        let mut status = self.control & ZERO_STATUS;
-        let enabled = value & ENABLE != 0;
-        if value & ZERO_CLEAR != 0 && !(enabled && self.counter == 0) {
-            status = 0;
-        }
+        let was = self.control;
+        let status = was & ZERO_STATUS;
         self.control = (value & STORED) | status;
-        if !was_fast && value & FAST != 0 && self.tick != 0 {
+        let was_enabled = was & ENABLE != 0;
+        let disables = was_enabled && value & ENABLE == 0;
+        let refused = disables || (was_enabled && self.counter == 0);
+        if value & ZERO_CLEAR != 0 && !refused {
+            self.control &= !ZERO_STATUS;
+            self.request = false;
+        }
+        if value & ZERO_INTERRUPT == 0 {
+            self.request = false;
+        }
+        if was & FAST == 0 && value & FAST != 0 && self.tick != 0 {
             self.count();
         }
+        self.settle(self.counter);
     }
 
     fn count(&mut self) {
         if self.control & ENABLE == 0 {
             return;
         }
-        if self.counter == 0 {
-            self.counter = self.reload;
-        } else {
-            self.counter -= 1;
-            if self.counter == 0 {
-                self.control |= ZERO_STATUS;
-            }
+        let was = self.counter;
+        self.counter = if was == 0 { self.reload } else { was - 1 };
+        self.settle(was);
+    }
+
+    /// The counter was `was` and now has its new value (behaviours 4 and 5).
+    const fn settle(&mut self, was: u16) {
+        if self.counter != 0 {
+            return;
+        }
+        if self.control & ENABLE != 0 {
+            self.control |= ZERO_STATUS;
+        }
+        if was != 0 && self.control & ZERO_INTERRUPT != 0 {
+            self.request = true;
         }
     }
 
