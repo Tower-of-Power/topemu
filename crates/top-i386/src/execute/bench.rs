@@ -9,6 +9,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::bus::Reply;
+use crate::regs::gpr;
 
 /// Selectors of the machine, all apart from each other.
 pub const CODE: u16 = 0x0100;
@@ -28,6 +29,10 @@ pub struct Ram {
     pub accesses: usize,
     /// Changes of the hold state.
     pub holds: usize,
+    /// Vector that the interrupt controller gives.
+    pub vector: u16,
+    /// Interrupt acknowledge cycles so far.
+    pub acknowledges: usize,
 }
 
 impl Bus for Ram {
@@ -75,8 +80,12 @@ impl Bus for Ram {
         0
     }
 
-    fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
-        unreachable!()
+    fn interrupt_acknowledge(&mut self, second: bool, _: u32) -> Reply {
+        self.acknowledges += 1;
+        Reply {
+            value: if second { self.vector | 0xaa00 } else { 0x55 },
+            wait: 0,
+        }
     }
 }
 
@@ -103,6 +112,8 @@ impl Bench {
                 ports: vec![0; 0x1_0000],
                 accesses: 0,
                 holds: 0,
+                vector: 0,
+                acknowledges: 0,
             },
         };
         bench.code(code);
@@ -116,7 +127,7 @@ impl Bench {
     }
 
     pub fn step(&mut self) -> Step {
-        step(&mut self.r, &mut Port::new(&mut self.ram))
+        step(&mut self.r, &mut Port::new(&mut self.ram)).0
     }
 
     /// Run one instruction that must complete.

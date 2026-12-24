@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_x86::OF;
+
+use super::*;
+use crate::execute::bench::{Bench, CODE, DATA, Ram, STACK, START};
+use crate::regs::{CR0_PE, gpr};
+
+/// Segment of the handlers. The one of vector `v` is at offset `16 * v`.
+const HANDLERS: u16 = 0x0400;
+const DEBUG: Event = Event::Interrupt(1);
+const NMI: Event = Event::Interrupt(2);
+/// What the interrupt controller of the machine requests.
+const LINE: u8 = 0x48;
+const REQUEST: Event = Event::Interrupt(LINE);
+
+struct Machine {
+    cpu: Cpu,
+    ram: Ram,
+    /// Maskable interrupt input.
+    line: bool,
+}
+
+impl Machine {
+    fn new(code: &[u8]) -> Self {
+        let mut bench = Bench::new(code);
+        for vector in 0..256 {
+            let entry = (u32::from(HANDLERS) << 16) | (16 * vector);
+            bench.poke(0, 4 * vector, entry, Width::Dword);
+            // IRET
+            bench.poke(HANDLERS, 16 * vector, 0xcf, Width::Byte);
+        }
+        bench.ram.vector = LINE.into();
+        let mut cpu = Cpu::reset();
+        cpu.registers = bench.r;
+        Self {
+            cpu,
+            ram: bench.ram,
+            line: false,
+        }
+    }
+
+    fn with_flags(code: &[u8], flags: u32) -> Self {
+        let mut m = Self::new(code);
+        m.cpu.registers.eflags |= flags;
+        m
+    }
+
+    fn step(&mut self) -> Event {
+        self.cpu.step(&mut Port::new(&mut self.ram), self.line)
+    }
+
+    /// Run one step for each expected event.
+    fn runs(&mut self, events: &[Event]) {
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(self.step(), *event, "step {index}");
+        }
+    }
+
+    /// Word `index` of the stack: `IP`, `CS`, `FLAGS` after an entry.
+    fn stacked(&self, index: u32) -> u32 {
+        let r = &self.cpu.registers;
+        let at = r.seg[Seg::Ss as usize].base + r.stack_pointer() + 2 * index;
+        let at = at as usize;
+        u16::from_le_bytes([self.ram.bytes[at], self.ram.bytes[at + 1]]).into()
+    }
+}
+
+const NOPS: &[u8] = &[0x90; 8];
+const I: Event = Event::Instruction;
+
+#[test]
+fn entry_saves_the_flags_and_the_return_address() {
+    let mut m = Machine::with_flags(&[0xcd, 0x21], IF | TF | OF);
+    m.cpu.registers.gpr[gpr::ESP] = 0x5678_1000;
+    let flags = m.cpu.registers.eflags;
+    m.runs(&[Event::Interrupt(0x21)]);
+    let r = m.cpu.registers;
+    assert_eq!(r.gpr[gpr::ESP], 0x5678_0ffa);
+    assert_eq!(m.stacked(0), START + 2);
+    assert_eq!(m.stacked(1), CODE.into());
+    assert_eq!(m.stacked(2), flags);
+    assert_eq!(r.eflags, flags & !(IF | TF));
+    let code = r.seg[Seg::Cs as usize];
+    assert_eq!((code.selector, code.base), (HANDLERS, 0x4000));
+    assert_eq!(r.eip, 0x210);
+    // IRET undoes it all. It ran with TF clear, so no trap follows.
+    m.runs(&[I]);
+    let r = m.cpu.registers;
+    assert_eq!((r.eip, r.eflags), (START + 2, flags));
+    assert_eq!(r.gpr[gpr::ESP], 0x5678_1000);
+    m.runs(&[I, DEBUG]);
+}
+
+#[test]
+fn the_table_can_be_elsewhere_and_the_operand_size_does_not_count() {
+    let mut m = Machine::new(&[0x66, 0xcd, 0x03]);
+    m.cpu.registers.idtr.base = 0x8100;
+    m.ram.bytes[0x810c..0x8110].copy_from_slice(&[0x34, 0x12, 0x00, 0x05]);
+    m.runs(&[Event::Interrupt(3)]);
+    let r = m.cpu.registers;
+    assert_eq!((r.eip, r.seg[Seg::Cs as usize].selector), (0x1234, 0x0500));
+    assert_eq!((r.gpr[gpr::ESP], m.stacked(0)), (0x0ffa, START + 3));
+}
+
+#[test]
+fn faults_return_to_the_instruction_with_its_prefixes() {
+    // A word at FFFFh in DS, through a prefix.
+    let mut m = Machine::with_flags(&[0x90, 0x3e, 0xa1, 0xff, 0xff], TF);
+    m.cpu.registers.eflags &= !TF;
+    m.runs(&[I, Event::Interrupt(13)]);
+    assert_eq!(m.stacked(0), START + 1);
+    // An undefined opcode.
+    let mut m = Machine::new(&[0x0f, 0xff]);
+    m.runs(&[Event::Interrupt(6)]);
+    assert_eq!(m.stacked(0), START);
+    // A bound fault.
+    let mut m = Machine::new(&[0x62, 0x06, 0x00, 0x00]);
+    m.cpu.registers.gpr[gpr::EAX] = 1;
+    m.runs(&[Event::Interrupt(5)]);
+    assert_eq!(m.stacked(0), START);
+}
+
+#[test]
+fn maskable_interrupt_needs_the_flag() {
+    let mut m = Machine::new(&[0x90, 0x90, 0xfa, 0x90]);
+    m.line = true;
+    m.runs(&[I, I]);
+    assert_eq!(m.ram.acknowledges, 0);
+    m.cpu.registers.eflags |= IF;
+    m.runs(&[REQUEST]);
+    assert_eq!((m.ram.acknowledges, m.stacked(0)), (2, START + 2));
+    // The handler runs with IF clear; the line, still active, comes in again
+    // after its IRET.
+    m.runs(&[I, REQUEST, I]);
+    m.line = false;
+    // After CLI it stays out.
+    m.runs(&[I]);
+    m.line = true;
+    m.runs(&[I]);
+}
+
+#[test]
+fn acknowledge_is_locked_with_four_clocks_between_the_cycles() {
+    let mut m = Machine::new(NOPS);
+    let holds = m.ram.holds;
+    let mut port = Port::new(&mut m.ram);
+    assert_eq!(port.acknowledge(), LINE);
+    assert_eq!(port.clock(), 8);
+    assert_eq!(m.ram.holds, holds + 2);
+}
+
+#[test]
+fn sti_holds_maskable_interrupts_for_one_instruction() {
+    let mut m = Machine::new(&[0xfb, 0x90, 0x90]);
+    m.line = true;
+    m.runs(&[I, I, REQUEST]);
+    assert_eq!(m.stacked(0), START + 2);
+    // STI, CLI lets none in.
+    let mut m = Machine::new(&[0xfb, 0xfa, 0x90]);
+    m.line = true;
+    m.runs(&[I, I, I]);
+    // With IF set already, STI holds nothing.
+    let mut m = Machine::new(&[0xfb, 0xfb, 0x90]);
+    m.line = true;
+    m.runs(&[I, I, REQUEST]);
+    // A non-maskable interrupt does not wait.
+    let mut m = Machine::new(&[0xfb, 0x90]);
+    m.cpu.nmi();
+    m.cpu.hold = Hold::Maskable;
+    m.runs(&[NMI]);
+}
+
+/// `MOV SS, AX` and `POP SS`.
+const STACK_LOADS: [&[u8]; 2] = [&[0x8e, 0xd0, 0x90, 0x90], &[0x17, 0x90, 0x90]];
+
+fn stack_load(code: &[u8], flags: u32) -> Machine {
+    let mut m = Machine::with_flags(code, flags);
+    m.cpu.registers.gpr[gpr::EAX] = STACK.into();
+    let at = (usize::from(STACK) << 4) + 0x1000;
+    m.ram.bytes[at..at + 2].copy_from_slice(&STACK.to_le_bytes());
+    m
+}
+
+#[test]
+fn a_stack_segment_load_holds_everything_for_one_instruction() {
+    for code in STACK_LOADS {
+        let after = START + code.len() as u32 - 1;
+        // The line and an edge arrive during the load.
+        let mut m = stack_load(code, IF);
+        m.runs(&[I]);
+        m.line = true;
+        m.runs(&[I, REQUEST]);
+        assert_eq!(m.stacked(0), after);
+
+        let mut m = stack_load(code, 0);
+        m.runs(&[I]);
+        m.cpu.nmi();
+        m.runs(&[I, NMI]);
+        assert_eq!(m.stacked(0), after);
+
+        // One trap, after the second instruction.
+        let mut m = stack_load(code, TF);
+        m.runs(&[I, I, DEBUG]);
+        assert_eq!(m.stacked(0), after);
+    }
+}
+
+#[test]
+fn other_segment_loads_and_lss_hold_nothing() {
+    // MOV DS, AX; POP DS; LSS SP, [0].
+    for code in [
+        &[0x8e, 0xd8, 0x90][..],
+        &[0x1f, 0x90],
+        &[0x0f, 0xb2, 0x26, 0x00, 0x00, 0x90],
+    ] {
+        let mut m = Machine::with_flags(code, IF);
+        let at = usize::from(DATA) << 4;
+        m.ram.bytes[at..at + 4].copy_from_slice(&[0x00, 0x10, 0x00, 0x10]);
+        m.runs(&[I]);
+        m.line = true;
+        m.runs(&[REQUEST]);
+    }
+}
+
+#[test]
+fn a_fault_after_a_stack_segment_load_is_delivered() {
+    let mut m = Machine::new(&[0x8e, 0xd0, 0x0f, 0xff]);
+    m.cpu.registers.gpr[gpr::EAX] = STACK.into();
+    m.runs(&[I, Event::Interrupt(6)]);
+}
+
+#[test]
+fn single_step_uses_the_flag_at_the_start() {
+    // POPF sets TF: the trap comes after the next instruction.
+    let mut m = Machine::new(&[0x9d, 0x90, 0x90]);
+    let at = (usize::from(STACK) << 4) + 0x1000;
+    m.ram.bytes[at + 1] = 1;
+    m.runs(&[I, I, DEBUG]);
+    assert_eq!((m.stacked(0), m.cpu.registers.dr6), (START + 2, DR6_BS));
+    assert!(!m.cpu.registers.flag(TF));
+    // IRET sets it again: one more instruction, one more trap.
+    m.runs(&[I, I, DEBUG]);
+    assert_eq!(m.stacked(0), START + 3);
+
+    // POPF clears TF: a last trap.
+    let mut m = Machine::with_flags(&[0x9d, 0x90, 0x90], TF);
+    m.runs(&[I, DEBUG, I, I]);
+}
+
+#[test]
+fn single_step_skips_software_interrupts_and_faults() {
+    for (code, vector) in [(&[0xcd, 0x21][..], 0x21), (&[0xcc], 3), (&[0x0f, 0xff], 6)] {
+        let mut m = Machine::with_flags(code, TF);
+        m.runs(&[Event::Interrupt(vector), I]);
+        assert_eq!(m.cpu.registers.dr6, 0);
+    }
+    // INTO that is not taken is a plain instruction.
+    Machine::with_flags(&[0xce], TF).runs(&[I, DEBUG]);
+}
+
+#[test]
+fn a_second_edge_waits_for_the_return() {
+    let mut m = Machine::new(NOPS);
+    m.cpu.nmi();
+    m.runs(&[NMI]);
+    // Two more edges during the handler count as one.
+    m.cpu.nmi();
+    m.cpu.nmi();
+    m.runs(&[I, NMI, I, I, I]);
+}
+
+#[test]
+fn an_nmi_handler_can_enable_maskable_interrupts() {
+    let mut m = Machine::new(NOPS);
+    // STI, NOP, IRET as the handler of vector 2.
+    let at = (usize::from(HANDLERS) << 4) + 0x20;
+    m.ram.bytes[at..at + 3].copy_from_slice(&[0xfb, 0x90, 0xcf]);
+    m.cpu.nmi();
+    m.line = true;
+    m.runs(&[NMI, I, I, REQUEST]);
+}
+
+// One test for each pair of the order: trap, NMI, INTR, fault of the next
+// instruction. The first instruction is a NOP, the second is undefined.
+
+const PAIR: &[u8] = &[0x90, 0x0f, 0xff];
+const FAULT: Event = Event::Interrupt(6);
+
+#[test]
+fn trap_before_nmi() {
+    let mut m = Machine::with_flags(PAIR, TF);
+    m.runs(&[I]);
+    m.cpu.nmi();
+    m.runs(&[DEBUG, NMI]);
+    // The NMI interrupts the first instruction of the debug handler.
+    assert_eq!((m.stacked(0), m.stacked(1)), (0x10, HANDLERS.into()));
+}
+
+#[test]
+fn trap_before_maskable() {
+    let mut m = Machine::with_flags(PAIR, TF | IF);
+    m.runs(&[I]);
+    m.line = true;
+    // The debug handler runs with IF clear, and its IRET sets IF again.
+    m.runs(&[DEBUG, I, REQUEST]);
+    assert_eq!(m.stacked(0), START + 1);
+}
+
+#[test]
+fn trap_before_fault() {
+    let mut m = Machine::with_flags(PAIR, TF);
+    m.runs(&[I, DEBUG, I, FAULT]);
+}
+
+#[test]
+fn nmi_before_maskable() {
+    let mut m = Machine::with_flags(PAIR, IF);
+    m.runs(&[I]);
+    m.cpu.nmi();
+    m.line = true;
+    m.runs(&[NMI, I, REQUEST]);
+}
+
+#[test]
+fn nmi_before_fault() {
+    let mut m = Machine::new(PAIR);
+    m.runs(&[I]);
+    m.cpu.nmi();
+    m.runs(&[NMI, I, FAULT]);
+}
+
+#[test]
+fn maskable_before_fault() {
+    let mut m = Machine::with_flags(PAIR, IF);
+    m.runs(&[I]);
+    m.line = true;
+    m.runs(&[REQUEST]);
+    m.line = false;
+    m.runs(&[I, FAULT]);
+}
+
+#[test]
+fn halt_ends_with_an_event() {
+    let mut m = Machine::new(&[0xf4, 0x90]);
+    m.line = true;
+    // IF is clear, so the line does not count.
+    m.runs(&[I, Event::Halted, Event::Halted]);
+    m.cpu.nmi();
+    m.runs(&[NMI]);
+    assert_eq!(m.stacked(0), START + 1);
+    m.runs(&[I, I]);
+
+    // The usual idle loop: STI and HLT in one piece.
+    let mut m = Machine::new(&[0xfb, 0xf4, 0x90]);
+    m.line = true;
+    m.runs(&[I, I, REQUEST]);
+    assert_eq!(m.stacked(0), START + 2);
+
+    let mut m = Machine::with_flags(&[0xf4, 0x90], TF);
+    m.runs(&[I, DEBUG]);
+    assert_eq!(m.stacked(0), START + 1);
+}
+
+#[test]
+fn an_entry_outside_the_table_gives_exception_8() {
+    for (limit, vector) in [(0x87, 0x21), (0x86, 8)] {
+        let mut m = Machine::new(&[0xcd, 0x21]);
+        m.cpu.registers.idtr.limit = limit;
+        m.runs(&[Event::Interrupt(vector)]);
+        // Exception 8 returns to the INT itself.
+        assert_eq!(m.stacked(0), START + if vector == 8 { 0 } else { 2 });
+    }
+    // An external request too.
+    let mut m = Machine::with_flags(NOPS, IF);
+    m.cpu.registers.idtr.limit = 0x23;
+    m.line = true;
+    m.runs(&[Event::Interrupt(8)]);
+    assert_eq!(m.stacked(0), START);
+}
+
+#[test]
+fn shutdown_without_an_entry_for_exception_8() {
+    for (limit, end) in [(0x22, NMI), (0x0f, NMI), (0x0e, Event::Shutdown)] {
+        let mut m = Machine::with_flags(&[0xcd, 0x21], IF);
+        m.cpu.registers.idtr.limit = limit;
+        let before = m.cpu.registers;
+        m.line = true;
+        m.cpu.hold = Hold::Maskable;
+        m.runs(&[Event::Shutdown, Event::Shutdown]);
+        assert_eq!((m.cpu.registers, m.ram.accesses), (before, 0));
+        m.cpu.nmi();
+        m.runs(&[end]);
+    }
+}
+
+#[test]
+fn shutdown_without_room_on_the_stack() {
+    for pointer in [1, 3, 5] {
+        let mut m = Machine::new(&[0xcd, 0x21]);
+        m.cpu.registers.gpr[gpr::ESP] = pointer;
+        let before = m.cpu.registers;
+        m.runs(&[Event::Shutdown]);
+        assert_eq!((m.cpu.registers, m.ram.accesses), (before, 0));
+        // The NMI needs the same stack.
+        m.cpu.nmi();
+        m.runs(&[Event::Shutdown, Event::Shutdown]);
+    }
+    // PUSH AX with SP = 1 raises exception 12, which cannot push either.
+    let mut m = Machine::new(&[0x50]);
+    m.cpu.registers.gpr[gpr::ESP] = 1;
+    m.runs(&[Event::Shutdown]);
+    // An even pointer wraps.
+    let mut m = Machine::new(&[0xcd, 0x21]);
+    m.cpu.registers.gpr[gpr::ESP] = 2;
+    m.runs(&[Event::Interrupt(0x21)]);
+    assert_eq!(m.cpu.registers.gpr[gpr::ESP], 0xfffc);
+}
+
+#[test]
+fn protected_mode_delivery_is_missing_and_changes_nothing() {
+    let missing = |code: &[u8], flags: u32, prepare: fn(&mut Machine)| {
+        let mut m = Machine::with_flags(code, flags);
+        m.cpu.registers.cr0 |= CR0_PE;
+        prepare(&mut m);
+        let before = m.cpu;
+        m.runs(&[Event::Missing, Event::Missing]);
+        assert_eq!((m.cpu, m.ram.accesses), (before, 0));
+        assert_eq!(m.ram.acknowledges, 0);
+    };
+    missing(&[0xcd, 0x21], 0, |_| {});
+    missing(&[0x0f, 0xff], 0, |_| {});
+    missing(NOPS, IF, |m| m.line = true);
+    missing(NOPS, 0, |m| m.cpu.nmi());
+    missing(NOPS, 0, |m| m.cpu.trap = true);
+}
+
+#[test]
+fn state_round_trip() {
+    extern crate std;
+    use std::vec::Vec;
+    struct Writer(Vec<u8>);
+    impl top_state::Put for Writer {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+    let mut cpu = Cpu::reset();
+    cpu.activity = Activity::Halted;
+    cpu.hold = Hold::All;
+    cpu.trap = true;
+    cpu.nmi = true;
+    cpu.in_nmi = true;
+    cpu.registers.eip = 0x1234;
+    let mut file = Writer(Vec::new());
+    cpu.put_file(&mut file);
+    let mut loaded = Cpu::reset();
+    loaded.get_file(&mut file.0.as_slice()).unwrap();
+    assert_eq!(loaded, cpu);
+}

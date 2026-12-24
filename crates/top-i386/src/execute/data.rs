@@ -46,7 +46,7 @@
 
 use top_x86::{AF, CF, PF, SF, Width, ZF, binary, logic, step, sub};
 
-use super::{Checked, Execution, Exit, Target};
+use super::{Checked, Effect, Execution, Exit, Target};
 use crate::access::Intent;
 use crate::bus::Bus;
 use crate::decode::Place;
@@ -254,6 +254,9 @@ impl<B: Bus> Execution<'_, '_, B> {
             let selector = self.load(src, width) as u16;
             let segment = self.segment(seg, selector)?;
             self.registers.seg[seg as usize] = segment;
+            if seg == Seg::Ss {
+                self.effect = Effect::HoldAll;
+            }
         } else {
             let dst = self.place(width, Intent::Write)?;
             let selector = self.registers.seg[seg as usize].selector;
