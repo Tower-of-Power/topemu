@@ -3,9 +3,8 @@
 //!
 //! Used in: Fujitsu FM Towns Marty (80386SX at 16 MHz, no coprocessor).
 //!
-//! **Staged.** This crate is not a workspace member yet. It holds the data
-//! model and the decoder; execution arrives with the CPU tickets of
-//! `docs/research/marty/plan.md`.
+//! **State.** The crate holds the data model and the decoder; execution
+//! arrives with the CPU tickets of `docs/research/marty/plan.md`.
 //!
 //! # Overview
 //!
