@@ -46,6 +46,11 @@ impl<'a> Interpolator<'a> {
         }
     }
 
+    /// The sum of one value of the corners, each times its weight.
+    fn mix(&self, weights: &[Wide; 3], value: impl Fn(&Processed) -> F) -> Wide {
+        sum([0, 1, 2].map(|i| weights[i].times(Wide::from(value(self.corners[i])))))
+    }
+
     /// The values where the corners have these weights ([`crate::raster::Fragment`]).
     #[must_use]
     pub fn at(&self, weights: [i128; 3]) -> Values {
@@ -56,13 +61,10 @@ impl<'a> Interpolator<'a> {
         let weights = [0, 1, 2].map(|i| weights[i].times(self.inverse_w[i]));
         let total = sum(weights);
         let weights = weights.map(|weight| weight.divided_by(total));
-        let mix = |value: &dyn Fn(&Processed) -> F| {
-            sum([0, 1, 2].map(|i| weights[i].times(Wide::from(value(self.corners[i])))))
-        };
         Values {
             depth,
             color: core::array::from_fn(|i| {
-                mix(&|corner| {
+                self.mix(&weights, |corner| {
                     if self.front {
                         corner.front[i]
                     } else {
@@ -72,10 +74,13 @@ impl<'a> Interpolator<'a> {
                 .round()
             }),
             tex_coord: core::array::from_fn(|unit| {
-                let q = mix(&|corner| corner.tex_coord[unit][3]);
-                [0, 1].map(|i| mix(&|corner| corner.tex_coord[unit][i]).over(q))
+                let q = self.mix(&weights, |corner| corner.tex_coord[unit][3]);
+                [0, 1].map(|i| {
+                    self.mix(&weights, |corner| corner.tex_coord[unit][i])
+                        .over(q)
+                })
             }),
-            fog: mix(&|corner| corner.fog).round(),
+            fog: self.mix(&weights, |corner| corner.fog).round(),
         }
     }
 }
