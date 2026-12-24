@@ -22,7 +22,7 @@ use top_z80::{DebugPokeError, DebugRegister, Registers, Z80};
 
 use crate::{
     Cartridge, Coleco, Config, ControllerPort, FieldTarget, LaunchError,
-    board::{Board, CPU_CONFIG},
+    board::{Board, CPU, CPU_CONFIG},
     debug::{Stops, Storage},
     input::{ControllerInput, ControllerKind, ControllerLevels, InputError, Inputs},
     output,
@@ -142,6 +142,11 @@ pub trait ColecoExt {
         &mut self,
         changes: &[(DebugRegister, u64)],
     ) -> Result<(), DebugPokeError>;
+
+    /// Address of the instruction that runs, or of the next one. An
+    /// instruction whose last bus cycle has moved its byte still runs until
+    /// its end.
+    fn coleco_instruction_address(&self) -> u16;
 
     /// Change bytes of either RAM for a debugger, all of them or none.
     ///
@@ -284,6 +289,13 @@ impl ColecoExt for System<Coleco> {
         self.access(&KEY)
             .drive(|machine| machine.cpu.debug_apply_registers(changes));
         Ok(())
+    }
+
+    fn coleco_instruction_address(&self) -> u16 {
+        let ends = self.receipts().instruction_end_announced(CPU);
+        let machine = self.machine();
+        let next = machine.cpu_registers().pc;
+        machine.cpu.debug_location(ends).unwrap_or(next)
     }
 
     fn coleco_write_ram(&mut self, writes: &[(Storage, usize, u8)]) -> Result<(), StateError> {

@@ -11,7 +11,7 @@ use super::*;
 use crate::coleco::ColecoBoot;
 
 /// The main loop calls a routine with one argument byte behind the call,
-/// counts in IX, copies four bytes and selects the keypad half. The routine
+/// counts in IX, copies four bytes and selects the joystick half. The routine
 /// counts in IY and stores its argument at `$7000`.
 fn boot(cartridge: Cartridge, expansion: Expansion) -> ColecoSession {
     let mut rom = vec![0; 0x2000];
@@ -26,7 +26,7 @@ fn boot(cartridge: Cartridge, expansion: Expansion) -> ColecoSession {
                 0x11, 0x00, 0x71, // $0C: LD DE,$7100
                 0x01, 0x04, 0x00, // $0F: LD BC,4
                 0xed, 0xb0, // $12: LDIR
-                0xd3, 0x80, // $14: OUT ($80),A
+                0xd3, 0xc0, // $14: OUT ($C0),A
                 0x18, 0xeb, // $16: JR $0003
             ][..],
         ),
@@ -208,14 +208,14 @@ fn a_watchpoint_stops_before_or_after_the_byte_moves() {
     let id = session.replace_rule(id, watch(argument)).unwrap();
     assert!(run(&mut session).0.is_none());
     // A port, before the strobe reaches the controllers.
-    let mut port = filter(PORTS, 0x80, AccessKind::Write);
+    let mut port = filter(PORTS, 0xc0, AccessKind::Write);
     port.phase = AccessPhase::Pre;
     session.replace_rule(id, watch(port)).unwrap();
     let reason = stop(&mut session);
     assert!(matches!(
         reason.stops[0].detail,
         StopDetail::Access {
-            address: 0x80,
+            address: 0xc0,
             phase: AccessPhase::Pre,
             value: None,
             ..
@@ -394,17 +394,12 @@ fn the_board_view_shows_the_latches_the_bank_and_the_module() {
     let mut plain = session();
     let view = plain.coleco_board().unwrap();
     assert_eq!((view.cartridge, view.module), (None, None));
-    assert!(!view.keypad_half && !view.video_interrupt && !view.reset);
+    // The latch starts on the keypad half.
+    assert!(view.keypad_half && !view.video_interrupt && !view.reset);
     plain.set_rule(breakpoint(0x16)).unwrap();
     stop(&mut plain);
-    assert!(
-        plain
-            .coleco_ext()
-            .unwrap()
-            .coleco_board()
-            .unwrap()
-            .keypad_half
-    );
+    let view = plain.coleco_ext().unwrap().coleco_board().unwrap();
+    assert!(!view.keypad_half);
 
     // Sixteen banks of 16 KiB, with a header in the last one.
     let mut image = vec![0; 0x4_0000];

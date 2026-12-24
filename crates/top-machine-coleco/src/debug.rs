@@ -131,13 +131,6 @@ impl Board {
 }
 
 impl Machine {
-    /// Address of the instruction that runs, or of the next one.
-    #[must_use]
-    pub fn instruction_address(&self) -> u16 {
-        let next = self.cpu_registers().pc;
-        self.cpu.debug_location(false).unwrap_or(next)
-    }
-
     /// Whether the reset button holds the reset line.
     #[must_use]
     pub const fn reset_held(&self) -> bool {

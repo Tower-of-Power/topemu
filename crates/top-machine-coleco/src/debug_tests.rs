@@ -251,7 +251,7 @@ fn an_instruction_stop_comes_before_it_and_an_access_stop_after_the_byte() {
             let stops = run.to(end);
             assert_eq!(stops.len(), 1);
             assert_eq!(run.system.cut().edge, stops[0].at.edge + late);
-            assert_eq!(u32::from(run.system.machine().instruction_address()), pc);
+            assert_eq!(u32::from(run.system.coleco_instruction_address()), pc);
             assert_eq!(u32::from(run.registers().pc), pc);
             // The count of the loop in A, stored behind $14 only.
             let stored = run.system.machine().board().memory().read_ram(0);
@@ -267,6 +267,11 @@ fn an_instruction_stop_comes_before_it_and_an_access_stop_after_the_byte() {
     after.to(end);
     let stored = |run: &Run| run.system.machine().board().memory().read_ram(0);
     assert_eq!(stored(&after), after.registers().a);
+    // The write is the last cycle of the instruction, which still runs.
+    assert_eq!(after.registers().pc, 0x17);
+    for run in [&before, &after] {
+        assert_eq!(run.system.coleco_instruction_address(), 0x14);
+    }
     assert_eq!(stored(&after), stored(&before).wrapping_add(1));
 }
 

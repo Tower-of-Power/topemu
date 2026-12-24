@@ -635,7 +635,7 @@ impl ColecoSession {
     }
 
     fn pc(&self) -> u16 {
-        self.machine().instruction_address()
+        self.system.coleco_instruction_address()
     }
 
     fn byte(&self, address: u16) -> u8 {
