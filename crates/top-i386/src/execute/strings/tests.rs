@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::super::Step;
 use super::super::bench::{Bench, DATA, EXTRA, STACK, START};
+use super::super::{Step, step};
 use super::*;
+use crate::access::Port;
+use crate::bus::{Purpose, Reply};
 use crate::exception::Exception;
 use crate::regs::{CR0_PE, IF, IOPL, VM};
 use top_x86::{AF, CF, OF, PF, SF};
@@ -224,6 +226,28 @@ fn segment_override_only_redirects_string_sources() {
 }
 
 #[test]
+fn segment_override_leaves_string_destinations_in_es() {
+    // SS: SCASB, SS: INSB and SS: CMPSB.
+    for opcode in [0xae, 0x6c, 0xa6] {
+        let mut b = Bench::new(&[0x36, opcode]);
+        b.r.gpr[gpr::EDX] = PORT as u32;
+        b.r.gpr[gpr::EAX] = 0x55;
+        b.ram.ports[PORT] = 0x77;
+        b.poke(EXTRA, 0, 0x55, Width::Byte);
+        // The source of CMPS; for the others a value that must not count.
+        let other = if opcode == 0xa6 { 0x55 } else { 0x11 };
+        b.poke(STACK, 0, other, Width::Byte);
+        b.done();
+        assert_eq!(b.peek(STACK, 0, Width::Byte), other);
+        if opcode == 0x6c {
+            assert_eq!(b.peek(EXTRA, 0, Width::Byte), 0x77);
+        } else {
+            assert!(b.r.flag(ZF));
+        }
+    }
+}
+
+#[test]
 fn final_memory_operand_faults_before_any_data_cycle() {
     for (opcode, source_fault) in [
         (0xa5, false),
@@ -261,6 +285,84 @@ fn destination_writes_require_writable_es() {
         b.r.seg[Seg::Es as usize].access &= !2;
         b.faults(Exception::GeneralProtection);
         assert_eq!(b.ram.accesses, 0);
+    }
+}
+
+#[test]
+fn reads_need_no_writable_segment() {
+    for opcode in STRINGS {
+        let mut b = Bench::new(&[opcode]);
+        b.r.seg[Seg::Ds as usize].access &= !2;
+        if matches!(opcode, 0xa6 | 0xae) {
+            b.r.seg[Seg::Es as usize].access &= !2;
+        }
+        b.done();
+    }
+}
+
+#[test]
+fn cmps_reads_its_source_first() {
+    /// Addresses of the data reads, in order.
+    struct Order([u32; 2], usize);
+    impl Bus for Order {
+        fn read(&mut self, address: u32, _: bool, purpose: Purpose, _: u32) -> Reply {
+            if purpose == Purpose::Data {
+                self.0[self.1] = address;
+                self.1 += 1;
+            }
+            // CMPSB, twice in a word.
+            Reply {
+                value: 0xa6a6,
+                wait: 0,
+            }
+        }
+        fn write(&mut self, _: u32, _: u16, _: bool, _: Purpose, _: u32) -> u32 {
+            unreachable!()
+        }
+        fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+            unreachable!()
+        }
+        fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+            unreachable!()
+        }
+        fn hold_allowed(&mut self, _: bool, _: u32) {}
+        fn interrupt_acknowledge(&mut self, _: bool, _: u32) -> Reply {
+            unreachable!()
+        }
+    }
+    let mut r = Bench::new(&[]).r;
+    r.gpr[gpr::ESI] = 0x10;
+    r.gpr[gpr::EDI] = 0x20;
+    let mut order = Order([0; 2], 0);
+    assert_eq!(step(&mut r, &mut Port::new(&mut order)), Step::Done);
+    let address = |segment: u16, offset| (u32::from(segment) << 4) + offset;
+    assert_eq!(order.0, [address(DATA, 0x10), address(EXTRA, 0x20)]);
+}
+
+#[test]
+fn repeated_port_strings_do_one_element_per_step() {
+    for (opcode, input) in [(0x6c, true), (0x6e, false)] {
+        let mut b = Bench::new(&[0xf3, opcode]);
+        b.r.gpr[gpr::ECX] = 0x9876_0003;
+        b.r.gpr[gpr::EDX] = PORT as u32;
+        b.poke(DATA, 0, 0x0033_2211, Width::Dword);
+        for (step, value) in [(1, 0x11), (2, 0x22), (3, 0x33)] {
+            if input {
+                b.ram.ports[PORT] = value;
+            }
+            b.done();
+            assert_eq!(b.r.eip, if step < 3 { START } else { START + 2 });
+            assert_eq!(b.r.gpr[gpr::ECX], 0x9876_0003 - step);
+            let index = if input { gpr::EDI } else { gpr::ESI };
+            assert_eq!(b.r.gpr[index], step);
+            assert_eq!(b.ram.accesses, step as usize * 2);
+            if input {
+                let stored = b.peek(EXTRA, step - 1, Width::Byte);
+                assert_eq!(stored, u32::from(value));
+            } else {
+                assert_eq!(b.ram.ports[PORT], value);
+            }
+        }
     }
 }
 

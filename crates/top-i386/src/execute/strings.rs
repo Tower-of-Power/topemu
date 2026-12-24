@@ -30,8 +30,9 @@
 //!    CMPS and SCAS continue on set ZF for F3h and clear ZF for F2h, using
 //!    the flags just produced. The operation listing reverses the ZF tests;
 //!    the prose and opcode table give the conditions used here. \[1, `REP`]
-//! 5. F2h repeats the non-comparing strings like F3h (inferred). IN and OUT
-//!    ignore repeat prefixes (inferred). \[1, `REP`, `IN`, `OUT`]
+//! 5. F2h repeats the non-comparing strings like F3h: the clock table of
+//!    \[2] gives them that prefix. IN and OUT ignore repeat prefixes
+//!    (inferred). \[1, `REP`, `IN`, `OUT`]
 //! 6. A fault leaves EIP at the prefix, with count and indexes describing
 //!    the remaining work. Flags stay as the last completed element left
 //!    them (inferred, see crate rule 23). \[1, `REP`]
@@ -43,13 +44,17 @@
 //!
 //! # Known unknowns
 //!
-//! Exact 386 SX EFLAGS rollback on a fault during REPE/REPNE CMPS or SCAS.
+//! - U-4728: the flags after a fault in a repeated CMPS or SCAS, and whether a
+//!   repeated instruction is read again between elements. Here each element
+//!   fetches it again, so one that overwrites itself changes at once.
 //!
 //! # References
 //!
 //! 1. Intel, *80386 Programmer's Reference Manual*, chapter 17, instruction
 //!    pages named above. See also crate rules 23 and 25 (src/lib.rs:227,
 //!    src/lib.rs:257).
+//! 2. Intel, *Intel386 SX Microprocessor* data sheet (240187-008),
+//!    instruction clock table, pp. 81-94.
 
 use top_x86::{Width, ZF, sub};
 
