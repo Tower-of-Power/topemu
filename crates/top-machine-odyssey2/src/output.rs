@@ -16,6 +16,7 @@ use crate::{
     Machine, Odyssey2, Sink,
     machine::{timebase, video_model},
     run::valid_cut,
+    voice::VoiceScalars,
 };
 
 /// Output of one volume step of the chip. Level 15 is 15,360 of 32,767
@@ -30,7 +31,7 @@ const SOURCE: SourceId = SourceId::I8244;
 /// Codes of the longest line.
 const LINE_CODES: usize = 456;
 
-/// The held level of the chip on the 48 kHz grid (note 8).
+/// The held level of the console on the 48 kHz grid (note 8).
 ///
 /// The shared mixer takes a whole number of ticks per second, and the NTSC
 /// rate is a fraction. It therefore counts ticks divided by the denominator
@@ -41,11 +42,11 @@ pub(crate) struct Sound<'a> {
 }
 
 impl Sound<'_> {
-    /// The chip drives `level`, 0 to 15, from `tick` on. A frame that ends
-    /// on that tick keeps the earlier level.
-    pub(crate) fn set(&mut self, tick: u64, level: u8, sink: &mut (impl Sink + ?Sized)) {
+    /// The output is `level` from `tick` on. A frame that ends on that tick
+    /// keeps the earlier level.
+    pub(crate) fn set(&mut self, tick: u64, level: u16, sink: &mut (impl Sink + ?Sized)) {
         self.advance(tick, true, sink);
-        self.mixer.set_level(volume(level));
+        self.mixer.set_level(level);
     }
 
     /// Accounts the held level up to a cut. A frame that ends on the cut
@@ -63,19 +64,19 @@ impl Sound<'_> {
     }
 }
 
-/// Output of a chip level.
-fn volume(level: u8) -> u16 {
-    u16::from(level) * STEP
+/// Output of a chip level, 0 to 15, and of The Voice if it is there.
+pub(crate) fn volume(level: u8, voice: Option<&VoiceScalars>) -> u16 {
+    u16::from(level) * STEP + voice.map_or(0, VoiceScalars::output)
 }
 
-/// Whether a saved mixer belongs to a machine at `cut` whose chip drives
+/// Whether a saved mixer belongs to a machine at `cut` whose output is
 /// `level`.
-pub(crate) fn sound_valid(mixer: &TiaMixer, grid: Odyssey2Timebase, cut: u64, level: u8) -> bool {
+pub(crate) fn sound_valid(mixer: &TiaMixer, grid: Odyssey2Timebase, cut: u64, level: u16) -> bool {
     let (rate, parts) = grid.rate();
     let now = cut * parts;
     mixer.valid(rate)
         && mixer.at() == now
-        && mixer.level() == volume(level)
+        && mixer.level() == level
         // Every frame that ends before the cut is out, and no other.
         && match mixer.index().checked_sub(1) {
             None => now == 0,
