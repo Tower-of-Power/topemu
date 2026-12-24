@@ -88,6 +88,7 @@ impl BoxAspect {
             | System::JaguarCd
             | System::Tdo
             | System::PcFx
+            | System::Psx
             | System::NeoGeoCd
             | System::MegaLd => Self::Standard,
         }
@@ -140,6 +141,7 @@ fn system_of(system: &str) -> Option<System> {
         "Jaguar" | "Atari - Jaguar" => System::Jaguar,
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
+        "PlayStation" | "Sony - PlayStation" => System::Psx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,

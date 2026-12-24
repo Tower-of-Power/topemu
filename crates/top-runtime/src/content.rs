@@ -87,8 +87,8 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         return FamilyChoice::Auto;
     };
     match Family::from_key(key) {
-        // The picker offers neither, so neither was ever read back.
-        Some(Family::S32x | Family::NeoGeoCd) => FamilyChoice::Auto,
+        // The picker offers none of them: a cartridge file cannot be one.
+        Some(Family::S32x | Family::NeoGeoCd | Family::Psx) => FamilyChoice::Auto,
         Some(family) => FamilyChoice::Explicit(family),
         None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()

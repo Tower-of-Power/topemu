@@ -300,10 +300,7 @@ impl DiscFamily {
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(
-            self,
-            Self::Cdi | Self::PlayStation | Self::Saturn | Self::Dreamcast
-        )
+        matches!(self, Self::Cdi | Self::Saturn | Self::Dreamcast)
     }
 }
 
