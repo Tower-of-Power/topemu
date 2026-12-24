@@ -119,6 +119,7 @@ const READ_BACK: [u8; 4] = [0x83, 0x83, 0x42, 0x00];
 const SELECT_MASK: u8 = 0xda;
 const ROM_ONLY: u8 = 0x10;
 /// Power-on latch of mapper `195`.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub(super) const FS303_POWER_ON: u8 = 0x80;
 
 const fn reverse6(value: u8) -> u8 {

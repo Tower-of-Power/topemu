@@ -228,6 +228,7 @@ const OUTER_A17: u8 = 0x40;
 const OUTER_BANK_COLD: u8 = 0x0f;
 
 /// Registers outside the MMC3 at power-on.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub(super) const fn cold_mode(mapper: u16) -> u8 {
     if mapper == 215 { OUTER_BANK_COLD } else { 0 }
 }

@@ -126,6 +126,7 @@ use super::{CpuReadResult, KIB, Mirroring, Registers, Tier2Board, hv};
 use crate::nes::board::NesBoardTrait;
 
 /// Register `$6003` of mapper `246` at power-on.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub(super) const LAST_BANK_246: u8 = 0x3f;
 
 impl Registers {
