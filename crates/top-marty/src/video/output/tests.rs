@@ -60,6 +60,25 @@ fn registers_read_back() {
     assert_eq!(output.read(0xfda0), 0xff);
 }
 
+// `single-source (Geartowns)`, U-4751.
+#[test]
+fn the_enable_port_reads_back_through_the_switch() {
+    let mut output = Output::default();
+    output.write(0xfda0, 0xf6);
+    assert_eq!((output.read(0xfda2), output.read(0xfda4)), (0xff, 0x00));
+    for (value, on) in [(0xff, true), (0xfe, false), (0x01, true)] {
+        output.write(0xfda4, value);
+        assert_eq!(output.readback(), on);
+        assert_eq!(output.read(0xfda4), u8::from(on));
+        assert_eq!(output.read(0xfda2), if on { 0x06 } else { 0xff });
+        assert_eq!(output.read(0xfda0), 0xff);
+    }
+    // Port `FDA2h` takes no write.
+    let before = output;
+    output.write(0xfda2, 0x09);
+    assert_eq!(output, before);
+}
+
 #[test]
 fn a_write_reaches_the_selected_palette() {
     let mut output = Output::default();
