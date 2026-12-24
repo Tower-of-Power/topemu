@@ -56,9 +56,11 @@
 //!    `POPF` \[9]. The single-step interrupt follows an instruction that ends
 //!    with `TF` set, so not one that clears it. `single-source (Mesen2)` \[9].
 //! 4. **`WAIT` always completes.** The poll input is tied on the WonderSwan,
-//!    so the instruction takes its ten clocks and continues \[4].
+//!    so the instruction takes its ten clocks and continues \[4]\[9].
+//!    `consensus`.
 //! 5. **Clock counts.** Totals per instruction are those of \[4], which marks
-//!    several as differing from the NEC data sheet. On top of them,
+//!    several as differing from the NEC data sheet. `single-source (WSdev)`.
+//!    On top of them,
 //!    `test-measured` on a WonderSwan Color \[7]: one clock for a word access
 //!    at an odd address, two clocks for an effective address that adds two
 //!    registers, one clock for a transfer to an odd address, plus the wait
@@ -84,7 +86,7 @@
 //!    using their operand byte, the divide error saving the address of the
 //!    next instruction.
 //! 10. **The NMI input** is the low-battery detector of the system chip,
-//!     enabled by its port `0xB7` \[3].
+//!     enabled by its port `0xB7` \[3]. `single-source (WSdev)`.
 //! 11. **Halt.** `HLT` ends with any pending request. With `IF` clear the
 //!     processor goes on with the next instruction instead of taking the
 //!     interrupt \[9]. `single-source (Mesen2)`.
