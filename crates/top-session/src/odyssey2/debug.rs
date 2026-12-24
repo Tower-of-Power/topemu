@@ -17,6 +17,8 @@
 //!   pointer, which has three bits: a program that uses all eight levels can
 //!   end a step early. An instruction step at a pending interrupt enters the
 //!   handler. A line or a field ends at a known tick.
+//! - **Video log.** While it is on, the writes to the video chip in the
+//!   present field are kept (`video_log`).
 //! - **Edits** reach both RAMs, and A, T, PSW, F1 and PC between two
 //!   instructions. They write storage and make no access.
 //!
@@ -48,7 +50,7 @@ use top_host_api::{
     RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
 };
 
-use super::Odyssey2Session;
+use super::{Odyssey2Session, video_log::VideoLog};
 use crate::{Pcm, debug::STEP_FIELDS, system::stopped};
 
 pub(super) const CPU: SourceId = SourceId(0);
@@ -335,6 +337,8 @@ pub(super) struct Odyssey2Observer {
     /// Stack pointer of the instruction that starts next.
     stack: u8,
     window: Option<Window>,
+    /// Writes to the video chip in the present field, while the log is on.
+    log: Option<VideoLog>,
 }
 
 impl Odyssey2Observer {
@@ -366,6 +370,23 @@ impl Observer for Odyssey2Observer {
             && addr == access_address(Space::Port, 0)
         {
             window.bank = data.to_le_bytes()[0];
+        }
+        if let (
+            ProbeEvent::After {
+                addr,
+                pc,
+                data,
+                kind: CycleKind::Write,
+                at,
+                ..
+            },
+            Some(log),
+        ) = (*event, &mut self.log)
+        {
+            let address = addr.wrapping_sub(access_address(Space::Video, 0));
+            if let Ok(address) = u8::try_from(address) {
+                log.record(at, pc, address, data.to_le_bytes()[0]);
+            }
         }
         let mut stops: Vec<_> = self
             .rules
@@ -405,14 +426,19 @@ impl Observer for Odyssey2Observer {
 }
 
 impl Rewind for Odyssey2Observer {
-    type Mark = (u8, Option<Window>);
+    type Mark = (u8, Option<Window>, usize);
 
     fn mark(&mut self) -> Self::Mark {
-        (self.stack, self.window)
+        let writes = self.log.as_ref().map_or(0, VideoLog::len);
+        (self.stack, self.window, writes)
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
-        (self.stack, self.window) = *mark;
+        let writes;
+        (self.stack, self.window, writes) = *mark;
+        if let Some(log) = &mut self.log {
+            log.truncate(writes);
+        }
     }
 }
 
@@ -431,9 +457,11 @@ impl Debugger {
         self.hits.clear();
         if let Some(inspect) = &mut self.inspect {
             let rules = core::mem::take(&mut inspect.obs.rules);
+            let logging = inspect.obs.log.is_some();
             // A new policy has no resume history.
             **inspect = trace();
             inspect.obs.rules = rules;
+            inspect.obs.log = logging.then(VideoLog::default);
             for rule in inspect.obs.rules.values_mut() {
                 rule.status = RuleStatus::default();
             }
@@ -444,6 +472,31 @@ impl Debugger {
         &mut self.inspect.get_or_insert_with(|| Box::new(trace())).obs
     }
 
+    /// A new field starts at the present cut.
+    pub(super) fn open_field(&mut self, system: &System<Odyssey2>) {
+        if let Some(log) = self
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.log.as_mut())
+        {
+            log.begin(system.cut(), system.machine().video());
+        }
+    }
+
+    pub(super) fn log(&self) -> Option<&VideoLog> {
+        self.inspect.as_ref()?.obs.log.as_ref()
+    }
+
+    /// Switch the log of writes to the video chip.
+    pub(super) fn set_log(&mut self, on: bool, system: &System<Odyssey2>) {
+        if on {
+            self.watch().log = Some(VideoLog::default());
+            self.open_field(system);
+        } else if let Some(inspect) = &mut self.inspect {
+            inspect.obs.log = None;
+        }
+    }
+
     fn step(&self) -> Option<Step> {
         self.inspect.as_ref()?.obs.step
     }
@@ -451,7 +504,7 @@ impl Debugger {
     fn end_step(&mut self) {
         if let Some(inspect) = &mut self.inspect {
             inspect.obs.step = None;
-            if inspect.obs.rules.is_empty() {
+            if inspect.obs.rules.is_empty() && inspect.obs.log.is_none() {
                 self.inspect = None;
             }
         }
@@ -565,6 +618,12 @@ pub(super) fn play(
                 }
                 _ => false,
             }
+        }
+        Some(inspect) if inspect.obs.log.is_some() => {
+            inspect.stopping = false;
+            let outcome =
+                system.run_odyssey2_with_output(&mut **inspect, target, recovery, &mut output);
+            matches!(outcome, top_core::RunOutcome::Reached(cut) if cut == target)
         }
         _ => {
             let outcome = system.run_odyssey2_with_output(&mut Play, target, recovery, &mut output);

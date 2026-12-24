@@ -5,7 +5,7 @@ use top_core::odyssey2::video::{Registers, colour, control, sound, sprite};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, DebugError, Odyssey2BankView, Odyssey2CharacterView,
     Odyssey2ProbeExt, Odyssey2ProcessorView, Odyssey2SoundView, Odyssey2SpriteView,
-    Odyssey2VideoSwitches, Odyssey2VideoView, Rule, RuleAction, RuleSelector,
+    Odyssey2VideoLogView, Odyssey2VideoSwitches, Odyssey2VideoView, Rule, RuleAction, RuleSelector,
 };
 
 use super::{
@@ -108,6 +108,16 @@ impl Odyssey2ProbeExt for Odyssey2Session {
     fn odyssey2_video(&self) -> Result<Odyssey2VideoView, DebugError> {
         let chip = self.system.machine().video();
         Ok(view(chip.registers(), chip.peek(STATUS)))
+    }
+
+    fn odyssey2_video_log(&self) -> Option<Odyssey2VideoLogView> {
+        let log = self.debugger.log()?;
+        Some(log.view(self.system.machine(), self.system.cut()))
+    }
+
+    fn set_odyssey2_video_log(&mut self, on: bool) -> Result<(), DebugError> {
+        self.debugger.set_log(on, &self.system);
+        Ok(())
     }
 
     fn odyssey2_processor(&self) -> Result<Odyssey2ProcessorView, DebugError> {
