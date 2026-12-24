@@ -296,6 +296,15 @@
 //! 53. **Output filters.** PCM passes a low-pass filter of about 4 kHz with
 //!     12 dB per octave, `official`. The output is AC coupled near 6.9 Hz,
 //!     `single-source (Geartowns)`.
+//! 54. **Converter.** It records the mix at 19.2 kHz into a queue of eight
+//!     samples, `official`: port `04E7h` gives the oldest, bit 0 of `04E8h`
+//!     tells that there is one, `consensus` \[2]\[3], and a write to `04E8h`
+//!     empties the queue, `inferred` from the name of the port in \[3]. The mix
+//!     is taken behind the gates of `04D5h` and ahead of the one of `04ECh`,
+//!     `single-source (Geartowns)`. What a full queue does is U-4741.
+//! 55. **Buzzer.** Timer channel 2 sounds while the sound bit of port `0060h` is
+//!     set or the switch at `CFF98h` is on: a read there turns it on, a write
+//!     turns it off. `consensus` \[3]\[4].
 //!
 //! # Known unknowns
 //!
@@ -315,6 +324,7 @@
 //! - U-4738: half brightness in output control.
 //! - U-4739: a status read of the FM chip right after a data write.
 //! - U-4740: control register of the electronic volume.
+//! - U-4741: the converter's queue when it is full or empty.
 //!
 //! # References
 //!
@@ -337,7 +347,8 @@
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,
-//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`.
+//!    `rtl/gatearray/towns_audio_mixer.sv`, `rtl/chips/rf5c68/rf5c68.sv`,
+//!    `rtl/mainboard/towns_intctrl.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
 //!
