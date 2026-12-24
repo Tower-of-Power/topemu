@@ -622,7 +622,7 @@
 //! Cold DSP reg RAM ($00-7F)Configurable (zero/random)     Random on cold power-on          TopEmu: deterministic zero (U-1556)
 //! ```
 //!
-//! *(Black-box note: snes9x is excluded from the contract per Epic #651 D1.)*
+//! *(Comparison note: snes9x is excluded from the contract per Epic #651 D1.)*
 //!
 //! ## 12. Fixture list (Stage 2 verification plan for #885 and #887)
 //!

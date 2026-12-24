@@ -453,7 +453,7 @@ Named from their documentation only.
 | MAME (`odyssey2`, `videopac`, `videopacp` and relatives) | GPL-2.0-or-later as a whole, most files BSD-3-Clause | The most complete machine list: both video chips, the Voice with a real SP0256, the chess module, the G7400 | Scan-line renderer history; accuracy claims are per change log |
 | O2EM and its libretro port | Artistic licence | Wide compatibility, G7400 mode, long use as the standard emulator | The Voice plays recorded samples; its author base and other developers do not treat it as hardware-accurate \[9] |
 | O2Hawk (BizHawk) | MIT | A second, independent implementation with deterministic movies | G7400, chess and Voice incomplete |
-| videopac FPGA core (and its MiSTer port) | GPL (`unverified`) | Cycle-level structure of the 8244/8245, derived from hardware analysis | HDL: research-only for us, never an implementation source |
+| videopac FPGA core (and its MiSTer port) | GPL (`unverified`) | Cycle-level structure of the 8244/8245, derived from hardware analysis | HDL: may be read as evidence; no HDL transliterated |
 
 Recommendation for the reference row in CLEAN-ROOM.md: **MAME** as the
 contract where documents are silent, **O2Hawk** as the comparison, O2EM for
