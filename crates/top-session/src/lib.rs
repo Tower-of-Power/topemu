@@ -84,6 +84,11 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+pub mod gamecom;
+pub use gamecom::{
+    GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
+    GamecomMovie, GamecomPalette, GamecomSession, gamecom_option_schema,
+};
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
