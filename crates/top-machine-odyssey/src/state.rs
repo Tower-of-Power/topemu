@@ -34,6 +34,7 @@ const PANEL_PATH: [u8; 4] = [3, 0, 0, 0];
 const JACK_PATH: [u8; 4] = [4, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"ODBD";
+const JACK_CHUNK: [u8; 4] = *b"ODRF";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] =
@@ -192,14 +193,57 @@ pub struct Scalars {
     jack: Rifle,
 }
 
+/// The jack before the rifle had a trigger and a pump to hold.
+#[derive(Clone, Copy, Pod)]
+struct JackV1 {
+    #[id(1)]
+    connected: bool,
+    #[id(2)]
+    threshold: u16,
+}
+
+/// Nobody held the rifle in a state of version 1.
+fn jack_from_v1(prior: file::Prior<'_>, jack: &mut Rifle) -> Result<(), file::Error> {
+    let schema = Schema::<JackV1> {
+        tag: JACK_CHUNK,
+        version: 1,
+        previous: None,
+    };
+    let mut old = JackV1 {
+        connected: false,
+        threshold: 0,
+    };
+    prior.decode(&schema, &mut old)?;
+    *jack = Rifle {
+        connected: old.connected,
+        threshold: old.threshold,
+        ..Rifle::DETACHED
+    };
+    Ok(())
+}
+
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
-        $visit!(card, LinkSet, CARD_PATH, *b"ODSL", 1_u16);
-        $visit!(player_1, PlayerUnit, PLAYER_1_PATH, *b"ODPU", 1_u16);
-        $visit!(player_2, PlayerUnit, PLAYER_2_PATH, *b"ODPU", 1_u16);
-        $visit!(panel, ConsolePanel, PANEL_PATH, *b"ODPN", 1_u16);
-        $visit!(jack, Rifle, JACK_PATH, *b"ODRF", 1_u16);
+        $visit!(
+            board,
+            BoardScalars,
+            BOARD_PATH,
+            BOARD_CHUNK,
+            BOARD_VERSION,
+            None
+        );
+        $visit!(card, LinkSet, CARD_PATH, *b"ODSL", 1_u16, None);
+        $visit!(player_1, PlayerUnit, PLAYER_1_PATH, *b"ODPU", 1_u16, None);
+        $visit!(player_2, PlayerUnit, PLAYER_2_PATH, *b"ODPU", 1_u16, None);
+        $visit!(panel, ConsolePanel, PANEL_PATH, *b"ODPN", 1_u16, None);
+        $visit!(
+            jack,
+            Rifle,
+            JACK_PATH,
+            JACK_CHUNK,
+            2_u16,
+            Some(jack_from_v1)
+        );
     };
 }
 
@@ -331,7 +375,7 @@ impl Stateful for Machine {
 
     fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr, $previous:expr) => {
                 w.put(&$path);
                 w.put(&$tag);
                 $version.put(w);
@@ -349,7 +393,7 @@ impl Stateful for Machine {
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         macro_rules! hash {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr, $previous:expr) => {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
@@ -360,13 +404,13 @@ impl Stateful for Machine {
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         macro_rules! visit {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr, $previous:expr) => {
                 visitor.instance(
                     $path,
                     &Schema::<$ty> {
                         tag: $tag,
                         version: $version,
-                        previous: None,
+                        previous: $previous,
                     },
                     &mut s.$field,
                 )?;

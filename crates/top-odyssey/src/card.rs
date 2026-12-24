@@ -224,6 +224,13 @@ impl LinkSet {
         a != b && (1..=PIN_COUNT).contains(&b) && self.net_of(a) & (1 << b) != 0
     }
 
+    /// Whether a console with these links gives the rifle its supply. Without
+    /// it a shot does nothing.
+    #[must_use]
+    pub fn powers_rifle(&self) -> bool {
+        self.wiring().flags & flag::RIFLE_POWERED != 0
+    }
+
     /// What the links do, as far as the pin functions are established.
     #[must_use]
     pub fn wiring(&self) -> Wiring {
@@ -745,7 +752,8 @@ mod tests {
             let short_wall = wiring.spots_powered & SpotId::Wall.mask() != 0
                 && wiring.flags & flag::WALL_HEIGHT_BIAS != 0;
             assert_eq!(short_wall, card == Card::Card7);
+            let rifle = matches!(card, Card::Card9 | Card::Card10);
+            assert_eq!(card.links().powers_rifle(), rifle);
         }
-        assert_ne!(Card::Card9.links().wiring().flags & flag::RIFLE_POWERED, 0);
     }
 }
