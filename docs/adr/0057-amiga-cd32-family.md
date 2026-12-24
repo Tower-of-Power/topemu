@@ -98,9 +98,15 @@ Rules:
    known (U-4905). The grid takes 44,100 Hz as exact. If the board turns out to
    divide the master crystal, that is a new timebase revision.
 
-**No existing domain fits.** No rate in `top-time` has both crystals within 2
-parts per million, 44,100 Hz as a whole divisor and a useful horizon. `Cdi`, the
-closest in kind, misses the PAL crystal by 6.2 parts per million.
+**Why not an existing domain.** One rate in `top-time` would do: the PAL rate of
+`Saturn`, 1,281,934,080,000, holds both crystals within 1.1 parts per million and
+44,100 Hz exactly. It is not used, for three reasons:
+
+- `DomainId::Saturn` has two rates, selected by the Saturn's own video standard. A
+  tag that sometimes means a CD32 would need a third profile.
+- That grid can still change with a Saturn question (U-4800). A new Saturn
+  revision would then change the CD32's identity.
+- It lasts 166 days instead of 532, and moves the NTSC crystal as well.
 
 ### 3. Identity
 
@@ -153,14 +159,16 @@ the colour clock of §2.
 2. **Timed devices.** Every device event due at or before t is applied, in this
    order: interface adapters, drive, Akiko, controllers, expansion connector. An
    event due inside a step is therefore seen by the next one. The E clock is
-   five colour clocks, so no adapter edge is late. A sound sample from the disc
-   keeps its own tick in the audio path.
-3. **Slot owner.** Alice names one owner for this colour clock, from the state
-   left by items 1 and 2. Owners in order: the fixed slots (refresh, disk, sound,
-   sprites) and the display fetch, then the Copper, then the Blitter, then the
-   processor. `BLTPRI` and the rule that lets a waiting processor in between
-   Blitter cycles belong to Alice. The processor competes only with a request it
-   had made before t.
+   five colour clocks and starts with the first step after power-on, so every
+   adapter edge falls on a step boundary. A sound sample from the disc keeps its
+   own tick in the audio path.
+3. **Slot owner.** Alice names one owner for this colour clock, from the whole
+   machine state as it is after items 1 and 2. Owners in order: the fixed slots
+   (refresh, disk, sound, sprites) and the display fetch, then the Copper, then
+   the Blitter, then Akiko, then the processor. `BLTPRI` and the rule that lets
+   a waiting processor in between Blitter cycles belong to Alice. Akiko and the
+   processor compete only with a request made before t. Akiko uses the kind of
+   slot that the processor uses, so the same rules of Alice apply to it.
 4. **Transfer.** The owner's one access takes effect: memory is read or written,
    or a chip register is written. There is one transfer in a step, so two writes
    can never tie.
@@ -175,14 +183,15 @@ the colour clock of §2.
    waits for item 3 of a later step. The new interrupt level is visible to it,
    and it accepts an interrupt only at an instruction boundary.
 
-One function, `slot::step` in `top-machine-cd32`, contains this list and is the only place
-that calls the chips. The order is *tie revision 1* in the machine identity. A
-change of order is a new revision and a new behaviour epoch, never an edit, and
-it changes no layout.
+One function, `slot::step` in `top-machine-cd32`, contains this list and is the
+only place that calls the chips. The order is *tie revision 1* in the machine
+identity. A change of order is a new revision and a new behaviour epoch, never
+an edit, and it changes no layout.
 
-The priorities in item 3 are `official` for the original chipset (Hardware
-Reference Manual, chapter 6). The place of a wide fetch among the slots is
-U-4901. The rest of the list is a `choice`: no document orders the units within
+Which class of access has priority over which in item 3 is `official` for the
+original chipset (Hardware Reference Manual, chapter 6). The place of a wide
+fetch among the slots is U-4901. The place of Akiko is a `choice` (U-4963). The
+order of the seven items is also a `choice`: no document orders the units within
 a colour clock. Which processor cycles need a slot besides Chip RAM and the
 custom registers, and how many clocks a granted cycle still takes, is U-4908.
 
@@ -195,13 +204,17 @@ overlaps instructions with bus cycles:
 | Part | Holds |
 | --- | --- |
 | Sequencer | the instruction words taken so far, the place inside the instruction, the operands and addresses already computed, the clocks left in the current internal operation |
-| Bus unit | the prefetch pipe, and at most one open transfer: address, size, direction, function code, bytes left to move, data so far, clocks left, and whether it waits for a grant |
+| Bus unit | the prefetch pipe, and at most one open transfer: address, size, direction, function code, bytes left to move, data so far, clocks left, and whether it waits for a grant; the bus lock of a read-modify-write instruction, which can be held with no transfer open |
+
+The registers, the instruction cache and the pending exception state are saved
+beside these two parts, in the same chunk.
 
 1. A state is cut only between steps, and so between processor clocks. An open
    instruction and an open bus cycle are normal at a cut.
 2. An instruction is never run again from its start to restore it. A replay
    would repeat reads that have side effects, such as the interrupt register of
-   an adapter, which clears when it is read.
+   an adapter, which clears when it is read. The device sees a read once, at the
+   clock at which the transfer completes, and the data is then in the bus unit.
 3. A transfer that dynamic bus sizing splits is several bus cycles and can be cut
    between any two of them.
 4. A read-modify-write transfer keeps the bus until it ends. Whether Alice
@@ -264,15 +277,16 @@ Each of these is a later ticket of the plan:
 
 - One value is appended to `DomainId` and one to `SourceId`, with the decoders
   that list them. Existing values keep their meaning.
-- Plan decision D4 is replaced: the tick is not the crystal period. KERNEL-GAP 1
-  of the plan is closed by the new domain, with one rate and not two.
+- The first version of plan decision D4 is replaced: the tick is not the crystal
+  period. KERNEL-GAP 1 of the plan is closed by the new domain, with one rate
+  and not two.
 - The Hertz constants of `top-aga::beam` stay as the nominal values. The machine
   converts chip clocks to ticks from the table in §2.
 - Played time has a limit. A state and all the states saved after it share one
   clock, which ends after 532 days of play. The machine then stops with the
   horizon error.
-- Savestate identity: a new machine tag, a new lock file and new chunk tags, five
-  of them in `shared.lock`. No existing family's identity changes. The five
+- Savestate identity: a new machine tag, a new lock file and new chunk tags,
+  five of them in `shared.lock`. No existing family's identity changes. The five
   shared chips cannot change their layouts for this console alone once a second
   machine uses them.
 - Determinism: none. Nothing here reads the host clock.
@@ -318,8 +332,9 @@ Each of these is a later ticket of the plan:
   boundary.
 - Save, restore and run gives the same state as an uninterrupted run, with the
   cut inside an instruction, between the two halves of a misaligned transfer,
-  while the processor waits for a slot, inside a read of an adapter's interrupt
-  register, inside a Blitter line, and between a Copper `WAIT` and its wake-up.
+  while the processor waits for a slot, between the read and the write of a
+  `TAS`, inside a read of an adapter's interrupt register, inside a Blitter
+  line, and between a Copper `WAIT` and its wake-up.
 - A machine started a few steps before the horizon runs to the last step that
   fits, then returns the horizon error with its state unchanged.
 - The rows of `schemas/cd32.lock` and the five shared rows match the layouts in
@@ -333,7 +348,7 @@ Each of these is a later ticket of the plan:
 - No ROM has run on this board.
 - KERNEL-GAP 2 of the plan, a bus contract for a 32-bit bus whose cycles a DMA
   arbiter can stretch, is open.
-- Hardware questions: [U-4901](../unknowns/U-4901-cd32-fmode-fetch-slots.md), [U-4902](../unknowns/U-4902-cd32-lisa-pipeline-delays.md), [U-4903](../unknowns/U-4903-cd32-akiko-interrupt-line.md), [U-4904](../unknowns/U-4904-cd32-cia-board-wiring.md), [U-4905](../unknowns/U-4905-cd32-cd-clock-source.md), [U-4907](../unknowns/U-4907-cd32-unmapped-reads.md), [U-4908](../unknowns/U-4908-cd32-ec020-timing-on-chip-bus.md) and [U-4961](../unknowns/U-4961-cd32-cia-clock-details.md).
+- Hardware questions: [U-4901](../unknowns/U-4901-cd32-fmode-fetch-slots.md), [U-4902](../unknowns/U-4902-cd32-lisa-pipeline-delays.md), [U-4903](../unknowns/U-4903-cd32-akiko-interrupt-line.md), [U-4904](../unknowns/U-4904-cd32-cia-board-wiring.md), [U-4905](../unknowns/U-4905-cd32-cd-clock-source.md), [U-4907](../unknowns/U-4907-cd32-unmapped-reads.md), [U-4908](../unknowns/U-4908-cd32-ec020-timing-on-chip-bus.md), [U-4961](../unknowns/U-4961-cd32-cia-clock-details.md) and [U-4963](../unknowns/U-4963-cd32-akiko-chip-ram-dma.md).
 
 ## References
 
