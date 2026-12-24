@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0046 — Virtual Boy family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/vb/plan.md), [research note](../research/vb/README.md), the specifications in `crates/top-vip/src/lib.rs`, `crates/top-vsu/src/lib.rs`, `crates/top-vb/src/lib.rs` and `crates/top-cart/src/vb.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0030](0030-pixelcode-and-source-id.md), [ADR-0031](0031-wide-timebase-and-video-spans.md), [ADR-0037](0037-pc-fx-family.md), [ADR-0045](0045-colecovision-family.md), epic #2808
@@ -93,6 +93,20 @@ behaviour epoch goes up. The grid stays.
    in units of 5 ns, 0 to 10,240. Bits 14–23 and bit 31 are zero and bits 24–30
    are the source tag. The source is not RGB888. The red of the display and any
    other tint are presentation profiles.
+
+   | Registers | Meaning | Unit |
+   | --- | --- | --- |
+   | `BRTA`, `BRTB`, `BRTC`, `REST` | length of each part of the pulse train, 0 to 255 | 5 ns |
+   | column table entry, low byte + 1 | time of the column, 1 to 256 | 200 ns = 40 units |
+   | column table entry, high byte + 1 | repeats of the train, 1 to 256 | — |
+
+   The lit time cannot pass the time of the column, so the largest value is
+   256 x 40 = 10,240 units, 51.2 µs. A pixel of level 3 reaches it when `REST` is
+   zero and the repeats fill the longest column. The units and the cut at the end
+   of the column are `doc-verified`: Sacred Tech Scroll, section "VIP", "Column
+   Table" (200 ns) and the brightness registers (5 ns). Which parts of the train
+   light each level is behaviour 4 of `crates/top-vip/src/lib.rs`
+   (`single-source`).
 2. **Two views.** A display frame has a left and a right view of 384 x 224.
    The core never combines them into one picture. One eye, side by side and
    anaglyph are compositions of the presentation layer.
