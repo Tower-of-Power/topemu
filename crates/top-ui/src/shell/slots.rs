@@ -268,7 +268,7 @@ impl SlotPicker {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    !model.status.integrity && saved,
+                    !model.status.integrity && !model.status.rejoining && saved,
                     design::Button::secondary(&t!("shell-slots-load")),
                 )
                 .clicked()
@@ -277,7 +277,9 @@ impl SlotPicker {
                 ui.close();
             }
             let ready = !model.save_needs_advance();
-            let can_save = ready && model.game.is_some_and(|game| game.video.is_some());
+            let can_save = ready
+                && !model.status.rejoining
+                && model.game.is_some_and(|game| game.video.is_some());
             let mut save =
                 ui.add_enabled(can_save, design::Button::secondary(&t!("shell-slots-save")));
             if !ready {

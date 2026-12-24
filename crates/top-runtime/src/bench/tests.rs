@@ -124,6 +124,16 @@ impl Rig {
         router: InputRouter,
         cost: impl Fn(usize, usize) -> Duration,
     ) -> Self {
+        Self::build(rates, script, router, cost, Rejoin::default())
+    }
+
+    fn build(
+        rates: &[u64],
+        script: &[(u64, Control, bool)],
+        router: InputRouter,
+        cost: impl Fn(usize, usize) -> Duration,
+        rejoin: Rejoin,
+    ) -> Self {
         let mut input = ScriptedInput::default();
         for &(poll, control, pressed) in script {
             input.push(poll, ControlChange { control, pressed });
@@ -145,8 +155,14 @@ impl Rig {
                 .unwrap()
             })
             .collect();
-        bench.power_on(Vec::new(), router).unwrap();
+        bench
+            .power_on_rejoining(Vec::new(), router, rejoin)
+            .unwrap();
         Self { players, bench }
+    }
+
+    fn rejoining(rejoin: Rejoin) -> Self {
+        Self::build(&[60, 60], &[], both(), |_, _| Duration::ZERO, rejoin)
     }
 
     fn even() -> Self {
@@ -378,6 +394,181 @@ fn a_seat_loads_its_own_state_and_keeps_its_place() {
     // Frame advance of a debugger keeps the machines side by side.
     rig.players[1].command(Command::RunField).unwrap();
     assert_eq!(rig.fields(), [4, 11]);
+}
+
+/// Keep the bench inside a read of this seat until the sender is used.
+fn occupy(player: &Player) -> mpsc::Sender<()> {
+    let (go, stay) = mpsc::channel();
+    let (stopped, busy) = mpsc::channel();
+    // Nobody reads the answer, which the runtime allows.
+    drop(player.runtime.inspect(move |_, _| {
+        stopped.send(()).unwrap();
+        let _ = stay.recv();
+    }));
+    busy.recv().unwrap();
+    go
+}
+
+fn state_at(field: u64) -> Command {
+    Command::Load(field.to_be_bytes().to_vec())
+}
+
+fn rejoin(resume: bool) -> Rejoin {
+    Rejoin {
+        seats: vec![LEFT, RIGHT],
+        resume,
+    }
+}
+
+/// Both machines take up the states they had elsewhere. What the player asks of
+/// the bench before that must not reach the machines as they were powered on.
+#[test]
+fn nothing_acts_on_the_power_on_machines_before_both_loads() {
+    let rig = Rig::rejoining(rejoin(false));
+    let elsewhere = Rig::even().save();
+    assert!(rig.bench.state().rejoining);
+    // The seats are read in order, so the left one is past its turn while the
+    // bench is busy with the right one. Its load is answered last.
+    let go = occupy(&rig.players[1]);
+    rig.players[0].runtime.send(7, state_at(9)).unwrap();
+    rig.players[1].runtime.send(7, state_at(20)).unwrap();
+    let asked = [
+        BenchCommand::Advance(LEFT),
+        BenchCommand::Save,
+        BenchCommand::Resume,
+        BenchCommand::Step,
+        BenchCommand::Hold(LEFT),
+        BenchCommand::Release(LEFT),
+        BenchCommand::Reset {
+            seat: LEFT,
+            kind: ResetKind::Soft,
+        },
+        BenchCommand::RewindHold(true),
+        BenchCommand::StepBack,
+        BenchCommand::Load(elsewhere),
+    ];
+    let count = asked.len();
+    for command in asked {
+        rig.bench.send(3, command).unwrap();
+    }
+    // The other handle may not run the bench either.
+    rig.players[1].runtime.send(8, Command::RunField).unwrap();
+    rig.players[1].runtime.send(9, Command::Resume).unwrap();
+    go.send(()).unwrap();
+    for _ in 0..count {
+        let notice = rig.bench.notices().recv().unwrap();
+        assert!(
+            matches!(
+                notice,
+                BenchNotice::Command {
+                    result: Err(BenchCommandError::Rejoining),
+                    ..
+                }
+            ),
+            "{notice:?}"
+        );
+    }
+    let answer = |player: &Player, asked: u64| {
+        loop {
+            if let Event::Command { tag, result } = player.runtime.events().recv().unwrap()
+                && tag == asked
+            {
+                return result;
+            }
+        }
+    };
+    answer(&rig.players[0], 7).unwrap();
+    answer(&rig.players[1], 7).unwrap();
+    answer(&rig.players[1], 8).unwrap_err();
+    answer(&rig.players[1], 9).unwrap_err();
+    let ran = |rig: &Rig| -> Vec<_> {
+        let digests = rig.players.iter().map(|player| &player.digests);
+        digests.map(|d| d.lock().unwrap().len()).collect()
+    };
+    assert_eq!(ran(&rig), [0, 0]);
+    assert_eq!(rig.held(), [false, false]);
+    assert_eq!(rig.fields(), [9, 20]);
+
+    // From here on everything acts on the states that were taken up.
+    let kept = rig.save();
+    let state = rig.bench.state();
+    assert!(!state.rejoining && state.paused);
+    rig.run(BenchCommand::Advance(LEFT));
+    assert_eq!(rig.fields(), [10, 20]);
+    assert_eq!(ran(&rig), [1, 0]);
+    rig.run(BenchCommand::Load(kept.clone()));
+    assert_eq!(rig.fields(), [9, 20]);
+    assert_eq!(rig.save(), kept);
+}
+
+#[test]
+fn the_bench_goes_on_by_itself_after_the_last_load() {
+    let rig = Rig::rejoining(rejoin(true));
+    rig.players[1].command(state_at(20)).unwrap();
+    let state = rig.bench.state();
+    assert!(state.rejoining && state.paused);
+    assert_eq!(rig.fields(), [0, 20]);
+    rig.players[0].stop_after(12);
+    rig.players[0].command(state_at(9)).unwrap();
+    rig.players[0].wait_for_stop();
+    assert!(!rig.bench.state().rejoining);
+    assert_eq!(rig.fields()[0], 12);
+    assert!(rig.fields()[1] > 20);
+}
+
+#[test]
+fn a_pause_before_the_last_load_stays() {
+    let pauses: [fn(&Rig); 3] = [
+        |rig| rig.run(BenchCommand::Pause),
+        |rig| {
+            let reply = rig.players[1].command(Command::NoticePause);
+            // It would have run, so whoever paused it knows to resume it.
+            assert!(matches!(reply, Ok(Reply::NoticePaused(true))));
+        },
+        |rig| {
+            let held = rig.players[1].runtime.hold().unwrap();
+            assert!(held.recv().unwrap().unwrap());
+        },
+    ];
+    for pause in pauses {
+        let rig = Rig::rejoining(rejoin(true));
+        pause(&rig);
+        rig.players[0].command(state_at(9)).unwrap();
+        rig.players[1].command(state_at(20)).unwrap();
+        // A round trip through the bench: it had its chance to run.
+        rig.save();
+        let state = rig.bench.state();
+        assert!(state.paused && !state.rejoining);
+        assert_eq!(rig.fields(), [9, 20]);
+        rig.run(BenchCommand::Resume);
+    }
+}
+
+/// A load that fails is answered too, and a seat that leaves is not waited
+/// for. Otherwise the bench would refuse everything for good.
+#[test]
+fn a_failed_load_and_a_closed_seat_end_the_wait() {
+    let mut rig = Rig::rejoining(rejoin(false));
+    let bad = Command::Load(vec![0; 3]);
+    rig.players[0].command(bad).unwrap_err();
+    assert!(rig.bench.state().rejoining);
+    rig.players.remove(1).runtime.shutdown().unwrap();
+    rig.run(BenchCommand::Step);
+    assert!(!rig.bench.state().rejoining);
+
+    let nobody = Rejoin {
+        seats: vec![SeatIndex(5)],
+        resume: false,
+    };
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
+    let _player = Player::place(&bench, &clock, 60, false, true, |_| Duration::ZERO).unwrap();
+    let router = InputRouter::default();
+    assert!(
+        bench
+            .power_on_rejoining(Vec::new(), router, nobody)
+            .is_err()
+    );
 }
 
 /// A Mega Drive that counts in a loop.

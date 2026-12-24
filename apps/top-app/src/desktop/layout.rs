@@ -330,6 +330,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             status_model.rewind_fields = two.rewind_fields;
             status_model.rewinding = two.rewinding;
         }
+        status_model.rejoining = self.bench_rejoining();
         status_model.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
         let now = self.clock.now();
         let launching = self
