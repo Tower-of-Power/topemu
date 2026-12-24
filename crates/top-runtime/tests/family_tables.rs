@@ -128,13 +128,14 @@ fn family(key: &str) -> Family {
     }
 }
 
-/// Every family: those the player can choose for a file, and the four that
+/// Every family: those the player can choose for a file, and the five that
 /// the picker does not offer by name.
 fn families() -> Vec<Family> {
     let mut families = vec![
         Family::S32x,
         Family::NeoGeoCd,
         Family::Atari8Bit,
+        Family::Odyssey,
         Family::Psx,
     ];
     for (key, _) in CARTRIDGE_SYSTEMS {
@@ -341,6 +342,10 @@ fn every_recorded_file_is_detected_as_before() {
         assert!(marks.insert(name, bytes).is_none(), "used twice: {line}");
     }
     for family in families() {
+        // Its titles are in the build (ADR-0066 §3.1): no file is ever one.
+        if family == Family::Odyssey {
+            continue;
+        }
         let path = tests("families").join(format!("{}.txt", family.key()));
         let text = fs::read_to_string(&path).unwrap_or_default();
         assert!(

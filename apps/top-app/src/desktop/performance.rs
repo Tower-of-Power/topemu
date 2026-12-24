@@ -42,6 +42,7 @@ enum System {
     Pcfx,
     PcEngine,
     Jaguar,
+    Odyssey,
     Odyssey2,
 }
 
@@ -68,6 +69,7 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
         (Family::Nes, _) => "nes",
         (Family::Fds, _) => "fds",
         (Family::Lynx, _) => "lynx",
+        (Family::Odyssey, _) => "odyssey",
         (Family::Odyssey2, _) => "odyssey2",
         (Family::PcEngine, _) => "pce",
         (Family::SuperGrafx, _) => "sgx",
@@ -126,6 +128,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
+                Family::Odyssey => Self::Odyssey,
                 Family::Odyssey2 => Self::Odyssey2,
                 Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
@@ -170,6 +173,7 @@ impl System {
             Self::GameBoyAdvance
                 | Self::Atari5200
                 | Self::Gamecom
+                | Self::Odyssey
                 | Self::Odyssey2
                 | Self::ColecoVision
                 | Self::Intellivision

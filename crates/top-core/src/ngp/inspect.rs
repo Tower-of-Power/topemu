@@ -90,6 +90,8 @@ pub struct RtcView {
     pub alarm_selected: u8,
     /// The latched INT0 level of an alarm match.
     pub alarm_line: bool,
+    /// Guest writes to the calendar bytes since power-on. The guest cannot read it.
+    pub date_writes: u64,
 }
 
 /// Read-only hardware views of a Pocket machine.
@@ -190,6 +192,7 @@ impl NgpViewExt for System<Ngp> {
             alarm,
             alarm_selected,
             alarm_line: rtc.line(),
+            date_writes: rtc.date_writes(),
         }
     }
 
