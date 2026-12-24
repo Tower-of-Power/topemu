@@ -18,14 +18,22 @@ pub struct Window {
 }
 
 /// Twice the signed area of a polygon (equation 2.6), in squared sub-pixel units. It is
-/// positive when the corners run counter-clockwise.
+/// positive when the corners run counter-clockwise. The polygon is within a viewport, whose
+/// limit keeps the result below 2^33.
 #[must_use]
-pub fn doubled_area(corners: &[Window]) -> i128 {
-    let next = corners.iter().cycle().skip(1);
-    corners
+pub fn doubled_area(corners: &[Window]) -> i64 {
+    let Some((first, others)) = corners.split_first() else {
+        return 0;
+    };
+    // From the first corner, so that the place of the viewport does not matter.
+    let side = |corner: &Window| (corner.x - first.x, corner.y - first.y);
+    others
         .iter()
-        .zip(next)
-        .map(|(a, b)| i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y))
+        .zip(others.iter().skip(1))
+        .map(|(b, c)| {
+            let (b, c) = (side(b), side(c));
+            b.0 * c.1 - c.0 * b.1
+        })
         .sum()
 }
 

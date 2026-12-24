@@ -46,9 +46,10 @@ fn sprite_coordinates_cross_the_square() {
     let center = at(80, 80);
     // Four pixels wide: the centres are at 1/8, 3/8, 5/8 and 7/8.
     assert_eq!(corners(&center, 64), [(3, 3), (6, 6)]);
-    assert_eq!(sprite_coord(&center, 64, 3, 3), [f(0.125), f(0.875)]);
-    assert_eq!(sprite_coord(&center, 64, 6, 6), [f(0.875), f(0.125)]);
-    assert_eq!(sprite_coord(&center, 64, 4, 5), [f(0.375), f(0.375)]);
+    let eighths = |s, t| [s, t].map(|n: i64| n << (COORD_BITS - 3));
+    assert_eq!(sprite_coord(&center, 64, 3, 3), eighths(1, 7));
+    assert_eq!(sprite_coord(&center, 64, 6, 6), eighths(7, 1));
+    assert_eq!(sprite_coord(&center, 64, 4, 5), eighths(3, 3));
 }
 
 #[test]

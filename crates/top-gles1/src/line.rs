@@ -2,7 +2,8 @@
 //! Line segments (§3.4; crate header, rules 32 to 34).
 //!
 //! The weights of a [`Fragment`] are those of the two ends, with a third that is always zero,
-//! so that a line is interpolated as a polygon whose last corner takes no part.
+//! so that a line is interpolated as a polygon whose last corner takes no part. The limits of
+//! the viewport and of the width (rules 7 and 32) keep every product here within 64 bits.
 
 use crate::limits::{MAX_WIDTH, SUBPIXEL_BITS};
 use crate::raster::{Bounds, Fragment, clamped, coverage};
@@ -46,16 +47,15 @@ impl Segment {
         }
     }
 
-    fn squared_length(&self) -> i128 {
-        let [dx, dy] = self.along.map(i128::from);
+    fn squared_length(&self) -> i64 {
+        let [dx, dy] = self.along;
         dx * dx + dy * dy
     }
 
     /// The weights at the centre of a pixel (equation 3.3), held between the two ends.
-    fn weights(&self, pixel: [i64; 2]) -> [i128; 3] {
+    fn weights(&self, pixel: [i64; 2]) -> [i64; 3] {
         let length = self.squared_length();
-        let part =
-            |i: usize| i128::from(center(pixel[i]) - self.origin[i]) * i128::from(self.along[i]);
+        let part = |i: usize| (center(pixel[i]) - self.origin[i]) * self.along[i];
         let t = (part(0) + part(1)).clamp(0, length);
         [length - t, t, 0]
     }
@@ -63,9 +63,9 @@ impl Segment {
 
 /// How much the weights of [`Fragment`] grow from one pixel to the next, in x and in y.
 #[must_use]
-pub fn weight_steps(ends: &[Window; 2]) -> [[i128; 3]; 2] {
+pub fn weight_steps(ends: &[Window; 2]) -> [[i64; 3]; 2] {
     Segment::new(ends).along.map(|d| {
-        let step = i128::from(d) * i128::from(PIXEL);
+        let step = d * PIXEL;
         [-step, step, 0]
     })
 }
@@ -106,18 +106,15 @@ pub fn plain(ends: &[Window; 2], width: i64, bounds: &Bounds, mut emit: impl FnM
     for column in clamped(low..high + 1, limits[major]) {
         let column = i64::from(column);
         // Where the line through both ends meets the middle of the column.
-        let run = i128::from(segment.along[major].abs());
-        let distance = i128::from(center(column) - ends[0][major]);
-        let rise = i128::from(segment.along[minor]) * i128::from(segment.along[major].signum());
-        let place = i128::from(ends[0][minor]) * run + rise * distance;
-        let row_size = run * i128::from(PIXEL);
+        let run = segment.along[major].abs();
+        let distance = center(column) - ends[0][major];
+        let rise = segment.along[minor] * segment.along[major].signum();
+        let place = ends[0][minor] * run + rise * distance;
+        let row_size = run * PIXEL;
         let mut row = place.div_euclid(row_size);
         if place.rem_euclid(row_size) == 0 && !rises {
             row -= 1;
         }
-        let Ok(row) = i64::try_from(row) else {
-            continue;
-        };
         let mut pixel = [column; 2];
         pixel[minor] = row;
         let has_left = |end: [i64; 2]| {
@@ -146,17 +143,16 @@ pub fn smooth(
     mut emit: impl FnMut(Fragment, u32),
 ) {
     let segment = Segment::new(ends);
-    let [dx, dy] = segment.along.map(i128::from);
+    let [dx, dy] = segment.along;
     let length = segment.squared_length();
     if length == 0 {
         return;
     }
     // Everything below is in halves of a sub-pixel unit. A place is near enough when its
     // distance from the line, times the length, is at most this.
-    let squared = i128::from(width * width) * length;
-    let reach = i128::try_from(squared.unsigned_abs().isqrt()).unwrap_or(i128::MAX);
+    let reach = (width * width * length).isqrt();
     let relative =
-        |place: [i64; 2]| [0, 1].map(|i| i128::from(place[i]) - 2 * i128::from(segment.origin[i]));
+        |place: [i64; 2]| [0, 1].map(|i| place[i] - 2 * segment.origin[i]);
     let across = |place| {
         let [x, y] = relative(place);
         (x * dy - y * dx).abs()
@@ -170,7 +166,7 @@ pub fn smooth(
         edge(2 * a.min(b) - width)..edge(2 * a.max(b) + width) + 1
     };
     // How far a corner of a pixel can be from the line when its centre is just beyond.
-    let slack = i128::from(PIXEL) * (dx.abs() + dy.abs());
+    let slack = PIXEL * (dx.abs() + dy.abs());
     let columns = clamped(range(ends[0].x, ends[1].x), &bounds.x);
     for y in clamped(range(ends[0].y, ends[1].y), &bounds.y) {
         for x in columns.clone() {

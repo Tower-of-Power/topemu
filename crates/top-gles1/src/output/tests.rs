@@ -2,7 +2,8 @@
 use alloc::vec::Vec;
 
 use super::*;
-use crate::framebuffer::Pixel;
+use crate::fixed;
+use crate::framebuffer::{DEPTH_MAX, Pixel};
 use crate::real::ratio;
 use crate::state::{F_ONE, F_ZERO};
 
@@ -26,11 +27,18 @@ fn part(n: i32) -> F {
     ratio(n, 255)
 }
 
+fn write(context: &Context, target: &mut Framebuffer, at: [i32; 2], depth: F, color: [F; 4]) {
+    let color = color.map(fixed::unit);
+    context
+        .output()
+        .write(target, at, fixed::depth(depth), color);
+}
+
 /// What one fragment leaves in a pixel that held `stored`.
 fn written(context: &Context, stored: Pixel, depth: F, color: [F; 4]) -> Pixel {
     let mut target = Framebuffer::new(1, 1);
     *target.pixel_mut(0, 0).unwrap() = stored;
-    context.write(&mut target, [0, 0], depth, color);
+    write(&context, &mut target, [0, 0], depth, color);
     target.pixels()[0]
 }
 
@@ -47,8 +55,8 @@ fn plain_fragment() {
     assert_eq!(result, Pixel { color, ..stored });
     // Outside the surface nothing happens.
     let mut target = Framebuffer::new(1, 1);
-    context.write(&mut target, [1, 0], F_ZERO, WHITE);
-    context.write(&mut target, [0, -1], F_ZERO, WHITE);
+    write(&context, &mut target, [1, 0], F_ZERO, WHITE);
+    write(&context, &mut target, [0, -1], F_ZERO, WHITE);
     assert_eq!(target.pixels(), [Pixel::default()]);
 }
 
@@ -286,7 +294,7 @@ fn five_six_five_is_kept() {
             assert_eq!(unpack(packed), color.map(u32::from));
             for at in [[0, 0], [1, 0], [0, 1], [1, 1]] {
                 let [red, green, blue] = values;
-                context.write(&mut target, at, F_ZERO, [red, green, blue, F_ONE]);
+                write(&context, &mut target, at, F_ZERO, [red, green, blue, F_ONE]);
             }
             let colors: Vec<_> = target.pixels().iter().map(|p| p.color).collect();
             assert_eq!(colors, [packed; 4]);
