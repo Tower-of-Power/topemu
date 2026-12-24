@@ -24,13 +24,17 @@ fn session_with(cartridge: Option<Cartridge>) -> Odyssey2Session {
         0x04, 0x10, // $013: JMP $010
     ]);
     firmware[0x20..0x22].copy_from_slice(&[0x1d, 0x83]); // $020: INC R5; RET
-    boot(firmware, cartridge)
+    boot(firmware, cartridge, Model::Odyssey2)
 }
 
-fn boot(firmware: Box<[u8; FIRMWARE_LEN]>, cartridge: Option<Cartridge>) -> Odyssey2Session {
+fn boot(
+    firmware: Box<[u8; FIRMWARE_LEN]>,
+    cartridge: Option<Cartridge>,
+    model: Model,
+) -> Odyssey2Session {
     Odyssey2Session::boot(
         Odyssey2Boot {
-            model: Model::Odyssey2,
+            model,
             firmware,
             characters: CharacterRom([0; CHARACTER_ROM_LEN]),
             cartridge,
@@ -479,7 +483,7 @@ fn the_image_is_a_space_of_a_cartridge_only() {
 
 /// Shows a sprite and the grid, and then writes a counter to the colour
 /// register and to a sprite that is locked.
-fn painter() -> Odyssey2Session {
+fn painter(model: Model) -> Odyssey2Session {
     let mut firmware = Box::new([0; FIRMWARE_LEN]);
     let mut code = vec![0x23, 0xb7, 0x39]; // MOV A,#$B7; OUTL P1,A
     for (register, value) in [
@@ -501,12 +505,18 @@ fn painter() -> Odyssey2Session {
         0x04, again, // JMP
     ]);
     firmware[..code.len()].copy_from_slice(&code);
-    boot(firmware, None)
+    boot(firmware, None, model)
 }
 
 #[test]
 fn the_video_log_draws_the_same_picture() {
-    let mut session = painter();
+    for model in [Model::Odyssey2, Model::VideopacG7000] {
+        draws_the_same_picture(model);
+    }
+}
+
+fn draws_the_same_picture(model: Model) {
+    let mut session = painter(model);
     assert!(session.odyssey2_video_log().is_none());
     session.set_odyssey2_video_log(true).unwrap();
     for _ in 0..3 {
@@ -542,15 +552,36 @@ fn the_video_log_draws_the_same_picture() {
         0xa3 => !write.ignored,
         register => register == 0x01 && write.ignored,
     }));
+    // The background changes exactly where a write is said to show first.
+    let class = |line: u16, half_dot: u16| {
+        let index = usize::from(line) * usize::from(view.columns) + usize::from(half_dot);
+        view.classes[index]
+    };
+    let mut changes = 0;
+    for pair in replayed.windows(2) {
+        let [(line, before, Some(old)), (next, half_dot, Some(new))] = *pair else {
+            continue;
+        };
+        if line == next && old != new && class(line, before) | class(line, half_dot) == 0 {
+            changes += 1;
+            assert!(
+                view.writes.iter().any(|write| {
+                    (write.register, write.line, write.half_dot) == (0xa3, line, half_dot)
+                }),
+                "line {line}, half dot {half_dot}"
+            );
+        }
+    }
+    assert!(changes > 10, "{changes}");
     session.set_odyssey2_video_log(false).unwrap();
     assert!(session.odyssey2_video_log().is_none());
 }
 
 #[test]
 fn the_video_log_does_not_depend_on_stops_and_changes_nothing() {
-    let mut plain = painter();
-    let mut logged = painter();
-    let mut stopped = painter();
+    let mut plain = painter(Model::Odyssey2);
+    let mut logged = painter(Model::Odyssey2);
+    let mut stopped = painter(Model::Odyssey2);
     logged.set_odyssey2_video_log(true).unwrap();
     stopped.set_odyssey2_video_log(true).unwrap();
     let rule = watch(Space::Video, 0xa3, AccessKind::Write);

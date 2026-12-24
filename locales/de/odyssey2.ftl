@@ -132,13 +132,13 @@ debug-odyssey2-log-start = Protokoll starten
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, button that stops keeping the writes and discards them. Room: ~24 characters.
 debug-odyssey2-log-stop = Protokoll beenden
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, shown while no writes are kept. Room: a line.
-debug-odyssey2-log-off = Protokoll starten und ein Bild ausführen, um Objekte und Registerzugriffe zu sehen.
+debug-odyssey2-log-off = Protokoll starten und ein Bild ausführen, um Objekte und Registerschreibzugriffe zu sehen.
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, legend: the colour of places where two or more objects lie on each other. Room: ~24 characters.
 debug-odyssey2-overlap = Überlappung
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, the place under the mouse pointer. $line counts lines from the top, $dot is the pixel from the left, $objects lists the objects there or is a dash. Room: a line.
 debug-odyssey2-place = Zeile { $line }, Punkt { $dot }: { $objects }
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, heading over the list of register writes in one frame. $count is their number. Room: ~32 characters.
-debug-odyssey2-writes = Registerzugriffe: { $count }
+debug-odyssey2-writes = Schreibzugriffe: { $count }
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the line of the picture. Room: ~10 characters.
 debug-odyssey2-write-line = Zeile
 # Context: Odyssey² debugger, page of the picture and the writes to the video chip, column heading: the pixel on the line. Room: ~10 characters.

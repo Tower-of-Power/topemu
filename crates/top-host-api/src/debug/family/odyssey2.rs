@@ -167,7 +167,8 @@ pub struct Odyssey2VideoWrite {
 }
 
 /// The writes to the video chip in the present or the last field, and the
-/// objects of its picture.
+/// objects of its picture. A log that was started inside a field has the rest
+/// of that field only.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Odyssey2VideoLogView {
     /// Oldest first.
