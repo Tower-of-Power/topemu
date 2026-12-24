@@ -16,11 +16,13 @@ const RASTER_50: Raster = Raster {
     cf: true,
     fd: false,
     sm: false,
+    st: false,
 };
 const RASTER_60: Raster = Raster {
     cf: true,
     fd: true,
     sm: false,
+    st: false,
 };
 
 #[test]
@@ -244,15 +246,6 @@ fn each_disable_bit_masks_its_own_interrupt() {
 }
 
 #[test]
-fn raster_status_bits() {
-    let mut chip = Mcd212::new();
-    chip.set_raster_status(true, false);
-    assert_eq!(chip.peek_status(Channel::One), 0x80);
-    chip.set_raster_status(false, true);
-    assert_eq!(chip.peek_status(Channel::One), 0x20);
-}
-
-#[test]
 fn boot_overlay_covers_four_word_reads_after_each_reset() {
     let mut chip = Mcd212::new();
     for _ in 0..2 {
@@ -289,21 +282,51 @@ fn coding_codes_per_plane() {
 }
 
 #[test]
-fn transparency_codes_and_their_inverses() {
+fn transparency_codes() {
     let flags = [true, false];
     for key in [false, true] {
         for bit in [false, true] {
-            let expected = [true, key, bit, true, false, true, key];
-            for (code, &hit) in (0_u8..).zip(expected.iter()) {
-                let plain = Transparency::from_code(code).expect("defined");
-                let inverse = Transparency::from_code(code | 8).expect("defined");
-                assert_eq!(plain.is_transparent(key, bit, flags), hit, "{code}");
-                assert_eq!(inverse.is_transparent(key, bit, flags), !hit, "{code}");
+            // Codes 0 to 6, then 8 to 14, written out from the Green Book.
+            let expected = [
+                (0, true),
+                (1, key),
+                (2, bit),
+                (3, true),
+                (4, false),
+                (5, true),
+                (6, key),
+                (8, false),
+                (9, !key),
+                (10, !bit),
+                (11, false),
+                (12, true),
+                (13, !key),
+                (14, true),
+            ];
+            for (code, transparent) in expected {
+                let test = Transparency::from_code(code).expect("defined");
+                assert_eq!(
+                    test.is_transparent(Some(key), Some(bit), flags),
+                    transparent,
+                    "{code} {key} {bit}"
+                );
             }
         }
     }
     assert_eq!(Transparency::from_code(7), None);
     assert_eq!(Transparency::from_code(15), None);
+}
+
+#[test]
+fn a_missing_input_meets_no_transparency_test() {
+    for code in [1, 2, 9, 10] {
+        let test = Transparency::from_code(code).expect("defined");
+        assert!(!test.is_transparent(None, None, [true; 2]), "{code}");
+    }
+    // The matte half of a combined test still works.
+    let combined = Transparency::from_code(5).expect("defined");
+    assert!(combined.is_transparent(None, None, [true, false]));
+    assert!(!combined.is_transparent(None, None, [false, true]));
 }
 
 #[test]
@@ -328,10 +351,12 @@ fn yuv_conversion_limits_and_greys() {
     for y in [0, 16, 128, 235, 255] {
         assert_eq!(coding::yuv_to_rgb(y, 128, 128), [y; 3]);
     }
-    // R: 100 + 351*10/256 = 113.7; G: 100 - 1790/256, floored quotient 6; B: 100.
-    assert_eq!(coding::yuv_to_rgb(100, 128, 138), [113, 94, 100]);
-    assert_eq!(coding::yuv_to_rgb(255, 255, 255), [255, 124, 255]);
-    assert_eq!(coding::yuv_to_rgb(0, 0, 0), [0, 133, 0]);
+    // R: 100 + 351*10/256 = 113.7; G: 100 - 1790/256 = 93.0; B: 100. Floored.
+    assert_eq!(coding::yuv_to_rgb(100, 128, 138), [113, 93, 100]);
+    assert_eq!(coding::yuv_to_rgb(255, 255, 255), [255, 123, 255]);
+    assert_eq!(coding::yuv_to_rgb(0, 0, 0), [0, 132, 0]);
+    // The decoder drops the lowest bit.
+    assert_eq!(coding::dyuv_to_rgb(100, 128, 138), [112, 92, 100]);
 }
 
 #[test]
@@ -383,7 +408,7 @@ fn field_lengths() {
         ..RASTER_60
     };
     assert_eq!(interlaced.clk_per_field() * 2, 525 * 1920);
-    let slow = Raster::from_dcr1(0);
+    let slow = Raster::from_registers(0, 0);
     assert_eq!(
         (slow.clk_per_line(), slow.active_normal_pixels()),
         (1792, 360)

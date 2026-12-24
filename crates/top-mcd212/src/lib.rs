@@ -26,6 +26,9 @@
 //! - [`coding`]: image coding methods, transparency tests, weights and
 //!   mixing.
 //! - [`timing`]: raster formats, DRAM slots, ROM acknowledge, boot overlay.
+//! - [`beam`]: line and field counters, and when the control programs run.
+//! - [`render`]: a line of coded bytes to a line of colours.
+//! - [`memory`]: DRAM slots, acknowledge delays and the bus-error time.
 //!
 //! ## Address decode
 //!
@@ -42,11 +45,11 @@
 //!
 //! ## What this crate holds today
 //!
-//! Structures and decode only: the register file with its masks, the control
-//! instruction decoder, every internal register as saved state, the coding
-//! tables and the pure pixel equations, the raster constants. The line
-//! renderer, the ICA and DCA walkers, the DRAM slot scheduler and the bus
-//! interface are later tickets. Where behaviour is not documented the code
+//! The register file with its masks, the line and field counters, both
+//! control programs running at their lines, the status and interrupt bits,
+//! every internal register as saved state, and the line renderer for every
+//! coding method, and the waits of a processor access. The bus interface
+//! belongs to the board. Where behaviour is not documented the code
 //! names the unknown at the decision point.
 //!
 //! ## Behaviour and quirks
@@ -91,19 +94,30 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod beam;
 pub mod coding;
+pub mod memory;
 pub mod program;
 pub mod regs;
+pub mod render;
 pub mod timing;
 
 #[cfg(test)]
+mod beam_tests;
+#[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
+mod render_tests;
+#[cfg(test)]
 mod tests;
 
+use beam::{Beam, Line};
 use program::{Area, Instruction, PARAMETER_MASK, RegisterWrite};
 use regs::{
     CSR, CSR1R_DA, CSR1R_PA, CSR1W_DI1, CSR2R_BE, CSR2R_IT1, CSR2R_IT2, CSR2W_DI2, Channel,
     ChannelRegisters, DCR_DE,
 };
+use render::Blink;
 use timing::{BOOT_OVERLAY_WORD_READS, Raster};
 use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
@@ -133,11 +147,10 @@ pub struct Mcd212State {
     backdrop: u8,
     hold: [u32; 2],
     weight: [u8; 2],
-    /// `DA` and `PA`, driven by the raster owner.
-    display_active: bool,
-    odd_field: bool,
     /// Word reads still steered to the ROM after reset.
     boot_reads: u8,
+    beam: Beam,
+    blink: Blink,
 }
 
 pod_struct!(Mcd212State {
@@ -158,9 +171,9 @@ pod_struct!(Mcd212State {
     15 => backdrop: u8,
     16 => hold: [u32; 2],
     17 => weight: [u8; 2],
-    18 => display_active: bool,
-    19 => odd_field: bool,
     20 => boot_reads: u8,
+    21 => beam: Beam,
+    22 => blink: Blink,
 });
 
 impl Mcd212State {
@@ -185,9 +198,9 @@ impl Mcd212State {
             backdrop: 0,
             hold: [0; 2],
             weight: [0; 2],
-            display_active: false,
-            odd_field: false,
             boot_reads: BOOT_OVERLAY_WORD_READS,
+            beam: Beam::START,
+            blink: Blink::START,
         }
     }
 
@@ -290,11 +303,13 @@ impl Mcd212 {
     }
 
     /// Reset pin (quirk 1): clears the processor-written control bits and
-    /// the flags, and arms the boot overlay.
+    /// the flags, arms the boot overlay and restarts the raster ([`beam`],
+    /// quirk 10).
     pub fn reset(&mut self) {
         self.state.channels = [ChannelRegisters::CLEARED; 2];
         self.state.flags = 0;
         self.state.boot_reads = BOOT_OVERLAY_WORD_READS;
+        self.state.beam = Beam::START;
     }
 
     #[must_use]
@@ -302,10 +317,11 @@ impl Mcd212 {
         &self.state
     }
 
-    /// Raster format selected by `DCR1`.
+    /// Raster format selected by `DCR1` and `CSR1W`.
     #[must_use]
     pub const fn raster(&self) -> Raster {
-        Raster::from_dcr1(self.state.channels[0].dcr)
+        let channel = &self.state.channels[0];
+        Raster::from_registers(channel.dcr, channel.csrw)
     }
 
     /// `DE`: display enabled.
@@ -340,12 +356,15 @@ impl Mcd212 {
     pub const fn peek_status(&self, channel: Channel) -> u8 {
         match channel {
             Channel::One => {
-                let da = if self.state.display_active {
-                    CSR1R_DA
+                let da = match self.line() {
+                    Line::Active(_) => CSR1R_DA,
+                    Line::Retrace { .. } => 0,
+                };
+                let pa = if self.state.beam.odd_field() {
+                    CSR1R_PA
                 } else {
                     0
                 };
-                let pa = if self.state.odd_field { CSR1R_PA } else { 0 };
                 da | pa
             }
             Channel::Two => self.state.flags,
@@ -378,15 +397,6 @@ impl Mcd212 {
         self.state.flags |= CSR2R_BE;
     }
 
-    /// The raster owner reports the status inputs: inside the active lines,
-    /// and the field parity. Their exact edges are [U-4620].
-    ///
-    /// [U-4620]: ../../../docs/unknowns/U-4620-cdi-mcd212-fetch-positions.md
-    pub const fn set_raster_status(&mut self, display_active: bool, odd_field: bool) {
-        self.state.display_active = display_active;
-        self.state.odd_field = odd_field;
-    }
-
     /// True while word reads are still steered to the ROM after reset.
     #[must_use]
     pub const fn boot_overlay(&self) -> bool {
@@ -399,14 +409,8 @@ impl Mcd212 {
     }
 
     /// Applies one control instruction read by `channel` from `area` and
-    /// returns its decoded form. The caller owns the ICA pointer (it follows
-    /// [`Instruction::IcaJump`]) and ends the list when
-    /// [`Instruction::stops`] says so.
-    ///
-    /// Not modelled here: when both channels load the same matte register on
-    /// one line, channel 1 wins (`program`, quirk 8). The line executor must
-    /// apply channel 2 first.
-    pub fn execute(&mut self, channel: Channel, area: Area, word: u32) -> Instruction {
+    /// returns its decoded form. The fetch addresses belong to [`beam`].
+    fn execute(&mut self, channel: Channel, area: Area, word: u32) -> Instruction {
         let instruction = Instruction::decode(word, area);
         match instruction {
             Instruction::Stop | Instruction::Nop | Instruction::IcaJump { .. } => {}
@@ -415,6 +419,7 @@ impl Mcd212 {
             }
             Instruction::ReloadVsr { address, .. } => {
                 self.state.channels[channel.index()].set_video_start(address);
+                self.state.beam.reload_video(channel, address);
             }
             Instruction::Interrupt => {
                 self.state.flags |= match channel {
@@ -483,7 +488,7 @@ impl Stateful for Mcd212 {
     /// Provisional: the chunk identity and its lock row are assigned when
     /// the family is integrated.
     const CHUNK: [u8; 4] = *b"M212";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &()
@@ -505,7 +510,9 @@ impl Stateful for Mcd212 {
             && (2..4).contains(&st.clut_bank[1])
             && st.backdrop < 16
             && st.weight.iter().all(|&weight| weight < 64)
-            && st.boot_reads <= BOOT_OVERLAY_WORD_READS;
+            && st.boot_reads <= BOOT_OVERLAY_WORD_READS
+            && st.beam.is_valid()
+            && st.blink.is_valid();
         if valid {
             Ok(())
         } else {
