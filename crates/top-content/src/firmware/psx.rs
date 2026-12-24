@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PlayStation firmware identities (ADR-0053). The versions, regions and
+//! `PlayStation` firmware identities (ADR-0053). The versions, regions and
 //! digests are the console's own table. One slot for each sales region takes
 //! every image that was made for it, and no other file.
 
@@ -11,6 +11,7 @@ use top_core::psx::{
 };
 
 use super::{Known, Slot};
+use crate::neogeo::qualify::hex_lower;
 
 /// Bytes of every image.
 pub const LEN: u64 = 0x8_0000;
@@ -28,11 +29,7 @@ static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
         .map(|image| Entry {
             image,
             slot: slot(image.region),
-            sha1: image
-                .sha1
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha1: hex_lower(&image.sha1),
             revision: format!("Version {}.{}", image.version.0, image.version.1),
         })
         .collect()

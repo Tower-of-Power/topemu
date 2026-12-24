@@ -987,11 +987,7 @@ impl Problem {
     }
 
     pub(crate) fn psx_no_disc() -> Self {
-        Self::typed(
-            ProblemKind::PsxNoDisc,
-            "",
-            "PlayStation without a disc".into(),
-        )
+        Self::typed(ProblemKind::PsxNoDisc, "", "PlayStation without a disc")
     }
 
     pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {

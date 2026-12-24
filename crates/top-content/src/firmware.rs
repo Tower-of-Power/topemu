@@ -387,11 +387,11 @@ pub enum Slot {
     IntvTwoExec,
     /// The graphics ROM, the same in every model.
     IntvGrom,
-    /// The PlayStation firmware of Japan.
+    /// The `PlayStation` firmware of Japan.
     PsxJapan,
-    /// The PlayStation firmware of North America, and of the Asian consoles.
+    /// The `PlayStation` firmware of North America, and of the Asian consoles.
     PsxAmerica,
-    /// The PlayStation firmware of Europe.
+    /// The `PlayStation` firmware of Europe.
     PsxEurope,
 }
 
@@ -535,7 +535,7 @@ impl Slot {
         )
     }
 
-    /// The firmware of a PlayStation region (ADR-0053).
+    /// The firmware of a `PlayStation` region (ADR-0053).
     #[must_use]
     pub const fn is_psx(self) -> bool {
         matches!(self, Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope)

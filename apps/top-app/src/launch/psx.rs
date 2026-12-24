@@ -166,9 +166,8 @@ pub(crate) fn stage(
     mounted: Option<ngcd::Choice>,
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
-    let choice = match mounted {
-        Some(choice) => choice,
-        None => return Err(Refusal::new(source, None, Problem::psx_no_disc())),
+    let Some(choice) = mounted else {
+        return Err(Refusal::new(source, None, Problem::psx_no_disc()));
     };
     let key = disc_key(&choice.probe.disc);
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
@@ -301,7 +300,7 @@ pub(crate) mod tests {
     #[test]
     fn a_set_has_one_stem_and_a_single_disc_keeps_its_key() {
         let disc = CdToc::default();
-        let one = state_stem("psx-disc-x", &[disc.clone()], &[[1; 32]]);
+        let one = state_stem("psx-disc-x", std::slice::from_ref(&disc), &[[1; 32]]);
         assert_eq!(one, "psx-disc-x");
         let discs = [disc.clone(), disc];
         let set = state_stem("psx-disc-x", &discs, &[[1; 32], [2; 32]]);

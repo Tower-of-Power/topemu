@@ -587,7 +587,7 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     }
 }
 
-/// PlayStation settings: the console region and the shader.
+/// `PlayStation` settings: the console region and the shader.
 fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::psx::options();
     categories.push(video_category);

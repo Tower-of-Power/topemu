@@ -9,7 +9,6 @@ use top_host_api::{
 use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
-use crate::launch::psx::CARD_LEN;
 
 pub(super) struct PlayStation;
 
@@ -51,7 +50,7 @@ pub(crate) const SAVES: &[SaveDecl] = &[SaveDecl {
     key: "card",
     label: "Memory card",
     owner: SaveOwner::Unit,
-    size: SaveSize::Fixed(CARD_LEN as u32),
+    size: SaveSize::Fixed(0x2_0000),
     form: SaveForm::Raw,
     clock: ClockPart::None,
     extension: "mcr",
@@ -78,5 +77,9 @@ mod tests {
         let session = crate::launch::psx::tests::session();
         assert_eq!(check_ports(PORTS, &session), Ok(()));
         assert_eq!(check_saves("psx", SAVES), Ok(()));
+        let card = SAVES.iter().map(|save| save.size);
+        assert!(card.eq([SaveSize::Fixed(
+            crate::launch::psx::CARD_LEN.try_into().unwrap()
+        )]));
     }
 }

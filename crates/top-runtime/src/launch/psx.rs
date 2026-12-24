@@ -186,7 +186,10 @@ pub fn read_cards(saves: &Path) -> io::Result<[Option<Card>; 2]> {
         let bytes = match std::fs::read(saves.join(&name)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((slot == 0).then(|| Box::new([0; CARD_LEN])));
+                if slot != 0 {
+                    return Ok(None);
+                }
+                vec![0; CARD_LEN]
             }
             Err(error) => return Err(error),
         };
@@ -281,7 +284,7 @@ pub(crate) mod tests {
             },
             discs: Vec::new(),
             initial: 0,
-            cards: [Some(Box::new([0; CARD_LEN])), None],
+            cards: [vec![0; CARD_LEN].into_boxed_slice().try_into().ok(), None],
         }
     }
 
