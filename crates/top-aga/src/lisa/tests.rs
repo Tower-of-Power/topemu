@@ -194,7 +194,9 @@ fn the_mode_follows_the_control_bits() {
         (0x7000, 0, Mode::Indexed),
         (BPU3, 0, Mode::Indexed),
         (0x6000 | DPF, 0, Mode::Dual),
+        (BPU3 | DPF | SHRES, 0, Mode::Dual),
         (0x6000 | HAM, 0, Mode::Ham6),
+        (0x7000 | HAM, 0, Mode::Ham8),
         (0x5000 | HAM, KILLEHB, Mode::Ham6),
         (0x6000 | HAM | DPF, 0, Mode::Ham6),
         (BPU3 | HAM, 0, Mode::Ham8),
@@ -275,6 +277,11 @@ fn ham8_keeps_the_low_bits() {
     assert_eq!(look.color(0xFE, &palette, &mut held), 0x00FD_02AB);
     assert_eq!(look.color(0x07, &palette, &mut held), 0x00FD_06AB);
     assert_eq!(look.color(0xFC, &palette, &mut held), 0x003F_3F3F);
+    // The mask changes the data ($A8 to $AC) and the code (1 to 2).
+    let data = Look::new(BPU3 | HAM, 0, BPLCON3_RESET, 0x0400);
+    let code = Look::new(BPU3 | HAM, 0, BPLCON3_RESET, 0x0300);
+    assert_eq!(data.color(0xA9, &palette, &mut 0), 0x0000_00AC);
+    assert_eq!(code.color(0xA9, &palette, &mut 0), 0x00A8_0000);
 }
 
 #[test]

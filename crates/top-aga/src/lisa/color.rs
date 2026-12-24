@@ -40,7 +40,9 @@
 //!    for the background colour; consensus \[10] `PixelEngine.cpp:740, 798`
 //!    and \[11] for every border pixel. \[9] does this once in a line.)
 //! 3. HAM is available in all three resolutions. It wins over dual playfield.
-//!    (Official \[2] for the first; consensus \[9]\[11] for the second.)
+//!    (Official \[2] for the first; consensus \[9]\[11] for the second.) Seven
+//!    planes, which \[2] does not name, give HAM8. (\[9]\[10]; \[11] gives
+//!    HAM6: `U-4993`.)
 //! 4. In \[2] one place limits half-brite to low resolution and another does
 //!    not. No reference has the limit, and it is not here either: `U-4993`.
 //!    With `KILLEHB` the six planes select one of 64 entries. (Consensus
@@ -60,7 +62,8 @@
 //!    the playfields, and so also where both are transparent. (Official \[2];
 //!    consensus \[9]\[11] for the transparent pixel, which \[10] leaves at 0.)
 //!    In HAM it changes the code and the data too. (\[11]; \[9] leaves the data
-//!    alone, \[10] the code: `U-4993`.)
+//!    alone, \[10] the code. For code 0 of HAM6, \[9] keeps only the low four
+//!    bits of the number. `U-4993`.)
 //! 8. `BPLAM` does not change the entries of sprites. They come from
 //!    [`sprite_base`]. An attached pair uses the bank of the odd sprite.
 //!    (Official \[2].)

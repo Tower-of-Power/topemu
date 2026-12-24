@@ -34,7 +34,8 @@
 //!    `DeniseRegs.cpp:683-728` wraps the value in the same way. \[11] delays
 //!    the data instead, which gives the same picture for whole lines.)
 //! 3. Planes 1, 3, 5 and 7 use the scroll value of playfield 1 and planes 2,
-//!    4, 6 and 8 that of playfield 2, also with one playfield. (Official \[1].)
+//!    4, 6 and 8 that of playfield 2, also with one playfield. (Official \[1] for
+//!    the planes; consensus \[9]\[10]\[11] for one playfield.)
 //! 4. A load takes only the planes that `BPLCON0` selects at that moment. The
 //!    others go on shifting, so that a plane switched off in the middle of a
 //!    word still shows the rest of the word. (Consensus \[9]
@@ -50,9 +51,9 @@
 //! 8. A loaded pixel is in the picture four super-high-resolution pixels after
 //!    the load, see the delays in [`super`]. (Single source \[9].)
 //! 9. A write by the Copper or the processor has one word. When `FMODE`
-//!    selects wider data, the word is repeated ([`repeated`]). (Consensus \[9]
-//!    `custom.cpp:4350-4366` and \[10] `DeniseRegs.cpp:347-369`; for `FMODE` 2
-//!    and 3 \[9] puts the last word of the bus first, `U-4993`.)
+//!    selects wider data, the word is repeated ([`repeated`]). (\[10]
+//!    `DeniseRegs.cpp:347-369`, and \[9] `custom.cpp:4350-4366` for `FMODE` 1;
+//!    for 2 and 3 \[9] puts the last word of the bus first, `U-4993`.)
 //!
 //! # Known unknowns
 //!
@@ -187,8 +188,9 @@ impl Shifters {
     /// A write to `BPLxDAT` of `plane` (0 to 7). `data` starts at the highest
     /// bit; [`repeated`] prepares a write of one word.
     pub fn write(&mut self, plane: u8, data: u64, fmode: u16) {
-        self.data[usize::from(plane & 7)] = data;
-        if plane & 7 == 0 {
+        let plane = plane & 7;
+        self.data[usize::from(plane)] = data;
+        if plane == 0 {
             self.holding = self.data;
             self.waiting = [true; 2];
             self.width = words(fmode) / 2;
