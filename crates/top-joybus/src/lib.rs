@@ -21,7 +21,7 @@
 //! (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
-//! 2026-12-24; `doc-recalled` means stated from knowledge of it.
+//! 2026-12-24.
 //!
 //! # Register / port map
 //!
@@ -50,8 +50,8 @@
 //!    [`address_check`].
 //! 2. Pak data is followed by a CRC-8 with polynomial `0x85` and seed 0
 //!    (`doc-verified` \[1], "Data CRC"). The page has no worked example. The
-//!    bit order used here, most significant bit first with no reflection and
-//!    no final XOR, is the plain reading of that sentence (`doc-recalled`).
+//!    bit order, most significant bit first with no reflection and no final
+//!    XOR, is that of \[3].
 //!    See [`data_crc`].
 //! 3. In a frame, a transmit length of `0x00` skips the channel, `0xFD`
 //!    resets it, `0xFE` ends the frame and `0xFF` is padding; the four are
@@ -92,6 +92,11 @@
 //!    <https://n64brew.dev/wiki/Joybus_Protocol>.
 //! 2. N64brew wiki, *PIF-NUS*, <https://n64brew.dev/wiki/PIF-NUS>, section
 //!    "RAM-based communication protocol".
+//! 3. libdragon, a development kit whose programs run on consoles,
+//!    <https://github.com/DragonMinded/libdragon>, commit
+//!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`:
+//!    `src/joybus/joybus_accessory.c:38-57` (pak check),
+//!    `include/joypad.h:160-230` (button bits).
 
 #![no_std]
 #![forbid(unsafe_code)]

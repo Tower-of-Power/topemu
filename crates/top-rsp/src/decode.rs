@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Instruction fields and decode tables (`doc-recalled` \[1], section "RSP
-//! CPU core").
+//! Instruction fields and decode tables. The vector rows with a name in
+//! \[5], the vector loads, stores and moves are `doc-verified` \[5]; the
+//! scalar rows follow the MIPS encodings that \[5] refers to, less the
+//! instructions it lists as missing. The other names are those of \[2].
 //!
 //! Encodings follow the MIPS layout: bits 31..26 select the primary row.
 //! Row 18 is the vector unit: with bit 25 set the word is a vector

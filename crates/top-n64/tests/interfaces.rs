@@ -181,6 +181,13 @@ fn processor_writes_hold_the_cartridge_bus() {
     assert_eq!(pi.read_bus(&mut bus, 0x1000_0040).0, 0x4041_4243);
     assert_eq!(pi.cart_address, 0x1000_0044);
     assert_eq!(bus.writes, [(0x1000_0000, 0xbadc), (0x1000_0002, 0x0ffe)]);
+    // A register write meanwhile is refused and sets the error bit.
+    assert!(pi.write_bus(&mut bus, 0x1000_0000, 1).is_some());
+    pi.write(0, 0x100);
+    assert_eq!(pi.read(0, false), 0);
+    assert_eq!(pi.read(4, false), status::IO_BUSY | status::DMA_ERROR);
+    pi.write(4, status::RESET);
+    assert_eq!(pi.read(4, false), 0);
     // Without a read the word goes away when the write ends.
     assert!(pi.write_bus(&mut bus, 0x1000_0000, 1).is_some());
     pi.finish_write();

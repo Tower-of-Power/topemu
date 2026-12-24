@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Load and store addressing (`official-recalled` \[1] ch. 3 and the
-//! instruction appendix).
+//! Load and store addressing (`official` \[1] pp. 61 to 67 and the
+//! pages of ch. 16, whose big-endian tables give the merges).
 //!
 //! The effective address is the base register plus the sign-extended 16-bit
 //! offset, computed in 64 bits. The aligned forms raise an address error
