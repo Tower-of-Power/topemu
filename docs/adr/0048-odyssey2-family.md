@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0048 — Odyssey² and Videopac family
 
-- Status: Proposed, 2026-12-24
+- Status: Accepted, 2026-12-24
+- Section 4 revised before merge on 2026-12-24 after reading the MCS-48 timing figures; accepted by the guardian.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/odyssey2/plan.md), [research note](../research/odyssey2/README.md), the specifications in `crates/top-mcs48/src/lib.rs`, `crates/top-i8244/src/lib.rs` and `crates/top-odyssey2/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0038](0038-atari-7800-family.md), [ADR-0045](0045-colecovision-family.md), epic #2882
@@ -39,8 +40,8 @@ assembly as `odyssey2` when the machine runs.
 
 ### 2. Time
 
-Append `DomainId::Odyssey2` with the next free number when this decision
-merges. Its rate depends on the model.
+Append `DomainId::Odyssey2 = 18`. Its rate depends on the model, as the rate of
+`DomainId::Tdo` depends on the standard: `Odyssey2Timebase` carries the profile.
 
 | | NTSC, Brazil | PAL | C52 |
 | --- | ---: | ---: | ---: |
@@ -86,15 +87,34 @@ a saved rational remainder.
 
 The processor drives the board, one machine cycle per step.
 
-1. The board samples `INT`, T0 and T1 at the start of the cycle.
-2. When the processor makes an external access, the video chip first runs to
-   the strobe position of that access. The access then takes effect.
-3. After the processor's part, the video chip runs to the end of the cycle.
+A machine cycle has five states of three oscillator periods. One state is 12
+ticks on NTSC and 18 on PAL and the C52.
 
-The strobe position is one constant per standard in `top-odyssey2`. The figure
-in the manual has not been read, so its first value is the end of the cycle, as
-in the reference (U-4203). Changing it changes the behaviour epoch and no
-layout.
+1. For each event below, the video chip first runs to the position of that
+   event. The event then takes effect.
+2. An external access (`MOVX`) takes effect at the end of state 2 of the
+   second cycle of its instruction, where `RD` or `WR` rises: 24 ticks into the
+   cycle on NTSC, 36 on PAL.
+3. `INT`, T0 and T1 are sampled at the start of state 3 of every cycle.
+4. A port latch changes in the state that the figure gives for its
+   instruction.
+5. After the processor's part, the video chip runs to the end of the cycle.
+
+Items 2 and 3 fall on the same tick. **The strobe comes first, then the
+sample:** a write or a status read that changes what the video chip drives on
+`INT` or T1 is seen by the sample of the same cycle. For `INT` the figure shows
+this order, since `ALE`, during which `INT` is sampled, rises after `RD` and
+`WR`. For T0 and T1 the figure does not show the sample, so the order is a
+choice (U-4203).
+
+The positions belong to the processor. They are constants of `top-mcs48`,
+counted in states, and the machine converts them to ticks.
+
+Source: Intel, *MCS-48 Microcomputer User's Manual*,
+1978, page 2-10 (cycle timing) and page 2-11 (instruction timing).
+Confidence: `single-source (manual figure), not measured`. A changed position
+changes the behaviour epoch and no layout. The epoch stays 1 here, because no
+state of this family has been saved.
 
 ### 5. What the first machine (M1) composes
 
@@ -143,9 +163,13 @@ board is documented (U-4180).
 
 ## Acceptance tests
 
+- A state or a stream with any earlier domain tag decodes as before, and tag 18
+  decodes to the new domain.
 - The clock constants give whole numbers for every row of the table in §2.
 - A synthetic program that polls the beam register and changes a colour gives
   the change at the same half dot on every line.
+- A write or a status read that changes `INT` or T1 at the sample tick is seen by
+  the sample of the same cycle.
 - A synthetic program counts lines through T1 and receives one interrupt per
   field, released by a status read.
 - Save, restore and run gives the same state as an uninterrupted run, with the

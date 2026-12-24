@@ -90,6 +90,8 @@ pub enum DomainId {
     Pcfx = 16,
     /// Atari 7800 profile-local board grid (ADR-0038).
     A7800 = 17,
+    /// Odyssey² and Videopac grid with a rate selected by model (ADR-0048).
+    Odyssey2 = 18,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,6 +104,7 @@ mod a7800;
 pub mod gba;
 mod jag;
 mod nes;
+mod odyssey2;
 mod pce;
 mod pcfx;
 mod snes;
@@ -109,6 +112,7 @@ pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
+pub use odyssey2::{Odyssey2Timebase, Odyssey2TimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
 pub use pcfx::PcfxTimebase;
 pub use snes::SnesTimebase;
@@ -118,6 +122,14 @@ impl Time {
     pub const fn pce(edge: u64) -> Self {
         Self {
             domain: DomainId::Pce,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn odyssey2(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Odyssey2,
             edge,
         }
     }
@@ -2051,6 +2063,7 @@ mod ngcd_tests {
             DomainId::Gba,
             DomainId::Jag,
             DomainId::A7800,
+            DomainId::Odyssey2,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
