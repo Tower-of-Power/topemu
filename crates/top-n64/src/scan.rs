@@ -75,8 +75,9 @@ const LEFT_BLANK: u32 = 8;
 /// Black dots at its end.
 const RIGHT_BLANK: u32 = 7;
 
-/// Columns of the frame buffer that a line can reach, with the neighbours.
-const COLUMNS: usize = 4096 + 4;
+/// Columns of the frame buffer that a line can reach, with the neighbours: a
+/// step is less than four pixels, and at most 1008 dots are not blank.
+const COLUMNS: usize = 4096;
 
 /// Full coverage.
 const FULL: u8 = 7;
