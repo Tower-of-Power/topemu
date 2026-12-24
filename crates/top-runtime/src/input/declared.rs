@@ -16,8 +16,10 @@
 //!    a load, a rewind, a movie or a device change it is read again from the
 //!    machine.
 //! 4. Speeds are per guest field. Fast forward does not change them.
-//! 5. A session with a declared device takes all its input here. Pointers and
-//!    typed keys have their own events and are not sampled yet.
+//! 5. A session with a declared device takes all its input here. Its pointer
+//!    goes out in every field as a `Gun` event, for each port that declares
+//!    one and for port 0 of a session with a contact pointer. Light sources
+//!    and typed keys are not sampled yet.
 //!
 //! # Default bindings
 //!
@@ -938,6 +940,36 @@ impl Input {
                 device.accept(input);
             }
             result = result.and(sent);
+        }
+        let points =
+            |device: &Device| {
+                device.path.sockets[0] == 0
+                    && device.controls.controls.iter().any(|control| {
+                        matches!(control.kind, ControlKind::Pointer { index: 0, .. })
+                    })
+            };
+        let mut ports: Vec<_> = self
+            .declared
+            .devices
+            .iter()
+            .filter(|device| points(device))
+            .map(|device| device.path.port)
+            .collect();
+        if ports.is_empty() && self.contact_pointer {
+            ports.push(0);
+        }
+        if !ports.is_empty() {
+            let input = self.provider.gun().unwrap_or_default();
+            for port in ports {
+                result = result.and(push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Gun {
+                        port,
+                        secondary: false,
+                        input,
+                    },
+                }));
+            }
         }
         result
     }

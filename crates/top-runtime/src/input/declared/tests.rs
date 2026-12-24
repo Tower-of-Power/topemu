@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex};
 
 use top_host_api::controls::{ControlSpec, PointerRole, Surface, admit_device};
-use top_host_api::{ControlError, PortDevice, RumbleMotor, TrackballInput};
+use top_host_api::{ControlError, GunInput, PortDevice, RumbleMotor, TrackballInput};
 
 use super::super::{ControlChange, InputProvider, ProfileBindings};
 use super::*;
@@ -100,6 +100,7 @@ struct Machine {
     taps: Vec<DevicePath>,
     refuses: bool,
     log: Vec<(DevicePath, DeviceInput)>,
+    guns: Vec<(u32, GunInput)>,
 }
 
 impl PortSet for Machine {
@@ -145,8 +146,17 @@ impl Machine {
     }
 
     fn push(&mut self, cut: Time, event: &HostEvent) -> Result<(), EventError> {
-        let HostEventKind::Device { path, input } = event.kind else {
-            panic!("only device events: {event:?}");
+        let (path, input) = match event.kind {
+            HostEventKind::Device { path, input } => (path, input),
+            HostEventKind::Gun {
+                port,
+                secondary: false,
+                input,
+            } => {
+                self.guns.push((port, input));
+                return Ok(());
+            }
+            _ => panic!("neither a device nor a pointer: {event:?}"),
         };
         if self.refuses {
             return Err(EventError::Full);
@@ -164,6 +174,7 @@ struct Levels {
     sticks: Sticks,
     triggers: Triggers,
     mouse: [i16; 2],
+    gun: Option<GunInput>,
 }
 
 #[derive(Clone, Default)]
@@ -179,6 +190,9 @@ impl InputProvider for Desk {
     }
     fn triggers(&mut self) -> Triggers {
         self.0.lock().unwrap().triggers
+    }
+    fn gun(&mut self) -> Option<GunInput> {
+        self.0.lock().unwrap().gun
     }
     fn mouse(&mut self) -> TrackballInput {
         TrackballInput {
@@ -469,6 +483,37 @@ fn a_mouse_moves_a_spring_that_returns() {
         rig.field();
     }
     assert_eq!(rig.state_now().axes[0], 128);
+}
+
+#[test]
+fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
+    let aim = GunInput {
+        x: 31,
+        y: 17,
+        offscreen: false,
+        buttons: 1,
+    };
+    let second = DevicePath::port(1);
+    let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
+    let plain = &every[..1];
+    for (devices, contact, port) in [
+        (every, false, Some(1)),
+        (plain, true, Some(0)),
+        (plain, false, None),
+    ] {
+        let mut rig = Rig::new(devices);
+        rig.input.observe_contact_pointer(contact);
+        rig.desk.0.lock().unwrap().gun = Some(aim);
+        assert_eq!(rig.field().len(), devices.len());
+        rig.desk.0.lock().unwrap().gun = None;
+        assert_eq!(rig.field(), []);
+        // Without a host pointer it is offscreen, not where it was.
+        let expected: Vec<_> = port
+            .into_iter()
+            .flat_map(|port| [(port, aim), (port, GunInput::default())])
+            .collect();
+        assert_eq!(rig.machine.guns, expected);
+    }
 }
 
 #[test]
