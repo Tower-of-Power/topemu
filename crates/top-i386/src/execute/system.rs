@@ -32,11 +32,15 @@
 //!    A test that succeeds on a code or data segment sets its accessed bit
 //!    \[1, 5.1.1]; that a failed one does not, and that `LAR` gives the bit as
 //!    it was before, are `inferred` (U-4729).
-//! 7. **`ARPL`** \[1]: the destination must be writable even when it does not
-//!    change; then no write follows (`inferred`).
+//! 7. **`ARPL`** \[1]: exception 13 "if the result is in a nonwritable
+//!    segment". A destination that does not change is not written and need not
+//!    be writable (`single-source ([4])`, stage 17h).
 //! 8. **Machine status word** \[1, `LMSW`] \[2, table 2.2]: `LMSW` loads bits 0
 //!    to 3 of `CR0` and cannot clear `PE`. `SMSW`, `SLDT` and `STR` write a
-//!    word, also to a register (U-4729).
+//!    word. `SMSW` with a 32-bit register writes all of `CR0`
+//!    (`single-source ([4])`, stage 22h); the other two write a word there too
+//!    (U-4729). `SMSW` runs at every level \[1, `SMSW`]; \[2, table 9-1] marks
+//!    it as privileged, against the instruction page (`inferred`).
 //! 9. **Control registers** \[1, `MOV`]: paging without protection raises
 //!    exception 13 with code 0 \[1, 9.8.13]. The low 12 bits of `CR3` are zero
 //!    \[2, 4.4]. Undefined bits of `CR0` stay zero and `ET` can be written
@@ -59,11 +63,12 @@
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
 //! \[3] Intel, *Intel386 DX Microprocessor*, 231630-011.
+//! \[4] `barotto/test386.asm` at revision `cfd052d`, run as a program.
 
 use top_x86::{Width, ZF};
 
 use super::segment::{ACCESSED, names};
-use super::{Checked, Execution, UNKNOWN, require};
+use super::{Checked, Execution, Target, UNKNOWN, require};
 use crate::access::{Fault, Intent};
 use crate::bus::Bus;
 #[cfg(feature = "census")]
@@ -139,11 +144,12 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn adjust_level(&mut self) -> Checked<()> {
         self.protected_only()?;
-        let dst = self.place(Width::Word, Intent::Write)?;
-        let old = self.load(dst, Width::Word);
+        let source = self.place(Width::Word, Intent::Read)?;
+        let old = self.load(source, Width::Word);
         let level = self.registers.general(self.field(), Width::Word) & 3;
         let raise = old & 3 < level;
         if raise {
+            let dst = self.place(Width::Word, Intent::Write)?;
             self.store(dst, old & !3 | level, Width::Word);
         }
         self.set_zero(raise);
@@ -294,7 +300,15 @@ impl<B: Bus> Execution<'_, '_, B> {
                 }
                 Ok(())
             }
-            4 => self.store_word(self.registers.cr0 as u16),
+            4 => {
+                let dst = self.place(Width::Word, Intent::Write)?;
+                let width = match dst {
+                    Target::Register(_) => self.operand(),
+                    Target::Memory { .. } => Width::Word,
+                };
+                self.store(dst, self.registers.cr0, width);
+                Ok(())
+            }
             6 => {
                 self.privileged()?;
                 let value = u32::from(self.word_operand()?);

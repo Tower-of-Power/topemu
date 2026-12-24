@@ -317,8 +317,12 @@ fn adjust_requested_level() {
         assert_eq!(b.ram.accesses, 1 + usize::from(raised));
     }
     let mut b = Bench::protected(&[0x63, 0x0e, 0x30, 0], 3);
+    b.r.gpr[gpr::ECX] = 3;
     b.r.seg[Seg::Ds as usize].access &= !2;
     b.faults(GENERAL);
+    // Without a change there is no write to refuse.
+    b.r.gpr[gpr::ECX] = 0;
+    assert!(!verified(&mut b, true));
 }
 
 #[test]
@@ -333,10 +337,22 @@ fn machine_status_word() {
     b.done();
     assert_eq!(b.r.cr0, CR0_ET | CR0_PE);
     // SMSW AX
-    b.code(&[0x66, 0x0f, 0x01, AX | 4 << 3]);
+    b.code(&[0x0f, 0x01, AX | 4 << 3]);
     b.r.gpr[gpr::EAX] = u32::MAX;
     b.done();
     assert_eq!(b.r.gpr[gpr::EAX], 0xffff_0011);
+    // SMSW EAX. The bit in the upper half has no meaning to the processor.
+    b.code(&[0x66, 0x0f, 0x01, AX | 4 << 3]);
+    b.r.cr0 |= 0x0010_0000;
+    b.r.gpr[gpr::EAX] = u32::MAX;
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EAX], 0x0010_0011);
+    // SMSW [0040h] with 32-bit operands writes a word.
+    b.code(&[0x66, 0x0f, 0x01, 4 << 3 | 6, 0x40, 0x00]);
+    b.poke(DATA, 0x40, u32::MAX, Width::Dword);
+    b.done();
+    assert_eq!(b.peek(DATA, 0x40, Width::Dword), 0xffff_0011);
+    b.r.cr0 &= !0x0010_0000;
     // CLTS
     b.code(&[0x0f, 0x06]);
     b.r.cr0 |= CR0_TS | CR0_MP;

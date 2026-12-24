@@ -230,6 +230,7 @@ fn each(mut test: impl FnMut(usize, World)) {
 #[test]
 fn every_cause_switches_in_both_formats() {
     each(|cause, mut w| {
+        w.b.r.eflags |= NT;
         let before = w.b.r;
         let entered = matches!(cause, SOFTWARE | EXTERNAL);
         let nested = entered || cause == CALL;
@@ -284,7 +285,7 @@ fn every_cause_switches_in_both_formats() {
             let expected = if w.new_wide {
                 loaded
             } else {
-                before.gpr[index] & 0xffff_0000 | loaded & 0xffff
+                0xffff_0000 | loaded & 0xffff
             };
             assert_eq!(*value, expected);
         }
@@ -301,6 +302,15 @@ fn every_cause_switches_in_both_formats() {
         }
         let null = r.seg[Seg::Gs as usize];
         assert_eq!((null.selector, null.access), (0, 0));
+    });
+}
+
+#[test]
+fn a_jump_leaves_the_nested_flag_of_the_new_task() {
+    each(|cause, mut w| {
+        w.set(FLAGS, NEW_FLAGS | NT);
+        w.step();
+        assert_eq!(w.b.r.eflags, NEW_FLAGS | NT, "cause {cause}");
     });
 }
 
@@ -323,7 +333,7 @@ fn a_nested_task_returns_to_the_old_one() {
         let mut r = w.b.r;
         for (value, old) in r.gpr.iter_mut().zip(before.gpr) {
             if !w.old_wide {
-                // The upper halves are those of the last 32-bit task.
+                assert_eq!(*value >> 16, 0xffff);
                 *value = *value & 0xffff | old & 0xffff_0000;
             }
         }
@@ -833,12 +843,12 @@ fn loaded_flags_keep_the_restart_flag_and_lose_undefined_bits() {
         assert_eq!(w.b.r.eflags, expected);
         assert!(w.b.r.valid());
     }
-    // JMP clears NT, IRET takes it from the image.
-    for (cause, expected) in [(JUMP, 0), (RETURN, NT)] {
+    // JMP and IRET take NT from the new segment.
+    for cause in [JUMP, RETURN] {
         let mut w = World::new(cause, false, true, true, 0);
         w.set(FLAGS, NT);
         w.step();
-        assert_eq!(w.b.r.eflags & NT, expected);
+        assert_eq!(w.b.r.eflags & NT, NT);
     }
 }
 

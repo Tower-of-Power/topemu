@@ -25,17 +25,19 @@
 //!    of the faulting one with `RF` set \[1, 12.3]. `JMP` and `IRET` clear its
 //!    busy bit, and `IRET` also `NT` in the saved flags. `CALL` and interrupts
 //!    keep the bit, write the link in the new segment and set `NT` in the new
-//!    task. `JMP` clears `NT` there. The switch sets `TS` in `CR0` and clears the local
-//!    breakpoint enables in `DR7` \[1, 12.2.2].
+//!    task. `JMP` leaves `NT` as the new segment has it \[3, table 6-2]\[4];
+//!    \[1, table 7-2] says that it clears the bit, and a nested task that is
+//!    resumed so could then not return (U-4735). The switch sets `TS` in `CR0`
+//!    and clears the local breakpoint enables in `DR7` \[1, 12.2.2].
 //! 5. **New state** \[1, 7.5]: every register is loaded before any selector is
 //!    checked. A segment register whose check has not passed yet is unusable.
 //!    The level is the `RPL` of `CS`, or 3 with `VM` set. `CR3` is loaded from
 //!    a 32-bit segment, only with paging on \[1, 7.1], and the translation cache
 //!    is flushed if the value is another one \[1, 5.2.5].
-//! 6. **16-bit format** (`inferred`, U-4735): the upper halves of the general
-//!    registers stay, those of `EIP` and the flags become 0, and `FS` and `GS`
-//!    become null. In the 32-bit format a selector is saved as a doubleword
-//!    with an upper half of 0.
+//! 6. **16-bit format** (U-4735): the upper halves of the general registers
+//!    become `FFFFh` (`single-source ([4])`), those of `EIP` and the flags 0,
+//!    and `FS` and `GS` become null. In the 32-bit format a selector is saved
+//!    as a doubleword with an upper half of 0 (`inferred`).
 //! 7. **After the commit point** \[1, 7.5]: the local table, then `CS`, `SS`,
 //!    `DS`, `ES`, `FS` and `GS`, then the push of an error code, then `EIP`
 //!    against the limit of `CS`. A fault belongs to the new task, before its
@@ -51,6 +53,9 @@
 //!
 //! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
 //! \[2] Intel, *Intel386 SX Microprocessor*, 240187-008.
+//! \[3] Intel, *IA-32 Software Developer's Manual*, volume 3, 253668-017.
+//! \[4] `barotto/test386.asm` at revision `cfd052d`, stage 22h, run as a
+//! program.
 
 use top_x86::Width;
 
@@ -366,17 +371,15 @@ impl<B: Bus> Execution<'_, '_, B> {
         r.dr7 &= !DR7_LOCAL;
         r.eip = values[0];
         r.eflags = values[FLAGS] & FLAGS_DEFINED | FLAGS_ONES;
-        match cause {
-            Cause::Jump => r.eflags &= !NT,
-            Cause::Call | Cause::Interrupt => r.eflags |= NT,
-            Cause::Return => {}
+        if matches!(cause, Cause::Call | Cause::Interrupt) {
+            r.eflags |= NT;
         }
         for (index, value) in values[GENERAL..SEGMENTS].iter().enumerate() {
-            if new.wide {
-                r.gpr[index] = *value;
+            r.gpr[index] = if new.wide {
+                *value
             } else {
-                r.set_word(index, *value as u16);
-            }
+                0xffff_0000 | *value
+            };
         }
         let unusable = |selector| Segment {
             selector,
