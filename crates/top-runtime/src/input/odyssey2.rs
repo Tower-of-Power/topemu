@@ -224,6 +224,20 @@ mod tests {
     }
 
     #[test]
+    fn the_declared_keyboard_has_the_actions_of_this_layout() {
+        let declared: BTreeSet<_> = top_session::odyssey2::KEYBOARD
+            .keys
+            .iter()
+            .map(|key| (u16::from(key.code), Some(key.usage[0])))
+            .collect();
+        let actions: BTreeSet<_> = actions()
+            .into_iter()
+            .map(|(code, _, usage)| (code, usage))
+            .collect();
+        assert_eq!(declared, actions);
+    }
+
+    #[test]
     fn every_key_has_its_own_default() {
         assert!(KEYS.iter().map(|&(key, ..)| key).eq(Key::ALL));
         let usages: BTreeSet<_> = actions().into_iter().map(|(_, _, usage)| usage).collect();

@@ -398,6 +398,21 @@ of that player is on it, and otherwise none. Any key can also be bound to one
 controller button on the mapping page, and `hint` gives such defaults where the
 hardware suggests them.
 
+#### 5.4 What step 4a leaves
+
+*Added 2026-12-24, with step 4a:* the window reads a list of devices with their
+`DeviceKeys` and knows no family. Four rules above need a device that answers
+`PortSet::keys`, and none of the three panels of today does. They come with the
+wiring from `FamilyRuntime::ports()` (ADR-0065) to the window:
+
+- The keys that are down, from `key_state` (P4).
+- A key held by the controller for as long as the button is, and a Wide panel that
+  stays open (§5.3). Until then every panel closes on the press. Only a modifier
+  leaves it open, because it waits for the next key.
+- `Command::PanelKeys` in place of the three old commands.
+- Two fingers on two keys (§5.2). The interface toolkit joins all touches into one
+  pointer, so the panel has to read the touch events itself.
+
 ### 6. The printed card of a game
 
 A card has names and a picture. They have different owners.
