@@ -30,6 +30,15 @@ pub enum Event {
     Reset,
 }
 
+/// How an instruction or an interrupt entry changes the call depth.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Flow {
+    /// It keeps a return address.
+    Call,
+    /// It takes one back.
+    Return,
+}
+
 /// Cycles of an instruction fetch.
 const FETCH: u8 = 4;
 
@@ -127,6 +136,70 @@ impl Cpu {
     #[must_use]
     pub const fn at_boundary(&self) -> bool {
         matches!(self.state.micro.activity, Activity::Boundary)
+    }
+
+    /// What the next cycle belongs to, with `lines` as the request levels at
+    /// its start. [`Activity::Boundary`] for a halted processor.
+    #[must_use]
+    pub fn upcoming(&self, lines: Lines) -> Activity {
+        if !self.at_boundary() || self.state.halted {
+            return self.state.micro.activity;
+        }
+        let mut next = *self;
+        next.latch_requests(lines);
+        next.next_activity(lines)
+    }
+
+    /// The address of the running instruction, when a `DTB` or `DWS` phase in
+    /// the next cycle would move its data. `None` when a `DTB` would fetch a
+    /// word of the instruction, and outside an instruction.
+    #[must_use]
+    pub fn data_origin(&self) -> Option<u16> {
+        let micro = self.state.micro;
+        if micro.activity != Activity::Instruction || micro.step < FETCH {
+            return None;
+        }
+        let op = decode(micro.word);
+        match op {
+            // The program counter is already past the whole instruction.
+            Op::Mvo { .. }
+            | Op::Memory {
+                mode: Mode::Direct | Mode::Indirect(0..=6),
+                ..
+            } => Some(self.state.registers.r[PC].wrapping_sub(op.length().into())),
+            _ => None,
+        }
+    }
+
+    /// What the running activity does to the call depth. Known from the last
+    /// cycle of an instruction and through a whole interrupt entry.
+    ///
+    /// The processor has no return instruction. `JR` (`MOVR` into R7) and
+    /// `PULR R7` count as one, and so does a jump through a table that uses
+    /// them.
+    #[must_use]
+    pub fn flow(&self) -> Option<Flow> {
+        let micro = self.state.micro;
+        match micro.activity {
+            Activity::Interrupt | Activity::MaskableInterrupt => return Some(Flow::Call),
+            Activity::Instruction if micro.step >= FETCH => {}
+            _ => return None,
+        }
+        match decode(micro.word) {
+            // Bits 9:8 of the second decle name the return register.
+            Op::Jump => ((micro.operand >> 8) & 3 != 3).then_some(Flow::Call),
+            Op::Register {
+                op: Alu::Mov,
+                src: 0..=6,
+                dst: 7,
+            }
+            | Op::Memory {
+                op: Alu::Mov,
+                mode: Mode::Indirect(6),
+                reg: 7,
+            } => Some(Flow::Return),
+            _ => None,
+        }
     }
 
     /// The serializable state.

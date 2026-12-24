@@ -11,3 +11,4 @@ mod odyssey;
 mod odyssey2;
 mod tdo;
 mod vb;
+mod wswan;

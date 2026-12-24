@@ -19,3 +19,4 @@ pub use top_machine_pippin as pippin;
 pub use top_machine_psx as psx;
 pub use top_machine_tdo as tdo;
 pub use top_machine_vb as vb;
+pub use top_machine_wswan as wswan;

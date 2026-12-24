@@ -42,6 +42,7 @@ top-machine-pippin = { path = "../top-machine-pippin" }
 top-machine-psx = { path = "../top-machine-psx" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 top-machine-vb = { path = "../top-machine-vb" }
+top-machine-wswan = { path = "../top-machine-wswan" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }
