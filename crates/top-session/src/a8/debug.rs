@@ -439,11 +439,14 @@ impl Probe for A8Session {
             })
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.staging
             .inspect
             .as_ref()
             .is_some_and(|inspect| inspect.obs.stopping())
+            || !self.staging.memory.freezes.is_empty()
     }
 
     /// Whether the breakpoint field takes text. The names are the qualified

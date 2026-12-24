@@ -584,6 +584,44 @@ fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    // "EWRAM" in the list of debugger spaces.
+    const EWRAM: top_host_api::AddressSpace = top_host_api::AddressSpace(0x4742_4101);
+    let mut session = launch(1);
+    assert!(!session.probe().unwrap().armed());
+    let request = MemorySearchRequest {
+        space: EWRAM,
+        address: 0x10,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session
+        .probe()
+        .unwrap()
+        .memory_search_start(request)
+        .unwrap();
+    assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+    assert!(!session.probe().unwrap().armed());
+
+    let id = session.probe().unwrap().add_freeze(EWRAM, 0x10, 1).unwrap();
+    assert!(session.probe().unwrap().armed());
+    run(&mut session, true);
+    assert!(session.probe().unwrap().armed());
+    session.probe().unwrap().remove_freeze(id).unwrap();
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
 fn workspace_video_edits_validate_alignment_and_use_the_effect_edge() {
     use top_host_api::{DebugError, GbaVideoRegion, Probe, WorkspaceCommand};
 

@@ -1274,6 +1274,39 @@ fn edits_reach_dram_undo_and_never_pass_through_a_rom() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    const DRAM: AddressSpace = AddressSpace(1);
+    let mut session = self_test();
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: DRAM,
+        address: 0x700,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(DRAM, 0x700, 1).unwrap();
+    assert!(session.armed());
+    frame(&mut session);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn a_freeze_holds_its_byte_until_it_is_removed_or_a_state_loads() {
     const DRAM: AddressSpace = AddressSpace(1);
     let mut machine = self_test();

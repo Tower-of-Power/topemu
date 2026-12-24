@@ -1059,6 +1059,40 @@ fn atari7800_listening_mix_preserves_native_pcm_and_state() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = fixture(|_| {});
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: super::debug::mutation::BASE_RAM,
+        address: 0,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session
+        .add_freeze(super::debug::mutation::BASE_RAM, 0, 1)
+        .unwrap();
+    assert!(session.armed());
+    run(&mut session);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn debugger_search_refines_physical_ram_samples_and_clears_results() {
     use super::debug::mutation::BASE_RAM;
     use top_host_api::{DebugError, MemorySearchRefinement, MemorySearchRequest};
