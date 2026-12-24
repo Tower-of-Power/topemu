@@ -12,6 +12,9 @@
 //!    the components of the next executed instruction: each prefix, opcode,
 //!    ModR/M and SIB byte counts once, and each whole displacement and
 //!    immediate field counts once. `n` counts actual string iterations.
+//!    Intel estimates that fetch stalls put program totals about 5% above
+//!    these counts on average (\[2], p. 80). This is an estimate, not a
+//!    per-instruction surcharge.
 //! 2. **Bus and alignment** (official, \[2], pp. 43, 45–55, 80). A byte or
 //!    even word needs one transfer. An odd word needs two byte transfers,
 //!    an even doubleword needs two word transfers, and an odd doubleword
@@ -53,7 +56,8 @@
 //! | IN imm; IN DX; OUT imm; OUT DX | `12*; 13*; 10*; 11*` | `6*/26*; 7*/27*; 4*/24*; 5*/25*` | 81 |
 //! | LEA | 2 | = | 81 |
 //! | LDS, LES, LGS, LSS; LFS | `7*; 7*` | `26*/28*; 29*/31*` | 82 |
-//! | CLC, CLD, CMC, LAHF, STC, STD | 2 | = | 82 |
+//! | CLC, CLD, CMC, LAHF, STC | 2 | = | 82 |
+//! | STD | — | — | 82 |
 //! | CLI, STI; CLTS, POPF/D; PUSHF/D; SAHF | `8; 5; 4; 3` | = | 82 |
 //! | ADD, ADC, SUB, SBB, AND, OR, XOR: r,r; mem destination; mem source; imm→r/m; acc imm | `2; 7**; 6*; 2/7**; 2` (AND imm→mem `7*`) | `2; 7**; 6*; 2/7**; 2` | 82–85 |
 //! | CMP r,r; opcodes 38/39 with mem; 3A/3B with mem; imm with r/m; acc imm | `2; 5*; 6*; 2/5*; 2` | = | 83 |
@@ -101,15 +105,26 @@
 //!    timing pairs are for CPL ≤ IOPL / CPL > IOPL with I/O permitted by
 //!    the bitmap. Virtual 8086 scalar IN/OUT (immediate, DX) take 26/27
 //!    and 24/25 clocks, respectively. Virtual INS/OUTS take 29/28 clocks.
-//!    Intel gives no separate virtual REP INS/OUTS count. A denied port
-//!    follows the #GP delivery path. For LDS/LES/LFS/LGS/LSS the protected
-//!    pair describes the two pointer widths (inferred from the split
-//!    offset transfer). For multiply Intel specifies early-out timing
-//!    based on the multiplier's highest significant bit. Note d gives
-//!    `max(floor(log2(abs(multiplier))), 3) + b`, using 3 for zero before
-//!    adding `b`. The register/memory constants are 9/12 without immediate
-//!    and 10/11 with immediate. Use the table's width-specific ranges and
-//!    16-bit bus adjustments. Memory XCHG locks automatically.
+//!    Intel gives no separate virtual REP INS/OUTS count. A denied
+//!    port raises #GP. For a virtual 8086 denial use the INT3 delivery
+//!    count (\[2], p. 86).
+//!    For LDS/LES/LFS/LGS/LSS the protected pair describes the two
+//!    pointer widths (inferred from the split offset transfer).
+//!    Memory XCHG locks automatically.
+//!
+//!    Multiply uses early-out timing. The official rule for nonzero
+//!    multiplier `m` is `max(ceil(log2(abs(m))), 3) + b` (\[1],
+//!    pp. 17-63, 17-116; \[2], pp. 83, 94). The SX register/memory
+//!    constants are 9/12 without immediate and 10/11 with immediate.
+//!    At `abs(m)=2^k` use `max(k, 3) + b`; at `m=0` or `m=1` use
+//!    `3+b` (inferred for these exact inputs, pending SX measurements).
+//!    Inferred alignment rule for the printed doubleword memory multiply
+//!    ranges: the two clocks for the even-address split are already in
+//!    the range. Add zero for an even address and two more for an odd
+//!    one. Apply the usual star adjustment to narrower forms.
+//!
+//!    The SX STD cells are blank. Use two clocks as an inference from
+//!    the DX PRM (\[1], p. 17-162; \[2], p. 82).
 //!
 //! 6. **Protected gate and task counts** (official, \[2], pp. 87, 91–92).
 //!    Each task cell lists destinations in order: 286 TSS, 386 TSS with
@@ -128,11 +143,28 @@
 //! | BOUND failed | 358, 388, 335 | 368, 398, 347 | 368, 398, — | 71, 111, 223 |
 //! | IRET/D, nested task | 285, 318, 267 | 324, 328, 377 | N/A | N/A |
 //!
+//! 7. **Exception and interrupt entry** (inferred, \[2], pp. 56,
+//!    86, 91). Use the INT3 count for delivery in the same mode and
+//!    through the same gate: 33 in real mode, 71/111 for same/inner
+//!    level, 223 from virtual 8086 to ring 0, and the INT3 task row
+//!    for a matching task transition. A virtual 8086 port denial is
+//!    the official case (p. 86). The count estimates entry, not time spent
+//!    reaching a fault or waiting for INTR to become eligible. INTR
+//!    has a separate pair of external acknowledge cycles (crate rule
+//!    13). Any additional clock cost of pushing an error code, and
+//!    the overlap of INTA with entry, remain unmeasured.
+//!
 //! # Known unknowns
 //!
 //! - U-4721 covers the sequence of transfers at odd addresses.
 //! - Exact queue refill boundaries and clock counts for blank or malformed
 //!   entries are unknown. This includes real RET, many far task switches,
 //!   and INTO from a protected 386 task to a 286 task, whose timing cell
-//!   contains a processor name. Intel gives no separate LOOP fall-through
-//!   count in the SX table (the DX PRM gives one on p. 17-104).
+//!   contains a processor name. Neither reference distinguishes LOOP
+//!   fall-through timing (\[1], p. 17-104 and \[2], p. 89).
+//! - Measure multiply clocks at zero, one and exact powers of two, and
+//!   verify whether the doubleword memory ranges already include the
+//!   aligned split cost.
+//! - Measure exception and hardware interrupt delivery for each gate
+//!   class, including the cost of pushing an error code and INTA overlap.
+//!   The INT3 proxy is sourced for a denied port only.
