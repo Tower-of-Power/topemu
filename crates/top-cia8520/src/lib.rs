@@ -69,8 +69,10 @@
 //!    written before that follows without a gap. Both outputs are open
 //!    drain. (Official \[1].)
 //! 8. The chip is accessed synchronously to the `E` clock, so a
-//!    processor access is stretched until the right `E` phase. The
-//!    stretch on the 68EC020 bus is part of `U-4908`.
+//!    processor access is stretched until the right `E` phase. It takes
+//!    48 to 86 crystal periods when it starts on a processor clock, and two
+//!    accesses in a row are 80 apart. [`access`] has the model, which
+//!    rests on one emulator (`U-4964`).
 //!
 //! # Known unknowns
 //!
@@ -78,6 +80,7 @@
 //!   units are discrete parts.
 //! - `U-4961`: behaviour at the level of single clocks that the manual
 //!   leaves open. Here every register write acts at once.
+//! - `U-4964`: the `E` phases of an access on this board.
 //!
 //! The `PC` handshake output is not modelled: the console has no parallel
 //! port to use it.
@@ -86,9 +89,12 @@
 //!
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd
 //!   edition, appendix F "8520 Complex Interface Adapters", and chapter 8.
+//! - \[2] WinUAE, `cia.cpp:113-121` (phases), `cia.cpp:775-793` and
+//!   `cia.cpp:2503-2575` (waits), `cfgfile.cpp` (CD32 preset), at the
+//!   revision pinned in `docs/research/cd32/references.md`.
 //!
-//! Research provenance: the manufacturer manual only; no emulator source
-//! was consulted for this crate.
+//! Research provenance: the manufacturer manual; WinUAE was read for quirk
+//! 8 only.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -98,6 +104,7 @@ use top_state::pod_struct;
 #[cfg(test)]
 mod tests;
 
+pub mod access;
 mod run;
 
 /// Control A and B: timer running.
