@@ -4,7 +4,7 @@
 //! This is the stepping core. [`crate::run`] puts it on the kernel.
 
 use top_cart::vb::Pak;
-use top_v810::{Bus, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
+use top_v810::{Beat, Bus, BusResult, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
 use top_vb::pad::button;
 use top_vip::{Column, LEFT_END, RIGHT_END};
@@ -38,6 +38,8 @@ pub trait Output {
     fn sample(&mut self, _sides: [u16; 2]) {}
     /// A frame of 48 kHz sound ends (behaviour 9).
     fn frame(&mut self, _index: u64, _frame: [i16; 2]) {}
+    /// The board served a beat, a write with this data or a read that got it.
+    fn access(&mut self, _beat: &Beat, _data: u32) {}
 }
 
 /// Drops everything.
@@ -124,6 +126,14 @@ impl Machine {
         requests
     }
 
+    /// What the interrupt inputs of the processor see now.
+    pub(crate) fn interrupt_lines(&self) -> InterruptLines {
+        InterruptLines {
+            irq: self.requests().highest().map(Interrupt::level),
+            nmi: false,
+        }
+    }
+
     /// Run one processor phase and return what it was. A clock phase, or
     /// a phase spent halted, advances every part by one processor clock;
     /// a bus request waits as long as [`Parts::wait_clocks`] says, then is
@@ -134,10 +144,7 @@ impl Machine {
     /// In debug builds, if the processor rejects the grant or the result
     /// of its own request, which would be a defect in this function.
     pub fn step(&mut self, output: &mut impl Output) -> Event {
-        self.cpu.set_interrupts(InterruptLines {
-            irq: self.requests().highest().map(Interrupt::level),
-            nmi: false,
-        });
+        self.cpu.set_interrupts(self.interrupt_lines());
         let event = self.cpu.advance(&Wiring);
         match event {
             // A halted processor waits for an interrupt while time passes.
@@ -154,6 +161,13 @@ impl Machine {
                 let granted = self.cpu.grant(grant);
                 debug_assert!(granted.is_ok());
                 let result = self.parts.apply(beat, register);
+                output.access(
+                    &beat,
+                    match result {
+                        BusResult::Read(data) => data,
+                        BusResult::Written => beat.write.unwrap_or_default(),
+                    },
+                );
                 let delivered = self.cpu.complete_bus(grant, result);
                 debug_assert!(delivered.is_ok());
             }

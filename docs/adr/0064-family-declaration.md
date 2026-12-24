@@ -238,7 +238,7 @@ pub struct ContentDecl {
 | `settings` | Whether it has a settings page and stands in the pickers |
 | `FamilyDecl::key` | The family's short word, `gamecom`. Every name of §2.4 follows from it. It is the `<slug>` in ADR-0066's key forms |
 | `label` | Name in messages, in the system picker and in a movie |
-| `single_file` | Whether one file can be a game of it, so that the picker offers it. Discs say no |
+| `single_file` | Whether one file can be a game of it, so that the picker offers it. Discs and titles of the build say no |
 | `parts` | What the performance page calls the time spent in the console itself, such as "Console (8048, 8244 / 8245)". Without it the page uses the common label of that stage |
 | `claims` | The evidence that selects the family for a file |
 | `firmware` | The images the player supplies, one row per place in the machine |

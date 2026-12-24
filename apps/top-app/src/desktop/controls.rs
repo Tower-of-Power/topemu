@@ -1018,6 +1018,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
         }
+        if top_runtime::content_key::is_odyssey_card(key) {
+            return Some(System::Odyssey);
+        }
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
         }

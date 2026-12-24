@@ -121,8 +121,8 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     /// The title is in the build and has no file (ADR-0066 rule B2). The
-    /// commands that need a file are absent. Those are all the menus hold
-    /// today, so the menus are absent too.
+    /// commands that need a file are absent: "More game actions" holds only
+    /// Game settings, and the row has no context menu.
     pub built_in: bool,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.

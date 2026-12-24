@@ -442,8 +442,14 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
             ("a.ngc", rom)
         }
         // Sets and discs have pages of their own, an XEGS cartridge is chosen
-        // on a page of its own, and the NES tests open a disk's page.
-        Family::NeoGeo | Family::NeoGeoCd | Family::Psx | Family::Atari8Bit | Family::Fds => {
+        // on a page of its own, and the NES tests open a disk's page. An
+        // Odyssey card has no file.
+        Family::NeoGeo
+        | Family::NeoGeoCd
+        | Family::Psx
+        | Family::Atari8Bit
+        | Family::Fds
+        | Family::Odyssey => {
             return None;
         }
         _ => return Some(sample(family)),

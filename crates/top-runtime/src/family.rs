@@ -28,6 +28,7 @@ use crate::save_names;
 mod channelf;
 mod coleco;
 mod intv;
+mod odyssey;
 mod psx;
 mod vb;
 
@@ -38,6 +39,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
     (Family::Intellivision, &intv::Intellivision),
+    (Family::Odyssey, &odyssey::Odyssey),
     (Family::Psx, &psx::PlayStation),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];

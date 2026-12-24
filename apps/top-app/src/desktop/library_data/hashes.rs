@@ -480,6 +480,8 @@ impl<'a> Saves<'a> {
             ) => self
                 .states
                 .contains(&(family.key().to_owned(), key.to_owned())),
+            // Its cards are in the build and are never hashed.
+            Some(Family::Odyssey) => false,
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))
             }

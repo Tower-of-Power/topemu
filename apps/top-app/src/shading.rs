@@ -262,6 +262,7 @@ pub(crate) struct DesktopOptions {
     gba: VideoOptions,
     lynx: VideoOptions,
     gamecom: VideoOptions,
+    odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
@@ -356,6 +357,7 @@ impl Default for DesktopOptions {
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
         let gamecom = gamecom_options(&shader, video_category.clone());
+        let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let psx = psx_options(&shader, video_category.clone());
@@ -434,6 +436,7 @@ impl Default for DesktopOptions {
             gba,
             lynx,
             gamecom,
+            odyssey,
             odyssey2,
             intv,
             psx,
@@ -574,6 +577,18 @@ fn gamecom_options(shader: &OptionDef, video_category: OptionCategory) -> VideoO
 /// Odyssey² settings: the console, the joystick exchange and the shader.
 fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = top_runtime::launch::odyssey2::odyssey2_option_schema();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Odyssey settings: the circuit board, the vertical hold and the shader.
+fn odyssey_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::odyssey::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -954,6 +969,7 @@ impl DesktopOptions {
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
             System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
@@ -1215,6 +1231,7 @@ mod tests {
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
             ),
+            ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),
             ("PlayStation", crate::launch::psx::options().1),
             ("Virtual Boy", crate::launch::vb::options()),

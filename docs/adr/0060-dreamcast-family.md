@@ -117,15 +117,14 @@ after the first.
    whose rows stay in `schemas/shared.lock`.
 4. The behaviour epoch starts at 1. The identity also carries timebase
    revision 1 (§2) and tie revision 1 (§4).
-5. Append one video source, `SourceId::DcHolly`, with the next free value at
-   merge. Its samples are RGB888.
+5. Append one video source, `SourceId::DcHolly = 35`. Its samples are RGB888.
 6. Instance paths use the numbered form of ADR-0045.
 
 | Path | Unit |
 | --- | --- |
 | `[0, 0, 0, 0]` | Board: main RAM, profile, cable, bus owner |
 | `[1, 0, 0, 0]` | SH-4 |
-| `[2, 0, 0, 0]` | Holly and texture memory; the renderer is `[2, 1, 0, 0]` |
+| `[2, 0, 0, 0]` | Holly and texture memory; the renderer is `[2, 1, 0, 0]`, the start of its lines and fields `[2, 2, 0, 0]` |
 | `[3, 0, 0, 0]` | AICA and sound memory; its processor is `[3, 1, 0, 0]` |
 | `[4, 0, 0, 0]` | GD-ROM drive |
 | `[5, p, 0, 0]` | Unit in Maple port p (1 to 4) |
