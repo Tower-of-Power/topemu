@@ -4,7 +4,7 @@ use crate::consts::data_type;
 use crate::texture::{Pixels, TEXTURE_2D};
 
 const RED: u16 = 0xF800;
-const MIXED: u16 = 10 << 11 | 20 << 5 | 30;
+const MIXED: u16 = (10 << 11) + (20 << 5) + 30;
 
 struct Gl {
     context: Context,

@@ -99,12 +99,10 @@ pub fn plain(ends: &[Window; 2], width: i64, bounds: &Bounds, mut emit: impl FnM
     // one. All others go to the lower one, or to the left one.
     let rises = major == 0 && dx.signum() == dy.signum();
 
-    let [low, high] = [
-        ends[0][major].min(ends[1][major]),
-        ends[0][major].max(ends[1][major]),
-    ]
-    .map(|end| end.div_euclid(PIXEL));
     let limits = [&bounds.x, &bounds.y];
+    // An end on the border of two columns is, once moved, in the lower one.
+    let low = (ends[0][major].min(ends[1][major]) - 1).div_euclid(PIXEL);
+    let high = ends[0][major].max(ends[1][major]).div_euclid(PIXEL);
     for column in clamped(low..high + 1, limits[major]) {
         let column = i64::from(column);
         // Where the line through both ends meets the middle of the column.

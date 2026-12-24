@@ -66,7 +66,7 @@ fn a_disc_covers_its_area() {
     // A disc within one pixel.
     let mut found = Vec::new();
     disc(&at(24, 24), 16, &BOUNDS, |x, y, part| {
-        found.push((x, y, part))
+        found.push((x, y, part));
     });
     assert_eq!(found.len(), 1);
     assert!(found[0].2.abs_diff(201) < 8, "{found:?}");

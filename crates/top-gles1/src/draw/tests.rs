@@ -169,8 +169,8 @@ fn colors_are_interpolated_or_flat() {
     scene.colors(&colors);
     scene.draw(primitive::TRIANGLE_STRIP, 4).unwrap();
     // Column 0 is 1/16 of the way: 239 of 255, and 29 of 31.
-    assert_eq!(scene.pixel(0, 3).color, 29 << 11 | 2);
-    assert_eq!(scene.pixel(7, 3).color, 2 << 11 | 29);
+    assert_eq!(scene.pixel(0, 3).color, (29 << 11) + 2);
+    assert_eq!(scene.pixel(7, 3).color, (2 << 11) + 29);
     // Flat: each triangle has the colour of its last vertex.
     scene.context.lighting.shade_model = shade::FLAT;
     scene.draw(primitive::TRIANGLE_STRIP, 4).unwrap();
