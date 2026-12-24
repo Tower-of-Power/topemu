@@ -22,9 +22,10 @@
 //!
 //! 1. The bytes of one write stay in the 16-byte page: the low four
 //!    address bits wrap and a later byte replaces an earlier one.
-//! 2. `STOP` after a data byte starts the internal write, 5 ms at most.
-//!    Until it ends the chip answers no control byte. Software polls with
-//!    control bytes to find the end.
+//! 2. `STOP` after a data byte starts the internal write. Until it ends the
+//!    chip answers no control byte, and software polls with control bytes to
+//!    find the end. The time is the 5 ms maximum of the AT24C08C; the part
+//!    on the board is not confirmed and may be slower.
 //! 3. A read advances the address through all 1024 bytes and wraps. It ends
 //!    when the master does not acknowledge a byte.
 //! 4. A `START` or a `STOP` inside a byte ends the transfer, and the data
@@ -39,7 +40,7 @@ use top_state::pod_struct;
 
 use crate::{EEPROM_BYTES, EEPROM_DEVICE_TYPE, EEPROM_PAGE_BYTES};
 
-/// Longest internal write, in milliseconds (quirk 2).
+/// Longest internal write of the AT24C08C, in milliseconds (quirk 2).
 pub const WRITE_TIME_MS: u32 = 5;
 
 /// No transfer, or one this chip does not take part in.
@@ -144,7 +145,8 @@ impl Eeprom {
     }
 
     /// Applies the levels the master leaves on the lines. Call it at every
-    /// change of either.
+    /// change of either. When both change at once, only the clock edge
+    /// counts, with the new data level.
     pub fn lines(&mut self, clock: bool, data: bool, memory: &[u8; EEPROM_BYTES]) {
         let wire = data && !self.pulls_low;
         match (self.clock, clock) {

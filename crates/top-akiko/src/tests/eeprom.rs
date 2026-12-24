@@ -112,6 +112,22 @@ fn a_write_is_kept_after_its_write_time() {
 }
 
 #[test]
+fn a_write_during_the_write_time_is_ignored() {
+    let mut bus = Bus::new();
+    let mut expected = bus.memory;
+    bus.write(0x120, &[0x55]);
+    bus.stop();
+    bus.start();
+    for byte in [0xA6, 0x40, 0xAA] {
+        assert!(!bus.send(byte));
+    }
+    bus.stop();
+    bus.chip.finish_write(&mut bus.memory);
+    expected[0x120] = 0x55;
+    assert_eq!(bus.memory, expected);
+}
+
+#[test]
 fn a_write_wraps_inside_its_page() {
     let mut bus = Bus::new();
     let mut expected = bus.memory;
