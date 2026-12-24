@@ -73,13 +73,21 @@ debug-jag-bios-seek = シークのみ
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = カートリッジ基板
-    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。Hardcore モードでは使えません。
+    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。プログラムのテキストはデバッガーのテキストコンソールに表示されます。GameDrive では常に、Skunkboard ではテキストコンソール付きを選んだときに表示されます。ファイルとキーボードは使えません。Hardcore モードでは使えません。
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = 標準
 # Context: Cartridge board choice: Skunkboard is a product name.
 option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: the Skunkboard, connected to a computer that shows the program's text. Room: ~32 characters.
+option-jag-cartridge-board-skunkboard-console = Skunkboard（テキストコンソール付き）
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
+debug-jag-console = テキストコンソール
+# Context: Debugger text console, checkbox that turns the console on.
+debug-jag-console-capture = プログラムのテキストを記録
+# Context: Debugger text console with no text yet.
+debug-jag-console-waiting = プログラムからのテキストを待っています。
 # Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
 jaguar-board-hardcore = { $board } カートリッジは RetroAchievements の Hardcore モードでは実行できません。Hardcore をオフにするか、カートリッジ基板で「標準」を選んでください。
 # Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.
