@@ -2,7 +2,9 @@
 use top_marty::clock::{CPU, FIELD, MICROSECOND, TIMER};
 
 use super::*;
-use crate::board::tests::{Snapshot, snapshot};
+use crate::board::tests::{
+    DEMAND, SINGLE, Snapshot, assert_sector, next_unit, program, snapshot, with_sector,
+};
 use crate::testing::{Code, LAYERS, Log, PICTURE, launch, peek};
 
 /// Counters of the handlers.
@@ -233,4 +235,101 @@ fn an_earlier_target_does_nothing() {
     run(&mut machine, 4_000_000, &mut log);
     assert_same(&everything(&machine), &before, "an earlier target");
     assert_eq!(machine.time(), 5_000_001);
+}
+
+/// A console that starts at the tick at which a sector is ready. It sends it to
+/// memory in a mode of the DMA controller, while the processor uses the bus in
+/// every way.
+fn copies(mode: u8) -> Machine {
+    let mut main = Code::default();
+    main.start();
+    for (port, value) in program(mode) {
+        main.out(port, value);
+    }
+    // XOR AX, AX; MOV ES, AX; CLD
+    // L: XCHG [700h], AX; MOV [702h], EAX; ADD [703h], EAX; PUSHA; POPA;
+    // MOV CX, 8; MOV SI, 700h; MOV DI, 740h; REP MOVSW; IN AL, 30h; JMP L
+    main.bytes(&[0x31, 0xc0, 0x8e, 0xc0, 0xfc]);
+    let around = main.0.len();
+    main.bytes(&[0x87, 0x06, 0x00, 0x07, 0x66, 0xa3, 0x02, 0x07]);
+    main.bytes(&[0x66, 0x01, 0x06, 0x03, 0x07, 0x60, 0x61]);
+    main.bytes(&[0xb9, 8, 0, 0xbe, 0x00, 0x07, 0xbf, 0x40, 0x07, 0xf3, 0xa5]);
+    main.bytes(&[0xe4, 0x30]);
+    let back = around.wrapping_sub(main.0.len() + 2);
+    main.bytes(&[0xeb, back as u8]);
+    let (board, now) = with_sector(launch(&[(0, &main)]));
+    Machine {
+        steps: Steps::new(Cpu::reset(), now, RECORD),
+        board,
+        reached: now,
+    }
+}
+
+#[test]
+fn any_split_of_a_transfer_gives_the_same() {
+    for mode in [SINGLE, DEMAND, SINGLE | 1] {
+        let (mut whole, mut expected) = (copies(mode), Log::default());
+        let start = whole.time();
+        let end = start + 5000 * MICROSECOND;
+        run(&mut whole, end, &mut expected);
+        assert_sector(whole.memory());
+        assert_ne!(peek(whole.memory(), 0x740), 0);
+        let expected_state = everything(&whole);
+
+        for (seed, largest) in [(1_u64, 1 << 16), (2, 1 << 21)] {
+            let (mut machine, mut log) = (copies(mode), Log::default());
+            let mut random = seed;
+            let mut target = start;
+            while target < end {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                target += 1 + (random >> 33) % largest;
+                run(&mut machine, target.min(end), &mut log);
+            }
+            let what = alloc::format!("mode {mode:02x}, seed {seed}");
+            assert_same(&everything(&machine), &expected_state, &what);
+            assert_same(&log, &expected, &what);
+        }
+        // The ticks around each unit.
+        let (mut machine, mut log) = (copies(mode), Log::default());
+        while machine.time() < end {
+            let wake = machine.board.wake();
+            for target in wake - 1..wake + 3 {
+                run(&mut machine, target.min(end), &mut log);
+            }
+        }
+        let what = alloc::format!("mode {mode:02x}, the edges");
+        assert_same(&everything(&machine), &expected_state, &what);
+        assert_same(&log, &expected, &what);
+    }
+}
+
+#[test]
+fn a_unit_at_the_target_belongs_to_the_next_run() {
+    for mode in [SINGLE, DEMAND] {
+        let (mut machine, mut log) = (copies(mode), Log::default());
+        let mut units = 0;
+        while units < 100 {
+            let (Some(unit), left) = next_unit(&machine.board) else {
+                let next = machine.time() + CPU;
+                run(&mut machine, next, &mut log);
+                continue;
+            };
+            run(&mut machine, unit, &mut log);
+            assert_eq!(next_unit(&machine.board).1, left, "mode {mode:02x}");
+            // A cycle of the processor before the target can move the unit.
+            if next_unit(&machine.board).0 == Some(unit) {
+                run(&mut machine, unit + 1, &mut log);
+                let (next, after) = next_unit(&machine.board);
+                if after == left {
+                    // A cycle that waited for the unit before has the bus.
+                    assert!(mode == SINGLE && next > Some(unit));
+                } else {
+                    assert_eq!(after, left - 1, "mode {mode:02x}");
+                    units += 1;
+                }
+            }
+        }
+    }
 }

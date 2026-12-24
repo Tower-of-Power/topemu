@@ -138,4 +138,6 @@ impl Machine {
 }
 
 #[cfg(test)]
+mod speed;
+#[cfg(test)]
 mod tests;

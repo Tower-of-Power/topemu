@@ -5,7 +5,7 @@
 //!
 //! 1. **Own time.** A device runs when something can see or change it: a cycle
 //!    that reaches it runs it to the tick of the cycle first. A cycle on main
-//!    memory runs nothing.
+//!    memory runs nothing but what is due.
 //! 2. **Wake.** [`Board::wake`] is a tick before which no interrupt line changes
 //!    by itself. Nothing passes it: at the wake all devices run, their lines go
 //!    to the interrupt controllers, and the next wake is found. So a line that
@@ -17,10 +17,18 @@
 //! 5. **Word cycle at a port.** It is two byte cycles at the same tick, the low
 //!    port first. The port after `FFFFh` is `0000h`, `single-source
 //!    (Geartowns)`.
+//! 6. **Bus.** The DMA controller makes its units between the cycles of the
+//!    processor. If both want the bus at the same tick, the controller has it.
+//!    A cycle that comes during a unit starts at its end, and is then the next
+//!    owner of the bus. ADR-0055 section 4; the times are in
+//!    [`top_marty::bus`].
+//! 7. **Sprites.** A cycle of the processor in sprite memory or linear video
+//!    memory holds the sprite engine back, one of the DMA controller does not.
 
+use top_marty::bus::{Bus, Place};
 use top_marty::card::CardSlot;
 use top_marty::cd::Cd;
-use top_marty::dma::{Dma, Source};
+use top_marty::dma::{Devices, Dma, Source};
 use top_marty::floppy::Floppy;
 use top_marty::fm::Fm;
 use top_marty::interrupt::{Interrupts, Line};
@@ -32,11 +40,12 @@ use top_marty::pad::{PadPorts, Unit};
 use top_marty::pcm::Pcm;
 use top_marty::port::{self, Device};
 use top_marty::rtc::{Rtc, Time};
+use top_marty::sound;
 use top_marty::system::{ResetCause, SERIAL_ROM_SIZE, System};
 use top_marty::timers::{self, ChannelTimers, IntervalTimer};
 use top_marty::video::output::Colour;
 use top_marty::video::{access, field};
-use top_marty::{clock, sound};
+use top_upd71071::{Step, Transfer};
 
 use crate::processor::Access;
 use crate::step::{self, Answer};
@@ -75,9 +84,10 @@ pub struct Launch {
 pub struct Board {
     /// Tick of the last [`Self::run`].
     now: u64,
-    /// No interrupt line changes by itself before this tick. It follows from the
-    /// devices, and is not state.
+    /// No device changes an interrupt line or a request by itself before this
+    /// tick. It follows from the devices, and is not state.
     wake: u64,
+    bus: Bus,
     memory: Memory,
     system: System,
     interrupts: Interrupts,
@@ -105,6 +115,7 @@ impl Board {
         let mut board = Self {
             now: 0,
             wake: 0,
+            bus: Bus::POWER_ON,
             memory: Memory::new(launch.roms),
             system: System::new(launch.serial_rom),
             interrupts: Interrupts::new(),
@@ -122,7 +133,7 @@ impl Board {
             card: CardSlot::POWER_ON,
             rtc,
         };
-        board.drive_lines();
+        board.drive_lines(0);
         board.find_wake(0);
         board
     }
@@ -147,8 +158,9 @@ impl Board {
     /// A tick after the last cycle or boundary, before which the processor sees
     /// no new interrupt.
     #[must_use]
-    pub const fn wake(&self) -> u64 {
-        self.wake
+    pub fn wake(&self) -> u64 {
+        let unit = self.bus.next_unit();
+        unit.map_or(self.wake, |unit| unit.min(self.wake))
     }
 
     /// The processor shut down. The board resets it at the next boundary.
@@ -179,13 +191,54 @@ impl Board {
         self.rtc.advance(now);
     }
 
-    /// Pass every wake until `now`.
+    /// Pass every wake until `now`, and make every DMA unit.
     fn catch_up(&mut self, now: u64, sink: &mut impl Sink) {
-        while self.wake <= now {
-            let wake = self.wake;
+        loop {
+            let wake = self.wake();
+            if wake > now {
+                return;
+            }
             self.run(wake, sink);
             self.find_wake(wake);
+            // The devices come first at the same tick, and can end the request.
+            if self.bus.next_unit() == Some(wake) {
+                self.transfer(wake);
+            }
         }
+    }
+
+    /// Make a DMA unit. Every device is at `now`.
+    fn transfer(&mut self, now: u64) {
+        let transfer = match self.step_dma() {
+            Step::Transfer(transfer) => Some(transfer),
+            // The console has no second controller: a cascade moves nothing.
+            Step::Cascade { .. } | Step::Unsupported { .. } | Step::Idle => None,
+        };
+        let ended = |unit: &Transfer| unit.terminal_count && unit.channel == Source::Cd.channel();
+        if transfer.is_some_and(|unit| ended(&unit)) {
+            self.cd.dma_terminal_count();
+        }
+        self.drive_requests();
+        let kept = self.dma.bus_request();
+        if !kept {
+            // The controller looks at the requests again after a release.
+            self.step_dma();
+        }
+        self.bus.unit(now, kept);
+        self.settle(now);
+    }
+
+    fn step_dma(&mut self) -> Step {
+        let mut windows = VideoAndCard {
+            video: &mut self.video,
+            pcm: &mut self.pcm,
+            card: &self.card,
+        };
+        let mut drives = Drives {
+            cd: &mut self.cd,
+            floppy: &mut self.floppy,
+        };
+        self.dma.step(&mut self.memory, &mut windows, &mut drives)
     }
 
     /// Run every device with an interrupt line to `now`, which is not behind
@@ -202,7 +255,7 @@ impl Board {
         self.floppy.advance(now, None);
         self.keyboard.advance(now);
         self.now = now;
-        self.drive_lines();
+        self.drive_lines(now);
     }
 
     fn run_video(&mut self, now: u64, sink: &mut impl Sink) {
@@ -240,13 +293,18 @@ impl Board {
 
     /// Drive the interrupt lines and the DMA requests with the levels of the
     /// devices.
-    fn drive_lines(&mut self) {
+    fn drive_lines(&mut self, now: u64) {
         let interrupts = &mut self.interrupts;
         interrupts.set_timers(&self.channels, &self.interval);
         interrupts.set_line(Line::Keyboard, self.keyboard.interrupt());
         interrupts.set_line(Line::Floppy, self.floppy.interrupt());
         interrupts.set_line(Line::Cd, self.cd.interrupt());
         interrupts.set_line(Line::Sound, sound::interrupt(&self.fm, &self.pcm));
+        self.drive_requests();
+        self.bus.set_request(self.dma.bus_request(), now);
+    }
+
+    fn drive_requests(&mut self) {
         self.dma
             .set_request(Source::Floppy, self.floppy.dma_request());
         self.dma.set_request(Source::Cd, self.cd.dma_request());
@@ -271,8 +329,26 @@ impl Board {
 
     /// A cycle reached a device with an interrupt line at `now`.
     fn settle(&mut self, now: u64) {
-        self.drive_lines();
+        self.drive_lines(now);
         self.find_wake(now);
+    }
+
+    /// Take the bus for a cycle of the processor. Returns the clocks that the
+    /// board adds.
+    fn length(&mut self, access: Access, now: u64) -> u32 {
+        let memory = |address| {
+            let location = decode(address, self.memory.latches.switches);
+            Place::Memory(location, address)
+        };
+        let (place, word, write) = match access {
+            Access::Read { address, word, .. } => (memory(address), word, false),
+            Access::Write { address, word, .. } => (memory(address), word, true),
+            Access::PortIn { port, word } => (Place::Port(port as u16), word, false),
+            Access::PortOut { port, word, .. } => (Place::Port(port as u16), word, true),
+            Access::Acknowledge { .. } => (Place::Acknowledge, false, false),
+            Access::Hold { .. } => return 0,
+        };
+        self.bus.cycle(place, word, write, now)
     }
 
     fn read_port(&mut self, port: u16, now: u64, sink: &mut impl Sink) -> u8 {
@@ -324,13 +400,11 @@ impl Board {
         value
     }
 
-    /// Returns the clocks that the board adds.
-    fn write_port(&mut self, port: u16, value: u8, now: u64, sink: &mut impl Sink) -> u32 {
+    fn write_port(&mut self, port: u16, value: u8, now: u64, sink: &mut impl Sink) {
         self.catch_up(now, sink);
         let device = port::decode(port);
         self.run_owner(device, now, sink);
         match device {
-            Device::Wait => return (timers::WAIT_HOLD / clock::CPU) as u32,
             Device::PicMaster | Device::PicSlave | Device::VideoInterrupt => {
                 self.interrupts.write(port, value);
             }
@@ -375,7 +449,8 @@ impl Board {
                 self.keyboard.write(port, value, now);
                 self.settle(now);
             }
-            Device::Resolution | Device::FreeRunCounter => {}
+            // The wait is that of the bus.
+            Device::Wait | Device::Resolution | Device::FreeRunCounter => {}
             Device::Reset
             | Device::Capability
             | Device::MachineId
@@ -388,7 +463,6 @@ impl Board {
                 self.system.write(port, value, &mut self.memory);
             }
         }
-        0
     }
 
     /// Run the owner of a port to a cycle there. The keyboard controller takes
@@ -442,7 +516,7 @@ impl Board {
     }
 
     /// The place that a memory cycle reaches, with its device at `now`.
-    fn reach(&mut self, address: u32, now: u64, sink: &mut impl Sink) -> Location {
+    fn reach(&mut self, address: u32, write: bool, now: u64, sink: &mut impl Sink) -> Location {
         let location = decode(address, self.memory.latches.switches);
         match location.region {
             Region::VramPlanes
@@ -451,6 +525,7 @@ impl Board {
             | Region::SpriteRam => {
                 self.catch_up(now, sink);
                 self.run_video(now, sink);
+                self.video.sprites.processor_cycle(location.region, write);
             }
             Region::WaveRam => {
                 self.catch_up(now, sink);
@@ -463,7 +538,7 @@ impl Board {
     }
 
     fn read_memory(&mut self, address: u32, word: bool, now: u64, sink: &mut impl Sink) -> u16 {
-        let location = self.reach(address, now, sink);
+        let location = self.reach(address, false, now, sink);
         if location.region == Region::TextRegisters {
             let offset = location.offset as u16;
             let low = self.read_text_register(offset, now, sink);
@@ -490,7 +565,7 @@ impl Board {
         now: u64,
         sink: &mut impl Sink,
     ) {
-        let location = self.reach(address, now, sink);
+        let location = self.reach(address, true, now, sink);
         if location.region == Region::TextRegisters {
             let offset = location.offset as u16;
             let [low, high] = value.to_le_bytes();
@@ -550,6 +625,29 @@ impl Windows for VideoAndCard<'_> {
     }
 }
 
+/// The data sides of the drives.
+struct Drives<'a> {
+    cd: &'a mut Cd,
+    floppy: &'a mut Floppy,
+}
+
+impl Devices for Drives<'_> {
+    fn read(&mut self, source: Source, word: bool) -> u16 {
+        match source {
+            Source::Cd => self.cd.dma_read(word),
+            Source::Floppy => self.floppy.dma_read(),
+        }
+    }
+
+    fn write(&mut self, source: Source, value: u16, _: bool) {
+        match source {
+            // It takes no data.
+            Source::Cd => {}
+            Source::Floppy => self.floppy.dma_write(value),
+        }
+    }
+}
+
 /// The board as the processor sees it, with the taker of what it makes.
 pub struct Cycles<'a, S> {
     pub board: &'a mut Board,
@@ -557,11 +655,30 @@ pub struct Cycles<'a, S> {
 }
 
 impl<S: Sink> step::Board<Access> for Cycles<'_, S> {
+    fn grant(&mut self, access: Access, at: u64, target: u64) -> Option<u64> {
+        let Self { board, sink } = self;
+        board.catch_up(at, *sink);
+        if matches!(access, Access::Hold { .. }) {
+            return Some(at);
+        }
+        // While the controller keeps the bus, its next unit is before the
+        // target or ends the search.
+        loop {
+            if let Some(granted) = board.bus.free_from(at) {
+                return Some(granted).filter(|granted| *granted < target);
+            }
+            let unit = board.bus.next_unit().filter(|unit| *unit < target)?;
+            board.catch_up(unit, *sink);
+        }
+    }
+
     fn call(&mut self, access: Access, at: u64) -> Answer {
         let Self { board, sink } = self;
         let sink = &mut **sink;
-        let (value, wait) = match access {
-            Access::Read { address, word, .. } => (board.read_memory(address, word, at, sink), 0),
+        // The bus is taken until the end of the cycle.
+        let wait = board.length(access, at);
+        let value = match access {
+            Access::Read { address, word, .. } => board.read_memory(address, word, at, sink),
             Access::Write {
                 address,
                 value,
@@ -569,7 +686,7 @@ impl<S: Sink> step::Board<Access> for Cycles<'_, S> {
                 ..
             } => {
                 board.write_memory(address, value, word, at, sink);
-                (0, 0)
+                0
             }
             Access::PortIn { port, word } => {
                 let low = board.read_port(port as u16, at, sink);
@@ -578,27 +695,28 @@ impl<S: Sink> step::Board<Access> for Cycles<'_, S> {
                 } else {
                     0
                 };
-                (u16::from_le_bytes([low, high]), 0)
+                u16::from_le_bytes([low, high])
             }
             Access::PortOut { port, value, word } => {
                 let [low, high] = value.to_le_bytes();
-                let mut wait = board.write_port(port as u16, low, at, sink);
+                board.write_port(port as u16, low, at, sink);
                 if word {
-                    wait += board.write_port((port as u16).wrapping_add(1), high, at, sink);
+                    board.write_port((port as u16).wrapping_add(1), high, at, sink);
                 }
-                (0, wait)
+                0
             }
-            // The other bus owners come with their own ticket.
-            Access::Hold { .. } => (0, 0),
+            Access::Hold { allowed } => {
+                board.bus.set_hold(allowed, at);
+                0
+            }
             Access::Acknowledge { second } => {
                 board.catch_up(at, sink);
-                let vector = if second {
-                    board.interrupts.second_acknowledge()
+                if second {
+                    board.interrupts.second_acknowledge().into()
                 } else {
                     board.interrupts.first_acknowledge();
                     0
-                };
-                (vector.into(), 0)
+                }
             }
         };
         Answer { value, wait }

@@ -14,7 +14,7 @@
 //! |---|---|
 //! | [`step`] | steps of a processor that can stop at any tick |
 //! | [`processor`] | the 386SX as such a processor |
-//! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor |
+//! | [`board`] | the devices, their time, their interrupt lines, the cycles of the processor and of DMA |
 //! | `video` | the video devices and the picture that they make |
 //! | [`machine`] | the console: boundaries, reset, halt, a run to a target |
 //!
@@ -34,8 +34,6 @@
 //!
 //! # Not here yet
 //!
-//! - The bus owners beside the processor: the DMA cycles, the time that sprites
-//!   and video memory take from it.
 //! - A disc, a disk, an IC card and a keyboard.
 //! - A reset of the whole board. Only the processor can be reset.
 //! - The state file and the session.
