@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The step loop: interrupt check, fetch, execution and exception entry for
+//! one instruction. The rules marked (S) are `hardware-verified` \[3].
+//!
+//! - An instruction either completes or raises one exception. When it
+//!   raises, none of its results are written, except the cause bits of
+//!   `FCR31` (module `fpu`).
+//! - A branch in the delay slot of a taken branch computes its target and
+//!   its return address from the first branch's target, because that is the
+//!   next address in the pipeline (S, `src/tests/jumps`).
+//! - A jump writes its return address even when the fetch of its delay slot
+//!   or of its target then faults (S, `src/tests/tlb/exceptions.rs`).
+//! - Address errors load `BadVAddr`, `Context` and `XContext`; translation
+//!   exceptions load `EntryHi` as well (S,
+//!   `src/tests/address_error_exception`, `src/tests/tlb/exceptions.rs`).
+//! - Outside kernel mode with 32-bit addressing, the 64-bit integer
+//!   instructions are reserved (S, `src/tests/privilege`).
+//!
+//! Not here yet: the watch exception, and coprocessor 2, whose instructions
+//! stop the step with [`Step::Unsupported`] when enabled. The clocks of a
+//! step that ends with an exception are not reported; the pipeline adds
+//! [`EXCEPTION_CLOCKS`](crate::EXCEPTION_CLOCKS) to them.
+
+use top_state::pod_struct;
+
+use crate::bus::{Bus, Port};
+use crate::cache::{DataCache, InstructionCache, Place};
+use crate::cp0::{Register, status};
+use crate::interlock::Interlock;
+use crate::segment::{Cache, Mode, Segment, segment};
+use crate::{
+    Cp0, Delay, Exception, Op, Registers, Tlb, Vector, alu, branch, decode, fpu, memory, opcode,
+    rd, rt, word_clocks,
+};
+
+/// Bits of `Context` that a fault writes: the page pair number, 22..4.
+const CONTEXT_BAD_PAGE: u64 = 0x007f_fff0;
+/// Bits of `XContext` that a fault writes: region and page pair, 32..4.
+const X_CONTEXT_BAD_PAGE: u64 = 0x0001_ffff_fff0;
+/// Region and page pair number of an address, in the layout of `EntryHi`.
+const PAGE_PAIR: u64 = 0xc000_00ff_ffff_e000;
+/// `Config.K0` value for an uncached first direct segment.
+const K0_UNCACHED: u32 = 2;
+
+/// What one step did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use]
+pub enum Step {
+    /// The instruction completed in this many pipeline clocks, without
+    /// interlocks, cache misses or bus waits.
+    Done(u32),
+    /// The exception was taken; the program counter is at its vector.
+    Exception(Exception),
+    /// This crate cannot execute the instruction yet. No state changed.
+    Unsupported(u32),
+}
+
+/// An exception with the data that its entry needs.
+#[derive(Clone, Copy)]
+struct Fault {
+    exception: Exception,
+    vector: Vector,
+    coprocessor: u32,
+}
+
+impl From<Exception> for Fault {
+    fn from(exception: Exception) -> Self {
+        Self {
+            exception,
+            vector: Vector::General,
+            coprocessor: 0,
+        }
+    }
+}
+
+/// Why an instruction did not complete.
+enum Stop {
+    Fault(Fault),
+    Unsupported,
+}
+
+impl From<Fault> for Stop {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<Exception> for Stop {
+    fn from(exception: Exception) -> Self {
+        Self::Fault(exception.into())
+    }
+}
+
+/// Where execution continues.
+enum Flow {
+    Next,
+    /// A branch: the delay state is already set.
+    Branch {
+        run_slot: bool,
+    },
+    /// Return from an exception, without a delay slot.
+    Return(u64),
+}
+
+/// The processor: registers, system control, translation buffer and caches.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cpu {
+    pub registers: Registers,
+    pub cp0: Cp0,
+    pub tlb: Tlb,
+    pub instructions: InstructionCache,
+    pub data: DataCache,
+    pub interlock: Interlock,
+}
+
+pod_struct!(Cpu {
+    1 => registers: Registers, 2 => cp0: Cp0, 3 => tlb: Tlb,
+    4 => instructions: InstructionCache, 5 => data: DataCache, 6 => interlock: Interlock,
+});
+
+/// The integer instructions that need 64-bit addressing outside kernel mode.
+const fn is_double(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Dadd
+            | Op::Daddi
+            | Op::Daddiu
+            | Op::Daddu
+            | Op::Ddiv
+            | Op::Ddivu
+            | Op::Dmult
+            | Op::Dmultu
+            | Op::Dsll
+            | Op::Dsll32
+            | Op::Dsllv
+            | Op::Dsra
+            | Op::Dsra32
+            | Op::Dsrav
+            | Op::Dsrl
+            | Op::Dsrl32
+            | Op::Dsrlv
+            | Op::Dsub
+            | Op::Dsubu
+            | Op::Ld
+            | Op::Ldl
+            | Op::Ldr
+            | Op::Lld
+            | Op::Scd
+            | Op::Sd
+            | Op::Sdl
+            | Op::Sdr
+    )
+}
+
+impl Cpu {
+    /// Power-on state: cold reset, at the reset vector.
+    #[must_use]
+    pub fn new(prid: u32) -> Self {
+        let mut cpu = Self::default();
+        cpu.cp0.prid = prid;
+        cpu.cp0.cold_reset();
+        cpu.registers.pc = crate::RESET_VECTOR;
+        cpu
+    }
+
+    /// A soft reset between two instructions (the reset button).
+    pub fn soft_reset(&mut self) {
+        let address = self.error_address();
+        self.registers.pc = self.cp0.soft_reset(address);
+        self.registers.delay = Delay::None;
+    }
+
+    /// A non-maskable interrupt between two instructions.
+    pub fn non_maskable_interrupt(&mut self) {
+        let address = self.error_address();
+        self.registers.pc = self.cp0.non_maskable_interrupt(address);
+        self.registers.delay = Delay::None;
+    }
+
+    /// What `ErrorEPC` records: the next instruction, or the branch before
+    /// it when that one is in a delay slot (`official` \[1] figure 6-13).
+    const fn error_address(&self) -> u64 {
+        match self.registers.delay {
+            Delay::None => self.registers.pc,
+            Delay::Taken | Delay::NotTaken => self.registers.pc.wrapping_sub(4),
+        }
+    }
+
+    /// Executes one instruction, or takes the interrupt that is pending.
+    pub fn step(&mut self, bus: &mut impl Bus) -> Step {
+        if self.cp0.interrupt_pending() {
+            return self.enter(Exception::Interrupt.into());
+        }
+        let next = if self.registers.delay == Delay::Taken {
+            self.registers.branch_target
+        } else {
+            self.registers.pc.wrapping_add(4)
+        };
+        let mut port = Port::new(bus);
+        let word = match self.fetch(&mut port) {
+            Ok(word) => word,
+            Err(fault) => return self.enter(fault),
+        };
+        let op = decode(word);
+        let full = self.full();
+        let mut wait = u32::from(self.interlock.holds(word, full));
+        let flow = match self.execute(&mut port, op, word, next) {
+            Ok(flow) => flow,
+            Err(Stop::Fault(fault)) => return self.enter(fault),
+            Err(Stop::Unsupported) => return Step::Unsupported(word),
+        };
+        self.registers.pc = match flow {
+            Flow::Branch { run_slot: true } => next,
+            Flow::Branch { run_slot: false } => next.wrapping_add(4),
+            Flow::Next => {
+                self.registers.delay = Delay::None;
+                next
+            }
+            Flow::Return(address) => {
+                self.registers.delay = Delay::None;
+                address
+            }
+        };
+        wait += u32::from(self.interlock.stored && port.data_cache);
+        self.interlock = Interlock::after(word, full, port.stored);
+        let spent = word_clocks(op, word)
+            .saturating_add(wait)
+            .saturating_add(port.clocks);
+        self.cp0.step_random();
+        self.cp0.advance(spent);
+        Step::Done(spent)
+    }
+
+    fn enter(&mut self, fault: Fault) -> Step {
+        let in_delay_slot = self.registers.delay != Delay::None;
+        self.registers.pc = self.cp0.enter(
+            fault.exception,
+            fault.vector,
+            self.registers.pc,
+            in_delay_slot,
+            fault.coprocessor,
+        );
+        self.registers.delay = Delay::None;
+        self.interlock = Interlock::default();
+        Step::Exception(fault.exception)
+    }
+
+    /// Whether the current mode uses 64-bit addressing.
+    const fn is_wide(&self) -> bool {
+        Mode::from_status(self.cp0.status).is_wide(self.cp0.status)
+    }
+
+    /// Whether all 32 floating-point registers are 64 bits wide.
+    const fn full(&self) -> bool {
+        self.cp0.status & status::FR != 0
+    }
+
+    /// Loads the registers that describe a faulting address.
+    fn record_address(&mut self, address: u64) {
+        let page = (address >> 13) << 4;
+        let cp0 = &mut self.cp0;
+        cp0.bad_vaddr = address;
+        cp0.context = (cp0.context & !CONTEXT_BAD_PAGE) | (page & CONTEXT_BAD_PAGE);
+        cp0.x_context =
+            (cp0.x_context & !X_CONTEXT_BAD_PAGE) | (page & 0x7fff_fff0) | ((address >> 62) << 31);
+    }
+
+    fn address_error(&mut self, address: u64, store: bool) -> Fault {
+        self.record_address(address);
+        if store {
+            Exception::AddressStore.into()
+        } else {
+            Exception::AddressLoad.into()
+        }
+    }
+
+    fn translate(&mut self, address: u64, store: bool) -> Result<Place, Fault> {
+        match segment(self.cp0.status, address) {
+            None => return Err(self.address_error(address, store)),
+            Some(Segment::Direct { physical, cache }) => {
+                let cached = match cache {
+                    Cache::Used => true,
+                    Cache::NotUsed => false,
+                    Cache::Configured => self.cp0.config & 7 != K0_UNCACHED,
+                };
+                return Ok(Place {
+                    index: address as u32,
+                    physical,
+                    cached,
+                });
+            }
+            Some(Segment::Mapped) => {}
+        }
+        match self.tlb.translate(address, self.cp0.entry_hi, store) {
+            Ok(page) => Ok(Place {
+                index: address as u32,
+                physical: page.physical,
+                cached: page.cached,
+            }),
+            Err(fault) => {
+                self.record_address(address);
+                self.cp0.entry_hi = (self.cp0.entry_hi & 0xff) | (address & PAGE_PAIR);
+                let vector = match (fault.miss, self.is_wide()) {
+                    (false, _) => Vector::General,
+                    (true, false) => Vector::Refill32,
+                    (true, true) => Vector::Refill64,
+                };
+                Err(Fault {
+                    vector,
+                    ..fault.exception.into()
+                })
+            }
+        }
+    }
+
+    fn fetch(&mut self, port: &mut Port<'_, impl Bus>) -> Result<u32, Fault> {
+        let pc = self.registers.pc;
+        if pc & 3 != 0 {
+            return Err(self.address_error(pc, false));
+        }
+        let place = self.translate(pc, false)?;
+        Ok(if place.cached {
+            self.instructions.fetch(port, place)
+        } else {
+            port.fetch(place.physical)
+        })
+    }
+
+    fn read(&mut self, port: &mut Port<'_, impl Bus>, place: Place, bytes: u32) -> u64 {
+        if place.cached {
+            port.data_cache = true;
+            self.data.read(port, place, bytes)
+        } else {
+            port.read(place.physical, bytes)
+        }
+    }
+
+    fn write(&mut self, port: &mut Port<'_, impl Bus>, place: Place, bytes: u32, value: u64) {
+        if place.cached {
+            port.data_cache = true;
+            port.stored = true;
+            self.data.write(port, place, bytes, value);
+        } else {
+            port.write(place.physical, bytes, value);
+        }
+    }
+
+    /// `CACHE`: bits 17..16 select the cache and bits 20..18 the operation.
+    /// The address is translated for the index operations as well.
+    fn maintain(&mut self, port: &mut Port<'_, impl Bus>, word: u32) -> Result<(), Fault> {
+        let address = memory::effective_address(&self.registers, word);
+        let place = self.translate(address, false)?;
+        let (which, code) = (rt(word) & 3, rt(word) >> 2);
+        let tag_lo = &mut self.cp0.tag_lo;
+        match which {
+            0 => self.instructions.operate(port, code, place, tag_lo),
+            1 => {
+                port.data_cache = true;
+                self.data.operate(port, code, place, tag_lo);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Raises the exceptions that depend on the mode and on the enabled
+    /// coprocessors.
+    fn check_access(&self, op: Op, word: u32) -> Result<(), Fault> {
+        let kernel = Mode::from_status(self.cp0.status) == Mode::Kernel;
+        let (unit, enable) = match opcode(word) {
+            16 | 47 => (0, status::CU0),
+            17 | 49 | 53 | 57 | 61 => (1, status::CU1),
+            18 | 50 | 54 | 58 | 62 => (2, status::CU2),
+            _ if is_double(op) && !kernel && !self.is_wide() => {
+                return Err(Exception::ReservedInstruction.into());
+            }
+            _ => return Ok(()),
+        };
+        if self.cp0.status & enable != 0 || (unit == 0 && kernel) {
+            return Ok(());
+        }
+        Err(Fault {
+            coprocessor: unit,
+            ..Exception::CoprocessorUnusable.into()
+        })
+    }
+
+    fn execute(
+        &mut self,
+        port: &mut Port<'_, impl Bus>,
+        op: Op,
+        word: u32,
+        next: u64,
+    ) -> Result<Flow, Stop> {
+        self.check_access(op, word)?;
+        let full = self.full();
+        // The branch module counts from the address before the delay slot.
+        let origin = next.wrapping_sub(4);
+        if let Some(outcome) = branch::evaluate(&self.registers, op, word, origin) {
+            let run_slot = branch::apply(&mut self.registers, outcome, origin);
+            return Ok(Flow::Branch { run_slot });
+        }
+        if alu::arithmetic(&mut self.registers, op, word)?
+            || alu::logic(&mut self.registers, op, word)
+            || alu::shift(&mut self.registers, op, word)
+            || alu::multiply_divide(&mut self.registers, op, word)
+            || branch::trap(&self.registers, op, word)?
+            || fpu::execute(&mut self.registers, full, op, word)?
+            || self.load(port, op, word)?
+            || self.store(port, op, word)?
+            || self.float_access(port, op, word)?
+        {
+            return Ok(Flow::Next);
+        }
+        match op {
+            Op::Syscall => return Err(Exception::Syscall.into()),
+            Op::Break => return Err(Exception::Breakpoint.into()),
+            Op::Rsvd => return Err(Exception::ReservedInstruction.into()),
+            Op::Eret => {
+                self.registers.ll_bit = false;
+                return Ok(Flow::Return(self.cp0.eret()));
+            }
+            Op::Cache => self.maintain(port, word)?,
+            // Accesses complete in order, so there is nothing to wait for.
+            Op::Sync | Op::Cop0Invalid => {}
+            _ => {
+                if !self.system(op, word) {
+                    return Err(Stop::Unsupported);
+                }
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    /// Moves to and from CP0 and the translation buffer instructions.
+    fn system(&mut self, op: Op, word: u32) -> bool {
+        let register = Register::from_index(rd(word));
+        let value = self.registers.get(rt(word));
+        match op {
+            Op::Mfc0 => {
+                let value = self.cp0.read(register) as u32;
+                self.registers.set_word(rt(word), value);
+            }
+            Op::Dmfc0 => {
+                let value = self.cp0.read(register);
+                self.registers.set(rt(word), value);
+            }
+            Op::Mtc0 => self.cp0.write(register, value as i32 as u64),
+            Op::Dmtc0 => self.cp0.write(register, value),
+            Op::Tlbr => self.tlb.read_entry(self.cp0.index & 0x3f, &mut self.cp0),
+            Op::Tlbwi => self.tlb.write_entry(self.cp0.index & 0x3f, &self.cp0),
+            Op::Tlbwr => self.tlb.write_entry(self.cp0.random, &self.cp0),
+            Op::Tlbp => {
+                self.cp0.index = self.tlb.find(self.cp0.entry_hi).unwrap_or(1 << 31);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn load(&mut self, port: &mut Port<'_, impl Bus>, op: Op, word: u32) -> Result<bool, Stop> {
+        let address = memory::effective_address(&self.registers, word);
+        let old = self.registers.get(rt(word));
+        let value = match op {
+            Op::Lb | Op::Lbu | Op::Lh | Op::Lhu | Op::Lw | Op::Lwu | Op::Ld | Op::Ll | Op::Lld => {
+                if memory::check_alignment(op, address).is_err() {
+                    return Err(self.address_error(address, false).into());
+                }
+                let place = self.translate(address, false)?;
+                if matches!(op, Op::Ll | Op::Lld) {
+                    self.registers.ll_bit = true;
+                    self.cp0.ll_addr = place.physical >> 4;
+                }
+                let bytes = memory::size(op).unwrap_or(8) as u32;
+                memory::extend(op, self.read(port, place, bytes))
+            }
+            Op::Lwl | Op::Lwr => {
+                let mut place = self.translate(address, false)?;
+                place.physical &= !3;
+                let data = self.read(port, place, 4) as u32;
+                if op == Op::Lwl {
+                    memory::load_word_left(address, old, data)
+                } else {
+                    memory::load_word_right(address, old, data)
+                }
+            }
+            Op::Ldl | Op::Ldr => {
+                let mut place = self.translate(address, false)?;
+                place.physical &= !7;
+                let data = self.read(port, place, 8);
+                if op == Op::Ldl {
+                    memory::load_double_left(address, old, data)
+                } else {
+                    memory::load_double_right(address, old, data)
+                }
+            }
+            _ => return Ok(false),
+        };
+        self.registers.set(rt(word), value);
+        Ok(true)
+    }
+
+    fn store(&mut self, port: &mut Port<'_, impl Bus>, op: Op, word: u32) -> Result<bool, Stop> {
+        let address = memory::effective_address(&self.registers, word);
+        let value = self.registers.get(rt(word));
+        // First byte written relative to the address, count, and value.
+        let (back, bytes, value) = match op {
+            Op::Sb | Op::Sh | Op::Sw | Op::Sd | Op::Sc | Op::Scd => {
+                if memory::check_alignment(op, address).is_err() {
+                    return Err(self.address_error(address, true).into());
+                }
+                (0, memory::size(op).unwrap_or(8) as u32, value)
+            }
+            // From the address to the end of the unit: upper bytes.
+            Op::Swl => {
+                let skip = address as u32 & 3;
+                (0, 4 - skip, u64::from(value as u32 >> (8 * skip)))
+            }
+            Op::Sdl => {
+                let skip = address as u32 & 7;
+                (0, 8 - skip, value >> (8 * skip))
+            }
+            // From the start of the unit to the address: lower bytes.
+            Op::Swr => (address as u32 & 3, (address as u32 & 3) + 1, value),
+            Op::Sdr => (address as u32 & 7, (address as u32 & 7) + 1, value),
+            _ => return Ok(false),
+        };
+        let mut place = self.translate(address, true)?;
+        place.physical -= back;
+        let conditional = matches!(op, Op::Sc | Op::Scd);
+        if !conditional || self.registers.ll_bit {
+            self.write(port, place, bytes, value);
+        }
+        if conditional {
+            let stored = u64::from(self.registers.ll_bit);
+            self.registers.set(rt(word), stored);
+        }
+        Ok(true)
+    }
+
+    /// Loads and stores of floating-point registers.
+    fn float_access(
+        &mut self,
+        port: &mut Port<'_, impl Bus>,
+        op: Op,
+        word: u32,
+    ) -> Result<bool, Stop> {
+        let store = match op {
+            Op::Lwc1 | Op::Ldc1 => false,
+            Op::Swc1 | Op::Sdc1 => true,
+            _ => return Ok(false),
+        };
+        let address = memory::effective_address(&self.registers, word);
+        if memory::check_alignment(op, address).is_err() {
+            return Err(self.address_error(address, store).into());
+        }
+        let place = self.translate(address, store)?;
+        let (full, index) = (self.full(), rt(word));
+        match op {
+            Op::Lwc1 => {
+                let value = self.read(port, place, 4) as u32;
+                fpu::write_word(&mut self.registers, full, index, value);
+            }
+            Op::Ldc1 => {
+                let value = self.read(port, place, 8);
+                fpu::write_double(&mut self.registers, full, index, value);
+            }
+            Op::Swc1 => {
+                let value = u64::from(fpu::read_word(&self.registers, full, index));
+                self.write(port, place, 4, value);
+            }
+            _ => {
+                let value = fpu::read_double(&self.registers, full, index);
+                self.write(port, place, 8, value);
+            }
+        }
+        Ok(true)
+    }
+}
