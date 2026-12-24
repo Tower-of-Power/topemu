@@ -238,6 +238,9 @@ struct FrontScalars {
     port: ControllerPort,
     #[id(2)]
     lines: FrontLines,
+    /// The reset button is down.
+    #[id(3)]
+    reset_held: bool,
 }
 
 /// Every scalar of the machine, one instance per unit.
@@ -289,9 +292,9 @@ macro_rules! instances {
         $visit!(mdec, top_mdec::Snapshot, [1, 2, 0, 0], *b"PXMD", 1_u16);
         $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 1_u16);
         $visit!(spu, top_psx_spu::State, [3, 0, 0, 0], *b"PXSP", 1_u16);
-        $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 2_u16);
-        $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 1_u16);
-        $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 1_u16);
+        $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 3_u16);
+        $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);
+        $visit!(front, FrontScalars, [5, 0, 0, 0], *b"PXFP", 2_u16);
         $visit!(pad_one, Option<DigitalPad>, [5, 1, 1, 0], *b"PXPD", 1_u16);
         $visit!(card_one, Option<MemoryCard>, [5, 1, 2, 0], *b"PXMC", 1_u16);
         $visit!(pad_two, Option<DigitalPad>, [5, 2, 1, 0], *b"PXPD", 1_u16);
@@ -348,6 +351,7 @@ impl Machine {
             front: FrontScalars {
                 port: board.controller,
                 lines: board.front.lines(),
+                reset_held: board.reset_held,
             },
             pad_one,
             card_one,
@@ -441,6 +445,7 @@ impl Stateful for Machine {
         board.next_window = s.board.next_window;
         board.controller = s.front.port;
         board.front.set_lines(s.front.lines);
+        board.reset_held = s.front.reset_held;
         board.front.set_pad(0, s.pad_one);
         board.front.set_pad(1, s.pad_two);
         board.front.set_card(0, s.card_one);

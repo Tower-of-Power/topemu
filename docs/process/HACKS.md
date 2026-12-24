@@ -191,6 +191,10 @@ label, and the test `time_labels` keeps it out of every other Saturn module.
 This is debt in a type, not in behaviour. There is nothing to switch off, so it
 has no `HackId` and no ledger file. Issue #3684 removes it.
 
+That test lets `sound.rs` use `CycleReq` and name the Saturn domain once,
+because the 68000 marks its requests with the domain of its own clock, which is
+the one of the Saturn. The other rules of the test hold there too.
+
 ## NMI of the SH7604 as a level
 
 `top-sh7604` takes NMI as a plain level. ADR-0004 §2.3 asks for a received edge

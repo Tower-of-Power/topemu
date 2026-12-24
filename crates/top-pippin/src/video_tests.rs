@@ -126,3 +126,29 @@ fn a_line_comes_from_its_row() {
     assert!(video.scan_out(&memory, 1, &mut out[..1]));
     assert_eq!(out[0], [0xFF, 0, 0]);
 }
+
+#[test]
+fn the_vertical_blank_waits_for_software() {
+    let bit = 1 << 21;
+    let levels = |video: &VideoController| video.read(0x78, Size::Word, false).unwrap();
+    let mut video = VideoController::new();
+    video.enter_blank();
+    assert_eq!((levels(&video), video.interrupt()), (bit, false));
+    video.write(0x7C, Size::Word, !bit).unwrap();
+    assert!(!video.interrupt());
+    video.write(0x7C, Size::Word, bit).unwrap();
+    assert!(video.interrupt());
+    // Neither a write to the levels nor another bit clears it.
+    video.write(0x78, Size::Word, 0).unwrap();
+    video.write(0x80, Size::Word, !bit).unwrap();
+    assert!(video.interrupt());
+    // A byte of the clear register is enough.
+    video.write(0x81, Size::Byte, 0x20).unwrap();
+    assert_eq!((levels(&video), video.interrupt()), (0, false));
+    video.write(0x90, Size::Half, 0x0020).unwrap();
+    assert_eq!((levels(&video), video.interrupt()), (bit, true));
+    for offset in [0x80, 0x90] {
+        assert_eq!(video.read(offset, Size::Word, false), Some(0));
+    }
+    assert!(video.is_valid());
+}

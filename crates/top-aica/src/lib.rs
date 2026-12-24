@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Yamaha AICA sound chip
 //!
-//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The registers,
-//! the interrupts, the timers, the clock, the sample playback of a slot
-//! ([`play`]) and its envelopes ([`envelope`]) exist. The filter, the mixer and
-//! the DSP do not, so no sound is produced yet.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). [`chip`] joins the
+//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]) and
+//! oscillators ([`lfo`]), the mixer ([`mixer`]), the effects DSP ([`dsp`]), and
+//! the interrupts and timers ([`common`]). The clock ([`clock`]) stands alone.
+//! The low-pass filter and the noise source do not exist yet.
 //!
 //! ## Overview
 //!
@@ -67,6 +68,8 @@
 //!   the ADPCM decoder.
 //! - U-5253: read-back of write-only registers, and details of the ARM's
 //!   interrupt request.
+//! - U-5258: the places of the fields in a DSP step, the packed sample
+//!   format, and the order of the work inside a step.
 //!
 //! ## References
 //!
@@ -87,13 +90,18 @@
 #![forbid(unsafe_code)]
 
 pub mod arm_bus;
+pub mod chip;
 pub mod clock;
 pub mod common;
+pub mod dsp;
 pub mod envelope;
+pub mod lfo;
+pub mod mixer;
 pub mod play;
 pub mod slot;
 
 pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use chip::Chip;
 pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
 pub use play::Playback;

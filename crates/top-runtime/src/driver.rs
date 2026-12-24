@@ -1931,6 +1931,7 @@ impl Driver<'_> {
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
             input.observe_a7800(self.session.a7800_observed());
+            input.observe_a8(self.session.a8_observed());
             input.observe_contact_pointer(self.session.contact_pointer());
             input.observe_declared(&declared_devices(self.session.core().ports()));
             let mut recorder = self.movie.recorder();
@@ -2685,6 +2686,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
+        a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),
         slot_ready: session.slot_ready(),
         gg_audio_focus: session.gg_audio_focus(),
@@ -3880,3 +3882,5 @@ mod pause_tests;
 mod repeat_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(test)]
+mod slot_tests;

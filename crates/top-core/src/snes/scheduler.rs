@@ -506,6 +506,11 @@ impl Composition for Snes {
         Some((grid.frontiers(from)?.0, grid.frontiers(target)?.0))
     }
 
+    /// Only a read of the attached MSU-1 pack can fail.
+    fn device_can_stop(machine: &Machine) -> bool {
+        machine.msu1.is_some()
+    }
+
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
         let _ = machine.run(
             Time::snes_master(exec.target()),

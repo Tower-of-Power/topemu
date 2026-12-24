@@ -81,7 +81,9 @@
 //!     back to their state at power on. The memories keep their contents, and
 //!     whatever is plugged in stays with its own state. Emulated time and the
 //!     sound output go on. The picture starts a new field at once, and the one
-//!     that was cut short does not count.
+//!     that was cut short does not count. All this happens as the button goes
+//!     down. The time it is held is not a reset of its own (`choice`: the real
+//!     line stays low until the button is up again).
 //! 17. **Memory cards.** The machine holds the contents of each slot. A card
 //!     that goes in counts as just plugged in, even if it was there before.
 //! 18. **Reading the disc.** The host fetches a frame up to 65,536 clocks
@@ -98,10 +100,12 @@
 //!     A session makes these moves from the host events `DiscEjected` and
 //!     `DiscIndex`. `psx_set_card` is for building the machine, before its
 //!     first cut: no event for a card in play exists yet (ADR-0053 §3).
+//! 20. **Power switch.** A console that is switched off and on begins at tick
+//!     zero with empty memories. What is plugged in stays with its contents,
+//!     the lid and the disc stay as they are, and held buttons stay held.
 //!
 //! # What is not written yet
 //!
-//! - Compressed audio from the disc (crate `top-psx-cdc`, note 23).
 //! - Everything for the parallel port. A digital pad fits in either connector
 //!   and a memory card in either slot.
 //! - Card files. The host gives and takes the plain contents of a card.
@@ -152,6 +156,8 @@ pub use board::Board;
 pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{Parameters, Scalars};
+pub use top_disc::{DiscSet, LidAction, LidError};
+pub use top_psx::{Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, pad::button};
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";

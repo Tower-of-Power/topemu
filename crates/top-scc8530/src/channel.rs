@@ -66,7 +66,7 @@ pub struct Transmitter {
     pub phase: u8,
     /// The character on the line.
     pub shift: u8,
-    /// Transmit clocks until it has left.
+    /// Transmit clocks until it has left, zero when nothing is there.
     pub left: u32,
 }
 
@@ -549,6 +549,8 @@ impl Channel {
         let before = self.conditions();
         let phase = self.transmitter.phase;
         self.transmitter.phase = PHASE_IDLE;
+        // Not what was left at the last call, which the caller chooses.
+        self.transmitter.left = 0;
         if phase == PHASE_CHECK {
             self.empty_buffer();
         }
