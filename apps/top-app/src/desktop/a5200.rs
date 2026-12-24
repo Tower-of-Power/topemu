@@ -13,6 +13,7 @@ use top_host_api::{DeviceKeys, DevicePath, KeySet, a5200::Profile};
 use top_i18n::t;
 use top_runtime::{
     Command,
+    family::FAMILIES,
     input::{self, A5200_JACKS, A5200Method, Layout, StickCalibration},
 };
 use top_session::{
@@ -25,7 +26,7 @@ use top_ui::{
     shell::ShellCommand,
 };
 
-use super::Desktop;
+use super::{Desktop, declared_controls::plugged_keys};
 use crate::launch::a5200 as launch;
 
 /// The largest picture file read, and the largest side drawn from it.
@@ -63,14 +64,16 @@ const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
 /// The same for the Odyssey² keyboard, whose games came with overlays.
 const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
-/// The games that have a panel of keys on screen. Each still has its own
-/// command to the runtime (ADR-0067 step 4a).
+/// The games that have a panel of keys on screen. The first three still have a
+/// command of their own to the runtime (ADR-0067 step 4a).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum KeypadKind {
     Atari5200,
     Jaguar,
     /// The keyboard is part of the console.
     Odyssey2,
+    /// A family that declares its ports, with the keys of its first device.
+    Declared(&'static DeviceKeys),
 }
 
 impl KeypadKind {
@@ -79,33 +82,45 @@ impl KeypadKind {
             Self::Atari5200 => &A5200_KEYPAD,
             Self::Jaguar => &JAG_KEYPAD,
             Self::Odyssey2 => &ODYSSEY2_KEYBOARD,
+            Self::Declared(keys) => keys,
         }
     }
 
-    const fn overlay_key(self) -> &'static str {
+    /// The option with the player's picture (ADR-0067 C3).
+    fn overlay_key(self) -> String {
         match self {
-            Self::Atari5200 => launch::OVERLAY_KEY,
-            Self::Jaguar => JAG_OVERLAY_KEY,
-            Self::Odyssey2 => ODYSSEY2_OVERLAY_KEY,
+            Self::Atari5200 => launch::OVERLAY_KEY.into(),
+            Self::Jaguar => JAG_OVERLAY_KEY.into(),
+            Self::Odyssey2 => ODYSSEY2_OVERLAY_KEY.into(),
+            Self::Declared(keys) => format!("card.{}", keys.key),
         }
     }
 }
+
+/// The panel of a running game: the devices with keys, and the catalogue's
+/// names for them.
+type RunningKeypad = (
+    KeypadKind,
+    Vec<(DevicePath, &'static DeviceKeys)>,
+    Option<&'static str>,
+);
 
 /// The jack a path names. These controllers sit directly in the console.
 fn jack(path: DevicePath) -> u8 {
     u8::try_from(path.port).unwrap_or(0)
 }
 
-/// The runtime command for the keys held on screen. No code of these three
+/// The runtime command for the keys held on screen. No code of the three older
 /// panels is above 63, and none of a 5200 or Jaguar keypad above 15.
-pub(super) fn keys_command(kind: KeypadKind, path: DevicePath, keys: KeySet) -> Command {
+pub(super) fn keys_command(kind: KeypadKind, path: DevicePath, down: KeySet) -> Command {
     let port = jack(path);
-    let [keys, ..] = keys.0;
+    let [keys, ..] = down.0;
     let pad = u16::try_from(keys).unwrap_or(0);
     match kind {
         KeypadKind::Atari5200 => Command::A5200Keypad { port, keys: pad },
         KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
         KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(keys),
+        KeypadKind::Declared(_) => Command::PanelKeys { path, down },
     }
 }
 
@@ -128,15 +143,30 @@ impl super::Running {
     }
 
     /// The keypad this game's controllers have, and the places that have it.
-    pub(super) fn keypad(&self) -> Option<(KeypadKind, Vec<DevicePath>, Option<&'static str>)> {
+    pub(super) fn keypad(&self) -> Option<RunningKeypad> {
+        let of = |kind: KeypadKind, ports: Vec<DevicePath>, labels| {
+            let devices = ports.into_iter().map(|path| (path, kind.keys())).collect();
+            Some((kind, devices, labels))
+        };
         if let Some(running) = self.a5200 {
-            return Some((KeypadKind::Atari5200, running.ports(), running.labels));
+            return of(KeypadKind::Atari5200, running.ports(), running.labels);
         }
         if self.family == top_content::Family::Odyssey2 {
-            return Some((KeypadKind::Odyssey2, vec![DevicePath::port(0)], None));
+            return of(KeypadKind::Odyssey2, vec![DevicePath::port(0)], None);
         }
-        let ports = self.jag_keypad_ports();
-        (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
+        if self.family == top_content::Family::Jaguar {
+            return of(KeypadKind::Jaguar, self.jag_keypad_ports(), None);
+        }
+        let (_, family) = FAMILIES
+            .iter()
+            .find(|(family, _)| *family == self.family && self.hosted.is_none())?;
+        let status = self.core.runtime.status();
+        let devices = plugged_keys(
+            family.ports(),
+            [status.port_one_device, status.port_two_device],
+        );
+        let &(_, keys) = devices.first()?;
+        Some((KeypadKind::Declared(keys), devices, None))
     }
 }
 
@@ -320,7 +350,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// What the screens read this pass, while one is open.
     pub(super) fn a5200_model(&self) -> Option<A5200Model> {
         let game = self.game.as_ref()?;
-        let (kind, ports, labels) = game.keypad()?;
+        let (kind, devices, labels) = game.keypad()?;
         if !self.a5200.is_open() {
             return None;
         }
@@ -335,10 +365,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             [sticks[controller][axis], sticks[controller][axis + 1]]
         });
         Some(A5200Model {
-            devices: ports.into_iter().map(|path| (path, kind.keys())).collect(),
+            devices,
             calibrate: kind == KeypadKind::Atari5200,
             labels,
-            picture: launch::option(&self.config.settings, &game.key, kind.overlay_key())
+            picture: launch::option(&self.config.settings, &game.key, &kind.overlay_key())
                 .map(PathBuf::from),
             position,
         })
@@ -444,9 +474,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .entry(key.clone())
             .or_default();
         if let Some(path) = path {
-            options.insert(kind.overlay_key().into(), path.into());
+            options.insert(kind.overlay_key(), path.into());
         } else {
-            options.remove(kind.overlay_key());
+            options.remove(&kind.overlay_key());
             if options.is_empty() {
                 self.config.settings.game_options.remove(&key);
             }
@@ -510,6 +540,7 @@ mod tests {
             KeypadKind::Atari5200,
             KeypadKind::Jaguar,
             KeypadKind::Odyssey2,
+            KeypadKind::Declared(&ODYSSEY2_KEYBOARD),
         ] {
             for key in kind.keys().keys {
                 let bit = 1_u64 << key.code;
@@ -524,6 +555,10 @@ mod tests {
                         keys: pad.unwrap(),
                     },
                     KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(bit),
+                    KeypadKind::Declared(_) => Command::PanelKeys {
+                        path: DevicePath::port(1),
+                        down: KeySet::EMPTY.with(key.code),
+                    },
                 };
                 let sent = keys_command(kind, DevicePath::port(1), KeySet::EMPTY.with(key.code));
                 assert_eq!(format!("{sent:?}"), format!("{expected:?}"));

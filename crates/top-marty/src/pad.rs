@@ -147,6 +147,69 @@ impl Unit {
     }
 }
 
+/// A unit in a state file. What the unit does not have is as in
+/// [`Self::EMPTY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct UnitState {
+    /// The unit, by its place in [`Unit`].
+    #[id(1)]
+    kind: u8,
+    #[id(2)]
+    held: Buttons,
+    #[id(3)]
+    mouse: Mouse,
+}
+
+impl UnitState {
+    /// An empty port.
+    pub const EMPTY: Self = Self {
+        kind: 0,
+        held: Buttons::NONE,
+        mouse: Mouse::IDLE,
+    };
+
+    /// The unit of a state at the time `now`.
+    ///
+    /// # Errors
+    /// No unit has the state.
+    pub fn unit(self, now: u64) -> Result<Unit, StateError> {
+        self.held.validate()?;
+        self.mouse.validate(now)?;
+        let unit = match self.kind {
+            0 => Unit::Empty,
+            1 => Unit::Console(self.held),
+            2 => Unit::SixButton(self.held),
+            3 => Unit::Mouse(self.mouse),
+            _ => return Err(StateError::InvalidScalar),
+        };
+        if Self::from(unit) == self {
+            Ok(unit)
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
+impl From<Unit> for UnitState {
+    fn from(unit: Unit) -> Self {
+        let pad = |kind, held| Self {
+            kind,
+            held,
+            ..Self::EMPTY
+        };
+        match unit {
+            Unit::Empty => Self::EMPTY,
+            Unit::Console(held) => pad(1, held),
+            Unit::SixButton(held) => pad(2, held),
+            Unit::Mouse(mouse) => Self {
+                kind: 3,
+                mouse,
+                ..Self::EMPTY
+            },
+        }
+    }
+}
+
 /// The two ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadPorts {

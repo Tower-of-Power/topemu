@@ -3,7 +3,7 @@
 //! counter, chosen by port 5 bits 7 and 6, and the decay of the sound after a tone is
 //! selected (crate header quirk 6).
 
-use top_state::Pod;
+use top_state::{Pod, StateError};
 
 use crate::ports::PORT5_TONE;
 
@@ -38,7 +38,7 @@ const FULL: u32 = 0xffff_0000;
 const DECAY_PER_LINE: u64 = 65_221;
 
 /// The charge of the RC stage behind the multiplexer.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Envelope {
     /// Port 5 bits 7 and 6 as last seen.
     #[id(1)]
@@ -49,6 +49,12 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    /// Silence.
+    pub const POWER_ON: Self = Self {
+        select: 0,
+        charge: 0,
+    };
+
     /// Follows the port 5 latch: another tone starts at full amplitude,
     /// silence is immediate, and the same tone again changes nothing.
     pub fn write_port5(&mut self, latch: u8) {
@@ -57,6 +63,18 @@ impl Envelope {
             self.select = select;
             self.charge = if select == 0 { 0 } else { FULL };
         }
+    }
+
+    /// # Errors
+    /// Rejects a selection or a charge this stage cannot hold.
+    pub const fn validate(&self) -> Result<(), StateError> {
+        if self.select & !PORT5_TONE != 0
+            || self.charge > FULL
+            || (self.select == 0 && self.charge != 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
     }
 
     /// One scanline of decay.

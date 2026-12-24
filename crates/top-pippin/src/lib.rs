@@ -4,9 +4,10 @@
 //! **State of this crate: skeleton.** It holds what the research note
 //! (`docs/research/pippin/README.md`) establishes: the models, the address
 //! map, a bus over RAM, frame buffer, ROM and host bridge for the `top-ppc`
-//! core, and the frame-buffer pixel formats. The interrupt controller and the DMA channels
-//! are units that `top-machine-pippin` puts on the bus. The devices are
-//! decoded and not modelled: an access to one is reported, not guessed.
+//! core. The interrupt controller, the DMA channels, the video controller
+//! and its clock generator are units that `top-machine-pippin` puts on the
+//! bus. The other devices are decoded and not modelled: an access to one is
+//! reported, not guessed.
 //!
 //! ## Overview
 //!
@@ -97,9 +98,11 @@
 //!    unmapped.
 //! 4. **Video.** 640×480 in 8-bit indexed or 16-bit direct colour \[1]. A
 //!    direct pixel takes each component through the colour table (U-5042).
-//!    The registers are in the research note, section 2.4; the scale of the
-//!    frame-buffer address is U-5043 (`video::first_pixel`). Timing per
-//!    output is U-5040, the convolution filter U-5041.
+//!    The registers are in `video`; the scale of the frame-buffer address
+//!    is U-5043 (`video::first_pixel`). Timing per output is U-5040, the
+//!    convolution filter U-5041.
+//! 5. **Pixel clock.** A separate part on the serial bus of the Cuda makes
+//!    it; see `clock`.
 //!
 //! ## Known unknowns
 //!
@@ -118,11 +121,12 @@
 //! - \[2] MAME `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!   `src/mame/apple/pippin.cpp:97-275`, `src/mame/apple/heathrow.cpp:55-113`,
 //!   `src/mame/apple/bandit.cpp:67-376`, `src/mame/apple/taos.cpp`,
+//!   `src/mame/apple/athensprime.cpp:22-115`,
 //!   `src/devices/machine/pci.cpp:52-73, 208-300, 1004-1067`.
 //! - \[3] `DingusPPC` `82aa59be4a51fd1c891925433d8afe2f6477fb49`:
 //!   `machines/machinepippin.cpp:38-90` (ROM, banks, bus slots),
 //!   `devices/memctrl/aspen.cpp:28-178`, `devices/video/taos.h:39-118`,
-//!   `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
+//!   `devices/common/clockgen/athens.cpp:43-167`, `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
 //!   `devices/ioctrl/grandcentral.cpp:160-560`,
 //!   `devices/ioctrl/macio.h:59-89`, `cpu/ppc/ppcmmu.cpp:800-910`.
 //! - \[4] Operating-system drivers of the same interrupt controller, for
@@ -144,6 +148,7 @@
 extern crate alloc;
 
 pub mod bridge;
+pub mod clock;
 pub mod dma;
 pub mod interrupt;
 pub mod map;

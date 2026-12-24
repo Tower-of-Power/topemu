@@ -12,7 +12,7 @@
 //! paused and has run nothing.
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
-use top_content::Source;
+use top_content::Locator;
 use top_host_api::wire::Entry;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
@@ -181,7 +181,7 @@ pub(super) struct Before {
 }
 
 pub(super) struct Starting {
-    pub(super) source: Source,
+    pub(super) locator: Locator,
     pub(super) setup: Setup,
     pub(super) before: Before,
     pub(super) config: Config,
@@ -260,7 +260,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let stale = starting.before != self.before_start();
         let Some(Starting {
-            source,
+            locator,
             setup,
             config,
             resume,
@@ -279,13 +279,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let rebuild = stale || needs_rebuild(&config, current);
         let result = match built {
             None => {
-                self.start_refused(&source, Problem::worker_stopped(None), resume);
+                self.start_refused(&locator, Problem::worker_stopped(None), resume);
                 Ok(())
             }
             Some(built) if restage => {
                 // The game was prepared with the old settings.
                 drop(built);
-                self.start_refused(&source, Problem::settings_changed(), resume);
+                self.start_refused(&locator, Problem::settings_changed(), resume);
                 Ok(())
             }
             // The previous game ran on, screen 2 or a setting changed. Hold
@@ -305,9 +305,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
-    fn start_refused(&mut self, source: &Source, problem: Problem, resume: bool) {
+    fn start_refused(&mut self, locator: &Locator, problem: Problem, resume: bool) {
         self.release(resume);
-        self.refuse(source, None, problem);
+        self.refuse(locator, None, problem);
         if self.game.is_none() {
             self.achievements.unload_game();
         }
@@ -432,7 +432,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.load_trace.finish(reason);
         self.log_launch(format_args!(
             "Launch abandoned ({reason}): {}",
-            starting.source.path.display()
+            starting.locator
         ));
         Some(starting)
     }

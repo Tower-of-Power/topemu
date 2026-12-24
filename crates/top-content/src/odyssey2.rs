@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Odyssey² and Videopac cartridges whose board the dump's length does not
+//! tell (ADR-0048, plan decision D8).
+//!
+//! The length gives the board of every other dump on record, so this table
+//! holds only the exceptions, by the SHA-1 of the program ROM. The facts are
+//! hashes and boards from MAME's software list `hash/videopac.xml`
+//! (CC0-1.0), version 0.289, SHA-256
+//! `a7a31e127a30699e251fe28b8c4982dfaf01fe0d4f4a1004161f6308d247effc`, read
+//! 2026-12-24. The boards are described in `top-odyssey2` (U-4194).
+//!
+//! The list also names two factory test cartridges with wiring of their own.
+//! They are not here: what that wiring does is not known to this project.
+
+use sha1::{Digest as _, Sha1};
+use top_core::odyssey2::Board;
+
+/// What a dump needs that its length does not show.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cartridge {
+    /// This board, not the one its length suggests.
+    Board(Board),
+    /// The program works only with a second processor in the cartridge.
+    Module(Module),
+}
+
+/// Cartridges with a Z80 of their own (U-4197 for the chess module).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Module {
+    /// C7010 chess module.
+    Chess,
+    /// C7420 home computer module.
+    HomeComputer,
+}
+
+const CARTRIDGES: [(&str, Cartridge); 6] = [
+    (
+        "0831c3212a9e0a588a242dcd2b136e350aaceac9",
+        Cartridge::Board(Board::DataReadable),
+    ),
+    (
+        "42ad0c57bd16b7f24c242f60b5c0e9988d8dfba8",
+        Cartridge::Board(Board::DecodesA10),
+    ),
+    (
+        "60dfc1eea93c25f30d25e549f32f837e22735224",
+        Cartridge::Module(Module::HomeComputer),
+    ),
+    (
+        "7162359313f66fe759bdd8a34755a5f62f3cadfb",
+        Cartridge::Module(Module::Chess),
+    ),
+    (
+        "7445f4df9017c4d2ea94542d0db335dc18c9d7ed",
+        Cartridge::Board(Board::DataReadable),
+    ),
+    (
+        "e9a8996c4fb87120d8620ab8876b90ddb48335db",
+        Cartridge::Board(Board::DataReadable),
+    ),
+];
+
+/// Look up a complete dump. `None` when its length says it all.
+#[must_use]
+pub fn identify(dump: &[u8]) -> Option<Cartridge> {
+    let digest: [u8; 20] = Sha1::digest(dump).into();
+    find(&crate::neogeo::qualify::hex_lower(&digest))
+}
+
+fn find(sha1: &str) -> Option<Cartridge> {
+    CARTRIDGES
+        .into_iter()
+        .find(|&(known, _)| known == sha1)
+        .map(|(_, cartridge)| cartridge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_holds_sorted_digests_and_only_exceptions() {
+        assert!(CARTRIDGES.is_sorted_by(|(a, _), (b, _)| a < b));
+        for (sha1, cartridge) in CARTRIDGES {
+            assert_eq!(sha1.len(), 40);
+            assert!(sha1.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+            assert_eq!(find(sha1), Some(cartridge));
+        }
+        // Lengths on the list: 4 KiB for the first board, 12 KiB for the other.
+        for (board, len) in [(Board::DataReadable, 0x1000), (Board::DecodesA10, 0x3000)] {
+            assert!(board.accepts(len));
+            assert_ne!(Board::from_len(len), Some(board));
+        }
+    }
+
+    #[test]
+    fn a_dump_is_known_by_all_its_bytes() {
+        assert_eq!(identify(&[0; 0x1000]), None);
+        assert_eq!(find("e9a8996c4fb87120d8620ab8876b90ddb48335d"), None);
+    }
+}

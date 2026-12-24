@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Source};
+use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Locator, Source};
 use top_host_api::{OptionSet, patch_entry, wire::Entry};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
@@ -40,6 +40,7 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod clock;
 pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
@@ -65,13 +66,14 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+pub(crate) mod vb;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
 /// so its settings can offer a cartridge board.
 #[derive(Debug)]
 pub(crate) struct Refusal {
-    pub source: Box<Source>,
+    pub locator: Box<Locator>,
     pub key: Option<String>,
     pub choose_system: bool,
     pub disc_choice: Option<Box<ngcd::Candidate>>,
@@ -89,8 +91,13 @@ pub(crate) struct Refusal {
 
 impl Refusal {
     fn new(source: &Source, key: Option<String>, problem: Problem) -> Self {
+        Self::of(source.into(), key, problem)
+    }
+
+    /// A refusal of a title that may have no file.
+    pub(crate) fn of(locator: Locator, key: Option<String>, problem: Problem) -> Self {
         Self {
-            source: Box::new(source.clone()),
+            locator: Box::new(locator),
             key,
             choose_system: false,
             disc_choice: None,
@@ -239,7 +246,7 @@ fn stage_tray(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: Source::file(Path::new("Mega CD")),
+        locator: Source::file(Path::new("Mega CD")).into(),
         key,
         files,
         board: BoardStatus {
@@ -339,7 +346,7 @@ fn stage_disc_boot(
             .path(top_ui::settings::DataFolder::States, config)
             .join(format!("{}.slot{}.state", staged.key, i + 1))
     });
-    staged.source = source.clone();
+    staged.locator = source.into();
     staged.board.full = media.status();
     staged.launch = Launch::MegaCd(Box::new(media));
     Ok(staged)
@@ -392,7 +399,7 @@ pub(crate) struct Staged {
     pub patch_title: Option<String>,
     /// Rows of the active-entry list that the session does not know.
     pub content: Vec<Entry>,
-    pub source: Source,
+    pub locator: Locator,
     pub key: String,
     pub files: crate::folders::GameFiles,
     pub board: BoardStatus,
@@ -424,6 +431,7 @@ enum Launch {
     Gamecom(Box<gamecom::GamecomStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
+    Vb(vb::VbStart),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -793,6 +801,7 @@ pub(crate) fn sms_settings(
         | Family::Gamecom
         | Family::Odyssey2
         | Family::Intellivision
+        | Family::VirtualBoy
         | Family::Snes
         | Family::Nes
         | Family::Fds
@@ -1025,7 +1034,7 @@ pub(crate) fn stage_game_traced(
                 }
             }
             return Err(Refusal {
-                source: Box::new(source.clone()),
+                locator: Box::new(source.clone().into()),
                 key: None,
                 choose_system: false,
                 disc_choice: None,
@@ -1098,7 +1107,7 @@ pub(crate) fn stage_disc(
         return stage_selected_disc(config, folders, source, choice, family, trace);
     }
     let refuse = |error: String| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: None,
         choose_system: false,
         disc_choice: None,
@@ -1185,7 +1194,7 @@ pub(crate) fn stage_disc(
     }
     let detail = ngcd::disc_details(&choice.probe.evidence);
     Err(Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: None,
         choose_system: false,
         disc_choice: Some(Box::new(choice)),
@@ -1596,7 +1605,7 @@ fn stage_x32cd(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files: crate::folders::GameFiles {
             save: save.clone(),
@@ -1703,6 +1712,33 @@ pub(crate) fn stage_bytes_traced(
     let key = game_key(&bytes);
     drop(span);
     stage_bytes_with_key(config, folders, source, bytes, key, fallback, trace)
+}
+
+/// Stage a title wherever it comes from. `entry` is the library's declaration
+/// of a title of the build: its family starts it, with no file to read.
+pub(crate) fn stage_located(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    locator: &Locator,
+    entry: Option<&crate::library::built_in::Entry>,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let id = match locator {
+        Locator::File(source) => {
+            return stage_game_traced(config, folders, source, fallback, trace);
+        }
+        Locator::BuiltIn(id) => id,
+    };
+    let Some(entry) = entry else {
+        let problem = Problem::new("This version does not have this title.", id.as_str());
+        return Err(Refusal::of(locator.clone(), None, problem));
+    };
+    let mut staged = (entry.start)(config, folders, entry)?;
+    // The marks are stored under it, so it is not left to the family.
+    staged.locator = locator.clone();
+    staged.trace = trace.clone();
+    Ok(staged)
 }
 
 #[allow(clippy::too_many_lines)] // Stage metadata, firmware and saves under one cartridge identity.
@@ -1857,6 +1893,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Intellivision {
         return intv::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::VirtualBoy {
+        return vb::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1971,7 +2010,7 @@ fn stage_bytes_with_key(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,
@@ -2060,7 +2099,7 @@ fn stage_pbc(
     bytes: Vec<u8>,
 ) -> Result<Staged, Refusal> {
     let refuse = |error: &io::Error, path: &Path| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -2119,7 +2158,7 @@ fn stage_pbc(
             source: BoardSource::Converter,
             sms_profile: None,
         },
-        source,
+        locator: source.into(),
         key,
         files,
         svp_cartridge_boot: false,
@@ -2146,7 +2185,7 @@ fn stage_sms(
     standalone: bool,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
@@ -2223,7 +2262,7 @@ fn stage_sms(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board: {
@@ -2263,7 +2302,7 @@ fn stage_gg_seat(
             seat_refusal(
                 seat,
                 Refusal {
-                    source: Box::new(insert.source.clone()),
+                    locator: Box::new(insert.source.clone().into()),
                     key: None,
                     choose_system: false,
                     disc_choice: None,
@@ -2283,7 +2322,7 @@ fn stage_gg_seat(
         seat_refusal(
             seat,
             Refusal {
-                source: Box::new(source.clone()),
+                locator: Box::new(source.clone().into()),
                 key: Some(key.clone()),
                 choose_system: false,
                 disc_choice: None,
@@ -2527,6 +2566,8 @@ impl Staged {
                 info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
+            // One model for every country, and no firmware.
+            Launch::Vb(_) => {}
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
@@ -2712,11 +2753,13 @@ impl Staged {
             || self.family != Family::MegaDrive
             || self.is_pbc()
             || self.is_xband()
-            || self.source.member.is_some()
         {
             return;
         }
-        let path = &self.source.path;
+        let Some(source) = self.locator.file().filter(|file| file.member.is_none()) else {
+            return;
+        };
+        let path = &source.path;
         let cd = top_runtime::companion_cue(path).map_err(|error| error.to_string());
         let mdplus = cd
             .as_ref()
@@ -2858,7 +2901,10 @@ impl Staged {
     #[expect(clippy::too_many_lines, reason = "One arm per system.")]
     pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
         use top_host_api::achievements::AchievementConsole;
-        let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
+        let file = self.locator.file();
+        let path_hint = file
+            .and_then(|file| file.game_path().file_name())
+            .and_then(|n| n.to_str());
         let is_patched = self.patch_title.is_some() || self.is_xband();
         match &self.launch {
             // An overlaid disc is another game than the file it came from,
@@ -2866,17 +2912,17 @@ impl Staged {
             Launch::MegaCd(_) | Launch::X32Cd(_) | Launch::Ngcd(_) if is_patched => None,
             Launch::MegaCd(media) => media.has_discs().then_some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
-                path: &self.source.path,
+                path: &file?.path,
             }),
             // 32X CD maps to RC_CONSOLE_SEGA_CD = 9 (U-0084, ADR-0022 §4).
             Launch::X32Cd(_) => Some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
-                path: &self.source.path,
+                path: &file?.path,
             }),
             Launch::Ngcd(media) => {
                 (!media.titles.is_empty()).then_some(AchievementMedia::DiscPath {
                     console: AchievementConsole::NeoGeoCd,
-                    path: &self.source.path,
+                    path: &file?.path,
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
@@ -2887,6 +2933,7 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Gamecom(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
@@ -3157,6 +3204,7 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -3193,6 +3241,7 @@ impl Staged {
             | Launch::Gamecom(_)
             | Launch::Odyssey2(_)
             | Launch::Intv(_)
+            | Launch::Vb(_)
             | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
@@ -3353,6 +3402,21 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::Vb(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Virtual Boy cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, save_path, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| {
+                    let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
+                    let problem = vb::refused(&error, &self.files.save, file);
+                    Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
+                });
+        }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
@@ -3481,8 +3545,8 @@ impl Staged {
         let firmware = md.firmware.clone();
         if self.family == Family::S32x {
             if media.is_some() {
-                return Err(Refusal::new(
-                    &self.source,
+                return Err(Refusal::of(
+                    self.locator.clone(),
                     Some(self.key.clone()),
                     Problem::new(
                         "A 32X cartridge cannot start with a companion disc yet.",
@@ -3575,8 +3639,8 @@ impl Staged {
     ) -> Result<GameRuntime, Refusal> {
         let path = launch.bram.clone();
         let refuse = |error| {
-            Refusal::new(
-                &self.source,
+            Refusal::of(
+                self.locator.clone(),
                 Some(self.key.clone()),
                 Problem::x32cd_boot(&error),
             )
@@ -3661,7 +3725,7 @@ impl Staged {
                 |error| Problem::new(error.to_string(), error.detail()),
             );
         Refusal {
-            source: Box::new(self.source.clone()),
+            locator: Box::new(self.locator.clone()),
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
@@ -3677,7 +3741,7 @@ impl Staged {
 
     pub(crate) fn refusal(&self, error: &io::Error) -> Refusal {
         Refusal {
-            source: Box::new(self.source.clone()),
+            locator: Box::new(self.locator.clone()),
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
@@ -3701,7 +3765,7 @@ mod elf_fixture;
 pub(crate) mod mars_fixture;
 
 #[cfg(test)]
-mod identity_tests;
+pub(crate) mod identity_tests;
 
 #[cfg(test)]
 mod save_tests;
@@ -4363,7 +4427,10 @@ pub(crate) mod tests {
         let folders = crate::folders::Folders::legacy(root);
         let plain = stage_game(&config, &folders, &Source::file(&loose), None).unwrap();
         let packed = stage_game(&config, &folders, &Source::file(&archive), None).unwrap();
-        assert_eq!(packed.source.game_path(), Path::new("Member.md"));
+        assert_eq!(
+            packed.locator.file().unwrap().game_path(),
+            Path::new("Member.md")
+        );
         assert_eq!(packed.key, game_key(&rom));
         assert_eq!(packed.key, plain.key);
         assert_eq!(packed.files.save, plain.files.save);
@@ -4375,7 +4442,7 @@ pub(crate) mod tests {
         let symbols = archive.with_extension("sym");
         fs::write(&symbols, "bad format").unwrap();
         fs::write(archive_dir.join("svp.bin"), [0; 2048]).unwrap();
-        let packed = stage_game(&config, &folders, &packed.source, None).unwrap();
+        let packed = stage_game(&config, &folders, packed.locator.file().unwrap(), None).unwrap();
         assert_eq!(
             packed.md().unwrap().symbols.diagnostics,
             ["symbols not loaded: Collection.sym:1: unknown CPU"]

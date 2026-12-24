@@ -131,7 +131,7 @@ impl Seg {
 /// A segment register with its hidden part. The processor uses only the hidden
 /// part to form addresses; it changes when the register is loaded, not when
 /// the table in memory changes \[1, section 5.1.4].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Segment {
     /// Linear base address.
     #[id(1)]
@@ -152,6 +152,15 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// Nothing loaded: every field is zero.
+    pub const EMPTY: Self = Self {
+        base: 0,
+        limit: 0,
+        selector: 0,
+        access: 0,
+        big: false,
+    };
+
     /// Segment as real mode and virtual 8086 mode load it: the base is the
     /// selector times 16 and the limit is 64 KiB.
     #[must_use]
@@ -174,7 +183,7 @@ impl Segment {
 }
 
 /// `GDTR` or `IDTR`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TableRegister {
     /// Linear base address.
     #[id(1)]

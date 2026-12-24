@@ -703,3 +703,37 @@ fn a_knob_controller_works_without_sticks() {
         assert_eq!(rig.state().axes[..2], [0, 0]);
     }
 }
+
+#[test]
+fn a_second_pad_has_the_right_stick_and_free_keys() {
+    const PADS: DeviceControls = DeviceControls {
+        key: "pads",
+        controls: &[
+            control("up", action(16, false), Hint::SecondPad(Direction::Up)),
+            control("down", action(17, false), Hint::SecondPad(Direction::Down)),
+            control("left", action(18, false), Hint::SecondPad(Direction::Left)),
+            control(
+                "right",
+                action(19, false),
+                Hint::SecondPad(Direction::Right),
+            ),
+        ],
+        motors: &[],
+    };
+    let keys = |player| -> Vec<_> {
+        defaults(PORT, &PADS, None, player)
+            .into_iter()
+            .map(|row| {
+                assert!(matches!(row[0], HostSource::Axis(_)));
+                row.get(1).copied()
+            })
+            .collect()
+    };
+    // T, G, F and H.
+    let expected = [0x17, 0x0a, 0x09, 0x0b].map(|key| Some(HostSource::Control(Control::Key(key))));
+    assert_eq!(keys(0), expected);
+    assert_eq!(keys(1), [None; 4]);
+    for row in Layout::Libretro.defaults() {
+        assert!(!SECOND_PAD_KEYS.map(Control::Key).contains(&row.control));
+    }
+}

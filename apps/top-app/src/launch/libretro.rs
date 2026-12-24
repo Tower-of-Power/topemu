@@ -413,7 +413,7 @@ pub(crate) fn stage_explicit(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,
@@ -527,7 +527,7 @@ mod tests {
         let staged = stage_explicit(&config, &folders, &core_a, Some(&source), choice.preloaded)
             .expect("staging archive member with preloaded bytes must succeed");
         assert_eq!(staged.key, key);
-        assert_eq!(staged.source, source);
+        assert_eq!(staged.locator.file(), Some(&source));
         let Launch::Libretro(hosted) = staged.launch else {
             panic!("expected Launch::Libretro");
         };
@@ -601,7 +601,7 @@ mod tests {
         let unextractable = stage_explicit(&config, &folders, &data_core, Some(&source), None)
             .err()
             .expect("non-preloaded archive member must not fall back to raw outer archive bytes");
-        assert_eq!(unextractable.source.as_ref(), &source);
+        assert_eq!(unextractable.locator.file(), Some(&source));
     }
 
     #[test]

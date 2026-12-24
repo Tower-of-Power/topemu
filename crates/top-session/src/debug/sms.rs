@@ -539,6 +539,8 @@ impl crate::SmsSession {
                 self.integrity_gate.record_outside_write();
             }
         }
+        // The picture that the host holds has the old colours.
+        self.staging.eyes.forget_shown();
         Ok(())
     }
 
