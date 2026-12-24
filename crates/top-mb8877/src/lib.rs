@@ -31,48 +31,57 @@
 //!    can replace the command. Track and sector writes while busy are ignored
 //!    (inferred from the write restrictions). Data access clears DRQ.
 //!    Status acknowledges INTRQ subject to rule 6. \[1] pp. 2, 4–5, 12–13.
-//! 2. Type I runs independently of READY. Seek moves toward the target in Data.
-//!    Step repeats the previous direction, and Step In/Out selects a direction.
-//!    The update flag applies to the single-step commands. Restore steps outward
-//!    until Track 0, then zeros Track. The 255-pulse restore limit, boundary
-//!    handling, and failed-restore register behavior are inferred.
-//!    \[1] pp. 2–3, 5–7. \[3] Type I Command Flow and Restore.
+//! 2. Type I runs independently of READY. The single-step commands use the
+//!    update flag. Inferred from the compatible FD1793-02: Step reuses the
+//!    previous direction, Step In/Out selects a direction, and Seek compares
+//!    Track with the current Data byte before each step. Restore initializes
+//!    Track to `FFh` and Data to zero, then steps outward and counts Track down.
+//!    A sensed Track 0 stops outward movement and zeros Track. If Restore
+//!    reaches 255 pulses without sensing Track 0, it finishes with Seek Error
+//!    only when V is set. \[1] pp. 1–3, 5–7. \[3] pp. 31–33.
 //! 3. Normal step periods are 6,000, 12,000, 20,000 and 30,000 clocks.
 //!    Table 1 gives the same values for either density, with 1 MHz doubling
 //!    elapsed time. The first deadline includes 24 clocks of direction setup
 //!    (inferred use of the minimum). The model represents STEP edges as events.
 //!    Restore adds `RESTORE_OVERHEAD_CLOCKS` to the initial deadline,
 //!    single-source (FMT). \[1] pp. 6, 16. \[2] §9.2.
-//! 4. The h flag controls HLD at command start. Verify loads the head after
+//! 4. The h flag controls HLD at command start. Inferred from the FD1793-02:
+//!    Verify loads the head after
 //!    motion if needed, waits 30,000 clocks and waits for HLT. During the search,
 //!    the board supplies encountered ID fields. A CRC-valid matching track
 //!    succeeds. A bad CRC on a matching track is reported if verification fails.
 //!    Five new asserted INDEX edges without a match terminate with Seek Error.
 //!    Verify settle, matching, timeout and CRC handling are inferred.
-//!    \[1] pp. 2–3, 5–7. \[3] Head Positioning and Type I Commands.
+//!    \[1] pp. 2–3, 5–7. \[3] pp. 31–33.
 //! 5. Type I status exposes live drive inputs and HLD AND HLT. Transfer status
 //!    has independent result bits and mirrors DRQ instead of INDEX. All Type II
-//!    and III commands decode but immediately complete with RNF and INTRQ until
-//!    transfer support is added. This includes the track commands, whose
-//!    hardware status table reserves bit 4. \[1] pp. 6–7.
+//!    and III commands terminate with INTRQ if READY is low. When READY is
+//!    high, they immediately complete with RNF and INTRQ until transfer
+//!    support is added, including for track commands that reserve bit 4 on
+//!    hardware. \[1] pp. 6–7. \[3] pp. 33, 38, 50.
 //! 6. Force Interrupt aborts immediately and arms any combination of not-ready
 //!    to ready, ready to not-ready, index assertion, and immediate interrupt.
 //!    Zero flags cancel without interrupt. Edge sources rearm after a status read.
-//!    Immediate INTRQ remains asserted until D0. A force interrupt while idle
+//!    An accepted non-Force command disarms the edge sources. Immediate INTRQ
+//!    remains asserted until D0 in this model. A force interrupt while idle
 //!    selects Type I status. While busy it preserves the interrupted status
 //!    layout. The mask lifetime, immediate latch and status layout are inferred
 //!    from the status-read exception and comparable part. \[1] pp. 2, 5–7.
-//!    \[3] Type IV Command.
+//!    \[3] pp. 30, 37, 39, 50.
 //!
 //! ## Known unknowns
 //!
 //! - Fujitsu's supplied scan omits command flowcharts. The 255-step limit,
 //!   five-index verify limit, track-zero boundary handling, failed-restore
 //!   register behavior, verify delay and CRC handling need silicon confirmation.
-//! - Exact first-step and completion latencies are unknown. This model uses
-//!   one direction setup interval and a full rate interval after every pulse.
+//! - Exact first-step, direction reversal and completion latencies are unknown.
+//!   The model applies direction setup at command start and after a retargeted
+//!   Seek reverses direction, with a full rate interval after every pulse.
 //! - The scan leaves writes during BUSY, Force Interrupt acknowledgement and
-//!   status selection under-specified. See rules 1 and 6 for the chosen behavior.
+//!   status selection under-specified. The immediate interrupt's precise D0
+//!   acknowledgement timing is unknown. The FD179X-02 command description
+//!   suggests a subsequent access may be required, while its usage notes
+//!   describe D0 as the reset. This model clears INTRQ on D0 itself.
 //! - Power-on values are inferred idle defaults. Master-reset sequencing,
 //!   TEST timing, automatic idle head unload and STEP pulse width are unmodeled.
 //!
@@ -82,8 +91,9 @@
 //!   Formatter/Controller*, 18-page edition, FMI 7-82.
 //! - \[2] Project research, docs/research/marty/README.md, §9.2.
 //! - \[3] Western Digital, *FD179X-02 Floppy Disk Formatter/Controller Family*,
-//!   reproduced in the CCS 2422 manual, Appendix B. A comparable part used
-//!   to inform inferences where the Fujitsu sheet is silent.
+//!   data sheet, <https://archive.org/details/Western_Digital_FD179X-02_Floppy_Disk_Controller_19xx_Western_Digital_Partial>.
+//!   Official for the FD179X-02. Behavior taken from it alone is inferred for
+//!   the MB8877A, which Fujitsu describes as upward compatible with the FD1793-02.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -304,7 +314,6 @@ pub struct Mb8877 {
     status_layout: StatusLayout,
     result: u8,
     force: u8,
-    target: u8,
     restore_steps: u8,
     verify_indices: u8,
 }
@@ -324,7 +333,7 @@ pod_struct!(Mb8877 {
     12 => status_layout: StatusLayout,
     13 => result: u8,
     14 => force: u8,
-    15 => target: u8,
+    // Field 15 held the latched seek target.
     16 => restore_steps: u8,
     17 => verify_indices: u8,
 });
@@ -360,9 +369,96 @@ impl Mb8877 {
             status_layout: StatusLayout::Motion,
             result: 0,
             force: 0,
-            target: 0,
             restore_steps: 0,
             verify_indices: 0,
+        }
+    }
+
+    /// Check cross-field invariants after decoding a controller state.
+    ///
+    /// The machine must reject a decoded state that fails this check before
+    /// installing it or advancing its clock.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let command = Command::decode(self.command);
+        let force = command == Command::ForceInterrupt;
+        let edge_mask = FORCE_MASK & !FORCE_IMMEDIATE;
+        if self.force & !FORCE_MASK != 0
+            || self.force & edge_mask != if force { self.command & edge_mask } else { 0 }
+            || (force && self.command & FORCE_MASK == 0 && self.force != 0)
+            || (force && self.command & FORCE_IMMEDIATE != 0 && self.force & FORCE_IMMEDIATE == 0)
+            || self.drq
+        {
+            return false;
+        }
+        let motion = matches!(
+            command,
+            Command::Restore | Command::Seek | Command::Step | Command::StepIn | Command::StepOut
+        );
+        let single_step = matches!(command, Command::Step | Command::StepIn | Command::StepOut);
+        let motion_status = self.status_layout == StatusLayout::Motion;
+        if (!force && motion != motion_status)
+            || (self.phase != Phase::Idle && (!motion || !motion_status || self.intrq))
+        {
+            return false;
+        }
+
+        let allowed_result = match (self.status_layout, command) {
+            (StatusLayout::Motion, _) => SEEK_ERROR_OR_RNF | CRC_ERROR,
+            (
+                StatusLayout::Transfer,
+                Command::WriteSector | Command::WriteTrack | Command::ForceInterrupt,
+            ) => SEEK_ERROR_OR_RNF | PROTECTED,
+            (StatusLayout::Transfer, _) => SEEK_ERROR_OR_RNF,
+        };
+        if self.result & !allowed_result != 0
+            || (self.result & PROTECTED != 0 && self.result & SEEK_ERROR_OR_RNF == 0)
+        {
+            return false;
+        }
+        if self.phase != Phase::Verify && self.verify_indices != 0 {
+            return false;
+        }
+        let restoring = self.phase == Phase::Move && command == Command::Restore;
+        if restoring {
+            if self.direction != Direction::Out || self.track != RESTORE_LIMIT - self.restore_steps
+            {
+                return false;
+            }
+        } else if self.restore_steps != 0 {
+            return false;
+        }
+
+        let verify = self.command & VERIFY != 0 && self.head_load;
+        match self.phase {
+            Phase::Idle => self.remaining == 0,
+            Phase::Move => {
+                let max = if restoring && self.restore_steps == 0 {
+                    DIRECTION_SETUP_CLOCKS + RESTORE_OVERHEAD_CLOCKS
+                } else if single_step {
+                    DIRECTION_SETUP_CLOCKS
+                } else {
+                    self.step_period()
+                };
+                self.result == 0 && (1..=max).contains(&self.remaining)
+            }
+            Phase::FinishStep => {
+                single_step
+                    && self.result == 0
+                    && (1..=self.step_period()).contains(&self.remaining)
+            }
+            Phase::Settle => {
+                verify && self.result == 0 && (1..=VERIFY_SETTLE_CLOCKS).contains(&self.remaining)
+            }
+            Phase::WaitHead => {
+                verify && !self.inputs.head_engaged && self.result == 0 && self.remaining == 0
+            }
+            Phase::Verify => {
+                verify
+                    && self.remaining == 0
+                    && self.result & !CRC_ERROR == 0
+                    && self.verify_indices < VERIFY_INDEX_LIMIT
+            }
         }
     }
 
@@ -411,8 +507,8 @@ impl Mb8877 {
         }
 
         if self.verifying() && index {
-            self.verify_indices += 1;
-            if self.verify_indices == VERIFY_INDEX_LIMIT {
+            self.verify_indices = self.verify_indices.saturating_add(1);
+            if self.verify_indices >= VERIFY_INDEX_LIMIT {
                 self.result |= SEEK_ERROR_OR_RNF;
                 self.finish();
             }
@@ -535,8 +631,7 @@ impl Mb8877 {
                 self.status_layout = StatusLayout::Motion;
                 self.result = 0;
             }
-            self.phase = Phase::Idle;
-            self.remaining = 0;
+            self.clear_work();
             self.command = value;
             self.intrq = false;
             self.drq = false;
@@ -575,22 +670,19 @@ impl Mb8877 {
     fn start_motion(&mut self, command: Command) {
         self.status_layout = StatusLayout::Motion;
         self.head_load = self.command & HEAD_LOAD != 0;
-        self.target = self.data;
         self.restore_steps = 0;
         self.phase = Phase::Move;
         self.remaining = DIRECTION_SETUP_CLOCKS;
         match command {
             Command::Restore => {
                 self.direction = Direction::Out;
+                self.track = RESTORE_LIMIT;
+                self.data = 0;
                 self.remaining += RESTORE_OVERHEAD_CLOCKS;
             }
             Command::Seek => {
-                if self.target != self.track {
-                    self.direction = if self.target > self.track {
-                        Direction::In
-                    } else {
-                        Direction::Out
-                    };
+                if self.data != self.track {
+                    self.direction = self.seek_direction();
                 }
             }
             Command::StepIn => self.direction = Direction::In,
@@ -609,8 +701,10 @@ impl Mb8877 {
         // Type II and III transfers start here once disk data is supported.
         self.status_layout = StatusLayout::Transfer;
         let writing = matches!(command, Command::WriteSector | Command::WriteTrack);
-        self.result =
-            SEEK_ERROR_OR_RNF | status_bit(PROTECTED, writing && self.inputs.write_protect);
+        if self.inputs.ready {
+            self.result =
+                SEEK_ERROR_OR_RNF | status_bit(PROTECTED, writing && self.inputs.write_protect);
+        }
         self.finish();
     }
 
@@ -643,17 +737,24 @@ impl Mb8877 {
                 if self.inputs.track_zero {
                     self.track = 0;
                 } else if self.restore_steps == RESTORE_LIMIT {
-                    self.result |= SEEK_ERROR_OR_RNF;
+                    self.result |= status_bit(SEEK_ERROR_OR_RNF, self.command & VERIFY != 0);
                     self.finish();
                     return false;
                 } else {
                     self.restore_steps += 1;
+                    self.update_track();
                     self.remaining = self.step_period();
                     return true;
                 }
             }
             Command::Seek => {
-                if self.track != self.target {
+                if self.track != self.data {
+                    let direction = self.seek_direction();
+                    if self.direction != direction {
+                        self.direction = direction;
+                        self.remaining = DIRECTION_SETUP_CLOCKS;
+                        return false;
+                    }
                     if self.direction == Direction::In || !self.inputs.track_zero {
                         self.update_track();
                         self.remaining = self.step_period();
@@ -664,18 +765,15 @@ impl Mb8877 {
             }
             Command::Step | Command::StepIn | Command::StepOut => {
                 let move_head = self.direction == Direction::In || !self.inputs.track_zero;
-                if self.command & UPDATE != 0 {
-                    if move_head {
-                        self.update_track();
-                    } else {
-                        self.track = 0;
-                    }
-                }
                 if move_head {
+                    if self.command & UPDATE != 0 {
+                        self.update_track();
+                    }
                     self.phase = Phase::FinishStep;
                     self.remaining = self.step_period();
                     return true;
                 }
+                self.track = 0;
             }
             Command::ReadSector
             | Command::WriteSector
@@ -688,6 +786,14 @@ impl Mb8877 {
         false
     }
 
+    const fn seek_direction(&self) -> Direction {
+        if self.data > self.track {
+            Direction::In
+        } else {
+            Direction::Out
+        }
+    }
+
     fn update_track(&mut self) {
         self.track = match self.direction {
             Direction::In => self.track.wrapping_add(1),
@@ -696,6 +802,7 @@ impl Mb8877 {
     }
 
     fn finish_motion(&mut self) {
+        self.restore_steps = 0;
         if self.command & VERIFY == 0 {
             self.finish();
         } else {
@@ -706,9 +813,15 @@ impl Mb8877 {
         }
     }
 
-    fn finish(&mut self) {
+    fn clear_work(&mut self) {
         self.phase = Phase::Idle;
         self.remaining = 0;
+        self.restore_steps = 0;
+        self.verify_indices = 0;
+    }
+
+    fn finish(&mut self) {
+        self.clear_work();
         self.intrq = true;
     }
 }

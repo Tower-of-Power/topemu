@@ -30,8 +30,8 @@ fn register_selects_and_access() {
     assert_eq!(chip.read(Register::Track), 3);
     assert_eq!(chip.read(Register::Sector), 10);
     assert_eq!(chip.read(Register::Data), 12);
-    chip.clock(12_024);
-    assert_eq!(chip.read(Register::Track), 5);
+    assert_eq!(chip.clock(54_024).unwrap().count, 9);
+    assert_eq!(chip.read(Register::Track), 12);
     assert!(chip.intrq());
     assert_eq!(chip.read(Register::StatusCommand), 0x80);
     assert!(!chip.intrq());
@@ -62,6 +62,7 @@ fn normal_step_periods_at_both_clocks() {
     }
 }
 
+// Project research, docs/research/marty/README.md §9.2, single-source (FMT).
 #[test]
 fn restore_costs_one_thousand_clocks_more_than_seek() {
     let mut seek = controller(3, 0);
@@ -97,16 +98,21 @@ fn restore_costs_one_thousand_clocks_more_than_seek() {
 
 #[test]
 fn restore_stops_after_255_steps_without_track_zero() {
-    let mut chip = controller(3, 0);
-    command(&mut chip, 0x00);
-    let steps = chip.clock(1_024 + 255 * 6_000 - 1).unwrap();
-    assert_eq!(steps.count, 255);
-    assert_eq!(steps.direction, Direction::Out);
-    assert_eq!(chip.status(), 0x81);
-    assert!(chip.clock(1).is_none());
-    assert_eq!(chip.read(Register::Track), 3);
-    assert_eq!(chip.status(), 0x90);
-    assert!(chip.intrq());
+    for (opcode, status) in [(0x00, 0x80), (0x04, 0x90)] {
+        let mut chip = controller(3, 7);
+        command(&mut chip, opcode);
+        assert_eq!(chip.read(Register::Track), 0xff);
+        assert_eq!(chip.read(Register::Data), 0);
+        let steps = chip.clock(1_024 + 255 * 6_000 - 1).unwrap();
+        assert_eq!(steps.count, 255);
+        assert_eq!(steps.direction, Direction::Out);
+        assert_eq!(chip.status(), 0x81);
+        assert!(chip.clock(1).is_none());
+        assert_eq!(chip.read(Register::Track), 0);
+        assert_eq!(chip.status(), status);
+        assert!(chip.intrq());
+        assert!(chip.valid());
+    }
 }
 
 #[test]
@@ -345,4 +351,204 @@ fn arbitrary_clock_splits_preserve_state_and_step_edges() {
             }
         }
     }
+}
+
+#[test]
+fn data_write_can_reverse_a_seek_after_a_step() {
+    let mut chip = controller(3, 5);
+    command(&mut chip, 0x10);
+    assert_eq!(chip.clock(24).unwrap().direction, Direction::In);
+    assert_eq!(chip.read(Register::Track), 4);
+    chip.write(Register::Data, 2);
+    assert!(chip.clock(6_000).is_none());
+    assert_eq!(chip.direction(), Direction::Out);
+    let steps = chip.clock(12_024).unwrap();
+    assert_eq!(steps.direction, Direction::Out);
+    assert_eq!(steps.count, 2);
+    assert_eq!(steps.first_clock, 24);
+    assert_eq!(chip.read(Register::Track), 2);
+    assert!(chip.intrq());
+}
+
+#[test]
+fn a_new_command_disarms_each_force_edge_source() {
+    let idle = DriveInputs::default();
+    let ready = DriveInputs {
+        ready: true,
+        ..idle
+    };
+    let index = DriveInputs {
+        index: true,
+        ..idle
+    };
+    for (opcode, before, after) in [
+        (0xd1, idle, ready),
+        (0xd2, ready, idle),
+        (0xd4, idle, index),
+    ] {
+        let mut chip = controller(2, 4);
+        chip.set_inputs(before);
+        command(&mut chip, opcode);
+        command(&mut chip, 0x10);
+        chip.set_inputs(after);
+        assert!(!chip.intrq());
+        assert_eq!(chip.status() & 1, 1);
+    }
+}
+
+#[test]
+fn conditional_and_immediate_force_interrupts_abort_busy_seek() {
+    let idle = DriveInputs::default();
+    let ready = DriveInputs {
+        ready: true,
+        ..idle
+    };
+    let index = DriveInputs {
+        index: true,
+        ..idle
+    };
+    for (opcode, before, after) in [
+        (0xd1, idle, ready),
+        (0xd2, ready, idle),
+        (0xd4, idle, index),
+        (0xd8, idle, idle),
+    ] {
+        let mut chip = controller(2, 4);
+        chip.set_inputs(before);
+        command(&mut chip, 0x10);
+        command(&mut chip, opcode);
+        assert_eq!(chip.status() & 1, 0);
+        assert_eq!(chip.next_event(), None);
+        assert_eq!(chip.intrq(), opcode == 0xd8);
+        chip.set_inputs(after);
+        assert!(chip.intrq());
+        assert!(chip.clock(u32::MAX).is_none());
+        assert_eq!(chip.read(Register::Track), 2);
+        assert!(chip.valid());
+    }
+}
+
+#[test]
+fn transfers_reject_not_ready_without_rnf_or_write_protect() {
+    let mut chip = Mb8877::new();
+    chip.set_inputs(DriveInputs {
+        write_protect: true,
+        ..DriveInputs::default()
+    });
+    for opcode in [0x80, 0xa0, 0xc0, 0xe0, 0xf0] {
+        command(&mut chip, opcode);
+        assert_eq!(chip.status(), 0x80);
+        assert!(chip.intrq());
+        assert!(!chip.drq());
+        assert!(!chip.head_load());
+        assert_eq!(chip.next_event(), None);
+        assert!(chip.valid());
+    }
+}
+
+#[test]
+fn validation_rejects_impossible_controller_states() {
+    let idle = Mb8877::new();
+    let mut restoring = idle;
+    command(&mut restoring, 0x00);
+    let mut verifying = controller(0, 0);
+    verifying.set_inputs(DriveInputs {
+        head_engaged: true,
+        ..DriveInputs::default()
+    });
+    command(&mut verifying, 0x14);
+    verifying.clock(30_024);
+    assert!(idle.valid());
+    assert!(restoring.valid());
+    assert!(verifying.valid());
+
+    for invalid in [
+        Mb8877 {
+            remaining: 1,
+            ..idle
+        },
+        Mb8877 {
+            remaining: 0,
+            ..restoring
+        },
+        Mb8877 {
+            remaining: 1_025,
+            ..restoring
+        },
+        Mb8877 {
+            restore_steps: 1,
+            ..restoring
+        },
+        Mb8877 {
+            phase: Phase::FinishStep,
+            ..restoring
+        },
+        Mb8877 {
+            command: 0x80,
+            ..restoring
+        },
+        Mb8877 {
+            force: 0x80,
+            ..idle
+        },
+        Mb8877 {
+            force: FORCE_INDEX,
+            ..idle
+        },
+        Mb8877 {
+            result: PROTECTED,
+            ..idle
+        },
+        Mb8877 {
+            verify_indices: 5,
+            ..verifying
+        },
+        Mb8877 {
+            verify_indices: 255,
+            ..verifying
+        },
+        Mb8877 {
+            command: 0x10,
+            ..verifying
+        },
+    ] {
+        assert!(!invalid.valid(), "{invalid:?}");
+    }
+    verifying.verify_indices = 255;
+    verifying.set_inputs(DriveInputs {
+        index: true,
+        ..verifying.inputs
+    });
+    assert!(verifying.intrq());
+    assert!(verifying.valid());
+}
+
+#[test]
+fn state_round_trip_preserves_pending_work_and_outputs() {
+    use top_state::{Pod, Put};
+
+    struct StateBytes([u8; Mb8877::WIRE_LEN], usize);
+    impl Put for StateBytes {
+        fn put(&mut self, bytes: &[u8]) {
+            let end = self.1 + bytes.len();
+            self.0[self.1..end].copy_from_slice(bytes);
+            self.1 = end;
+        }
+    }
+
+    let mut original = controller(9, 3);
+    command(&mut original, 0xd8);
+    command(&mut original, 0x00);
+    original.clock(1_050);
+    let mut encoded = StateBytes([0; Mb8877::WIRE_LEN], 0);
+    original.put(&mut encoded);
+    let mut bytes = encoded.0.as_slice();
+    let mut restored = Mb8877::new();
+    restored.get(&mut bytes).unwrap();
+    assert!(bytes.is_empty());
+    assert!(restored.valid());
+    assert_eq!(restored, original);
+    assert!(restored.intrq());
+    assert_eq!(restored.clock(60_000), original.clock(60_000));
+    assert_eq!(restored, original);
 }
