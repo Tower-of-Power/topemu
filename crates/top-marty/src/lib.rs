@@ -25,6 +25,7 @@
 //! | [`memory`] | memories, firmware windows, protections, bus cycles |
 //! | [`port`] | owner of each I/O port |
 //! | [`system`] | reset, power, identification, latches, mapping and settings ports |
+//! | [`timers`] | free-running counter, second interval timer, wait port |
 //! | [`firmware`] | parts, packagings, digests |
 //!
 //! # Behaviour and quirks
@@ -99,6 +100,15 @@
 //!     masks the non-maskable interrupt and the other bits read as ones,
 //!     `single-source (FMT)`; bit 0 reads back what was written,
 //!     `single-source (Geartowns)`.
+//! 17. **Second interval timer.** `006Ah` and `006Bh` hold a period in
+//!     microseconds and read it back. Clearing bit 7 of `0068h` starts a full
+//!     interval; each end requests interrupt 0. A new period waits for the
+//!     next interval, and disabling drops the request. Reading `0068h` ends
+//!     the request (bit 6). `single-source (FMT)`. Bit 5 reports another end
+//!     while the request waited: the test reads `60h` after two more ends,
+//!     the rule is `single-source (Geartowns)`.
+//! 18. **Wait port.** A write to `006Ch` holds the processor for 1 µs more
+//!     than its bus cycle; a read does not. `single-source (FMT)`.
 //!
 //! # Known unknowns
 //!
@@ -115,11 +125,12 @@
 //! 2. `fmtowns-tests`, commit `248c37a0`: `disc1-cpu-board/t12_memory.c`,
 //!    `disc1-cpu-board/t16_protect.c`, `disc5-pass-fail/c16_protect.c`,
 //!    `disc5-pass-fail/c313_irq.c`,
-//!    `disc2-video/t21_sync.c`.
+//!    `disc2-video/t21_sync.c`, `disc1-cpu-board/t13_bus.c`,
+//!    `disc1-cpu-board/t14_timer2.c`, `disc5-pass-fail/c14_timer2.c`.
 //! 3. Geartowns, commit `c2fcd462`: `system/memory.cpp`,
 //!    `system/machine_profiles.h`, `system/system_control.cpp`,
-//!    `system/io.cpp`, the text window of `video.cpp`, the wave window of
-//!    `audio.cpp`.
+//!    `system/io.cpp`, `system/pit.cpp`, the text window of `video.cpp`, the
+//!    wave window of `audio.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map and
 //!    firmware digests.
@@ -145,3 +156,4 @@ pub mod map;
 pub mod memory;
 pub mod port;
 pub mod system;
+pub mod timers;
