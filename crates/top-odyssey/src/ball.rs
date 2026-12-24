@@ -13,7 +13,7 @@
 //!    target is the source voltage divided by the same two resistors. This
 //!    is our reading of the printed parts, not a measured curve: it
 //!    ignores the load of the generator input and the output resistance of
-//!    the flip-flop and of the 100 kΩ ENGLISH control (U-4244, U-4245).
+//!    the flip-flop and of the 100 kΩ ENGLISH control (U-4244).
 //! 2. The manual prints 1.5 to 4.5 V for the horizontal node, a narrower
 //!    range than the divider gives; the difference is part of U-4244.
 //! 3. The lag is integrated once per line with a backward step,
