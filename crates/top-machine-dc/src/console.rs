@@ -2,8 +2,11 @@
 //! The board with its memories, as the processor's bus reaches it.
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
+use core::array;
 
+use top_bus::work::{Job, Workers};
 use top_dc::board::{Board, Memories};
 use top_dc::{ConsoleProfile, graphics, map};
 use top_disc::DiscSet;
@@ -12,6 +15,7 @@ use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
 use top_maple::Controller;
+use top_pvr2::scene::Snapshot;
 use top_pvr2::series::{Canvas, Series, collect_with};
 use top_sh7750::chip::{BURST, External, Owed};
 use top_state::MemBlock;
@@ -23,9 +27,10 @@ use crate::schedule::{self, Schedule};
 
 /// Channel of the processor's DMA controller that feeds the tile accelerator.
 pub const TA_CHANNEL: usize = 2;
-/// Tiles that are drawn before their pixels are stored. The result does not
-/// depend on it.
-const CANVASES: usize = 4;
+/// Tiles that one render job draws, and the most jobs in a batch. The result
+/// does not depend on either (crate note 19).
+const JOB_TILES: usize = 4;
+const JOBS: usize = 16;
 
 pub struct Memory {
     pub boot: Box<[u8]>,
@@ -89,8 +94,8 @@ impl Console {
             beam: Beam::default(),
             sound: Sound::SILENT,
             pending: Pending::default(),
-            frozen: Vec::new(),
-            canvases: Vec::new(),
+            frozen: vec![0; map::TEXTURE_RAM_LEN as usize],
+            canvases: vec![Canvas::default(); JOBS * JOB_TILES],
         }
     }
 
@@ -186,7 +191,7 @@ impl Console {
     }
 
     /// The render that `STARTRENDER` asked for (crate quirk 6).
-    pub fn start_render(&mut self) {
+    pub fn start_render(&mut self, workers: &dyn Workers) {
         let input = graphics::snapshot(&self.board.core, self.memory.texture.bytes());
         let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
         let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
@@ -197,24 +202,39 @@ impl Console {
         }) {
             return;
         }
-        self.frozen.clear();
-        self.frozen.extend_from_slice(self.memory.texture.bytes());
-        self.canvases.resize_with(CANVASES, Canvas::default);
+        self.frozen.copy_from_slice(self.memory.texture.bytes());
+        let canvases = workers.width().clamp(1, JOBS) * JOB_TILES;
+        let canvases = &mut self.canvases[..canvases];
         let input = graphics::snapshot(&self.board.core, &self.frozen);
         let mut series = Series::new(&input.registers);
         loop {
-            let tiles = series.deal(&input, &mut self.canvases);
+            let tiles = series.deal(&input, canvases);
             if tiles.is_empty() {
                 break;
             }
-            for tile in &mut *tiles {
-                tile.draw(&input);
-            }
+            draw(&input, tiles, workers);
             collect_with(&input, tiles, &mut |at, bytes| {
                 let _ = self.memory.texture.write(at, bytes);
             });
         }
     }
+}
+
+/// Draws tiles in jobs of [`JOB_TILES`]. A job reads the frozen input and writes
+/// its own tiles.
+fn draw(input: &Snapshot<'_>, tiles: &mut [Canvas], workers: &dyn Workers) {
+    let mut parts = tiles.chunks_mut(JOB_TILES);
+    let count = parts.len();
+    let mut jobs: [_; JOBS] = array::from_fn(|_| {
+        let mut part = parts.next();
+        move || {
+            for tile in part.iter_mut().flat_map(|part| part.iter_mut()) {
+                tile.draw(input);
+            }
+        }
+    });
+    let mut jobs = jobs.each_mut().map(|job| job as &mut Job<'_>);
+    workers.run(&mut jobs[..count]);
 }
 
 /// A number of clocks between two events. Something happens at every sound

@@ -6,6 +6,7 @@ use alloc::vec;
 use core::fmt;
 
 use top_bus::av::FrameSink;
+use top_bus::work::{Serial, Workers};
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
 use top_dc::{ConsoleProfile, map};
@@ -44,6 +45,20 @@ fn ram(path: [u8; 4], length: u32, power: PowerOn) -> MemBlock {
     });
     block
 }
+
+/// What a run needs from the one who asks for it.
+pub trait Caller {
+    /// A part of the processor has ended at this tick.
+    fn step(&mut self, _: u64) {}
+
+    /// Who runs the render jobs (crate note 19).
+    fn workers(&self) -> &dyn Workers {
+        &Serial
+    }
+}
+
+/// Draws in place.
+impl Caller for () {}
 
 /// What a console starts with.
 pub struct Setup {
@@ -174,7 +189,7 @@ impl Machine {
             due: 0,
         };
         machine.console.board.clock.set(date);
-        machine.refresh();
+        machine.refresh(&Serial);
         Ok(machine)
     }
 
@@ -235,7 +250,7 @@ impl Machine {
         })?;
         machine.console.board.clock = self.console.board.clock;
         machine.console.take_disc(&self.console.disc);
-        machine.refresh();
+        machine.refresh(&Serial);
         for port in 0..self.console.ports.len() {
             machine.set_controller(port, self.controller(port));
         }
@@ -279,7 +294,7 @@ impl Machine {
         self.console.move_lid(action)?;
         // A machine that was loaded at this cut has the same.
         self.console.now = self.next;
-        self.refresh();
+        self.refresh(&Serial);
         Ok(())
     }
 
@@ -300,11 +315,10 @@ impl Machine {
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on.
     pub fn run_until(&mut self, target: Time) -> Result<(), Halt> {
-        self.run(target, &mut (), |_| {})
+        self.run(target, &mut (), &mut ())
     }
 
-    /// The same with picture and sound for `sink`. `step` gets the tick at
-    /// which a part of the processor has ended.
+    /// The same with picture and sound for `sink`, on behalf of `caller`.
     ///
     /// # Errors
     /// Returns [`Halt`] when the machine cannot go on. The sink then has what
@@ -313,7 +327,7 @@ impl Machine {
         &mut self,
         target: Time,
         sink: &mut impl FrameSink,
-        mut step: impl FnMut(u64),
+        caller: &mut impl Caller,
     ) -> Result<(), Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
@@ -322,9 +336,9 @@ impl Machine {
         self.console.pending.wanted = sink.wants_pixels();
         let mut result = Ok(());
         while self.next < target && result.is_ok() {
-            result = self.part(target);
+            result = self.part(target, caller.workers());
             if result.is_ok() {
-                step(self.next);
+                caller.step(self.next);
             }
             if !self.console.pending.is_empty() {
                 self.console.deliver(sink);
@@ -333,7 +347,7 @@ impl Machine {
         if result.is_ok()
             && let Some(last) = target.checked_sub(1)
         {
-            result = self.events_to(last);
+            result = self.events_to(last, caller.workers());
         }
         let end = match result {
             Ok(()) => target,
@@ -348,12 +362,12 @@ impl Machine {
 
     /// Runs the next part of a step, after the events up to its start. A core
     /// that sleeps does so until the next event or `target`.
-    fn part(&mut self, target: u64) -> Result<(), Halt> {
+    fn part(&mut self, target: u64, workers: &dyn Workers) -> Result<(), Halt> {
         let start = self.next;
         if start >= DcTimebase::HORIZON {
             return Err(Halt::Horizon);
         }
-        self.events_to(start)?;
+        self.events_to(start, workers)?;
         if !self.chip.cpu.mid_step() {
             self.step = start;
             if self.chip.interrupt().is_some() {
@@ -372,7 +386,7 @@ impl Machine {
             Some(_) => self.next = start.max(self.step + self.clocks()),
         }
         if self.console.touched {
-            self.refresh();
+            self.refresh(workers);
         }
         Ok(())
     }
@@ -382,25 +396,25 @@ impl Machine {
         u64::from(self.chip.cpu.clocks()) * CORE
     }
 
-    fn events_to(&mut self, tick: u64) -> Result<(), Halt> {
+    fn events_to(&mut self, tick: u64, workers: &dyn Workers) -> Result<(), Halt> {
         while self.due <= tick {
             let watchdog = self.console.events(&mut self.chip, self.due);
             let watchdog = watchdog.map_err(Halt::Media)?;
             if let Some(kind) = watchdog {
                 self.chip.reset(kind);
             }
-            self.refresh();
+            self.refresh(workers);
         }
         Ok(())
     }
 
     /// Does what the last part or event asked for and finds the next event.
-    fn refresh(&mut self) {
+    fn refresh(&mut self, workers: &dyn Workers) {
         let console = &mut self.console;
         console.touched = false;
         let requests = console.board.take_requests();
         if requests.render {
-            console.start_render();
+            console.start_render(workers);
         }
         if requests.reset {
             let pixel = console.pixel();

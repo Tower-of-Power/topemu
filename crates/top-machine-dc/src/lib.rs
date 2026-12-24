@@ -89,6 +89,10 @@
 //!     the sound chip takes one for each of its own. Both run from one clock
 //!     here. A pause is heard when the frame is over, and an open lid at once.
 //!     (`choice`, U-5261)
+//! 19. **Render jobs.** The tiles of a render are drawn from a frozen copy of
+//!     the texture memory, by the executor of the run, and stored in the order
+//!     of the region array. How many jobs there are and the order in which they
+//!     end change nothing. (ADR-0068 §3.5)
 //!
 //! # Known unknowns
 //!
