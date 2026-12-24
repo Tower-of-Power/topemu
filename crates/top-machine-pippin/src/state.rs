@@ -26,6 +26,7 @@ use crate::{
     desktop::CudaScalars,
     disc::{DiscScalars, drive_is_valid},
     machine::Machine,
+    sound::{CodecScalars, PathScalars},
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PNBD";
@@ -33,7 +34,7 @@ const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Pippin; PowerPC 603, host bridge, I/O controller, video controller, \
     clock generator, VIA, Cuda, 1 MiB frame buffer, 4 MiB ROM, VGA output, two controller ports, \
-    MESH, CD-ROM drive 3 without a disc";
+    MESH, CD-ROM drive 3 without a disc, AWACS";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
     seed: file::DEFAULT_SEED,
@@ -244,6 +245,10 @@ pub struct Scalars {
     scsi: DiscScalars,
     #[id(11)]
     drive: State,
+    #[id(12)]
+    codec: CodecScalars,
+    #[id(13)]
+    sound: PathScalars,
 }
 
 macro_rules! instances {
@@ -265,6 +270,8 @@ macro_rules! instances {
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
         $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);
         $visit!(port_2, Port, [6, 2, 0, 0], *b"PNPT", 1_u16);
+        $visit!(codec, CodecScalars, [7, 0, 0, 0], *b"PNAC", 1_u16);
+        $visit!(sound, PathScalars, [11, 0, 0, 0], *b"PNAP", 1_u16);
     };
 }
 
@@ -284,6 +291,7 @@ impl Machine {
     /// Captures every scalar of the machine.
     #[must_use]
     pub const fn scalars(&self) -> Scalars {
+        let (codec, sound) = self.board.sound.scalars();
         Scalars {
             board: BoardScalars {
                 model: self.params.model,
@@ -310,6 +318,8 @@ impl Machine {
             port_2: self.board.desktop.ports.0[1],
             scsi: self.board.disc.scalars(),
             drive: self.board.disc.drive.state(),
+            codec,
+            sound,
         }
     }
 }
@@ -344,6 +354,7 @@ impl Stateful for Machine {
         let ports = Ports([s.port_1, s.port_2]);
         self.board.desktop.load(&s.via, &s.cuda, ports);
         self.board.disc.load(&s.scsi, s.drive);
+        self.board.sound.load(&s.codec, &s.sound);
         // The report of the last refusal stays: the kernel loads the state
         // before it to bring the machine back to the cut.
         self.broken = false;
@@ -372,6 +383,8 @@ impl Stateful for Machine {
             && s.port_2.is_valid(1)
             && s.scsi.is_valid(s.board.clock * PippinTimebase::CORE_CLOCK)
             && drive_is_valid(&s.drive)
+            && s.codec.is_valid()
+            && s.sound.is_valid()
         {
             Ok(())
         } else {
@@ -389,6 +402,8 @@ impl Stateful for Machine {
             && !s.video.beam.line_ends_by(cut.edge)
             && s.cuda.has_reached(cut.edge)
             && s.scsi.has_reached(cut.edge)
+            && s.codec.has_reached(cut.edge)
+            && s.sound.has_reached(cut.edge)
         {
             Ok(())
         } else {

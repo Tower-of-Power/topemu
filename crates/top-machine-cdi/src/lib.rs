@@ -15,13 +15,13 @@
 //! [`Board`] owns every unit except the processor, and [`advance`] runs it
 //! with any bus master that has the pins of the 68000. [`Machine`] is the
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
-//! kernel. That profile still runs as a plain 68000: the addresses above
-//! 16 MiB, with them the devices on the chip, and the long exception frame
-//! come with the next steps of #3384. **Not written yet:** sound, a
-//! change of disc while the player is on, CD-i Ready discs, and everything
-//! that needs a cartridge. No system ROM has been run on it. State files work, but none is meant to last: the processor's
-//! behaviour, and with it what its chunk means, still changes until #3384 is
-//! done.
+//! kernel. That profile puts 32-bit addresses on the bus and stacks frames of
+//! its own, but it still has the times of a plain 68000 and that one's frame for
+//! a bus error; both come with the next steps of #3384. **Not written yet:** a
+//! change of disc while the player is on, CD-i Ready discs, and everything that
+//! needs a cartridge. No system ROM has been run on it. State files work, but
+//! none is meant to last: the processor's behaviour, and with it what its chunk
+//! means, still changes until #3384 is done.
 //!
 //! ## Behaviour and quirks
 //!
@@ -117,6 +117,17 @@
 //!     disc, never a byte of the disc. The list of media holds the system ROM
 //!     and then every disc of the set by its fingerprint, so a state goes with
 //!     the set and not with the disc that was in the drive.
+//! 17. **Sound.** A sector that starts to play is decoded at once, and a new
+//!     one replaces what is left of it. Its samples then pass the 50/15 µs
+//!     de-emphasis if it asks for it, the converter of `top-xa-adpcm` to
+//!     44.1 kHz if it is ADPCM, the attenuator, and the converter of
+//!     `top-audio` to the 48 kHz grid of the host. Frame n belongs to tick n
+//!     of that grid. One attenuation step is 1 dB (`single-source` \[1]). CD
+//!     audio takes the same way; its emphasis is bit 0 of the control field
+//!     in its Q channel. Muting leaves the four values alone. When a program
+//!     stops an audio map, the sector that plays is heard to its end, as in
+//!     the reference. The filters are ideal ones and their place is a
+//!     `choice` (U-4644, U-4679).
 //!
 //! ## Known unknowns
 //!
@@ -125,18 +136,20 @@
 //! - U-4606 — clock of the UART on this board.
 //! - U-4626 — accesses that arrive inside a DRAM slot.
 //! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
+//! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
 //! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
+//! - U-4679 — order, steps and filters of the audio path after the CDIC.
 //!
 //! ## References
 //!
 //! - \[1] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`:
 //!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
-//!   `src/mame/philips/cdicdic.cpp:1180-1202`;
+//!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
-//!   `src/mame/philips/cdislavehle.cpp:301-306`, `498-528`. Behaviour read;
+//!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
 //!   no code taken.
 //! - \[2] Philips Semiconductors, *SCC68070 Product specification*, April
 //!   1993, §5.6, §7, §8.3, §9.
@@ -159,6 +172,9 @@ mod output;
 #[cfg(test)]
 mod output_tests;
 mod run;
+mod sound;
+#[cfg(test)]
+mod sound_tests;
 mod state;
 #[cfg(test)]
 mod tests;

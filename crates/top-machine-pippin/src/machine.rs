@@ -269,7 +269,9 @@ impl Machine {
 
     /// One round of the order in crate note 1. Returns its clocks.
     fn part(&mut self) -> Result<u32, Refusal> {
-        self.board.run_devices(self.now().edge);
+        let now = self.now().edge;
+        self.board.run_devices(now);
+        self.board.sound.run(now);
         if let Some(power) = self.board.desktop.cuda.take_power() {
             // Crate note 22.
             self.reset();
