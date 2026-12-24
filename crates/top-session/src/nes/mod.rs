@@ -80,9 +80,12 @@ use top_core::{
     Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
     nes::{Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesPowerOnError},
 };
-use top_host_api::{DebugError, EventError, RuleId, StateError, Time};
+use top_host_api::{DebugError, EventError, FieldInfo, RuleId, StateError, Time};
 
-use crate::{IntegrityClaim, IntegrityGate, rewind::Ring, state::positional_error};
+use crate::{IntegrityClaim, IntegrityGate, hosted_rewind, rewind::Ring, state::positional_error};
+
+/// The picture of a rewind cut.
+type StoredPicture = hosted_rewind::StoredPicture<FieldInfo>;
 
 /// NES machine, retained output, and host timeline.
 pub struct NesSession {
@@ -92,7 +95,7 @@ pub struct NesSession {
     opening: Time,
     confirmed_tape_cut: Option<Time>,
     retained: NesOutput,
-    rewind: Option<Ring>,
+    rewind: Option<Ring<StoredPicture>>,
     prediction: Option<Box<state::Prediction>>,
     run_ahead: Option<NonZeroU8>,
     movie: Option<NesMovie>,
