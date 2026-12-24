@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0055 — FM Towns Marty family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/marty/plan.md) (decisions D1 to D18), [research note](../research/marty/README.md), the specifications in `crates/top-marty` and `crates/top-i386`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0053](0053-playstation-family.md), [ADR-0060](0060-dreamcast-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #3206
@@ -44,10 +44,9 @@ connects the processor's `Bus` to the board.
 
 ### 2. Time
 
-Append `DomainId::Marty` with the next free value, which the guardian gives at
-acceptance. It is 27 today: 24, 25 and 26 belong to ADR-0057, ADR-0059 and
-ADR-0058. The grid has one rate, **34,560,000,000 ticks per second**, for every
-model and display mode.
+Append `DomainId::Marty = 27`. The numbers 24, 25 and 26 belong to ADR-0057,
+ADR-0059 and ADR-0058. The grid has one rate, **34,560,000,000 ticks per second**,
+for every model and display mode.
 
 | Edge or interval | Rate | Ticks |
 | --- | ---: | ---: |
@@ -194,16 +193,28 @@ epoch, and it changes no layout.
 A step starts when its boundary is before the target. Nothing outside the
 processor carries a tick at or after the target, as in ADR-0060 §4. The way to get
 there is different, because `top-i386` keeps its form of one call for each
-instruction (plan decision D4):
+instruction (plan decision D4).
+
+There are two forms, and a family chooses by its processor:
+
+- **Parts with a saved continuation** (ADR-0060 §4) fit a processor that makes few
+  accesses in an instruction, or that holds too much state to copy for each step,
+  such as caches.
+- **Copy and record**, the form below, fits a processor whose instructions make
+  accesses in many different shapes, and whose state is small enough to copy.
+
+The 386 is of the second kind:
 
 1. At each boundary the machine keeps a copy of the processor, after the hand-over
    of §4 item 1, and the level of the maskable line. During the step it keeps a
    record of every call on the `Bus` trait: the kind, the clock and the answer.
 2. The first call whose position is at or after the target does not reach the
-   board, and no call after it does. They get answers that mean nothing. The
-   machine throws the result of the step away, code in the prefetch queue
-   included. The devices then run through the last tick before the target, which
-   means that an event at the target itself waits.
+   board, and no call after it does. They get fixed answers: data and vector zero,
+   and no wait. The discarded attempt is therefore the same on every host. The
+   machine throws its result away, code in the prefetch queue included, and
+   nothing of it stays in the processor, because the next run starts from the
+   copy. The devices then run through the last tick before the target, which means
+   that an event at the target itself waits.
 3. The step is then *open*. It is also open if all its calls reached the board but
    it ends behind the target. The state holds the copy, the level and the record.
    A step that ends at or before the target, with all its calls before it, is
@@ -229,6 +240,20 @@ instruction (plan decision D4):
 8. The host and the debugger see the registers of the start of an open step.
 9. A DMA transfer, a sprite pass, a drive command and a disc read can be open at
    the target. Their registers are part of the state.
+
+**The copy** is the whole `Cpu` value of `top-i386`, which is 592 bytes on a
+64-bit host today:
+
+| Part | Bytes |
+| --- | ---: |
+| Registers: general, flags, control, debug and test registers, and the segment and table registers with their descriptor caches | 200 |
+| Translation buffer, 32 entries | 264 |
+| Prefetch queue with the clock of each word | 116 |
+| Halt and hold state, pending traps, non-maskable edge, clocks of a repeated string | 12 |
+
+The translation buffer is the largest part, and only a page walk, a flush or a
+test register changes it. It is the first thing to take out of the copy if PERF1
+finds the copy too expensive.
 
 The rule holds for a target on any tick, so the machine does not round it. The
 stoppable driver of `top-core` needs that: it chooses its own cut and does not
@@ -297,8 +322,12 @@ Each of these is a later ticket of the plan, or no part of it:
   the timebase in `top-time`, because the family crate does not name it.
 - The interpreter needs no change to stop at any tick. The price is a copy of the
   processor and a record for each step, and one repeated call for each target that
-  leaves a step open. The copy can be left out when the target is farther away
-  than the longest step.
+  leaves a step open.
+- The first machine makes the copy at every step. Without it there is no way back
+  once a call falls at or after the target. PERF1 may leave it out only with a
+  proven bound in ticks for the step. That bound includes the longest wait that
+  the board can impose at that boundary, so a step is never without a copy while a
+  DMA transfer is armed. A test has to try to break the bound.
 - A state holds about 2.7 MiB of memory: 2 MiB main, 512 KiB video, 128 KiB
   sprite, 64 KiB wave and 32 KiB battery-backed, and the buffers of the drives.
 - A savestate identity is new, and no existing family's identity changes.
