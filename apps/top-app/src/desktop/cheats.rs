@@ -54,6 +54,7 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::Gamecom
         | Family::Coleco
         | Family::Intellivision
+        | Family::Psx
         | Family::VirtualBoy
         | Family::Channelf
         // No program and no memory to change.

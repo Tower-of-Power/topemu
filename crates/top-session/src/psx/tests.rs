@@ -442,3 +442,52 @@ fn input_acts_at_the_cut_only() {
     session.push_event(at(cut)).unwrap();
     assert!(MediaControl::ejected(&session));
 }
+
+#[test]
+fn a_card_goes_to_its_file_until_a_state_brings_another() {
+    let blank = vec![0; CARD_LEN];
+    let card = |fill| -> Box<[u8; CARD_LEN]> {
+        vec![fill; CARD_LEN].into_boxed_slice().try_into().unwrap()
+    };
+    let program = stripes(COLUMNS, NTSC_LINES, 1);
+    let cards = [blank.first_chunk(), None];
+    let mut session =
+        PsxSession::boot(NTSC, program, DiscSet::default(), cards, NonZeroU64::MIN).unwrap();
+    let first = card_id(0);
+    run(&mut session);
+    assert_eq!(session.saves().waiting().count(), 0, "nothing was written");
+    let old = session.save_bytes(StateContext::File).unwrap();
+
+    session.system.psx_set_card(0, Some(&card(1))).unwrap();
+    assert_eq!(session.saves().waiting().count(), 0, "not at a field's end");
+    run(&mut session);
+    let offer = session.saves().offer(first).unwrap();
+    assert!(offer.image.iter().all(|&byte| byte == 1));
+    session
+        .saves()
+        .acknowledge(first, offer.write, crate::WriteAck::Complete);
+
+    // A state of the same contents changes nothing; an older one does.
+    let same = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &same).unwrap();
+    assert_eq!(session.saves().detached(first), None);
+    session
+        .load_bytes(StateContext::SameInstance, &old)
+        .unwrap();
+    assert_eq!(session.saves().detached(first), None);
+    session.load_bytes(StateContext::File, &old).unwrap();
+    assert_eq!(session.saves().detached(first), Some(DetachReason::Loaded));
+    run(&mut session);
+    assert_eq!(session.saves().offer(first), None);
+
+    // The card of a state in a slot that was empty has no file.
+    session.system.psx_set_card(1, Some(&card(2))).unwrap();
+    let both = session.save_bytes(StateContext::File).unwrap();
+    let mut other = self::session(1);
+    other.load_bytes(StateContext::File, &both).unwrap();
+    run(&mut other);
+    for slot in 0..2 {
+        let why = other.saves().detached(card_id(slot));
+        assert_eq!(why, Some(DetachReason::Loaded));
+    }
+}

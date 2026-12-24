@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_state::file::FillProfile;
 
@@ -481,4 +481,33 @@ fn memories_start_with_the_fill_of_power_on() {
     ] {
         assert_eq!(read(&memory, address), expected, "{address:06x}");
     }
+}
+
+#[test]
+fn the_battery_puts_back_what_it_kept() {
+    let mut memory = memory();
+    let before = memory.battery_backed().map(|block| block.bytes().to_vec());
+    let mut settings = Box::new([0x5a; SETTINGS_RAM_SIZE as usize]);
+    settings[0x7ff] = 0x12;
+    memory.put_back(&Battery {
+        settings: Some(settings),
+        backup: None,
+    });
+    assert_eq!(read(&memory, 0xf4_07ff), 0x12);
+    assert_eq!(memory.setting(0x7ff), 0x12);
+    assert_eq!(read(&memory, 0xf4_1fff), 0x5a);
+    // Nothing was kept of the other one.
+    assert_eq!(memory.battery_backed()[1].bytes(), before[1]);
+
+    let mut backup = vec![0xa5; BACKUP_RAM_SIZE as usize];
+    backup[0x5fff] = 0x34;
+    // The protection stops the processor, not the battery.
+    memory.latches.switches.backup_protect = 0x0e;
+    memory.put_back(&Battery {
+        settings: None,
+        backup: Some(backup.try_into().unwrap()),
+    });
+    assert_eq!(read(&memory, 0xf4_2000), 0xa5);
+    assert_eq!(read(&memory, 0xf4_7fff), 0x34);
+    assert_eq!(memory.setting(0x7ff), 0x12);
 }

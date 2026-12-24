@@ -105,7 +105,7 @@ fn systems() -> impl Iterator<Item = System> {
     System::ROWS.iter().copied()
 }
 
-/// Every family: those the player can choose for a file, and the four that
+/// Every family: those the player can choose for a file, and the five that
 /// the picker does not offer by name.
 fn families() -> Vec<Family> {
     let mut families = vec![
@@ -113,6 +113,7 @@ fn families() -> Vec<Family> {
         Family::NeoGeoCd,
         Family::Atari8Bit,
         Family::Odyssey,
+        Family::Psx,
     ];
     for (key, _) in CARTRIDGE_SYSTEMS {
         if let FamilyChoice::Explicit(family) = family_choice(Some(key))

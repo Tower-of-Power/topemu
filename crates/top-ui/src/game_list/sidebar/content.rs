@@ -1165,6 +1165,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Jaguar => ("JAG", "sys:jag"),
         System::JaguarCd => ("JAGCD", "sys:jagcd"),
         System::PcFx => ("PCFX", "sys:pcfx"),
+        System::Psx => ("PS1", ""),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),

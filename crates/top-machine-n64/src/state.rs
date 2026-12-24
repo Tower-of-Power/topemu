@@ -74,6 +74,7 @@ pub(crate) fn fill(board: &mut Board) {
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     standard: Standard,
+    pub(crate) lockout: Cic,
     model: [u8; MODEL_BYTES],
     /// The cartridge, and the boot ROM. The length of the second is zero after
     /// a direct boot.
@@ -150,6 +151,7 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             standard,
+            lockout,
             model,
             media,
             tables,

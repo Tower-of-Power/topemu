@@ -122,12 +122,13 @@ fn family(key: &str) -> Family {
         // The player cannot choose these three for a file.
         ("32x", _) => Family::S32x,
         ("ngcd", _) => Family::NeoGeoCd,
+        ("psx", _) => Family::Psx,
         (_, FamilyChoice::Explicit(family)) if family.key() == key => family,
         _ => panic!("no family has the key {key}"),
     }
 }
 
-/// Every family: those the player can choose for a file, and the four that
+/// Every family: those the player can choose for a file, and the five that
 /// the picker does not offer by name.
 fn families() -> Vec<Family> {
     let mut families = vec![
@@ -135,6 +136,7 @@ fn families() -> Vec<Family> {
         Family::NeoGeoCd,
         Family::Atari8Bit,
         Family::Odyssey,
+        Family::Psx,
     ];
     for (key, _) in CARTRIDGE_SYSTEMS {
         if let FamilyChoice::Explicit(family) = family_choice(Some(key))

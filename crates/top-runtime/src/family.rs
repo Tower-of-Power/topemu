@@ -29,7 +29,10 @@ mod channelf;
 mod coleco;
 mod intv;
 mod odyssey;
+mod psx;
 mod vb;
+
+pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
@@ -37,6 +40,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Coleco, &coleco::ColecoVision),
     (Family::Intellivision, &intv::Intellivision),
     (Family::Odyssey, &odyssey::Odyssey),
+    (Family::Psx, &psx::PlayStation),
     (Family::VirtualBoy, &vb::VirtualBoy),
 ];
 

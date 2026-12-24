@@ -5147,6 +5147,7 @@ version = "0.1.0"
 dependencies = [
  "top-core",
  "top-machine-a8",
+ "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
  "top-machine-gamecom",
