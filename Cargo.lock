@@ -4464,6 +4464,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-vr4300"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
