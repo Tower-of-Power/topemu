@@ -586,6 +586,7 @@ mod domain_tests {
         .enumerate()
         .chain([
             (20, DomainId::Psx),
+            (21, DomainId::Cdi),
             (22, DomainId::Saturn),
             (23, DomainId::Dc),
             (24, DomainId::Cd32),
@@ -602,7 +603,7 @@ mod domain_tests {
         }
         assert_eq!(domain_tag(DomainId::Gamecom), 19);
         assert_eq!(domain_from_u8(19), Some(DomainId::Gamecom));
-        for tag in core::iter::once(21).chain([25, 26]).chain(28..=255) {
+        for tag in [25, 26].into_iter().chain(28..=255) {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

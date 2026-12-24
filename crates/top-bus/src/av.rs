@@ -506,9 +506,13 @@ pub enum SourceId {
     VbVip = 27,
     /// Intellivision STIC, 4-bit colour numbers with their border (ADR-0050).
     Stic = 28,
+    // 29 is the Odyssey's summer.
+    /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
+    /// (ADR-0054).
+    CdiMcd212 = 30,
 }
 
-const _: () = assert!(SourceId::Stic as u8 <= 0x7f);
+const _: () = assert!(SourceId::CdiMcd212 as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -525,7 +529,7 @@ impl SourceId {
     #[must_use]
     pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom | Self::PsxGpu => PixelLayout::Rgb888,
+            Self::TdoClio | Self::JagTom | Self::PsxGpu | Self::CdiMcd212 => PixelLayout::Rgb888,
             Self::VbVip => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -1470,7 +1474,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 29] = [
+        const SOURCES: [SourceId; 30] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1500,6 +1504,7 @@ mod tests {
             SourceId::I8244,
             SourceId::VbVip,
             SourceId::Stic,
+            SourceId::CdiMcd212,
         ];
         const {
             let mut i = 0;
@@ -1512,13 +1517,13 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28
+                23, 24, 25, 26, 27, 28, 30
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags and of the `PlayStation`, written out by hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation` and of the CD-i, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1540,6 +1545,8 @@ mod tests {
             (SourceId::TdoClio, 0x8e00_0000),
             (SourceId::PsxGpu, 0x1912_3456),
             (SourceId::PsxGpu, 0x9900_0000),
+            (SourceId::CdiMcd212, 0x1e12_3456),
+            (SourceId::CdiMcd212, 0x9e00_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();
