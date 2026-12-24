@@ -436,8 +436,8 @@ fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
     })
 }
 
-/// The cold clock of one board, and the host time of the start if its record
-/// is stored: a board without a clock and a fixed clock keep nothing.
+/// The cold clock of one board, and the host time of the start if the session
+/// is to store a record: a board without a clock and a fixed clock keep nothing.
 fn seed_clock(
     choice: ClockChoice,
     has_clock: bool,
@@ -474,6 +474,7 @@ fn seed_clock(
         .iter()
         .map(|&(_, stamp)| (CLOCK_ROLE, Some(stamp)))
         .collect();
+    // The player is told of a notice with step 10 of ADR-0069.
     let (start, _) =
         resolve(choice, &rows).map_err(|twice| invalid(format!("Two clocks: {}.", twice.0)))?;
     Ok((cold_clock(&start, kept.map(|(clock, _)| clock)), Some(utc)))
@@ -551,7 +552,9 @@ pub struct GbaLaunchParams {
 struct ClockRecord {
     /// Counts the writes.
     id: u64,
-    /// The chip takes no date from the guest, so the base stays at the start.
+    /// It stays at the start: the chip takes no date from the guest, and a
+    /// session that loaded a state or rewound writes no record any more
+    /// ([`GbaSession::confirmed_save`]).
     base: ClockBase,
 }
 
@@ -1312,5 +1315,10 @@ mod tests {
         let (_, record) = desktop.gba_rtc_write(true).unwrap();
         assert_eq!(record.len(), 16);
         assert!(GbaDesktop::open(host, image(b"SRAM_V113"), None, Some(&record[..8])).is_err());
+        // A loaded state brings its own clock, which must not reach the record.
+        let session = desktop.session_mut();
+        let state = session.save_bytes(StateContext::File).unwrap();
+        session.load_bytes(StateContext::File, &state).unwrap();
+        assert_eq!(desktop.gba_rtc_write(true), None);
     }
 }
