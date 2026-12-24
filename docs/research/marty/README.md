@@ -430,7 +430,7 @@ every timing table.
 | Suite | Content | Licence | Revision |
 |---|---|---|---|
 | \[FMT] `drhelius/fmtowns-tests` | Five boot discs; disc 5 is pass/fail against values that its author measured on a Marty 2: bus, timers, vector protect, flags, exceptions, sync, CRTC, sprites, sound, CD, floppy, ports | MIT | `248c37a0385aa92ca4736249ea8e3d1bfe500ee0` |
-| \[T-SST] `SingleStepTests/80386` | One-instruction vectors from a 386EX, about 580 MB | not stated: read locally, never redistribute | `96d4dca7dca4111928391204e0bec7b15ebae757` |
+| \[T-SST] `SingleStepTests/80386` | One-instruction vectors from a 386EX, about 580 MB | software MIT, data files public domain unless noted: read locally, never committed | `96d4dca7dca4111928391204e0bec7b15ebae757` |
 | \[T-386] `barotto/test386.asm` | Self-checking image in place of the system ROM: protected mode, paging, virtual 8086, tasks | GPL-3.0: run as a program, never copy | `cfd052d1e64d5375dea5a681c1eadeed64ceda2c` |
 
 The test discs still need the console's firmware to boot. The two processor

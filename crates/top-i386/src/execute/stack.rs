@@ -4,16 +4,20 @@
 //!
 //! 1. PUSH uses the original stack pointer for both a register source and a
 //!    memory effective address. The byte immediate is sign-extended. A
-//!    segment selector fills a 32-bit slot with zero padding (inferred)
-//!    \[1, `PUSH`].
-//! 2. POP reads the full slot. A segment load uses its low word. An ESP-based
+//!    segment selector moves the pointer by a full slot but writes only its
+//!    low word \[2] \[1, `PUSH`].
+//! 2. POP reads the full slot, but into a segment register only the low word,
+//!    which alone has to be inside the limit \[2]. An ESP-based
 //!    memory destination uses the incremented pointer (inferred from the
 //!    instruction ordering contract). POP into SP or ESP installs the popped
 //!    value in the operand-width portion of the register \[1, `POP`].
-//! 3. PUSHA saves the original SP or ESP in the fifth slot. POPA reads
-//!    that slot and drops the value. If a later push faults, earlier writes
-//!    stay (inferred). Stack limit failures use #SS, including real-mode PUSHA
-//!    at odd SP 7–15, where the manual names #GP (inferred) \[1, `PUSHA`, `POPA`].
+//! 3. PUSHA saves the original SP or ESP in the fifth slot. It writes the
+//!    slots from the final stack pointer up, EDI first, wrapping with SP, and
+//!    a fault leaves those before it written \[2]. POPA drops the value of the fifth slot, except
+//!    that POPAD on a 16-bit stack loads the upper half of ESP from it \[2].
+//!    A fault leaves the registers before it loaded \[2]. Stack limit
+//!    failures use #SS, including real-mode PUSHA at odd SP 7–15, where the
+//!    manual names #GP \[2] \[1, `PUSHA`, `POPA`].
 //! 4. PUSHFD clears VM and RF in the image (inferred). POPF preserves those
 //!    bits and observes privilege restrictions on IF and IOPL. In virtual
 //!    8086 mode both instructions require IOPL 3 \[1, `PUSHF`, `POPF`, 15.4].
@@ -26,6 +30,9 @@
 //!    width \[1, `ENTER`, `LEAVE`].
 //!
 //! Segment loads use the spine's real-mode path.
+//!
+//! \[1] Intel, *80386 Programmer's Reference Manual* (1986), chapter 17.
+//! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
 use top_x86::Width;
 
@@ -85,21 +92,27 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn push_from(&mut self, source: Target) -> Checked<()> {
         let width = self.operand();
-        let (slot, after) = self.push_slot(self.stack_pointer(), width)?;
         let value = self.load(source, width);
+        let (slot, after) = self.push_slot(self.stack_pointer(), width)?;
         self.store(slot, value, width);
         self.set_stack_pointer(after);
         Ok(())
     }
 
     fn push_selector(&mut self, seg: Seg) -> Checked<()> {
-        self.push_value(u32::from(self.registers.seg[seg as usize].selector))
+        let after = self.stack_pointer().wrapping_sub(self.operand().bytes()) & self.stack_mask();
+        let slot = self.locate(Seg::Ss, after, Width::Word, Intent::Write)?;
+        let selector = self.registers.seg[seg as usize].selector;
+        self.store(slot, u32::from(selector), Width::Word);
+        self.set_stack_pointer(after);
+        Ok(())
     }
 
     fn pop_selector(&mut self, seg: Seg) -> Checked<()> {
-        let width = self.operand();
-        let (slot, after) = self.pop_slot(self.stack_pointer(), width)?;
-        let selector = self.load(slot, width) as u16;
+        let pointer = self.stack_pointer();
+        let slot = self.locate(Seg::Ss, pointer, Width::Word, Intent::Read)?;
+        let after = pointer.wrapping_add(self.operand().bytes()) & self.stack_mask();
+        let selector = self.load(slot, Width::Word) as u16;
         let segment = self.segment(seg, selector)?;
         self.set_stack_pointer(after);
         self.registers.seg[seg as usize] = segment;
@@ -112,6 +125,7 @@ impl<B: Bus> Execution<'_, '_, B> {
     fn pop_into(&mut self, explicit: Option<u8>) -> Checked<()> {
         let width = self.operand();
         let (slot, after) = self.pop_slot(self.stack_pointer(), width)?;
+        let value = self.load(slot, width);
         let destination = match (explicit, self.instruction.modrm.map(|m| m.place)) {
             (Some(field), _) => Target::Register(field),
             (None, Some(Place::Register(field))) => Target::Register(field),
@@ -122,7 +136,6 @@ impl<B: Bus> Execution<'_, '_, B> {
             }
             (None, None) => return Err(Exit::Missing),
         };
-        let value = self.load(slot, width);
         match destination {
             Target::Memory(_) => {
                 self.store(destination, value, width);
@@ -141,30 +154,34 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn push_all(&mut self) -> Checked<()> {
-        let width = self.operand();
-        let mut pointer = self.stack_pointer();
-        for field in 0..8 {
-            let (slot, after) = self.push_slot(pointer, width)?;
+        let (width, mask) = (self.operand(), self.stack_mask());
+        let after = self.stack_pointer().wrapping_sub(8 * width.bytes()) & mask;
+        let mut pointer = after;
+        for field in (0..8).rev() {
+            let slot = self.locate(Seg::Ss, pointer, width, Intent::Write)?;
             self.store(slot, self.registers.general(field, width), width);
-            pointer = after;
+            pointer = pointer.wrapping_add(width.bytes()) & mask;
         }
-        self.set_stack_pointer(pointer);
+        self.set_stack_pointer(after);
         Ok(())
     }
 
     fn pop_all(&mut self) -> Checked<()> {
         let width = self.operand();
         let mut pointer = self.stack_pointer();
-        let mut values = self.registers.gpr;
-        for (index, value) in values.iter_mut().enumerate().rev() {
+        let mut dropped = 0;
+        for field in (0..8).rev() {
             let (slot, after) = self.pop_slot(pointer, width)?;
             let popped = self.load(slot, width);
-            if index != gpr::ESP {
-                *value = (*value & !width.mask()) | popped;
+            if usize::from(field) == gpr::ESP {
+                dropped = popped;
+            } else {
+                self.registers.set_general(field, width, popped);
             }
             pointer = after;
         }
-        self.registers.gpr = values;
+        // The new pointer replaces the part that the stack width covers.
+        self.registers.set_general(gpr::ESP as u8, width, dropped);
         self.set_stack_pointer(pointer);
         Ok(())
     }
@@ -201,8 +218,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         for _ in 1..level {
             source = source.wrapping_sub(width.bytes()) & mask;
             let old = self.locate(Seg::Ss, source, width, Intent::Read)?;
-            let (slot, after) = self.push_slot(pointer, width)?;
             let value = self.load(old, width);
+            let (slot, after) = self.push_slot(pointer, width)?;
             self.store(slot, value, width);
             pointer = after;
         }

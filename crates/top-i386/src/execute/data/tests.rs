@@ -273,7 +273,8 @@ fn a_lock_prefix_holds_the_bus_until_the_instruction_ends() {
     b.poke(DATA, OFFSET, 4, Width::Word);
     b.done();
     assert_eq!(b.peek(DATA, OFFSET, Width::Word), 7);
-    assert_eq!(b.ram.holds, 2);
+    assert_eq!((b.ram.holds, b.ram.kept), (2, false));
+    assert_eq!((b.ram.accesses, b.ram.kept_accesses), (2, 2));
 
     let mut b = Bench::new(&[0xf0, 0x01, 0x06, 0xff, 0xff]);
     b.faults(Exception::GeneralProtection);
@@ -343,12 +344,13 @@ fn general_moves() {
 }
 
 #[test]
-fn segment_moves_always_transfer_words() {
+fn segment_moves_transfer_words_and_zero_extend_into_a_register() {
     for operand in [Width::Word, Width::Dword] {
         let mut b = machine(operand, &[0x8c, 0xd8]);
         b.r.gpr[gpr::EAX] = 0x9876_1234;
         b.done();
-        assert_eq!(b.r.gpr[gpr::EAX], 0x9876_0800);
+        let high = 0x9876_0000 & !operand.mask();
+        assert_eq!(b.r.gpr[gpr::EAX], high | 0x0800);
         b.code(&[0x8e, 0xc0]);
         b.done();
         assert_eq!(b.r.seg[Seg::Es as usize].selector, DATA);
@@ -630,17 +632,27 @@ fn faults_before_memory_access_and_register_commit() {
 }
 
 #[test]
-fn far_load_checks_the_last_byte_of_the_selector_first() {
+fn far_load_reads_the_offset_before_it_checks_the_selector() {
     for (opcode, _) in FAR_LOADS {
-        for (width, start) in [(Width::Word, 0xfffd), (Width::Dword, 0xfffb)] {
+        for (width, start, cycles) in [(Width::Word, 0xfffd, 2), (Width::Dword, 0xfffb, 3)] {
             let mut bytes = [0; 5];
             bytes[..opcode.len()].copy_from_slice(opcode);
             bytes[opcode.len()..][..2].copy_from_slice(&u16::to_le_bytes(start));
             let mut b = machine(width, &bytes);
             b.faults(Exception::GeneralProtection);
-            assert_eq!(b.ram.accesses, 0);
+            assert_eq!(b.ram.accesses, cycles);
         }
     }
+}
+
+#[test]
+fn far_load_wraps_a_16_bit_address_between_its_parts() {
+    let mut b = Bench::new(&[0xc4, 0x06, 0xfe, 0xff]); // LES AX, [FFFEh]
+    b.poke(DATA, 0xfffe, 0x1234, Width::Word);
+    b.poke(DATA, 0, 0x0456, Width::Word);
+    b.done();
+    assert_eq!(b.r.gpr[gpr::EAX] & 0xffff, 0x1234);
+    assert_eq!(b.r.seg[Seg::Es as usize].selector, 0x0456);
 }
 
 fn fault_without_access(code: &[u8], exception: Exception) {

@@ -162,10 +162,10 @@ fn acknowledge_is_locked_with_four_clocks_between_the_cycles() {
         fn write(&mut self, _: u32, _: u16, _: bool, _: Purpose, _: u32) -> u32 {
             unreachable!()
         }
-        fn port_in(&mut self, _: u16, _: bool, _: u32) -> Reply {
+        fn port_in(&mut self, _: u32, _: bool, _: u32) -> Reply {
             unreachable!()
         }
-        fn port_out(&mut self, _: u16, _: u16, _: bool, _: u32) -> u32 {
+        fn port_out(&mut self, _: u32, _: u16, _: bool, _: u32) -> u32 {
             unreachable!()
         }
         fn hold_allowed(&mut self, allowed: bool, clock: u32) {
@@ -583,4 +583,15 @@ fn state_round_trip() {
     let mut loaded = Cpu::reset();
     loaded.get_file(&mut file.0.as_slice()).unwrap();
     assert_eq!(loaded, cpu);
+}
+
+#[test]
+fn a_missing_delivery_takes_back_the_registers_of_pop_all() {
+    let mut m = Machine::new(&[0x61]);
+    m.cpu.registers.cr0 |= CR0_PE;
+    m.cpu.registers.gpr[gpr::ESP] = 0xfff1;
+    m.cpu.registers.gpr[gpr::EDI] = 0x7777;
+    let before = m.cpu;
+    assert_eq!(m.step(), Event::Missing);
+    assert_eq!(m.cpu, before);
 }

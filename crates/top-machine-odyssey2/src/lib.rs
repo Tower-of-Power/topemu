@@ -31,11 +31,19 @@
 //! 5. **Power-on.** Both RAMs and the video chip start at zero, so that a
 //!    run is reproducible.
 //!
+//! 6. **Kernel and state.** [`Odyssey2`] runs the machine on the kernel. The
+//!    processor runs whole machine cycles, so a cut is the first cycle start
+//!    at or after the tick the host asks for. Both cycles of an instruction
+//!    can be cut apart. The unit paths are those of ADR-0048 section 3 and
+//!    the layouts are registered in `schemas/odyssey2.lock` and
+//!    `schemas/shared.lock`. The port levels on the board, the position of
+//!    the video chip in time and the last output levels follow from the
+//!    chips and are not saved.
+//!
 //! ## Not here yet
 //!
-//! The kernel composition: state adapters and `schemas/odyssey2.lock`,
-//! frame and audio sinks, input events and launch. This crate's run loop is
-//! the reference they are checked against.
+//! Picture and sound on the kernel (a kernel run drops both), timestamped
+//! input, debugger events and stops, and the launch from the front end.
 //!
 //! ## Known unknowns
 //!
@@ -53,11 +61,17 @@
 extern crate alloc;
 
 mod machine;
+mod run;
+mod state;
 
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 
 pub use machine::{Cartridge, Firmware, LaunchError, Machine, Sink};
+pub use run::{Odyssey2, Odyssey2Ext};
+pub use state::{Parameters, Scalars};
 pub use top_i8244::CharacterRom;
 pub use top_odyssey2::{
     MACHINE_TAG,
@@ -65,3 +79,6 @@ pub use top_odyssey2::{
     controls::{Key, stick},
     profile::Model,
 };
+
+/// First behaviour profile of the board (ADR-0048 section 3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

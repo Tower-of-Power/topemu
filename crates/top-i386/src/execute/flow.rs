@@ -8,18 +8,25 @@
 //!    commits only after any taken target passes its check. JCXZ/JECXZ tests
 //!    the count without changing it \[1, `LOOP`, `Jcc`, 9.8].
 //! 3. CALL records the following offset. A far call also pushes CS in the
-//!    higher slot, zero-padded for a doubleword (inferred). Near indirect
+//!    higher slot, zero-padded for a doubleword \[2]. Near indirect
 //!    CALL reads its source before checking the stack. A far call resolves
 //!    CS first and checks both slots before either write \[1, `CALL`].
-//! 4. Far RET reads the offset and then the selector. The selector comes
+//! 4. Far RET reads the offset before it checks the slot of the selector
+//!    \[2]. The selector comes
 //!    from the low word of a full operand-width slot. The optional operand
 //!    advances the stack pointer by a byte count in either size, following
 //!    the operation listing where the description differs \[1, `RET`].
 //! 5. Real-mode far transfers replace the CS selector and base and keep its
 //!    cached limit. A far transfer from reset discards the reset-only base
 //!    \[1, `JMP`, `CALL`, `RET`, 14.5].
+//! 6. A far pointer in memory is read as two operands: the offset is read
+//!    before the selector is checked, and a 16-bit address wraps between
+//!    them \[2].
 //!
 //! Far transfers use the spine's real-mode segment-load path.
+//!
+//! \[1] Intel, *80386 Programmer's Reference Manual* (1986).
+//! \[2] `single-source (SingleStepTests)`: every vector of a 386EX agrees.
 
 use top_x86::{Width, ZF};
 
@@ -135,15 +142,11 @@ impl<B: Bus> Execution<'_, '_, B> {
 
     fn return_from_call(&mut self, far: bool) -> Checked<()> {
         let width = self.operand();
-        let (offset_slot, mut pointer) = self.pop_slot(self.stack_pointer(), width)?;
-        let mut cs_slot = None;
-        if far {
+        let (slot, mut pointer) = self.pop_slot(self.stack_pointer(), width)?;
+        let offset = self.load(slot, width);
+        let segment = if far {
             let (slot, after) = self.pop_slot(pointer, width)?;
-            cs_slot = Some(slot);
             pointer = after;
-        }
-        let offset = self.load(offset_slot, width);
-        let segment = if let Some(slot) = cs_slot {
             let selector = self.load(slot, width) as u16;
             Some(self.segment(Seg::Cs, selector)?)
         } else {

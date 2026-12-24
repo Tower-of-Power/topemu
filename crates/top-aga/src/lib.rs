@@ -82,6 +82,7 @@
 //! - `U-4902`: Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
 //! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
+//! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
 //!
 //! # References
 //!
@@ -103,6 +104,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod beam;
+pub mod blit;
 pub mod blitter;
 pub mod copper;
 pub mod lisa;

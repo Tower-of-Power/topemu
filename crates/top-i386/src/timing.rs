@@ -162,7 +162,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-4721 covers the sequence of transfers at odd addresses. U-4725,
+//! - U-4721 covers the sequence of split transfers. U-4725,
 //!   U-4726 and U-4727 cover the gaps below.
 //! - Exact queue refill boundaries and clock counts for blank or malformed
 //!   entries are unknown. This includes real RET, many far task switches,

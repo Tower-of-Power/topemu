@@ -17,6 +17,8 @@ use top_odyssey2::{
 };
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
 
+use crate::state::Parameters;
+
 /// States per machine cycle.
 const STATES: u32 = 5;
 /// Bright bit of a colour index.
@@ -63,6 +65,10 @@ impl Cartridge {
         self.board
     }
 
+    pub(crate) fn dump(&self) -> &[u8] {
+        &self.dump
+    }
+
     fn byte(&self, offset: Option<usize>) -> Option<u8> {
         self.dump.get(offset?).copied()
     }
@@ -93,24 +99,24 @@ pub trait Sink {
 }
 
 /// Everything around the processor.
-struct Console {
+pub(crate) struct Console {
     clock: Clock,
     firmware: Box<Firmware>,
     cartridge: Option<Cartridge>,
-    video: I8244,
-    ram: ExternalRam,
-    keyboard: Keyboard,
-    joysticks: Joysticks,
+    pub(crate) video: I8244,
+    pub(crate) ram: ExternalRam,
+    pub(crate) keyboard: Keyboard,
+    pub(crate) joysticks: Joysticks,
     /// The cartridge board's bank latch.
-    bank_latch: u8,
-    port1: u8,
-    port2: u8,
+    pub(crate) bank_latch: u8,
+    pub(crate) port1: u8,
+    pub(crate) port2: u8,
     /// Tick at which the current machine cycle began.
-    cycle: u64,
+    pub(crate) cycle: u64,
     /// Tick of the next half dot.
-    next_half_dot: u64,
-    vblank: bool,
-    sound: u8,
+    pub(crate) next_half_dot: u64,
+    pub(crate) vblank: bool,
+    pub(crate) sound: u8,
 }
 
 impl Console {
@@ -253,9 +259,26 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
 
 /// An Odyssey², Videopac G7000, C52 or Brazilian Odyssey.
 pub struct Machine {
-    model: Model,
-    cpu: Mcs48,
-    console: Console,
+    pub(crate) params: Parameters,
+    pub(crate) cpu: Mcs48,
+    pub(crate) console: Console,
+}
+
+/// The clock grid of a model.
+pub(crate) const fn timebase(model: Model) -> Odyssey2Timebase {
+    Odyssey2Timebase::new(match model {
+        Model::Odyssey2 | Model::OdysseyBrazil => Odyssey2TimingProfile::Ntsc,
+        Model::VideopacG7000 => Odyssey2TimingProfile::Pal,
+        Model::PhilipsC52 => Odyssey2TimingProfile::C52,
+    })
+}
+
+/// The video chip of a model.
+pub(crate) const fn video_model(model: Model) -> top_i8244::Model {
+    match model.video_standard() {
+        VideoStandard::Ntsc | VideoStandard::PalM => top_i8244::Model::I8244,
+        VideoStandard::Pal => top_i8244::Model::I8245,
+    }
 }
 
 impl Machine {
@@ -267,13 +290,10 @@ impl Machine {
         characters: CharacterRom,
         cartridge: Option<Cartridge>,
     ) -> Self {
-        let chip = match model.video_standard() {
-            VideoStandard::Ntsc | VideoStandard::PalM => top_i8244::Model::I8244,
-            VideoStandard::Pal => top_i8244::Model::I8245,
-        };
-        let video = I8244::new(chip, characters);
+        let params = Parameters::new(model, &firmware, &characters, cartridge.as_ref());
+        let video = I8244::new(video_model(model), characters);
         Self {
-            model,
+            params,
             cpu: Mcs48::new(top_mcs48::Model::I8048),
             console: Console {
                 clock: model.clock(),
@@ -297,17 +317,13 @@ impl Machine {
     /// The model.
     #[must_use]
     pub const fn model(&self) -> Model {
-        self.model
+        self.params.model
     }
 
     /// The clock grid of the model.
     #[must_use]
     pub const fn timebase(&self) -> Odyssey2Timebase {
-        Odyssey2Timebase::new(match self.model {
-            Model::Odyssey2 | Model::OdysseyBrazil => Odyssey2TimingProfile::Ntsc,
-            Model::VideopacG7000 => Odyssey2TimingProfile::Pal,
-            Model::PhilipsC52 => Odyssey2TimingProfile::C52,
-        })
+        timebase(self.params.model)
     }
 
     /// The processor.

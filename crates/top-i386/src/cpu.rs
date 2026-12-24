@@ -29,8 +29,8 @@
 //!    Here only `IF` holds them, as in \[1, 9.2.2].
 //! 6. **Entry in real mode** \[1, 14.3 and `INT`]: push `FLAGS`, `CS` and `IP`
 //!    as words, clear `IF` and `TF`, and load `CS:IP` from the entry at
-//!    `IDTR.base + 4 * vector`. The pushes come first, and one doubleword read
-//!    gets the entry (`inferred`). The operand size has no effect.
+//!    `IDTR.base + 4 * vector`. One doubleword read gets the entry before the
+//!    pushes (`single-source (SingleStepTests)`). The operand size has no effect.
 //! 7. **Entry outside the table** \[1, 14.3]\[2, table 3.1]: exception 8
 //!    instead, which returns to the start of the instruction, for a software
 //!    interrupt too.
@@ -179,7 +179,12 @@ impl Cpu {
         match step {
             Step::Done => {}
             Step::Fault(fault) => {
-                return self.deliver(port, fault.exception.vector(), before.eip);
+                let event = self.deliver(port, fault.exception.vector(), before.eip);
+                if event == Event::Missing {
+                    // `POPA` changes registers before it faults.
+                    self.registers = before;
+                }
+                return event;
             }
             Step::Interrupt { vector, next } => {
                 let event = self.deliver(port, vector, next);
@@ -264,12 +269,12 @@ impl Cpu {
             *slot = address;
             pointer = after;
         }
+        let entry = r.idtr.base.wrapping_add(4 * u32::from(vector));
+        let target = port.read(entry, Width::Dword, Purpose::System);
         let selector = r.seg[Seg::Cs as usize].selector;
         for (slot, value) in slots.into_iter().zip([r.eflags, selector.into(), next]) {
             port.write(slot, value, Width::Word, Purpose::Data);
         }
-        let entry = r.idtr.base.wrapping_add(4 * u32::from(vector));
-        let target = port.read(entry, Width::Dword, Purpose::System);
         r.set_stack_pointer(pointer);
         r.eflags &= !(IF | TF);
         r.load_real(Seg::Cs, (target >> 16) as u16);

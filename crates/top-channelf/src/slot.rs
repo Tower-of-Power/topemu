@@ -20,15 +20,16 @@ pub const LAST_PAGE: u8 = 63;
 const UNKNOWN_PORT_GROUP: u8 = 0x3f;
 /// Fill for the unused tail of the last chip of a raw image.
 const ROM_FILL: u8 = 0xff;
-/// Pins of a standard cartridge chip: nothing on its ports, no external
-/// interrupt, and the priority input asserted so that a chip whose timer
-/// requests service can answer the acknowledge. The order of the chain on a
+/// Pins of a cartridge chip: `port` from the board and no external
+/// interrupt. The interrupt chain runs in address order here; the order on a
 /// real cartridge is a board detail an image does not carry.
-const CHIP_PINS: PsuPins = PsuPins {
-    port: [0; 2],
-    ext_int: false,
-    priority_in: true,
-};
+const fn chip_pins(port: [u8; 2], priority_in: bool) -> PsuPins {
+    PsuPins {
+        port,
+        ext_int: false,
+        priority_in,
+    }
+}
 
 /// What is plugged into the slot.
 pub trait Cartridge {
@@ -74,6 +75,12 @@ impl PsuSet {
     /// that an image does not carry; they get an unused port group.
     #[must_use]
     pub fn from_image(image: &[u8]) -> Self {
+        Self::with_ports(image, UNKNOWN_PORT_GROUP)
+    }
+
+    /// The same board with a known port group on its first chip.
+    #[must_use]
+    pub fn with_ports(image: &[u8], port_group: u8) -> Self {
         let chips = image
             .chunks(ROM_LEN)
             .zip(FIRST_PAGE..=LAST_PAGE)
@@ -83,7 +90,11 @@ impl PsuSet {
                 Chip {
                     psu: Psu3851::new(PsuMask {
                         page,
-                        port_group: UNKNOWN_PORT_GROUP,
+                        port_group: if page == FIRST_PAGE {
+                            port_group
+                        } else {
+                            UNKNOWN_PORT_GROUP
+                        },
                         vector: 0,
                     }),
                     rom,
@@ -116,24 +127,41 @@ impl PsuSet {
     }
 }
 
-impl Cartridge for PsuSet {
-    fn drive(&self, romc: Romc) -> Option<u8> {
+impl PsuSet {
+    /// [`Cartridge::drive`] with the levels the board puts on the first
+    /// chip's two ports.
+    pub(crate) fn drive_with(&self, romc: Romc, mut port: [u8; 2]) -> Option<u8> {
         // Chips on distinct pages never answer together; if copies of an
         // address register ever disagree, the bytes combine as on the
         // console board (U-4084).
+        let mut priority = true;
         self.chips
             .iter()
-            .filter_map(|chip| chip.psu.drive(romc, &chip.rom, CHIP_PINS))
+            .filter_map(|chip| {
+                let pins = chip_pins(core::mem::take(&mut port), priority);
+                priority = chip.psu.priority_out(priority);
+                chip.psu.drive(romc, &chip.rom, pins)
+            })
             .reduce(|held, byte| held & byte)
+    }
+}
+
+impl Cartridge for PsuSet {
+    fn drive(&self, romc: Romc) -> Option<u8> {
+        self.drive_with(romc, [0; 2])
     }
 
     fn commit(&mut self, romc: Romc, phi: u8, data: u8) {
+        let mut priority = true;
         for chip in &mut self.chips {
-            chip.psu.commit(romc, phi, data, CHIP_PINS);
+            let pins = chip_pins([0; 2], priority);
+            priority = chip.psu.priority_out(priority);
+            chip.psu.commit(romc, phi, data, pins);
         }
     }
 
     fn int_req(&self) -> bool {
-        self.chips.iter().any(|chip| chip.psu.int_req())
+        // The chain passes INT REQ on from any chip that requests service.
+        self.chips.iter().any(|chip| chip.psu.int_req(true))
     }
 }

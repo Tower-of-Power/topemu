@@ -6,16 +6,18 @@ use crate::{
     Bus, Cpu, Event, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Lines, Op, PC, Phase, Registers, SP, decode,
 };
 
-const ORIGIN: u16 = 0x0100;
-const HANDLER: u16 = 0x0200;
-const STACK: u16 = 0x02f0;
+pub(crate) const ORIGIN: u16 = 0x0100;
+pub(crate) const HANDLER: u16 = 0x0200;
+pub(crate) const STACK: u16 = 0x02f0;
 const SIZE: usize = 0x0400;
 
 /// A 1024-word memory that follows the phase protocol.
-struct Memory {
-    words: [u16; SIZE],
+pub(crate) struct Memory {
+    pub(crate) words: [u16; SIZE],
     latch: u16,
     vector: u16,
+    /// Levels of the sixteen external branch conditions.
+    pub(crate) external: u16,
 }
 
 impl Memory {
@@ -45,14 +47,19 @@ impl Bus for Memory {
             Phase::Nact | Phase::Dw => 0,
         }
     }
+
+    fn external_condition(&mut self, code: u8) -> bool {
+        self.external >> code & 1 != 0
+    }
 }
 
 /// Loads `program` at the origin and runs the reset entry.
-fn start(program: &[u16]) -> (Cpu, Memory) {
+pub(crate) fn start(program: &[u16]) -> (Cpu, Memory) {
     let mut memory = Memory {
         words: [0; SIZE],
         latch: 0,
         vector: ORIGIN,
+        external: 0,
     };
     let origin = usize::from(ORIGIN);
     memory.words[origin..origin + program.len()].copy_from_slice(program);
@@ -65,13 +72,13 @@ fn start(program: &[u16]) -> (Cpu, Memory) {
     (cpu, memory)
 }
 
-fn set(cpu: &mut Cpu, change: impl FnOnce(&mut Registers)) {
+pub(crate) fn set(cpu: &mut Cpu, change: impl FnOnce(&mut Registers)) {
     let mut registers = *cpu.registers();
     change(&mut registers);
     cpu.set_registers(registers);
 }
 
-const QUIET: Lines = Lines {
+pub(crate) const QUIET: Lines = Lines {
     intrm: false,
     intr: false,
     busrq: false,
@@ -286,7 +293,7 @@ fn a_maskable_request_that_ends_untaken_is_forgotten() {
 }
 
 #[test]
-fn interrupt_entry_takes_twelve_cycles() {
+fn interrupt_entry_takes_nine_cycles() {
     // EIS; NOP
     let (mut cpu, mut memory) = start(&[0x0002, 0x0034]);
     let request = Lines {
@@ -297,7 +304,7 @@ fn interrupt_entry_takes_twelve_cycles() {
     cpu.step(&mut memory, request);
     let entry = cpu.step(&mut memory, request);
     assert_eq!(entry.event, Event::Interrupt { maskable: true });
-    assert_eq!(entry.cycles, 12);
+    assert_eq!(entry.cycles, 9);
 }
 
 #[test]

@@ -2,8 +2,8 @@
 //! `BOUND`, software interrupts, `IRET`, `HLT`, `CLI` and `STI`. The delivery
 //! of an interrupt and the state between instructions are in `cpu.rs`.
 //!
-//! 1. `BOUND` compares signed numbers. Both bounds are checked before the first
-//!    read. Exception 5 is a fault: it returns to the `BOUND` \[1, `BOUND`].
+//! 1. `BOUND` compares signed numbers. The lower one is read before the upper one
+//!    is checked, and a 16-bit address wraps between them \[3]. Exception 5 is a fault: it returns to the `BOUND` \[1, `BOUND`].
 //! 2. `INT 3`, `INT n` and a taken `INTO` return to the next instruction
 //!    \[1, `INT`]. So does `F1h`, which calls vector 1 (`inferred` from the
 //!    vectors in \[3]).
@@ -17,9 +17,8 @@
 use top_x86::{OF, Width};
 
 use super::{Checked, Effect, Execution, Exit};
-use crate::access::{Fault, Intent};
+use crate::access::Fault;
 use crate::bus::Bus;
-use crate::decode::Place;
 use crate::exception::Exception;
 use crate::regs::{IF, Mode, RF, Seg, merge_flags, popf_writable};
 
@@ -67,18 +66,11 @@ impl<B: Bus> Execution<'_, '_, B> {
     }
 
     fn bound(&mut self) -> Checked<()> {
-        let Some(Place::Memory(address)) = self.instruction.modrm.map(|modrm| modrm.place) else {
-            return Err(Exit::Missing);
-        };
-        let (seg, width) = (address.segment, self.operand());
-        let start = address.offset(&self.registers.gpr);
-        self.registers
-            .linear(seg, start, 2 * width.bytes(), Intent::Read)?;
-        let lower = self.locate(seg, start, width, Intent::Read)?;
-        let upper = self.locate(seg, start + width.bytes(), width, Intent::Read)?;
+        let width = self.operand();
+        let (lower, upper) = self.load_pair(width)?;
         let signed = |value| width.sign_extend(value) as i32;
-        let lower = signed(self.load(lower, width));
-        let upper = signed(self.load(upper, width));
+        let lower = signed(lower);
+        let upper = signed(upper);
         let index = signed(self.registers.general(self.field(), width));
         if (lower..=upper).contains(&index) {
             return Ok(());

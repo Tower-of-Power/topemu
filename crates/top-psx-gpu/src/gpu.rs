@@ -3,6 +3,9 @@
 //! (crate header, register map and notes 1 to 4, 9 to 11).
 
 use crate::framing::{Framing, Role};
+use crate::pixel::Canvas;
+use crate::raster;
+use crate::setup::Primitive;
 use crate::vram::{self, MaskRule, Transfer, VideoMemory};
 use crate::{PACKET_WORDS, QUEUE_WORDS};
 use top_state::{StateError, pod_struct};
@@ -39,7 +42,7 @@ pod_struct!(Environment {
 });
 
 /// The signed 11-bit value in the low bits.
-const fn signed11(value: u32) -> i32 {
+pub(crate) const fn signed11(value: u32) -> i32 {
     ((value & 0x7ff) ^ 0x400) as i32 - 0x400
 }
 
@@ -86,7 +89,7 @@ impl Environment {
         )
     }
 
-    const fn mask_rule(&self) -> MaskRule {
+    pub(crate) const fn mask_rule(&self) -> MaskRule {
         MaskRule {
             set: self.mask & 1 != 0,
             check: self.mask & 2 != 0,
@@ -191,7 +194,7 @@ pub enum Step {
     /// One word was taken.
     Taken,
     /// One word was taken and completed a drawing command, which the owner
-    /// has to draw.
+    /// has to draw before the next step ([`Gpu::draw`]).
     Draw(Packet),
 }
 
@@ -397,6 +400,22 @@ impl Gpu {
             return Step::Taken;
         }
         self.execute(command, memory)
+    }
+
+    /// Decodes a drawing command under the present environment.
+    #[must_use]
+    pub fn primitive(&self, packet: &Packet) -> Primitive {
+        Primitive::new(packet, &self.s.environment)
+    }
+
+    /// Draws a command into video memory, all of it at once.
+    pub fn draw(&self, packet: &Packet, memory: &mut VideoMemory) {
+        let primitive = self.primitive(packet);
+        let environment = &self.s.environment;
+        let mut canvas = Canvas::new(memory, environment, self.generation, primitive.paint);
+        for shape in primitive.shapes() {
+            raster::draw(&mut canvas, shape);
+        }
     }
 
     /// Runs a command whose words are all in the packet.

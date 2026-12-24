@@ -1,4 +1,4 @@
-behaviour_rev 1 0d53e8898c94383e The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
+behaviour_rev 1 0d53e8898c94383e The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock. Before that: Only the provenance comment in lib.rs changed (913fec8f3), to state the clean-room rule.
 Decode 1 Short,Long,Illegal 599f6d98e8feecdb The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance 7e9d05f04b002493 The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
 Transfer 1 Clock,Request,Grant,Complete,NextBeat 6bd0bdefeb32b3ed The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.

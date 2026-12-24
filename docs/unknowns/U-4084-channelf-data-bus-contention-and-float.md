@@ -13,8 +13,8 @@ filed_from: "[Channel F board specification](../../crates/top-channelf/src/lib.r
 
 **Why it matters** — `LR K,P`, `LR Q,DC` and `LR H,DC` read registers back through the bus, and the answer depends on a device owning the address: programs that save a pointer into empty space get the undriven value. Open-bus values also appear in reads of unpopulated cartridge space.
 
-**What the references say** — The *F8 User's Guide* (§4.3) says the CPU reads invalid data when no device answers and warns against conflicting drivers (official, no value). The console schematic shows no pull resistors or bus holders noted in our reading (derived, incomplete), and draws neither firmware chip's interrupt request or external interrupt pin as connected (derived).
+**What the references say** — The *F8 User's Guide* (§4.3) says the CPU reads invalid data when no device answers and warns against conflicting drivers (official, no value). The console schematic shows no pull resistors or bus holders noted in our reading (derived, incomplete), and draws neither firmware chip's interrupt request or external interrupt pin as connected (derived). MAME (`src/devices/bus/chanf/rom.cpp`, commit `43299ee9`) returns `FF` for cartridge addresses where nothing answers (secondary).
 
 **How it could be settled** — A test cartridge that performs each undriven read after a cycle with a known byte on the bus, and reports the result; tracing the priority pins on the schematic.
 
-**Current implementation choice** — An undriven cycle keeps the last byte that was on the bus. Several drivers combine as a bitwise AND and set a flag the debugger can show. The firmware chips never answer an interrupt acknowledge.
+**Current implementation choice** — An undriven cycle reads `FF`, as in the reference. Several drivers combine as a bitwise AND and set a flag the debugger can show. The firmware chips never answer an interrupt acknowledge.

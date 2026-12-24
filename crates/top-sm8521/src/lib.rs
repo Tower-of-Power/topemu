@@ -12,48 +12,55 @@
 //! The chip holds, beside the core: clock control with two oscillators,
 //! an interrupt controller, an MMU for the external bus, an LCD
 //! controller with a DMA unit, a sound generator with two wave channels,
-//! a noise channel and a DAC register, timers, a UART and parallel ports
-//! \[2]\[3]. **Its datasheet was not obtained.** Clock control and the
-//! interrupt scheme come from Sharp's data book for the sibling
-//! SM8502..SM8506 parts (`official (family)` \[1]). The register map and
-//! the other blocks come from the reference emulator
+//! a noise channel and a D/A register, timers, a watchdog, a UART and
+//! parallel ports. The specification is Sharp's data sheet (`official`
+//! \[2]). Where it is silent the reference emulator is followed
 //! (`single-source (MAME)` \[4]), read for this crate and restated here.
-//! The noise channel, the UART, the port directions and the watchdog are
-//! registers without behaviour (plan tickets MCU4, MCU7, MCU8, MCU9).
+//! The noise channel is a set of registers without sound (U-4441), and
+//! nothing requests the port interrupt (U-4428).
 //!
-//! Clock. The main oscillator runs from 1.5 to 12 MHz and the sub
-//! oscillator at 32,768 Hz \[1] p. 86. The crystal on this board is not
-//! documented (U-4420). The system clock is main/2, /4, /8, /16, /32 or
-//! sub/2. The peripheral prescaler is fed by main/2.
+//! Clock. The main oscillator runs from 1.5 to 10 MHz by the ratings and
+//! is drawn at 11.0592 MHz \[2] pp. 6, 18. The sub oscillator runs at
+//! 32,768 Hz. The system clock is main/2, /4, /8, /16, /32 or sub/2. The
+//! peripherals count the oscillators, not the system clock.
 //!
 //! # Register / port map
+//!
+//! Names are those of the data sheet \[2] pp. 21, 22, except IF0 and IF1,
+//! which it calls IR0 and IR1.
 //!
 //! ```text
 //! 0010h  IE0   interrupt enable 0      reset 00h
 //! 0011h  IE1   interrupt enable 1      reset 00h
 //! 0012h  IF0   interrupt request 0     reset 00h
-//! 0013h  IF1   interrupt request 1     reset 00h [4], 03h [1]
-//! 0014h..0017h  P0..P3   port data     reset FFh FFh FFh 00h
+//! 0013h  IF1   interrupt request 1     reset 00h
+//! 0014h..0017h  P0..P3   port data     reset 00h (latch)
 //! 0019h  SYS, 001Ch SPH, 001Dh SPL, 001Eh PS0, 001Fh PS1: the core
 //! 001Ah  CKC   clock control           reset 00h
-//! 0020h..0023h  P0C..P3C port control
+//! 0020h..0023h  P0C..P3C port control, two bits for a pair of pins:
+//!              00 input  01 input, pull-up  10 output  11 open drain
 //! 0024h..0028h  MMU0..MMU4
-//! 002Bh..002Eh  URTT URTR URTS URTC    UART, reset FFh 00h 42h 00h
-//! 0030h  LCDC  7 on, 6 page, 5..4 grey scale
+//! 002Bh  URTT  send data (write)       reset FFh
+//! 002Ch  URTR  received data (read)    reset 00h
+//! 002Dh  URTS  5 receiving, 4 overrun, 3 framing, 2 parity,
+//!              1 sender empty, 0 byte received     reset 02h
+//! 002Eh  URTC  4 send on, 3 receive on, 2 no parity, 1 odd, 0 two stops
+//! 0030h  LCC   7 on, 6 page, 5..4 grey scale, 3..1 clock, 0 normal black
 //! 0031h  LCH   5 line of 200 or 160 dots, 4..0 horizontal timing
-//! 0032h  LCV   7 blank (read), 6..5 lines, 4..0 blank width
+//! 0032h  LCV   7 blank (read), 5..4 lines (100 160 200), 3..0 blank lines
 //! 0034h  DMC   7 start, 4 source rows up, 3 source pixels left,
 //!              2..1 mode, 0 overwrite
 //! 0035h..003Dh  DMX1 DMY1 DMDX DMDY DMX2 DMY2 DMPL DMBR DMVP
-//! 0040h  SGC   7 on, 3 DAC, 2 noise, 1..0 waves
+//! 0040h  SGC   7 on, 3 D/A, 2 noise, 1..0 waves
 //! 0042h, 0044h  SG0L SG1L   4..0 level
-//! 0046h..0049h  SG0TH SG0TL SG1TH SG1TL   period
-//! 004Ah, 004Ch, 004Dh  SG2L SG2TH SG2TL   noise level and period
-//! 004Eh  SGDA  DAC, 8 bits
+//! 0046h..0049h  SG0TH SG0TL SG1TH SG1TL   time constant, 12 bits
+//! 004Ah, 004Ch, 004Dh  SG2L SG2TH SG2TL   noise level and constant
+//! 004Eh  SGDA  D/A, 8 bits
 //! 0050h  TM0C, 0052h TM1C   7 run, 2..0 prescaler
 //! 0051h  TM0D, 0053h TM1D   write the limit, read the count
-//! 0054h  CLKT  7 run, 6 minutes, 5..0 count
-//! 005Eh  WDT, 005Fh WDTC    watchdog, WDTC reset 38h
+//! 0054h  CLKT  7 run, 6 minutes, 5..0 seconds (read)
+//! 005Eh  WDT   watchdog count (read)
+//! 005Fh  WDTC  7 run, 6 interrupt, 3 clear, 2..0 clock   reset 38h
 //! 0060h..006Fh, 0070h..007Fh  the two sound waves
 //!
 //! Interrupt  Vector  Enable and request bit
@@ -66,7 +73,7 @@
 //! clock      1016h   register 1 bit 4
 //! port       101Ah   register 1 bit 2
 //! watchdog   101Ch   not maskable
-//! illegal    101Eh   not maskable
+//! illegal    101Eh   not maskable, shared with the NMI pin
 //!
 //! Clock register
 //! 7      speed change enable
@@ -75,80 +82,107 @@
 //!                      011 main/4   100 main/2   111 sub/2
 //! 2      reserved, write 0
 //! 1..0   warm-up after STOP: 2^18, 2^17, 2^16, 2^15 main periods
+//!
+//! Timer count, in main periods: 2, or 512 x 2^n for prescaler n = 1..7
+//! Watchdog count: 8192 x 2^n main periods for codes 0..3,
+//!                 32 x 2^n sub periods for codes 4..7
 //! ```
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Reset clock.** The system clock is main/32 after reset, and the
-//!    chip waits 2^18 main-oscillator periods in HALT before the first
-//!    instruction \[1] pp. 83, 90.
+//! 1. **Reset.** The system clock is main/32 after reset, and the chip
+//!    waits 2^18 main-oscillator periods in HALT before the first
+//!    instruction, at `1020h` \[2] p. 23.
 //! 2. **Memory access.** One access to internal or external memory takes
-//!    two system-clock cycles \[1] p. 83.
-//! 3. **Interrupt scheme.** Sixteen two-byte vectors from `1000h`; 14
-//!    maskable levels, gated by the master enable in PS1, by one enable
-//!    bit per source and by the level mask in PS0; two non-maskable
-//!    sources, the watchdog and the illegal-instruction trap \[1].
-//! 4. **Priority.** A lower vector has a higher priority, and the PS0
-//!    mask lets the first 14, 12, 10, 8, 6, 4 or 2 vectors through. The
-//!    codes for 4 and 2 are damaged in \[1] and agree with \[4]. Any
-//!    request ends HALT in the reference, accepted or not (U-4427).
-//! 5. **Timers.** A timer counts every 1, 512, 1024 .. 32,768 system
-//!    clocks, and starts again from zero when the count reaches the
+//!    two system-clock cycles \[2] p. 15.
+//! 3. **Interrupt scheme.** Two-byte vectors from `1000h`; eight maskable
+//!    sources, gated by the master enable in PS1, by one enable bit per
+//!    source and by the level mask in PS0; two vectors that cannot be
+//!    masked \[2] pp. 23 to 26.
+//! 4. **Priority.** A lower vector has a higher priority. The PS0 codes 2
+//!    to 7 let the first 7, 6, 5, 4, 3 and 2 sources through \[2] p. 24.
+//!    An enabled request ends HALT and STOP, accepted or not \[2] p. 25.
+//! 5. **Timers.** A timer counts main-oscillator periods through a
+//!    prescaler, at a rate that the system-clock divider does not change
+//!    \[2] p. 31. It starts again from zero when the count reaches the
 //!    limit. A write to either register clears the count \[4].
-//! 6. **Clock timer.** It counts seconds or minutes from the sub
-//!    oscillator in six bits and requests an interrupt on each count
-//!    \[4]. It never reads host time.
+//! 6. **Clock timer.** A counter of 60 seconds from the sub oscillator,
+//!    with an interrupt each second or each time it wraps \[2] p. 31.
+//!    Stopping it clears the count and eight bits of its prescaler. It
+//!    never reads host time. The reference counts minutes in minute mode
+//!    \[4]; the data sheet's diagram is followed.
 //! 7. **Frame layout.** The controller scans the panel by columns: 200
 //!    lines of 40 bytes, each byte four pixels from top to bottom, high
-//!    bits first. Two pages start at `A000h` and `C000h` \[4].
+//!    bits first. Two pages start at `A000h` and `C000h` \[2] p. 34, \[4].
 //! 8. **Grey scale.** The panel has five levels. Pixel value 0 is the
-//!    lightest and 3 the darkest; LCDC bits 5..4 choose the two between
-//!    \[4].
+//!    lightest and 3 the darkest \[4]; LCC bits 5..4 choose the two
+//!    between, and bit 0 turns the scale over \[2] p. 37.
 //! 9. **MMU.** Each of four 8 KiB windows from `2000h` shows one of 256
-//!    pages of the external bus \[4].
+//!    pages of the external bus. A write to MMU0 replaces the internal
+//!    ROM at `1000h..1FFFh` with external memory \[2] pp. 45, 46.
 //! 10. **DMA.** It copies a rectangle of pixels, from video RAM, ROM or
 //!     extended RAM to video RAM, or from video RAM to extended RAM.
 //!     Each pixel value goes through a palette. Value zero is
-//!     transparent unless the overwrite bit is set. Lines are 64 bytes
-//!     in ROM and extended RAM, and 40 or 50 in video RAM. Offsets wrap
-//!     inside the 8 KiB page or RAM and the 16 KiB ROM page \[4].
-//! 11. **DMA start.** The reference runs a copy only while the core is
-//!     in HALT, all at once, and charges no time for it (U-4433).
+//!     transparent unless the overwrite bit is set \[2] pp. 35 to 40.
+//!     Lines are 64 bytes in ROM and extended RAM, and 40 or 50 in video
+//!     RAM. Offsets wrap inside the 8 KiB page or RAM and the 16 KiB ROM
+//!     page \[4].
+//! 11. **DMA start.** A copy runs once its start bit is set and the core
+//!     is in HALT \[2] p. 37. Here it runs all at once and takes no time,
+//!     as in the reference (U-4433).
 //! 12. **Register file.** A register without a model here, and a
-//!     reserved address, reads the last value written \[4]. DMBR keeps
-//!     seven bits \[4].
-//! 13. **Time base.** One tick is one main-oscillator period. The sub
-//!     oscillator is 337.5 ticks at the assumed crystal (U-4420), kept as
-//!     a fraction, so a divider change loses no time. A new divider
-//!     applies to the whole instruction that writes it (`inferred`).
-//! 14. **Waves.** A channel plays 32 four-bit samples, the low half of
-//!     each byte first. One sample lasts four main-oscillator periods for
-//!     each count of the period register \[4] (U-4440).
-//! 15. **Wave registers.** The period and the enable bits are read when a
-//!     pass of 32 samples starts, so a pass always ends, and the level at
-//!     each sample. A stopped channel holds its last output \[4]. It
-//!     starts at once when it is enabled (`inferred`).
-//! 16. **DAC.** A write passes only while the DAC is on and the waves and
-//!     the noise are off \[4]. It appears at the end of the instruction
-//!     that makes it (`inferred`).
+//!     reserved address, reads the last value written \[4].
+//! 13. **Clock change.** A write to CKC changes nothing by itself. With
+//!     bit 7 set, STOP makes the selection count and the core goes on;
+//!     with bit 7 clear, STOP stops the chip \[2] pp. 19, 27. The sub
+//!     oscillator is 337.5 main periods, kept as a fraction, so a change
+//!     loses no time.
+//! 14. **Waves.** A channel plays 32 signed four-bit samples, the low half
+//!     of each byte first. One sample lasts the time constant less one, in
+//!     main-oscillator periods \[2] pp. 42, 43. The reference is four
+//!     times as slow \[4] (U-4440).
+//! 15. **Mixer.** A sample counts 16 steps of the 8-bit D/A converter
+//!     times its level over 32, around half the range \[2] pp. 41, 43. A
+//!     wave can be written only while its channel is off \[2] p. 43.
+//! 16. **D/A register.** It is heard while the output and the D/A bit are
+//!     on and the three channels off \[2] p. 41. A sound register counts
+//!     from the end of the instruction that writes it (`inferred`).
+//! 17. **Watchdog.** An 8-bit counter whose overflow resets the chip or
+//!     takes the vector `101Ch` \[2] p. 32.
+//! 18. **Ports.** A data register reads the pins of its inputs and the
+//!     latch of its outputs \[2] p. 29. P37 can also carry the output of
+//!     timer 1, which is not modelled (U-4429).
+//! 19. **LCD timing.** A line takes its 40 or 50 bytes, times the
+//!     controller clock (main/2 to /16), times LCH bits 4..0 plus one. A
+//!     picture is the lines and the blank lines of LCV. With no blank
+//!     lines there is no LCD interrupt \[2] pp. 37, 38 (U-4430).
+//! 20. **UART.** Eight data bits, low bit first, at one bit for each 32
+//!     matches of timer 0. One interrupt marks the end of a frame in
+//!     either direction. The receiver holds one byte while the next comes
+//!     in \[2] pp. 47 to 50.
+//! 21. **STOP.** The main oscillator stops, with everything it drives.
+//!     The sub oscillator goes on. The warm-up follows the wake
+//!     \[2] p. 28.
 //!
 //! # Known unknowns
 //!
-//! - U-4420: the main crystal and the divider the firmware selects.
-//! - U-4425: what the reference leaves open on interrupt entry.
-//! - U-4426: register-file details of this part.
-//! - U-4427: what ends HALT and STOP.
-//! - U-4430: LCD timing.
-//! - U-4431: the video RAM line length and the picture orientation.
+//! - U-4420: the crystal on the board and the divider the firmware selects.
+//! - U-4425: what the references leave open on interrupt entry.
+//! - U-4426: what write-only and reserved registers read.
+//! - U-4428: what requests the port interrupt.
+//! - U-4429: when P37 carries the output of timer 1.
+//! - U-4430: the refresh rate of a console.
 //! - U-4433: how long a DMA copy takes and whether the core stops.
-//! - U-4440, U-4441, U-4442: wave rate, noise channel, output levels.
+//! - U-4440, U-4441, U-4442: wave rate, noise channel, output filter.
 //!
 //! # References
 //!
 //! 1. Sharp, *1996 Microcomputer Data Book*, chapter
 //!    "SM8502/SM8503/SM8504/SM8505/SM8506".
-//! 2. Sharp, *SM8521 8-Bit Single-Chip Microcomputer* datasheet. Not
-//!    obtained; seen as a search snippet only.
+//! 2. Sharp, *SM8521 8-Bit Single-Chip Microcomputer (Controller For Hand-
+//!    Held Equipment)* data sheet, 56 pages, 1997,
+//!    <https://jp.sharp/ic/datasheet/micon/pdf/sm8521.pdf>. SHA-1
+//!    `ddc2db232633a036daf5c2937f2ec6a848435a94`.
 //! 3. Project research note, `docs/research/gamecom/README.md`.
 //! 4. MAME, `src/mame/tiger/gamecom.cpp`, `gamecom_m.cpp`,
 //!    `gamecom_v.cpp`, `gamecom.h` and
@@ -166,8 +200,11 @@ pub mod file;
 pub mod interrupt;
 pub mod lcd;
 pub mod mmu;
+pub mod port;
 pub mod sound;
 pub mod timer;
+pub mod uart;
+pub mod watchdog;
 
 #[cfg(test)]
 mod tests;
