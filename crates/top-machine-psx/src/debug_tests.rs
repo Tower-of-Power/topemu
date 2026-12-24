@@ -345,12 +345,9 @@ fn an_interrupt_entry_names_no_instruction() {
     system.psx_write_registers(&edits).unwrap();
     let mut inspect = watch(Want::Pc(HANDLER));
     stop(&mut system, &mut inspect, end, &mut log);
-    assert_eq!(
-        said(&inspect.obs.journal)[..2],
-        [Level(1), Starts(HANDLER)],
-        "{:?}",
-        inspect.obs.journal
-    );
+    // The handler's own event comes again when the run goes on.
+    assert_eq!(said(&inspect.obs.journal), [Level(1)]);
+    assert_eq!(system.machine().cpu().pc(), HANDLER);
     assert_eq!(system.machine().cpu().cop0(14), Some(CALL));
 }
 
