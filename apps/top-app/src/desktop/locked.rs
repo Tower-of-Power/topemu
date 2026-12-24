@@ -30,7 +30,7 @@ use top_runtime::{
     AudioConfig, Balance, Command, Event, Reply, RuntimeOptions,
     bench::{
         BenchCommand, BenchCommandError, BenchNotice, BenchOptions, BenchReply, BenchRuntime,
-        BenchSlots, BenchState, InputRouter, Place, Route, SeatIndex,
+        BenchSlots, BenchState, InputRouter, Place, Rejoin as SeatsRejoin, Route, SeatIndex,
     },
     config::Config,
     input,
@@ -126,6 +126,9 @@ impl Forming {
     }
 }
 
+#[cfg(test)]
+pub(super) type BeforeRejoinLoads = Box<dyn FnOnce(&top_runtime::Runtime)>;
+
 #[derive(Clone, Copy)]
 enum Asked {
     Pause,
@@ -142,6 +145,8 @@ pub(super) struct Bench {
     pause_intent: Option<(u64, bool)>,
     pub(super) playback: playback::Buttons,
     routed: Option<InputRouter>,
+    /// The controllers changed hands while the bench would refuse it.
+    pub(super) route_waits: bool,
     files: BenchSlots,
     slots: [Option<slots::Slot>; SLOT_COUNT],
 }
@@ -173,7 +178,12 @@ impl Bench {
     /// Give the controllers to the screens as `controllers` says.
     pub(super) fn route(&mut self, active: Screen, controllers: Controllers) -> io::Result<()> {
         let router = InputRouter::new(routes(active, controllers));
+        self.route_waits = false;
         if self.routed.as_ref() == Some(&router) {
+            return Ok(());
+        }
+        if self.state().rejoining {
+            self.route_waits = true;
             return Ok(());
         }
         // Let go of every port first: a port may not have two players, not
@@ -224,6 +234,7 @@ impl Bench {
     pub(super) fn model(state: &BenchState, saved: bool) -> LockedTime {
         LockedTime {
             paused: state.paused,
+            rejoining: state.rejoining,
             rewinding: state.rewinding,
             can_rewind: state.rewind.is_some_and(|turns| turns > 0),
             slot_saved: saved,
@@ -619,13 +630,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controllers,
             ..
         } = rejoin;
+        // The bench holds back everything else until these loads are answered,
+        // and then goes on by itself.
+        let waits = SeatsRejoin {
+            seats: [Some(Screen::One), second.as_ref().map(|_| Screen::Two)]
+                .into_iter()
+                .flatten()
+                .map(seat)
+                .collect(),
+            resume: running,
+        };
         let second_started = match result {
-            Ok(running) => self.power_on(active, controllers).map(|bench| Compare {
-                running,
-                active,
-                controllers,
-                bench,
-            }),
+            Ok(running) => self
+                .power_on(active, controllers, waits)
+                .map(|bench| Compare {
+                    running,
+                    active,
+                    controllers,
+                    bench,
+                }),
             Err(problem) => Err(io::Error::other(format!(
                 "{} {}",
                 problem.summary, problem.detail
@@ -653,6 +676,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
             self.notify(notice, 4.);
         }
+        #[cfg(test)]
+        if let Some(before) = self.before_rejoin_loads.take()
+            && let Some(running) = self.on_screen(Screen::Two)
+        {
+            before(&running.core.runtime);
+        }
         if self.bench().is_some() {
             for (screen, image) in [(Screen::One, Some(first)), (Screen::Two, second)] {
                 if let (Some(running), Some(image)) = (self.on_screen(screen), image)
@@ -660,12 +689,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 {
                     self.report(error);
                 }
-            }
-            if running
-                && let Some(bench) = self.bench_mut()
-                && let Err(error) = bench.set_paused(false)
-            {
-                self.report(error);
             }
             return;
         }
@@ -754,12 +777,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         active: Screen,
         controllers: Controllers,
+        rejoin: SeatsRejoin,
     ) -> io::Result<Option<Box<Bench>>> {
         let Some(Forming { bench, .. }) = self.forming.take() else {
             return Ok(None);
         };
         let router = InputRouter::new(routes(active, controllers));
-        bench.power_on(Vec::new(), router.clone())?;
+        bench.power_on_rejoining(Vec::new(), router.clone(), rejoin)?;
         let identity = bench.state().identity.unwrap_or_default();
         let states = self.folders.path(DataFolder::States, &self.config.settings);
         let files = BenchSlots::new(&states.join("bench"), identity);
@@ -770,6 +794,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pause_intent: None,
             playback: playback::Buttons::default(),
             routed: Some(router),
+            route_waits: false,
             files,
             slots: std::array::from_fn(|_| None),
         };
@@ -792,6 +817,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.leave_compare()
     }
 
+    /// Whether both games are still on their way to where they were, and say
+    /// so. The controls are dimmed then, and the bench would refuse as well.
+    fn still_rejoining(&mut self) -> bool {
+        let rejoining = self.bench_rejoining();
+        if rejoining {
+            self.notify(t!("shell-compare-rejoining"), 2.);
+        }
+        rejoining
+    }
+
+    pub(super) fn bench_rejoining(&self) -> bool {
+        self.bench().is_some_and(|bench| bench.state().rejoining)
+    }
+
     /// The commands of the locked column, and what the menus, the toolbar and
     /// the hotkeys ask of the game while both share one timeline.
     pub(super) fn bench_command(
@@ -801,6 +840,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         if let CompareCommand::LockTime(lock) = command {
             self.lock_time(lock);
+            return Ok(());
+        }
+        if !matches!(command, CompareCommand::Balance(_)) && self.still_rejoining() {
             return Ok(());
         }
         let Some(bench) = self.bench_mut() else {
@@ -874,6 +916,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn bench_shell_command(&mut self, command: ShellCommand) -> io::Result<()> {
+        if command != ShellCommand::ToggleFastForward && self.still_rejoining() {
+            return Ok(());
+        }
         let selected = self.shell.selected_slot();
         let (command, slot) = match command {
             ShellCommand::TogglePause => (CompareCommand::TogglePauseBoth, selected),
@@ -922,9 +967,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         change: impl FnOnce(&mut playback::Buttons),
     ) -> io::Result<()> {
+        // A Rewind held since before the games are back starts once they are.
+        let rejoining = self.bench_rejoining();
         let config = &self.config.settings;
         let bench = self.compare.as_mut().and_then(|c| c.bench.as_deref_mut());
-        bench.map_or(Ok(()), |bench| bench.hold(config, change))
+        bench.map_or(Ok(()), |bench| {
+            bench.hold(config, |buttons| {
+                change(buttons);
+                if rejoining {
+                    buttons.shell.rewind = false;
+                    buttons.pad_rewind = false;
+                }
+            })
+        })
     }
 
     /// The playback settings changed.
@@ -946,7 +1001,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(bench) = self.bench() else {
             return false;
         };
+        let route = bench.route_waits && !bench.state().rejoining;
         let notices: Vec<_> = bench.runtime.notices().try_iter().collect();
+        if route {
+            self.apply_compare_focus();
+        }
         let changed = !notices.is_empty();
         for notice in notices {
             match notice {
@@ -999,6 +1058,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             (_, Err(BenchCommandError::NoHistory)) => {
                 self.notify(t!("shell-compare-no-rewind"), 2.);
+            }
+            (_, Err(BenchCommandError::Rejoining)) => {
+                self.notify(t!("shell-compare-rejoining"), 2.);
             }
             (_, Err(error)) => self.report(failed(format!("{error:?}"))),
             (_, Ok(_)) => {}

@@ -32,7 +32,9 @@
 //!
 //! ```text
 //! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
-//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios
+//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
+//!             GamecomInternal, GamecomSystem
+//!             Odyssey2Firmware, C52Firmware, Odyssey2Characters
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -314,6 +316,7 @@
 pub mod a2600;
 pub mod a8;
 pub mod fds;
+pub mod gamecom;
 pub mod gb;
 pub mod gba;
 pub mod images;
@@ -321,6 +324,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod odyssey2;
 pub mod pcfx;
 pub mod snes;
 pub mod tdo;
@@ -360,6 +364,17 @@ pub enum Slot {
     A8Basic,
     A8XegsGame,
     A8XegsCombined,
+    /// The ROM inside the Game.com's processor.
+    GamecomInternal,
+    /// The Game.com's system ROM.
+    GamecomSystem,
+    /// Processor ROM of the Odyssey², the Videopac G7000 and the Brazilian
+    /// Odyssey.
+    Odyssey2Firmware,
+    /// Processor ROM of the Videopac C52.
+    C52Firmware,
+    /// Character ROM inside the video chip of all four consoles.
+    Odyssey2Characters,
 }
 
 impl Slot {
@@ -373,7 +388,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -396,6 +411,11 @@ impl Slot {
         Self::A8Basic,
         Self::A8XegsGame,
         Self::A8XegsCombined,
+        Self::GamecomInternal,
+        Self::GamecomSystem,
+        Self::Odyssey2Firmware,
+        Self::C52Firmware,
+        Self::Odyssey2Characters,
     ];
 
     #[must_use]
@@ -424,6 +444,11 @@ impl Slot {
             Self::A8Basic => "a8-basic",
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
+            Self::GamecomInternal => "gamecom-internal",
+            Self::GamecomSystem => "gamecom-system",
+            Self::Odyssey2Firmware => "odyssey2-firmware",
+            Self::C52Firmware => "odyssey2-c52-firmware",
+            Self::Odyssey2Characters => "odyssey2-characters",
         }
     }
 
@@ -446,6 +471,10 @@ impl Slot {
             Self::A8Basic => a8::BASIC_LEN as u64,
             Self::A8XegsGame => a8::GAME_LEN as u64,
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
+            Self::GamecomInternal => gamecom::INTERNAL_LEN,
+            Self::GamecomSystem => gamecom::SYSTEM_LEN,
+            Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
+            Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -456,6 +485,15 @@ impl Slot {
         matches!(
             self,
             Self::A8XegsOs | Self::A8Basic | Self::A8XegsGame | Self::A8XegsCombined
+        )
+    }
+
+    /// A ROM of the Odyssey² family (ADR-0048).
+    #[must_use]
+    pub const fn is_odyssey2(self) -> bool {
+        matches!(
+            self,
+            Self::Odyssey2Firmware | Self::C52Firmware | Self::Odyssey2Characters
         )
     }
 
@@ -923,6 +961,8 @@ impl Dump {
             .or_else(|| lynx::identify(size, &hash))
             .or_else(|| gba::identify(size, &hash))
             .or_else(|| a8::identify(size, &hash))
+            .or_else(|| gamecom::identify(size, &hash))
+            .or_else(|| odyssey2::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -943,6 +983,7 @@ impl Dump {
 
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if (slot.is_a8()
+            || slot.is_odyssey2()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -950,6 +991,8 @@ impl Dump {
                     | Slot::A7800HscRom
                     | Slot::A5200Stock
                     | Slot::A5200Open
+                    | Slot::GamecomInternal
+                    | Slot::GamecomSystem
             ))
             && self.known.is_none()
         {
@@ -1097,6 +1140,7 @@ impl Folder {
             dump.size == slot.size()
                 && dump.known.map_or(
                     !slot.is_a8()
+                        && !slot.is_odyssey2()
                         && !matches!(
                             slot,
                             Slot::LynxBoot
@@ -1110,6 +1154,8 @@ impl Folder {
                                 | Slot::A7800HscRom
                                 | Slot::A5200Stock
                                 | Slot::A5200Open
+                                | Slot::GamecomInternal
+                                | Slot::GamecomSystem
                         ),
                     |known| {
                         known.slot == slot
@@ -1143,9 +1189,11 @@ impl Folder {
         }
         let mut candidates = self.candidates(slot);
         let first = candidates.next()?;
+        // The Odyssey² slots never take an unverified image, so they do not
+        // compete for one.
         let unique_size = Slot::ALL
             .iter()
-            .filter(|other| other.size() == slot.size())
+            .filter(|other| other.size() == slot.size() && !other.is_odyssey2())
             .count()
             == 1;
         (unique_size && candidates.next().is_none()).then_some(first)

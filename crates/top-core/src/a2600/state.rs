@@ -149,6 +149,7 @@ pub(super) fn config_bytes(config: Config) -> [u8; 28] {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
+        VideoStandard::PalM => 3,
     };
     let mut bytes = [0; 28];
     bytes[..4].copy_from_slice(&[

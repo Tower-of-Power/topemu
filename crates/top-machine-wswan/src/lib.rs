@@ -23,11 +23,8 @@
 //! - the kernel contract (`top-core` composition, machine owner and board
 //!   traits, the time domain for 12 288 000 Hz, the state file), which needs
 //!   the numbers the architecture guardian assigns at integration;
-//! - catch-up of the sound to the clock offset of each access (plan decision
-//!   D3);
-//! - the sound output and the sound DMA unit, whose ports fall through to the
-//!   raw register file below, the other end of the serial cable, and the
-//!   cartridge EEPROM, clock and flash, whose ports read as open bus;
+//! - the other end of the serial cable, and the cartridge clock, flash and
+//!   KARNAK parts, whose ports read as open bus;
 //! - the firmware-free start (plan decision D6): without a boot ROM the
 //!   processor is left at its reset state.
 //!
@@ -71,16 +68,26 @@
 //!    length of zero; a stopped transfer costs for the words it did copy; a
 //!    source on the boot ROM stops it. The transfer happens whole at the
 //!    write, not spread over its clocks.
-//! 7. **Internal EEPROM.** Ports `0xBA-0xBE` drive the word-level sequencer
-//!    of `top_wswan::eeprom` on a 1 kbit (mono chip) or 16 kbit (colour
-//!    chips) array. An operation completes at the control write; the busy
-//!    time and the power-on state of the chip's write enable are U-4375. The
-//!    array starts erased, all ones: the content a unit leaves the factory
-//!    with, and the owner data the boot ROM writes, are not reproduced, and
-//!    nothing persists it yet (plan ticket EEP1 and kernel gap 4).
+//! 7. **EEPROM.** The internal part (ports `0xBA-0xBE`) and the one of a
+//!    cartridge (`0xC4-0xC8`) share the word-level sequencer of
+//!    `top_wswan::eeprom`. An operation completes at the control write
+//!    (U-4375). A colour chip in mono mode takes the short commands of the
+//!    mono chip's part. The internal part starts with a default owner, and
+//!    without a boot ROM enabled for writes; nothing persists it yet (kernel
+//!    gap 4). `single-source (Mesen2)`.
 //! 8. **Serial port.** A byte takes ten bits of the selected speed, counted
 //!    at the end of each processor step. The send interrupt holds while the
 //!    port is on and its buffer is empty (`top_wswan::serial`, U-4378).
+//! 9. **Sound.** The unit runs behind the processor and catches up to the
+//!    clock of each access to its ports, to the ports of its DMA unit and to
+//!    the wave table (`top_wswan::sound::unit`). While the sound DMA is on it
+//!    follows every processor step: a byte costs the processor 7 clocks, more
+//!    from a slow source, which are charged to the access or step after it.
+//!    `single-source (WSdev)` for the cost, `single-source (Mesen2)` for the
+//!    place in the window.
+//! 10. **Cartridge.** The footer names the mapper chip and the save hardware
+//!     ([`cartridge`]). Ports of a part the board does not have read as open
+//!     bus.
 //!
 //! ## Known unknowns
 //!
@@ -89,6 +96,8 @@
 //! - U-4375: internal EEPROM busy time and write enable at power-on.
 //! - U-4376: open-bus values outside the documented case.
 //! - U-4378: serial buffer behaviour at the edges.
+//! - U-4379: bits of the sound test port.
+//! - U-4380: cartridge pins set as inputs.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -100,11 +109,13 @@
 extern crate alloc;
 
 pub mod board;
+pub mod cartridge;
 mod machine;
 
 #[cfg(test)]
 mod tests;
 
 pub use board::Board;
+pub use cartridge::Cartridge;
 pub use machine::Machine;
 pub use top_wswan::MACHINE_TAG;

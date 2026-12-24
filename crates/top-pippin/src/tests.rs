@@ -83,8 +83,23 @@ fn physical_addresses_select_their_unit() {
         (ROM_BASE, Region::Rom(0)),
         (u32::MAX, Region::Rom(ROM_BYTES as u32 - 1)),
     ] {
-        assert_eq!(decode(address, &BANKS), region, "{address:08x}");
+        assert_eq!(
+            decode(address, &BANKS, Some(IO_BASE)),
+            region,
+            "{address:08x}"
+        );
     }
+}
+
+#[test]
+fn the_io_controller_answers_where_it_was_put() {
+    let at = |address, base| decode(address, &BANKS, base);
+    assert_eq!(at(IO_BASE, None), Region::Unknown);
+    let moved = Some(0x8002_0000);
+    assert_eq!(at(IO_BASE, moved), Region::Unknown);
+    let mask = Region::Device(Unit::IoController, 0x24);
+    assert_eq!(at(0x8002_0024, moved), mask);
+    assert_eq!(at(0x8004_0000, moved), Region::Unknown);
 }
 
 #[test]
@@ -98,7 +113,7 @@ fn a_larger_bank_has_fewer_aliases() {
         (0x01C0_1000, Region::Ram(8 * MB + 0x600)),
         (0x02C0_1000, Region::BankHole),
     ] {
-        assert_eq!(decode(address, &banks), region, "{address:08x}");
+        assert_eq!(decode(address, &banks, None), region, "{address:08x}");
     }
 }
 
@@ -162,6 +177,14 @@ fn the_bus_is_big_endian_and_counts_what_nothing_answers() {
     let fetch = memory.read(0x8000_0000, Size::Word, Access::Fetch);
     assert_eq!(fetch, Err(BusFault));
     assert_eq!(memory.unanswered, 5);
+    // Software gives the I/O controller its address through the bridge.
+    for (register, value) in [(0x10, IO_BASE), (4, 2)] {
+        let address = 0x2800 | register;
+        assert_eq!(memory.write(0xF280_0000, Size::Word, address), Ok(()));
+        let value = value.swap_bytes().into();
+        assert_eq!(memory.write(0xF2C0_0000, Size::Word, value), Ok(()));
+    }
+    assert_eq!(memory.unanswered, 5);
     // A device that is not modelled ends the transfer with an error.
     assert_eq!(read(&mut memory, 0xF300_002C, Size::Word), Err(BusFault));
     assert_eq!(memory.write(0xF300_002C, Size::Word, 1), Err(BusFault));
@@ -178,7 +201,10 @@ fn the_processor_runs_from_the_reset_vector_in_rom() {
     let mut memory = memory(&program);
     let mut cpu = Cpu::new(0);
     for _ in program {
-        assert!(matches!(cpu.step(&mut memory), Step::Executed(_)));
+        assert!(matches!(
+            cpu.run_instruction(&mut memory),
+            Step::Executed(_)
+        ));
     }
     assert_eq!(memory.ram().bytes()[0x40..0x44], [0x12, 0x34, 0x56, 0x78]);
     assert_eq!(cpu.reg.gpr[4], 0x5678);

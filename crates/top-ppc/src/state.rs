@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Savestate of the processor at an instruction boundary: the registers,
-//! both TLBs and the interrupt requests. There is nothing else to save: the
-//! executor keeps no state inside an instruction.
+//! Savestate of the processor between two parts of an instruction: the
+//! registers, both TLBs, the interrupt requests and the open instruction
+//! ([`Transfer`]). Version 1 had no open instruction.
 //!
 //! [`Stateful::validate`] refuses what no sequence of instructions leaves
 //! behind, so that a damaged file cannot put the core in a state its own
@@ -9,7 +9,7 @@
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
-use crate::exec::{Cpu, Lines, RESERVATION};
+use crate::exec::{Cpu, Lines, RESERVATION, Transfer};
 use crate::fpu::summarised;
 use crate::mmu::{SR_VSID, Tlb};
 use crate::reg::{EAR_IMPLEMENTED, Registers, msr, xer};
@@ -28,6 +28,8 @@ pub struct CpuState {
     pub dtlb: Tlb,
     #[id(5)]
     pub lines: Lines,
+    #[id(6)]
+    pub transfer: Transfer,
 }
 
 fn reachable(tlb: &Tlb) -> bool {
@@ -42,7 +44,7 @@ impl Stateful for Cpu {
     /// The revision of the part.
     type Config = u16;
     const CHUNK: [u8; 4] = *b"P603";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &u16 {
         &self.revision
@@ -55,6 +57,7 @@ impl Stateful for Cpu {
             itlb: self.itlb,
             dtlb: self.dtlb,
             lines: self.lines,
+            transfer: self.transfer,
         };
     }
 
@@ -63,6 +66,7 @@ impl Stateful for Cpu {
         self.itlb = src.itlb;
         self.dtlb = src.dtlb;
         self.lines = src.lines;
+        self.transfer = src.transfer;
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
@@ -81,6 +85,7 @@ impl Stateful for Cpu {
             || r.fpscr != summarised(r.fpscr)
             || !reachable(&s.itlb)
             || !reachable(&s.dtlb)
+            || !s.transfer.reachable(r.xer)
         {
             return Err(StateError::InvalidScalar);
         }

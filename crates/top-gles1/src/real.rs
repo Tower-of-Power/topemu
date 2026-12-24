@@ -133,7 +133,7 @@ impl Wide {
         if exponent.is_zero() {
             Self::ONE
         } else if Self::ZERO.is_below(self) {
-            exp2_q48(self.log2_q48().times(exponent))
+            exp2_q48(Self::from_int(self.log2_q48()).times(exponent))
         } else {
             Self::ZERO
         }
@@ -146,8 +146,28 @@ impl Wide {
         exp2_q48(self.times(LOG2_E_Q48))
     }
 
+    /// The integer part, rounded down, and the fraction in [0, 1). A number without a fraction
+    /// bit, too large for an integer or not a number at all has the fraction 0.
+    pub fn floor(self) -> (i64, Self) {
+        let nearest = self.to_int();
+        let below = if self.is_below(Self::from_int(nearest)) {
+            nearest.saturating_sub(1)
+        } else {
+            nearest
+        };
+        let fraction = self.minus(Self::from_int(below));
+        if fraction.0.0 == Self::ONE.0.0 {
+            // Just below an integer, and rounded to it.
+            (below + 1, Self::ZERO)
+        } else if fraction.is_below(Self::ONE) && !fraction.is_below(Self::ZERO) {
+            (below, fraction)
+        } else {
+            (below, Self::ZERO)
+        }
+    }
+
     /// The base 2 logarithm of a normal positive number, times 2^48 and rounded down.
-    fn log2_q48(self) -> Self {
+    pub fn log2_q48(self) -> i64 {
         let bits = self.0.0;
         let exponent = i64::try_from(bits >> 52).unwrap_or(0) - 1023;
         // The significand, in [1, 2) with 62 fraction bits. Squaring it doubles its logarithm,
@@ -160,7 +180,7 @@ impl Wide {
             significand = u64::try_from(square >> carry).unwrap_or(u64::MAX);
             log = log << 1 | i64::from(carry == 1);
         }
-        Self(ENV.from_signed::<F64>(log).0)
+        log
     }
 
     /// `value / 2^60`.

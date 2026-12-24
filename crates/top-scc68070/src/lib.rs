@@ -420,6 +420,14 @@ impl Peripherals {
         self.interrupts.request_for(self.dma_levels())
     }
 
+    /// Who answers the acknowledge cycle of an interrupt of `level`. The
+    /// request can be gone, or have a higher one beside it, by the time the
+    /// processor asks.
+    #[must_use]
+    pub fn acknowledge_origin(&self, level: u8) -> Option<Origin> {
+        self.interrupts.origin_at(level, self.dma_levels())
+    }
+
     const fn dma_levels(&self) -> [u8; 2] {
         [self.dma[0].interrupt_level(), self.dma[1].interrupt_level()]
     }

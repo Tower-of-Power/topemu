@@ -341,6 +341,17 @@ impl Uart {
         }
     }
 
+    /// Clocks of the selected source until the character on the line ends,
+    /// `None` while the transmitter shifts nothing.
+    #[must_use]
+    pub const fn clocks_to_event(&self) -> Option<u32> {
+        if self.line & LINE_SHIFTING != 0 {
+            Some(self.remaining)
+        } else {
+            None
+        }
+    }
+
     /// A character has arrived on the line. Returns the character that the
     /// echoing modes send back (quirk 8).
     pub const fn receive(&mut self, character: Character) -> Option<Character> {

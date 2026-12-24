@@ -1,0 +1,11 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Philips CD-i (ADR-0054 §3): board wiring, on-chip devices of the SCC68070,
+# MCD212, CDIC, SLAVE, pointing devices, battery RAM and attenuator.
+43494244 1 064ff3d48a647cae
+43494348 1 2e1a9b6713cbf7f0
+4d323132 2 da942b02705eedb8
+43444943 2 bbb9369067116e41
+4349534c 1 ba58f416b9bfe215
+43495054 1 acc08ba5232f68bb
+4d343854 1 044af8f32ff2a062
+43494155 1 d014e126b9e5de4a

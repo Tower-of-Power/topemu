@@ -5,7 +5,8 @@
 use alloc::vec::Vec;
 
 use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
-use top_vdp::sms::{SOURCE_WIDTH, VideoSample, VideoSignal};
+pub use top_vdp::sms::pixel_code;
+use top_vdp::sms::{SOURCE_WIDTH, VideoSample};
 use top_vdp::ti;
 
 use crate::board::SmsBoard;
@@ -99,28 +100,4 @@ pub fn publish_sms_pcm(pcm: &mut Vec<[i16; 2]>, audio: &mut impl AudioSink, firs
         });
     }
     pcm.clear();
-}
-
-/// Preserve each VDP's native source code on the family video interface.
-#[must_use]
-pub fn pixel_code(signal: VideoSignal) -> PixelCode {
-    use top_vdp::ti::TiOutput;
-    let ti = |output, index| {
-        let part = match output {
-            TiOutput::Composite => PixelCode::TI_COMPOSITE,
-            TiOutput::Component => PixelCode::TI_COMPONENT,
-        };
-        part | u32::from(index)
-    };
-    // Preserve border and sync observations in the family source flags.
-    PixelCode(match signal {
-        VideoSignal::Active(colour) => u32::from(colour),
-        VideoSignal::Border(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveRgb444(colour) => u32::from(colour),
-        VideoSignal::BorderRgb444(colour) => (1 << 19) | u32::from(colour),
-        VideoSignal::ActiveTi(output, index) => ti(output, index),
-        VideoSignal::BorderTi(output, index) => (1 << 19) | ti(output, index),
-        VideoSignal::Blank => 1 << 18,
-        VideoSignal::Sync => (1 << 18) | (1 << 20),
-    })
 }

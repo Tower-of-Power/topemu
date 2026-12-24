@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/eeprom.rs)"
 
 **How it could be settled** — Time the ready bit with the line counter on hardware; write without a write-enable command after power-up.
 
-**Current implementation choice** — `eeprom::Port` completes every operation at once, starts write-disabled, and ignores a command that does not fit the control bit. The pin-level model of `top-cart` replaces the instant completion at integration. The duration stays open: the reference does not claim to know it.
+**Current implementation choice** — `eeprom::Port` completes every operation at once, starts write-disabled except for the internal part of a machine without a boot ROM, and ignores a command that does not fit the control bit. The pin-level model of `top-cart` replaces the instant completion at integration. The duration stays open: the reference does not claim to know it.

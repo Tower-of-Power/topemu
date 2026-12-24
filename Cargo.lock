@@ -3988,6 +3988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-cdi"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-cdi",
+ "top-cdic",
+ "top-core",
+ "top-m48t08",
+ "top-m68000",
+ "top-mcd212",
+ "top-scc68070",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-machine-coleco"
 version = "0.1.0"
 dependencies = [
@@ -4022,7 +4038,9 @@ name = "top-machine-intv"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
  "top-ay",
+ "top-bus",
  "top-core",
  "top-cp1610",
  "top-intv",
@@ -4035,7 +4053,12 @@ dependencies = [
 name = "top-machine-odyssey"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-bus",
+ "top-core",
  "top-odyssey",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4058,6 +4081,8 @@ name = "top-machine-psx"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
  "top-core",
  "top-gte",
  "top-mdec",
@@ -4150,9 +4175,14 @@ dependencies = [
 name = "top-marty"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
+ "top-disc",
  "top-i8253",
  "top-i8259",
+ "top-mb87078",
+ "top-opn2",
  "top-state",
+ "top-upd71071",
 ]
 
 [[package]]
@@ -4890,6 +4920,7 @@ dependencies = [
  "top-machine-coleco",
  "top-machine-gamecom",
  "top-machine-intv",
+ "top-machine-odyssey",
  "top-machine-odyssey2",
  "top-machine-psx",
  "top-machine-tdo",

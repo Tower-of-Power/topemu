@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — A test program that overlaps two opaque sprites and reads the drawn half back.
 
-**Current implementation choice** — Entries are drawn from the first index to 1023 and later entries overwrite earlier ones.
+**Current implementation choice** — Entries are drawn from the first index to 1023 and later entries overwrite earlier ones. See `crates/top-marty/src/sprite.rs`.

@@ -214,7 +214,7 @@ pub use bus::{Access, Bus, BusFault, Size};
 pub use decode::{Insn, Op, decode};
 pub use disasm::disassemble;
 pub use exception::{Exception, Fault, ProgramCause, TlbMiss};
-pub use exec::{Cpu, Lines, Step};
+pub use exec::{Cpu, Lines, Step, Transfer};
 pub use mmu::{Tlb, TlbEntry};
 pub use observe::Observer;
 pub use reg::Registers;

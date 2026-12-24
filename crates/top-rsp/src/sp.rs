@@ -132,7 +132,8 @@ pub struct Sp {
 }
 
 impl Default for Sp {
-    /// The core is halted after reset (`doc-recalled` \[1]).
+    /// The core is halted after reset (`reference` \[6]; \[3] lists zero for
+    /// the bit, U-5123).
     fn default() -> Self {
         Self {
             status: status::HALT,

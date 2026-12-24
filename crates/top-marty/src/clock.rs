@@ -17,6 +17,8 @@ pub const SOUND: u64 = GRID_HZ / 8_000_000;
 pub const FM_SAMPLE: u64 = SOUND * 144;
 /// PCM output sample, 384 sound clocks (62 500/3 Hz).
 pub const PCM_SAMPLE: u64 = SOUND * 384;
+/// Sample of the converter that records the mix, 19.2 kHz. `official` \[1].
+pub const CONVERTER_SAMPLE: u64 = GRID_HZ / 19_200;
 /// Clock of timer channels 0, 1 and 2, 307.2 kHz.
 pub const TIMER: u64 = GRID_HZ / 307_200;
 /// Clock of timer channel 4, 1.2288 MHz.
@@ -39,6 +41,38 @@ pub const FIELD: u64 = FIELD_HALF_LINES * LINE / 2;
 pub const CD_AUDIO_HZ: u32 = 44_100;
 /// Clock chip crystal. Off the grid: use a [`Divider`].
 pub const RTC_HZ: u32 = 32_768;
+
+/// Rate of a clock that the grid may not divide, `hertz / divisor` Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rate {
+    hertz: u32,
+    divisor: u32,
+}
+
+impl Rate {
+    /// `hertz / divisor` Hz.
+    ///
+    /// # Panics
+    /// `divisor` is zero.
+    #[must_use]
+    pub const fn new(hertz: u32, divisor: u32) -> Self {
+        assert!(divisor != 0, "a rate needs a divisor");
+        Self { hertz, divisor }
+    }
+
+    /// Whether the rate is `hertz` or higher.
+    #[must_use]
+    pub const fn is_at_least(self, hertz: u64) -> bool {
+        self.hertz as u128 >= hertz as u128 * self.divisor as u128
+    }
+
+    /// Whole periods in `ticks`. The count comes from the time, so it never
+    /// drifts.
+    #[must_use]
+    pub const fn periods(self, ticks: u64) -> u64 {
+        (ticks as u128 * self.hertz as u128 / (GRID_HZ as u128 * self.divisor as u128)) as u64
+    }
+}
 
 /// Exact divider for a clock whose period is not a whole number of ticks. It
 /// keeps the remainder, so it never drifts.
@@ -75,6 +109,7 @@ mod tests {
         assert_eq!(CPU * 16_000_000, GRID_HZ);
         assert_eq!(VIDEO * 270_000_000, GRID_HZ * 11);
         assert_eq!(SOUND * 8_000_000, GRID_HZ);
+        assert_eq!(CONVERTER_SAMPLE * 19_200, GRID_HZ);
         assert_eq!(TIMER * 307_200, GRID_HZ);
         assert_eq!(SERIAL_TIMER * 1_228_800, GRID_HZ);
         assert_eq!(MICROSECOND * 1_000_000, GRID_HZ);
@@ -96,6 +131,14 @@ mod tests {
             samples += divider.advance(GRID_HZ / 16_000, CD_AUDIO_HZ);
         }
         assert_eq!((samples, divider), (44_100, Divider::default()));
+    }
+
+    #[test]
+    fn a_rate_counts_every_period_of_eleven_seconds() {
+        let rate = Rate::new(315_000_000, 11);
+        assert_eq!(rate.periods(11 * GRID_HZ), 315_000_000);
+        assert_eq!(rate.periods(11 * GRID_HZ - 1), 314_999_999);
+        assert_eq!(rate.periods(GRID_HZ), 28_636_363);
     }
 
     #[test]

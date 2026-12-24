@@ -12,7 +12,7 @@
 //! [`InputState::feed`] takes one unit and returns the [`Parameter`] it
 //! completes. It keeps the open list and the last global parameter, because
 //! both decide how long the next vertex parameter is and what it means. The
-//! stage that bins the parameters into tiles is not implemented yet.
+//! stage that bins the parameters into tiles is in `ta_bin.rs`.
 //!
 //! ## Register map
 //!
@@ -37,9 +37,8 @@
 //!    its own control word. (official \[1] §3.4.3, confidence high)
 //! 6. These raise the illegal parameter interrupt, and the unit is dropped: a
 //!    reserved parameter type, a reserved list type, a sprite in a modifier
-//!    volume list, a vertex without a global parameter, and a floating colour
-//!    with two volumes. The next unit is read as a new parameter. (the
-//!    interrupt is official \[1]; which cases raise it and what follows are
+//!    volume list, and a vertex without a global parameter. The next unit is
+//!    read as a new parameter. (the interrupt is official \[1]; which cases raise it and what follows are
 //!    U-5224)
 //!
 //! ## Known unknowns
@@ -206,7 +205,7 @@ impl InputState {
                     self.global = Global::ModifierVolume;
                     UNIT_WORDS
                 } else {
-                    let kind = PolygonKind::select(pcw).ok_or(Illegal)?;
+                    let kind = PolygonKind::select(pcw);
                     self.global = Global::Polygon;
                     self.global_pcw = pcw.0;
                     kind.words()
@@ -244,7 +243,7 @@ impl InputState {
         let pcw = Pcw(self.global_pcw);
         match self.global {
             Global::None => None,
-            Global::Polygon => VertexKind::select(pcw),
+            Global::Polygon => Some(VertexKind::select(pcw)),
             Global::ModifierVolume => Some(VertexKind::ModifierVolume),
             Global::Sprite => Some(VertexKind::select_sprite(pcw)),
         }
@@ -261,7 +260,7 @@ impl InputState {
             Global::ModifierVolume => Parameter::ModifierVolume(words),
             Global::Sprite => Parameter::Sprite(words),
             Global::Polygon | Global::None => {
-                let kind = PolygonKind::select(Pcw(words[0])).unwrap_or(PolygonKind::Type0);
+                let kind = PolygonKind::select(Pcw(words[0]));
                 Parameter::Polygon(kind, words)
             }
         }

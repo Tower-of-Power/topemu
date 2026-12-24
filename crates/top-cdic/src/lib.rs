@@ -4,8 +4,8 @@
 //! ## Used in
 //!
 //! Philips CD-i players with the first board generations (Mono-I among
-//! them), between the drive and the processor. Not wired into a machine
-//! yet.
+//! them), between the drive and the processor. Wired by
+//! `top-machine-cdi`.
 //!
 //! ## Overview
 //!

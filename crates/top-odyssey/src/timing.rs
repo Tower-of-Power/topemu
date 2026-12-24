@@ -172,7 +172,7 @@ impl Window {
 
 /// Where the scan is: the leading edges of the sync pulses that opened the
 /// current line and the current field, in absolute ticks.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Beam {
     #[id(1)]
     pub line_start: u64,
@@ -190,6 +190,21 @@ impl Beam {
         field_start: 0,
         line_in_field: 0,
     };
+
+    /// The scan with the line that starts at `line_start`, a whole number of
+    /// lines after power-on.
+    #[must_use]
+    pub fn at(line_start: u64, timing: &SyncTiming) -> Self {
+        let (line, field) = (timing.line_ticks.max(1), timing.field_ticks.max(1));
+        let line_start = line_start - line_start % line;
+        let field_start = line_start - line_start % field;
+        let first = field_start.div_ceil(line);
+        Self {
+            line_start,
+            field_start,
+            line_in_field: u32::try_from(line_start / line - first).unwrap_or(u32::MAX),
+        }
+    }
 
     /// The whole current line.
     #[must_use]
@@ -262,6 +277,7 @@ mod tests {
             assert_eq!(beam.line_start, line * LINE_TICKS);
             assert_eq!(fields, beam.line_start / FREE_FIELD_TICKS);
             assert_eq!(beam.field_start, fields * FREE_FIELD_TICKS);
+            assert_eq!(beam, Beam::at(beam.line_start, &timing));
         }
         // 262.2 lines on average: about one field in four is a line longer.
         assert!(short_and_long[0] > 3 * short_and_long[1]);

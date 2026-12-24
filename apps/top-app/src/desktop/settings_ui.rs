@@ -732,6 +732,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
+                    } else if resolution.family == Family::Odyssey2 {
+                        (page.in_use, page.problem) = launch::odyssey2::cartridge_status(&bytes);
                     } else if resolution.family == Family::GameBoyAdvance {
                         (page.in_use, page.problem) =
                             launch::gba::cartridge_status(config, &key, &bytes);
@@ -953,12 +955,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             &mut self.config.settings.options
         };
-        // `shader`, a system's `shader.<system id>` (#1223) and the dither
-        // rows are the desktop's own presentation choices.
+        // `shader`, a system's `shader.<system id>` (#1223), the dither rows
+        // and the 3DO's interlace row are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
-                shading::DITHER_MD | shading::DITHER_SMS | shading::DITHER_32X | shading::DITHER_GG
+                shading::DITHER_MD
+                    | shading::DITHER_SMS
+                    | shading::DITHER_32X
+                    | shading::DITHER_GG
+                    | shading::INTERLACE_TDO
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
@@ -974,6 +980,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let a7800_key = change.key.starts_with("a7800_");
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
+        let odyssey2_key = change.key.starts_with("odyssey2.");
         let advance_key = change.key.starts_with("gba.");
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
@@ -1013,6 +1020,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if cd_region_changed {
             self.publish_library();
+        }
+        if changed_key == top_session::INTERLACE_KEY {
+            // The session records the choice and the desktop draws it.
+            self.refresh_shader();
         }
         if shader {
             // The desktop draws it; the session has no such option. The
@@ -1157,6 +1168,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (a5200_key == (game.family == Family::Atari5200))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
+            && (odyssey2_key == (game.family == Family::Odyssey2))
             && (advance_key == (game.family == Family::GameBoyAdvance))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))

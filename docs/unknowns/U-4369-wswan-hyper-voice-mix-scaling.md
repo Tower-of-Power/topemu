@@ -19,4 +19,4 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/sound.rs)"
 
 **How it could be settled** — Record the headphone output with one wave channel at full volume and a known Hyper Voice sample.
 
-**Current implementation choice** — `HyperVoiceControl::extend` produces the 16-bit sample. The mix arrives with ticket SND3 and takes the reference as contract.
+**Current implementation choice** — `HyperVoiceControl::extend` produces the 16-bit sample. `top_wswan::sound::unit` mixes as the reference does.

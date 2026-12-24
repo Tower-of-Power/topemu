@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jumps, branches and conditional traps (`official-recalled` \[1] ch. 3 and
-//! the instruction appendix; quirks 2 and 3 of the crate header).
+//! Jumps, branches and conditional traps (`official` \[1] pp. 78 to 82 and
+//! the pages of ch. 16; quirks 2 and 3 of the crate header).
 //!
 //! Comparisons use all 64 bits of the registers. A relative branch counts
 //! from the address of its delay slot. `J` and `JAL` replace the low 28 bits

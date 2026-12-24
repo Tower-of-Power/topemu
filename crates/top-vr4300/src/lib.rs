@@ -27,10 +27,9 @@
 //! instructions and module `bus` the requests to memory.
 //!
 //! Evidence labels: `official` means NEC's manual \[1], read for this crate.
-//! `official-recalled` is the same document stated from knowledge and still to
-//! be re-read by ticket R-SPEC-CPU. `hardware-verified` means the expected
-//! results of the test suite \[3], which its authors checked on consoles; it
-//! outranks the manual where they differ.
+//! `hardware-verified` means the expected results of the test suite \[3],
+//! which its authors checked on consoles; it outranks the manual where they
+//! differ.
 //!
 //! # Register / port map
 //!
@@ -70,11 +69,11 @@
 //! # Behaviour and quirks
 //!
 //! 1. Results of 32-bit operations are sign-extended to 64 bits. A 32-bit
-//!    operation on an operand that is not a sign-extended 32-bit value is
-//!    undefined in the manual (`official-recalled` \[1] ch. 3).
+//!    operation on an operand that is not a sign-extended 32-bit value has
+//!    a meaningless result according to the manual (`official` \[1] p. 68).
 //! 2. A branch executes the following instruction (the delay slot) before the
 //!    target. The "likely" branches cancel the delay slot when the branch is
-//!    not taken (`official-recalled` \[1] ch. 3).
+//!    not taken (`official` \[1] pp. 78 to 80).
 //! 3. An exception taken in a delay slot records the address of the branch in
 //!    `EPC` and sets `Cause.BD`. While `Status.EXL` is set, a further
 //!    exception leaves `EPC` and `Cause.BD` alone and uses the general vector
@@ -113,7 +112,8 @@
 //!
 //! # References
 //!
-//! 1. NEC, *VR4300, VR4305, VR4310 User's Manual*, document U10504E.
+//! 1. NEC, *VR4300, VR4305, VR4310 User's Manual*, document
+//!    U10504EJ7V0UM00, page numbers of that edition.
 //! 2. N64brew wiki, *Motherboard*, <https://n64brew.dev/wiki/Motherboard>,
 //!    section "CPU" (clock value read 2026-12-23).
 //! 3. n64-systemtest (MIT), <https://github.com/lemmy-64/n64-systemtest>,
@@ -158,7 +158,7 @@ pub use disassemble::Instruction;
 pub use exception::{Exception, Vector};
 pub use interlock::{EXCEPTION_CLOCKS, Interlock};
 pub use state::{Delay, Registers};
-pub use step::{Cpu, Step};
+pub use step::{CPU_CHUNK, CPU_VERSION, Cpu, Part, Pending, Step};
 pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry, TlbFault, Translation};
 
 /// Address of the first instruction after a cold reset, a soft reset or a

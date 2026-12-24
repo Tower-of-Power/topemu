@@ -6,8 +6,8 @@
 //! Chip RAM bus. The slots listed here are fixed by the chip; bit-plane
 //! slots depend on `DDFSTRT`, `DDFSTOP`, the resolution and `FMODE`, and
 //! every slot left over goes to the Copper (even slots), the Blitter and
-//! the processor. (Official \[1] "DMA time slot allocation"; the plan's
-//! decision D4 fixes the tick.)
+//! the processor. (Official \[1] "DMA time slot allocation".) The counters
+//! are in [`crate::counter`]; [`crate::slot`] picks the owner of each slot.
 //!
 //! # Behaviour and quirks
 //!
@@ -23,22 +23,22 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: the bit-plane and sprite slot patterns of `FMODE` values 1
-//!   to 3.
+//! - `U-4901`: hardware evidence for the fetch patterns of `FMODE` values 1
+//!   to 3, which are in [`crate::slot`].
 //!
 //! References are numbered in the crate header.
 
 /// Video standard of the console, which selects the master crystal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standard {
-    /// 28 375 160 Hz crystal, 313-line long field.
+    /// 28 375 160 Hz nominal crystal, 313-line long field.
     Pal,
     /// 315 000 000 / 11 Hz crystal, 263-line long field.
     Ntsc,
 }
 
-/// Master-crystal periods per colour clock. The crystal period is the
-/// tick of the machine (plan decision D4).
+/// Master-crystal periods per colour clock. ADR-0057 §2 gives the length of
+/// a crystal period in ticks of the machine.
 pub const TICKS_PER_COLOR_CLOCK: u32 = 8;
 /// Master-crystal periods per processor clock.
 pub const TICKS_PER_CPU_CLOCK: u32 = 2;
@@ -70,7 +70,7 @@ pub const FETCH_HARD_START: u8 = 0x18;
 pub const FETCH_HARD_STOP: u8 = 0xD8;
 
 impl Standard {
-    /// The master crystal frequency in hertz as an exact fraction
+    /// The nominal master crystal frequency in hertz as an exact fraction
     /// (numerator, denominator).
     #[must_use]
     pub const fn master_hz(self) -> (u64, u64) {
@@ -103,8 +103,8 @@ impl Standard {
 pub enum FixedSlot {
     /// Memory refresh.
     Refresh,
-    /// Disk DMA.
-    Disk,
+    /// Disk DMA: the slot of the line, 0 to 2.
+    Disk(u8),
     /// Audio DMA for the channel.
     Audio(u8),
     /// Sprite DMA: the sprite, and false for its first word of the line
@@ -119,7 +119,7 @@ pub enum FixedSlot {
 pub fn fixed_slot(color_clock: u8) -> Option<FixedSlot> {
     match color_clock {
         0x01 | 0x03 | 0x05 | 0xE2 => Some(FixedSlot::Refresh),
-        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk),
+        0x07 | 0x09 | 0x0B => Some(FixedSlot::Disk((color_clock - 0x07) / 2)),
         0x0D | 0x0F | 0x11 | 0x13 => Some(FixedSlot::Audio((color_clock - 0x0D) / 2)),
         0x15..=0x33 if color_clock & 1 == 1 => {
             let index = (color_clock - FIRST_SPRITE_SLOT) / 2;

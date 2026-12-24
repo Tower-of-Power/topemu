@@ -28,4 +28,4 @@ Hardware timing with the processor's timer unit around transfers of several size
 
 ## Current implementation choice
 
-Nothing is implemented; `sb::TaDma` only stores the registers.
+The processor side is `top_sh7750::dmac`, which gives one 32-byte unit per request and leaves the time to its owner. Nothing charges the time yet; `sb::TaDma` only stores the registers.

@@ -3,9 +3,10 @@
 //!
 //! **State of this crate: skeleton.** It holds what the research note
 //! (`docs/research/pippin/README.md`) establishes: the models, the address
-//! map, a bus over RAM, frame buffer and ROM for the `top-ppc` core, and the
-//! frame-buffer pixel formats. The devices are decoded and not modelled: an
-//! access to one is reported, not guessed.
+//! map, a bus over RAM, frame buffer, ROM and host bridge for the `top-ppc`
+//! core, and the frame-buffer pixel formats. The interrupt controller and the DMA channels
+//! are units with their own tests, not on the bus yet. The devices are
+//! decoded and not modelled: an access to one is reported, not guessed.
 //!
 //! ## Overview
 //!
@@ -36,15 +37,16 @@
 //! 0xF2800000 .. 0xF2BFFFFF  configuration address             reference
 //! 0xF2C00000 .. 0xF2DFFFFF  configuration data                reference
 //! 0xF2E00000 .. 0xF2FFFFFF  special / interrupt acknowledge   reference
-//! 0xF3000000 .. 0xF301FFFF  I/O controller (below)            reference
+//! 0xF3000000 .. 0xF301FFFF  I/O controller, once software     reference
+//!                           has put it there (below)
 //! 0xF8000000 .. 0xF80007FF  memory controller registers       reference
 //! 0xFFC00000 .. 0xFFFFFFFF  ROM, 4 MiB                        reference; the
 //!                           reset vector is inside it         (manual)
 //! ```
 //!
-//! The I/O controller is device 16 of the expansion bus. Its base is a
-//! configuration register that the ROM writes; `0xF3000000` is the value
-//! the reference names. Offsets from the base:
+//! The host bridge with its registers is in `bridge`. The I/O controller is
+//! device 16 of the expansion bus. Its base is a configuration register that
+//! the ROM writes; `0xF3000000` is the value the reference names. Offsets from the base:
 //!
 //! ```text
 //! 0x00020 events, 0x00024 mask, 0x00028 clear (write), 0x0002C levels
@@ -69,15 +71,17 @@
 //! `map::Interrupt` lists the sources (reference). A source is active high
 //! in the level register. Mask bit 31 selects the mode: clear, an event is
 //! latched when a source rises; set, on both edges. An event stays until
-//! software writes its clear bit; clear bit 31 in the second mode clears
-//! all of them. The processor input is active while an event is not masked.
+//! software writes its clear bit, even if its source falls (U-5026, \[4]);
+//! clear bit 31 in the second mode clears all of them. The processor input
+//! is active while an event is not masked.
 //! The input of the video controller is U-5023; `map::VIDEO_INTERRUPT` is
 //! the one place that names it.
 //!
 //! ## DMA channels
 //!
 //! `map::DmaChannel` lists the assignment (reference). Channel `n` requests
-//! interrupt bit `n`. The command descriptor is U-5024.
+//! interrupt bit `n`. The registers and the command descriptor are in `dma`;
+//! U-5024 is what the part may do beyond them.
 //!
 //! ## Behaviour and quirks
 //!
@@ -102,7 +106,8 @@
 //! - U-5020: clock tree. U-5021: whether the memory map is that of the
 //!   hardware. U-5022: RAM per model and bank aliases.
 //! - U-5023: interrupt input of the video controller. U-5024: DMA command
-//!   descriptor. U-5055: SCSI controller of the drive. U-5080: flash.
+//!   descriptor. U-5026: latched events. U-5027: registers of the host
+//!   bridge. U-5055: SCSI controller of the drive. U-5080: flash.
 //! - U-5025: unmapped accesses and writes to ROM.
 //! - U-5040: video timing. U-5041: convolution filter. U-5042: colour
 //!   table. U-5043: frame-buffer registers.
@@ -112,13 +117,19 @@
 //! - \[1] `docs/research/pippin/README.md` and the sources it cites.
 //! - \[2] MAME `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!   `src/mame/apple/pippin.cpp:97-275`, `src/mame/apple/heathrow.cpp:55-113`,
-//!   `src/mame/apple/bandit.cpp:93-176`, `src/mame/apple/taos.cpp`.
+//!   `src/mame/apple/bandit.cpp:67-376`, `src/mame/apple/taos.cpp`,
+//!   `src/devices/machine/pci.cpp:52-73, 208-300, 1004-1067`.
 //! - \[3] `DingusPPC` `82aa59be4a51fd1c891925433d8afe2f6477fb49`:
 //!   `machines/machinepippin.cpp:38-90` (ROM, banks, bus slots),
 //!   `devices/memctrl/aspen.cpp:28-178`, `devices/video/taos.h:39-118`,
 //!   `devices/video/taos.cpp:35-265`, `devices/common/pci/bandit.cpp:145-355`,
 //!   `devices/ioctrl/grandcentral.cpp:160-560`,
 //!   `devices/ioctrl/macio.h:59-89`, `cpu/ppc/ppcmmu.cpp:800-910`.
+//! - \[4] Operating-system drivers of the same interrupt controller, for
+//!   comparison: Linux `19ccdec18fd37b0d8444f1eccf231f2e344450a2`,
+//!   `arch/powerpc/platforms/powermac/pic.c`, and NetBSD
+//!   `4133890626cf48aa23d1b706909ea90e348f8e67`,
+//!   `sys/arch/macppc/macppc/pic_ohare.c`.
 //!
 //! Savestate identity (machine tag, chunk ids, memory block ids, schema
 //! rows) is not defined here: integration assigns the numbers.
@@ -132,6 +143,9 @@
 
 extern crate alloc;
 
+pub mod bridge;
+pub mod dma;
+pub mod interrupt;
 pub mod map;
 pub mod memory;
 pub mod model;

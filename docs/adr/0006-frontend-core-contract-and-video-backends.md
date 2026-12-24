@@ -7,6 +7,7 @@
   [ADR-0007](0007-amendments-from-first-implementation.md) (proposed).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §1.2: stop payload.
   Amended by [ADR-0014](0014-frontend-toolkit.md) (accepted) — §4.1: the crate list and the banned set; reading notes for §§2.5, 3.1, 3.2, R4, P7: the desktop shell is `top-app`.
+  Amended by [ADR-0065](0065-controls-pointers-and-vibration.md) (accepted) — §1.7: a vibration level names a device path.
 - Date: 2026-11-29
 - prior discussion (E3.0). Author: fable-5.2. Independent review:
   `docs/research/reviews/adr-0006-review-astra.md` (gpt-6.2-astra, verdict
@@ -478,6 +479,11 @@ committed.
 | **Level** | rumble motor strength, drive and power LEDs | The host holds the current level. It follows the newest frame that is not discarded, and is re-asserted after every rollback burst. The latest value wins. |
 | **Durable** | save RAM, EEPROM, backup RAM | The bytes are machine state and roll back with it. The **host** owns the file and writes only bytes from confirmed frames. |
 | **Edge** | OSD messages, achievement unlocks and leaderboard submissions, movie-file appends, MCP notifications | Committed when their frame is confirmed. Dropped when the frame is rolled back or was speculative. |
+
+*Note of 2026-12-24.* [ADR-0065](0065-controls-pointers-and-vibration.md) §8
+amends the level of a vibration motor: it names a device by its path (a port and
+nested sockets), not only a port. The rules of this section do not change. The
+code follows in step 5 of that ADR.
 
 Which pass delivers the audio the user hears is the driver's policy (E8.1,
 E8.2). The contract only guarantees that delivery flags never change state.

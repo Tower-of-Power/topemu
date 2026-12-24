@@ -3,6 +3,7 @@
 use alloc::{vec, vec::Vec};
 
 use top_psx::{Board, ConsoleRegion, map::FIRMWARE_LEN};
+use top_time::PsxTimingProfile;
 
 use super::*;
 
@@ -58,6 +59,7 @@ fn every_instance_is_registered_in_path_order() {
             ([5, 1, 1, 0], *b"PXPD"),
             ([5, 2, 1, 0], *b"PXPD"),
             ([6, 0, 0, 0], *b"PXSR"),
+            ([8, 0, 0, 0], *b"PXAU"),
         ]
     );
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
@@ -114,13 +116,17 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::psx(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 7] = [
+    let refused: [fn(&mut Scalars); 11] = [
         |s| s.board.model[0] += 1,
         |s| s.board.model[1] += 1,
-        |s| s.board.clock = LONGEST_STEP,
+        |s| s.board.clock = LONGEST_PART,
         |s| s.board.clock = u64::MAX,
         |s| s.board.open = 0x80,
         |s| s.board.window = LONGEST_WINDOW + 1,
+        |s| s.board.next_window = LONGEST_WINDOW + 1,
+        |s| s.board.stopped = LONGEST_STOP,
+        |s| (s.board.stopped, s.board.window) = (1, 1),
+        |s| s.sound = Sound::starting_at(1, PsxTimebase::new(PsxTimingProfile::Ntsc)),
         another_processor_revision,
     ];
     for change in refused {
@@ -128,8 +134,13 @@ fn an_impossible_state_is_refused() {
     }
     // The machine is never behind its cut, and can be a step ahead.
     assert!(check(1, |_| {}).is_err());
-    assert_eq!(check(1, |s| s.board.clock = 1), Ok(()));
-    assert!(check(tick + 1, |s| s.board.clock = 1).is_err());
+    let one_clock = |s: &mut Scalars| {
+        s.board.clock = 1;
+        s.sound = Sound::starting_at(1, PsxTimebase::new(PsxTimingProfile::Ntsc));
+    };
+    assert_eq!(check(1, one_clock), Ok(()));
+    assert!(check(1, |s| s.board.clock = 1).is_err());
+    assert!(check(tick + 1, one_clock).is_err());
     let other = Time::md(0);
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, other).is_err());
 }

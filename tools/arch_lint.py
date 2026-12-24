@@ -5,22 +5,25 @@
 Checks workspace dependencies, state invariants and the hack registry.
 See docs/process/HACKS.md. Standard library only.
 
-Register families, chips, libraries and machines at the end of their Cargo.toml
-under [package.metadata.top-arch], with layer = "family", "chip", "library" or
-"machine". The optional deps list names allowed workspace edges beyond the
-foundation.
+Register families, chips, libraries, operating-system layers and machines at the
+end of their Cargo.toml under [package.metadata.top-arch], with layer = "family",
+"chip", "library", "os" or "machine". The optional deps list names allowed
+workspace edges beyond the foundation.
 Libraries and chips may list only foundation crates and libraries.
 Families may list only foundation crates, libraries, chips or top-audio.
 A family whose console physically contains another family's hardware names that
 family crate in contains = [...]: other family crates only, without cycles.
-Entries become allowed workspace edges like deps. Only families have this key.
+Entries become allowed workspace edges like deps.
+Os crates may list only foundation crates and libraries. An os crate that uses
+another os crate names it in contains = [...], by the same rules: other os crates
+only, without cycles. Only families and os crates have this key.
 A family can narrow its default foundation edges with foundation = [...].
-Machines may also list top-core and family crates.
+Machines may also list top-core, family crates and os crates.
 
 The rows that name one crate, family or file are data, in tools/arch_lint.d/,
 not in this script. Two pull requests of different families then never edit
 the same file. Where a new row goes:
-  * A family, chip, library or machine crate: its own Cargo.toml, as above.
+  * A family, chip, library, os or machine crate: its own Cargo.toml, as above.
   * Any other crate: tools/arch_lint.d/<crate>.toml, table [crates.<crate>],
     with deps = [...], foundation = true for the four foundation crates,
     test_only_deps = [...] and test_only_external_deps = [...] for edges
@@ -55,8 +58,14 @@ Crate rules (the effective core layer and workspace edges are derived per run):
     Dev-dependencies and build-dependencies count exactly
     like normal dependencies (ADR-0004 section 11: a chip crate cannot
     carry a JSON dependency even as a dev-dependency).
-  * Everything up to and including top-core, libraries included, plus machines and the
-    top-systems facade, is in CORE_LAYER: it must be
+  * An os crate is a re-implemented operating environment. It depends only on
+    the foundation crates, on libraries and on the os crates that its own
+    declaration lists. It never names a chip, a family or a machine: what it
+    needs from the hardware is a set of traits that it defines and the machine
+    implements (ADR-0062 section 1). A chip, a library and a family never name
+    an os crate; a machine may.
+  * Everything up to and including top-core, libraries included, plus os crates,
+    machines and the top-systems facade, is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
     crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
@@ -594,7 +603,7 @@ class ArchitectureRules:
 
 
 def check_containment_cycles(contains: dict[str, set[str]], errors: list[str]) -> None:
-    """Report cycles in the family containment graph, naming the crates of each."""
+    """Report cycles in the containment graph, naming the crates of each."""
     done: set[str] = set()
 
     def visit(name: str, trail: list[str]) -> None:
@@ -635,10 +644,11 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             errors.append(f"{label} must be a table")
             continue
         layer = declaration.get("layer")
-        if layer not in ("chip", "family", "library", "machine"):
-            errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family', 'library' or 'machine'")
+        if layer not in ("chip", "family", "library", "machine", "os"):
+            errors.append(f"{label} has unknown layer {layer!r}; "
+                          "expected 'chip', 'family', 'library', 'machine' or 'os'")
             continue
-        keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
+        keys = {"layer", "deps"} | {"family": {"foundation", "contains"}, "os": {"contains"}}.get(layer, set())
         for key in sorted(declaration.keys() - keys):
             errors.append(f"{label} has unknown key '{key}' for layer '{layer}'")
         deps = declaration.get("deps", [])
@@ -652,10 +662,10 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         for dep in sorted(set(foundation) - FOUNDATION):
             errors.append(f"{label} foundation edge '{dep}' must name a foundation crate")
         declarations[name] = (layer, set(deps), set(foundation) & FOUNDATION)
-        if layer == "family":
+        if "contains" in keys:
             contained = declaration.get("contains", [])
             if not isinstance(contained, list) or not all(isinstance(dep, str) for dep in contained):
-                errors.append(f"{label} contains must be a list of family crate names")
+                errors.append(f"{label} contains must be a list of {layer} crate names")
                 contained = []
             contains[name] = set(contained)
 
@@ -663,14 +673,16 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     libraries = {name for name, (layer, _, _) in declarations.items() if layer == "library"}
     families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
     machines = {name for name, (layer, _, _) in declarations.items() if layer == "machine"}
+    os_crates = {name for name, (layer, _, _) in declarations.items() if layer == "os"}
     library_deps = FOUNDATION | libraries
     family_deps = library_deps | chips | SHARED_HARDWARE
-    machine_deps = family_deps | families | {"top-core"}
+    machine_deps = family_deps | families | os_crates | {"top-core"}
     layer_deps = {
         "library": (library_deps, "foundation crates or libraries"),
         "chip": (library_deps, "foundation crates or libraries"),
         "family": (family_deps, "foundation crates, libraries, chips or top-audio"),
-        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families or top-audio"),
+        "machine": (machine_deps, "top-core, foundation crates, libraries, chips, families, os crates or top-audio"),
+        "os": (library_deps, "foundation crates or libraries"),
     }
     allowed = dict(ALLOWED_WORKSPACE_DEPS)
     allowed["top-core"] = allowed["top-core"] | libraries | chips | families
@@ -688,23 +700,27 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
                 if layer == "family" and dep in families - {name}:
                     hint = ("; a console that physically contains another family's hardware "
                             "declares it under `contains`")
+                elif layer == "os" and dep in os_crates - {name}:
+                    hint = "; an os crate that uses another os crate declares it under `contains`"
                 errors.append(f"{path}: {layer} crate '{name}' top-arch deps edge '{dep}' "
                               f"is forbidden; {layer} declarations may name only {rule}{hint}")
         allowed[name] = foundation | (deps & permitted & packages.keys())
     for name, contained in contains.items():
         path = packages[name][0]
+        layer = declarations[name][0]
+        peers = os_crates if layer == "os" else families
         for dep in sorted(contained):
             if dep not in packages:
                 errors.append(f"{path}: crate '{name}' top-arch contains edge '{dep}' is not a workspace crate")
             elif dep == name:
-                errors.append(f"{path}: family crate '{name}' top-arch contains itself")
-            elif dep not in families:
-                errors.append(f"{path}: family crate '{name}' top-arch contains edge '{dep}' "
-                              "is forbidden; contains may name only other family crates")
-        contains[name] = contained & families - {name}
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains itself")
+            elif dep not in peers:
+                errors.append(f"{path}: {layer} crate '{name}' top-arch contains edge '{dep}' "
+                              f"is forbidden; contains may name only other {layer} crates")
+        contains[name] = contained & peers - {name}
         allowed[name] |= contains[name]
     check_containment_cycles(contains, errors)
-    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | machines, allowed)
+    return ArchitectureRules(chips, BASE_CORE_LAYER | libraries | chips | families | os_crates | machines, allowed)
 
 
 def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None = None) -> dict[str, set[str]]:
@@ -723,7 +739,7 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
         if package not in rules.allowed_workspace_deps:
             errors.append(
                 f"{rel}: crate '{package}' is not registered in "
-                "tools/arch_lint.d; register a family, chip, library or machine "
+                "tools/arch_lint.d; register a family, chip, library, os or machine crate "
                 "with [package.metadata.top-arch] in its Cargo.toml"
             )
             continue

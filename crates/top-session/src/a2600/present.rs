@@ -14,7 +14,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     a2600::{HBLANK, VBLANK, VideoStandard},
-    av::{Field, PixelCode},
+    av::{Field, FieldRate, PixelCode},
 };
 
 use crate::tia::palette_data::{NTSC, PAL, SECAM};
@@ -77,9 +77,9 @@ pub enum Layout {
 impl Layout {
     #[must_use]
     pub const fn for_standard(standard: VideoStandard) -> Self {
-        match standard {
-            VideoStandard::Ntsc => Self::Hz60,
-            VideoStandard::Pal | VideoStandard::Secam => Self::Hz50,
+        match standard.fields_per_second_class() {
+            FieldRate::Hz60 => Self::Hz60,
+            FieldRate::Hz50 => Self::Hz50,
         }
     }
 
@@ -314,7 +314,8 @@ impl AutoCrop {
 pub fn rgb(standard: VideoStandard, code: u32) -> u32 {
     let index = (code & 0x7f) as usize;
     let [r, g, b] = match standard {
-        VideoStandard::Ntsc => NTSC[index],
+        // The core refuses PAL-M, whose palette is not measured.
+        VideoStandard::Ntsc | VideoStandard::PalM => NTSC[index],
         VideoStandard::Pal => PAL[index],
         // SECAM ignores hue: luminance alone selects one of eight colours.
         VideoStandard::Secam => SECAM[index & 7],

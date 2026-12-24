@@ -44,11 +44,11 @@ every consumer replace one picture with the other.
 | u64 `Span`, `SourceSpan`, `FieldCut`, re-exported to the host | yes: `crates/top-bus/src/av.rs`, `crates/top-host-api/src/av.rs:131` |
 | VID2, or VID3 when a start or period passes u32 | yes: `Field::digest`, with tests at the boundary |
 | Strict VID2 writer for ADR-0017; NESV refuses wide spans | yes: `Field::write_vid2`, `write_nesv` |
-| VID3 for a field of several sources with a select track | **no**: `muxed_video_digest` writes VID2 only and returns `None` for a wide span |
+| VID3 for a field of several sources with a select track | yes, since step 8 of §11: `muxed_video_digest` |
 | Rebase policy for a 14.9-hour horizon | **no**; ADR-0031 leaves it to a board that needs it |
 
-The one user of the muxed digest, the Atari 7800, never has a wide span. The gap
-closes in step 8 of §11. ADR-0030 has the same formal status and is accepted
+The one user of the muxed digest, the Atari 7800, never has a wide span, so its
+digests are unchanged. ADR-0030 has the same formal status and is accepted
 with the amendment of §6.
 
 *Rejected:* a new span type for the new systems. No request needs one.
@@ -182,13 +182,18 @@ in the code of each dot.
    through. New families offer it with `bob` as the default (ADR-0005 §5.3) and
    never weave by themselves.
 
+   *Note, 2026-12-24 (step 6):* the key is `<family>.interlace`, first
+   `tdo.interlace`. Saved options share one flat list of keys, so one key could
+   not have a different default in each family. When the session has no use for
+   the option, the desktop owns the row, as it does for the dither option.
+
 | Family | Today | Under this ADR |
 | --- | --- | --- |
 | Mega Drive family, libretro | `md_interlace`: `bob` (default), `weave`, `single` | same key, values, default and bytes |
 | Mega Drive family, desktop | the option exists but nothing reads it; the native field is shown | `bob` and `single` still show the native field, because bob only repeats its rows. `weave` starts to work |
 | SNES | no option; the session fills a 448 or 478-row picture, two rows per line in 240p and alternate rows in interlace | unchanged, option not offered |
 | PC-FX | no option; the session weaves into 480 rows | unchanged, option not offered |
-| 3DO | no option; each 240 or 288-row field shown alone | `interlace` offered, default `single` |
+| 3DO | no option; each 240 or 288-row field shown alone | `tdo.interlace` offered, default `single` |
 
 SNES and PC-FX may move to the shared code later, each in its own pull request
 that shows which pictures change.
@@ -318,7 +323,7 @@ one enum names them.
 | `ViewId`, `ViewSet`, `PixelLayout` | new | a view number and its eye never change |
 | Digest streams | `VMV1` added | VID2, VID3, NESV and MLD1 are frozen. A change is a new tag |
 | `HostEvent` wire, movie container | none | options travel in the existing event |
-| Option keys | `vb.3d`, `vb.swap_eyes`, `vb.tint`, `interlace` | append-only; `md_interlace` stays |
+| Option keys | `vb.3d`, `vb.swap_eyes`, `vb.tint`, `<family>.interlace` | append-only; `md_interlace` stays |
 
 ### 11. Order of work
 
@@ -334,7 +339,7 @@ Each step is one pull request and leaves main green.
 | 6 | Desktop uses it; `interlace` option; 3DO offers it | `top-gfx`, `top-session`, `top-runtime`, `top-app` |
 | 7 | `VideoStandard::PalM` | `top-bus`, `top-core`, `top-content`, `top-session` |
 | 8 | VID3 for muxed fields | `top-bus` |
-| 9 | Common-cell width of §5, with its first user (cd32 or psx) | `top-session` |
+| 9 | Common-cell width of §5 (`video::grid::CellGrid`). cd32 or psx, whichever has a session first, is its first user | `top-session` |
 
 The Virtual Boy needs steps 1 to 3. Steps 5 to 9 are independent of them.
 

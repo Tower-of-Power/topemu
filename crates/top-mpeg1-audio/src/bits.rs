@@ -13,13 +13,30 @@ impl<'a> Bits<'a> {
         Self { data, at: 0 }
     }
 
-    /// Consumes `count` bits, at most 16.
+    /// Consumes `count` bits, at most 25.
     pub(crate) fn take(&mut self, count: u32) -> u32 {
-        let byte = |i: usize| u32::from(self.data.get(self.at / 8 + i).copied().unwrap_or(0));
-        let window = (byte(0) << 16) | (byte(1) << 8) | byte(2);
-        let used = u32::from(self.at.to_le_bytes()[0] % 8);
+        let bits = self.peek(count);
         self.at += count as usize;
-        (window >> (24 - used - count)) & ((1 << count) - 1)
+        bits
+    }
+
+    /// The next `count` bits, at most 25, which stay unread.
+    pub(crate) fn peek(&self, count: u32) -> u32 {
+        let byte = |i: usize| u64::from(self.data.get(self.at / 8 + i).copied().unwrap_or(0));
+        let window = (byte(0) << 24) | (byte(1) << 16) | (byte(2) << 8) | byte(3);
+        let used = u32::from(self.at.to_le_bytes()[0] % 8);
+        let bits = (window >> (32 - used - count)) & ((1 << count) - 1);
+        u32::try_from(bits).unwrap_or(0)
+    }
+
+    /// Bits consumed so far.
+    pub(crate) const fn position(&self) -> usize {
+        self.at
+    }
+
+    /// Goes on reading at another position.
+    pub(crate) const fn seek(&mut self, position: usize) {
+        self.at = position;
     }
 
     pub(crate) const fn overrun(&self) -> bool {

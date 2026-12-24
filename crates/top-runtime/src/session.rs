@@ -120,6 +120,7 @@ runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
+runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -506,6 +507,14 @@ pub trait RuntimeSession {
 
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         None
+    }
+
+    /// Whether port 0 takes a contact pointer: a touch panel, read as a
+    /// [`top_host_api::HostEventKind::Gun`] in the pixels of
+    /// [`Self::software_gun_geometry`]. The host then samples one each field,
+    /// and a stroke follows the pointer.
+    fn contact_pointer(&self) -> bool {
+        false
     }
 
     fn active_lines(&self) -> Option<u32> {
@@ -2594,6 +2603,52 @@ impl RuntimeRewind for top_session::LynxSession {
     }
 }
 
+impl RuntimeSession for top_session::GamecomSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::GamecomSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GamecomSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        top_session::GamecomSession::slot_ready(self)
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::GamecomSession::pause_handle(self))
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn contact_pointer(&self) -> bool {
+        true
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.retained_picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+}
+
 impl RuntimeSession for top_session::ColecoSession {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
@@ -2609,6 +2664,44 @@ impl RuntimeSession for top_session::ColecoSession {
 
     fn state_hash(&mut self) -> Result<u64, StateError> {
         top_session::ColecoSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::IntvSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::IntvSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::IntvSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::IntvSession::state_hash(self)
     }
 
     fn active_lines(&self) -> Option<u32> {

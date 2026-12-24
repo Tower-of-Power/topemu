@@ -211,7 +211,7 @@ fn a_miss_reports_what_the_handler_needs() {
     let mut m = paged();
     m.cpu.reg.set_msr(msr::ME | msr::IR);
     m.cpu.reg.pc = EA;
-    let step = m.cpu.step(&mut m.ram);
+    let step = m.cpu.run_instruction(&mut m.ram);
     assert!(matches!(
         step,
         Step::Exception(Exception::TlbMiss(TlbMiss {
@@ -261,7 +261,7 @@ fn a_guest_handler_refills_the_tlb() {
     m.cpu.reg.cr = 0x8000_0001;
     let mut steps = 0;
     while m.cpu.reg.pc != CODE + 4 {
-        m.cpu.step(&mut m.ram);
+        m.cpu.run_instruction(&mut m.ram);
         steps += 1;
         assert!(steps < 40, "pc {:x}", m.cpu.reg.pc);
     }
@@ -272,7 +272,7 @@ fn a_guest_handler_refills_the_tlb() {
     assert_eq!(m.cpu.reg.msr, msr::ME | msr::DR);
 
     // The changed bit is clear, so the store goes to the store handler.
-    let step = m.cpu.step(&mut m.ram);
+    let step = m.cpu.run_instruction(&mut m.ram);
     let Step::Exception(Exception::TlbMiss(miss)) = step else {
         panic!("{step:?}");
     };
@@ -288,13 +288,16 @@ fn a_guest_handler_refills_the_tlb() {
     m.cpu.reg.set_msr(msr::ME | msr::DR);
     m.cpu.reg.pc = CODE + 4;
     m.cpu.reg.gpr[5] = 7;
-    assert!(matches!(m.cpu.step(&mut m.ram), Step::Executed(_)));
+    assert!(matches!(
+        m.cpu.run_instruction(&mut m.ram),
+        Step::Executed(_)
+    ));
     assert_eq!(m.word(0x3010), 7);
     // tlbie drops the entry.
     m.cpu.dtlb.invalidate(EA);
     m.cpu.reg.pc = CODE;
     assert!(matches!(
-        m.cpu.step(&mut m.ram),
+        m.cpu.run_instruction(&mut m.ram),
         Step::Exception(Exception::TlbMiss(_))
     ));
 }
@@ -378,7 +381,11 @@ fn page_protection_applies_to_each_access() {
             } else {
                 Step::Exception(Exception::Isi { srr1: 0x0800_0000 })
             };
-            assert_eq!(m.cpu.step(&mut m.ram), expected, "{key} {pp} {user}");
+            assert_eq!(
+                m.cpu.run_instruction(&mut m.ram),
+                expected,
+                "{key} {pp} {user}"
+            );
         }
     }
 }

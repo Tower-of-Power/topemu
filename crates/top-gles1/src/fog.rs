@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The fog factor of a vertex (§3.8; crate header, rules 4 and 18).
+//! The fog factor of a vertex and the fog of a fragment (§3.8; crate header, rules 4 and 18).
 
 use crate::consts::fog;
 use crate::real::{Wide, clamp01};
@@ -24,6 +24,21 @@ impl Fog {
             _ => depth.negated().exp(),
         };
         clamp01(factor.round())
+    }
+
+    /// Blend a fragment's colour with the fog colour; alpha is not changed.
+    #[must_use]
+    pub fn blend(&self, color: [F; 4], factor: F) -> [F; 4] {
+        if !self.enabled {
+            return color;
+        }
+        let factor = Wide::from(factor);
+        let rest = Wide::ONE.minus(factor);
+        let mix = |i: usize| {
+            let own = factor.times(Wide::from(color[i]));
+            clamp01(own.plus(rest.times(Wide::from(self.color[i]))).round())
+        };
+        [mix(0), mix(1), mix(2), color[3]]
     }
 }
 

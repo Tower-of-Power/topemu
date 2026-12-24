@@ -11,7 +11,7 @@
 //! `0xFF000000–0xFFFFFFFF`. The same registers answer in area 7 at
 //! `0x1F000000–0x1FFFFFFF` when that address is reached through the MMU
 //! (\[2] MMU chapter; medium). This module is a map: constants and bit-field
-//! masks. No register behaviour is implemented here yet.
+//! masks. The behaviour is in the module of each block.
 //!
 //! # Register map
 //!
@@ -63,7 +63,7 @@
 //! 3. **DMAC (Official · \[2] DMAC chapter; high for the layout).** Four
 //!    channels. CHCR: SSA 31:29, STC 28, DSA 27:25, DTC 24, DS 19, RL 18, AM
 //!    17, AL 16, DM 15:14, SM 13:12, RS 11:8, TM 7, TS 6:4, IE 2, TE 1, DE 0.
-//!    DMAOR: DDT 15, PR 9:8, NMIF 2, AE 1, DME 0. The console uses channel 2
+//!    DMAOR: DDT 15, PR 9:8, AE 2, NMIF 1, DME 0. The console uses channel 2
 //!    in on-demand data transfer mode for the graphics chip and the system
 //!    bus DMA (\[3]; medium): that wiring belongs to the board crate.
 //! 4. **MMUCR (Official · \[2] MMU chapter; high).** LRUI 31:26, URB 23:18,
@@ -85,8 +85,8 @@
 //! - U-5203 — the version register value and SH7091 differences.
 //! - Which of the P4 registers answer through the area 7 mirror with the
 //!   MMU off (the manual restricts area 7 access; not transcribed).
-//! - Reset values of the BSC and CPG registers on the console (pin-strapped
-//!   mode pins decide FRQCR; board crate).
+//! - The levels of the mode pins on the console, which decide the reset values
+//!   of FRQCR, BCR1 and BCR2 (board crate).
 //!
 //! # References
 //!
@@ -270,10 +270,10 @@ pub mod dmac {
 
     /// DMAOR: master enable.
     pub const DMAOR_DME: u32 = 1 << 0;
-    /// DMAOR: address error flag.
-    pub const DMAOR_AE: u32 = 1 << 1;
     /// DMAOR: NMI flag.
-    pub const DMAOR_NMIF: u32 = 1 << 2;
+    pub const DMAOR_NMIF: u32 = 1 << 1;
+    /// DMAOR: address error flag.
+    pub const DMAOR_AE: u32 = 1 << 2;
     /// DMAOR: priority mode, two bits.
     pub const DMAOR_PR: u32 = 0x3 << 8;
     /// DMAOR: on-demand data transfer mode.

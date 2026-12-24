@@ -34,7 +34,7 @@ use crate::{
     controls::ControlCircuit,
     derived::{self, bk12},
     spot::Curves,
-    timing::FREE_FIELD_TICKS,
+    timing::{FREE_FIELD_TICKS, SyncTiming, VerticalLock},
 };
 
 /// Production runs of the master board.
@@ -154,6 +154,16 @@ impl BoardRun {
             Self::Bk12 => Some(BoardParams::BK12),
             Self::Export50Hz => None,
         }
+    }
+
+    /// Sync periods and widths of the run, or `None` without parameters.
+    #[must_use]
+    pub fn timing(self, lock: VerticalLock) -> Option<SyncTiming> {
+        self.params().map(|params| SyncTiming {
+            h_sync_width: params.h_sync_width,
+            v_sync_width: params.v_sync_width,
+            ..SyncTiming::nominal(lock)
+        })
     }
 }
 
