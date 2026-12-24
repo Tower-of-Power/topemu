@@ -85,6 +85,10 @@ impl Parameters {
         }
     }
 
+    pub(crate) const fn power(&self) -> PowerOn {
+        self.power
+    }
+
     /// Passes the identity of the launch to the state file codec.
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {

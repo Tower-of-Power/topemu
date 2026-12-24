@@ -5152,6 +5152,7 @@ dependencies = [
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",
  "top-machine-marty",

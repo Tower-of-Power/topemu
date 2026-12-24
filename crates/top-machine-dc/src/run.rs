@@ -57,7 +57,26 @@ impl Dc {
     /// Refuses a ROM of the wrong size, or a state layout the kernel cannot
     /// represent.
     pub fn power_on(setup: Setup, instance: NonZeroU64) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(setup).map_err(PowerOnError::Build)?;
+        Self::start(Machine::new(setup), instance)
+    }
+
+    /// Switches the console off and on. The new one starts at tick zero with
+    /// the same controllers, flash ROM and date.
+    ///
+    /// # Errors
+    /// Returns the error of a state layout the kernel cannot represent.
+    pub fn power_cycle(
+        system: &System<Self>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::start(system.machine().switched_on(), instance)
+    }
+
+    fn start(
+        machine: Result<Machine, BuildError>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let machine = machine.map_err(PowerOnError::Build)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::dc(0));
