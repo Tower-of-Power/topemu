@@ -10,7 +10,8 @@
 //!    MADS-compatible listing supplies source rows and assignments. The symbol
 //!    export carries no ROM bank.
 //! 4. ca65 with ld65 `--dbgfile` writes v2 records. A symbol in a file-backed
-//!    segment carries the segment's output offset plus its displacement.
+//!    segment carries the segment's output offset plus its displacement. The
+//!    file-backed segments must describe one linked cartridge payload.
 //! 5. DASM `-s` writes name/value rows. A matching `-l` listing can locate the
 //!    label in the output when ORG describes a flat image and RORG describes
 //!    the CPU address. Without a matching listing the name has only its CPU
@@ -30,7 +31,7 @@
 //! - xasm manual <https://github.com/pfusik/xasm/blob/master/xasm.1.asciidoc>.
 //! - `ATasm` manual and changelog <https://github.com/CycoPH/atasm>.
 //! - ld65 debug info guide <https://cc65.github.io/doc/ld65.html#s7>.
-//! - DASM manual <https://dasm-assembler.github.io/>.
+//! - DASM manual <https://raw.githubusercontent.com/dasm-assembler/dasm/master/docs/dasm.pdf>.
 //! - Cartridge decode: `crates/top-cart/src/a8/cartridge.rs:292`.
 //! - Board map: `crates/top-machine-a8/src/lib.rs:25`.
 

@@ -532,9 +532,12 @@ impl A5200Symbols {
                 }
             } else if let Ok(text) = core::str::from_utf8(bytes) {
                 match detect(text) {
-                    Some(Sidecar::Ld65DebugInfo) => {
-                        self.add_ld65_in_window(name, text, target.window())
-                    }
+                    Some(Sidecar::Ld65DebugInfo) => match target {
+                        AssemblyTarget::A5200(_) => self.add_ld65(name, text),
+                        AssemblyTarget::Xegs(window) => ld65::check_cart_output(text)
+                            .map_err(|detail| error(name, ErrorKind::Parser(detail)))
+                            .and_then(|()| self.add_ld65_in_window(name, text, window)),
+                    },
                     Some(Sidecar::LabelTable) => self.add_label_table(name, text),
                     Some(Sidecar::Listing) => self.add_listing(name, text),
                     Some(Sidecar::DasmSymbols) => {

@@ -85,6 +85,18 @@ fn paired_dasm_labels_follow_their_payload_bytes() {
 }
 
 #[test]
+fn ld65_offsets_are_never_combined_across_output_files() {
+    let debug = b"version\tmajor=2,minor=0\n\
+        seg\tid=0,start=0x8000,oname=\"one.bin\",ooffs=0\n\
+        seg\tid=1,start=0x8000,oname=\"two.bin\",ooffs=0\n\
+        sym\tid=0,name=\"FirstEntry\",val=0x8000,seg=0\n";
+    let (symbols, diagnostics) = Symbols::import(&[("game.dbg", debug)]);
+    assert_eq!(symbols.entries().count(), 0);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].contains("line 3: debug info describes multiple output files"));
+}
+
+#[test]
 fn oversized_input_is_refused_and_other_files_still_load() {
     let oversized = vec![b' '; MAX_SIDECAR_BYTES + 1];
     let (symbols, diagnostics) =

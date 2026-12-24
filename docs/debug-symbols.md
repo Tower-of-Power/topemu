@@ -548,8 +548,8 @@ annotates operands with names for GTIA, POKEY, PIA, ANTIC and documented OS
 variables in RAM. A name from a sidecar takes precedence at the same address.
 **Break at** accepts an unambiguous imported code name.
 
-For banked ROM, link or assemble a flat cartridge payload before wrapping it
-in a CART header. ld65's output offsets and those paired from DASM's listing
+For banked ROM, link or assemble a single flat cartridge payload before
+wrapping it in a CART header. ld65's output offsets and those paired from DASM's listing
 refer to bytes of that payload. DASM's assembly origins place bytes in the
 flat output, and relocated origins give their CPU addresses. The debugger checks both the address and the mapped payload byte.
 MADS virtual banks are retained as assembler metadata. Labels without physical
