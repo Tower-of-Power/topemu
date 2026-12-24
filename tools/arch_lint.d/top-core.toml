@@ -18,3 +18,7 @@ reason = "profiling counters, outside the machine image"
 [island_local_cells."crates/top-core/src/structural.rs"]
 cell = "RefCell"
 reason = "structural counters of a measurement run"
+
+[render_jobs]
+"crates/top-core/src/exec.rs" = "defines the executor of a run policy"
+"crates/top-core/src/lib.rs" = "exports WithWorkers"

@@ -583,9 +583,8 @@ impl CdBlock {
 impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
-    /// Provisional: the tag is assigned at integration (plan decision D16).
-    const CHUNK: [u8; 4] = *b"SCDB";
-    const VERSION: u16 = 1;
+    const CHUNK: [u8; 4] = *b"SACD";
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Self::Config {
         &self.config

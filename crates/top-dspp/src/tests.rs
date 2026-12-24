@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // These programs were assembled with tools/dspp_asm.py.
 use super::{Dspp, DsppState, alu};
-use top_state::{Pod, Put, StateError};
+use top_state::{Pod, Put, StateError, xxh64};
 
 // asm: op_mask 0
 // asm: alu 3 mult acc transfer 0 mult2
@@ -598,4 +598,75 @@ fn batched_ticks_match_single_ticks_through_idle_restart_and_fifo_reads() {
             }
         }
     }
+}
+
+/// Runs pseudo-random programs with host accesses between runs of uneven
+/// length, and folds every event and every saved byte into one value.
+fn random_programs_digest() -> u64 {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let [_, _, a, b, c, d, _, _] = seed.to_le_bytes();
+        (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))
+    };
+    // Moves and jumps that meet the FIFOs, the control words and `SLEEP`.
+    let special = [
+        0x9bff, 0x9bfe, 0x9bf0, 0x9bfd, 0x9bee, 0x9bed, 0x9bef, 0x9beb, 0x80f0, 0x80f1, 0x80ea,
+        0x80ee, 0x80ef, 0x80d0, 0x8380, 0x8408, 0x8810, 0x8200, 0x8000, 0x9c05,
+    ];
+    let mut digest = 0;
+    for _ in 0..64 {
+        let mut chip = Dspp::power_on();
+        for address in 0..512 {
+            let (word, pick) = random();
+            let word = match pick % 4 {
+                0 => special[usize::from(word) % special.len()],
+                1 => word & 0x7fff,
+                _ => word,
+            };
+            chip.write_n(address, word);
+        }
+        chip.set_running(true);
+        for _ in 0..200 {
+            let (value, pick) = random();
+            let channel = usize::from(pick >> 8);
+            let mut events = [0; 6];
+            match pick % 8 {
+                0..=3 => {
+                    let run = chip.run_ticks(u64::from(value % 97) + 1);
+                    events[0] = run.ticks;
+                    if let Some(event) = run.event {
+                        events[1] = 1 + u64::from(event.interrupt.unwrap_or(0));
+                        events[2] = u64::from(event.ei_drained);
+                        events[3] = u64::from(event.fifo_activity);
+                        events[4] = event.frame.map_or(0, |frame| 1 + u64::from(frame.overrun));
+                    }
+                }
+                4 => events[0] = u64::from(chip.tick(value & 1 != 0).fifo_activity),
+                5 => events[0] = u64::from(chip.push_ei(channel % 13, value)),
+                6 => events[0] = u64::from(chip.pop_eo(channel % 4).unwrap_or(0)),
+                _ => chip.set_audlock(value.trailing_zeros() >= 2),
+            }
+            events[5] = u64::from(chip.fifo_errors());
+            let mut wire = Wire {
+                words: [0; DsppState::WIRE_LEN],
+                len: 0,
+            };
+            chip.state().put(&mut wire);
+            for event in events {
+                digest = xxh64(digest, &event.to_le_bytes());
+            }
+            digest = xxh64(digest, &wire.words);
+        }
+    }
+    digest
+}
+
+// The value comes from the core that this one replaced, which stepped a call
+// per tick.
+#[test]
+fn random_programs_keep_every_event_and_saved_byte() {
+    assert_eq!(random_programs_digest(), 0xd6e8_cda9_62bb_ffe5);
 }

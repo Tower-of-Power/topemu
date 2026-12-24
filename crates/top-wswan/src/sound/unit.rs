@@ -176,7 +176,6 @@ impl Unit {
         self.voice_side = state.voice_side.into();
         self.voice_timer = state.voice_timer;
         self.clock = state.clock;
-        self.count = 0;
     }
 
     const fn loudest(&self) -> u8 {
@@ -198,6 +197,13 @@ impl Unit {
 
     pub const fn clear_samples(&mut self) {
         self.count = 0;
+    }
+
+    /// Processor clocks of the open window that have passed. The last sample
+    /// ended that long ago.
+    #[must_use]
+    pub const fn window_clock(&self) -> u32 {
+        self.clock
     }
 
     /// The sound button of the console: one level down, and from silence back
