@@ -52,6 +52,7 @@ const NOWHERE: u32 = 0x0060_0000;
 pub(crate) struct Seen {
     pub(crate) lines: Vec<(u64, Line, Vec<u32>)>,
     faults: Vec<(u64, u32)>,
+    pub(crate) sound: Vec<[i16; 2]>,
 }
 
 impl Sink for Seen {
@@ -61,6 +62,12 @@ impl Sink for Seen {
 
     fn mmu_fault(&mut self, tick: u64, address: u32) {
         self.faults.push((tick, address));
+    }
+
+    fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {
+        let first = usize::try_from(first).unwrap();
+        self.sound.resize(first, [0; 2]);
+        self.sound.extend_from_slice(frames);
     }
 }
 

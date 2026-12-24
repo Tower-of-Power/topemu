@@ -4044,6 +4044,7 @@ name = "top-machine-cdi"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-audio",
  "top-bus",
  "top-cdi",
  "top-cdic",
@@ -4055,6 +4056,7 @@ dependencies = [
  "top-scc68070",
  "top-state",
  "top-time",
+ "top-xa-adpcm",
 ]
 
 [[package]]
