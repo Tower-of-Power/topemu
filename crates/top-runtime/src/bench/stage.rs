@@ -1562,7 +1562,8 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
-        // The log of the bench keeps the session's file, without its envelope.
+        // The log of the bench owns the session's file, so it is copied out of
+        // its envelope once per load. The driver has no such log and borrows it.
         let file = top_session::slot_file(&bytes).map_err(refused)?;
         let inner = (file.len() != bytes.len()).then(|| file.to_vec());
         let bytes = inner.unwrap_or(bytes);
