@@ -18,18 +18,13 @@ pub enum Arch {
     V6K,
 }
 
-pub(crate) mod sealed {
-    use crate::arm::Class;
-
-    /// What a level keeps to itself. It also stops other crates from adding a level.
-    pub trait Decode {
-        /// The class of an ARM opcode, by bits 27:20 and 7:4.
-        const CLASSES: &'static [Class; 4096];
-    }
+mod sealed {
+    /// Stops other crates from adding a level.
+    pub trait Sealed {}
 }
 
 /// One processor of the list in ADR-0072 §2.1.
-pub trait Level: sealed::Decode + Copy + Eq + Debug + 'static {
+pub trait Level: sealed::Sealed + Copy + Eq + Debug + 'static {
     const ARCH: Arch;
     /// Whether the core asks the bus for coprocessor instructions. If not, they are undefined.
     const COPROCESSORS: bool;
@@ -39,9 +34,7 @@ pub trait Level: sealed::Decode + Copy + Eq + Debug + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct V4T;
 
-impl sealed::Decode for V4T {
-    const CLASSES: &'static [crate::arm::Class; 4096] = &crate::arm::TABLE;
-}
+impl sealed::Sealed for V4T {}
 
 impl Level for V4T {
     const ARCH: Arch = Arch::V4T;
@@ -54,9 +47,7 @@ impl Level for V4T {
 pub(crate) struct WithCoprocessor;
 
 #[cfg(test)]
-impl sealed::Decode for WithCoprocessor {
-    const CLASSES: &'static [crate::arm::Class; 4096] = &crate::arm::COPROCESSOR_TABLE;
-}
+impl sealed::Sealed for WithCoprocessor {}
 
 #[cfg(test)]
 impl Level for WithCoprocessor {

@@ -25,7 +25,7 @@ pub(crate) struct Block {
 
 /// Instruction class selected by opcode bits 27:20 and 7:4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
+pub(crate) enum Class {
     /// Data processing, shifted register operand.
     DpReg,
     /// Data processing, rotated immediate operand.
@@ -44,13 +44,12 @@ pub enum Class {
     Block,
     Branch,
     Swi,
-    /// CDP, MCR and MRC at a level that asks the bus for them. Never on `ARMv4T`.
-    Coprocessor,
-    /// Undefined. Without a coprocessor port, every coprocessor instruction too.
+    /// Undefined on `ARMv4T` without a coprocessor. What another level has in such a place
+    /// is decided behind this class, so this list and its tables are the same for all.
     Undefined,
 }
 
-const fn classify(hi: u32, lo: u32, gba: bool, coprocessors: bool) -> Class {
+const fn classify(hi: u32, lo: u32, gba: bool) -> Class {
     // `hi` is opcode bits 27:20, `lo` is bits 7:4.
     match hi >> 5 {
         0b000 => {
@@ -114,8 +113,6 @@ const fn classify(hi: u32, lo: u32, gba: bool, coprocessors: bool) -> Class {
         _ => {
             if hi >= 0xF0 {
                 Class::Swi
-            } else if coprocessors {
-                Class::Coprocessor
             } else {
                 Class::Undefined
             }
@@ -123,27 +120,23 @@ const fn classify(hi: u32, lo: u32, gba: bool, coprocessors: bool) -> Class {
     }
 }
 
-const fn build_table(gba: bool, coprocessors: bool) -> [Class; 4096] {
+const fn build_table(gba: bool) -> [Class; 4096] {
     let mut t = [Class::Undefined; 4096];
     let mut i = 0;
     while i < 4096 {
-        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32, gba, coprocessors);
+        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32, gba);
         i += 1;
     }
     t
 }
 
-/// `ARMv4T`.
-pub(crate) static TABLE: [Class; 4096] = build_table(false, false);
-/// `ARMv4T` with a coprocessor port.
-#[cfg(test)]
-pub(crate) static COPROCESSOR_TABLE: [Class; 4096] = build_table(false, true);
-static GBA_TABLE: [Class; 4096] = build_table(true, false);
+static TABLE: [Class; 4096] = build_table(false);
+static GBA_TABLE: [Class; 4096] = build_table(true);
 
-/// The class of an ARM opcode at level `L`.
+/// The class of an ARM opcode.
 #[must_use]
-pub(crate) fn class_of<L: Level>(op: u32) -> Class {
-    L::CLASSES[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
+pub(crate) fn class_of(op: u32) -> Class {
+    TABLE[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
 }
 
 /// GBA's coarse ARM decoder uses the same index with the GBA-6 encodings.
@@ -212,7 +205,7 @@ impl<L: Level> ArmCore<L> {
             self.advance(bus, Kind::S);
             return;
         }
-        match class_of::<L>(op) {
+        match class_of(op) {
             Class::DpReg => self.arm_dp(bus, op, false),
             Class::DpImm => self.arm_dp(bus, op, true),
             Class::Mrs => self.arm_mrs(bus, op),
@@ -233,8 +226,16 @@ impl<L: Level> ArmCore<L> {
             Class::Block => self.arm_block(bus, op),
             Class::Branch => self.arm_branch(bus, op),
             Class::Swi => self.swi(bus),
-            Class::Coprocessor if L::COPROCESSORS => self.arm_coprocessor(bus, op),
-            Class::Coprocessor | Class::Undefined => self.undefined(bus),
+            Class::Undefined => self.exec_added(bus, op),
+        }
+    }
+
+    /// An opcode that `ARMv4T` leaves undefined: what the level has there, or the trap.
+    fn exec_added<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        if L::COPROCESSORS && (op >> 24) & 0xF == 0xE {
+            self.arm_coprocessor(bus, op);
+        } else {
+            self.undefined(bus);
         }
     }
 

@@ -630,14 +630,10 @@ fn an_arm7tdmi_never_asks_for_a_coprocessor() {
 }
 
 #[test]
-fn the_port_changes_only_the_places_of_cdp_mcr_and_mrc() {
-    use crate::arm::{COPROCESSOR_TABLE, Class, TABLE};
-    for (at, (plain, port)) in TABLE.iter().zip(&COPROCESSOR_TABLE).enumerate() {
-        assert_ne!(*plain, Class::Coprocessor);
-        if at >> 8 == 0xE {
-            assert_eq!((*plain, *port), (Class::Undefined, Class::Coprocessor));
-        } else {
-            assert_eq!(plain, port);
-        }
+fn the_places_of_the_port_are_undefined_in_the_table() {
+    use crate::arm::{Class, class_of};
+    for at in 0xE00..0xF00_u32 {
+        let op = ((at & 0xFF0) << 16) | ((at & 0xF) << 4);
+        assert_eq!(class_of(op), Class::Undefined);
     }
 }

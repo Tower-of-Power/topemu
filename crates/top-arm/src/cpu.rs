@@ -163,6 +163,7 @@ impl<L: Level> ArmCore<L> {
 
     /// A core that goes on from `state`. `slot` must belong to the mode in `cpsr`.
     #[must_use]
+    #[inline]
     pub const fn from_state(state: State) -> Self {
         Self {
             state,

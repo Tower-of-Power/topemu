@@ -18,7 +18,7 @@ lands.
 
 1. `top-arm` has three executors. **Only one of them, `Cpu`, gets architecture
    levels.** The executors of the GBA and of the ARM60 family keep their code, but for
-   two lines of the GBA in step 2 (§2.1, §2.2).
+   one line of the GBA in step 2 (§2.1).
 2. A level is a type parameter, so a present user compiles to what it compiles to
    today. `Cpu` stays the name of the ARMv4T core.
 3. A coprocessor belongs to the machine. The core asks its bus, and the default
@@ -103,8 +103,8 @@ pub trait Level: sealed::Sealed + Copy + Eq + core::fmt::Debug + 'static {
     const ARCH: Arch;
     /// Whether the coprocessor space asks the bus (§3) or is undefined.
     const COPROCESSORS: bool;
-    /// The class of an ARM opcode by bits 27:20 and 7:4.
-    const CLASSES: &'static [Class; 4096];
+    /// What the level adds, by bits 27:20 and 7:4 of an ARM opcode (§2.2).
+    const ADDED: &'static [Added; 4096];
     /// What this level keeps beside `State`; `()` for ARMv4T.
     type Extra: Copy + Eq + core::fmt::Debug;
 }
@@ -134,22 +134,25 @@ pub enum Arch { V4T, V5T, V5TE, V5TEJ, V6, V6K }
 ARMv3 is not in the list. It has 26-bit modes and program status in R15, and its
 executor is another one.
 
-**2.2 Decode.** `Class` gets one variant for each family of added instructions
-(about 25). `GbaCpu` and the disassembler match on `Class` too. Step 2 gives their
-matches a last arm for everything else, which is the undefined trap, so that later
-variants do not touch them. In an ARMv4T build the arms of the new variants are the undefined trap,
-decided by L1, and `V4T::CLASSES` is the table of today, byte for byte. The table of
-`V6` is computed at compile time from the rows of `top-arm-v6`. A test walks all
-4,096 places and proves that the order of the rows decides nothing.
+**2.2 Decode.** `Class` and its table stay as they are, for every level. All added
+instructions sit in places that ARMv4T leaves undefined. So the arm of
+`Class::Undefined` is the way to them: a level with additions looks in a second table
+there, of the enum `Added`, which has one variant for each family of instructions
+(about 25). In an ARMv4T build that arm is the undefined trap, decided by L1. An added
+instruction pays one more load. `GbaCpu` and the disassembler match on `Class` and
+never see an addition. The table of `V6` is computed at compile time from the rows of
+`top-arm-v6`. A test walks all 4,096 places and proves that the order of the rows
+decides nothing, and that no addition takes a place that ARMv4T has.
 
 Three places are outside the table: the space with condition `1111`, which ARMv4T
 never executes; the Thumb additions; and loads into R15, which change the
 instruction set from ARMv5T on. Each is a test of `L::ARCH` where that case is
 decided today.
 
-*If the count of §7 rises because of the longer `match`:* one variant `Added`, with
-a second table behind it. Then ARMv4T has one more arm, and an added instruction
-pays one more load.
+*Changed on 2026-12-24, while step 2 was measured.* The first form gave `Class` one
+variant for each family and the matches of the others a last arm. With the first new
+variant `gba-heavy` rose by 0.24 %, over its limit in §7. This is the fallback that
+this section named, without the extra variant it had.
 
 **2.3 State of a level.** The status word is already a whole `u32`, so Q, GE, J, E
 and A need no field. `V6` adds the exclusive monitor: armed or not, address, size.
@@ -448,7 +451,7 @@ They stand with their sections: §2.5, §3, §4.4 and §5.
 
 - All present tests of `top-arm`, the GBA, the 3DO, the ST018 and the cartridges
   pass in every step, with no edit but the literal of L2.
-- `V4T::CLASSES` equals the table that `classify` gives today.
+- `Class`, `classify` and the two tables are those of before.
 - Each decode row of ARMv5TE and ARMv6 is reached from the table of `V6`, and from no
   other place.
 - A word that is undefined on ARMv4T takes the trap on `Cpu` in each step.
