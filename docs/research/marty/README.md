@@ -196,7 +196,8 @@ at power-on (`single-source (Geartowns)`).
 
 **Second interval timer** (console, `single-source (FMT)`). `006Ah`/`006Bh` hold a
 period in microseconds. It requests interrupt 0. `0068h` bit 7 disables it,
-bit 6 is the request, bit 5 is set with it; reading clears the request.
+bit 6 is the request, bit 5 says that another interval ended while the request
+waited (`single-source (Geartowns)`); reading clears both.
 Counting starts at the enable, and a new period applies from the next
 interval. Disabling drops a pending request.
 
