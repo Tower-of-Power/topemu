@@ -111,7 +111,7 @@
 //!    `e356bf3f56f7afbf7e5246329562f145965cfdfc`: `src/audio.c:23-27` (video
 //!    clocks), `include/n64sys.h:47-52` (RCP and processor clocks).
 //! 10. ares, `ares/n64/pi/io.cpp:89-91`, commit
-//!    `99a40a48677075c4b6b120ef69c656fe48fbed98`.
+//!     `99a40a48677075c4b6b120ef69c656fe48fbed98`.
 
 #![no_std]
 #![forbid(unsafe_code)]
