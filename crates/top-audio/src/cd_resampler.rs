@@ -81,7 +81,7 @@ const START: u32 = 2;
 const SHIFT: u32 = 14;
 
 /// One 44.1 kHz stereo source on the 48 kHz grid.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CdResampler {
     /// The window, oldest pair first.
     history: [[i16; 2]; TAPS],

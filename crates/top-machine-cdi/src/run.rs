@@ -174,6 +174,13 @@ impl<X: Exec, S: Sink> Port<'_, '_, X, S> {
         }
     }
 
+    /// Leaves the board at a cut. The sound path has no event of its own, so
+    /// it goes there now.
+    fn end(&mut self, cut: u64) {
+        self.board.sound.advance(cut);
+        self.board.deliver_sound(self.sink);
+    }
+
     fn run_processor(&mut self, processor: &mut impl Master<Inputs = Inputs>) {
         // A sleeping processor resumes at the edge that wakes it.
         if processor.now() < self.at {
@@ -365,16 +372,24 @@ pub fn advance<X: Exec, S: Sink>(
         let due = port.board.processor_due(processor.now(), floor);
         let next = port.board.next_event().min(due.unwrap_or(u64::MAX));
         if next >= target {
+            port.end(target);
             return Ok(());
         }
         // Before anything changes on this tick: the host may fail.
         let sector = if port.board.next_sector() == next {
-            port.board.read_disc().map_err(|fault| (next, fault))?
+            match port.board.read_disc() {
+                Ok(sector) => sector,
+                Err(fault) => {
+                    port.end(next);
+                    return Err((next, fault));
+                }
+            }
         } else {
             None
         };
         port.at = next;
         port.board.run_devices(next, sector.as_deref(), port.sink);
+        port.board.deliver_sound(port.sink);
         if port.board.wires.transaction.pending_effect() == Some(next) {
             port.apply_effect();
         }
