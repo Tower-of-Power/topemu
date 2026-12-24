@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::census::Feature;
 use crate::cpu::{Cpu, Event};
 use crate::exception::Outcome;
 use crate::execute::bench::{
@@ -193,7 +192,7 @@ fn refused(mut m: Machine, external: bool) -> Fault {
     );
     assert_eq!(m.b.r, before);
     assert_eq!(m.b.ram.bytes, memory);
-    let (Step::Fault(fault), Effect::None) = step else {
+    let (Step::Fault(fault), Effect::None, _) = step else {
         panic!("{step:?}");
     };
     fault
@@ -563,22 +562,46 @@ fn a_frame_wraps_between_slots() {
 }
 
 #[test]
-fn what_is_still_missing_changes_nothing() {
-    let missing = |mut m: Machine, feature| {
-        let before = m.b.r;
-        let memory = m.b.ram.bytes.clone();
-        assert_eq!(m.step(), Event::Missing(feature));
-        assert_eq!(m.b.r, before);
-        assert_eq!(m.b.ram.bytes, memory);
-    };
-    // Debug and test registers.
-    for (opcode, feature) in [
-        (0x21, Feature::DebugRegisters),
-        (0x23, Feature::DebugRegisters),
-        (0x24, Feature::TestRegisters),
-        (0x26, Feature::TestRegisters),
-    ] {
-        missing(Machine::new(&[0x0f, opcode, 0xf8], 0), feature);
+fn an_instruction_breakpoint_stops_once() {
+    let mut m = Machine::new(&[0x90, 0x90], 0);
+    m.gate(1, INTERRUPT32);
+    m.b.r.breakpoint[1] = (u32::from(CODE) << 4) + START;
+    m.b.r.dr7 = 8;
+    let before = m.b.r;
+    m.enters(1);
+    assert_eq!(m.b.r.dr6, 2);
+    assert_eq!(m.slot(0, true), START);
+    assert_eq!(m.slot(2, true), before.eflags | RF);
+    // IRETD brings RF back, and the instruction clears it.
+    assert_eq!(m.step(), Event::Instruction);
+    assert_eq!((m.b.r.eip, m.b.r.eflags), (START, before.eflags | RF));
+    assert_eq!(m.step(), Event::Instruction);
+    assert_eq!((m.b.r.eip, m.b.r.eflags), (START + 1, before.eflags));
+    m.b.r.eip = START;
+    m.enters(1);
+}
+
+#[test]
+fn a_software_interrupt_reports_its_frame() {
+    for external in [false, true] {
+        let mut m = Machine::new(&[0xcd, LINE], 0);
+        m.gate(1, INTERRUPT32);
+        m.gate(LINE, INTERRUPT32);
+        m.b.r.eflags |= IF;
+        m.line = external;
+        // The slot of CS.
+        let top = (u32::from(STACK) << 4) + m.b.r.gpr[gpr::ESP];
+        m.b.r.breakpoint[0] = top - 8;
+        m.b.r.dr7 = 0x0001_0001;
+        m.enters(LINE);
+        m.line = false;
+        if external {
+            assert_eq!(m.step(), Event::Instruction);
+            assert_eq!(m.b.r.dr6, 0);
+        } else {
+            m.enters(1);
+            assert_eq!((m.b.r.dr6, m.slot(0, true)), (1, HANDLER));
+        }
     }
 }
 

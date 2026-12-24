@@ -21,10 +21,16 @@
 //! 4. **Bus lock** \[1, `LOCK` and `XCHG`]: a `LOCK` prefix, or `XCHG` with
 //!    memory, keeps the bus for the whole instruction.
 //!
+//! 5. **Data breakpoints** are compared where an operand is transferred, with
+//!    its linear address. The accesses of the processor itself, to descriptor
+//!    tables, task state segments and page tables, are not (`inferred`,
+//!    U-4736).
+//!
 //! # Not here yet
 //!
-//! [`Step::Missing`] marks the instructions and modes that later tickets add.
 //! The clocks count bus cycles only; instruction clocks have their own ticket.
+//! [`Step::Missing`] is for an instruction that no part takes, a defect of this
+//! crate.
 
 mod bits;
 mod coprocessor;
@@ -47,6 +53,7 @@ use crate::bus::{Bus, Purpose};
 use crate::census::Feature;
 #[cfg(feature = "census")]
 use crate::census::Note;
+use crate::debug::hits;
 use crate::decode::{Instruction, Place};
 use crate::exception::Exception;
 use crate::fetch::fetch;
@@ -137,7 +144,7 @@ enum Target {
     /// General register, by its field.
     Register(u8),
     /// Memory, checked at both the segment and the page level.
-    Memory(Span),
+    Memory { linear: u32, span: Span },
 }
 
 /// One instruction with the state it works on.
@@ -147,19 +154,22 @@ struct Execution<'a, 'b, B: Bus> {
     port: &'a mut Port<'b, B>,
     instruction: Instruction,
     effect: Effect,
+    /// Data breakpoints that its operands hit, as bits of `DR6`.
+    hits: u32,
 }
 
 /// Fetch and execute the instruction at `CS:EIP`. The effect counts for
 /// [`Step::Done`]; of the others, [`Effect::EndNmi`] and
-/// [`Effect::TaskSwitch`] count for a fault too.
+/// [`Effect::TaskSwitch`] count for a fault too. The last part names the data
+/// breakpoints that a complete instruction hit, as bits of `DR6`.
 pub(crate) fn step<B: Bus>(
     registers: &mut Registers,
     tlb: &mut Tlb,
     port: &mut Port<'_, B>,
-) -> (Step, Effect) {
+) -> (Step, Effect, u32) {
     let instruction = match fetch(registers, tlb, port) {
         Ok(instruction) => instruction,
-        Err(fault) => return (Step::Fault(fault), Effect::None),
+        Err(fault) => return (Step::Fault(fault), Effect::None, 0),
     };
     #[cfg(feature = "census")]
     let before = *registers;
@@ -171,6 +181,7 @@ pub(crate) fn step<B: Bus>(
         port,
         instruction,
         effect: Effect::None,
+        hits: 0,
     };
     let locked = execution.locked();
     if locked {
@@ -197,7 +208,7 @@ pub(crate) fn step<B: Bus>(
         },
         Err(Exit::Missing(feature)) => Step::Missing(feature),
     };
-    (step, execution.effect)
+    (step, execution.effect, execution.hits)
 }
 
 impl<B: Bus> Execution<'_, '_, B> {
@@ -250,11 +261,11 @@ impl<B: Bus> Execution<'_, '_, B> {
             (Map::One, 0x6c..=0x6f | 0xa4..=0xa7 | 0xaa..=0xaf | 0xe4..=0xe7 | 0xec..=0xef) => {
                 self.strings()
             }
-            // ARPL, descriptor tables, control registers, CLTS.
-            (Map::One, 0x63) | (Map::Two, 0x00..=0x03 | 0x06 | 0x20 | 0x22) => self.system(),
+            // ARPL, descriptor tables, CLTS, control, debug and test registers.
+            (Map::One, 0x63) | (Map::Two, 0x00..=0x03 | 0x06 | 0x20..=0x24 | 0x26) => self.system(),
             // WAIT and the coprocessor escapes.
             (Map::One, 0x9b | 0xd8..=0xdf) => self.coprocessor(),
-            // The rest moves data or computes; it reports what it lacks.
+            // The rest moves data or computes.
             _ => self.data(),
         }
     }
@@ -320,8 +331,8 @@ impl<B: Bus> Execution<'_, '_, B> {
         user: bool,
     ) -> Checked<Target> {
         let write = intent == Intent::Write;
-        self.span(linear, width, Access { write, user })
-            .map(Target::Memory)
+        let span = self.span(linear, width, Access { write, user })?;
+        Ok(Target::Memory { linear, span })
     }
 
     fn span(&mut self, linear: u32, width: Width, access: Access) -> Checked<Span> {
@@ -368,7 +379,10 @@ impl<B: Bus> Execution<'_, '_, B> {
     fn load(&mut self, target: Target, width: Width) -> u32 {
         match target {
             Target::Register(field) => self.registers.general(field, width),
-            Target::Memory(address) => self.port.read(address, width, Purpose::Data),
+            Target::Memory { linear, span } => {
+                self.hits |= hits(self.registers, linear, width.bytes(), Intent::Read);
+                self.port.read(span, width, Purpose::Data)
+            }
         }
     }
 
@@ -376,7 +390,10 @@ impl<B: Bus> Execution<'_, '_, B> {
     fn store(&mut self, target: Target, value: u32, width: Width) {
         match target {
             Target::Register(field) => self.registers.set_general(field, width, value),
-            Target::Memory(address) => self.port.write(address, value, width, Purpose::Data),
+            Target::Memory { linear, span } => {
+                self.hits |= hits(self.registers, linear, width.bytes(), Intent::Write);
+                self.port.write(span, value, width, Purpose::Data);
+            }
         }
     }
 
