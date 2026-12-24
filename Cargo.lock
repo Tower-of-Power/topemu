@@ -4725,6 +4725,15 @@ name = "top-scsi"
 version = "0.1.0"
 
 [[package]]
+name = "top-scsi-cdrom"
+version = "0.1.0"
+dependencies = [
+ "top-disc",
+ "top-scsi",
+ "top-state",
+]
+
+[[package]]
 name = "top-scsp"
 version = "0.1.0"
 dependencies = [
