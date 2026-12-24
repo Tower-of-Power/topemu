@@ -52,6 +52,10 @@ pub mod pin {
     pub const SUPPLY: u8 = 6;
     /// Supply of the player 1 generator (read from the scan).
     pub const PLAYER1_SUPPLY: u8 = 8;
+    /// 47 µF to ground (labelled).
+    pub const GLIDE_VERTICAL: u8 = 3;
+    /// Vertical control of player 2 (read from the scan).
+    pub const PLAYER2_VERTICAL: u8 = 5;
     /// RESET contact of player 1, to ground while held (read from the scan).
     pub const RESET_PLAYER1: u8 = 9;
     /// Wall height resistor, 120 kΩ: supply here makes the wall short
@@ -88,6 +92,10 @@ pub mod pin {
     pub const PLAYER1_DISABLE: u8 = 19;
     /// Disable input of the player 2 generator (labelled).
     pub const PLAYER2_DISABLE: u8 = 21;
+    /// 100 µF to ground (labelled).
+    pub const GLIDE_HORIZONTAL: u8 = 26;
+    /// Horizontal control of player 2 (read from the scan).
+    pub const PLAYER2_HORIZONTAL: u8 = 28;
     /// Crowbar thyristor anode, the "extinguish" line (read from the scan).
     pub const CROWBAR_ANODE: u8 = 23;
     /// Disable input of the ball generator (labelled).
@@ -113,6 +121,13 @@ pub mod pin {
     pub const PLAYER1_VIDEO: u8 = 37;
     /// Player 2 video at the summer (read from the scan).
     pub const PLAYER2_VIDEO: u8 = 39;
+    /// Foot of the 4.7 kΩ on the ball's vertical node (read from the scan).
+    pub const BALL_PULL: u8 = 40;
+    /// Wiper line of both ENGLISH controls (read from the scan).
+    pub const ENGLISH_WIPER: u8 = 42;
+    /// Second resistor from the wiper line to the ball (read from the
+    /// scan).
+    pub const ENGLISH_SECOND: u8 = 44;
 }
 
 const fn bit(pin: u8) -> u64 {
@@ -272,6 +287,31 @@ impl LinkSet {
         // Grounding one input lets the other side of the module take over.
         wiring.ball_reset_high = self.resets_on(pin::BALL_FLIP_FLOP_LOW);
         wiring.ball_reset_low = self.resets_on(pin::BALL_FLIP_FLOP_HIGH);
+
+        for (a, b, mask) in [
+            (
+                pin::ENGLISH_WIPER,
+                pin::ENGLISH_SECOND,
+                flag::ENGLISH_SECOND,
+            ),
+            (
+                pin::PLAYER2_HORIZONTAL,
+                pin::GLIDE_HORIZONTAL,
+                flag::GLIDE_HORIZONTAL,
+            ),
+            (
+                pin::PLAYER2_VERTICAL,
+                pin::GLIDE_VERTICAL,
+                flag::GLIDE_VERTICAL,
+            ),
+        ] {
+            if self.linked(a, b) {
+                wiring.flags |= mask;
+            }
+        }
+        wiring.ball_pull = self.resets_on(pin::BALL_PULL);
+        wiring.ground_horizontal = self.resets_on(pin::PLAYER2_HORIZONTAL);
+        wiring.ground_vertical = self.resets_on(pin::PLAYER2_VERTICAL);
         wiring
     }
 
@@ -349,21 +389,26 @@ pub enum BallSource {
 /// Bits of [`Wiring::flags`].
 pub mod flag {
     /// The gate matrix has supply.
-    pub const MATRIX_POWERED: u8 = 1 << 0;
+    pub const MATRIX_POWERED: u16 = 1 << 0;
     /// The rifle has supply.
-    pub const RIFLE_POWERED: u8 = 1 << 1;
+    pub const RIFLE_POWERED: u16 = 1 << 1;
     /// Pin 10 is on the supply net: the wall is short.
-    pub const WALL_HEIGHT_BIAS: u8 = 1 << 2;
+    pub const WALL_HEIGHT_BIAS: u16 = 1 << 2;
     /// Pin 12 is on the supply net: 39 kΩ more into the wall's position
-    /// divider, which moves it to the left. By how much waits for the
-    /// derived values (U-4242); the board does not move it yet.
-    pub const WALL_POSITION_BIAS: u8 = 1 << 3;
+    /// divider, which moves it to the left.
+    pub const WALL_POSITION_BIAS: u16 = 1 << 3;
     /// Pin 16 is on the supply net: 820 kΩ beside about 50 to 77 kΩ in the
     /// wall's width network, a slightly thinner wall. Not modelled.
-    pub const WALL_WIDTH_BIAS: u8 = 1 << 4;
+    pub const WALL_WIDTH_BIAS: u16 = 1 << 4;
     /// A custom card joins the crowbar node to something that is not one
     /// coincidence. No trigger is derived from it.
-    pub const CROWBAR_NODE_UNRESOLVED: u8 = 1 << 5;
+    pub const CROWBAR_NODE_UNRESOLVED: u16 = 1 << 5;
+    /// Link 42-44: the ball's height follows ENGLISH about twice as fast.
+    pub const ENGLISH_SECOND: u16 = 1 << 6;
+    /// Link 26-28: player 2 glides along the line.
+    pub const GLIDE_HORIZONTAL: u16 = 1 << 7;
+    /// Link 3-5: player 2 glides up and down.
+    pub const GLIDE_VERTICAL: u16 = 1 << 8;
 }
 
 /// The effect of a link set, derived by [`LinkSet::wiring`].
@@ -389,8 +434,15 @@ pub struct Wiring {
     pub ball_reset_high: u8,
     /// Spot mask of the players whose RESET holds the ball flip-flop low.
     pub ball_reset_low: u8,
+    /// Spot mask of the players whose RESET pulls the ball down.
+    pub ball_pull: u8,
+    /// Spot mask of the players whose RESET grounds player 2's horizontal
+    /// control.
+    pub ground_horizontal: u8,
+    /// The same for the vertical control.
+    pub ground_vertical: u8,
     /// Bits of [`flag`].
-    pub flags: u8,
+    pub flags: u16,
 }
 
 impl Wiring {
@@ -406,6 +458,9 @@ impl Wiring {
         ball_pulse_low: 0,
         ball_reset_high: 0,
         ball_reset_low: 0,
+        ball_pull: 0,
+        ground_horizontal: 0,
+        ground_vertical: 0,
         flags: 0,
     };
 }
@@ -591,6 +646,33 @@ mod tests {
                 [0; 4]
             };
             assert_eq!(ball, expected);
+        }
+    }
+
+    #[test]
+    fn links_to_capacitors_and_reset_contacts() {
+        let player1 = SpotId::Player1.mask();
+        let both = player1 | SpotId::Player2.mask();
+        for card in Card::ALL {
+            let wiring = card.links().wiring();
+            let glide = flag::GLIDE_HORIZONTAL | flag::GLIDE_VERTICAL;
+            let glides = matches!(card, Card::Card6 | Card::Card12);
+            assert_eq!(wiring.flags & glide, if glides { glide } else { 0 });
+            assert_eq!(
+                wiring.flags & flag::ENGLISH_SECOND != 0,
+                matches!(card, Card::Card3 | Card::Card7)
+            );
+            let grounds = (wiring.ground_horizontal, wiring.ground_vertical);
+            let expected = if card == Card::Card6 {
+                (both, player1)
+            } else {
+                (0, 0)
+            };
+            assert_eq!(grounds, expected);
+            assert_eq!(
+                wiring.ball_pull,
+                if card == Card::Card11 { both } else { 0 }
+            );
         }
     }
 
