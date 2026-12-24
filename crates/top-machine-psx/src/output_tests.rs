@@ -170,3 +170,38 @@ fn a_late_capture_is_not_complete() {
     });
     next_field(&mut system, |field| assert!(field.info.complete));
 }
+
+/// Records where the picture starts again.
+struct Restart(Option<u64>);
+
+impl FrameSink for Restart {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+    fn field_restart(&mut self, origin: u64) {
+        self.0 = Some(origin);
+    }
+}
+
+#[test]
+fn a_reset_starts_a_new_field() {
+    let mut system = program(1);
+    next_field(&mut system, |_| {});
+    let line = standard_line(system.machine().board.timebase(), Standard::Ntsc);
+    let target = Time::psx(300 * line);
+    let mut recovery = system.slot();
+    assert_eq!(
+        system.run_until(&mut Play, target, &mut recovery),
+        RunOutcome::Reached(target)
+    );
+    let mut restart = Restart(None);
+    system.psx_reset(&mut restart).unwrap();
+    let origin = restart.0.unwrap();
+    assert!(origin >= target.edge);
+    assert_eq!(system.psx_fields_completed(), 1);
+    let writer = FieldWriter::new(&mut [], &mut [], &mut []);
+    assert!(system.psx_finish_field(writer).is_none());
+    next_field(&mut system, |field| {
+        assert!(field.info.complete && field.info.aligned);
+        assert_eq!((field.info.index, field.info.start), (1, origin));
+    });
+}

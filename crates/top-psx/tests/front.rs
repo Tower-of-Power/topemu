@@ -5,27 +5,31 @@
 use top_psx::card::{CardMemory, FRAME_LEN};
 use top_psx::pad::button;
 use top_psx::{DigitalPad, FrontSockets, MemoryCard};
-use top_state::{Pod, Put};
+use top_state::{MemId, Pod, Put};
 
 /// Sockets with both card contents.
 struct Front {
     sockets: FrontSockets,
-    memory: [Box<CardMemory>; 2],
+    memory: [CardMemory; 2],
 }
 
 impl Front {
     fn new() -> Self {
-        let blank = || vec![0; top_psx::card::CARD_LEN].into_boxed_slice();
+        let blank = |slot| {
+            CardMemory::new(MemId {
+                path: [5, slot, 2, 0],
+                key: 1,
+            })
+        };
         Self {
             sockets: FrontSockets::new(),
-            memory: [blank(), blank()].map(|memory| memory.try_into().unwrap()),
+            memory: [blank(1), blank(2)],
         }
     }
 
     /// One byte: the answer, and the clocks to its acknowledge.
     fn byte(&mut self, sent: u8) -> (u8, Option<u32>) {
-        let [first, second] = &mut self.memory;
-        let data = self.sockets.exchange(sent, [Some(first), Some(second)]);
+        let data = self.sockets.exchange(sent, &mut self.memory);
         let due = self.sockets.wait();
         if let Some(clocks) = due {
             assert_eq!(self.sockets.step(clocks), Some(true));
@@ -115,8 +119,8 @@ fn a_frame_reads_back_and_clears_the_new_flag() {
     assert_eq!(answers[7..135], data);
     assert_eq!(answers[135..], [0x5c, 0x5d, 0x47]);
     let start = 0x0123 * FRAME_LEN;
-    assert_eq!(front.memory[0][start..start + FRAME_LEN], data);
-    assert!(front.memory[1].iter().all(|&byte| byte == 0));
+    assert_eq!(front.memory[0].bytes()[start..start + FRAME_LEN], data);
+    assert!(front.memory[1].bytes().iter().all(|&byte| byte == 0));
 
     let answers = front.read_frame(0x0123);
     let head = [0xff, 0x00, 0x5a, 0x5d, 0x00, 0x01, 0x5c, 0x5d, 0x01, 0x23];
@@ -132,7 +136,7 @@ fn a_bad_write_changes_nothing() {
     front.sockets.set_card(0, Some(MemoryCard::new()));
     assert_eq!(front.write_frame(5, &pattern(), 1).last(), Some(&0x4e));
     assert_eq!(front.write_frame(0x400, &pattern(), 0).last(), Some(&0xff));
-    assert!(front.memory[0].iter().all(|&byte| byte == 0));
+    assert!(front.memory[0].bytes().iter().all(|&byte| byte == 0));
     // The card still counts as new.
     assert_eq!(front.read_frame(5)[1], 0x08);
 }
@@ -187,7 +191,7 @@ fn a_new_selection_drops_the_acknowledge() {
     front.sockets.set_pad(0, Some(DigitalPad::new()));
     front.sockets.select(Some(0));
     assert!(!front.sockets.select(Some(0)));
-    front.sockets.exchange(0x01, [None, None]);
+    front.sockets.exchange(0x01, &mut front.memory);
     assert!(front.sockets.wait().is_some());
     assert!(front.sockets.select(None));
     assert_eq!(front.sockets.wait(), None);
