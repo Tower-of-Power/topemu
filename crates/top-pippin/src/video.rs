@@ -37,8 +37,8 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Registers.** Each reads back what was written, but for the pins and
-//!    the version (`reference`). An offset that no source names is refused.
+//! 1. **Registers.** Each reads back what was written, but for the pins, the
+//!    version and those of note 4 (`reference`). An offset that no source names is refused.
 //! 2. **Timing.** The numbers of the timing registers count from the start
 //!    of the line and of the frame, and only the six with a name in capitals
 //!    shape the picture (`reference`, U-5040). They take effect at a write
@@ -46,7 +46,13 @@
 //! 3. **Scan mode.** Only the progressive mode exists here. The other three
 //!    are for a television, and the weights of their filter are not known
 //!    (U-5041), so the output does not turn on with them.
-//! 4. **Interrupts.** None is raised, as in the reference (U-5023).
+//! 4. **Interrupts.** The start of the vertical blank sets bit 21 of the
+//!    levels, enabled or not. It stays until software writes a one to that
+//!    bit of the clear register: no read and no end of the blank clears it.
+//!    The set register sets bits. The interrupt line is active while a level
+//!    is set and enabled. Writes to the levels do nothing, and the clear and
+//!    set registers read as zero (\[5], the only source; U-5023). Bit 29, which
+//!    \[3] calls the vertical blank, is set by nothing but software.
 
 use top_ppc::Size;
 use top_state::Pod;
@@ -172,12 +178,18 @@ const VAL: usize = 0x15;
 const VFP: usize = 0x16;
 const VHLINE: usize = 0x19;
 const PINS: usize = 0x1A;
+const LEVELS: usize = 0x1E;
+const ENABLES: usize = 0x1F;
+const CLEAR: usize = 0x20;
 const VERSION: usize = 0x23;
+const SET: usize = 0x24;
 /// Words with a register.
 const REGISTERS: usize = 0x26;
 
 /// Control bit that turns the output on.
 const OUTPUT_ON: u32 = 1 << 24;
+/// Level of the vertical blank (U-5023).
+const VERTICAL_BLANK: u32 = 1 << 21;
 const VERSION_WORD: u32 = 0xA500_0000;
 /// The output switch at VGA.
 const PINS_VGA: u32 = 0b110 << 29;
@@ -284,6 +296,23 @@ impl VideoController {
         self.registers[CONTROL] & OUTPUT_ON != 0
     }
 
+    /// The raster enters the vertical blank.
+    pub const fn enter_blank(&mut self) {
+        self.registers[LEVELS] |= VERTICAL_BLANK;
+    }
+
+    /// Level of the interrupt line.
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        self.registers[LEVELS] & self.registers[ENABLES] != 0
+    }
+
+    /// Whether software can have left these values, for a saved state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.registers[CLEAR] == 0 && self.registers[SET] == 0
+    }
+
     /// Reads a register or a part of it. `blank`: the raster is in the
     /// vertical blank.
     #[must_use]
@@ -305,6 +334,20 @@ impl VideoController {
     pub fn write(&mut self, offset: u32, size: Size, value: u32) -> Result<bool, Unmodelled> {
         let index = register(offset).ok_or(Unmodelled::Register)?;
         let word = merge(self.registers[index], offset, size, value).ok_or(Unmodelled::Register)?;
+        // The clear and set registers hold zero, so `word` has only the
+        // lanes of this access.
+        match index {
+            LEVELS => return Ok(false),
+            CLEAR => {
+                self.registers[LEVELS] &= !word;
+                return Ok(false);
+            }
+            SET => {
+                self.registers[LEVELS] |= word;
+                return Ok(false);
+            }
+            _ => {}
+        }
         let before = core::mem::replace(&mut self.registers[index], word);
         let fault = if !self.is_on() {
             None
