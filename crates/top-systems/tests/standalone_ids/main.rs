@@ -4,6 +4,7 @@
 mod a2600;
 mod a8;
 mod common;
+mod n64;
 mod odyssey;
 mod odyssey2;
 mod saturn;

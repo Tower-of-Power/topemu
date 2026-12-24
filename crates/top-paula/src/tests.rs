@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Values are from the manual \[1] chapters 5 and 7.
 
+mod audio;
+mod disk;
+mod serial;
+
+use super::audio::AudioPhase;
 use super::pot::{DISCHARGE_LINES_NTSC, DISCHARGE_LINES_PAL, Outside, POTGO_START, Pots};
 use super::*;
 
@@ -53,7 +58,7 @@ fn set_clear_changes_only_the_bits_written_as_ones() {
 
 #[test]
 fn volume_bit_six_means_full_volume() {
-    let mut channel = AudioChannel::idle();
+    let mut channel = AudioChannel::IDLE;
     for (written, effective) in [(0, 0), (1, 1), (0x3F, 63), (0x40, 64), (0x7F, 64)] {
         channel.volume = written;
         assert_eq!(channel.effective_volume(), effective);

@@ -71,7 +71,9 @@ fn save(driver: &mut Driver<'_>) -> Vec<u8> {
 /// The set a GBA state carries, read back in a console of its own.
 fn carries_cheats(bytes: &[u8]) -> bool {
     let mut console = advance_console();
-    console.load_user(bytes).unwrap();
+    console
+        .load_user(top_session::slot_file(bytes).unwrap())
+        .unwrap();
     console.session().live_cheats()
 }
 
