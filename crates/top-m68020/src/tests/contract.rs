@@ -69,7 +69,7 @@ fn serve(cpu: &mut Cpu, memory: &mut Memory) {
                 cpu.complete_waiting_transfer(0, crate::bus::Port::Long);
             } else if transfer.size == 2 {
                 let word = memory.read_word(transfer.driven_address());
-                cpu.complete_waiting_transfer(u32::from(word), crate::bus::Port::Long);
+                cpu.complete_waiting_transfer(u32::from(word) << 16, crate::bus::Port::Long);
             } else {
                 let data = memory.read_long(transfer.driven_address());
                 cpu.complete_waiting_transfer(data, crate::bus::Port::Long);
