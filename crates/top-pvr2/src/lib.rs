@@ -5,8 +5,9 @@
 //! the processor sees (registers, tile accelerator, video output) is
 //! `top-holly`.
 //!
-//! **Status:** the reader of the display list, and the depth stage for the
-//! background and opaque polygons. Nothing is shaded yet.
+//! **Status:** the reader of the display list, and the depth and shading stages
+//! for the background and opaque polygons. No punch-through or translucent
+//! polygons, modifier volumes or frame buffer yet.
 //!
 //! ## Overview
 //!
@@ -26,10 +27,12 @@
 //! | [`params`] | triangles, quads and their attributes from the stored parameters |
 //! | [`setup`] | plane equations, culling and coverage |
 //! | [`isp`] | depth and visible primitive of each pixel of a tile |
+//! | [`texture`] | texel formats and filters |
+//! | [`shade`] | colours, fog and the blend unit |
 //!
 //! ## Known unknowns
 //!
-//! U-5223 (precision), U-5225 (object code `110`), U-5227 (sort, fog, dither,
+//! U-5223 (precision), U-5239 (mip-map level and bump maps), U-5225 (object code `110`), U-5227 (sort, fog, dither,
 //! scaler), U-5237 (lists without an end) and U-5238 (coverage of edges).
 //!
 //! ## References
@@ -45,3 +48,5 @@ pub mod number;
 pub mod params;
 pub mod scene;
 pub mod setup;
+pub mod shade;
+pub mod texture;

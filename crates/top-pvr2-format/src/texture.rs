@@ -20,7 +20,7 @@
 //! | 4 | bump map | 16 bits: S angle in bits 15:8, R angle in bits 7:0 |
 //! | 5 | 4-bit palette | index into a 16-entry palette bank |
 //! | 6 | 8-bit palette | index into a 256-entry palette bank |
-//! | 7 | reserved | |
+//! | 7 | reserved | read as code 0 |
 //!
 //! ## Behaviour and quirks
 //!
@@ -42,19 +42,18 @@
 //!    its width from `TEXT_CONTROL` in units of 32 texels. (official \[1],
 //!    confidence high)
 //! 6. A mip-mapped texture stores its levels from 1 by 1 upward and must be
-//!    square and twiddled. The byte offset of each level, for each texel
-//!    size, is not asserted here (U-5222).
+//!    square and twiddled. [`level_start`] gives the first texel of a level.
+//!    The table of the document has one column per format; all of them follow
+//!    from this one rule. A code book comes before the levels and does not
+//!    count. (official \[1] §3.6.2.4, confidence high)
 //! 7. The palette RAM has 1024 entries. A 4-bit texture selects entry
 //!    `selector * 16 + texel` with a 6-bit selector; an 8-bit texture selects
 //!    `selector * 256 + texel` with a 2-bit selector. (official \[1],
 //!    confidence high)
-//! 8. Format code 7 is documented as reserved. The reference emulator's
-//!    behaviour is the contract until a hardware test exists (U-5222 lists
-//!    it).
-//!
-//! ## Known unknowns
-//!
-//! U-5222: mip-map level offsets and format code 7.
+//! 8. Format code 7 is reserved and regarded as ARGB 1555. (official \[1]
+//!    §3.7.9.3, confidence high)
+//! 9. The 1 by 1 level of a YUV texture is stored as RGB 565. (official \[1]
+//!    §3.6.2.4, confidence high)
 //!
 //! ## References
 //!
@@ -111,17 +110,18 @@ impl PixelFormat {
         }
     }
 
-    /// Bits per texel of an uncompressed texture; `None` for the reserved
-    /// code.
+    /// Bits per texel of an uncompressed texture.
     #[must_use]
-    pub const fn bits_per_texel(self) -> Option<u32> {
+    pub const fn bits_per_texel(self) -> u32 {
         match self {
-            Self::Argb1555 | Self::Rgb565 | Self::Argb4444 | Self::Yuv422 | Self::BumpMap => {
-                Some(16)
-            }
-            Self::Palette4 => Some(4),
-            Self::Palette8 => Some(8),
-            Self::Reserved => None,
+            Self::Argb1555
+            | Self::Rgb565
+            | Self::Argb4444
+            | Self::Yuv422
+            | Self::BumpMap
+            | Self::Reserved => 16,
+            Self::Palette4 => 4,
+            Self::Palette8 => 8,
         }
     }
 
@@ -180,6 +180,17 @@ pub const fn twiddled_index(x: u32, y: u32, log2_width: u32, log2_height: u32) -
     // Exactly one of the two terms is non-zero for a non-square texture.
     let high = (x >> common) | (y >> common);
     low | (high << (2 * common))
+}
+
+/// First texel of the mip-map level whose side is `1 << log2_side` texels,
+/// counted from the start of the levels (quirk 6). Sides go up to 1024.
+#[must_use]
+pub const fn level_start(log2_side: u32) -> u32 {
+    if log2_side == 0 {
+        return 3;
+    }
+    // One 4 for the padding and the 1 by 1 level, then all smaller levels.
+    4 + ((1 << (2 * log2_side)) - 4) / 3
 }
 
 /// Palette RAM index of a 4-bit palette texel (quirk 7).

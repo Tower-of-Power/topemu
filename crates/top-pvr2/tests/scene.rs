@@ -36,6 +36,8 @@ impl Memory {
     fn snapshot(&self, registers: Registers) -> Snapshot<'_> {
         Snapshot {
             memory: &self.0,
+            palette: &[0; 1024],
+            fog_table: &[0; 128],
             registers: Registers {
                 region_base: REGIONS,
                 param_base: PARAMETERS,

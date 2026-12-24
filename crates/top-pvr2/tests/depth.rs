@@ -24,6 +24,13 @@ const CENTRES: Registers = Registers {
     background_depth: 0,
     background_tag: 0,
     feed_config: 0,
+    texture_control: 0,
+    palette_control: 0,
+    fog_table_colour: 0,
+    fog_vertex_colour: 0,
+    fog_density: 0,
+    clamp_max: 0,
+    clamp_min: 0,
 };
 
 const ALWAYS: u32 = 7 << 29;
@@ -220,6 +227,8 @@ impl Scene {
     fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
             memory: &self.memory,
+            palette: &[0; 1024],
+            fog_table: &[0; 128],
             registers: Registers {
                 background_depth: 0.25f32.to_bits() | 0xF,
                 background_tag: 0x0123_4560,
