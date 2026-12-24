@@ -1784,7 +1784,9 @@ fn a_stream_of_prefixes_alone() {
     for request in [false, true, true] {
         let step = cpu.step(&mut bus, request);
         assert_eq!(step.event, Event::Executed);
-        assert!(step.clocks >= 0x1_0000);
+        // Two bytes a clock from this bus, less what the queue held. The
+        // prefixes themselves are free here (U-4374).
+        assert!((0x7F00..=0x8100).contains(&step.clocks), "{}", step.clocks);
         assert_eq!(cpu.regs.ip, CODE_OFFSET);
         assert_eq!(bus.acknowledged, 0);
     }
