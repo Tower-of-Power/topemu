@@ -4020,9 +4020,12 @@ dependencies = [
 name = "top-machine-odyssey2"
 version = "0.1.0"
 dependencies = [
+ "sha2 0.10.9",
+ "top-core",
  "top-i8244",
  "top-mcs48",
  "top-odyssey2",
+ "top-state",
  "top-time",
 ]
 
@@ -4807,6 +4810,7 @@ dependencies = [
  "top-core",
  "top-machine-a8",
  "top-machine-coleco",
+ "top-machine-odyssey2",
  "top-machine-tdo",
  "top-state",
 ]

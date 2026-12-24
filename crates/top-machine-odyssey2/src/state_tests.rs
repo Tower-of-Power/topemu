@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{boxed::Box, vec, vec::Vec};
+
+use top_i8244::CHARACTER_ROM_LEN;
+
+use super::*;
+use crate::{Key, stick};
+
+fn machine(model: Model, cartridge: Option<Cartridge>, fill: u8) -> Machine {
+    let characters = CharacterRom([fill; CHARACTER_ROM_LEN]);
+    Machine::new(model, Box::new([0; 1024]), characters, cartridge)
+}
+
+fn latched() -> Cartridge {
+    Cartridge::new(Board::Latched, vec![0; 0x2000]).unwrap()
+}
+
+#[test]
+fn every_instance_is_registered_in_path_order() {
+    struct Witness(Vec<([u8; 4], [u8; 4])>);
+
+    impl Visitor for Witness {
+        fn instance<T: Pod>(
+            &mut self,
+            path: [u8; 4],
+            schema: &Schema<T>,
+            _: &mut T,
+        ) -> Result<(), file::Error> {
+            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
+            self.0.push((path, schema.tag));
+            Ok(())
+        }
+
+        fn reading(&self) -> bool {
+            false
+        }
+
+        fn migrated(&mut self) {
+            panic!("writing the registered layout should not migrate")
+        }
+    }
+
+    let machine = machine(Model::Odyssey2, None, 0);
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
+    assert_eq!(
+        seen.0,
+        [
+            ([0, 0, 0, 0], *b"O2BD"),
+            ([1, 0, 0, 0], *b"MC48"),
+            ([2, 0, 0, 0], *b"I824"),
+            ([3, 0, 0, 0], *b"O2SL"),
+            ([4, 0, 0, 0], *b"O2CN"),
+        ]
+    );
+}
+
+#[test]
+fn the_launch_is_part_of_the_identity() {
+    let fingerprint = |machine: Machine| machine.identity().fingerprint;
+    let stock = fingerprint(machine(Model::Odyssey2, None, 0));
+    assert_eq!(stock, fingerprint(machine(Model::Odyssey2, None, 0)));
+    let standard = Some(Cartridge::new(Board::Standard, vec![0; 0x2000]).unwrap());
+    let others = [
+        machine(Model::OdysseyBrazil, None, 0),
+        machine(Model::VideopacG7000, None, 0),
+        machine(Model::PhilipsC52, None, 0),
+        machine(Model::Odyssey2, None, 1),
+        machine(Model::Odyssey2, Some(latched()), 0),
+        // The same dump on another board.
+        machine(Model::Odyssey2, standard, 0),
+    ]
+    .map(fingerprint);
+    for (index, other) in others.iter().enumerate() {
+        assert_ne!(*other, stock);
+        assert!(!others[..index].contains(other));
+    }
+    assert!(Machine::resource_table().closed(1));
+}
+
+fn refused(machine: &Machine, change: impl FnOnce(&mut Scalars)) {
+    let cut = Time::odyssey2(0);
+    let mut scalars = machine.scalars();
+    assert_eq!(
+        Machine::validate_cut(&scalars, &machine.params, cut),
+        Ok(())
+    );
+    change(&mut scalars);
+    assert!(Machine::validate_cut(&scalars, &machine.params, cut).is_err());
+}
+
+#[test]
+fn an_impossible_state_is_refused() {
+    let bare = machine(Model::Odyssey2, None, 0);
+    refused(&bare, |s| s.slot.bank_latch = 1);
+    refused(&bare, |s| s.board.cycle = 60);
+    // The beam is not where the time puts it.
+    refused(&bare, |s| s.video.half_dot = 1);
+    refused(&bare, |s| s.video.line = 1);
+    refused(&bare, |s| s.cpu.pc = 0x1000);
+    refused(&bare, |s| s.video.model = top_i8244::Model::I8245);
+    // Any latch value is possible on the board that has one.
+    let banked = machine(Model::Odyssey2, Some(latched()), 0);
+    let mut scalars = banked.scalars();
+    scalars.slot.bank_latch = 0xff;
+    assert_eq!(Machine::validate(&scalars, &banked.params), Ok(()));
+}
+
+#[test]
+fn controls_without_a_contact_are_refused() {
+    let mut machine = machine(Model::Odyssey2, None, 0);
+    machine.set_key(Key::Digit9, true);
+    machine.set_key(Key::Space, true);
+    machine.set_joystick(1, 0xff);
+    let scalars = machine.scalars();
+    assert_eq!(Machine::validate(&scalars, &machine.params), Ok(()));
+    assert_eq!(
+        scalars.controls.joysticks.bus(0xfb, 0xf1),
+        Some(!stick::MASK)
+    );
+    // Positions 10 and 11 of the matrix have no key.
+    let mut bytes = Vec::new();
+    scalars.controls.put(&mut Bytes(&mut bytes));
+    bytes[1] |= 0x04;
+    let mut controls = scalars.controls;
+    controls.get(&mut bytes.as_slice()).unwrap();
+    refused(&self::machine(Model::Odyssey2, None, 0), |s| {
+        s.controls = controls;
+    });
+}
+
+struct Bytes<'a>(&'a mut Vec<u8>);
+
+impl Put for Bytes<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn a_cut_off_the_machine_cycle_is_refused() {
+    let machine = machine(Model::Odyssey2, None, 0);
+    let mut scalars = machine.scalars();
+    scalars.board.cycle = 3;
+    scalars.video.half_dot = 1;
+    let cut = Time::odyssey2(3);
+    assert!(Machine::validate_cut(&scalars, &machine.params, cut).is_err());
+    let foreign = Time::md(0);
+    let scalars = machine.scalars();
+    assert!(Machine::validate_cut(&scalars, &machine.params, foreign).is_err());
+}
