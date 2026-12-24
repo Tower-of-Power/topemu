@@ -20,36 +20,44 @@
 //! names its sources, so their agreement is not independent evidence.
 //! The CD driver, save driver and headers of AROS \[8], a free operating
 //! system, are the software side of the same interface.
-//! Below, "all three" marks agreement and "WinUAE" a claim of that one
+//! Below, "all three" marks agreement and a name a claim of that source
 //! alone. Nothing here has been checked on a console (`U-4910`).
 //!
 //! # Register map
 //!
-//! Offsets from `$B80000`. The names are in [`cd`].
+//! Offsets from `$B80000`. The names are in [`cd`]. The last column says who
+//! implements the row as written: W is WinUAE, G is Minimig-AGA, M is MAME.
 //!
 //! ```text
-//! off  size  acc  reset      meaning
-//! $00  long  R    $C0CACAFE  identification. Kickstart tests $CAFE only.
-//!                            MAME reads $0000CAFE
-//! $04  long  R    $80000000  CD interrupt requests. MAME accepts writes
-//! $08  long  R/W  0          CD interrupt enables, bits 31-24
-//! $0C  long  R    -          copy of $08                    WinUAE, Minimig
-//! $10  long  W    0          sector buffer base, bits 23-12
-//! $14  long  W    0          command page base, bits 23-10
-//! $18  byte  R    $C2        subcode position. Minimig resets it to 0
-//! $18  byte  W    -          any value clears request 31    WinUAE, Minimig
-//! $19  byte  R    0          command ring position          all three
-//! $1A  byte  R    0          reply ring position            all three
-//! $1B  byte  R    0          always 0
-//! $1D  byte  W    0          command ring end; clears request 27
-//! $1F  byte  W    0          reply ring end; clears request 28
-//! $20  word  R/W  0          free sector slots; a write clears request 26
-//! $24  long  R/W  0          control flags, bits 31-23
-//! $28  byte  R/W  0          command and reply bytes without DMA
-//! $30  byte  R/W  0          I2C levels: bit 7 clock, bit 6 data  all three
-//! $32  byte  R/W  0          I2C directions, a set bit drives      all three
-//! $38  long  R/W  -          chunky-to-planar converter   contract official [1]
+//! off  size  acc  reset      meaning                                   by
+//! $00  long  R    $C0CACAFE  identification; Kickstart tests $CAFE     W G
+//! $04  long  R    $80000000  CD interrupt requests                     W G
+//! $08  long  R/W  0          CD interrupt enables, bits 31-24          W G
+//! $0C  long  R    -          copy of $08                               W G
+//! $10  long  W    0          sector buffer base, bits 23-12            W G
+//! $14  long  W    0          command page base, bits 23-10             W G
+//! $18  byte  R    $C2        subcode position                          W
+//! $18  byte  W    -          any value clears request 31               W G
+//! $19  byte  R    0          command ring position                     W G M
+//! $1A  byte  R    0          reply ring position                       W G M
+//! $1B  byte  R    0          always 0                                  W G M
+//! $1D  byte  W    0          command ring end; clears request 27       W G
+//! $1F  byte  W    0          reply ring end; clears request 28         W G
+//! $20  word  R/W  0          free sector slots; a write clears         W G
+//!                            request 26
+//! $24  long  R/W  0          control flags, bits 31-23                 W G
+//! $28  byte  R/W  0          command and reply bytes without DMA       W G
+//! $30  byte  R/W  0          I2C levels: bit 7 clock, bit 6 data       W G
+//! $32  byte  R/W  0          I2C directions, a set bit drives          W G
+//! $38  long  R/W  -          chunky-to-planar converter, contract      W G M
+//!                            official [1]
 //! ```
+//!
+//! Where the other sources differ: Minimig resets `$18` to 0. MAME reads
+//! `$0000CAFE` at `$00`, resets `$04` to 0 and lets software write it,
+//! stores `$08` and `$24` unmasked, reads `$10` and `$14` back, clears no
+//! request on a write to `$20`, has no `$1F` and no `$28`, and keeps the
+//! I²C bits of `$30` and `$32` in one long word at the same bit positions.
 //!
 //! Reads of `$10-$17` and `$1C-$1F` return the four bytes of `$18-$1B`
 //! again, so the two base addresses cannot be read back (WinUAE, Minimig;

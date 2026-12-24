@@ -53,7 +53,8 @@ pub mod interrupt {
     pub const SECTOR: u32 = 1 << 26;
     /// Sector data was lost.
     pub const OVERFLOW: u32 = 1 << 25;
-    /// Bits of the enable register that exist.
+    /// Bits of the enable register that exist (WinUAE, Minimig; MAME keeps
+    /// all 32).
     pub const ENABLE_MASK: u32 = 0xFF00_0000;
 }
 
