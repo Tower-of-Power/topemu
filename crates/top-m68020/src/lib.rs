@@ -97,6 +97,7 @@ mod disasm;
 pub mod ea;
 pub mod exception;
 pub mod ext;
+pub mod kernel;
 pub mod pending;
 pub mod second;
 pub mod state;
