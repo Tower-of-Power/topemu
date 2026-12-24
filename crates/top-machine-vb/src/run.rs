@@ -2,17 +2,18 @@
 //! The console on the kernel: composition, power-on and host access at a cut
 //! (behaviour 6 of the crate header).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_bus::{
     Observer,
-    av::{Field, FrameSink, ViewSet, ViewWriter},
+    av::{Field, FrameSink, Retain, ViewSet, ViewWriter},
 };
 use top_cart::vb::{Pak, PakError};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
-    System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Resource, ResourceTable, Rewind,
+    RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_state::{
     Scratch, Slot, StateError, Synced,
@@ -24,6 +25,7 @@ use top_v810::Event;
 
 use crate::{
     bus::PAK_RAM,
+    debug::{NvcCpu, Stops},
     machine::{Machine, Output},
     output::{self, Batches, FrameTarget},
     state::Scalars,
@@ -54,12 +56,20 @@ impl Machine {
         &TABLE
     }
 
-    /// Runs to the target of the pass. A step moves the clock by one at most
+    /// Runs to the target of the pass, which a stop brings forward. A step moves the clock by one at most
     /// while no beat waits ([`crate::bus::wait_clocks`]), so the run ends on
     /// the target.
-    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl Output) {
+    pub(crate) fn advance<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        output: &mut impl Output,
+    ) {
         while self.clock() * CLOCK < exec.target() {
-            let event = self.step(output);
+            let event = if X::OBSERVED {
+                self.probed_step(exec, output)
+            } else {
+                self.step(output)
+            };
             exec.count(|counters| {
                 let cpu = &mut counters.masters[CPU];
                 cpu.steps += 1;
@@ -237,8 +247,8 @@ pub trait VirtualBoyExt {
     fn vb_reset(&mut self) -> Result<(), StateError>;
 
     /// Runs to the first cut at or after `target` and delivers the picture
-    /// and the sound of the interval (behaviours 8 and 9). Stops of a debugger
-    /// are not supported yet.
+    /// and the sound of the interval (behaviours 8 and 9). An observer sees
+    /// the events of [`crate::debug`], and cannot stop the run.
     fn run_vb_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -248,6 +258,35 @@ pub trait VirtualBoyExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the first cut at or after `target` or to an earlier stop that
+    /// the observer asks for, and delivers the picture and the sound of the
+    /// interval that is kept ([`crate::debug`]).
+    fn run_vb_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Changes the processor for a debugger. `edit` gets the settled one
+    /// ([`Machine::settled_cpu`]) and returns whether to keep it.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, and what `edit` refuses.
+    fn vb_edit_cpu(&mut self, edit: impl FnOnce(&mut NvcCpu) -> bool) -> Result<(), StateError>;
+
+    /// Changes stored bytes from a processor address on, without a bus
+    /// access. Either all of them are in memory that can be written (the
+    /// video, work and battery RAM) or none changes.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and other addresses.
+    fn vb_edit_memory(&mut self, address: u32, bytes: &[u8]) -> Result<(), StateError>;
 
     /// The interval from the cut to the next display frame, or `None` at the
     /// end of the time grid.
@@ -297,10 +336,11 @@ pub trait VirtualBoyExt {
 
 impl VirtualBoyExt for System<VirtualBoy> {
     fn vb_set_buttons(&mut self, held: u16) -> Result<(), StateError> {
-        self.access(&owner::KEY).admit(|machine| {
-            machine.set_buttons(held);
-            Ok(())
-        })
+        let mut access = self.access(&owner::KEY);
+        access.canonical()?;
+        // A level the host holds, so a debugger still resumes from its stop.
+        access.drive(|machine| machine.set_buttons(held));
+        Ok(())
     }
 
     fn vb_reset(&mut self) -> Result<(), StateError> {
@@ -321,6 +361,54 @@ impl VirtualBoyExt for System<VirtualBoy> {
         X::Obs: Rewind,
     {
         run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn run_vb_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let Some(target) = VirtualBoy::normalize_target(self.machine(), target) else {
+            return RunOutcome::InvalidTarget;
+        };
+        run_stoppable(
+            self,
+            &owner::KEY,
+            inspect,
+            target,
+            workspace,
+            &mut Stops { output },
+        )
+    }
+
+    fn vb_edit_cpu(&mut self, edit: impl FnOnce(&mut NvcCpu) -> bool) -> Result<(), StateError> {
+        let mut cpu = self.machine().settled_cpu();
+        if !edit(&mut cpu) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.access(&owner::KEY).edit(|machine| {
+            machine.cpu = cpu;
+            Ok(((), true))
+        })
+    }
+
+    fn vb_edit_memory(&mut self, address: u32, bytes: &[u8]) -> Result<(), StateError> {
+        let addresses = |bytes| (0..).map(|index| address.wrapping_add(index)).zip(bytes);
+        self.access(&owner::KEY).edit(|machine| {
+            if !addresses(bytes).all(|(address, _)| machine.writable(address)) {
+                return Err(StateError::InvalidScalar);
+            }
+            for (address, &value) in addresses(bytes) {
+                machine.parts.write_byte(address, value);
+            }
+            Ok(((), true))
+        })
     }
 
     fn vb_frame_target(&self) -> Option<FrameTarget> {

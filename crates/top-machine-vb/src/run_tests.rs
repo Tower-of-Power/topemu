@@ -86,7 +86,7 @@ fn place(bytes: usize, code: &[(usize, &[u16])]) -> Box<[u8]> {
     rom
 }
 
-fn power_on() -> System<VirtualBoy> {
+pub(crate) fn power_on() -> System<VirtualBoy> {
     insert(busy_rom(ROM_BYTES))
 }
 
@@ -106,11 +106,11 @@ fn run_to_tick(system: &mut System<VirtualBoy>, tick: u64) -> u64 {
     clock
 }
 
-fn run_to(system: &mut System<VirtualBoy>, clock: u64) {
+pub(crate) fn run_to(system: &mut System<VirtualBoy>, clock: u64) {
     run_to_tick(system, clock * CLOCK);
 }
 
-fn hash(system: &mut System<VirtualBoy>) -> StateHash {
+pub(crate) fn hash(system: &mut System<VirtualBoy>) -> StateHash {
     let (mut scratch, mut cache) = system.hash_tools();
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
