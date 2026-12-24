@@ -284,7 +284,7 @@ pub struct Serial;
   rule changes in either case.
   *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
   sizes of `top-run` and `top-bench` before and after it (7db6b345d against
-  46135a408) are owed with step 6, which has the first caller. They were not a
+  46135a408) are owed with step 6. They were not a
   condition of the merge, by decision of the guardian. The source says that no
   existing family changes: `Exec` has one new default method that no family
   calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
@@ -633,6 +633,54 @@ Each step is one or more small pull requests and leaves main green.
 Steps 5z, 7, 8 and 9 do not depend on each other. Steps 7 to 9 need step 3. Steps
 12 to 14 need step 10. Step 14 does not start before 12 has run for a stated time
 without a difference; the guardian states it then.
+
+### 7.1 Next step: the plan of step 6
+
+*2026-12-24. Steps 1 to 3 are on main (#3964, #4027, #4111). Step 6 has not
+started: it waits until work on this ADR goes on. The guardian agreed to this
+plan.*
+
+1. **Files.** New in `top-runtime`: `render_pool.rs`, its tests, and an example
+   for the measurement. Edited: `lib.rs`, `Cargo.toml` and the lint rows of the
+   crate. The driver, the session trait, the family table and the bench do not
+   change.
+2. **Interface.** `render_pool() -> &'static dyn Workers`: one pool for the
+   process, created at first use. Its width is the number of host threads less
+   one, and at least 1.
+   **Condition:** only launch code calls `render_pool()`. Sessions, machine
+   crates and everything under `top-core` receive a `&'static dyn Workers` as a
+   parameter. A lint row or a test pins this, so an application can pass another
+   pool to a bench later.
+3. **What a family writes.** Its session takes the executor when it is built and
+   runs `WithWorkers { exec: Play, workers }`. Its launch file passes
+   `render_pool()`. The command line, MCP and libretro pass `Serial` (P4).
+4. **Bench and run-ahead.** Nothing more is handed over. Every seat and every
+   hidden frame reaches the pool through its session (P2, P3).
+5. **Determinism.** `run` returns when every job has ended, so the join is inside
+   the call. The core sees no order, time or thread. The caller merges in band
+   order (W4). Only `width` differs between hosts, and no byte follows it (W5).
+6. **Candidates.** `std::thread::scope` for each batch, and `rayon` (P5). In both
+   the caller takes jobs from the same list as the helpers (P1).
+7. **The risk.** The end of a `rayon` scope should also wait for helpers that have
+   not started. If the workers are busy with another seat, this seat would wait for
+   them, against P1. This is read from its interface and **UNVERIFIED**. The
+   fourth test below decides whether `rayon` is allowed at all. The cost decides
+   only between candidates that pass. `std::thread::scope` starts threads for every
+   batch, which is its cost.
+8. **Tests.**
+   - every job runs once, with 1, 2 and 16 jobs
+   - two callers use the pool at the same time
+   - jobs with delays from a fixed seed give the bytes of `Serial`
+   - a batch ends while the batch of another seat holds every worker
+   - a panic reaches the caller after the other jobs have ended, and the pool
+     still works
+9. **Measurement.** The cost of an empty batch and the smallest job worth
+   splitting (O4), for the candidates that pass, in a release build on a quiet
+   machine.
+10. **The owed sizes** (W2) are built in the same release slot: `top-run` and
+    `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
+    symbol. Neither program calls the pool in step 6. The report starts with the
+    families whose run functions are present in each binary.
 
 ## Consequences
 
