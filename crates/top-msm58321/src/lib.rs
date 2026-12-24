@@ -349,7 +349,7 @@ impl LeapSelect {
 }
 
 /// Levels of the control pins; `true` is high.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "one independent level per pin"
@@ -373,6 +373,16 @@ pod_struct!(Control {
 });
 
 impl Control {
+    /// Every pin is low.
+    pub const LOW: Self = Self {
+        cs1: false,
+        cs2: false,
+        address_write: false,
+        write: false,
+        read: false,
+        stop: false,
+    };
+
     /// True when both chip selects are high (quirk 1).
     #[must_use]
     pub const fn selected(self) -> bool {
@@ -681,7 +691,7 @@ impl Msm58321 {
             return;
         }
         let (control, writes) = (self.control, self.date_writes);
-        self.set_control(Control::default());
+        self.set_control(Control::LOW);
         // The first second can still wait for the divider, and the last one
         // leaves the carries.
         self.clock(CYCLES_PER_SECOND.into());

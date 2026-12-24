@@ -11,9 +11,16 @@ use top_marty::pad::{Buttons, Unit};
 use top_marty::rtc::Start;
 use top_marty::system::blank_serial_rom;
 use top_marty::video::output::Colour;
+use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
 
 use crate::board::{Launch, Sink};
+
+/// Memories that start at zero.
+pub const ZEROS: PowerOn = PowerOn {
+    seed: 0,
+    profile: FillProfile::Zeros,
+};
 
 /// Segment of the program, in the window at the end of the first megabyte.
 pub const SEGMENT: u16 = 0xf800;
@@ -118,6 +125,7 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
         serial_rom: blank_serial_rom(),
         clock: Start::Date(CivilTime::Y2000),
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
+        power: ZEROS,
     }
 }
 

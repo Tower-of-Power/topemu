@@ -122,6 +122,19 @@ impl Tlb {
         }
     }
 
+    /// Whether a loaded cache can be: every entry is in the set of its address
+    /// or was never filled, and has no bit that an entry does not store.
+    pub(crate) fn valid(&self) -> bool {
+        let stored = |set, &Entry { tag, frame }: &Entry| {
+            tag & !(FRAME | VALID | ATTRIBUTES) == 0
+                && frame & !FRAME == 0
+                && (tag == 0 || Self::set(tag) == set)
+        };
+        let mut sets = self.entries.iter().enumerate();
+        self.next.iter().all(|&way| usize::from(way) < WAYS)
+            && sets.all(|(set, ways)| ways.iter().all(|entry| stored(set, entry)))
+    }
+
     /// Forget every translation.
     pub fn flush(&mut self) {
         for entry in self.entries.iter_mut().flatten() {

@@ -207,6 +207,11 @@ fn impossible_states_are_refused() {
             request: false,
             ..good
         },
+        // This unit was due long ago.
+        Bus {
+            request: true,
+            ..Bus::POWER_ON
+        },
         Bus {
             row: 0x4000,
             ..good
