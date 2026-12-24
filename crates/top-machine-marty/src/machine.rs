@@ -19,7 +19,7 @@
 //! \[3] and \[4] are the references of [`top_marty`].
 
 use top_i386::{Cpu, Event, Feature};
-use top_marty::{memory::Memory, pad::Unit};
+use top_marty::{memory::Memory, pad::Unit, rtc::Rtc};
 use top_state::MemId;
 
 use crate::board::{Board, Cycles, Launch, Sink};
@@ -148,6 +148,12 @@ impl Machine {
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         self.board.memory()
+    }
+
+    /// The clock chip, at the last tick of the last run.
+    #[must_use]
+    pub const fn clock(&self) -> &Rtc {
+        self.board.rtc()
     }
 
     /// The unit in pad port 0 or 1, to change what the player holds.

@@ -37,6 +37,10 @@
 //! 4. **State.** A state can be taken between any two runs, also inside an
 //!    instruction. Its blocks are 2.7 MiB, so by ADR-0071 section 5 rewind is on
 //!    by default. The rules are in [`state`].
+//! 5. **Battery.** [`Launch`] takes what the battery kept of the settings memory,
+//!    the backup memory and the clock. At a cut [`machine::Machine::memory`] and
+//!    [`machine::Machine::clock`] give it back. None of it is part of the
+//!    identity: a state brings its own.
 //!
 //! # Not here yet
 //!
@@ -77,9 +81,9 @@ pub use run::{Marty, MartyExt, PowerOnError};
 pub use top_marty::{
     MACHINE_TAG,
     firmware::Part,
-    memory::Roms,
+    memory::{Battery, Roms},
     pad::{Buttons, Unit},
-    rtc::Start,
+    rtc::{Kept, KeptClock, Start},
     system::blank_serial_rom,
 };
 
