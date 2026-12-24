@@ -75,7 +75,7 @@ use top_state::pod_struct;
 use crate::slot::Owner;
 
 /// The transfer of the processor that needs a slot. At most one is open.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessorAccess {
     /// A transfer is open.
     pub open: bool,
@@ -88,6 +88,20 @@ pod_struct!(ProcessorAccess {
     1 => open: bool,
     2 => delay: u8 => 0..3,
 });
+
+impl ProcessorAccess {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        open: false,
+        delay: 0,
+    };
+}
+
+impl Default for ProcessorAccess {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl ProcessorAccess {
     /// A transfer has opened after `clock` processor clocks of this step, 0 to

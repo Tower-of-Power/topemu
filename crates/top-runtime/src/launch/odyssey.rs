@@ -7,6 +7,7 @@
 //! | `media` | the card, by the digest of its links; nothing for an empty slot (ADR-0066 §3.1) |
 //! | `boot` `card_links` | the 64 bytes of its canonical links. A card has no file that a player could be asked for, so the movie carries it |
 //! | `boot` `power` | how the two flip-flops come up: the fill profile, then the seed as a big-endian `u64` |
+//! | `boot` `rifle` | the byte 1 with the rifle on the accessory jack; absent without it |
 //! | `entries` | the board run and the vertical profile, which are options |
 //!
 //! There is no firmware and nothing durable.
@@ -17,10 +18,7 @@ use top_core::odyssey::{
     Config, FillProfile, LinkSet, PowerOn, PowerOnError, card_bytes, card_digest, card_from_bytes,
 };
 use top_host_api::entry_binds;
-use top_session::{
-    OdysseySession,
-    odyssey::{OdysseyBootError, odyssey_select},
-};
+use top_session::{OdysseySession, odyssey::odyssey_select};
 use top_workbench::{
     BenchMovie, Console as Row, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest,
 };
@@ -61,6 +59,7 @@ pub fn card_key(card: Card) -> String {
 pub const CARD: &str = "card";
 pub const CARD_LINKS: &str = "card_links";
 pub const POWER: &str = "power";
+pub const RIFLE: &str = "rifle";
 
 #[derive(Debug)]
 pub enum ReplayLaunchError {
@@ -106,10 +105,14 @@ pub(crate) fn console(config: &Config) -> Row {
     });
     let mut power = vec![config.power.profile as u8];
     power.extend(config.power.seed.to_be_bytes());
+    let mut boot = vec![(CARD_LINKS.into(), links.into()), (POWER.into(), power)];
+    if config.rifle {
+        boot.push((RIFLE.into(), vec![1]));
+    }
     Row {
         name: "odyssey".into(),
         media: card.into_iter().collect(),
-        boot: vec![(CARD_LINKS.into(), links.into()), (POWER.into(), power)],
+        boot,
         ..Row::default()
     }
 }
@@ -155,11 +158,17 @@ pub fn from_manifest(row: &SeatManifest) -> Result<OdysseySession, ReplayLaunchE
         let pair = console.boot.iter().find(|(name, _)| name == key);
         pair.map(|(_, value)| value.as_slice())
     };
+    let rifle = match boot(RIFLE) {
+        None => false,
+        Some([1]) => true,
+        Some(_) => return Err(ReplayLaunchError::Unsupported),
+    };
     let mut config = boot(CARD_LINKS)
         .and_then(card_from_bytes)
         .zip(boot(POWER).and_then(power))
         .map(|(links, power)| Config {
             links,
+            rifle,
             power,
             ..Config::default()
         })
@@ -170,10 +179,7 @@ pub fn from_manifest(row: &SeatManifest) -> Result<OdysseySession, ReplayLaunchE
         odyssey_select(&mut config, &entry.id, &entry.value);
     }
     let mut session =
-        OdysseySession::boot(config, NonZeroU64::MIN).map_err(|error| match error {
-            OdysseyBootError::Rifle => ReplayLaunchError::Unsupported,
-            OdysseyBootError::PowerOn(error) => ReplayLaunchError::Start(error),
-        })?;
+        OdysseySession::boot(config, NonZeroU64::MIN).map_err(ReplayLaunchError::Start)?;
     let live = movie::seat_manifest(&mut session, &row.system, &[])
         .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
@@ -230,15 +236,21 @@ mod tests {
             },
             ..Config::default()
         };
-        for links in [made.links, LinkSet::EMPTY] {
-            let row = row(Config { links, ..made });
+        for (links, rifle) in [(made.links, false), (LinkSet::EMPTY, true)] {
+            let row = row(Config {
+                links,
+                rifle,
+                ..made
+            });
+            let named = row.consoles[0].boot.iter().any(|(key, _)| key == RIFLE);
+            assert_eq!(named, rifle);
             assert_eq!(
                 row.consoles[0].media.len(),
                 usize::from(links != LinkSet::EMPTY)
             );
             let session = from_manifest(&row).unwrap();
             let config = session.config();
-            assert_eq!(config.links, links.canonical());
+            assert_eq!((config.links, config.rifle), (links.canonical(), rifle));
             assert_eq!((config.run, config.lock), (made.run, made.lock));
             assert_eq!(config.power.seed, made.power.seed);
             assert_eq!(config.power.profile, made.power.profile);
@@ -268,10 +280,11 @@ mod tests {
         let id = entry.id.clone();
         assert_eq!(refused(&other), Mismatch::Entry(id));
 
-        let damages: [fn(&mut Row); 3] = [
+        let damages: [fn(&mut Row); 4] = [
             |console| console.boot[0].1[63] = 1,
             |console| console.boot[1].1[0] = 3,
             |console| console.boot.clear(),
+            |console| console.boot.push((RIFLE.into(), vec![0])),
         ];
         for damage in damages {
             let mut other = stock();

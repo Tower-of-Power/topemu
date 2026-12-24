@@ -1339,6 +1339,13 @@ impl Driver<'_> {
             Command::PanelKeys { path, down } => {
                 self.update_input(|input| input.set_panel_keys(path, down));
             }
+            Command::SetControl {
+                path,
+                control,
+                value,
+            } => {
+                self.update_input(|input| input.set_control(path, control, value));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -2727,6 +2734,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         jag_load: session.jag_load(),
         port_one_device: session.port_one_device(),
         port_two_device: session.port_two_device(),
+        ports: crate::PortStatus::read(session.core().ports()),
         contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),

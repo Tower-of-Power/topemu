@@ -160,11 +160,7 @@ impl super::Running {
         let (_, family) = FAMILIES
             .iter()
             .find(|(family, _)| *family == self.family && self.hosted.is_none())?;
-        let status = self.core.runtime.status();
-        let devices = plugged_keys(
-            family.ports(),
-            [status.port_one_device, status.port_two_device],
-        );
+        let devices = plugged_keys(family.ports(), &self.core.runtime.status().ports);
         let &(_, keys) = devices.first()?;
         Some((KeypadKind::Declared(keys), devices, None))
     }
@@ -245,11 +241,12 @@ impl A5200Desk {
         let mut actions = A5200Actions::default();
         if let Some((port, calibration)) = &mut self.calibration {
             let port = *port;
+            let title = t!("calibration-title", port = i64::from(port) + 1);
             actions.calibration = calibration
                 .show(
                     ui,
                     CalibrationModel {
-                        port,
+                        title: &title,
                         position: model.position,
                         least_travel: StickCalibration::MIN_TRAVEL,
                     },
@@ -306,7 +303,7 @@ impl A5200Desk {
 }
 
 /// A PNG file as a picture, or `None` when it cannot be shown.
-fn read_picture(path: &Path) -> Option<ColorImage> {
+pub(super) fn read_picture(path: &Path) -> Option<ColorImage> {
     let file = std::fs::metadata(path).ok()?;
     if !file.is_file() || file.len() > PICTURE_BYTES {
         return None;

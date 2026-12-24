@@ -9,6 +9,7 @@ use top_gfx::{
 use top_runtime::{AudioBand, AudioConfig, Clock, FrameReceiver, Status};
 use top_ui::{
     Painter, UiFrame,
+    screen_overlay::{Film, Sheet},
     shell::{self, GameVideo, ShellStatus, SpeedBand, SpeedReading},
 };
 
@@ -145,6 +146,10 @@ pub(crate) struct Presenter<B> {
     /// The compare view's second picture, drawn plain into `compare_rect`.
     pub compare: Picture,
     pub compare_rect: Option<Rect>,
+    /// The player's sheets over the picture and over the compare view's
+    /// second one (ADR-0074). Captures never read them.
+    pub sheets: [Option<Sheet>; 2],
+    films: [Film; 2],
     #[cfg(test)]
     clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
     size: [u32; 2],
@@ -193,6 +198,8 @@ impl<B: GfxBackend> Presenter<B> {
             compare_active: false,
             compare: Picture::default(),
             compare_rect: None,
+            sheets: [None, None],
+            films: Default::default(),
             #[cfg(test)]
             clean_ui: None,
             size: [0; 2],
@@ -332,6 +339,7 @@ impl<B: GfxBackend> Presenter<B> {
             }
         });
         let source = source.or_else(|| stored?.as_ref().map(OwnedFrame::as_frame));
+        let covered = rect.filter(|_| game_frame);
         if let Some((source, dst)) = source.zip(rect) {
             let _source = self
                 .load_trace
@@ -366,6 +374,7 @@ impl<B: GfxBackend> Presenter<B> {
                 )
                 .map_err(DrawError::Graphics)?;
         }
+        self.draw_sheet(&mut frame, 0, covered)?;
         self.draw_compare(&mut frame)?;
         drop(picture);
         #[cfg(test)]
@@ -399,7 +408,7 @@ impl<B: GfxBackend> Presenter<B> {
     /// The compare view's second picture, plain (issue #291).
     fn draw_compare(&mut self, frame: &mut top_gfx::FrameCtx) -> Result<(), DrawError> {
         let Some((second, dst)) = self.compare.as_ref().zip(self.compare_rect) else {
-            return Ok(());
+            return self.draw_sheet(frame, 1, None);
         };
         let source = second.as_frame();
         self.backend
@@ -418,6 +427,23 @@ impl<B: GfxBackend> Presenter<B> {
                         None,
                     ),
                 },
+            )
+            .map_err(DrawError::Graphics)?;
+        self.draw_sheet(frame, 1, Some(dst))
+    }
+
+    /// The player's sheet over the picture drawn at `picture` (ADR-0074).
+    fn draw_sheet(
+        &mut self,
+        frame: &mut top_gfx::FrameCtx,
+        side: usize,
+        picture: Option<Rect>,
+    ) -> Result<(), DrawError> {
+        self.films[side]
+            .paint(
+                &mut self.backend,
+                frame,
+                picture.zip(self.sheets[side].as_ref()),
             )
             .map_err(DrawError::Graphics)
     }
@@ -735,6 +761,7 @@ pub(crate) fn shell_status<'a>(
         mars_view: None,
         sms_vdp: false,
         keypad: false,
+        console_panel: false,
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
@@ -1630,5 +1657,52 @@ mod upload_tests {
             .configure_surface(&SurfaceConfig { size })
             .unwrap();
         assert!(sdl.step(Step::Repeat) == expected, "after a lost surface");
+    }
+
+    /// Each side of a split screen has its own sheet, over its own picture.
+    /// The native capture never has one, and without one nothing is left.
+    #[test]
+    fn a_sheet_covers_its_own_picture_and_no_capture() {
+        use top_ui::{Color32, ColorImage, screen_overlay::Look};
+
+        let mut screen = Screen::new(Reference::default());
+        screen.step(Step::Field(1, 144));
+        let plain = screen.step(Step::Compare(Some(2)));
+        let capture = screen.presenter.capture_png().unwrap();
+        let sheet = |color| {
+            Some(Sheet {
+                image: ColorImage::filled([2, 2], color).into(),
+                look: Look {
+                    room: 0,
+                    ..Look::default()
+                },
+            })
+        };
+        let red = Color32::from_rgb(255, 0, 0);
+        let blue = Color32::from_rgb(0, 0, 255);
+        for sheets in [
+            [sheet(red), None],
+            [None, sheet(blue)],
+            [sheet(red), sheet(blue)],
+        ] {
+            // With no light in the room a sheet only filters the picture.
+            let kept = [sheets[0].as_ref().map(|_| 0), sheets[1].as_ref().map(|_| 2)];
+            screen.presenter.sheets = sheets;
+            let shown = screen.step(Step::Repeat);
+            for (index, (shown, plain)) in shown.iter().zip(&plain).enumerate() {
+                let (x, y) = (index / 3 % 640, index / 3 / 640);
+                let side = usize::from(x >= 320);
+                let filtered = y < 144 && kept[side].is_some_and(|channel| channel != index % 3);
+                assert_eq!(*shown, if filtered { 0 } else { *plain }, "{x}, {y}");
+            }
+            assert_eq!(screen.presenter.capture_png().unwrap(), capture);
+        }
+        // The debugger's preview is not the picture of the game.
+        let [first, _] = std::mem::take(&mut screen.presenter.sheets);
+        let preview = screen.step(Step::Preview(Some(3)));
+        screen.presenter.sheets = [first, None];
+        assert!(screen.step(Step::Repeat) == preview, "over a preview");
+        screen.presenter.sheets = [None, None];
+        assert!(screen.step(Step::Preview(None)) == plain, "without a sheet");
     }
 }

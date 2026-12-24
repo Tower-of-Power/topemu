@@ -61,9 +61,9 @@ impl Travel {
 
 /// What the host tells the dialog each pass.
 #[derive(Clone, Copy, Debug)]
-pub struct CalibrationModel {
-    /// The controller port being set up, counted from 0.
-    pub port: u8,
+pub struct CalibrationModel<'a> {
+    /// Names the stick that is set up.
+    pub title: &'a str,
     /// The raw stick position.
     pub position: [i16; 2],
     /// The least travel either side of the rest that makes a usable record.
@@ -104,7 +104,7 @@ struct Chosen {
 
 impl Calibration {
     /// Draw the dialog; `Some` once the player is done with it.
-    pub fn show(&mut self, ui: &Ui, model: CalibrationModel) -> Option<CalibrationAction> {
+    pub fn show(&mut self, ui: &Ui, model: CalibrationModel<'_>) -> Option<CalibrationAction> {
         if let Step::Circle(travel) = &mut self.step {
             travel.include(model.position);
         }
@@ -114,9 +114,7 @@ impl Calibration {
         let mut chosen = controller(ui);
         let step = self.step;
         let usable = matches!(step, Step::Circle(travel) if travel.reaches(model.least_travel));
-        let port = i64::from(model.port) + 1;
-        let title = t!("calibration-title", port = port);
-        let shown = Dialog::new(Id::unique("stick calibration"), &title).show(
+        let shown = Dialog::new(Id::unique("stick calibration"), model.title).show(
             ui.ctx(),
             |ui| {
                 ui.label(match step {
