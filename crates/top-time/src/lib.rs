@@ -123,6 +123,7 @@ pub struct Time {
 mod a7800;
 mod cd32;
 mod cdi;
+pub mod civil;
 mod dc;
 pub mod gba;
 mod jag;
