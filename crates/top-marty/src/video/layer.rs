@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Pixels of a layer in video memory \[1, sections 7.1 and 7.2] (quirk 31).
+//!
+//! Video memory has two pages. In a two-layer mode each layer reads its own
+//! page. In a one-layer mode the layer reads both, four bytes from each in
+//! turn. Memory is kept as the two-layer view shows it: page 0, then page 1.
+
+/// Bytes in video memory.
+pub const VRAM_SIZE: usize = 0x8_0000;
+/// Bytes in a page.
+const PAGE_SIZE: u32 = 0x4_0000;
+
+/// What a pixel is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Index of a palette of 16.
+    Four,
+    /// Index of the palette of 256. One-layer modes only.
+    Eight,
+    /// Colour: green in bits 14-10, red in 9-5, blue in 4-0. Bit 15 makes the
+    /// pixel transparent.
+    Sixteen,
+}
+
+/// The part of video memory that a layer reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// Both pages, in a one-layer mode.
+    Whole,
+    /// Page 0 or 1, in a two-layer mode.
+    Page(u8),
+}
+
+impl View {
+    /// Bytes in a unit of the address registers.
+    #[must_use]
+    pub const fn unit(self) -> u32 {
+        match self {
+            Self::Whole => 8,
+            Self::Page(_) => 4,
+        }
+    }
+
+    /// Place in video memory of a byte of the view. Addresses wrap at its end.
+    #[must_use]
+    pub const fn locate(self, address: u32) -> usize {
+        let place = match self {
+            Self::Whole => {
+                let page = address >> 2 & 1;
+                page * PAGE_SIZE + (address >> 1 & (PAGE_SIZE - 4)) + (address & 3)
+            }
+            Self::Page(page) => (page as u32 & 1) * PAGE_SIZE + (address & (PAGE_SIZE - 1)),
+        };
+        place as usize
+    }
+}
+
+/// Read consecutive pixels from `first`, counted from the byte address
+/// `start` of the view. `start` is even.
+pub fn fetch(
+    vram: &[u8; VRAM_SIZE],
+    view: View,
+    format: Format,
+    start: u32,
+    first: u32,
+    pixels: &mut [u16],
+) {
+    let byte = |offset: u32| vram[view.locate(start.wrapping_add(offset))];
+    for (offset, out) in (0..).zip(pixels) {
+        let pixel = first.wrapping_add(offset);
+        *out = match format {
+            // The first pixel is in the low half of the byte.
+            Format::Four => u16::from(byte(pixel / 2) >> (pixel % 2 * 4) & 0x0f),
+            Format::Eight => u16::from(byte(pixel)),
+            Format::Sixteen => {
+                let low = pixel.wrapping_mul(2);
+                u16::from_le_bytes([byte(low), byte(low | 1)])
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests;
