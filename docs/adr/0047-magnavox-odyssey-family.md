@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0047 — Magnavox Odyssey (1972) family
 
-- Status: Proposed
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/odyssey/plan.md), [hardware inventory](../research/odyssey/README.md), [card behaviour](../research/odyssey/cards.md), the specifications in `crates/top-odyssey`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0005](0005-presentation-enhancement-integrity.md) §2.1, [ADR-0031](0031-wide-timebase-and-video-spans.md), [ADR-0045](0045-colecovision-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md) §§6–7, #3092, epic #2854
@@ -109,8 +109,10 @@ There is no second path.
 
 1. Append one video `SourceId` for the summer, at the value that is free when
    the pull request is rebased.
-2. Pixels use the `Light` layout of ADR-0063 §6: blank for sync, code 1 for the
-   background grey and code 2 for a spot. The levels are nominal (U-4250).
+2. Pixels use the `Light` layout of ADR-0063 §6. The unit is the level number,
+   by table: blank for sync, 1 for the background grey and 2 for a spot. The
+   table from level to brightness is a versioned profile of the session, not of
+   the machine, so a measurement of the grey (U-4250) changes no digest.
 3. A stretch of constant level is one span with one code, and its period is its
    length in ticks.
 4. `Parity` is `Progressive` and `aligned` is true in both profiles.
@@ -183,8 +185,9 @@ A board run without a characterised table is refused.
   without processors.
 - Savestate identity: a new tag, a new lock file and new chunk tags. No
   existing family's identity changes.
-- Determinism: none. The model is integer arithmetic, and the state of the
-  flip-flops at power on comes from the power-on record.
+- Determinism: the machine is deterministic. It uses integer arithmetic, no
+  wall-clock time and no randomness. The state of the flip-flops at power on
+  comes from the power-on record.
 - Speed: about 15,700 steps a second. The cost is **UNVERIFIED**.
 - The picture depends on step 2 of ADR-0063 (`PixelLayout` and `Light`), which
   is not on `main` on this date. The composition and its state do not.
