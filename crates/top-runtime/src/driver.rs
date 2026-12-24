@@ -549,7 +549,7 @@ fn setup<S: RuntimeSession + 'static>(
         achievement_idle_due: None,
         movie: crate::movie::MovieState::new(cut),
         #[cfg(test)]
-        spoil_run: false,
+        spoiled_run: None,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -627,9 +627,9 @@ struct Driver<'a> {
     /// Next virtual-clock deadline to call `AchievementHook::on_idle` while paused.
     achievement_idle_due: Option<Duration>,
     movie: crate::movie::MovieState,
-    /// The next run reports a wrong floating-point mode.
+    /// What the next run reports in place of its own outcome.
     #[cfg(test)]
-    spoil_run: bool,
+    spoiled_run: Option<top_host_api::StopReason>,
 }
 
 impl Drop for Driver<'_> {
@@ -2194,8 +2194,8 @@ impl Driver<'_> {
             .session
             .run_field(&mut self.effects, self.field, RETAIN, &mut output);
         #[cfg(test)]
-        let outcome = if std::mem::take(&mut self.spoil_run) {
-            RunOutcome::Stopped(movie_tests::wrong_float_mode_stop())
+        let outcome = if let Some(stop) = self.spoiled_run.take() {
+            RunOutcome::Stopped(stop)
         } else {
             outcome
         };

@@ -644,7 +644,7 @@ fn an_unbound_movie_plays_after_it_was_bound() {
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }
 
-pub(super) fn wrong_float_mode_stop() -> top_host_api::StopReason {
+fn wrong_float_mode_stop() -> top_host_api::StopReason {
     let cut = Time::md(0);
     top_host_api::StopReason {
         cut,
@@ -675,7 +675,7 @@ fn a_run_under_a_wrong_float_mode_leaves_no_trace() {
     while rig.events.try_recv().is_ok() {}
 
     rig.pad(&[Button::Down]);
-    rig.driver.spoil_run = true;
+    rig.driver.spoiled_run = Some(wrong_float_mode_stop());
     rig.run(1);
     let stopped = |event| matches!(event, Event::Stopped(stop) if stop.wrong_float_mode());
     assert!(std::iter::from_fn(|| rig.events.try_recv().ok()).any(stopped));
@@ -700,7 +700,7 @@ fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
     rig.pad(&[Button::Left]);
     rig.run(5);
     rig.pad(&[Button::Down]);
-    rig.driver.spoil_run = true;
+    rig.driver.spoiled_run = Some(wrong_float_mode_stop());
     rig.run(1);
     let movie = rig.stop();
     assert_eq!(movie.end, 5);
