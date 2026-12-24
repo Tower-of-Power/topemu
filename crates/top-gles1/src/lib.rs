@@ -25,7 +25,7 @@
 //!   other primitives, and [`interpolate`] the values at each of them. [`sample`] filters a texture and [`environment`] combines it with the
 //!   fragment's colour.
 //! - Fragments to pixels: [`output`] tests a fragment and writes it to the [`framebuffer`],
-//!   through [`blend`] when that is enabled.
+//!   through [`blend`] when that is enabled. [`fixed`] has the integer formats of a fragment.
 //! - [`draw`] joins all of these into the draw commands, those of `OES_draw_texture` included.
 //! - [`read`] gives the colours of the framebuffer back to the program, and [`texture::copy`] to
 //!   a texture.
@@ -47,9 +47,12 @@
 //!    entry points must not reach it.
 //! 6. The guide's 10 mipmap levels are one short of a full chain for a 1024-texel edge,
 //!    which has 11. What the driver did with the last level is not documented.
-//! 7. No maximum is applied to the viewport size. The specification asks for one at least
-//!    as large as the display (§2.10.1); the console's is not documented, and a wrong limit
-//!    would change pictures that no limit leaves right.
+//! 7. The viewport is at most 4096 × 4096 pixels ([`limits::MAX_VIEWPORT`]); a larger side is
+//!    cut to that, as §2.10.1 describes. The specification asks for a maximum at least as large
+//!    as the display. The console's is not documented; this one is more than six times the
+//!    width of its display. It bounds every triangle and line, so that the coverage and the
+//!    interpolation of a fragment fit 64-bit integers (rule 40). The place of the viewport has
+//!    no limit.
 //! 8. A NaN given to a clamped argument is stored as 0, and one given where the
 //!    specification asks for a positive or non-negative number is `INVALID_VALUE`. The
 //!    specification does not define either case.
@@ -87,24 +90,32 @@
 //! 20. Window x and y have 4 fraction bits ([`limits::SUBPIXEL_BITS`]), rounded to nearest.
 //!     Facing uses these rounded coordinates, the ones that are rasterised.
 //! 21. A polygon covers a pixel when the pixel's centre is inside it, computed exactly in
-//!     integers. A centre on an edge belongs to the polygon when that edge is a left edge or
+//!     integers of 64 bits. A centre on an edge belongs to the polygon when that edge is a left edge or
 //!     a horizontal top edge, with y upwards. Of two polygons with a common edge one alone
 //!     has it as such, so the pixel is drawn once.
 //! 22. Colours, fog and texture coordinates are interpolated with the division by `w`
-//!     (equation 3.6), depth without it, as §3.5.1 demands. The weights are computed in
-//!     binary64 and each value is rounded once. A texture coordinate `q` of zero or less,
-//!     which the specification leaves undefined, goes through the same division.
+//!     (equation 3.6), depth without it, as §3.5.1 demands. For each triangle the values of
+//!     the corners become integers: 1 / w, s with t, and q each in the unit that gives the
+//!     largest of them 29 bits. A fragment gives each corner a share with 30 fraction bits;
+//!     the first corner takes what the other two, rounded down, leave of 1, so a constant
+//!     stays what it is. s, t and q take part in this alone, and s and t are divided by q
+//!     afterwards. A `q` of zero, where the specification leaves the result undefined, counts as
+//!     the smallest number above zero, and one below zero goes through the same division.
 //! 23. A texture keeps the component widths it was given: a 5:6:5 image stays 5:6:5, and a
 //!     sub-image of another type is rounded to them. An image without data holds zeros. All
 //!     images together are limited to the machine's memory, counted as the program gave them,
 //!     and apart from the buffer objects ([`limits::BUFFER_BYTES`]).
-//! 24. The level of detail is the ideal one of equation 3.14, from exact derivatives at the
-//!     centre of each pixel, with 48 fraction bits. Filter weights are not reduced: a sample
-//!     is computed in binary64 and rounded once.
-//! 25. The result of each texture unit is clamped to [0, 1] and rounded to binary32 before the
-//!     next unit. `DECAL` with a base format of alpha or luminance, which the specification
-//!     leaves undefined, passes the incoming colour through. So does a unit whose combiner
-//!     names, through the crossbar, a unit without a usable texture.
+//! 24. The level of detail is the ideal one of equation 3.14, from the derivatives at the centre
+//!     of each pixel and not from differences between pixels. Its logarithms have 12 fraction
+//!     bits and it is rounded to 8. A texel position is rounded to 1/256 of a texel before the
+//!     filter, for the nearest texel too, so that a position on the border of two texels is
+//!     there on every triangle. The weights of the filters, between texels and between levels,
+//!     are these 8 bits.
+//! 25. The result of each texture unit is clamped to [0, 1] and rounded to 16 fraction bits before
+//!     the next unit; products, sums and scales inside a unit are exact. `DECAL` with a base
+//!     format of alpha or luminance, which the specification leaves undefined, passes the
+//!     incoming colour through. So does a unit whose combiner names, through the crossbar, a
+//!     unit without a usable texture.
 //! 26. A colour has 8 bits per component on its way to the framebuffer, and so has the alpha
 //!     test: the developer guide says that the graphics core's pixel path is 32 bits wide.
 //!     Depth is rounded to the 16 bits of its buffer before the test.
@@ -121,8 +132,8 @@
 //!     specification makes them undefined when their array is enabled (§2.8).
 //! 32. Points and lines are 1 to 1024 pixels wide ([`limits::MAX_WIDTH`]), and smooth lines,
 //!     smooth points and point sprites have any width in steps of 1/16 pixel. The console's
-//!     limits are not documented. As for the viewport, a limit below them would spoil pictures;
-//!     one above them only shows in a program that asks for more than the console had. When the
+//!     limits are not documented. A limit below them would spoil pictures; one above them
+//!     only shows in a program that asks for more than the console had. When the
 //!     minimum of the point parameters is above the maximum, the maximum decides.
 //! 33. The coverage of a pixel by a smooth point or line is the share of its 16 × 16 sub-pixel
 //!     squares whose centre is inside the shape. A pixel without one gets no fragment.
@@ -131,8 +142,8 @@
 //!     the values of the lowest one. Values along a line are held between those of its ends:
 //!     the centre of the first or last pixel can be a little beyond them.
 //! 35. The polygon offset takes the slope of equation 3.7, from the rounded corners of the
-//!     clipped polygon, and counts units of 1/65535, one step of the depth buffer. Depth is
-//!     clamped after it is added.
+//!     clipped polygon, and counts units of 1/65535, one step of the depth buffer. It is rounded
+//!     to the 13 fraction bits of a fragment's depth. Depth is clamped after it is added.
 //! 36. Besides `RGBA` in bytes, pixels are read as `RGB` in 5:6:5, which is what the colour buffer
 //!     holds. The specification lets the implementation choose this second format (§4.3.1); the
 //!     console's is not documented.
@@ -143,6 +154,17 @@
 //!     rectangles with a common edge inside a pixel both draw that pixel. The numbers of a crop
 //!     rectangle are whole texels in every form of `glTexParameter`: those of the fixed-point
 //!     form are not divided by 65536, and those of the float form are rounded.
+//! 40. The fragment stage computes in signed 64-bit integers alone, so that a GPU can do the same
+//!     (ADR-0068 §6.2). No value reaches 2^63. Rounding is to the nearest and of two to the
+//!     upper one, unless a rule says otherwise. The formats are those of [`fixed`]:
+//!     - an edge or the weight of a corner is at most 2^32 in a triangle and 2^33 in a line, in
+//!       squares of 1/16 pixel;
+//!     - a colour component and a fog factor have 16 fraction bits, 1 included;
+//!     - a texture coordinate has 32 fraction bits and stops at 2^30 images from the origin;
+//!     - a depth counts steps of the depth buffer, with 13 fraction bits.
+//!
+//!     What does not change from fragment to fragment comes from binary64 (rule 10), rounded
+//!     once to these formats.
 //!
 //! # Open rules
 //!
@@ -196,6 +218,7 @@ pub mod consts;
 pub mod draw;
 pub mod egl;
 pub mod environment;
+pub mod fixed;
 mod fog;
 pub mod framebuffer;
 pub mod interpolate;
