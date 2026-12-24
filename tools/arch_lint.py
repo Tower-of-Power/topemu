@@ -39,6 +39,7 @@ the same file. Where a new row goes:
     [island_local_cells."<path>"]   -> ISLAND_LOCAL_CELLS cell, reason
     [derived_power_on]              -> DERIVED_POWER_ON   "<path>" = ["Type"]
     [single_view_sinks."<path>"]    -> SINGLE_VIEW_SINKS  Type = "reason"
+    [host_float]                    -> HOST_FLOAT         "<path>" = ["<crate>"]
 Create the file if it does not exist: the lint reads every *.toml there and
 refuses unknown keys and a row that two files declare. Rules stay here.
 
@@ -302,6 +303,9 @@ class DataTables:
     derived_power_on: dict[str, set[str]] = field(default_factory=dict)
     # Shipped `FrameSink` types that keep one view only (ADR-0063 section 2).
     single_view_sinks: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The core-layer file that may name f32 and f64, and the crates that may
+    # depend on its crate (ADR-0068 section 2.2).
+    host_float: dict[str, set[str]] = field(default_factory=dict)
 
 
 def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
@@ -351,6 +355,8 @@ def load_data_tables(directory: Path, errors: list[str]) -> DataTables:
                              lambda name, row: tables.derived_power_on.update({name: set(row)})),
         "single_view_sinks": (is_reasons, "a table of type = reason",
                               tables.single_view_sinks.__setitem__),
+        "host_float": (is_names, "a list of crate names",
+                       lambda name, row: tables.host_float.update({name: set(row)})),
     }
     paths = sorted(directory.glob("*.toml"))
     if not paths:
@@ -437,6 +443,7 @@ STD_SITES = _DATA.std_sites
 ISLAND_LOCAL_CELLS = _DATA.island_local_cells
 DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
+HOST_FLOAT = _DATA.host_float
 
 
 def without_dev_dependencies(manifest: dict) -> dict:
@@ -1239,7 +1246,7 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
             sites = DYN_SITES.get(rel.as_posix(), {})
             named = set()
             for lineno, line in enumerate(lines, start=1):
-                if FLOAT_RE.search(line):
+                if FLOAT_RE.search(line) and rel.as_posix() not in HOST_FLOAT:
                     errors.append(
                         f"{rel}:{lineno}: no f32/f64 in core-layer crate "
                         f"'{package}' (ADR-0004 sections 10, 17)"
@@ -1261,6 +1268,64 @@ def check_core_source_rules(root: Path, errors: list[str], *, rules: Architectur
                     )
             for trait in sorted(sites.keys() - named):
                 errors.append(f"{rel}: DYN_SITES entry '{trait}' is unused; remove it")
+
+
+# Everything a HOST_FLOAT file may reach through `.` or `::`. The operators
+# and `as` are the arithmetic; library functions (mul_add, sqrt, min, floor,
+# the algebraic_* family, ...) may differ between hosts or round twice.
+HOST_FLOAT_NAMES = {"from_bits", "to_bits", "is_nan", "partial_cmp", "cmp", "Ordering"}
+HOST_FLOAT_REACH_RE = re.compile(r"(?:\.|(?<!\bclippy)::)\s*([A-Za-z_]\w*)")
+# What would hide a name from the rule above, or an operation from a reader.
+HOST_FLOAT_BANNED_RE = re.compile(
+    r"%|\$|\b(?:macro_rules|type|extern|asm|std|include)\b|(?<!super)::\s*[{*<]|<[^<>;{}]*>\s*::")
+
+
+def check_host_float(root: Path, errors: list[str]) -> None:
+    """The closed arithmetic of ADR-0068 section 2.2."""
+    dirs = crate_dirs(root)
+    for site, users in sorted(HOST_FLOAT.items()):
+        owners = [name for name, path in dirs.items()
+                  if (root / site).is_relative_to(path)]
+        if not owners:
+            continue
+        owner = owners[0]
+        if not (root / site).is_file():
+            errors.append(f"{site}: the HOST_FLOAT file does not exist; remove its row")
+            continue
+        code = production_code(root / site)
+
+        def report(offset: int, message: str) -> None:
+            line = code.count("\n", 0, offset) + 1
+            errors.append(f"{site}:{line}: {message} (ADR-0068 section 2.2)")
+
+        for match in HOST_FLOAT_REACH_RE.finditer(code):
+            if match.group(1) not in HOST_FLOAT_NAMES:
+                report(match.start(), f"'{match.group(1)}' is not in the closed list of float operations")
+        for match in HOST_FLOAT_BANNED_RE.finditer(code):
+            report(match.start(), f"'{match.group().strip()}' is not allowed beside host floats")
+        # Overlapping matches: a public field lies inside its struct's match.
+        for match in re.finditer(r"\b(?=((?:pub|impl)\b[^{;]*))", code):
+            item = match.group(1)
+            if re.match(r"pub\s*(?!\()", item):
+                report(match.start(), "items must be pub(super)")
+            # The private field of a wrapper is the one place for a float here;
+            # a public field is a match of its own.
+            wrapper = re.match(r"pub\s*\([^)]*\)\s*struct\b", item)
+            if FLOAT_RE.search(item) and not wrapper:
+                report(match.start(), "f32/f64 may not leave the file in a signature, field or impl")
+
+        workspace = load_toml(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
+        workspace_deps = (workspace.get("workspace") or {}).get("dependencies") or {}
+        for name, path in sorted(dirs.items()):
+            if owner in dependency_names(load_toml(path / "Cargo.toml"), workspace_deps)[0] and name not in users:
+                errors.append(f"'{name}' may not depend on '{owner}'; its users are the row "
+                              "host_float in tools/arch_lint.d (ADR-0068 section 2.1)")
+
+    settings = [root / ".cargo" / "config.toml", root / ".cargo" / "config"]
+    for path in all_manifests(root) + [path for path in settings if path.is_file()]:
+        if "llvm-args" in path.read_text(encoding="utf-8"):
+            errors.append(f"{path.relative_to(root)}: llvm-args can change the float "
+                          "arithmetic (ADR-0068 section 2.2)")
 
 
 def _body_unconditionally_returns(rust: RustText, brace: int, end: int) -> bool:
@@ -2598,6 +2663,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_features(root, errors)
     check_locks(root, errors, rules=rules)
     check_core_source_rules(root, errors, rules=rules)
+    check_host_float(root, errors)
     check_frame_sink_views(root, errors)
     check_island_ownership(root, errors, target_dir, rules=rules)
     check_hook_guards(root, errors, rules=rules)

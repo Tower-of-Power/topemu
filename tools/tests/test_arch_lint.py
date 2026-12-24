@@ -1316,6 +1316,73 @@ class CoreSourceRuleTests(FixtureCase):
         self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
 
 
+@mock.patch.object(arch_lint, "HOST_FLOAT", {"crates/top-hf/src/host.rs": {"top-user"}})
+class HostFloatTests(FixtureCase):
+    GOOD = ("#![allow(clippy::cast_lossless)]\nuse super::{A, B};\n#[derive(PartialOrd)]\npub(super) struct S(f32);\nimpl S {\n"
+            "    pub(super) const fn from_bits(bits: u32) -> Self { Self(f32::from_bits(bits)) }\n"
+            "    pub(super) fn add(self, other: Self) -> Self { Self(self.0 + other.0) }\n"
+            "    pub(super) fn whole(self) -> i32 { self.0 as i32 }\n}\n")
+
+    def errors_with(self, code: str) -> list[str]:
+        self.add_crate("top-hf", top_arch("library"), files={"host.rs": code})
+        return self.errors_of(arch_lint.check_host_float) + self.errors_of(arch_lint.check_core_source_rules)
+
+    def test_closed_operations_pass(self) -> None:
+        self.assertEqual(self.errors_with(self.GOOD), [])
+
+    def test_the_file_next_to_it_may_not_name_a_float(self) -> None:
+        self.add_crate("top-hf", files={"other.rs": "fn f(x: f32) {}\n"})
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("other.rs:1: no f32/f64", errors[0])
+
+    def test_library_functions_are_refused_by_name(self) -> None:
+        for name in ("mul_add sqrt powi powf exp exp2 exp_m1 ln ln_1p log log2 log10 cbrt hypot sin cos tan "
+                     "asin acos atan atan2 sinh cosh tanh asinh acosh atanh sin_cos min max minimum maximum clamp "
+                     "floor ceil trunc fract round round_ties_even rem_euclid div_euclid recip midpoint copysign "
+                     "signum is_sign_positive is_sign_negative total_cmp to_int_unchecked algebraic_add").split():
+            for code in (f"fn f(a: f32) {{ a.{name}(a); }}\n", f"fn f(a: f32) {{ f32::{name}(a); }}\n"):
+                with self.subTest(code=code):
+                    errors = self.errors_with(code)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"host.rs:1: '{name}' is not in the closed list", errors[0])
+
+    def test_other_ways_out_are_refused(self) -> None:
+        for code in ("fn f(a: f32) -> f32 { a % a }\n",
+                     "use core::arch::x86_64;\n",
+                     "use core::{intrinsics};\n",
+                     "use core::f32::*;\n",
+                     "fn f(a: f32) { <f32>::from_bits(1); }\n",
+                     "macro_rules! m { () => {} }\n",
+                     "type Hidden = f32;\n",
+                     "extern crate std;\n",
+                     "pub struct S(u8);\n",
+                     "pub(super) struct S(pub(super) f32);\n",
+                     "pub(super) fn f() -> f32 { 0.0 }\n",
+                     "impl From<f32> for S {}\n"):
+            with self.subTest(code=code):
+                self.assertTrue(self.errors_with(code))
+
+    def test_users_are_listed(self) -> None:
+        dependency = '[dependencies]\ntop-hf = { path = "../top-hf" }\n'
+        self.add_crate("top-user", dependency)
+        self.assertEqual(self.errors_with(self.GOOD), [])
+        self.add_crate("top-cpu", dependency)
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("'top-cpu' may not depend on 'top-hf'", errors[0])
+
+    def test_llvm_arguments_are_refused(self) -> None:
+        write(self.root, ".cargo/config.toml", '[build]\nrustflags = ["-Cllvm-args=-fp-contract=fast"]\n')
+        errors = self.errors_with(self.GOOD)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".cargo/config.toml: llvm-args", errors[0])
+
+    def test_a_row_without_its_file_is_refused(self) -> None:
+        self.add_crate("top-hf")
+        self.assertIn("does not exist", self.errors_of(arch_lint.check_host_float)[0])
+
+
 class FrameSinkViewTests(FixtureCase):
     PATH = "crates/top-core/src/a.rs"
 
