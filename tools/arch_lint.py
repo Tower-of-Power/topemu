@@ -2379,6 +2379,8 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
     for name, (decl, derives, _) in file.types.items():
         if name in selectors and derives & COMPARISON_TRAITS:
             file.report(errors, root, decl.start(), f"selector {name} derives a comparison trait (D2)")
+    module_heads = ({"crate", "self", "super"} | set(file.imports) | set(exported)
+                    | set(re.findall(r"\bmod\s+(\w+)", file.code)))
     for decl, associated in file.aliases:
         path = aliased_path(rust, decl)
         if not path:
@@ -2399,8 +2401,12 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
         if words[end:end + 1] != ["::"] or words[end + 1:end + 2] == []:
             continue
         # `module::Act::V` names the enum; `P::Act::V` and `<..>::V` go through a type.
-        qualified = end > i + 1 or i >= 2 and words[i - 1] == "::" and (
-            words[i - 2] == ">" or words[i - 2][0].isupper() or words[i - 3:i - 2] == ["$"])
+        # A path that starts with neither a module nor a crate starts with a type.
+        qualified = end > i + 1
+        if i >= 2 and words[i - 1] == "::":
+            head = words[i - 2]
+            qualified |= head == ">" or head[0].isupper() or (
+                words[i - 3:i - 2] != ["::"] and head not in module_heads)
         if qualified and words[end + 1] in selectors[word]:
             report(i, f"variant of selector {word} named through a type")
     for impl in file.impls:

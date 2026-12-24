@@ -1704,7 +1704,7 @@ class SelectorTests(FixtureCase):
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
                      "<P as Tables>::Phase", "<<P as Tables>::Phase>", "<Phase>",
-                     "P :: Phase"):
+                     "P :: Phase", "p::Phase", "$t::Phase"):
             for body in (f"fn f<P: Tables>() -> P::Phase {{ {path}::Read }}",
                          f"match phase {{ {path}::Read => true, {path}::Write => false }}"):
                 with self.subTest(body=body):
@@ -1713,6 +1713,9 @@ class SelectorTests(FixtureCase):
             "fn f<P: Tables>(raw: u8) -> Option<P::Phase> { P::Phase::from_raw(raw) }",
             "fn f() -> Phase { crate::execution::Phase::Read }",
             "match phase { crate::execution::Phase::Read => 0, self::Phase::Write => 1 }",
+            "macro_rules! read { () => { $crate::Phase::Read } }",
+            "use crate::execution;\nfn f() -> Phase { execution::Phase::Read }",
+            "mod inner { } fn f() -> Phase { inner::Phase::Read }",
         ):
             with self.subTest(body=body):
                 self.assertEqual(self.lint(body), [])
