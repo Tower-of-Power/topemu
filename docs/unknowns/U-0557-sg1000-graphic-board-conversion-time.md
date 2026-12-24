@@ -30,4 +30,4 @@ On the board, write the axis select and count the polls until bit 7 becomes 0, w
 
 ## Current implementation choice
 
-Every select write starts a conversion, also during another one, and the busy flag is 1 until its end (`crates/top-cart/src/sms/tablet.rs:218-229`). The time is a placeholder of one ten-thousandth of a second (`crates/top-cart/src/sms/tablet.rs:167-169`).
+Every select write starts a conversion, also during another one, and the busy flag is 1 until its end (`crates/top-cart/src/sms/tablet.rs:221-232`). The time is a placeholder of one ten-thousandth of a second (`crates/top-cart/src/sms/tablet.rs:170-172`).
