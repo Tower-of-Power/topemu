@@ -30,7 +30,8 @@
 //! 6. In the border the planes count as zero for the sprites that are shown
 //!    there, and do not collide with each other. (\[9]. \[10] has neither, and
 //!    \[11] has both: `U-4994`.)
-//! 7. Sprites that the window hides do not collide. (Consensus \[9]\[11].)
+//! 7. Sprites that the window hides do not collide. (Consensus \[9]\[11];
+//!    \[10] lets them collide with each other, `U-4994`.)
 //!
 //! # Known unknowns
 //!

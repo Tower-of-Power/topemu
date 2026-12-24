@@ -128,6 +128,23 @@ fn a_moved_sprite_is_shown_twice_in_a_line() {
 }
 
 #[test]
+fn a_sprite_moved_to_the_left_waits_for_the_next_line() {
+    let mut sprites = Sprites::default();
+    let control = Control::new(0, 0, 0);
+    put(&mut sprites, 0, 0x207, [repeated(0x8000, 0), 0]);
+    let mut shown = 0;
+    for counter in 0..0x71C {
+        if counter == 0x180 {
+            // The three lowest bits are in the other register and stay.
+            sprites.write_position(0, place(0x107).0);
+        }
+        shown += u32::from(sprites.step(counter, control) != 0);
+    }
+    assert_eq!(shown, 0);
+    assert_eq!(line(&mut sprites, control)[0].0, 0x10B);
+}
+
+#[test]
 fn scan_doubling_ignores_the_highest_position_bit() {
     let mut sprites = Sprites::default();
     put(&mut sprites, 0, 0x500, [repeated(0x8000, 0), 0]);

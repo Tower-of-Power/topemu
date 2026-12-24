@@ -35,8 +35,8 @@
 //!    (Consensus \[9]\[10]\[11]; single source \[9] for the delay, see the
 //!    table in [`super`].)
 //! 6. `BRDSPRT` shows the sprites in the border too. It has no effect with
-//!    `BRDRBLNK`. (Official \[2] for the first; \[9]\[10] for the second, where
-//!    \[11] shows them: `U-4994`.) Both need `ECSENA`, quirk 6 of [`super`].
+//!    `BRDRBLNK`. (Official \[2] for the first; \[9]\[10] for the second, but
+//!    \[9] not in its widest overscan setting, and \[11] shows them: `U-4994`.) Both need `ECSENA`, quirk 6 of [`super`].
 //! 7. `BRDRBLNK` makes the border black. This area begins and ends one
 //!    super-high-resolution pixel before the border: the last pixel of the
 //!    window is black, and the last one before the window has the colour of
