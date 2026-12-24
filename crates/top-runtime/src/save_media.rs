@@ -23,7 +23,8 @@
 //! 7. The file of a unit is opened when the unit goes in. After the unit has left
 //!    and its last bytes are on the disk, the file is closed and unlocked, and
 //!    another machine can have it. A unit that comes back before that has the
-//!    bytes of this session, not those of the disk (ADR-0070 U10).
+//!    bytes of this session, not those of the disk (ADR-0070 U10). A detached
+//!    one stays open and locked, because the player can still keep its bytes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

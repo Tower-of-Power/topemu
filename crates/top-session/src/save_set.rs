@@ -266,8 +266,8 @@ impl SaveSet {
     }
 
     /// Compares the units that a state was saved with to those that are in the
-    /// sockets now. `None` stands for an empty socket. A load asks before it
-    /// changes anything (ADR-0070 T3).
+    /// sockets now. The state names every socket of the machine, with `None` for
+    /// an empty one. A load asks before it changes anything (ADR-0070 T3).
     ///
     /// # Errors
     /// Names the first socket that differs, and what the state had there.
