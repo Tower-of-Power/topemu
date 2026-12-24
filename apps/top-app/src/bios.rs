@@ -1189,7 +1189,8 @@ fn page_with_sms_rows(
         ),
     };
     let mut rows: Vec<_> = Slot::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = match slot {
