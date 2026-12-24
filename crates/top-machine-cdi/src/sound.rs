@@ -124,7 +124,8 @@ impl FilterMemory {
         });
         *self = Self {
             sample,
-            // The gains are positive and add up to one.
+            // The answer to one sample is never negative and adds up to
+            // one, so the result stays in the range of the samples.
             result: result as i32,
         };
         clamp((result + (1 << (MEMORY_SHIFT - 1))) >> MEMORY_SHIFT)
@@ -217,7 +218,8 @@ impl Sound {
         }
     }
 
-    /// The reset line. The filters run out by themselves.
+    /// The reset line. The sector stops, and what the converters still hold
+    /// is heard.
     pub(crate) const fn reset(&mut self) {
         self.state.attenuator = Attenuator::RESET;
         self.state.frames = 0;
@@ -259,8 +261,8 @@ impl Sound {
         self.state.emphasis = emphasis;
     }
 
-    /// The next pair of the sector that plays, without emphasis. Silence
-    /// after its end.
+    /// The next pair of the sector that plays, after the de-emphasis if it
+    /// asks for it. Silence after its end.
     fn take(&mut self) -> [i16; 2] {
         let state = &mut self.state;
         let mut pair = [0; 2];
@@ -292,7 +294,9 @@ impl Sound {
             [0; 2]
         };
         if self.state.waiting == 0 {
-            // The converter also runs out while a disc plays.
+            // While a disc plays, the converter still gives the end of the
+            // ADPCM sound before it, which is mixed in. To cut it off would
+            // make a click.
             let (pair, low_rate) = if playing && self.state.disc {
                 ([0; 2], false)
             } else {
