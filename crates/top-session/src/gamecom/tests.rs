@@ -207,7 +207,10 @@ fn a_second_cartridge_makes_another_machine() {
         assert!(other.load_state(StateContext::File, state()).is_err());
     }
     let refused = boot(Model::PocketPro, [image(1), image(2)]).err().unwrap();
-    assert!(format!("{refused:?}").contains("NoSlot(1)"), "{refused:?}");
+    assert!(
+        alloc::format!("{refused:?}").contains("NoSlot(1)"),
+        "{refused:?}"
+    );
 }
 
 /// Notes 1 to 3.
