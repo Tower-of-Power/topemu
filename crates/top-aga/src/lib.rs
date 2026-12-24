@@ -73,13 +73,13 @@
 //!    The register semantics are official \[2]; the slot pattern each
 //!    mode produces is a consensus of emulators, see [`slot`] (`U-4901`).
 //! 5. The delay between a register write and its first visible pixel
-//!    differs per register and is not in an official document
-//!    (`U-4902`).
+//!    differs per register and is not in an official document;
+//!    [`lisa`] has the table of one emulator (`U-4902`).
 //!
 //! # Known unknowns
 //!
 //! - `U-4901`: hardware evidence for the fetch slots of `FMODE` 1 to 3.
-//! - `U-4902`: Lisa's register-to-pixel delays.
+//! - `U-4902`: hardware evidence for Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
 //! - `U-4909`: Copper comparator offset, wake-up cost and blocked slots.
 //! - `U-4962`: details of the Blitter's B shifter, texture and fill bits.
@@ -105,8 +105,8 @@
 //!   Behaviour read; no code taken.
 //! - \[11] Minimig-AGA for `MiSTer` at
 //!   `375e34427c1076298454fb553680e5c1afa62f77`, `rtl/agnus.v`,
-//!   `rtl/agnus_bitplanedma.v`, `rtl/agnus_spritedma.v`. Behaviour read; no
-//!   code taken.
+//!   `rtl/agnus_bitplanedma.v`, `rtl/agnus_spritedma.v`, `rtl/denise.v`.
+//!   Behaviour read; no code taken.
 //!
 //! Numbers 1 to 8 match the reference table of the research note
 //! `docs/research/cd32/README.md`.
