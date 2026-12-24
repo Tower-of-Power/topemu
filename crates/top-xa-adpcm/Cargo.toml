@@ -14,4 +14,4 @@ workspace = true
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
-layer = "chip"
+layer = "library"
