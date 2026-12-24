@@ -50,6 +50,24 @@ impl Memory {
         let address = (address as usize) & (MEM - 1);
         self.bytes[address..address + 2].copy_from_slice(&value.to_be_bytes());
     }
+
+    /// Data bus value for this cycle of `transfer` on a 32-bit port.
+    fn read_cycle(&self, transfer: crate::bus::Transfer, port: crate::bus::Port) -> u32 {
+        let moved = transfer.cycle_bytes(port);
+        let first_lane = match port {
+            crate::bus::Port::Byte => 0,
+            crate::bus::Port::Word => transfer.address & 1,
+            crate::bus::Port::Long => transfer.address & 3,
+        };
+        let mut bus = 0u32;
+        for index in 0..moved {
+            let address = transfer.address.wrapping_add(u32::from(index));
+            let byte = self.bytes[(address as usize) & (MEM - 1)];
+            let lane = first_lane + u32::from(index);
+            bus |= u32::from(byte) << (8 * (3 - lane));
+        }
+        bus
+    }
 }
 
 fn serve(cpu: &mut Cpu, memory: &mut Memory) {
