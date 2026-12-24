@@ -47,7 +47,7 @@ const ODD: u8 = 0x55;
 const EVEN: u8 = 0xAA;
 
 /// The collision registers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Collision {
     /// `CLXCON`.
     pub control: u16,
@@ -62,6 +62,21 @@ pod_struct!(Collision {
     2 => control2: u16,
     3 => data: u16,
 });
+
+impl Collision {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        control: 0,
+        control2: 0,
+        data: 0,
+    };
+}
+
+impl Default for Collision {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Collision {
     /// A write to `CLXCON` (quirk 4).

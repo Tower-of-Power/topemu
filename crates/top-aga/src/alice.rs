@@ -72,7 +72,7 @@ const DMACON_MASK: u16 = 0x07FF;
 const FMODE_MASK: u16 = 0xC00F;
 
 /// The vertical part of the display window (quirks 2 and 3).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VerticalWindow {
     /// `DIWSTRT`.
     pub start: u16,
@@ -98,6 +98,24 @@ pod_struct!(VerticalWindow {
 });
 
 impl VerticalWindow {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        start: 0,
+        stop: 0,
+        high: 0,
+        extended: false,
+        open: false,
+        changed: false,
+    };
+}
+
+impl Default for VerticalWindow {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
+impl VerticalWindow {
     /// The first line of the window and the line after the last.
     #[must_use]
     pub const fn lines(&self) -> (u16, u16) {
@@ -121,7 +139,7 @@ impl VerticalWindow {
 }
 
 /// A write to a beam counter that has not arrived (quirk 1).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BeamWrite {
     /// Colour clocks left, 0 for none.
     pub left: u8,
@@ -136,6 +154,21 @@ pod_struct!(BeamWrite {
     2 => vertical: bool,
     3 => value: u16,
 });
+
+impl BeamWrite {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        left: 0,
+        vertical: false,
+        value: 0,
+    };
+}
+
+impl Default for BeamWrite {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 /// The state of the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -68,7 +68,7 @@ impl core::error::Error for LaunchError {}
 pub(crate) struct PathError;
 
 /// The transfer that waits for an interface adapter.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AdapterAccess {
     /// Steps to the one that begins with the end of the transfer, that one
     /// included. 0 for no transfer.
@@ -81,6 +81,17 @@ pod_struct!(AdapterAccess {
     1 => left: u8 => 0..12,
     2 => data: u16,
 });
+
+impl AdapterAccess {
+    /// The state after reset.
+    pub(crate) const RESET: Self = Self { left: 0, data: 0 };
+}
+
+impl Default for AdapterAccess {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 /// The board without its chips.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

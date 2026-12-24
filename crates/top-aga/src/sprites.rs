@@ -105,7 +105,7 @@ pub struct Line {
 }
 
 /// The sprite DMA channels.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpriteDma {
     /// `SPRxPT`.
     pub pointer: [u32; 8],
@@ -129,6 +129,24 @@ pod_struct!(SpriteDma {
     5 => turn: u8 => 0..3,
     6 => late: LateWrite,
 });
+
+impl SpriteDma {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        pointer: [0; 8],
+        position: [0; 8],
+        control: [0; 8],
+        active: 0,
+        turn: 0,
+        late: LateWrite::RESET,
+    };
+}
+
+impl Default for SpriteDma {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl SpriteDma {
     /// Steps to `slot` and returns the sprites that want it, for

@@ -4,7 +4,6 @@ use alloc::vec::Vec;
 
 use top_cd32::CHIP_RAM_BYTES;
 use top_m68020::ea::Size;
-use top_state::Pod;
 
 use super::*;
 use crate::LaunchError;

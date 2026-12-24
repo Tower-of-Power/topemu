@@ -14,7 +14,7 @@ use top_paula::PaulaState;
 use top_state::file::{
     self, FileMachine, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
 };
-use top_state::{MachineIdentity, MemBlock, Put, StateError, Stateful, pod_struct};
+use top_state::{MachineIdentity, MemBlock, Pod, Put, StateError, Stateful, pod_struct};
 use top_time::{Cd32Timebase, Time};
 
 use crate::bus::{Way, way};
@@ -69,13 +69,14 @@ const MODEL_BYTES: usize = 5;
 
 /// The console as it stands in the saved form. New entries go to the end.
 fn model(standard: Standard) -> [u8; MODEL_BYTES] {
-    let [time_high, time_low] = Cd32Timebase::REVISION.to_be_bytes();
-    let [tie_high, tie_low] = TIE_REVISION.to_be_bytes();
-    let standard = match standard {
+    let mut model = [0; MODEL_BYTES];
+    model[0] = match standard {
         Standard::Pal => 0,
         Standard::Ntsc => 1,
     };
-    [standard, time_high, time_low, tie_high, tie_low]
+    model[1..3].copy_from_slice(&Cd32Timebase::REVISION.to_be_bytes());
+    model[3..].copy_from_slice(&TIE_REVISION.to_be_bytes());
+    model
 }
 
 fn medium(bytes: &[u8]) -> Medium {
@@ -371,7 +372,7 @@ impl Stateful for Machine {
                 w.put(&$path);
                 w.put(&$tag);
                 $version.put(w);
-                <$ty as top_state::Pod>::describe(w);
+                <$ty>::describe(w);
             };
         }
         instances!(describe);

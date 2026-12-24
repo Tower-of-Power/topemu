@@ -27,7 +27,7 @@
 use top_state::pod_struct;
 
 /// The last register write, for as long as it can be too late.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LateWrite {
     /// The value before the write.
     pub before: u32,
@@ -42,6 +42,21 @@ pod_struct!(LateWrite {
     2 => index: u8,
     3 => age: u8 => 0..3,
 });
+
+impl LateWrite {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        before: 0,
+        index: 0,
+        age: 0,
+    };
+}
+
+impl Default for LateWrite {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl LateWrite {
     /// Moves to the next slot.
