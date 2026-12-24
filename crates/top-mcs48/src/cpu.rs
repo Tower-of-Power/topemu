@@ -183,6 +183,9 @@ pub struct Registers {
     /// instruction (note 6).
     #[id(25)]
     pub timer_sampled: bool,
+    /// Outcome of a conditional jump, sampled in its first cycle (note 13).
+    #[id(26)]
+    pub condition: bool,
 }
 
 impl Registers {
@@ -217,6 +220,7 @@ impl Registers {
             origin: VECTOR_RESET,
             ram: [0; RAM_MAX],
             timer_sampled: false,
+            condition: false,
         }
     }
 
@@ -347,41 +351,53 @@ impl Mcs48 {
 
     /// Runs one machine cycle (15 oscillator periods).
     ///
-    /// The cycle samples the input pins, advances the timer/counter, and
-    /// then either fetches an opcode (executing it if it is a one-cycle
-    /// instruction), finishes a two-cycle instruction, or performs one
-    /// cycle of an interrupt entry.
+    /// The cycle samples the input pins and either fetches an opcode
+    /// (executing it if it is a one-cycle instruction), finishes a
+    /// two-cycle instruction, or performs one cycle of an interrupt entry.
+    /// A `MOVX` or expander strobe ends before the pins are sampled.
+    /// The timer/counter advances after the opcode fetch and the sample of
+    /// a jump condition, and before the rest (note 13).
     pub fn cycle<B: Bus>(&mut self, bus: &mut B) -> Step {
+        if matches!(self.state.phase, Phase::Second) {
+            self.execute_strobe(TABLE[usize::from(self.state.opcode)], bus);
+        }
         let inputs = bus.inputs();
         let timer_request = self.state.timer_request;
-        self.tick_timer(inputs);
         match self.state.phase {
             Phase::Entry => {
+                self.tick_timer(inputs);
                 self.state.phase = Phase::Fetch;
                 Step::InterruptEntered
             }
             Phase::Fetch => {
                 if let Some(vector) = self.pending_vector() {
                     self.enter_interrupt(vector);
+                    self.tick_timer(inputs);
                     return Step::InterruptEntry { vector };
                 }
                 let address = self.state.pc;
                 let opcode = self.fetch(bus, Fetch::Opcode);
                 self.state.origin = address;
                 self.state.opcode = opcode;
-                if TABLE[usize::from(opcode)].cycles == 1 {
+                let entry = TABLE[usize::from(opcode)];
+                if entry.cycles == 1 {
+                    self.tick_timer(inputs);
                     self.execute_single(opcode, bus);
                     self.state.int_sampled = inputs.int_low;
                     self.state.timer_sampled = timer_request;
                     Step::Completed { address, opcode }
                 } else {
+                    self.state.condition = self.sample_condition(entry, inputs);
+                    self.tick_timer(inputs);
+                    self.execute_first_half(entry, bus);
                     self.state.phase = Phase::Second;
                     Step::Fetched { address, opcode }
                 }
             }
             Phase::Second => {
                 let opcode = self.state.opcode;
-                self.execute_double(opcode, bus, inputs);
+                self.tick_timer(inputs);
+                self.execute_double(opcode, bus);
                 self.state.phase = Phase::Fetch;
                 self.state.int_sampled = inputs.int_low;
                 self.state.timer_sampled = timer_request;

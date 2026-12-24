@@ -140,9 +140,8 @@
 //!    one-cycle instructions. (Measured on an 8048, reported in the notes
 //!    of \[5], whose own timer runs two cycles early.) `STRT CNT` counts high-to-low
 //!    transitions of T1, sampled once per machine cycle. `MOV T,A` does
-//!    not clear the prescaler. (Official \[1] §2.1.10.) Where in the cycle
-//!    T1 is sampled is U-4203; this core samples it at the start of the
-//!    cycle, before the instruction acts.
+//!    not clear the prescaler. (Official \[1] §2.1.10.) T1 is
+//!    sampled at the start of state 3 (single-source \[2], U-4203).
 //! 9. **Ports.** Port 1 and port 2 outputs are latched and inputs are
 //!    not: a read returns the latch combined by AND with the
 //!    level outside. `ANL` and `ORL` on a port work on the latch
@@ -163,6 +162,29 @@
 //! 12. **Undefined opcodes.** Nothing is documented. This core treats the
 //!     26 codes as one-cycle instructions without effect and reports them
 //!     (U-4199).
+//! 13. **Positions inside a machine cycle.** A cycle has five states of
+//!     three oscillator periods. (Official \[1] §2.1.11 and the cycle
+//!     timing and instruction timing figures, pages 2-10 and 2-11 of the
+//!     1978 edition.)
+//!     - The opcode is read in state 1 and PC is incremented in state 2.
+//!     - A conditional jump samples its condition in state 3 of its first
+//!       cycle. The timer counts in state 4, so `JTF` does not see an
+//!       overflow of its own first cycle.
+//!     - `STRT` and `STOP` act in state 5, after the count.
+//!     - `OUTL` changes its latch in state 5 of the first cycle. `ANL` and
+//!       `ORL` on a port or `BUS` do so in state 4 of the second.
+//!     - `MOVX`: the address is on `BUS` from state 3 of the first cycle;
+//!       `RD` or `WR` falls in the middle of state 5 and rises at the end
+//!       of state 2 of the second. `INS` and `IN` read in that state 2,
+//!       and `PROG` rises at its end.
+//!     - `ALE` is high from the middle of state 3 to the middle of state
+//!       4, which is where `INT` is sampled. This core takes all pins at
+//!       the start of state 3.
+//!     - The end of a `MOVX` strobe and the sample fall on the same
+//!       boundary. The strobe comes first: the sample of that cycle sees
+//!       what the access changed. The figure shows this order for `INT`,
+//!       since `ALE` rises after `RD` and `WR`. For T0 and T1 it is a
+//!       choice (U-4203).
 //!
 //! ## Known unknowns
 //!
@@ -172,8 +194,8 @@
 //!   upper bank.
 //! - U-4202 — `ANL`/`ORL` port source, port 2 nibble after an expander
 //!   access.
-//! - U-4203 — strobe and sample positions inside the machine cycle, and
-//!   interrupt entry length.
+//! - U-4203 — sample point of T1 in counter mode, and interrupt entry
+//!   length.
 //!
 //! ## References
 //!
@@ -181,7 +203,8 @@
 //!    (<https://archive.org/details/Intel_MCS-48_Microcomputer_Users_Manual>)
 //!    and 1978 edition (<https://archive.org/details/manuallib-id-2619470>),
 //!    chapter 2 "The single component MCS-48 system" and chapter 4
-//!    "Instruction set". Official. Read as text; figures were not read.
+//!    "Instruction set". Official. Read as text, and the
+//!    figures of pages 2-10 and 2-11 as images.
 //! 2. *Grokking the MCS-48 System*, v3.5.2
 //!    (<https://devsaurus.github.io/mcs-48/mcs-48.pdf>). A compilation of
 //!    later Intel manual and data sheet material. Single-source; used
@@ -218,6 +241,17 @@ pub use table::{Entry, Mnemonic, Operand, TABLE, decode};
 pub const OSCILLATOR_PERIODS_PER_CYCLE: u32 = 15;
 /// Machine cycles per timer count in timer mode. Official \[1] §2.1.10.
 pub const TIMER_PRESCALE: u8 = 32;
+/// States from the start of a cycle to the sample of the input pins
+/// (note 13).
+pub const SAMPLE_STATES: u8 = 2;
+/// States from the start of a cycle to the end of `RD`, `WR` and `PROG`,
+/// and to the port reads (note 13).
+pub const EXTERNAL_STATES: u8 = 2;
+/// States from the start of a cycle to the latch change of `OUTL`.
+const OUTL_STATES: u8 = 4;
+/// States from the start of a cycle to the latch change of `ANL` and `ORL`
+/// on a port or `BUS`.
+const LOGIC_STATES: u8 = 3;
 /// Program address of the reset entry.
 pub const VECTOR_RESET: u16 = 0x000;
 /// Program address called by an external interrupt.
