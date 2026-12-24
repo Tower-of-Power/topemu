@@ -317,7 +317,8 @@ older path.
 
 ## Unverified and open questions
 
-- The kernel side is not written, so nothing in §§3 to 8 has been built or run.
+- The first step of §7 is built: composition, saved state, facade and identity.
+  Of §6 only the field boundary is. Nothing of §8 is written.
 - No boot ROM and no released cartridge has been run on this board. The
   programs `WSCpuTest` and `WSTimingTest` run on it
   (`crates/top-machine-wswan/tests/cpu_programs.rs`).
