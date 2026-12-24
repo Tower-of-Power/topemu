@@ -640,6 +640,38 @@ mod tests {
     }
 
     #[test]
+    fn coleco_vision_is_named_by_its_extension_or_by_an_unclaimed_header() {
+        let resolve = |name: &str, bytes: &[u8]| {
+            identify_family(Some(Path::new(name)), bytes, bytes.len() as u64, None)
+                .and_then(|family| family.resolve(FamilyChoice::Auto))
+        };
+        let mut image = vec![0; 0x4000];
+        let named = resolve("game.col", &image).unwrap();
+        assert_eq!(named.family, Family::Coleco);
+        assert_eq!(named.provenance, FamilyProvenance::Extension);
+        assert!(has_rom_extension(Path::new("GAME.COL")));
+
+        // Without the extension, only the two header bytes tell.
+        assert!(resolve("game.rom", &image).is_err());
+        for header in [[0xaa, 0x55], [0x55, 0xaa]] {
+            image[..2].copy_from_slice(&header);
+            let found = resolve("game.rom", &image).unwrap();
+            assert_eq!(found.family, Family::Coleco);
+            assert_eq!(found.provenance, FamilyProvenance::Header);
+        }
+        // They do not outrank another system's extension or header.
+        for (name, family) in [
+            ("game.sg", Family::Sg1000),
+            ("game.sms", Family::MasterSystem),
+            ("game.a26", Family::Atari2600),
+        ] {
+            assert_eq!(resolve(name, &image).unwrap().family, family, "{name}");
+        }
+        image[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(resolve("game.col", &image).unwrap().family, Family::Nes);
+    }
+
+    #[test]
     fn only_the_name_or_the_player_selects_a_family_without_a_signature() {
         let bytes = [0; 2048];
         let resolve = |name, bytes: &[u8], choice| {
@@ -655,6 +687,7 @@ mod tests {
         for (family, name) in [
             (Family::Odyssey2, "game.o2"),
             (Family::VirtualBoy, "game.vb"),
+            (Family::Channelf, "game.chf"),
         ] {
             let explicit = FamilyChoice::Explicit(family);
             assert_eq!(resolve(name, &bytes, FamilyChoice::Auto), Ok(family));

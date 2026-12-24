@@ -1339,6 +1339,13 @@ impl Driver<'_> {
             Command::PanelKeys { path, down } => {
                 self.update_input(|input| input.set_panel_keys(path, down));
             }
+            Command::SetControl {
+                path,
+                control,
+                value,
+            } => {
+                self.update_input(|input| input.set_control(path, control, value));
+            }
             Command::A5200Sticks(sticks) => {
                 self.update_input(|input| input.set_a5200_sticks(sticks));
             }
@@ -1632,9 +1639,8 @@ impl Driver<'_> {
             }
             _ => {}
         }
-        let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
-            if key == top_session::S32X_VIDEO_VIEW_KEY
-                || top_session::vb::OPTION_KEYS.contains(&key.as_str()));
+        let redraw = matches!(&event.kind, HostEventKind::Option { key, .. }
+            if self.session.core().options().redraws_held_picture(key));
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
@@ -1659,7 +1665,7 @@ impl Driver<'_> {
             // movie before it would be taken for those after it.
             self.movie.forget();
         }
-        if video_view && let Some(frame) = self.session.video_view_picture() {
+        if redraw && let Some(frame) = self.session.video_view_picture() {
             let frame = self.io.video.copy(frame);
             // A reprojected picture can replace a pending paced field. Its
             // acknowledgement still releases the same field's pacing wait.
@@ -2728,6 +2734,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         jag_load: session.jag_load(),
         port_one_device: session.port_one_device(),
         port_two_device: session.port_two_device(),
+        ports: crate::PortStatus::read(session.core().ports()),
         contact_pointer: session.contact_pointer(),
         console: session.console_switches(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),

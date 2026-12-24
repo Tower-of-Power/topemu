@@ -4,8 +4,8 @@
 //! # Overview
 //!
 //! [`Machine`] joins the processor (`top-sh7750`) with the board (`top-dc`) and
-//! gives every part its time. It runs without a disc and with a controller in
-//! any port. The chips carry their own specifications; the notes below cover
+//! gives every part its time. It runs with a disc or without, and with a
+//! controller in any port. The chips carry their own specifications; the notes below cover
 //! what only the assembly decides.
 //!
 //! The time is a tick of [`top_time::DcTimebase`]. The processor runs one part
@@ -20,6 +20,10 @@
 //! | `schedule` | the ticks of the parts and the durations |
 //! | `events` | what happens at a tick |
 //! | `maple` | the exchange with a controller port |
+//! | `disc` | the lid, the disc and its music |
+//! | `output` | lines, fields and sound for the host |
+//! | [`run`] | the machine on the kernel, host access at a cut |
+//! | [`state`] | saved states |
 //!
 //! # Register / port map
 //!
@@ -58,6 +62,37 @@
 //! 10. **Reset.** The program's system reset puts the processor and the board
 //!     back at the end of the part that asks for it. The memories, the clock and
 //!     the controllers stay.
+//! 11. **Saved states** hold everything at a cut but the boot ROM and the
+//!     discs, whose hashes are in the identity, and the sound that the host has not taken. The profile
+//!     is part of the identity too: another cable is another machine.
+//! 12. **Picture.** A line goes to the host when it ends, with the registers and
+//!     the frame buffer of that moment. It is the whole line: no colour during
+//!     blanking, then the border and the picture in pixels of the frame buffer.
+//!     A pixel that the end of its part cuts is shorter. Where a pixel buffer
+//!     inside the chip would make an earlier change visible is not modelled.
+//!     (simplification)
+//! 13. **Fields.** Field 1 of an interlaced frame is the even one, because its
+//!     first line is the first of the frame buffer. A reset ends the line and
+//!     the field. A new pixel clock starts inside its period. (`choice`)
+//! 14. **Sound.** The host gets 48,000 frames a second through the filter of
+//!     `top_audio::CdResampler`. Frame `n` is the one at tick `n` of that grid.
+//! 15. **A run** stops in front of an instruction that the processor crate does
+//!     not have.
+//! 16. **The disc.** The user opens the lid, changes the disc and closes the
+//!     lid, each at a cut. A set can have several discs. The power
+//!     switch and the system reset leave both alone, and the disc spins up
+//!     again.
+//! 17. **A frame that the host cannot read** stops the run at the last cut
+//!     before the event that needs it. Another run tries again, and the machine
+//!     goes on as if nothing had happened.
+//! 18. **Music.** The drive puts a whole frame of 588 samples in a buffer, and
+//!     the sound chip takes one for each of its own. Both run from one clock
+//!     here. A pause is heard when the frame is over, and an open lid at once.
+//!     (`choice`, U-5261)
+//! 19. **Render jobs.** The tiles of a render are drawn from a frozen copy of
+//!     the texture memory, by the executor of the run, and stored in the order
+//!     of the region array. How many jobs there are and the order in which they
+//!     end change nothing. (ADR-0068 §3.5)
 //!
 //! # Known unknowns
 //!
@@ -81,13 +116,24 @@
 extern crate alloc;
 
 mod console;
+mod disc;
 mod events;
 pub mod machine;
 mod maple;
+mod output;
+pub mod run;
 mod schedule;
+pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup};
+pub use run::{Dc, DcExt, HostError, PowerOnError};
+pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use top_disc::{DiscSet, LidAction, LidError};
+pub use top_maple::ControllerCondition;
 
+/// Behaviour of the machine as saved states see it. A change that a state
+/// could notice is a new epoch.
+pub const BEHAVIOUR_EPOCH: u16 = 3;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.

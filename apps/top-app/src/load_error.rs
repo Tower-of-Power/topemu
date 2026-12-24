@@ -55,9 +55,16 @@ pub(crate) enum ProblemKind {
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
+    PsxFirmware(top_runtime::launch::psx::FirmwareError),
+    PsxNoDisc,
+    ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
+    ChannelfCartridge(top_content::channelf::ImageError),
     /// The bytes of a file no Virtual Boy cartridge can have.
     VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
+    ColecoFirmware(top_runtime::launch::coleco::FirmwareError),
+    /// A `ColecoVision` image that fits no known cartridge board.
+    ColecoCartridge(top_runtime::launch::coleco::CartridgeError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
     /// The Atari 5200 BIOS is missing or is not a known image.
@@ -264,11 +271,22 @@ impl ProblemKind {
             Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
+            Self::PsxFirmware(error) => psx_firmware_text(locale, error),
+            Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
             Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
+            Self::ChannelfFirmware(error) => channelf_firmware_text(locale, error),
+            Self::ChannelfCartridge(error) => {
+                crate::launch::channelf::cartridge_text(locale, *error)
+            }
             Self::VbCartridge(size) => {
                 t!(locale => "error-vb-cart-size", size = size.to_string())
             }
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
+            Self::ColecoFirmware(error) => coleco_firmware_text(locale, error),
+            Self::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty) => {
+                t!(locale => "error-empty-file")
+            }
+            Self::ColecoCartridge(_) => t!(locale => "error-coleco-cartridge"),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
             Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
@@ -405,6 +423,22 @@ fn gba_firmware_text(
     }
 }
 
+fn coleco_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::coleco::FirmwareError,
+) -> String {
+    use top_runtime::launch::coleco::FirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::ColecoBios);
+    match error {
+        FirmwareError::Missing => t!(locale => "error-coleco-bios-missing", slot = slot.as_str()),
+        FirmwareError::Unusable(detail) => t!(
+            locale => "error-coleco-bios-unusable",
+            slot = slot.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
 fn lynx_firmware_text(
     locale: &LocaleSnapshot,
     error: &top_runtime::launch::lynx::LynxFirmwareError,
@@ -493,6 +527,58 @@ fn odyssey2_firmware_text(
             locale => "error-odyssey2-firmware-unreadable",
             slot = slot.as_str(),
             detail = kind.to_string()
+        ),
+    }
+}
+
+fn psx_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::psx::FirmwareError,
+) -> String {
+    use top_runtime::{firmware::psx::digests, launch::psx::FirmwareError};
+    let slot = error.slot();
+    let name = slot_name(locale, slot);
+    let (size, sha1) = (slot.size().to_string(), digests(slot).join(", "));
+    match error {
+        FirmwareError::Missing(_) => t!(
+            locale => "error-psx-firmware-missing",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str()
+        ),
+        FirmwareError::Unusable { detail, .. } => t!(
+            locale => "error-psx-firmware-unusable",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+fn channelf_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::channelf::FirmwareError,
+) -> String {
+    use top_runtime::launch::channelf::{FirmwareError, accepted};
+    let name = |slot| {
+        let label = slot_name(locale, slot);
+        t!(
+            locale => "error-channelf-firmware-image",
+            slot = label.as_str(),
+            size = slot.size().to_string(),
+            images = accepted(slot)
+        )
+    };
+    match error {
+        FirmwareError::Missing(slots) => {
+            let names: Vec<_> = slots.iter().map(|&slot| name(slot)).collect();
+            t!(locale => "error-channelf-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable { slot, detail } => t!(
+            locale => "error-channelf-firmware-unusable",
+            image = name(*slot),
+            detail = detail.as_str()
         ),
     }
 }
@@ -902,6 +988,19 @@ impl Problem {
         }
     }
 
+    pub(crate) fn coleco_firmware(error: top_runtime::launch::coleco::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Coleco),
+            ..Self::typed(ProblemKind::ColecoFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn coleco_cartridge(error: top_runtime::launch::coleco::CartridgeError) -> Self {
+        Self::typed(ProblemKind::ColecoCartridge(error), "", error.to_string())
+    }
+
     pub(crate) fn lynx_firmware(error: top_runtime::launch::lynx::LynxFirmwareError) -> Self {
         let detail = error.to_string();
         Self {
@@ -939,6 +1038,23 @@ impl Problem {
         }
     }
 
+    pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Channelf),
+            ..Self::typed(ProblemKind::ChannelfFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn channelf_cartridge(error: top_content::channelf::ImageError) -> Self {
+        Self::typed(
+            ProblemKind::ChannelfCartridge(error),
+            "",
+            format!("Channel F cartridge: {error}"),
+        )
+    }
+
     pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
         let detail = error.to_string();
         Self {
@@ -946,6 +1062,19 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Intellivision),
             ..Self::typed(ProblemKind::IntvFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn psx_firmware(error: top_runtime::launch::psx::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Psx),
+            ..Self::typed(ProblemKind::PsxFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn psx_no_disc() -> Self {
+        Self::typed(ProblemKind::PsxNoDisc, "", "PlayStation without a disc")
     }
 
     pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {
@@ -2104,9 +2233,19 @@ pub(crate) mod tests {
                 top_runtime::firmware::Slot::A8XegsGame,
             )),
             ProblemKind::A8Cartridge(top_content::a8::ResolveError::TruncatedHeader),
+            ProblemKind::ColecoFirmware(top_runtime::launch::coleco::FirmwareError::Missing),
+            ProblemKind::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty),
+            ProblemKind::ColecoCartridge(
+                top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },
+            ),
             ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::PsxNoDisc,
             ProblemKind::VbCartridge(1025),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Unsupported),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

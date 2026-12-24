@@ -3,10 +3,14 @@
 
 mod a2600;
 mod a8;
+mod cd32;
 mod coleco;
 mod common;
+mod marty;
 mod n64;
 mod odyssey;
 mod odyssey2;
+mod saturn;
 mod tdo;
 mod vb;
+mod wswan;

@@ -8,7 +8,9 @@ use std::{io, path::Path};
 use top_content::{ImportOptions, Source};
 use top_runtime::config::Config;
 
-use super::{GameConsole, disc_launch_path, jag, mld, neogeo, ngcd, pcecd, pceld, pcfx, read, tdo};
+use super::{
+    GameConsole, disc_launch_path, jag, mld, neogeo, ngcd, pcecd, pceld, pcfx, psx, read, tdo,
+};
 use crate::{folders::Folders, library::ListedDisc};
 
 /// Where a library row's settings are, and the file it names: an archive's row
@@ -27,6 +29,17 @@ pub(crate) fn settings_key(
     let probe = |path: &Path| {
         ngcd::probe(path, &ImportOptions::new(), &streaming()).map_err(io::Error::other)
     };
+    // A playlist is keyed by the disc it boots.
+    let first = || {
+        if !crate::disc_target::is_playlist(&source.path) {
+            return Ok(source.path.clone());
+        }
+        let members = top_content::read_disc_playlist(&source.path)?;
+        members
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    };
     let key = match disc {
         Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
             return super::sega_disc_console(config, folders, &source)
@@ -41,15 +54,8 @@ pub(crate) fn settings_key(
                 .map_err(io::Error::other)?
         }
         Some(ListedDisc::PcFx) if pcfx::is_huexe(&source.path) => pcfx::huexe_key(&source.path)?,
-        // A playlist is keyed by the disc it boots.
-        Some(ListedDisc::PcFx) if crate::disc_target::is_playlist(&source.path) => {
-            let first = top_content::read_disc_playlist(&source.path)?
-                .into_iter()
-                .next()
-                .ok_or(io::ErrorKind::NotFound)?;
-            pcfx::disc_key(&probe(&first)?.disc)
-        }
-        Some(ListedDisc::PcFx) => pcfx::disc_key(&probe(&source.path)?.disc),
+        Some(ListedDisc::PcFx) => pcfx::disc_key(&probe(&first()?)?.disc),
+        Some(ListedDisc::Psx) => psx::disc_key(&probe(&first()?)?.disc),
         Some(ListedDisc::PceLd) => pceld::key_at(&source.path)?,
         Some(ListedDisc::MegaLd) => mld::game_key(&source.path)?,
         Some(ListedDisc::Ambiguous) => return Err(io::ErrorKind::InvalidInput.into()),

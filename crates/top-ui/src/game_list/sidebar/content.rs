@@ -206,23 +206,20 @@ impl Panel<'_> {
             if play.clicked() {
                 command = Some(GameListCommand::Launch(game.id));
             }
-            let more = (!game.details.built_in).then(|| {
-                let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
-                more.widget_info(|| {
-                    WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
-                });
-                more
+            let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
+            more.widget_info(|| {
+                WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
             });
             if self.state.enter && !ui.is_sizing_pass() {
                 self.state.enter = false;
                 if play.enabled() {
                     play.request_focus();
-                } else if let Some(more) = &more {
+                } else {
                     more.request_focus();
                 }
                 ui.ctx().request_repaint();
             }
-            if let Some(action) = more.and_then(|more| more_menu(ui, &more, model)) {
+            if let Some(action) = more_menu(ui, &more, model) {
                 command = Some(action);
             }
         });
@@ -561,6 +558,14 @@ impl Panel<'_> {
         // A title of the build has no size.
         let shown = &facts[usize::from(game.details.built_in)..];
         details_grid(ui, self.id.with("details grid"), shown);
+        if let Some(contents) = &game.details.box_contents {
+            ui.add_space(space::MD);
+            ui.label(text::label(t!("library-details-box")));
+            for line in contents.lines() {
+                ui.add_space(space::XS);
+                ui.add(egui::Label::new(text::help(line)).wrap());
+            }
+        }
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
@@ -901,6 +906,14 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
                 }
+                // The rest of the menu needs a file.
+                if game.details.built_in {
+                    if action.is_some() {
+                        trigger.request_focus();
+                        ui.close();
+                    }
+                    return action;
+                }
                 if ui
                     .add_enabled(
                         !game.details.missing,
@@ -1137,7 +1150,9 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari7800 => ("7800", ""),
         System::Atari5200 => ("5200", ""),
         System::Atari8Bit => ("XEGS", ""),
+        System::Coleco => ("CV", ""),
         System::Gamecom => ("GCOM", ""),
+        System::Odyssey => ("ODY", ""),
         System::Odyssey2 => ("O2", ""),
         System::Intellivision => ("INTV", ""),
         System::GameBoy => ("GB", "sys:gb"),
@@ -1147,6 +1162,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Fds => ("FDS", "sys:fds"),
         System::Snes => ("SNES", "sys:snes"),
         System::VirtualBoy => ("VB", ""),
+        System::Channelf => ("CHF", ""),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::PcEngine => ("PCE", "sys:pce"),
         System::PcEngineLd => ("LD²", "sys:pceld"),
@@ -1157,6 +1173,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Jaguar => ("JAG", "sys:jag"),
         System::JaguarCd => ("JAGCD", "sys:jagcd"),
         System::PcFx => ("PCFX", "sys:pcfx"),
+        System::Psx => ("PS1", ""),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),

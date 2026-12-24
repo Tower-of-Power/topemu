@@ -11,20 +11,14 @@
 //! of its module in `top-wswan`, and the processor's is the header of
 //! `top-v30mz`.
 //!
-//! ## State of this crate
+//! [`Machine`] runs the board in steps and [`Wswan`] puts it on the kernel,
+//! with the time, the identity and the order of events of ADR-0051. One tick
+//! is a crystal period, a quarter of a processor clock.
 //!
-//! This is the staged assembly of the first run (plan ticket MACH1, part):
-//! the board that answers the processor's memory and port accesses, and a
-//! plain line and frame loop. It was written without a compiler and is not a
-//! workspace member.
-//!
-//! Not here yet, in the order of the plan:
-//!
-//! - the kernel contract (`top-core` composition, machine owner and board
-//!   traits, the time domain for 12 288 000 Hz, the state file), which needs
-//!   the numbers the architecture guardian assigns at integration;
-//! - the other end of the serial cable, and the KARNAK ports, which read as
-//!   open bus.
+//! Not here yet: the picture and the sound for the host (the picture so far is
+//! part of the state, and the samples of a run are dropped by the next one),
+//! the other end of the serial cable, and the KARNAK ports, which read as open
+//! bus.
 //!
 //! ## Behaviour and quirks
 //!
@@ -62,14 +56,15 @@
 //!    `single-source (Mesen2)` (U-4363, U-4364).
 //! 6. **General DMA** (colour chips, in colour mode only). Setting bit 7 of
 //!    port `0x48` copies words from cartridge ROM or internal RAM into
-//!    internal RAM, and the processor pays `5 + 2 x words` clocks. A source on the save RAM window,
-//!    or on cartridge ROM while the bus is 8-bit or has the wait state, stops
-//!    the transfer, also in the middle (research section 10). `inferred`,
-//!    not stated by the page as digested: the source, destination and length
-//!    ports end at their running values, so a completed transfer leaves a
-//!    length of zero; a stopped transfer costs for the words it did copy; a
-//!    source on the boot ROM stops it. The transfer happens whole at the
-//!    write, not spread over its clocks.
+//!    internal RAM and holds the processor from the end of the instruction:
+//!    `5 + 2 x words` clocks, a step for the set-up time and one for each
+//!    word. A source on the save RAM window, or on cartridge ROM while the
+//!    bus is 8-bit or has the wait state, stops the transfer, also in the
+//!    middle (research section 10). `inferred`, not stated by the page as
+//!    digested: the source, destination and length ports count as it runs, so
+//!    a completed transfer leaves a length of zero; a stopped transfer costs
+//!    for the words it did copy, and one that cannot start costs nothing; a
+//!    source on the boot ROM stops it.
 //! 7. **EEPROM.** The internal part (ports `0xBA-0xBE`) and the one of a
 //!    cartridge (`0xC4-0xC8`) share the word-level sequencer of
 //!    `top_wswan::eeprom`. An operation completes at the control write
@@ -94,6 +89,22 @@
 //!     name the flash, so [`Cartridge::fit_flash`] asks for it.
 //! 11. **Start.** With a boot ROM image the processor starts in it. Without
 //!     one the machine is in the state the boot ROM leaves ([`boot`]).
+//! 12. **State.** A cut is exclusive. The step that starts before it runs to
+//!     its end, so the machine can be ahead of its cut by less than the
+//!     longest step. Unit paths are those of ADR-0051 §3 and the layouts are
+//!     in `schemas/wswan.lock`; the processor's is in `schemas/shared.lock`.
+//!     The sound samples of a run are output and not state. The ends of the
+//!     last two fields are state.
+//! 13. **Reset** is power off and on ([`Machine::reset`]): the console has no
+//!     reset button.
+//! 14. **Output** (ADR-0051 §6). A field is the picture at the end of line
+//!     144 or of a shorter frame: 144 rows of 224 dots, a row each line, from
+//!     the line after the one that composed it. Rows that a short frame did
+//!     not reach are white, at the time they would have had. The machine
+//!     delivers every field when it ends, so a field is always whole. Sound is
+//!     the 24 kHz output of the chip on a grid from power-on, each sample
+//!     twice. A power cycle starts a new window of the sound unit, and the
+//!     sound goes on without a gap.
 //!
 //! ## Known unknowns
 //!
@@ -121,11 +132,26 @@ pub mod board;
 pub mod boot;
 pub mod cartridge;
 mod machine;
-
+mod output;
+mod run;
+#[cfg(test)]
+mod run_tests;
+mod state;
 #[cfg(test)]
 mod tests;
 
 pub use board::Board;
 pub use cartridge::Cartridge;
-pub use machine::Machine;
-pub use top_wswan::MACHINE_TAG;
+pub use machine::{Machine, TICKS_PER_CLOCK};
+pub use output::{FIELD_TICKS, ROW_DOTS, ROWS};
+pub use run::{PowerOnError, Wswan, WswanExt};
+pub use state::{Parameters, Scalars};
+pub use top_wswan::{
+    MACHINE_TAG,
+    cart::{Mapper, SaveType},
+    keys::{Button, Held},
+    model::Model,
+};
+
+/// First behaviour profile of the console (ADR-0051 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

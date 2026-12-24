@@ -419,6 +419,11 @@ impl CoreSession for VbSession {
 }
 
 impl OptionSet for VbSession {
+    /// Every option is about how the two eyes are shown.
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        OPTION_KEYS.contains(&key)
+    }
+
     fn categories(&self) -> &[OptionCategory] {
         &[]
     }

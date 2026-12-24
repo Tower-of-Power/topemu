@@ -33,7 +33,7 @@ impl Control {
 
 /// One 16-bit down counter. The horizontal timer ticks once per line (every
 /// 256 processor clocks), the vertical one at the start of line 144.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Timer {
     /// Ports `0xA4` / `0xA6`.
     #[id(1)]
@@ -46,7 +46,20 @@ pub struct Timer {
     stalled: bool,
 }
 
+impl Default for Timer {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Timer {
+    /// Reload and counter at zero.
+    pub const POWER_ON: Self = Self {
+        reload: 0,
+        counter: 0,
+        stalled: false,
+    };
+
     /// Writes one byte of the reload value. The whole reload value is copied
     /// to the counter at once \[6]. `single-source (WSdev)`.
     pub fn write_reload(&mut self, high: bool, value: u8) {

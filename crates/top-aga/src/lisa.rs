@@ -4,7 +4,8 @@
 //! [`shift`] has the bit-plane shifters and the scroll, and [`color`] turns the
 //! bits of the planes into a colour. [`window`] has the display window and the
 //! border, [`sprite`] the sprite shifters, [`priority`] chooses between a
-//! sprite and the planes, and [`collision`] compares them all.
+//! sprite and the planes, and [`collision`] compares them all. [`chip`] has the
+//! registers and the state of the whole chip.
 //!
 //! One pixel goes through them in this order:
 //!
@@ -113,6 +114,7 @@
 //!
 //! References are numbered in the crate header.
 
+pub mod chip;
 pub mod collision;
 pub mod color;
 pub mod priority;

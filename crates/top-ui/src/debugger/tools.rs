@@ -20,6 +20,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+mod intv_stic;
 pub(super) mod jag;
 mod jag_metrics;
 mod lynx_audio;
@@ -178,6 +179,8 @@ pub(super) enum Panel {
     A7800Guest,
     A7800Audio,
     /// An Atari Jaguar viewer, registered in [`jag`].
+    /// The Intellivision video chip.
+    Intv(intv_stic::Page),
     Jag(jag::Page),
 }
 
@@ -405,6 +408,7 @@ pub(super) enum Data {
         view: Option<Box<top_host_api::SmsFaultsView>>,
     },
     A7800Audio(Box<top_host_api::A7800AudioView>),
+    Intv(Option<Box<top_host_api::IntvSticView>>),
     Jag(jag::Data),
 }
 
@@ -607,6 +611,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Guest);
         panels.push(Panel::A7800Audio);
     }
+    panels.extend(intv_stic::pages(probe).map(Panel::Intv));
     panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
@@ -1112,6 +1117,7 @@ impl Request {
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
+            Panel::Intv(_) => Data::Intv(probe.intv_ext()?.intv_stic().ok().map(Box::new)),
             Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
@@ -1161,6 +1167,7 @@ pub(super) struct Tools {
     gdb: Option<std::net::SocketAddr>,
     port: Option<u16>,
     allow_writes: bool,
+    intv_stic: intv_stic::Viewer,
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
@@ -1194,6 +1201,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Dma, None),
             (Panel::A7800Graphics, None),
             (Panel::LynxBuffers, None),
+            (Panel::Intv(intv_stic::Page::Background), None),
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
@@ -1444,8 +1452,14 @@ impl Tools {
                 }
             }
             for &panel in &self.panels {
-                if let Panel::Jag(page) = panel {
-                    ui.selectable_value(&mut self.panel, panel, page.label());
+                match panel {
+                    Panel::Intv(page) => {
+                        ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    Panel::Jag(page) => {
+                        ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    _ => {}
                 }
             }
         });
@@ -1906,6 +1920,10 @@ impl Tools {
                     return None;
                 };
                 self.a7800_graphics.show(ui, view)
+            }
+            (Panel::Intv(page), Data::Intv(view)) => {
+                self.intv_stic.show(ui, page, view.as_deref());
+                None
             }
             (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
             (panel, Data::A2600(view)) => {

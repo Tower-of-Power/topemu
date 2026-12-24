@@ -80,5 +80,15 @@
 4d383738 1 fc94ed2cd2afa5a1
 # OpenGL ES 1.x context, client state and EGL (ADR-0062, M-ZEEBO).
 474c5331 1 5a36611f008cb704
+# Amiga chips (ADR-0057 §3): 68EC020, Alice, Lisa, Paula, 8520.
+4d303230 1 f5039ceddf171622
+414c4943 1 1cbef80b9948ca78
+4c495341 1 eaafce4b8f0a5cdc
+5041554c 1 78ea6d88af7de876
+43383532 1 7aa6340039e8feba
 # SP0256 speech processor (ADR-0048 section 2): The Voice, and the Intellivision's Intellivoice later.
 53323536 1 fa1cc6522f4a09ce
+# ARM60 core in the Dreamcast sound chip (ADR-0060 §3)
+41523630 1 7b882cf78d4fc8ee
+# NEC V30MZ with its prefetch queue (ADR-0051 §3).
+5633304d 1 fd891948cdcba7d9

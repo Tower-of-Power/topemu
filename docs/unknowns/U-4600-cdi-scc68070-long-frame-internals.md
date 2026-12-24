@@ -28,8 +28,20 @@ without stating which level of `RW` means read (official, incomplete).
 
 ## Current behaviour
 
-`frame::LongFrame` carries the internal words as opaque values supplied by the engine, which
-will store what it needs to rerun the cycle. `SSW_RW` is defined as a bit position only.
+The profile `Cpu<Scc68070>` in `top-m68000` stacks the frame. The three internal words are 0, and
+`RW` is 1 for a read, the polarity of the MC68010. The table in
+`crates/top-m68000/src/scc68070/fault.rs` gives the contents of every word.
+
+`RTE` through a long frame:
+
+- With `RR` set it pops the 17 words and continues at the stacked PC. The chip would finish the
+  interrupted instruction instead. The stacked PC is the prefetch position, which is not always
+  the next instruction, so this is right only for a handler that stores a PC of its own.
+- With `RR` clear it does not rerun the cycle. It raises a format error (vector 14) and leaves the
+  frame on the stack.
+
+Both need the state of the interrupted instruction (P4 of the design). That work starts when a
+CD-i program is seen to return this way.
 
 ## How to resolve
 

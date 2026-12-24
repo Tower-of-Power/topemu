@@ -3656,9 +3656,17 @@ fn a_title_of_the_build_has_no_file_commands() {
         for tab in ["Details", "Saves", "Cheats"] {
             page.node(Role::Tab, tab);
         }
-        assert_eq!(
-            page.find(Role::Button, "More game actions").is_none(),
-            built_in
+        script.frame(model, [page.click("More game actions")]);
+        let menu = script.frame(model, []);
+        for item in ["Find ROM hacks…", "Show in folder"] {
+            assert_eq!(menu.find(Role::Button, item).is_none(), built_in, "{item}");
+        }
+        let chosen = script.frame(model, [menu.click("Game settings")]);
+        assert!(
+            chosen
+                .output
+                .commands
+                .contains(&ShellCommand::OpenLibraryGameSettings(GameId(9)))
         );
     }
 }
@@ -5065,14 +5073,15 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
             "Rewind",
             "Reset",
             "Keypad",
+            "Console controls",
             "Controls",
             "Settings",
             "Back to library"
         ]
     );
-    // Keypad is listed only for a console that has one.
+    // Keypad and Console are listed only for a machine that has them.
     for item in QuickMenuItem::ALL {
-        if item == QuickMenuItem::Keypad {
+        if item.optional() {
             assert!(shown.find(Role::MenuItem, &item.label()).is_none());
         } else {
             shown.node(Role::MenuItem, &item.label());
@@ -5405,6 +5414,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::EnterLivingRoom),
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::ToggleScreenOverlay),
         c(ShellCommand::FindHacks(None)),
         c(ShellCommand::ApplyPatchFile(None)),
         c(ShellCommand::About),

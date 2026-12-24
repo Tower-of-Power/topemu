@@ -9,7 +9,7 @@ use top_holly::core_regs::{
 };
 use top_holly::sb::Interrupts;
 use top_holly::spg::Spg;
-use top_holly::vo::{Dot, Picture, border_colour, clock_divider, dot};
+use top_holly::vo::{Dot, Picture, border_colour, clock_divider, dot, pieces};
 use top_holly::vram::{self, Path, SIZE};
 
 /// Display enable with the 5-6-5 layout.
@@ -191,7 +191,7 @@ fn texture_memory_paths() {
     }
 
     let mut memory = vec![0; SIZE as usize];
-    vram::write(&mut memory, Path::Wide, 8, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    vram::write(&mut memory[..], Path::Wide, 8, &[1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x00_0004), [1, 2, 3, 4]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x40_0004), [5, 6, 7, 8]);
     assert_eq!(vram::read(&memory, Path::Narrow, 0x40_0006), [7, 8]);
@@ -199,7 +199,7 @@ fn texture_memory_paths() {
 
     // A burst on the 32-bit path stays inside its bank.
     let burst: Vec<u8> = (0..32).collect();
-    vram::write(&mut memory, Path::Narrow, 0x40_0100, &burst);
+    vram::write(&mut memory[..], Path::Narrow, 0x40_0100, &burst);
     assert_eq!(
         vram::read::<32>(&memory, Path::Narrow, 0x40_0100)[..],
         burst[..]
@@ -208,7 +208,75 @@ fn texture_memory_paths() {
     assert_eq!(vram::read(&memory, Path::Wide, 0x208), [0; 4]);
 
     // Halfwords change half a word; bytes change nothing (U-5230).
-    vram::write(&mut memory, Path::Wide, 10, &[9, 9]);
-    vram::write(&mut memory, Path::Wide, 8, &[7]);
+    vram::write(&mut memory[..], Path::Wide, 10, &[9, 9]);
+    vram::write(&mut memory[..], Path::Wide, 8, &[7]);
     assert_eq!(vram::read(&memory, Path::Wide, 8), [1, 2, 9, 9]);
+}
+
+#[test]
+fn pieces_are_the_dots_of_a_line() {
+    let vga = vga();
+    let mut ntsc = CoreRegs::power_on();
+    for (offset, value) in [
+        (SPG_LOAD, pair(524, 857)),
+        (SPG_CONTROL, 0x150),
+        (SPG_HBLANK, pair(126, 837)),
+        (SPG_VBLANK, pair(36, 516)),
+        (VO_STARTX, 164),
+        (VO_STARTY, pair(18, 18)),
+        (VO_CONTROL, PIXEL_DOUBLE),
+        (FB_R_CTRL, ENABLE_565),
+        (FB_R_SIZE, size(320, 240, 321)),
+        (FB_R_SOF2, 1280),
+    ] {
+        ntsc.write(offset, value);
+    }
+    // A picture that goes on after the end of the line.
+    let mut wide = vga;
+    wide.write(VO_STARTX, 800);
+    for (regs, field2) in [(&vga, false), (&ntsc, false), (&ntsc, true), (&wide, false)] {
+        for line in [0, 17, 18, 40, 257, 262, 519, 524] {
+            let mut next = 0;
+            for piece in pieces(regs, field2, line) {
+                assert_eq!(piece.clocks.start, next);
+                next = piece.clocks.end;
+                let picture = Picture::new(regs, field2);
+                for clock in piece.clocks.clone() {
+                    let shown = match piece.first {
+                        Dot::Pixel(first) => {
+                            let pixel = (clock - piece.clocks.start) / picture.pixel_clocks;
+                            Dot::Pixel(first + 2 * pixel)
+                        }
+                        other => other,
+                    };
+                    assert_eq!(dot(regs, &Spg::at(field2, line, clock)), shown);
+                }
+            }
+            assert_eq!(next, 858, "line {line}");
+        }
+    }
+}
+
+#[test]
+fn the_next_field_starts_after_the_lines_that_are_left() {
+    let mut regs = vga();
+    for (control, fields) in [(0x100, [525, 525, 525]), (0x150, [263, 262, 263])] {
+        regs.write(SPG_CONTROL, control);
+        let mut spg = Spg::default();
+        for lines in fields {
+            assert_eq!(spg.clocks_to_field(&regs), lines * 858);
+            spg.advance(&regs, &mut Interrupts::default(), 3 * 858 + 5);
+            let left = spg.clocks_to_field(&regs);
+            assert_eq!(left, (lines - 3) * 858 - 5);
+            spg.advance(&regs, &mut Interrupts::default(), left);
+            assert_eq!((spg.line(), spg.clock()), (0, 0));
+        }
+    }
+    // A field that became shorter ends with its line.
+    let mut spg = Spg::at(false, 300, 850);
+    regs.write(SPG_LOAD, pair(261, 857));
+    regs.write(SPG_CONTROL, 0x100);
+    assert_eq!(spg.clocks_to_field(&regs), 8);
+    spg.advance(&regs, &mut Interrupts::default(), 8);
+    assert_eq!((spg.line(), spg.clock()), (0, 0));
 }

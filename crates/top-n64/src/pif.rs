@@ -271,6 +271,12 @@ impl Pif {
         self.pass(0)
     }
 
+    /// Whether the player holds the reset button.
+    #[must_use]
+    pub const fn button(&self) -> bool {
+        self.button
+    }
+
     /// Tells the PIF that a write to its RAM is over (rule 5).
     pub fn written(&mut self) {
         if matches!(self.phase(), Phase::Off | Phase::Failed) {

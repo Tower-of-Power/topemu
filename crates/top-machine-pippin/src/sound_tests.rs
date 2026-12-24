@@ -321,3 +321,18 @@ fn an_impossible_state_of_the_sound_is_refused() {
     assert!(later.has_reached(EDGE) && !later.has_reached(EDGE - 1));
     assert!(!path.has_reached(1));
 }
+
+#[test]
+fn the_disc_is_added_to_the_codec() {
+    let mut sound = Sound::new();
+    for _ in 0..200 {
+        let step = sound.disc_due(u64::MAX).unwrap();
+        assert_eq!(sound.disc_due(step - 1), None);
+        sound.hear_disc([0x7000, -0x100]);
+        assert_eq!(sound.disc_due(step), None);
+        sound.run(step - EDGE);
+        (sound.unit.level, sound.path.first) = ([0x4000; 2], [0x4000; 2]);
+        sound.run(step);
+    }
+    assert_eq!(sound.frames.last(), Some(&[0x7FFF, 0x3F00]));
+}

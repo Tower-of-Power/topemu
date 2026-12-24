@@ -5,11 +5,15 @@
 use top_bus::{
     Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, Event, Finish, Limit, Master,
     ProbeEvent, RecordPhase, Reservation, SampleAt, SourceId, Stop, Timing, Transaction,
+    observe::{StackBoundary, StackFlow},
 };
 use top_core::{ArbiterId, Exec, Execution, Resource, ResourceTable};
 use top_disc::MediaFault;
 use top_m68000::Inputs;
-use top_scc68070::dma::{BusSide, Device};
+use top_scc68070::{
+    dma::{BusSide, Device},
+    frame::{FORMAT_LONG, OFFSET_FORMAT, OFFSET_SSW, VECTOR_FORMAT_ERROR, format_of},
+};
 use top_state::xxh64;
 use top_time::Time;
 
@@ -202,6 +206,7 @@ impl<X: Exec, S: Sink> Port<'_, '_, X, S> {
 impl<X: Exec, S: Sink> Bus for Port<'_, '_, X, S> {
     const OBSERVED: bool = X::OBSERVED;
     const COUNT_STEPS: bool = X::COUNTED;
+    const STACK_BOUNDARIES: bool = true;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         if self.board.wires.transaction.phase() == RecordPhase::Granted {
@@ -296,6 +301,24 @@ impl<X: Exec, S: Sink> Bus for Port<'_, '_, X, S> {
 
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal.max(1))
+    }
+
+    /// Finds the return that the profile cannot do yet (note 20).
+    fn stack_boundary(&mut self, event: StackBoundary) {
+        let StackFlow::Exception {
+            vector: VECTOR_FORMAT_ERROR,
+            return_pc,
+            caller,
+        } = event.flow
+        else {
+            return;
+        };
+        let word = |offset| self.board.peek_dram(caller.sp.wrapping_add(offset));
+        if word(OFFSET_FORMAT).map(format_of) == Some(FORMAT_LONG)
+            && let Some(special) = word(OFFSET_SSW)
+        {
+            self.sink.refused_rerun(event.at, return_pc, special);
+        }
     }
 
     fn until(&self) -> u64 {

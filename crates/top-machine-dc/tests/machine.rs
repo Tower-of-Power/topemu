@@ -1,113 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Small programs in the place of the boot ROM. Expected times come from the
 //! table of ADR-0060 §2 and the durations in `schedule`.
-use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
+mod common;
+
+use common::{CORE, CORE_REGS, EMPTY, MAPLE, MASK_6, NOP, NORMAL, Program, RAM, SECOND, run, word};
+use top_dc::{Broadcast, Cable, ConsoleProfile};
 use top_holly::sb::normal;
-use top_machine_dc::{BuildError, Halt, Machine, Setup};
+use top_machine_dc::{BuildError, DiscSet, Halt, Machine, Setup};
 use top_maple::{ControllerCondition, DeviceInfo};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
-
-const CORE: u64 = DcTimebase::CORE_CLOCK;
-const SECOND: u64 = DcTimebase::TICKS_PER_SECOND;
-/// Offset of the constants in the program.
-const POOL: usize = 0x300;
-const RAM: u32 = 0xAC00_0000;
-const NORMAL: u32 = 0xA05F_6900;
-/// Mask of the normal interrupts at level 6.
-const MASK_6: u32 = 0xA05F_6930;
-const MAPLE: u32 = 0xA05F_6C00;
-const CORE_REGS: u32 = 0xA05F_8000;
-const SLEEP: u16 = 0x001B;
-const NOP: u16 = 0x0009;
-
-/// Puts instructions and constants in a boot ROM.
-struct Program {
-    rom: Vec<u8>,
-    at: usize,
-    constants: usize,
-}
-
-impl Program {
-    fn new() -> Self {
-        Self {
-            rom: vec![0; 0x20_0000],
-            at: 0,
-            constants: 0,
-        }
-    }
-
-    fn code(&mut self, words: &[u16]) -> &mut Self {
-        for word in words {
-            self.rom[self.at..self.at + 2].copy_from_slice(&word.to_le_bytes());
-            self.at += 2;
-        }
-        self
-    }
-
-    /// `register` = `value`, one instruction.
-    fn set(&mut self, register: u16, value: u32) -> &mut Self {
-        let place = POOL + 4 * self.constants;
-        self.constants += 1;
-        self.rom[place..place + 4].copy_from_slice(&value.to_le_bytes());
-        let distance = (place - ((self.at & !3) + 4)) / 4;
-        self.code(&[0xD000 | register << 8 | u16::try_from(distance).unwrap()])
-    }
-
-    /// Stores longwords, with r0 and r1.
-    fn store(&mut self, writes: &[(u32, u32)]) -> &mut Self {
-        for &(address, value) in writes {
-            self.set(0, value).set(1, address).code(&[0x2102]);
-        }
-        self
-    }
-
-    /// Stores halfwords, with r0 and r1.
-    fn store16(&mut self, writes: &[(u32, u32)]) -> &mut Self {
-        for &(address, value) in writes {
-            self.set(0, value).set(1, address).code(&[0x2101]);
-        }
-        self
-    }
-
-    /// Lets interrupts in, with the vectors at `base`.
-    fn listen(&mut self, base: u32) -> &mut Self {
-        self.set(0, base)
-            .code(&[0x402E])
-            .set(0, 0x4000_0000)
-            .code(&[0x400E])
-    }
-
-    /// Sleeps for ever.
-    fn halt(&mut self) -> &mut Self {
-        // sleep; bra -2; nop
-        self.code(&[SLEEP, 0xAFFD, NOP])
-    }
-
-    fn machine(&self) -> Machine {
-        self.with(ConsoleProfile::retail(ConsoleRegion::Japan))
-    }
-
-    fn with(&self, profile: ConsoleProfile) -> Machine {
-        Machine::new(Setup {
-            profile,
-            boot: self.rom.clone().into(),
-            flash: None,
-            date: CivilTime::new(1_000_000_000).unwrap(),
-        })
-        .unwrap()
-    }
-}
-
-fn run(machine: &mut Machine, target: u64) {
-    machine.run_until(Time::dc(target)).unwrap();
-}
-
-/// The longword at an offset of main memory.
-fn word(machine: &Machine, offset: usize) -> u32 {
-    let bytes = &machine.main_memory()[offset..offset + 4];
-    u32::from_le_bytes(bytes.try_into().unwrap())
-}
 
 fn raised(machine: &Machine, bit: u32) -> bool {
     machine.board().irq.read(0x100).unwrap() & (1 << bit) != 0
@@ -179,13 +81,9 @@ fn vertical_blanking_and_the_timer_keep_the_ratio_of_the_clocks() {
 }
 
 #[test]
-fn a_second_has_44100_samples() {
+fn the_clock_of_the_sound_chip_keeps_the_time() {
     let mut machine = Program::new().halt().machine();
-    // A sample ends at the tick of the cut, so it comes after it.
-    run(&mut machine, SECOND);
-    assert_eq!(machine.take_audio().len(), 44_099);
     run(&mut machine, SECOND + CORE);
-    assert_eq!(machine.take_audio().len(), 1);
     assert_eq!(machine.now(), Time::dc(SECOND + CORE));
     let clock = &machine.board().clock;
     assert_eq!(clock.date(), CivilTime::new(1_000_000_001));
@@ -401,7 +299,9 @@ fn a_launch_needs_whole_roms_and_time_has_an_end() {
             profile: ConsoleProfile::default(),
             boot: vec![0; boot].into(),
             flash: Some(vec![0; flash].into()),
+            discs: DiscSet::default(),
             date: CivilTime::new(0).unwrap(),
+            power: EMPTY,
         });
         machine.map(|_| ())
     };

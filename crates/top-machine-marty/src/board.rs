@@ -34,7 +34,7 @@ use top_marty::fm::Fm;
 use top_marty::interrupt::{Interrupts, Line};
 use top_marty::keyboard::KeyboardPort;
 use top_marty::map::{Location, Region, decode};
-use top_marty::memory::{Memory, Roms, Windows};
+use top_marty::memory::{Battery, Memory, Roms, Windows};
 use top_marty::mixer::Mixer;
 use top_marty::pad::{PadPorts, Unit};
 use top_marty::pcm::Pcm;
@@ -43,27 +43,49 @@ use top_marty::rtc::{self, Rtc};
 use top_marty::sound;
 use top_marty::system::{ResetCause, SERIAL_ROM_SIZE, System};
 use top_marty::timers::{self, ChannelTimers, IntervalTimer};
+use top_marty::video::crtc::Raster;
 use top_marty::video::output::Colour;
 use top_marty::video::{access, field};
 use top_state::file::PowerOn;
 use top_upd71071::{Step, Transfer};
 
+use crate::disk::Disk;
 use crate::processor::Access;
 use crate::step::{self, Answer};
 use crate::video::Video;
 
 /// Takes the picture and the sound of a run.
 pub trait Sink {
-    /// Part of a line of the picture: the line, the clock in the line at which
-    /// it starts, and a colour for each clock. The strips of a field do not
-    /// overlap. A place that no strip of a field gives is black.
-    fn strip(&mut self, line: u32, clock: u32, colours: &[Colour]);
+    /// Whether the picture must be made. It changes nothing in the machine.
+    fn wants_picture(&self) -> bool {
+        true
+    }
 
-    /// The picture of a field is complete. The next one starts at this tick.
+    /// Part of a line of the picture: its place, the clock in the line at which
+    /// it starts, and a colour for each clock. The strips of a field come in
+    /// their order and do not overlap. A place that no strip of a field gives is
+    /// blank.
+    fn strip(&mut self, raster: Raster, clock: u32, colours: &[Colour]);
+
+    /// The picture of a field is complete. The next one starts at this tick,
+    /// which is the next one.
     fn field(&mut self, time: u64);
 
     /// A pair of samples, left and right, with the tick of its end.
     fn sound(&mut self, time: u64, pair: [i16; 2]);
+}
+
+/// Takes nothing.
+impl Sink for () {
+    fn wants_picture(&self) -> bool {
+        false
+    }
+
+    fn strip(&mut self, _: Raster, _: u32, _: &[Colour]) {}
+
+    fn field(&mut self, _: u64) {}
+
+    fn sound(&mut self, _: u64, _: [i16; 2]) {}
 }
 
 /// What the console gets when it is switched on.
@@ -74,15 +96,19 @@ pub struct Launch {
     /// [`blank_serial_rom`](top_marty::system::blank_serial_rom) replaces a
     /// missing one.
     pub serial_rom: [u8; SERIAL_ROM_SIZE],
+    /// What the battery kept of the settings and the backup memory.
+    pub battery: Battery,
     /// The clock chip.
     pub clock: rtc::Start,
+    /// The floppy in its drive.
+    pub floppy: Option<Disk>,
     /// The units in the pad ports.
     pub units: [Unit; 2],
     /// What the memories hold.
     pub power: PowerOn,
 }
 
-/// The board. The drives and the card slot are empty, and no keyboard is
+/// The board. The CD drive and the card slot are empty, and no keyboard is
 /// plugged in.
 pub struct Board {
     /// Tick of the last [`Self::run`].
@@ -103,6 +129,7 @@ pub struct Board {
     pub(crate) pcm: Pcm,
     pub(crate) cd: Cd,
     pub(crate) floppy: Floppy,
+    pub(crate) disk: Disk,
     pub(crate) pads: PadPorts,
     pub(crate) keyboard: KeyboardPort,
     pub(crate) card: CardSlot,
@@ -129,11 +156,17 @@ impl Board {
             pcm: Pcm::new(),
             cd: Cd::new(),
             floppy: Floppy::POWER_ON,
+            disk: Disk::none(),
             pads: PadPorts::new(launch.units),
             keyboard: KeyboardPort::POWER_ON,
             card: CardSlot::POWER_ON,
             rtc: Rtc::new(launch.clock),
         };
+        board.memory.put_back(&launch.battery);
+        if let Some(disk) = launch.floppy {
+            disk.insert_into(&mut board.floppy);
+            board.disk = disk;
+        }
         board.drive_lines(0);
         board.find_wake(0);
         board
@@ -151,6 +184,12 @@ impl Board {
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         &self.memory
+    }
+
+    /// The clock chip.
+    #[must_use]
+    pub const fn rtc(&self) -> &Rtc {
+        &self.rtc
     }
 
     /// The pad ports.
@@ -261,7 +300,7 @@ impl Board {
         }
         self.interval.advance(now);
         self.run_sound(now, sink);
-        self.floppy.advance(now, None);
+        self.floppy.advance(now, &mut self.disk.place);
         self.keyboard.advance(now);
         self.now = now;
         self.drive_lines(now);
@@ -323,6 +362,7 @@ impl Board {
     /// an event there.
     fn find_wake(&mut self, now: u64) {
         let events = [
+            Video::next_end(self.now),
             field::next_field(self.now),
             self.channels.next_event(),
             self.interval.next_event(),
@@ -485,7 +525,7 @@ impl Board {
             | Device::Cd
             | Device::Sound => self.run_sound(now, sink),
             Device::IntervalTimer => self.interval.advance(now),
-            Device::Floppy => self.floppy.advance(now, None),
+            Device::Floppy => self.floppy.advance(now, &mut self.disk.place),
             Device::Rtc => self.rtc.advance(now),
             _ => {}
         }

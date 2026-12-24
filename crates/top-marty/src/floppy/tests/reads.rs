@@ -18,13 +18,20 @@ pub(super) fn dump(size: usize) -> Vec<u8> {
 }
 
 pub(super) fn open(bytes: &[u8]) -> FloppyDisk {
-    FloppyDisk::new(FloppyImage::open(bytes).expect("a disk").remove(0))
+    FloppyDisk::new(
+        DISK,
+        FloppyImage::open(bytes).ok().map(|mut all| all.remove(0)),
+    )
+}
+
+pub(super) fn kind(disk: &FloppyDisk) -> Kind {
+    disk.image().expect("a disk").kind()
 }
 
 /// The disk turns and the drive is ready.
 pub(super) fn insert(disk: &mut FloppyDisk, control: u8) -> Floppy {
-    let mut floppy = drive(disk.image().kind().into(), control);
-    floppy.advance(1000 * MS, Some(disk));
+    let mut floppy = drive(kind(disk).into(), control);
+    floppy.advance(1000 * MS, disk);
     floppy
 }
 
@@ -55,7 +62,7 @@ pub(super) fn run(
             break;
         }
         let time = floppy.next_event().expect("the command never ends");
-        floppy.advance(time, Some(disk));
+        floppy.advance(time, disk);
         assert!(floppy.validate(time).is_ok());
         assert!(floppy.now - start < 3000 * MS);
     }
@@ -111,10 +118,10 @@ fn each_format_reads_back() {
 fn a_disk_needs_its_clock_and_speed() {
     let finds = |size, control, high_speed: bool| {
         let mut disk = open(&dump(size));
-        let mut floppy = drive(disk.image().kind().into(), control);
+        let mut floppy = drive(kind(&disk).into(), control);
         floppy.write(0x020c, 0);
         floppy.write(0x020c, if high_speed { 0x41 } else { 0x01 });
-        floppy.advance(1000 * MS, Some(&mut disk));
+        floppy.advance(1000 * MS, &mut disk);
         floppy.write(0x0204, 1);
         let data = read(&mut floppy, &mut disk, 0x80);
         let status = floppy.read(0x0200);
@@ -150,7 +157,7 @@ fn a_turn_passes_the_whole_track() {
                 "{}",
                 track.len()
             );
-            let head = floppy.head(disk.image().kind()).expect("a disk").0;
+            let head = floppy.head(kind(&disk)).expect("a disk").0;
             assert_eq!(head.cells(), cells);
             let cell = |at| disk.cell(head, at).value;
             let expected: Vec<u8> = (0..cells).map(cell).collect();
@@ -177,7 +184,7 @@ fn a_read_can_start_at_any_clock() {
         let start = floppy;
         for clock in 0..clocks {
             let mut floppy = start;
-            floppy.advance(start.now + clock * MICROSECOND / 2, Some(disk));
+            floppy.advance(start.now + clock * MICROSECOND / 2, disk);
             for number in [2, 1] {
                 floppy.write(0x0204, number);
                 let data = read(&mut floppy, disk, 0x80);
@@ -274,7 +281,7 @@ fn the_length_of_a_step_changes_no_read() {
         floppy.write(0x0204, 3);
         floppy.write(0x0200, 0x80);
         while floppy.now < 2000 * MS {
-            floppy.advance((floppy.now + slice).min(2000 * MS), Some(&mut disk));
+            floppy.advance((floppy.now + slice).min(2000 * MS), &mut disk);
         }
         floppy
     };
@@ -289,7 +296,7 @@ fn the_length_of_a_step_changes_no_read() {
 fn a_disk_that_is_not_the_inserted_one_gives_nothing() {
     let mut disk = open(&dump(655_360));
     let mut floppy = drive(Medium::HighDensity, FORMAT_2HD);
-    floppy.advance(1000 * MS, Some(&mut disk));
+    floppy.advance(1000 * MS, &mut disk);
     floppy.write(0x0204, 1);
     assert!(read(&mut floppy, &mut disk, 0x80).is_empty());
 }

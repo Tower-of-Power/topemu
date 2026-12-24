@@ -120,7 +120,7 @@ impl Held {
 }
 
 /// One controller port with the state of the device in it.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Port {
     /// The kind of device, a private number.
     device: u8,
@@ -135,6 +135,21 @@ pod_struct!(Port {
     2 => pad: Pad,
     3 => mouse: Mouse,
 });
+
+impl Port {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        device: 0,
+        pad: Pad::new(),
+        mouse: Mouse::RESET,
+    };
+}
+
+impl Default for Port {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
 
 impl Port {
     /// Connects `device`, or leaves the port empty. The device before it is

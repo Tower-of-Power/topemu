@@ -20,10 +20,12 @@ const LIBRETRO: &str = "libretro-";
 const MEGA_LD: &str = "mega-ld-";
 const NEOGEO: &str = "neogeo-";
 const NGCD_DISC: &str = "ngcd-disc-";
+const ODYSSEY_CARD: &str = "odyssey-card-";
 const PCECD: &str = "pcecd-";
 const PCELD: &str = "pceld-";
 const PCFX_DISC: &str = "pcfx-disc-";
 const PCFX_PROGRAM: &str = "pcfx-exe-";
+const PSX_DISC: &str = "psx-disc-";
 const TDO_DISC: &str = "tdo-disc-";
 const X32CD: &str = "32x-cd-";
 
@@ -124,6 +126,17 @@ pub fn neogeo_cabinet(id: &[u8; 16]) -> String {
     hex("cabinet-", id)
 }
 
+/// A game card of the Magnavox Odyssey, by the digest of its links.
+#[must_use]
+pub fn odyssey_card(digest: [u8; 32]) -> String {
+    hex(ODYSSEY_CARD, &digest)
+}
+
+#[must_use]
+pub fn is_odyssey_card(key: &str) -> bool {
+    key.starts_with(ODYSSEY_CARD)
+}
+
 #[must_use]
 pub fn tdo_disc(fingerprint: [u8; 32]) -> String {
     hex(TDO_DISC, &fingerprint)
@@ -200,6 +213,16 @@ pub fn pcfx_program(bytes: &[u8]) -> String {
 #[must_use]
 pub fn is_pcfx(key: &str) -> bool {
     key == PCFX_EMPTY || key.starts_with(PCFX_DISC) || key.starts_with(PCFX_PROGRAM)
+}
+
+#[must_use]
+pub fn psx_disc(fingerprint: [u8; 32]) -> String {
+    hex(PSX_DISC, &fingerprint)
+}
+
+#[must_use]
+pub fn is_psx(key: &str) -> bool {
+    key.starts_with(PSX_DISC)
 }
 
 /// The file stem of a title in another project's core.

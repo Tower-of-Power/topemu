@@ -1,0 +1,15 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Sega Dreamcast (ADR-0060 §3): board, SH-4, Holly, renderer, sound chip with
+# its clock, disc drive, controller and flash ROM. The sound processor is a
+# shared chip (schemas/shared.lock).
+44434244 1 88e35dd881256ca7
+44435348 1 5a1e9eb475e13d6d
+4443484f 1 32e4d95fa0c7c23a
+44435245 1 ac0f2d2e69ebfb42
+44434149 1 eeaaeba9c727e3e3
+44434744 1 ae2bc2a26587103d
+44434354 1 31412b0548046746
+4443464c 1 f322c4ebce9140b7
+4443424d 1 21532f81cc47ec72
+44434155 1 5b6773a45d5fbcd3
+4443444b 1 dcff457bd798d4cb

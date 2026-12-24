@@ -85,6 +85,13 @@ impl Picture {
         }
     }
 
+    /// Forgets what is not handed out: a run that ends before it.
+    pub(crate) fn drop_lines(&mut self) {
+        self.rows.clear();
+        self.codes.clear();
+        self.restart = None;
+    }
+
     pub(crate) fn deliver(&mut self, sink: &mut impl FrameSink) {
         if !self.rows.is_empty() {
             for row in &self.rows {

@@ -11,14 +11,22 @@ description = "Sega Dreamcast machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-aica = { path = "../top-aica" }
+top-arm = { path = "../top-arm" }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-core = { path = "../top-core", default-features = false }
 top-dc = { path = "../top-dc" }
+top-disc = { path = "../top-disc" }
 top-gdrom = { path = "../top-gdrom" }
 top-holly = { path = "../top-holly" }
 top-maple = { path = "../top-maple" }
 top-pvr2 = { path = "../top-pvr2" }
 top-sh7750 = { path = "../top-sh7750" }
+top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-dc", "top-gdrom", "top-holly", "top-maple", "top-pvr2", "top-sh7750"]
+deps = ["top-aica", "top-arm", "top-audio", "top-core", "top-dc", "top-disc", "top-gdrom", "top-holly", "top-maple", "top-pvr2", "top-sh7750", "top-time"]
