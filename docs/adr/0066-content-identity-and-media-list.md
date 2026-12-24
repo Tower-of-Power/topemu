@@ -16,8 +16,8 @@
   title), #3401 (firmware catalogue), ADR-0064 (one declaration per family for
   the desktop, in preparation)
 
-Code citations were read at `d916a73a5`. Nothing was compiled or run for this
-document.
+Code citations were read at `d916a73a5`. The keys and stems of §2.5 are pinned by
+tests since step 1 (`apps/top-app/src/launch/identity_tests.rs`).
 
 ## 0. Decision in brief
 
@@ -119,8 +119,9 @@ name the choice that decides the machine, and a second key (`machine_key`,
 | --- | --- | --- | --- |
 | Disc set | an ordered playlist, or the player's set | the ordered set | the same |
 | Neo Geo set | the files of the set, by the family's rules | the set name | the set name |
-| MSU-1 and MD+ | files named after the cartridge | the cartridge | the cartridge; the state identity includes the MSU-1 manifest (`crates/top-core/src/snes/state.rs`) |
-| Cartridge with a disc in the Mega CD | an option that holds a **path** (`companion_cue`, `apps/top-app/src/pairing.rs:11`) | the cartridge | the cartridge |
+| MSU-1 | files named after the cartridge | the cartridge | the cartridge; the state identity includes the MSU-1 manifest (`crates/top-core/src/snes/state.rs`) |
+| MD+ | files named after the cartridge | the cartridge | a folder `mdplus-<firmware>-<pack fingerprint>` (`desktop/mdplus.rs:56`) |
+| Cartridge with a disc in the Mega CD | an option that holds a **path** (`companion_cue`, `apps/top-app/src/pairing.rs:11`) | the cartridge | a folder `cd-<…>` over the key, the machine, the disc and the BIOS (`desktop/disc.rs:98`) |
 | 32X cartridge with a disc | the same screen, `x32cd_mode1_v1` (`pairing.rs:162`), path and fingerprint | the cartridge | `32x-cd-mode1-<…>` over machine and tray (`launch/mode1.rs:473`) |
 | Modem cartridge with a game on it | chosen at start | the modem | `xband-<game key>` (`launch/xband.rs:79`); the game's save stays under the game |
 | Neo Geo cabinet | a list the player builds | the cabinet id | the cabinet id |
@@ -130,8 +131,8 @@ name the choice that decides the machine, and a second key (`machine_key`,
 tray that opens, a number of images, an index. It changes one drive. It does
 not say what the other media are.
 
-The 32X and modem rows already separate settings and states in the way rule 4 of
-§0 says, and the modem row the saves too. This ADR takes that rule from the
+The rows with a disc, MD+ and the modem already separate settings and states in
+the way rule 4 of §0 says, and the modem row the saves too. This ADR takes that rule from the
 code.
 
 ## 2. Decision
@@ -290,13 +291,14 @@ Family by family:
 | --- | --- | --- | --- | --- |
 | Mega Drive, 32X | `cartridge`, scheme 1 | bare | the recorded save name | nothing |
 | Master System, Game Gear, SG-1000, SC-3000 | `cartridge`, scheme 1 | bare | family stem and key | nothing |
-| Atari 2600, 5200, 7800, XEGS, Lynx | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing |
+| Atari 2600, 5200, 7800, Lynx | `cartridge`, scheme 1 | bare | `<family>-<key>` (`a26`, `a5200`, `a7800`, `lynx`) | nothing |
+| XEGS | `cartridge`, scheme 1 | bare | none: the desktop lists it and refuses to start it (`launch.rs:1839`) | nothing |
 | Game Boy, Color, Advance | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing |
 | NES; Famicom Disk System | `cartridge` or `disk`, scheme 1 | bare | `<family>-<key>` | nothing |
 | SNES | `cartridge`, scheme 1 | bare | `snes-<key>` | nothing; MSU-1 stays a companion of the cartridge |
 | PC Engine, SuperGrafx | `cartridge`, scheme 1 | bare | `pce-<key>` | nothing |
 | Neo Geo Pocket, Game.com, Odyssey² | `cartridge`, scheme 1 | bare | `<family>-<key>` | nothing with one cartridge |
-| Neo Geo set | `cartridge`, scheme 2 | `neogeo-<name>` | the family's | nothing: the key stays the **name**, not the digest |
+| Neo Geo set | `cartridge`, scheme 2 | `neogeo-<name>` | `neogeo-neogeo-<name>`: the prefix is there twice | nothing: the key stays the **name**, not the digest |
 | Neo Geo cabinet | `cartridge.1` to `cartridge.6` | `cabinet-<id>` | `neogeo-cabinet-<id>` | nothing: the id names an object the player made, with its own backup memory |
 | Neo Geo CD, 3DO, PC-FX disc, Jaguar CD | `disc`, scheme 2 | as §1.4 | as today, over the machine where it is so | nothing |
 | PC-FX executable | `program`, scheme 1 | `pcfx-exe-…` | as today | nothing |
@@ -319,8 +321,8 @@ neither moves:
 | `cartridge_system`, in the settings of the game | the key | when the player chooses | the **scan**, to classify the file (`library/scanner.rs:580`), and the **start** (`launch.rs:658`) |
 | `system`, in `library-meta.toml` | the locator | at a start, for a file the scan could not settle (`game_switch.rs:832`) | only the list, to put the row under a system (`library_view.rs:349`) |
 
-This is an argument from reading the code. The proof that holds later is step 1
-of §4: fixed vectors for each row, written against the code before it moves.
+This is an argument from reading the code. The proof is step 1 of §4: fixed
+vectors for each row, written against the code before it moves.
 
 ### 2.6 Order, roles and the physical machine
 
@@ -440,9 +442,9 @@ a hash for that combination. ADR-0022 decides that, not this list.
   with another second medium therefore shows other slots, and finds its old
   ones when the first medium is put back.
 - S5. Frozen exceptions, because their stems exist: the modem's `xband-…`, the
-  32X `32x-cd-mode1-…`, the cabinet id, the link's
-  `gg-link-…`, the cartridge key for MSU-1 and MD+, and the cartridge key
-  for a cartridge with a disc in the Mega CD.
+  32X `32x-cd-mode1-…`, the folder `cd-…` of a cartridge with a disc in the Mega
+  CD, the folder `mdplus-…`, the cabinet id, the link's `gg-link-…`, and the
+  cartridge key for MSU-1.
 - S6. An option of the machine (board run, model) does not enter the stem. A
   state of another run is in the same slots and is refused by S3 with the
   option named. A family where that is common may add the option to its stem, as
@@ -718,9 +720,8 @@ The guardian answered on 2026-12-24.
 
 ## 9. Unverified
 
-- Nothing was built. The table of §2.5 comes from reading, and step 1 is its
-  test.
+- Steps 2 to 9 are not built. Step 1 is, and its vectors corrected three rows of
+  the first version of this document: the XEGS (it has a key and does not
+  start), a cartridge with a disc in the Mega CD, and MD+ (both have a folder of
+  their own for states, not the stem of the cartridge).
 - That the Zeebo family needs only one package per title (§3.4).
-- That the slot stems of a cartridge with a disc in the Mega CD can stay under
-  the cartridge key when step 9 moves the option. The state identity protects
-  the load today.
