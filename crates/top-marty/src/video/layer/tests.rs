@@ -197,3 +197,22 @@ fn a_wrapped_row_repeats_its_block() {
     row.read(&vram, &mut short);
     assert_eq!(short, pixels[..3]);
 }
+
+#[test]
+fn a_row_can_start_in_the_other_half_of_the_page() {
+    let half = PAGE / 2;
+    let vram = memory(&[(PAGE, &[0x21]), (PAGE + half, &[0x43]), (0, &[0x65])]);
+    // Unit 8000h is the second half, and the addresses wrap at the page.
+    for (address, expected) in [(0, [1, 3]), (0x8000, [3, 1])] {
+        for carry in [false, true] {
+            let what = (View::Page(1), Format::Four);
+            let row = Row::new(what, (0, 1), 0, 1, address, carry).expect("a row");
+            let shown = [false, true].map(|second| {
+                let mut pixel = [0xdead];
+                row.in_half(second).read(&vram, &mut pixel);
+                pixel[0]
+            });
+            assert_eq!(shown, expected);
+        }
+    }
+}

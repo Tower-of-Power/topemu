@@ -17,4 +17,4 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — A test that fills rows 0 and 1 with a pattern, runs a transfer and reads the half back.
 
-**Current implementation choice** — Rows 0 and 1 are the clear pattern and are never drawn.
+**Current implementation choice** — Rows 0 and 1 are the clear pattern and are never drawn. The clear pass copies them over the other rows, evenly over its time. See `crates/top-marty/src/sprite.rs`.

@@ -177,6 +177,16 @@ impl Row {
         })
     }
 
+    /// The same row in the first or the second half of the page, 128 KiB on. The
+    /// halves are those of the sprite engine in layer 1.
+    #[must_use]
+    pub const fn in_half(mut self, second: bool) -> Self {
+        if second {
+            self.start = self.start.wrapping_add(PAGE_SIZE / 2);
+        }
+        self
+    }
+
     /// Clocks of a pixel that passed before `clock`.
     #[must_use]
     pub const fn phase_at(&self, clock: u32) -> u32 {
