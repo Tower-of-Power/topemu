@@ -80,6 +80,22 @@ pub fn write_tile(
     buffers: &[Accumulators],
     memory: &mut [u8],
 ) {
+    store_tile(registers, control, buffers, &mut into(memory));
+}
+
+/// Stores bytes at their place in `memory`.
+pub(crate) fn into(memory: &mut [u8]) -> impl FnMut(usize, &[u8]) {
+    move |at, bytes| memory[at..at + bytes.len()].copy_from_slice(bytes)
+}
+
+/// Gives `store` each pixel of a tile. The four bytes of a word are together
+/// in the memory, whatever the path.
+pub(crate) fn store_tile(
+    registers: &Registers,
+    control: RegionControl,
+    buffers: &[Accumulators],
+    store: &mut impl FnMut(usize, &[u8]),
+) {
     let start = registers.write_address();
     let stride = 8 * bits(registers.write_stride, 0, 9);
     let half = bit(registers.scaler, 16);
@@ -104,8 +120,13 @@ pub fn write_tile(
                 return;
             };
             let address = start.wrapping_add(y * stride + x * bytes);
-            for (n, byte) in (0..bytes).zip(word.to_le_bytes()) {
-                memory[place(address.wrapping_add(n))] = byte;
+            let word = word.to_le_bytes();
+            if bytes == 3 {
+                for (n, byte) in (0..bytes).zip(word) {
+                    store(place(address.wrapping_add(n)), &[byte]);
+                }
+            } else {
+                store(place(address), &word[..bytes as usize]);
             }
         }
     }

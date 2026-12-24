@@ -115,7 +115,7 @@ impl IconLatch {
 }
 
 /// The stored display registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Registers {
     /// Port `0x00`.
     #[id(1)]
@@ -176,6 +176,37 @@ pub struct Registers {
     /// the internal EEPROM; meaning unknown.
     #[id(19)]
     pub panel_timing: [u8; 8],
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
+impl Registers {
+    /// Every port at zero.
+    pub const POWER_ON: Self = Self {
+        control: 0,
+        back_colour: 0,
+        line: 0,
+        line_compare: 0,
+        sprite_base: 0,
+        sprite_first: 0,
+        sprite_count: 0,
+        screen_base: 0,
+        screen2_window: [0; 4],
+        sprite_window: [0; 4],
+        scroll: [0; 4],
+        lcd_control: 0,
+        lcd_icons: 0,
+        last_line: 0,
+        back_porch: 0,
+        icon_latch: 0,
+        shade_table: [0; 4],
+        mono_palettes: [0; 16],
+        panel_timing: [0; 8],
+    };
 }
 
 impl Registers {

@@ -34,6 +34,7 @@ top-machine-channelf = { path = "../top-machine-channelf" }
 top-machine-coleco = { path = "../top-machine-coleco" }
 top-machine-gamecom = { path = "../top-machine-gamecom" }
 top-machine-intv = { path = "../top-machine-intv" }
+top-machine-marty = { path = "../top-machine-marty" }
 top-machine-n64 = { path = "../top-machine-n64" }
 top-machine-odyssey = { path = "../top-machine-odyssey" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
@@ -42,6 +43,7 @@ top-machine-psx = { path = "../top-machine-psx" }
 top-machine-saturn = { path = "../top-machine-saturn" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 top-machine-vb = { path = "../top-machine-vb" }
+top-machine-wswan = { path = "../top-machine-wswan" }
 
 [dev-dependencies]
 top-state = { path = "../top-state" }

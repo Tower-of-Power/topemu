@@ -657,6 +657,13 @@ pub trait OptionSet {
     fn dependent_edits(&self, _key: &str, _from: &str, _to: &str) -> Vec<(&str, String)> {
         Vec::new()
     }
+    /// Whether a change of this option draws the held picture again: the last
+    /// finished picture, which stays on the screen while the machine is
+    /// paused. The default is right for an option that does not change what is
+    /// drawn. A set that wraps another one passes the question on.
+    fn redraws_held_picture(&self, _key: &str) -> bool {
+        false
+    }
     /// A stable, language-independent qualifier for a label whose English
     /// text depends on more than its keys: the option's label when `value`
     /// is `None`, else the label of that choice. A host that translates

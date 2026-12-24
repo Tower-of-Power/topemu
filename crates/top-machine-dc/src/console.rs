@@ -11,8 +11,9 @@ use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
 use top_maple::Controller;
-use top_pvr2::series::{Canvas, Series, collect};
+use top_pvr2::series::{Canvas, Series, collect_with};
 use top_sh7750::chip::{BURST, External, Owed};
+use top_state::MemBlock;
 use top_time::DcTimebase;
 
 use crate::schedule::{self, Schedule};
@@ -25,10 +26,10 @@ const CANVASES: usize = 4;
 
 pub struct Memory {
     pub boot: Box<[u8]>,
-    pub flash: Box<[u8]>,
-    pub main: Box<[u8]>,
-    pub texture: Box<[u8]>,
-    pub sound: Box<[u8]>,
+    pub flash: MemBlock,
+    pub main: MemBlock,
+    pub texture: MemBlock,
+    pub sound: MemBlock,
 }
 
 impl Memory {
@@ -149,7 +150,7 @@ impl Console {
 
     /// The render that `STARTRENDER` asked for (crate quirk 6).
     pub fn start_render(&mut self) {
-        let input = graphics::snapshot(&self.board.core, &self.memory.texture);
+        let input = graphics::snapshot(&self.board.core, self.memory.texture.bytes());
         let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
         let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
         if !self.board.start_render(Duration {
@@ -160,7 +161,7 @@ impl Console {
             return;
         }
         self.frozen.clear();
-        self.frozen.extend_from_slice(&self.memory.texture);
+        self.frozen.extend_from_slice(self.memory.texture.bytes());
         self.canvases.resize_with(CANVASES, Canvas::default);
         let input = graphics::snapshot(&self.board.core, &self.frozen);
         let mut series = Series::new(&input.registers);
@@ -172,7 +173,9 @@ impl Console {
             for tile in &mut *tiles {
                 tile.draw(&input);
             }
-            collect(&input, tiles, &mut self.memory.texture);
+            collect_with(&input, tiles, &mut |at, bytes| {
+                let _ = self.memory.texture.write(at, bytes);
+            });
         }
     }
 }

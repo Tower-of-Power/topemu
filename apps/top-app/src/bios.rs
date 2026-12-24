@@ -7,7 +7,10 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::{PcfxBoard, firmware::intv};
+use top_content::{
+    PcfxBoard,
+    firmware::{channelf, intv},
+};
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
@@ -985,9 +988,11 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         ]
         .into_iter()
         .any(|slot| key == slot.key()),
+        System::Coleco => key == Slot::ColecoBios.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
         System::Odyssey2 => key.starts_with("odyssey2-"),
+        System::Channelf => slot(key).is_some_and(|slot| channelf::SLOTS.contains(&slot)),
         System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
@@ -1065,6 +1070,7 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari XEGS combined firmware",
             "Verified 32 KiB ROM containing the game, BASIC and OS.",
         ),
+        Slot::ColecoBios => ("ColecoVision BIOS", "Needed to run ColecoVision games."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
@@ -1098,6 +1104,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::IntvGrom => (
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
+        ),
+        Slot::ChannelfFirst => (
+            "Channel F first firmware ROM",
+            "Needed to run Channel F games. SL31253 or SL90025.",
+        ),
+        Slot::ChannelfSecond => (
+            "Channel F second firmware ROM",
+            "Needed to run Channel F games. SL31254.",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",

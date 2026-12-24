@@ -1772,3 +1772,22 @@ fn an_address_waits_for_its_register() {
         assert_eq!(behind(0x46), behind(0x90), "{address:x?}");
     }
 }
+
+/// A segment full of prefixes never gets to an instruction, and no interrupt
+/// comes through. Each step is one round of it.
+#[test]
+fn a_stream_of_prefixes_alone() {
+    let (mut cpu, mut bus) = machine(&[]);
+    bus.memory.fill(0x26);
+    cpu.regs.set_flag(IF, true);
+    // The request comes after the first prefix.
+    for request in [false, true, true] {
+        let step = cpu.step(&mut bus, request);
+        assert_eq!(step.event, Event::Executed);
+        // Two bytes a clock from this bus, less what the queue held. The
+        // prefixes themselves are free here (U-4374).
+        assert!((0x7F00..=0x8100).contains(&step.clocks), "{}", step.clocks);
+        assert_eq!(cpu.regs.ip, CODE_OFFSET);
+        assert_eq!(bus.acknowledged, 0);
+    }
+}

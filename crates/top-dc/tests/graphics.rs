@@ -86,7 +86,7 @@ fn a_polygon_goes_all_the_way_to_the_screen() {
         corner(0xF000_0000, 32.0, 96.0),
         [0; 8],
     ] {
-        ta.feed(&unit, &mut regs, &mut memory, &mut irq);
+        ta.feed(&unit, &mut regs, &mut memory[..], &mut irq);
     }
     assert_eq!(irq.read(SB_ISTERR), Some(0));
 
