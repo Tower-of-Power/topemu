@@ -6,8 +6,9 @@
 //! registers belong to other devices: their cycles go out through [`Windows`].
 //!
 //! The memories start with the fill of [`PowerOn`], ADR-0003 section 9: main
-//! memory by pages (ADR-0071), the others byte by byte. No source says what the
-//! battery-backed ones hold without a battery.
+//! memory by pages (ADR-0071), the others byte by byte. [`Battery`] then puts
+//! back what the battery kept. No source says what those two memories hold in a
+//! console that was never used: U-4763.
 //!
 //! Processor and DMA cycles use the same two methods, so both obey the same
 //! map and the same protections. A word cycle has an even address, as on the
@@ -108,6 +109,14 @@ impl Roms {
             .chain(&self.extension)
             .map(|image| &image[..])
     }
+}
+
+/// What the battery kept of the two memories since the console was last on.
+/// `None` for a memory of which nothing was kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    pub settings: Option<Box<[u8; SETTINGS_RAM_SIZE as usize]>>,
+    pub backup: Option<Box<[u8; BACKUP_RAM_SIZE as usize]>>,
 }
 
 /// Fill a block of hardware memory as at power-on.
@@ -220,6 +229,20 @@ impl Memory {
         }
     }
 
+    /// Put back what the battery kept, at power-on.
+    pub fn put_back(&mut self, battery: &Battery) {
+        let Battery { settings, backup } = battery;
+        for (block, kept) in [
+            (&mut self.settings, settings.as_ref().map(|kept| &kept[..])),
+            (&mut self.backup, backup.as_ref().map(|kept| &kept[..])),
+        ] {
+            if let Some(kept) = kept {
+                let done = block.update(0, kept.len(), |bytes| bytes.copy_from_slice(kept));
+                debug_assert!(done);
+            }
+        }
+    }
+
     /// The firmware.
     #[must_use]
     pub const fn roms(&self) -> &Roms {
@@ -237,7 +260,8 @@ impl Memory {
         [&mut self.main, &mut self.sprite]
     }
 
-    /// The battery-backed memories, settings and backup, for a state.
+    /// The battery-backed memories, settings and backup, for a state and for the
+    /// files of the player.
     #[must_use]
     pub const fn battery_backed(&self) -> [&MemBlock; 2] {
         [&self.settings, &self.backup]

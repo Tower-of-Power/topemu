@@ -34,7 +34,7 @@ use top_marty::fm::Fm;
 use top_marty::interrupt::{Interrupts, Line};
 use top_marty::keyboard::KeyboardPort;
 use top_marty::map::{Location, Region, decode};
-use top_marty::memory::{Memory, Roms, Windows};
+use top_marty::memory::{Battery, Memory, Roms, Windows};
 use top_marty::mixer::Mixer;
 use top_marty::pad::{PadPorts, Unit};
 use top_marty::pcm::Pcm;
@@ -95,6 +95,8 @@ pub struct Launch {
     /// [`blank_serial_rom`](top_marty::system::blank_serial_rom) replaces a
     /// missing one.
     pub serial_rom: [u8; SERIAL_ROM_SIZE],
+    /// What the battery kept of the settings and the backup memory.
+    pub battery: Battery,
     /// The clock chip.
     pub clock: rtc::Start,
     /// The units in the pad ports.
@@ -155,6 +157,7 @@ impl Board {
             card: CardSlot::POWER_ON,
             rtc: Rtc::new(launch.clock),
         };
+        board.memory.put_back(&launch.battery);
         board.drive_lines(0);
         board.find_wake(0);
         board
@@ -172,6 +175,12 @@ impl Board {
     #[must_use]
     pub const fn memory(&self) -> &Memory {
         &self.memory
+    }
+
+    /// The clock chip.
+    #[must_use]
+    pub const fn rtc(&self) -> &Rtc {
+        &self.rtc
     }
 
     /// The pad ports.
