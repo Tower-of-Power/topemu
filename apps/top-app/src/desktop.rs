@@ -921,7 +921,7 @@ struct Desktop<I = SdlInput> {
     /// in place of a port's own device, and the sticks while a row waits.
     declared_choice: Option<declared_controls::Choice>,
     move_watch: Option<input::edit::MoveWatch>,
-    /// The families that declare their ports.
+    /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
         &'static dyn top_runtime::family::FamilyRuntime,

@@ -2727,11 +2727,6 @@ impl Staged {
         }
     }
 
-    /// Whether the session locks its save file while it runs (ADR-0070 O4).
-    pub(crate) const fn locks_save(&self) -> bool {
-        matches!(self.launch, Launch::Vb(_))
-    }
-
     pub(crate) fn pcb_path(&self) -> Option<&Path> {
         match &self.launch {
             Launch::X32Cd(launch) => launch.media.pcb_path(),

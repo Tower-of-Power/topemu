@@ -268,13 +268,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // game, so the running console lets go of it first.
             self.close()?;
         }
-        if staged.locks_save()
+        let locks_saves = self
+            .families
+            .iter()
+            .any(|(family, runtime)| *family == staged.family && !runtime.saves().is_empty());
+        if locks_saves
             && self
                 .game
                 .as_ref()
                 .is_some_and(|game| game.files.save == staged.files.save)
         {
-            // The same cartridge again: its save belongs to one console at a time.
+            // The same save again: a declared one belongs to one console at a
+            // time (ADR-0070 O4).
             self.close()?;
         }
         // spawn reads the flushed save, even on a same-cartridge restart.
