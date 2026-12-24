@@ -992,7 +992,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
-        System::Gba => key == Slot::GbaBios.key(),
+        System::GameBoyAdvance => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()

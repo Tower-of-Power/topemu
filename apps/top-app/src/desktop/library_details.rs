@@ -303,7 +303,7 @@ fn z80_files(
     family: Family,
     pbc: bool,
 ) -> GameFiles {
-    let system = top_runtime::content::family_key(family);
+    let system = family.key();
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     let base = format!("{system}-{key}");

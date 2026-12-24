@@ -25,9 +25,9 @@ use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path, path::PathBuf}
 use top_content::{Family, FamilyChoice};
 use top_runtime::{
     config::Config,
-    content::{CARTRIDGE_SYSTEMS, family_choice, family_key},
+    content::{CARTRIDGE_SYSTEMS, family_choice},
 };
-use top_ui::game_list::System;
+use top_ui::game_list::{System, system_color};
 
 use super::{controls, library_details, performance};
 use crate::{folders::Folders, shading};
@@ -126,7 +126,7 @@ fn library_systems_are_the_recorded_ones() {
         "system",
         systems().map(|system| {
             let info = system.info();
-            let [r, g, b, _] = info.color.to_array();
+            let [r, g, b, _] = system_color(system).to_array();
             format!(
                 "system {} \"{}\" \"{}\" {} {r:02x}{g:02x}{b:02x} {}",
                 info.key,
@@ -250,7 +250,7 @@ fn file_names_and_recording_names_are_the_recorded_ones() {
     let files = |family, pbc| {
         let files =
             library_details::save_files(&folders, &config, &key, Some(family), pbc, None).unwrap();
-        let key = family_key(family);
+        let key = family.key();
         format!("{key} {} {}", name(&files.save), name(&files.slots[0]))
     };
     let plain = families().into_iter().map(|family| files(family, false));
@@ -266,8 +266,8 @@ fn file_names_and_recording_names_are_the_recorded_ones() {
         families().into_iter().map(|family| {
             format!(
                 "family {} {} layout={:?} recording={} disc={}",
-                family_key(family),
-                shading::system_for_family(family).info().key,
+                family.key(),
+                family.system().info().key,
                 controls::input_layout_or_default(Some(family)),
                 performance::recording_id(family, false),
                 performance::recording_id(family, true)

@@ -29,7 +29,7 @@ pub use soundtrack::{
     AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
     album_time, track_time,
 };
-pub use systems::{System, SystemInfo};
+pub use systems::{System, system_color};
 pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
