@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The console and its run loop. Note numbers refer to the crate header.
+
+use alloc::boxed::Box;
+
+use top_gamecom::{
+    board::{Board, FirmwareError, Unsupported},
+    cartridge::Cartridge,
+    input::Inputs,
+    profile::Model,
+};
+use top_sm8521::lcd::{COLUMNS, ROWS};
+use top_time::Time;
+
+/// Ticks of the machine in one main-oscillator period.
+pub const TICKS_PER_PERIOD: u64 = 2;
+/// Ticks in one second: twice the main oscillator (U-4420).
+pub const TICKS_PER_SECOND: u64 = 22_118_400;
+
+/// What the user supplies. A console starts only with both firmware
+/// images; their digests are the caller's to check
+/// ([`crate::FIRMWARE`]).
+#[derive(Clone, Debug)]
+pub struct Media {
+    /// The 4 KiB ROM inside the microcomputer.
+    pub internal_rom: Box<[u8]>,
+    /// The 256 KiB system ROM.
+    pub system_rom: Box<[u8]>,
+    /// The cartridges, by slot.
+    pub cartridges: [Option<Cartridge>; 2],
+}
+
+/// Why a console could not be assembled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchError {
+    /// A firmware image has the wrong length.
+    Firmware(FirmwareError),
+    /// The model has no slot for the cartridge.
+    NoSlot(u8),
+}
+
+/// Receiver of picture and sound, in ticks since power-on. The calls of
+/// one kind come in time order.
+pub trait Sink {
+    /// The panel drives one column, 0..=199, top to bottom, in grey levels
+    /// from 0, the lightest, to 4, the darkest (notes 2 and 3).
+    fn column(&mut self, tick: u64, column: usize, levels: &[u8; ROWS]);
+
+    /// The picture is complete (note 2).
+    fn picture(&mut self, tick: u64) {
+        let _ = tick;
+    }
+
+    /// The sound output changed, to 0..=[`crate::MAX_LEVEL`].
+    fn sound(&mut self, tick: u64, level: u16) {
+        let _ = (tick, level);
+    }
+}
+
+/// A Game.com or a Pocket Pro.
+#[derive(Clone, Debug)]
+pub struct Machine {
+    model: Model,
+    board: Board,
+    /// Ticks since power-on, at a step boundary.
+    now: u64,
+    /// The sound level the sink was last given.
+    level: u16,
+}
+
+impl Machine {
+    /// Assembles a console and switches it on.
+    ///
+    /// # Errors
+    /// Refuses a firmware image of the wrong length and a cartridge in a
+    /// slot that the model does not have.
+    pub fn new(model: Model, media: Media) -> Result<Self, LaunchError> {
+        let mut board = Board::new(model, media.internal_rom, media.system_rom)
+            .map_err(LaunchError::Firmware)?;
+        for (slot, cartridge) in (0..).zip(media.cartridges) {
+            if cartridge.is_some() && !board.set_cartridge(slot, cartridge) {
+                return Err(LaunchError::NoSlot(slot));
+            }
+        }
+        Ok(Self {
+            model,
+            board,
+            now: 0,
+            level: 0,
+        })
+    }
+
+    /// The model.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.model
+    }
+
+    /// The board, to look at.
+    #[must_use]
+    pub const fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// The time of the step boundary the machine is at.
+    #[must_use]
+    pub const fn now(&self) -> Time {
+        Time::gamecom(self.now)
+    }
+
+    /// What the player holds from now on.
+    pub fn set_inputs(&mut self, inputs: Inputs) {
+        self.board.memory.inputs = inputs;
+    }
+
+    /// The reset button. Memory keeps its content and time goes on.
+    pub fn reset(&mut self) {
+        self.board.reset();
+    }
+
+    /// Runs steps until the first boundary at or after `tick` (note 5).
+    ///
+    /// # Errors
+    /// Stops at an instruction that no source explains (note 6). Every
+    /// further run stops there too, until a reset.
+    pub fn run_until(
+        &mut self,
+        tick: u64,
+        sink: &mut (impl Sink + ?Sized),
+    ) -> Result<(), Unsupported> {
+        while self.now < tick {
+            let left = (tick - self.now).div_ceil(TICKS_PER_PERIOD);
+            self.step(u32::try_from(left).unwrap_or(u32::MAX), sink)?;
+        }
+        Ok(())
+    }
+
+    /// Runs one step of the board and gives what it put out.
+    fn step(&mut self, budget: u32, sink: &mut (impl Sink + ?Sized)) -> Result<(), Unsupported> {
+        let start = self.now;
+        let elapsed = self.board.step(budget)?;
+        self.now = start + TICKS_PER_PERIOD * u64::from(elapsed.periods);
+        let memory = &mut self.board.memory;
+
+        // A reset takes the output to zero without playing.
+        if memory.registers.sound.output() != self.level {
+            self.level = memory.registers.sound.output();
+            sink.sound(start, self.level);
+        }
+        let (from, periods) = if elapsed.main {
+            (start, elapsed.periods)
+        } else {
+            (self.now, 0)
+        };
+        let level = &mut self.level;
+        memory.registers.play(periods, |offset, new| {
+            *level = new;
+            sink.sound(from + TICKS_PER_PERIOD * u64::from(offset), new);
+        });
+
+        let lcd = memory.registers.lcd;
+        let end = lcd.lines() % (lcd.lines() + lcd.blank_lines());
+        for (offset, line) in lcd.begun(periods) {
+            let at = from + TICKS_PER_PERIOD * u64::from(offset);
+            if line == end {
+                sink.picture(at);
+            }
+            let column = line as usize;
+            if line < lcd.lines() && column < COLUMNS {
+                sink.column(at, column, &lcd.column(&memory.video, column));
+            }
+        }
+        Ok(())
+    }
+}
