@@ -38,7 +38,7 @@ impl Default for StreamOptions {
     }
 }
 
-/// Open CUE/BIN/audio, cooked ISO or standalone CD CHD v5, streaming raw members.
+/// Open CUE/BIN/audio, cooked ISO, GDI, CDI or standalone CHD v5, streaming raw members.
 /// The identity pass runs on a worker; progress and cancellation callbacks run
 /// there too. Joining blocks the host, never advances emulated time.
 ///
@@ -57,7 +57,7 @@ pub fn stream_disc(
     })
 }
 
-/// Family evidence and CUE members used to invalidate a library cache.
+/// Family evidence and track members used to invalidate a library cache.
 pub struct DiscFileProbe {
     pub evidence: super::super::DiscEvidence,
     pub members: Vec<PathBuf>,
@@ -100,6 +100,24 @@ pub fn probe_disc(
     use super::super::family;
 
     ensure_running(options)?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
+    {
+        return super::super::discjuggler::probe(path, options);
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
+    {
+        let (disc, members) = super::super::gdi::open(path, options)?;
+        return Ok(DiscFileProbe {
+            evidence: family::identify_disc(Some(&disc))?,
+            members,
+            fingerprint: Some(disc.fingerprint()),
+            disc: Some(disc),
+        });
+    }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
@@ -215,6 +233,18 @@ fn stream_import(
     use crate::disc::stream::{Storage, StreamSource};
     use std::sync::Arc;
     ensure_running(options)?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
+    {
+        return super::super::discjuggler::open(path, options);
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
+    {
+        return super::super::gdi::open(path, options).map(|(disc, _)| disc);
+    }
     maintain_identity_cache(streaming);
     if path
         .extension()

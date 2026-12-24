@@ -105,6 +105,8 @@ pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod cd_rewind;
 pub mod cdi;
 pub use cdi::CdiSession;
+pub mod channelf;
+pub use channelf::ChannelFSession;
 pub mod coleco;
 pub use coleco::ColecoSession;
 pub mod intv;
@@ -112,6 +114,8 @@ pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod psx;
+pub use psx::PsxSession;
 pub mod vb;
 pub use vb::VbSession;
 mod hosted_rewind;
@@ -313,7 +317,7 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
+pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};

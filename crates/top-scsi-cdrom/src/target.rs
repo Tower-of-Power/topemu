@@ -6,7 +6,9 @@ use top_scsi::{
     command::cdb_len,
 };
 
-use crate::{BUFFER_BYTES, CdDrive, EXECUTE, IDLE, PAGE_BYTES, PAGES, Profile, READ, State};
+use crate::{
+    Audio, BUFFER_BYTES, CdDrive, EXECUTE, IDLE, PAGE_BYTES, PAGES, PLAY, Profile, READ, State,
+};
 
 const COMMAND_COMPLETE: u8 = 0x00;
 const EXTENDED: u8 = 0x01;
@@ -59,6 +61,11 @@ impl State {
             eject: false,
             format: 0,
             pages,
+            audio: 0,
+            audio_loaded: false,
+            audio_timer: 0,
+            audio_sector: 0,
+            audio_end: 0,
         }
     }
 
@@ -119,6 +126,10 @@ impl CdDrive {
         state.blocks = 0;
         state.list = 0;
         state.list_done = false;
+        if state.job == PLAY {
+            // Aborted: the audio was the command.
+            state.end_audio(Audio::Stopped);
+        }
         state.job = IDLE;
         state.timer = 0;
     }

@@ -300,6 +300,21 @@ impl Pif {
         }
     }
 
+    /// RCP cycles of the work before a block read: the frame on the joybus.
+    /// Nothing else that the PIF does has a time (U-5166).
+    #[must_use]
+    pub fn read_cycles(&self) -> u32 {
+        const MICROSECOND: u32 = 62;
+        let works = !matches!(self.phase(), Phase::Off | Phase::Failed);
+        if works && self.ram[COMMAND_OFFSET] & run::CHALLENGE == 0 {
+            // 62.5 cycles, without a fraction.
+            let time = self.frame.microseconds(&self.ram);
+            time * MICROSECOND + time / 2
+        } else {
+            0
+        }
+    }
+
     /// Lets time pass. Returns whether the processor gets a non-maskable
     /// interrupt for a reset now.
     #[must_use]
