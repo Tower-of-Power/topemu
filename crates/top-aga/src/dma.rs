@@ -36,10 +36,11 @@
 //!    hardware measurements \[12] for disk reads, consensus \[9]\[10]
 //!    for pointer advance.)
 //! 4. All addresses are even and wrap in 2 MiB of Chip RAM (official
-//!    \[2]). For `AUDxLC` and `DSKPT` on CD32, a write updates the
-//!    location seen by the next access (single source \[9]: its
-//!    previous-clock write drop works only on pre-68020 profiles;
-//!    \[10] drops a late `DSKPT` write on its older chipsets).
+//!    \[2]). For `AUDxLC`, a write updates the location seen by the next
+//!    reload (consensus \[9]\[10]). For `DSKPT`, the CD32 model likewise
+//!    uses the new value (single source \[9]). vAmiga drops the late disk
+//!    pointer write when its pointer-drop option is enabled, including
+//!    in AGA mode (\[10]).
 //!
 //! # References
 //!
@@ -54,7 +55,8 @@
 //!   `audio.cpp:1560-1574, 2651-2705`; `disk.cpp:5205-5261`.
 //! - \[10] vAmiga at `6691bdd8687f3762bad7cab25feca662964dfb01`,
 //!   `Core/Components/Agnus/AgnusDma.cpp:85-112, 291-301`,
-//!   `AgnusRegs.cpp:668-726` and `AgnusEvents.cpp:732-780`.
+//!   `AgnusRegs.cpp:668-726, 826-838`, `AgnusEvents.cpp:732-780` and
+//!   `Core/Infrastructure/Defaults.cpp:55`.
 //! - \[12] Keith, [*From Flux to Filenames: 335ms Inside Paula*](https://www.techtravels.org/2026/08/from-flux-to-filenames-335ms-inside-paula/),
 //!   steps 11 and 12, logic analyzer capture of the Paula 8364R7.
 
@@ -69,7 +71,7 @@ const AUDIO_MASK: u8 = 0x0F;
 const DISK_MASK: u8 = 0x07;
 
 /// Audio and disk DMA state on Alice's side of the register bus.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Dma {
     /// The four `AUDxLC` reload addresses.
     pub audio_location: [u32; 4],
@@ -94,7 +96,23 @@ pod_struct!(Dma {
     6 => disk_slots: u8 => 0..8,
 });
 
+impl Default for Dma {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Dma {
+    /// Reset clears the pointers, reload addresses and request masks.
+    pub const RESET: Self = Self {
+        audio_location: [0; 4],
+        audio_pointer: [0; 4],
+        disk_pointer: 0,
+        audio_words: 0,
+        audio_restarts: 0,
+        disk_slots: 0,
+    };
+
     /// Latches Paula's decoded request masks at the start of the line.
     /// A restart bit belongs to a word request on the same channel.
     pub const fn latch_line(&mut self, audio_words: u8, audio_restarts: u8, disk_slots: u8) {
