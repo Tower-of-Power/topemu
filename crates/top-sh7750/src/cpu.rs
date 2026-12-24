@@ -142,9 +142,9 @@ pod_struct!(Cpu {
     4 => expevt: u32,
     5 => intevt: u32,
     6 => asleep: u32,
-    7 => finished: u32,
+    7 => finished: u32 => 0..4,
     8 => results: [u32; MAX_PENDING],
-    9 => clocks: u32,
+    9 => clocks: u32 => 0..0x1_0000,
 });
 
 /// How an instruction ended before it completed.

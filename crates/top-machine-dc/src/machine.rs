@@ -12,17 +12,37 @@ use top_dc::{ConsoleProfile, map};
 use top_maple::{Controller, ControllerCondition};
 use top_sh7750::cpg::Reset;
 use top_sh7750::{Event, Op, Sh7750};
+use top_state::file::PowerOn;
+use top_state::{MemBlock, MemClass, MemId};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
 use crate::console::{Console, Memory, drive};
 use crate::schedule::CORE;
+use crate::state::Parameters;
 
 /// Levels of the mode pins MD7 to MD0 (U-5287): bus master, area 0 as a
 /// 64-bit multiplexed bus, little endian, clock mode 5.
 const MODE_PINS: u32 = 0b1010_0101;
 /// The version register of the SH7750 (\[2] appendix J, U-5203).
 const VERSION: u32 = 0x0402_0500;
+
+/// Where the memories are in the machine (ADR-0060 §3).
+const MAIN: [u8; 4] = [0, 0, 0, 0];
+const TEXTURE: [u8; 4] = [2, 0, 0, 0];
+const SOUND: [u8; 4] = [3, 0, 0, 0];
+const FLASH: [u8; 4] = [6, 0, 0, 0];
+
+/// A memory that holds what its chips have after power on.
+fn ram(path: [u8; 4], length: u32, power: PowerOn) -> MemBlock {
+    let mut block = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, length as usize);
+    let _ = block.update(0, length as usize, |bytes| {
+        for (offset, byte) in (0..).zip(bytes) {
+            *byte = power.page_byte(path, 1, 1, offset);
+        }
+    });
+    block
+}
 
 /// What a console starts with.
 pub struct Setup {
@@ -34,6 +54,8 @@ pub struct Setup {
     pub flash: Option<Box<[u8]>>,
     /// The date in the console's clock.
     pub date: CivilTime,
+    /// What the memories hold before anything is written.
+    pub power: PowerOn,
 }
 
 /// Why a machine was not built.
@@ -79,14 +101,15 @@ impl core::error::Error for Halt {}
 
 /// The assembled console.
 pub struct Machine {
-    chip: Sh7750,
-    console: Console,
+    pub(crate) params: Parameters,
+    pub(crate) chip: Sh7750,
+    pub(crate) console: Console,
     /// When the next part of the processor starts.
-    next: u64,
+    pub(crate) next: u64,
     /// When the present step started.
-    step: u64,
-    /// The tick of the next event.
-    due: u64,
+    pub(crate) step: u64,
+    /// The tick of the next event. It follows from the rest.
+    pub(crate) due: u64,
 }
 
 impl Machine {
@@ -101,6 +124,7 @@ impl Machine {
             boot,
             flash,
             date,
+            power,
         } = setup;
         if boot.len() != map::BOOT_ROM_LEN as usize {
             return Err(BuildError::BootSize(boot.len()));
@@ -115,15 +139,22 @@ impl Machine {
         if flash.len() != map::FLASH_LEN as usize {
             return Err(BuildError::FlashSize(flash.len()));
         }
-        let zeros = |length: u32| vec![0; length as usize].into_boxed_slice();
+        let id = MemId {
+            path: FLASH,
+            key: 1,
+        };
+        let mut array = MemBlock::new(id, MemClass::Durable, flash.len());
+        let _ = array.write(0, &flash);
+        let params = Parameters::new(profile, &boot, power);
         let memory = Memory {
             boot,
-            flash,
-            main: zeros(map::MAIN_RAM_LEN),
-            texture: zeros(map::TEXTURE_RAM_LEN),
-            sound: zeros(map::SOUND_RAM_LEN),
+            flash: array,
+            main: ram(MAIN, map::MAIN_RAM_LEN, power),
+            texture: ram(TEXTURE, map::TEXTURE_RAM_LEN, power),
+            sound: ram(SOUND, map::SOUND_RAM_LEN, power),
         };
         let mut machine = Self {
+            params,
             chip: Sh7750::power_on(MODE_PINS, VERSION),
             console: Console::new(profile, memory),
             next: 0,
@@ -147,23 +178,23 @@ impl Machine {
 
     #[must_use]
     pub fn main_memory(&self) -> &[u8] {
-        &self.console.memory.main
+        self.console.memory.main.bytes()
     }
 
     #[must_use]
     pub fn texture_memory(&self) -> &[u8] {
-        &self.console.memory.texture
+        self.console.memory.texture.bytes()
     }
 
     #[must_use]
     pub fn sound_memory(&self) -> &[u8] {
-        &self.console.memory.sound
+        self.console.memory.sound.bytes()
     }
 
     /// The flash ROM, which the host keeps for the next session.
     #[must_use]
     pub fn flash(&self) -> &[u8] {
-        &self.console.memory.flash
+        self.console.memory.flash.bytes()
     }
 
     /// When the processor goes on.

@@ -321,10 +321,12 @@ impl Core {
                 | Family::Fds
                 | Family::GameBoyAdvance
                 | Family::Atari7800
+                | Family::Coleco
                 | Family::PcEngine
                 | Family::SuperGrafx
                 | Family::Jaguar
-                | Family::Odyssey2 => {
+                | Family::Odyssey2
+                | Family::Channelf => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

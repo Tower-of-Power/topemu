@@ -470,6 +470,7 @@ impl<'a> Saves<'a> {
                 self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
+            Some(Family::Coleco) => self.states.contains(&("coleco".to_owned(), key.to_owned())),
             Some(Family::Gamecom) => self
                 .states
                 .contains(&("gamecom".to_owned(), key.to_owned())),

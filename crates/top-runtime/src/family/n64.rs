@@ -3,7 +3,7 @@
 //! and the reset button (ADR-0059).
 
 use top_host_api::{DevicePath, SaveDecl};
-use top_session::n64::{CONSOLE, CONTROLLER, N64_CONTROLLER, N64_NOTHING, RUMBLE_PAK, SAVES};
+use top_session::n64::{CONSOLE, CONTROLLER, N64_CONTROLLER, N64_NOTHING, SAVES};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
@@ -78,8 +78,9 @@ mod tests {
                 assert_eq!(check_ports(PORTS, session.ports()), Ok(()));
             }
         }
-        // The Rumble Pak has a motor and nothing to map.
-        assert!(RUMBLE_PAK.controls.is_empty());
+        // The Rumble Pak has a motor and nothing to map, so its socket is not
+        // in the list.
+        assert!(top_session::n64::RUMBLE_PAK.controls.is_empty());
     }
 
     #[test]

@@ -74,7 +74,7 @@
 // Register words and bit fields: every cast keeps the bits it needs.
 #![allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
 
-use top_state::pod_struct;
+use top_state::{MemBlock, pod_struct};
 
 use crate::mixer::DSP_INPUTS;
 
@@ -171,10 +171,10 @@ pod_struct!(Dsp {
     7 => outputs: [i16; 16],
     8 => external: [i16; 2],
     9 => counter: u32,
-    10 => sum: i32,
-    11 => y: i32,
-    12 => fraction: i32,
-    13 => address: i32,
+    10 => sum: i32 => (-(1 << 25))..(1 << 25),
+    11 => y: i32 => (-(1 << 23))..(1 << 23),
+    12 => fraction: i32 => (-0x1000)..0x1000,
+    13 => address: i32 => 0..0x1000,
     14 => arriving: [i32; 4],
 });
 
@@ -199,6 +199,17 @@ fn split_write(old: i32, second: bool, low_bits: u32, value: u16) -> i32 {
 }
 
 impl Dsp {
+    /// Whether the stored values have the 24 bits that the program gives
+    /// them. A saved state is checked with it.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.work
+            .iter()
+            .chain(&self.memory_values)
+            .chain(&self.arriving)
+            .all(|&value| value == signed(value, 24))
+    }
+
     /// Everything clear.
     pub const RESET: Self = Self {
         coefficients: [0; STEPS],
@@ -266,12 +277,12 @@ impl Dsp {
     /// Runs the program for one output sample. `inputs` come from the slots,
     /// `external` from the disc drive, and `ring` is the ring buffer register
     /// (`2804`).
-    pub fn sample(
+    pub fn sample<M: SoundMemory + ?Sized>(
         &mut self,
         inputs: &[i32; DSP_INPUTS],
         external: [i16; 2],
         ring: u16,
-        memory: &mut [u8],
+        memory: &mut M,
     ) {
         self.inputs = inputs.map(|input| signed(input, 20));
         self.external = external;
@@ -302,7 +313,7 @@ impl Dsp {
         (usize::from(number) + self.counter as usize) % STEPS
     }
 
-    fn step(&mut self, step: usize, ring: u16, memory: &mut [u8]) {
+    fn step<M: SoundMemory + ?Sized>(&mut self, step: usize, ring: u16, memory: &mut M) {
         let word = self.program[step];
         let bit = |at: usize, bit: u32| field(word[at], bit, 1) != 0;
 
@@ -360,13 +371,13 @@ impl Dsp {
     }
 
     /// The memory request of a step.
-    fn reach_memory(
+    fn reach_memory<M: SoundMemory + ?Sized>(
         &mut self,
         step: usize,
         word: [u16; 4],
         result: i32,
         ring: u16,
-        memory: &mut [u8],
+        memory: &mut M,
     ) {
         let [_, _, control, access] = word;
         let mut at = i32::from(self.offsets[usize::from(field(access, 9, 6))]);
@@ -382,13 +393,13 @@ impl Dsp {
             (at as u32).wrapping_add(self.counter) & (ring_length(ring) - 1)
         };
         let start = u32::from(ring & 0xFFF) << 11;
-        let first = (start + words * 2) as usize % memory.len().max(2);
+        let first = (start + words * 2) as usize % memory.bytes().len().max(2);
         let linear = access & 0x8000 != 0;
-        let Some([a, b]) = memory.get_mut(first..first + 2) else {
+        let Some(&[a, b]) = memory.bytes().get(first..first + 2) else {
             return;
         };
         if control & 0x2000 != 0 {
-            let value = u16::from_le_bytes([*a, *b]);
+            let value = u16::from_le_bytes([a, b]);
             self.arriving[(step + 2) % 4] = if linear {
                 i32::from(value as i16) << 8
             } else {
@@ -401,8 +412,38 @@ impl Dsp {
             } else {
                 pack(result)
             };
-            [*a, *b] = value.to_le_bytes();
+            memory.store(first, &value.to_le_bytes());
         }
+    }
+}
+
+/// The memory that the chip writes to: plain bytes, or a block that keeps
+/// track of its changes for saved states.
+pub trait SoundMemory {
+    fn bytes(&self) -> &[u8];
+    /// Stores `data` from byte `at` on. Data that does not fit is lost.
+    fn store(&mut self, at: usize, data: &[u8]);
+}
+
+impl SoundMemory for [u8] {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn store(&mut self, at: usize, data: &[u8]) {
+        if let Some(place) = self.get_mut(at..at + data.len()) {
+            place.copy_from_slice(data);
+        }
+    }
+}
+
+impl SoundMemory for MemBlock {
+    fn bytes(&self) -> &[u8] {
+        self.bytes()
+    }
+
+    fn store(&mut self, at: usize, data: &[u8]) {
+        let _ = self.write(at, data);
     }
 }
 

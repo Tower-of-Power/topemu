@@ -256,6 +256,7 @@ pub(crate) struct DesktopOptions {
     a7800: VideoOptions,
     a5200: VideoOptions,
     a8: VideoOptions,
+    coleco: VideoOptions,
     jaguar: VideoOptions,
     jaguar_cd: VideoOptions,
     gb: VideoOptions,
@@ -349,6 +350,7 @@ impl Default for DesktopOptions {
         let a7800 = a7800_options(&shader);
         let a5200 = a5200_options(&shader);
         let a8 = a8_options(&shader);
+        let coleco = coleco_options(&shader, video_category.clone());
         let jaguar = jaguar_options(false, &shader, video_category.clone());
         let jaguar_cd = jaguar_options(true, &shader, video_category.clone());
         let gb = gb_options(&shader);
@@ -428,6 +430,7 @@ impl Default for DesktopOptions {
             a7800,
             a5200,
             a8,
+            coleco,
             jaguar,
             jaguar_cd,
             gb,
@@ -502,6 +505,15 @@ fn a8_options(shader: &OptionDef) -> VideoOptions {
     VideoOptions {
         rows,
         categories,
+        shader_context: None,
+    }
+}
+
+/// The `ColecoVision` has the shader row alone.
+fn coleco_options(shader: &OptionDef, video: OptionCategory) -> VideoOptions {
+    VideoOptions {
+        rows: vec![shader.clone()],
+        categories: vec![video],
         shader_context: None,
     }
 }
@@ -867,6 +879,13 @@ impl DesktopOptions {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            System::Coleco => (
+                &self.coleco,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -1027,6 +1046,9 @@ impl OptionSet for MdDesktopOptions {
     fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
         self.md.dependent_edits(key, from, to)
     }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        self.md.redraws_held_picture(key)
+    }
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
         self.md.label_context(key, value)
     }
@@ -1149,6 +1171,16 @@ mod tests {
         game_list::System,
         settings::{ApplySetting, SettingsChange},
     };
+
+    /// A page that wraps the options of a session answers as the session does.
+    #[test]
+    fn the_mega_drive_pages_pass_on_what_redraws_the_held_picture() {
+        let desktop = DesktopOptions::default();
+        for page in [&desktop.md, &desktop.mars, &desktop.x32cd] {
+            assert!(page.redraws_held_picture(top_session::S32X_VIDEO_VIEW_KEY));
+            assert!(!page.redraws_held_picture(SHADER_KEY));
+        }
+    }
 
     /// Every schema of our own families, as the settings pages and the
     /// sessions publish it. The options of a hosted libretro core are not

@@ -676,6 +676,10 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
         }
+        if resolution.payload.family == top_content::Family::Coleco {
+            let config = config.unwrap_or(&defaults);
+            return self.open_session(crate::launch::coleco::headless(config, &rom)?);
+        }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
         {
@@ -1054,7 +1058,13 @@ impl<B: GfxBackend> Runner<'_, B> {
         key: &str,
         rom: &[u8],
     ) -> io::Result<()> {
-        let session = crate::launch::a5200::headless(config, key, rom)?;
+        self.open_session(crate::launch::a5200::headless(config, key, rom)?)
+    }
+
+    fn open_session<S: top_runtime::RuntimeSession + Send + 'static>(
+        &mut self,
+        session: S,
+    ) -> io::Result<()> {
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,
