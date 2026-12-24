@@ -1041,6 +1041,7 @@ fn post_watchdog_expiry_is_a_single_vertical_edge() {
                 .watchdog_reset
         );
         assert_eq!(clio.peek_word(0x0028) & 0x0C, if forced { 4 } else { 0 });
+        assert!(clio.watchdog_due());
         let expiry = clio.advance_dots(1);
         assert!(expiry.field_end && expiry.watchdog_reset);
         assert_eq!(clio.peek_word(0x0028) & 0x0C, 4);

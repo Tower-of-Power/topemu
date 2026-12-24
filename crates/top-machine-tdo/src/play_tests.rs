@@ -577,6 +577,20 @@ fn the_dspp_tick_of_a_reset_follows_the_reset() {
 }
 
 #[test]
+fn the_dspp_tick_of_a_watchdog_reset_follows_the_reset() {
+    same_as_apart(|m, edge| {
+        // Three dots before the end of the field, which is at `edge`.
+        let clio = &mut m.bus.clio;
+        let _ = clio.write_word(0x002C, 0x0B);
+        let _ = clio.write_word(0x0084, 0x88);
+        clio.set_vcnt(clio.field_lines() - 1);
+        clio.set_hcnt(clio.line_dots() - 3);
+        clio.discard_current_dot();
+        m.bus.board.dot_epoch = edge - 3 * m.bus.dot_period;
+    });
+}
+
+#[test]
 fn the_dspp_tick_at_the_end_of_a_run_belongs_to_the_next_run() {
     for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
         let (mut sys, first) = busy_dspp(execution, 0);

@@ -1663,6 +1663,7 @@ impl TdoMachine {
     /// Tick up to which the DSPP may run before the devices are served at
     /// `end`. Nothing served there ahead of the DSPP can touch it, so its own
     /// tick at `end` joins the run, except beside an AUDWS edge or a reset. A
+    /// watchdog reset comes at a field end, so its whole field counts. A
     /// listener is told of the signals of an edge in their order.
     pub(super) fn dspp_window_end<X: Exec, D: super::debug::Tap>(
         &self,
@@ -1674,7 +1675,8 @@ impl TdoMachine {
             || D::ENABLED
             || end >= horizon
             || end == self.bus.audio.next_dac_tick
-            || board.pending_soft_reset && board.soft_reset_at <= end;
+            || board.pending_soft_reset && board.soft_reset_at <= end
+            || self.bus.clio.watchdog_due();
         if apart { end } else { end + 1 }
     }
 
