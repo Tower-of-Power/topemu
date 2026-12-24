@@ -2,17 +2,17 @@
 //! CD controller \[1, section 9.1]: ports `04C0h`-`04CDh`, the command and its
 //! parameters, the queue of answer packets, the reads with their two kinds of
 //! transfer, interrupt 9, the table of contents, and the play of audio with
-//! its position (quirks 23-26, 40-43 and 67-70).
-//!
-//! Seeks are refused, like an unknown command.
+//! its position (quirks 23-26, 40-43 and 67-72).
 
 use top_disc::{CdMedia, Frame, MediaFault, SectorKind, mode2, subchannel::bcd_frames};
 use top_state::{Pod, StateError, pod_enum};
 
 use crate::clock::{CD_SECTOR, MICROSECOND};
 
+mod drive;
 mod play;
 
+use drive::{ENTRY_SPIN_UP_TIME, LONGEST_ACCESS, PLAY_SPIN_UP_TIME, SPIN_UP_TIME};
 use play::Play;
 
 /// Status bit: the controller takes a command.
@@ -47,6 +47,7 @@ const WITH_ANSWER: u8 = 0x20;
 /// The other bits of a command.
 const CODE: u8 = 0x9f;
 
+const SEEK: u8 = 0x00;
 const READ_MODE_2: u8 = 0x01;
 const READ_MODE_1: u8 = 0x02;
 const READ_RAW: u8 = 0x03;
@@ -61,10 +62,11 @@ const PAUSE: u8 = 0x85;
 const PLAY_QUERY: u8 = 0x86;
 const RESUME: u8 = 0x87;
 
-/// First byte of a packet: accepted, refused, and the end of a read, a play, a
-/// stop and a pause.
+/// First byte of a packet: accepted, refused, and the end of a seek, a read, a
+/// play, a stop and a pause.
 const ACCEPTED: u8 = 0x00;
 const REFUSED: u8 = 0x01;
+const SEEK_FINISHED: u8 = 0x04;
 const READ_FINISHED: u8 = 0x06;
 const PLAY_FINISHED: u8 = 0x07;
 const STOPPED: u8 = 0x11;
@@ -102,25 +104,12 @@ const QUEUE: u16 = 1024;
 const ANSWER_TIME: u64 = 2000 * MICROSECOND;
 const SHORT_ANSWER_TIME: u64 = 1500 * MICROSECOND;
 
-/// Time from the answer of a read to its first sector. A stand-in for the
-/// drive model of U-4708: this is the shortest time of the reference emulator.
-const FIRST_SECTOR_TIME: u64 = 96_000 * MICROSECOND;
-/// The same after a stop, when the disc has to turn first, and the times from
-/// the answer of a play to its sound. They too belong to U-4708.
-const SPIN_UP_TIME: u64 = 1_900_000 * MICROSECOND;
-const PLAY_SEEK_TIME: u64 = FIRST_SECTOR_TIME - CD_SECTOR;
-const PLAY_SPIN_UP_TIME: u64 = 2_200_000 * MICROSECOND - CD_SECTOR;
-/// After a stop, the time to the first entry of the table of contents, and from
-/// one entry to the next.
-const ENTRY_SPIN_UP_TIME: u64 = 2_890_000 * MICROSECOND;
+/// After a stop, the time from one entry of the table of contents to the next.
 const ENTRY_TIME: u64 = 40_000 * MICROSECOND;
 /// Time that a stop takes, also of a disc that does not turn, and a pause.
 const STOP_TIME: u64 = 850_000 * MICROSECOND;
 const STOP_AGAIN_TIME: u64 = 150_000 * MICROSECOND;
 const PAUSE_TIME: u64 = 77_000 * MICROSECOND;
-/// One turn of the disc near its centre, where a disc of the console starts.
-/// The other stand-in of U-4708.
-const TURN: u64 = 129_000 * MICROSECOND;
 
 /// Whole sectors in the 8 KiB buffer of the drive (quirk 41).
 const BUFFERED: u32 = 3;
@@ -147,7 +136,7 @@ const MODE_1_BYTES: u16 = 2048;
 const HEAD_ENTRIES: u8 = 3;
 const TRACKS: u8 = 99;
 
-/// What the drive does next in a read, or in a table of contents.
+/// What the drive does next in a read, a table of contents or a seek.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Event {
@@ -161,8 +150,10 @@ enum Event {
     Fail = 4,
     /// Give an entry of the table of contents.
     Entry = 5,
+    /// The pickup of a seek arrives.
+    Arrive = 6,
 }
-pod_enum!(Event: u8 { Sector = 1, Lose = 2, Finish = 3, Fail = 4, Entry = 5 });
+pod_enum!(Event: u8 { Sector = 1, Lose = 2, Finish = 3, Fail = 4, Entry = 5, Arrive = 6 });
 
 /// What ends with a packet of its own, some time after its answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +246,7 @@ pub struct Cd {
     /// After a read, when the drive goes from reading to waiting.
     #[id(18)]
     holds_at: Option<u64>,
-    /// The last command that reads sectors or the table of contents.
+    /// The last command that reads sectors or the table of contents, or seeks.
     #[id(19)]
     drive_command: u8,
     #[id(20)]
@@ -268,7 +259,8 @@ pub struct Cd {
     frame: u32,
     #[id(23)]
     last_frame: u32,
-    /// Frame that the pickup reads next into the buffer, and when it has it.
+    /// Frame that the pickup reads next into the buffer, and when it has it. The
+    /// two also tell how the disc lies under the pickup from then on.
     #[id(24)]
     pickup: u32,
     #[id(25)]
@@ -299,6 +291,9 @@ pub struct Cd {
     ends_at: Option<u64>,
     #[id(35)]
     play: Play,
+    /// Frame where the next move of the pickup starts.
+    #[id(36)]
+    place: u32,
 }
 
 impl Default for Cd {
@@ -347,6 +342,7 @@ impl Cd {
             ending: Ending::Stop,
             ends_at: None,
             play: Play::new(),
+            place: FIRST_FRAME,
         }
     }
 
@@ -358,7 +354,8 @@ impl Cd {
         self.holds_at = None;
         self.stop_transfer();
         self.play.stop();
-        if !matches!(self.event, Event::Fail | Event::Entry) {
+        self.place = FIRST_FRAME;
+        if !matches!(self.event, Event::Fail | Event::Entry | Event::Arrive) {
             self.event_at = None;
         }
     }
@@ -373,7 +370,9 @@ impl Cd {
             self.now = time;
             match step {
                 Step::Play => {
-                    if self.play.run_event(disc)? {
+                    let ended = self.play.run_event(disc)?;
+                    self.place = self.play.position().unwrap_or(self.place);
+                    if ended {
                         self.state = HOLDS;
                         self.push(PLAY_FINISHED, HOLDS);
                         self.request();
@@ -574,6 +573,11 @@ impl Cd {
             state: self.state,
             holds_at: self.holds_at,
             play: self.play,
+            frame: self.frame,
+            last_frame: self.last_frame,
+            pickup: self.pickup,
+            pickup_at: self.pickup_at,
+            place: self.place,
             ..Self::new()
         };
     }
@@ -582,7 +586,7 @@ impl Cd {
     /// The table of contents needs none. A command that still waited for its
     /// answer is dropped, and every command but the one for the state stops
     /// a read. A stop, a pause and the start of a play end before the drive
-    /// takes another command.
+    /// takes another command, and a seek ends before the answer for the state.
     fn take_command(&mut self) {
         let code = self.command & CODE;
         let complete = usize::from(self.parameter_count) == PARAMETERS;
@@ -600,8 +604,13 @@ impl Cd {
             DRIVE_STATE | AUDIO_SETTING | PAUSE | RESUME => SHORT_ANSWER_TIME,
             _ => ANSWER_TIME,
         };
-        let busy = self.ends_at.max(self.play.begins_at());
-        self.answer_at = Some(self.after(time)).max(busy);
+        self.answer_at = Some(self.after(time)).max(self.busy_until());
+    }
+
+    /// When the drive takes the next command.
+    fn busy_until(&self) -> Option<u64> {
+        let arrives = self.event_at.filter(|_| self.event == Event::Arrive);
+        self.ends_at.max(self.play.begins_at()).max(arrives)
     }
 
     fn execute(&mut self, disc: Option<&CdMedia>) {
@@ -630,6 +639,7 @@ impl Cd {
 
     fn run_command(&mut self, code: u8, disc: Option<&CdMedia>) {
         match code {
+            SEEK => return self.start_seek(disc),
             READ_MODE_2 | READ_MODE_1 | READ_RAW => return self.start_read(disc),
             TABLE_OF_CONTENTS => return self.start_entries(disc),
             PLAY => return self.start_play(disc),
@@ -724,12 +734,8 @@ impl Cd {
         if let Some((disc, (first, end))) = disc.zip(range) {
             let first = first.max(FIRST_FRAME);
             let end = end.min(disc.lead_out());
-            let seek = if self.state == STANDS {
-                PLAY_SPIN_UP_TIME
-            } else {
-                PLAY_SEEK_TIME
-            };
             self.play.stop();
+            let spin_up = self.spin_up(PLAY_SPIN_UP_TIME);
             self.state = IDLE;
             let track = disc.track(first).checked_sub(1);
             let data = track.is_some_and(|index| disc.tracks()[index].data);
@@ -737,7 +743,16 @@ impl Cd {
                 self.state = HOLDS;
             } else if first < end {
                 let repeat = self.active_parameters[6] == 1;
-                self.play.start(first, end, repeat, self.after(seek));
+                let from = self.place;
+                let read = self.first_sector(from, first, self.now, spin_up);
+                self.move_pickup(first, read);
+                // The way back takes the same time in each round.
+                let finish = read.saturating_add(u64::from(end - first - 1) * CD_SECTOR);
+                let again = self.first_sector(end, first, finish, 0);
+                let back = (again - finish).saturating_sub(CD_SECTOR);
+                // At the end of the clock the time of the sector is cut short.
+                let sounds = (read - CD_SECTOR).max(self.now);
+                self.play.start(first, end, repeat, sounds, back);
             }
         }
         if self.active & WITH_ANSWER == 0 {
@@ -865,6 +880,54 @@ impl Cd {
         bcd_frames([m, s, f]).zip(bcd_frames([last_m, last_s, last_f]))
     }
 
+    /// Command `00h` (quirk 72). A position off the disc leaves the pickup
+    /// where it is.
+    fn start_seek(&mut self, disc: Option<&CdMedia>) {
+        let state = self.state_with(disc);
+        self.clear_queue();
+        self.play.stop();
+        self.drive_command = self.active;
+        self.holds_at = None;
+        // The answer for a missing or changed disc comes without the interrupt.
+        if self.active & WITH_ANSWER != 0 && !self.report_disc(disc) {
+            self.push(ACCEPTED, state);
+            self.request();
+        }
+        let end = disc.map_or(0, CdMedia::lead_out);
+        let target = self.range().map(|(first, _)| first);
+        let target = target.filter(|first| (FIRST_FRAME..end).contains(first));
+        let target = target.unwrap_or(self.place);
+        let time = drive::seek(self.place, target).max(self.spin_up(SPIN_UP_TIME));
+        // The pickup moves from the last byte of the command on.
+        let time = self.after(time - ANSWER_TIME);
+        self.move_pickup(target, drive::pass(self.disc_phase(), target, time));
+        self.state = HOLDS;
+        self.schedule(Event::Arrive, time);
+    }
+
+    /// `time` if the disc has to turn first.
+    fn spin_up(&self, time: u64) -> u64 {
+        if self.state == STANDS { time } else { 0 }
+    }
+
+    /// A frame, and a time when the pickup had read it or would have.
+    const fn disc_phase(&self) -> (u32, u64) {
+        (self.pickup, self.pickup_at)
+    }
+
+    fn first_sector(&self, from: u32, frame: u32, now: u64, spin_up: u64) -> u64 {
+        drive::first_sector(self.disc_phase(), from, frame, now, spin_up)
+    }
+
+    /// Put the pickup on a frame that it has read at the time `at`.
+    const fn move_pickup(&mut self, frame: u32, at: u64) {
+        self.place = frame;
+        self.frame = frame;
+        self.last_frame = frame;
+        self.pickup = frame;
+        self.pickup_at = at;
+    }
+
     /// Commands `01h`, `02h` and `03h` (quirk 40).
     fn start_read(&mut self, disc: Option<&CdMedia>) {
         let state = self.state_with(disc);
@@ -885,11 +948,7 @@ impl Cd {
         if self.enables & REQUEST_ENABLE != 0 {
             self.raise(true);
         }
-        let seek = if self.state == STANDS {
-            SPIN_UP_TIME
-        } else {
-            FIRST_SECTOR_TIME
-        };
+        let spin_up = self.spin_up(SPIN_UP_TIME);
         self.state = READS;
         if first < FIRST_FRAME {
             return;
@@ -898,10 +957,9 @@ impl Cd {
             self.schedule(Event::Fail, self.after(LEAD_OUT_TIME));
             return;
         }
-        self.frame = first;
+        let time = self.first_sector(self.place, first, self.now, spin_up);
+        self.move_pickup(first, time);
         self.last_frame = last;
-        self.pickup = first;
-        self.pickup_at = self.after(seek);
         self.schedule(Event::Sector, self.pickup_at);
     }
 
@@ -932,6 +990,15 @@ impl Cd {
                     self.raise(self.drive_command & WITH_INTERRUPT != 0);
                 }
             }
+            Event::Arrive => {
+                self.event_at = None;
+                if self.drive_command & WITH_ANSWER != 0 {
+                    self.push(SEEK_FINISHED, HOLDS);
+                    if self.drive_command & WITH_INTERRUPT != 0 {
+                        self.raise(true);
+                    }
+                }
+            }
             Event::Entry => {
                 self.event_at = None;
                 if self.push_entry(disc) {
@@ -954,7 +1021,7 @@ impl Cd {
         };
         if !readable {
             // The drive tries again for two turns.
-            self.schedule(Event::Fail, self.after(2 * TURN));
+            self.schedule(Event::Fail, self.after(2 * drive::turn(self.frame)));
             return Ok(());
         }
         self.sector
@@ -965,6 +1032,7 @@ impl Cd {
             _ => (0, SECTOR as u16),
         };
         self.transfer = Transfer::Ready;
+        self.place = self.frame + 1;
         self.push(SECTOR_READY, READS);
         let both = WITH_ANSWER | WITH_INTERRUPT;
         self.raise(self.drive_command & both == both);
@@ -979,7 +1047,7 @@ impl Cd {
     fn finish_read(&mut self) {
         self.event_at = None;
         self.finished = true;
-        self.holds_at = Some(self.after(TURN));
+        self.holds_at = Some(self.after(drive::turn(self.last_frame)));
         self.push(READ_FINISHED, READS);
         if self.drive_command & WITH_ANSWER == 0 {
             self.request = false;
@@ -1087,16 +1155,17 @@ impl Cd {
     pub fn validate(&self, now: u64) -> Result<(), StateError> {
         let within =
             |at: Option<u64>, limit| at.is_none_or(|time| time > now && time - now <= limit);
-        // A command can wait for the end of a stop or a pause, or for the start
-        // of a play. It keeps its time if another disc ends that play.
-        let busy = self.ends_at.max(self.play.begins_at());
-        let waits = self.answer_at == busy
-            || self.changed && within(self.answer_at, PLAY_SPIN_UP_TIME)
+        // A command can wait for the end of a stop, a pause or a seek, or for the
+        // start of a play. It keeps its time if another disc ends that play.
+        let waits = self.answer_at == self.busy_until()
+            || self.changed && within(self.answer_at, LONGEST_ACCESS)
             || within(self.answer_at, ANSWER_TIME);
         let times = waits
             && within(self.event_at, LEAD_OUT_TIME.max(ENTRY_SPIN_UP_TIME))
             && within(self.ends_at, STOP_TIME)
-            && self.holds_at.is_none_or(|time| time <= self.after(TURN));
+            && self
+                .holds_at
+                .is_none_or(|time| time <= self.after(drive::turn(FRAMES)));
         let queue =
             self.head < QUEUE && self.waiting <= QUEUE && (self.head + self.waiting) % PACKET == 0;
         let waits_for_command = !self.pending || usize::from(self.parameter_count) < PARAMETERS;
@@ -1111,7 +1180,10 @@ impl Cd {
         };
         let event = self.event_at.is_none()
             || match self.event {
-                Event::Sector | Event::Fail | Event::Entry => self.transfer == Transfer::None,
+                Event::Sector => {
+                    self.transfer == Transfer::None && !self.play.plays() && !self.play.paused()
+                }
+                Event::Fail | Event::Entry | Event::Arrive => self.transfer == Transfer::None,
                 Event::Lose => self.transfer == Transfer::Ready,
                 Event::Finish => self.transfer != Transfer::None,
             };
@@ -1136,6 +1208,7 @@ impl Cd {
             && event
             && read
             && matches!(self.state, IDLE | HOLDS | READS | STANDS)
+            && self.place <= FRAMES
             && self.entry <= HEAD_ENTRIES + TRACKS
             && usize::from(self.parameter_count) <= PARAMETERS
             && self.enables & !ENABLES == 0
