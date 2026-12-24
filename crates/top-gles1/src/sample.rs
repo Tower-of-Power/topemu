@@ -191,8 +191,8 @@ impl<'a> Sampler<'a> {
         let size = [image.width, image.height];
         // Sides are powers of two (§3.7.1).
         let place = |axis: usize| {
-            let side = size[axis].max(1).ilog2() + FILTER_BITS;
-            scaled(coord[axis], i32::try_from(side).unwrap_or(0) - COORD_POWER)
+            let bits = size[axis].max(1).ilog2() + FILTER_BITS;
+            scaled(coord[axis], i32::try_from(bits).unwrap_or(0) - COORD_POWER)
         };
         let texel = |column: i64, row: i64| {
             let x = wrap(column, size[0], self.repeat[0]);
@@ -200,9 +200,9 @@ impl<'a> Sampler<'a> {
             image.texels[y * image.width + x].map(i64::from)
         };
         let value = if linear {
-            let [x, y] = [0, 1].map(|axis| place(axis) - WHOLE / 2);
-            let [column, row] = [x, y].map(|place| place >> FILTER_BITS);
-            let [across, up] = [x, y].map(|place| place & (WHOLE - 1));
+            let places = [0, 1].map(|axis| place(axis) - WHOLE / 2);
+            let [column, row] = places.map(|place| place >> FILTER_BITS);
+            let [across, up] = places.map(|place| place & (WHOLE - 1));
             let (a, b) = (texel(column, row), texel(column + 1, row));
             let (c, d) = (texel(column, row + 1), texel(column + 1, row + 1));
             core::array::from_fn(|i| lerp(lerp(a[i], b[i], across), lerp(c[i], d[i], across), up))

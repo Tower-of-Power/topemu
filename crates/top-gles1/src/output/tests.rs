@@ -38,7 +38,7 @@ fn write(context: &Context, target: &mut Framebuffer, at: [i32; 2], depth: F, co
 fn written(context: &Context, stored: Pixel, depth: F, color: [F; 4]) -> Pixel {
     let mut target = Framebuffer::new(1, 1);
     *target.pixel_mut(0, 0).unwrap() = stored;
-    write(&context, &mut target, [0, 0], depth, color);
+    write(context, &mut target, [0, 0], depth, color);
     target.pixels()[0]
 }
 

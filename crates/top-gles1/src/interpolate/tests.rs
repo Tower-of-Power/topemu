@@ -79,7 +79,8 @@ fn a_different_w_bends_all_but_the_depth() {
     // 2, 3 and 6 parts: (3/4 + 6/3 · 1/4) / (2 + 3/4 + 6/3) = 5/19; depth 6/11.
     let values = at([2, 3, 6]);
     assert_eq!(values.fog, part(5, 19));
-    assert_near(values.depth, deep(6, 11), 1);
+    // 6/11 of 65535 · 2^13 is 292834210.9.
+    assert_eq!(values.depth, 292_834_211);
 }
 
 #[test]
