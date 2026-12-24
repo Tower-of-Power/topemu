@@ -601,7 +601,7 @@ impl Smpc {
                 s.next_command = value;
                 s.command_waits = true;
                 if s.step == step::IDLE {
-                    Self::start(s, &self.config);
+                    Self::take_command(s, &self.config);
                 }
             }
             reg::SF => s.busy = true,
@@ -619,7 +619,7 @@ impl Smpc {
     }
 
     /// Take the waiting command.
-    fn start(s: &mut SmpcState, config: &Config) {
+    fn take_command(s: &mut SmpcState, config: &Config) {
         s.command_waits = false;
         s.blank_pending = false;
         s.comreg = s.next_command;
@@ -680,7 +680,7 @@ impl Smpc {
             }
             let next = match s.step {
                 step::IDLE if s.command_waits => {
-                    Self::start(s, &self.config);
+                    Self::take_command(s, &self.config);
                     Next::Run
                 }
                 step::IDLE => Next::Wait,
