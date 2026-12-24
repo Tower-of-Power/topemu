@@ -29,7 +29,7 @@
 //! | [`timers`] | timer channels, free-running counter, second interval timer, wait port |
 //! | [`dma`] | DMA controller, its two devices, the high address byte |
 //! | [`cd`] | CD controller: commands, reads, table of contents, audio play |
-//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index |
+//! | [`floppy`] | floppy controller and its ports, the drive: head, motor, ready, index, reads |
 //! | [`fm`] | FM chip: clock, ports, output samples |
 //! | [`pcm`] | PCM chip: clock, registers, wave memory, block interrupts, output samples |
 //! | [`sound`] | interrupt line that the two sound chips share |
@@ -482,6 +482,14 @@
 //!     `single-source (Geartowns)`. The controller model keeps it loaded until
 //!     a command lifts it, where a console lifts it by itself after 15 turns
 //!     without a command.
+//! 79. **Floppy disks.** The formats of the console are 2DD, 80 cylinders of 8
+//!     sectors with 512 bytes at 300 rpm, and 2HD, 77 cylinders of 8 sectors
+//!     with 1024 bytes at 360 rpm, `official` \[1, section 9.2]. A 2DD disk
+//!     needs the 1 MHz clock without the high speed, and a 2HD disk the 2 MHz
+//!     clock. At another setting the head finds no sector. The drive turns
+//!     every 2HD disk at 360 rpm, so it finds none on a 1.44 MB disk.
+//!     `single-source (Geartowns)`. The crate `top-floppy` has the image
+//!     formats and the layout of a track.
 //!
 //! # Known unknowns
 //!
@@ -542,7 +550,8 @@
 //!    `cdrom/cdrom_audio.cpp`, `video/video.cpp`, `video/sprite.cpp`,
 //!    `audio/ym3438.cpp`, `audio/rf5c68.cpp`, `audio/audio.cpp`,
 //!    `audio/audio_inline.h`, `drive/fdc.cpp`, `drive/fdc.h`,
-//!    `drive/fdc_inline.h`, `drive/mb8877.h`.
+//!    `drive/fdc_inline.h`, `drive/mb8877.h`,
+//!    `drive/mb8877.cpp`.
 //! 4. `Marty_MiSTer`, commit `06075787`: `rtl/mainboard/towns_memmap.sv`,
 //!    `rtl/mainboard/marty_mainboard.sv`, `rtl/cdrom/towns_cdc.sv`,
 //!    `rtl/cdrom/cd_sub_mpu.sv`, `rtl/gatearray/towns_crtc.sv`,

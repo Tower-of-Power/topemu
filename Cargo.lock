@@ -3600,6 +3600,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-floppy"
+version = "0.1.0"
+
+[[package]]
 name = "top-gamecom"
 version = "0.1.0"
 dependencies = [
@@ -4183,6 +4187,7 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-disc",
+ "top-floppy",
  "top-i8253",
  "top-i8259",
  "top-mb87078",
