@@ -11,6 +11,8 @@ description = "PlayStation machine assembly for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core", default-features = false }
 top-gte = { path = "../top-gte" }
 top-mdec = { path = "../top-mdec" }
 top-psx = { path = "../top-psx" }
@@ -18,8 +20,9 @@ top-psx-cdc = { path = "../top-psx-cdc" }
 top-psx-gpu = { path = "../top-psx-gpu" }
 top-psx-spu = { path = "../top-psx-spu" }
 top-r3000 = { path = "../top-r3000" }
+top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-gte", "top-mdec", "top-psx", "top-psx-cdc", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]
+deps = ["top-core", "top-gte", "top-mdec", "top-psx", "top-psx-cdc", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]

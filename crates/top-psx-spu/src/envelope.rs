@@ -168,7 +168,7 @@ impl Envelope {
 }
 
 /// The present value of a volume register.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Volume {
     pub(crate) level: i16,
     counter: u16,

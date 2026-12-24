@@ -5,11 +5,12 @@ use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
 use top_gte::Gte;
-use top_psx::{ConsoleProfile, map::FIRMWARE_LEN};
+use top_psx::{ConsoleProfile, DigitalPad, map::FIRMWARE_LEN};
+use top_psx_cdc::Tray;
 use top_r3000::{Coprocessor, Cpu, Step};
 use top_time::Time;
 
-use crate::board::Board;
+use crate::{board::Board, state::Parameters};
 
 /// Why a machine was not built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,7 +49,7 @@ impl core::error::Error for Horizon {}
 
 /// The geometry engine in the coprocessor socket.
 #[derive(Clone, Debug)]
-struct Geometry(Gte);
+pub(crate) struct Geometry(pub(crate) Gte);
 
 impl Coprocessor for Geometry {
     fn read_data(&mut self, index: u8) -> u32 {
@@ -72,11 +73,12 @@ impl Coprocessor for Geometry {
     }
 }
 
-/// A console after power on.
+/// The assembled console.
 pub struct Machine {
-    cpu: Cpu,
-    geometry: Geometry,
-    board: Board,
+    pub(crate) params: Parameters,
+    pub(crate) cpu: Cpu,
+    pub(crate) geometry: Geometry,
+    pub(crate) board: Board,
 }
 
 impl Machine {
@@ -90,6 +92,7 @@ impl Machine {
             return Err(BuildError::FirmwareSize(firmware.len()));
         }
         Ok(Self {
+            params: Parameters::new(profile, &firmware),
             cpu: Cpu::new(),
             geometry: Geometry(Gte::new()),
             board: Board::new(profile, firmware),
@@ -122,9 +125,31 @@ impl Machine {
         Time::psx(self.board.edge())
     }
 
+    /// Opens or closes the lid over the empty drive. A console starts with it
+    /// closed.
+    pub fn set_tray(&mut self, tray: Tray) {
+        self.board.set_tray(tray);
+    }
+
+    /// Plugs a digital pad into connector 0 or 1, or unplugs it.
+    ///
+    /// # Panics
+    /// Panics for another connector.
+    pub fn set_pad(&mut self, connector: usize, pad: Option<DigitalPad>) {
+        self.board.front.set_pad(connector, pad);
+    }
+
+    /// Sets the pressed buttons of a pad, as [`top_psx::pad::button`] bits.
+    /// Nothing happens if no pad is plugged in there.
+    pub fn set_buttons(&mut self, connector: usize, pressed: u16) {
+        if let Some(pad) = self.board.front.pad_mut(connector) {
+            pad.set_buttons(pressed);
+        }
+    }
+
     /// The stereo samples since the last call, 44,100 a second.
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        self.board.take_audio()
+        self.board.drain_audio().map(|(_, sample)| sample).collect()
     }
 
     /// Runs one instruction, then one part of a transfer if a DMA channel

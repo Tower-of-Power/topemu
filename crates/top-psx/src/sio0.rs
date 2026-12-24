@@ -183,6 +183,8 @@ pub mod control {
 )]
 pub struct ControllerPort {
     transmit: u8,
+    /// The byte that is shifting, or was last.
+    sending: u8,
     transmit_waiting: bool,
     transmit_latched: bool,
     transmit_ready: bool,
@@ -206,7 +208,7 @@ pod_struct!(ControllerPort {
     4 => transmit_ready: bool, 5 => transmit_idle: bool, 6 => shifting: bool,
     7 => receive: [u8; RECEIVE_SIZE], 8 => receive_count: u8, 9 => acknowledge: bool,
     10 => request: bool, 11 => mode: u16, 12 => control: u16, 13 => baud: u16,
-    14 => timer: u32 => 0 .. 0x20_0000, 15 => left: u32,
+    14 => timer: u32 => 0 .. 0x20_0000, 15 => left: u32, 16 => sending: u8,
 });
 
 impl Default for ControllerPort {
@@ -222,6 +224,7 @@ impl ControllerPort {
     pub const fn new() -> Self {
         Self {
             transmit: 0,
+            sending: 0,
             transmit_waiting: false,
             transmit_latched: false,
             transmit_ready: true,
@@ -402,10 +405,17 @@ impl ControllerPort {
         self.transmit_waiting = false;
         self.transmit_latched = false;
         self.shifting = true;
+        self.sending = self.transmit;
         self.left = self.clocks_per_bit() * 8;
         self.transmit_ready = true;
         self.update_request();
         Some(self.transmit)
+    }
+
+    /// The byte that is shifting. A later write does not change it.
+    #[must_use]
+    pub const fn sending(&self) -> u8 {
+        self.sending
     }
 
     /// Ends the shift started by [`ControllerPort::start`]. `received` is
