@@ -367,6 +367,12 @@ impl I8259 {
         }
     }
 
+    /// Whether the next read answers a poll command (quirk 5).
+    #[must_use]
+    pub fn poll_pending(&self) -> bool {
+        self.poll != Poll::Idle
+    }
+
     /// Reports the current active-high interrupt output (quirks 2–5, 7).
     #[must_use]
     pub fn int_output(&self) -> bool {
@@ -579,19 +585,23 @@ impl I8259 {
 }
 
 /// Acknowledges a master and forwards any cascade selection to one slave.
-/// For a completed slave acknowledge, propagates its INT drop and settled
-/// level to the master. The board drives the request input when the slave's
-/// INT changes at other times.
+/// `input` is the master input that the board wires to the slave's INT; the
+/// programmed cascade line can differ from it. For a completed slave
+/// acknowledge, that input gets the INT drop and then the settled level. The
+/// board drives it when the slave's INT changes at other times.
 /// A selection that the supplied slave cannot answer is returned as-is.
-pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259) -> Acknowledge {
+///
+/// A master without a request still signals IR7 on the cascade lines
+/// (quirk 6), so a slave with that ID acknowledges its own request.
+pub fn acknowledge_cascade(master: &mut I8259, slave: &mut I8259, input: u8) -> Acknowledge {
     match master.acknowledge() {
         Acknowledge::Slave(id) => {
             let result = slave
                 .acknowledge_slave(id)
                 .unwrap_or(Acknowledge::Slave(id));
             if matches!(result, Acknowledge::Vector(_)) {
-                master.set_line(id, false);
-                master.set_line(id, slave.int_output());
+                master.set_line(input, false);
+                master.set_line(input, slave.int_output());
             }
             result
         }

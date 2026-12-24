@@ -319,3 +319,41 @@ fn channels_may_be_advanced_in_pieces() {
     assert!(whole.validate(end).is_ok());
     assert!(whole.validate(end + 1).is_err());
 }
+
+#[test]
+fn the_first_mode_of_channel_0_is_no_timeout() {
+    let mut timers = ChannelTimers::new();
+    timers.write(0x0060, 0x01);
+    timers.write(0x0046, 0x36);
+    assert!(!timers.request());
+    // Channel 1 powers on with its timeout.
+    assert_eq!(timers.read(0x0060), 0x06);
+}
+
+#[test]
+fn odd_timer_ports_do_nothing() {
+    let mut timers = ChannelTimers::new();
+    let before = timers;
+    for port in [
+        0x0041, 0x0043, 0x0045, 0x0047, 0x0051, 0x0053, 0x0055, 0x0057,
+    ] {
+        timers.write(port, 0x36);
+        assert_eq!((timers.peek(port), timers.read(port)), (0xff, 0xff));
+    }
+    assert_eq!(timers, before);
+}
+
+#[test]
+fn an_edge_past_the_end_of_the_clock_is_no_event() {
+    let mut timers = ChannelTimers::new();
+    timers.write(0x0046, 0x30);
+    timers.write(0x0060, 0x01);
+    let last = u64::MAX / TIMER;
+    timers.advance((last - 5) * TIMER);
+    timers.write(0x0040, 4);
+    timers.write(0x0040, 0);
+    assert_eq!(timers.next_event(), Some(last * TIMER));
+    timers.write(0x0040, 5);
+    timers.write(0x0040, 0);
+    assert_eq!(timers.next_event(), None);
+}

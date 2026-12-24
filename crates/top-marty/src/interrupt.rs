@@ -5,18 +5,23 @@
 use top_i8259::{Acknowledge, I8259, Role, acknowledge_cascade};
 use top_state::Pod;
 
+use crate::timers::{ChannelTimers, IntervalTimer};
+
 /// Master input that carries the slave.
 const CASCADE: u8 = 7;
+/// Slave input of the vertical interrupt, line 11.
+const VERTICAL: u8 = 3;
+/// Master input of the timers.
+const TIMERS: u8 = 0;
 /// Vector when no controller answers the acknowledge: the open bus,
 /// `inferred`.
 const OPEN_VECTOR: u8 = 0xff;
 
-/// Lines with a source on the console. Lines 3, 8, 12 and those of the
-/// expansion bus exist and stay low.
+/// Lines that follow the level of one source. Line 0 has
+/// [`Interrupts::set_timers`] and line 11 [`Interrupts::raise_vertical`].
+/// Lines 3, 8, 12 and those of the expansion bus exist and stay low.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    /// Timer channels 0 and 1 and the second interval timer.
-    Timers = 0,
     /// Keyboard controller.
     Keyboard = 1,
     /// Serial port.
@@ -25,8 +30,6 @@ pub enum Line {
     Floppy = 6,
     /// CD controller.
     Cd = 9,
-    /// Vertical sync.
-    Vertical = 11,
     /// FM and PCM sound.
     Sound = 13,
 }
@@ -50,9 +53,7 @@ impl Interrupts {
         }
     }
 
-    /// Drive a line. A line with several sources gets the sum of their
-    /// requests. The vertical interrupt rises with vertical sync, and only a
-    /// write to `05CAh` lowers it.
+    /// Drive a line with the level of its source.
     pub fn set_line(&mut self, line: Line, high: bool) {
         let line = line as u8;
         if line < 8 {
@@ -63,6 +64,20 @@ impl Interrupts {
         }
     }
 
+    /// Drive line 0. It is high while any of its three sources requests: timer
+    /// channels 0 and 1 and the second interval timer.
+    pub fn set_timers(&mut self, channels: &ChannelTimers, interval: &IntervalTimer) {
+        self.master
+            .set_line(TIMERS, channels.request() || interval.request());
+    }
+
+    /// Vertical sync starts. The interrupt then holds through the end of the
+    /// sync, until a write to `05CAh`, `single-source (FMT)`.
+    pub fn raise_vertical(&mut self) {
+        self.slave.set_line(VERTICAL, true);
+        self.settle();
+    }
+
     /// Whether the processor sees a request.
     #[must_use]
     pub fn request(&self) -> bool {
@@ -71,7 +86,7 @@ impl Interrupts {
 
     /// The processor accepts the request. Returns the vector.
     pub fn acknowledge(&mut self) -> u8 {
-        match acknowledge_cascade(&mut self.master, &mut self.slave) {
+        match acknowledge_cascade(&mut self.master, &mut self.slave, CASCADE) {
             Acknowledge::Vector(vector) => vector,
             Acknowledge::Slave(_) | Acknowledge::Initializing | Acknowledge::Mcs80Mode => {
                 OPEN_VECTOR
@@ -85,7 +100,13 @@ impl Interrupts {
         match port {
             0x0000 | 0x0002 => self.master.read(second),
             0x0010 | 0x0012 => {
+                let polled = self.slave.poll_pending();
                 let value = self.slave.read(second);
+                if polled {
+                    // A poll acknowledges like the processor does: the output
+                    // drops, so a line that still waits is a new request.
+                    self.master.set_line(CASCADE, false);
+                }
                 self.settle();
                 value
             }
@@ -113,7 +134,10 @@ impl Interrupts {
                 self.slave.write(second, value);
                 self.settle();
             }
-            0x05ca => self.set_line(Line::Vertical, false),
+            0x05ca => {
+                self.slave.set_line(VERTICAL, false);
+                self.settle();
+            }
             _ => {}
         }
     }

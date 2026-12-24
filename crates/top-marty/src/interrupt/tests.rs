@@ -25,12 +25,10 @@ fn end_of_interrupt(lines: &mut Interrupts, vector: u8) {
 #[test]
 fn every_source_raises_its_line() {
     for (line, vector) in [
-        (Line::Timers, 0x40),
         (Line::Keyboard, 0x41),
         (Line::Serial, 0x42),
         (Line::Floppy, 0x46),
         (Line::Cd, 0x49),
-        (Line::Vertical, 0x4b),
         (Line::Sound, 0x4d),
     ] {
         let mut lines = started();
@@ -64,13 +62,20 @@ fn a_waiting_slave_line_follows_the_one_in_service() {
 #[test]
 fn the_vertical_interrupt_holds_until_its_port_is_written() {
     let mut lines = started();
-    lines.set_line(Line::Vertical, true);
+    lines.raise_vertical();
+    assert!(lines.request());
     lines.write(0x0010, 0x0a);
+    assert_eq!(lines.read(0x0010), 0x08);
+    // Neither a read of the port nor the next sync changes it.
+    assert_eq!(lines.read(0x05ca), 0xff);
+    lines.raise_vertical();
     assert_eq!(lines.read(0x0010), 0x08);
     // The value does not count.
     lines.write(0x05ca, 0xff);
     assert_eq!(lines.read(0x0010), 0x00);
     assert!(!lines.request());
+    lines.raise_vertical();
+    assert_eq!(lines.acknowledge(), 0x4b);
 }
 
 #[test]
@@ -112,41 +117,118 @@ fn a_masked_line_still_shows_as_requested() {
 #[test]
 fn no_controller_answers_before_the_setup() {
     let mut lines = Interrupts::new();
-    lines.set_line(Line::Timers, true);
+    lines.set_line(Line::Keyboard, true);
     assert!(!lines.request());
     assert_eq!(lines.acknowledge(), 0xff);
 }
 
 #[test]
-fn line_0_stays_high_until_every_timer_is_clear() {
+fn a_poll_of_the_slave_leaves_the_other_request_visible() {
     let mut lines = started();
-    let mut channels = ChannelTimers::new();
-    let mut interval = IntervalTimer::POWER_ON;
-    // Channel 0, mode 3, 100 pulses; the second timer, 300 µs.
-    channels.write(0x0046, 0x36);
-    channels.write(0x0040, 100);
-    channels.write(0x0040, 0);
-    channels.write(0x0060, 0x81);
-    interval.write(0x006a, 44, 0);
-    interval.write(0x006b, 1, 0);
-    interval.write(0x0068, 0, 0);
-    let now = (101 * TIMER).max(300 * MICROSECOND);
-    channels.advance(now);
-    interval.advance(now);
-    let drive = |lines: &mut Interrupts, channels: &ChannelTimers, interval: &IntervalTimer| {
-        lines.set_line(Line::Timers, channels.request() || interval.request());
-    };
-    let level = |lines: &mut Interrupts| {
+    lines.set_line(Line::Sound, true);
+    lines.write(0x0000, 0x0c);
+    assert_eq!(lines.read(0x0000), 0xbf);
+    lines.write(0x0010, 0x0c);
+    // The poll already chose the sound line.
+    lines.set_line(Line::Cd, true);
+    assert_eq!(lines.read(0x0010), 0xbd);
+    lines.write(0x0000, 0x20);
+    assert!(lines.request());
+    assert_eq!(lines.acknowledge(), 0x49);
+}
+
+#[test]
+fn a_status_read_of_the_slave_is_no_new_request() {
+    let mut lines = started();
+    lines.set_line(Line::Cd, true);
+    lines.write(0x0000, 0x0c);
+    lines.read(0x0000);
+    lines.write(0x0000, 0x20);
+    assert!(!lines.request());
+    lines.read(0x0010);
+    lines.read(0x0012);
+    assert!(!lines.request());
+}
+
+#[test]
+fn a_wrong_cascade_setup_leaves_the_floppy_line_alone() {
+    let mut lines = Interrupts::new();
+    // The program names input 6, the board wires input 7.
+    for (port, vector, wiring) in [(0x0000, 0x40, 0x40), (0x0010, 0x48, 0x06)] {
+        lines.write(port, 0x11);
+        for value in [vector, wiring, 0x01, 0x00] {
+            lines.write(port | 2, value);
+        }
+    }
+    lines.set_line(Line::Floppy, true);
+    lines.set_line(Line::Cd, true);
+    assert_eq!(lines.acknowledge(), 0x49);
+    lines.write(0x0000, 0x20);
+    lines.write(0x0010, 0x20);
+    // Level mode shows the inputs themselves.
+    lines.write(0x0000, 0x19);
+    lines.write(0x0002, 0x40);
+    lines.write(0x0002, 0x40);
+    lines.write(0x0002, 0x01);
+    assert_eq!(lines.read(0x0000), 0x40);
+}
+
+#[test]
+fn a_line_masked_before_the_acknowledge_still_gets_the_slaves_vector() {
+    let mut lines = started();
+    lines.set_line(Line::Cd, true);
+    assert!(lines.request());
+    lines.write(0x0002, 0x80);
+    assert!(!lines.request());
+    assert_eq!(lines.acknowledge(), 0x49);
+    // The master took nothing into service.
+    lines.write(0x0000, 0x0b);
+    assert_eq!(lines.read(0x0000), 0x00);
+}
+
+#[test]
+fn line_0_stays_high_until_every_timer_is_clear() {
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut lines = started();
+        let mut channels = ChannelTimers::new();
+        let mut interval = IntervalTimer::POWER_ON;
+        // Channels 0 and 1, mode 3, 100 pulses; the second timer, 300 µs.
+        for (control, port) in [(0x36, 0x0040), (0x76, 0x0042)] {
+            channels.write(0x0046, control);
+            channels.write(port, 100);
+            channels.write(port, 0);
+        }
+        channels.write(0x0060, 0x83);
+        interval.write(0x006a, 44, 0);
+        interval.write(0x006b, 1, 0);
+        interval.write(0x0068, 0, 0);
+        lines.set_timers(&channels, &interval);
+        assert!(!lines.request());
+        let now = (101 * TIMER).max(300 * MICROSECOND);
+        channels.advance(now);
+        interval.advance(now);
+        lines.set_timers(&channels, &interval);
+        assert_eq!(lines.acknowledge(), 0x40);
         lines.write(0x0000, 0x0a);
-        lines.read(0x0000)
-    };
-    assert!(channels.request() && interval.request());
-    drive(&mut lines, &channels, &interval);
-    assert_eq!(level(&mut lines), 1);
-    channels.write(0x0060, 0x81);
-    drive(&mut lines, &channels, &interval);
-    assert_eq!(level(&mut lines), 1);
-    interval.read(0x0068);
-    drive(&mut lines, &channels, &interval);
-    assert_eq!(level(&mut lines), 0);
+        for (step, source) in order.into_iter().enumerate() {
+            match source {
+                0 => channels.write(0x0060, 0x83),
+                1 => channels.write(0x0042, 100),
+                _ => drop(interval.read(0x0068)),
+            }
+            lines.set_timers(&channels, &interval);
+            let high = lines.master.peek(false);
+            assert_eq!(high, 0, "edge mode consumed the request");
+            // A line that dropped would now rise again.
+            let mut again = lines;
+            let mut other = interval;
+            other.write(0x0068, 0x80, now);
+            other.write(0x006a, 1, now);
+            other.write(0x006b, 0, now);
+            other.write(0x0068, 0, now);
+            other.advance(now + MICROSECOND);
+            again.set_timers(&channels, &other);
+            assert_eq!(again.read(0x0000) == 1, step == 2, "{order:?}");
+        }
+    }
 }

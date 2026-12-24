@@ -77,7 +77,8 @@
 //!    \[1] p. 6-219.
 //! 9. Illegal and unspecified accesses have deterministic behaviour
 //!    (inferred, \[1] pp. 6-215, 6-218–6-219; \[2] pp. 4, 17).
-//!    Power-on is unprogrammed with GATE and OUT low; control reads
+//!    Power-on is unprogrammed with GATE low and OUT high (OUT:
+//!    `single-source (Geartowns)`, `system/i8253_inline.h`); control reads
 //!    return 0xff and reserved selects and unprogrammed writes are ignored.
 //!    For interleaved data accesses the read and write byte positions are
 //!    independent, and a latch takes effect at the current read byte.
@@ -287,7 +288,7 @@ impl Counter {
         phase: Phase::Idle,
         base: Base::Binary,
         gate: false,
-        out: false,
+        out: true,
         reload: 0,
         count: 0,
         active_reload: 0,

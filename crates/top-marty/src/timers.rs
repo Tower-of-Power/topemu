@@ -88,7 +88,8 @@ impl ChannelTimers {
         self.now = now;
     }
 
-    /// When the request next rises by itself.
+    /// When the request next rises by itself. None also past the end of the
+    /// clock's range.
     #[must_use]
     pub fn next_event(&self) -> Option<u64> {
         if self.request() {
@@ -100,7 +101,7 @@ impl ChannelTimers {
                 let mut chip = self.low;
                 chip.clock(channel, HORIZON).find(|edge| edge.level)
             })
-            .map(|edge| (self.now / TIMER + edge.offset) * TIMER)
+            .filter_map(|edge| (self.now / TIMER + edge.offset).checked_mul(TIMER))
             .min()
     }
 
@@ -129,8 +130,8 @@ impl ChannelTimers {
     /// Read a port. A counter gives its next byte.
     pub fn read(&mut self, port: u16) -> u8 {
         match port {
-            0x0040..=0x0046 => self.low.read(register(port)),
-            0x0050..=0x0056 => self.high.read(register(port)),
+            0x0040 | 0x0042 | 0x0044 | 0x0046 => self.low.read(register(port)),
+            0x0050 | 0x0052 | 0x0054 | 0x0056 => self.high.read(register(port)),
             _ => self.peek(port),
         }
     }
@@ -139,8 +140,8 @@ impl ChannelTimers {
     #[must_use]
     pub fn peek(&self, port: u16) -> u8 {
         match port {
-            0x0040..=0x0046 => self.low.peek(register(port)),
-            0x0050..=0x0056 => self.high.peek(register(port)),
+            0x0040 | 0x0042 | 0x0044 | 0x0046 => self.low.peek(register(port)),
+            0x0050 | 0x0052 | 0x0054 | 0x0056 => self.high.peek(register(port)),
             0x0060 => u8::from(self.sound) << 4 | self.enables << 2 | self.timeouts,
             _ => 0xff,
         }
@@ -149,8 +150,8 @@ impl ChannelTimers {
     /// Write a port.
     pub fn write(&mut self, port: u16, value: u8) {
         match port {
-            0x0040..=0x0046 => self.write_low(register(port), value),
-            0x0050..=0x0056 => self.high.write(register(port), value),
+            0x0040 | 0x0042 | 0x0044 | 0x0046 => self.write_low(register(port), value),
+            0x0050 | 0x0052 | 0x0054 | 0x0056 => self.high.write(register(port), value),
             0x0060 => {
                 if value & CLEAR_TIMEOUT_0 != 0 {
                     self.timeouts &= !1;
