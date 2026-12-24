@@ -15,6 +15,8 @@ filed_from: "[top-wswan](../../crates/top-wswan/src/cart.rs)"
 
 **What the references say** — The WSdev wiki ("ROM header", https://ws.nesdev.org/wiki/ROM_header, single-source) says the value is commonly documented as 64 kbit but that every known board with it carries a 256 kbit chip.
 
+**What the reference emulator does** — `single-source (Mesen2)`. Types 0x01 and 0x02 both give 32 KiB `ref: Mesen2@b9fa69dd:Core/WS/WsConsole.cpp:57-71`.
+
 **How it could be settled** — Board photographs or a mirroring test on a cartridge of that type.
 
-**Current implementation choice** — `SaveType::from_code(0x01)` gives 32 KiB.
+**Current implementation choice** — `SaveType::from_code` gives 32 KiB for 0x01 and 0x02.

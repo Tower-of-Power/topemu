@@ -5,7 +5,6 @@ use alloc::boxed::Box;
 
 use top_v30mz::Bus;
 use top_wswan::{
-    cart::Banks,
     dma::{self, General, GeneralControl, Sound as SoundDma, SoundControl},
     eeprom::{self, Part},
     irq::{Controller, Source},
@@ -18,6 +17,8 @@ use top_wswan::{
     timing,
     video::{Beam, LINE_DOTS, PALETTE_RAM, Registers, VideoMode, beam, line::RAM_BYTES, regs},
 };
+
+use crate::cartridge::{Cartridge, SerialEeprom};
 
 /// Value of a memory read with nothing behind it: holes of the internal
 /// address space, an empty cartridge window. `single-source (Mesen2)`
@@ -33,10 +34,8 @@ pub struct Board {
     /// Internal RAM. 64 KiB are always allocated; the decode limits what the
     /// model and mode can reach.
     pub ram: Box<[u8; RAM_BYTES]>,
-    pub rom: Box<[u8]>,
-    pub save: Box<[u8]>,
+    pub cartridge: Cartridge,
     pub boot_rom: Option<Box<[u8]>>,
-    pub banks: Banks,
     pub irq: Controller,
     pub hblank_timer: Timer,
     pub vblank_timer: Timer,
@@ -60,12 +59,8 @@ pub struct Board {
     volume_icons: u8,
     /// Current line, port `0x02`.
     pub line: u8,
-    /// Port side of the internal EEPROM, ports `0xBA-0xBE`.
-    pub eeprom: eeprom::Port,
-    /// Content of the internal EEPROM, two bytes per word.
-    pub eeprom_memory: Box<[u8]>,
-    /// Data word as last written through ports `0xBA-0xBB`.
-    eeprom_data: u16,
+    /// Internal EEPROM, ports `0xBA-0xBE`.
+    pub eeprom: SerialEeprom,
     /// Between the display registers and the panel (quirk 5 of the crate
     /// header).
     pub beam: Beam,
@@ -88,14 +83,9 @@ fn cleared_ram() -> Box<[u8; RAM_BYTES]> {
 }
 
 impl Board {
-    /// A board at power-on with a cartridge ROM and `save_bytes` of save RAM.
+    /// A board at power-on with a cartridge.
     #[must_use]
-    pub fn new(
-        model: Model,
-        rom: Box<[u8]>,
-        save_bytes: usize,
-        boot_rom: Option<Box<[u8]>>,
-    ) -> Self {
+    pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
         let mut ports = [0; SOC_PORTS];
         // 158, the default of every model (U-4364).
         ports[usize::from(port::LAST_LINE)] = timing::LINES_PER_FRAME as u8 - 1;
@@ -104,13 +94,18 @@ impl Board {
         }
         // The boot ROM turns the panel on; without one it starts on.
         ports[0x14] = u8::from(boot_rom.is_none());
+        let mut owner = alloc::vec![0; model.internal_eeprom_bytes() as usize].into_boxed_slice();
+        eeprom::default_owner(model, &mut owner);
+        let eeprom_port = if boot_rom.is_none() {
+            eeprom::Port::after_boot()
+        } else {
+            eeprom::Port::new()
+        };
         Self {
             model,
             ram: cleared_ram(),
-            rom,
-            save: alloc::vec![0; save_bytes].into_boxed_slice(),
+            cartridge,
             boot_rom,
-            banks: Banks::default(),
             irq: Controller::default(),
             hblank_timer: Timer::default(),
             vblank_timer: Timer::default(),
@@ -128,12 +123,7 @@ impl Board {
             sound_ahead: 0,
             volume_icons: 0,
             line: 0,
-            eeprom: eeprom::Port::new(),
-            // An erased part reads all ones; the factory content is not
-            // reproduced (quirk 7 of the crate header).
-            eeprom_memory: alloc::vec![0xFF; model.internal_eeprom_bytes() as usize]
-                .into_boxed_slice(),
-            eeprom_data: 0,
+            eeprom: SerialEeprom::new(eeprom_port, true, owner),
             beam: Beam::default(),
             picture: alloc::vec![beam::WHITE; beam::PICTURE_DOTS].into_boxed_slice(),
             step_clock: 0,
@@ -147,54 +137,15 @@ impl Board {
         self.model.is_colour() && self.system2.colour()
     }
 
-    /// The internal EEPROM part of the model: 1 kbit on the mono chip,
-    /// 16 kbit on the colour chips.
+    /// The command format of the internal EEPROM: 1 kbit on the mono chip and
+    /// on a colour chip in mono mode, 16 kbit in colour mode.
+    /// `single-source (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsEeprom.cpp:54-61`.
     #[must_use]
     pub const fn eeprom_part(&self) -> Part {
-        if self.model.is_colour() {
+        if self.colour_mode() {
             Part::C86
         } else {
             Part::C46
-        }
-    }
-
-    fn eeprom_read(&self, index: u8) -> u8 {
-        match index {
-            0xBA => self.eeprom.read_data() as u8,
-            0xBB => (self.eeprom.read_data() >> 8) as u8,
-            0xBC => self.eeprom.command() as u8,
-            0xBD => (self.eeprom.command() >> 8) as u8,
-            port::EEPROM_CONTROL => self.eeprom.status(true),
-            _ => self.open_port(),
-        }
-    }
-
-    fn eeprom_write(&mut self, index: u8, value: u8) {
-        let low = u16::from(value);
-        let high = low << 8;
-        match index {
-            0xBA => {
-                self.eeprom_data = (self.eeprom_data & 0xFF00) | low;
-                self.eeprom.write_data(self.eeprom_data);
-            }
-            0xBB => {
-                self.eeprom_data = (self.eeprom_data & 0x00FF) | high;
-                self.eeprom.write_data(self.eeprom_data);
-            }
-            0xBC => {
-                let command = (self.eeprom.command() & 0xFF00) | low;
-                self.eeprom.write_command(command);
-            }
-            0xBD => {
-                let command = (self.eeprom.command() & 0x00FF) | high;
-                self.eeprom.write_command(command);
-            }
-            port::EEPROM_CONTROL => {
-                let part = self.eeprom_part();
-                self.eeprom
-                    .write_control(value, true, part, &mut self.eeprom_memory);
-            }
-            _ => {}
         }
     }
 
@@ -542,15 +493,15 @@ impl Bus for Board {
             Region::InternalOpen => OPEN_MEMORY_VALUE,
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                self.banks
-                    .ram_offset(self.save.len(), address)
-                    .map_or(OPEN_MEMORY_VALUE, |offset| self.save[offset])
+                self.cartridge
+                    .read_save(address)
+                    .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::Rom0 | Region::Rom1 | Region::RomLinear => {
                 self.wait += u32::from(self.system.rom_wait());
-                self.banks
-                    .rom_offset(self.rom.len(), address)
-                    .map_or(OPEN_MEMORY_VALUE, |offset| self.rom[offset])
+                self.cartridge
+                    .read_rom(address)
+                    .unwrap_or(OPEN_MEMORY_VALUE)
             }
             Region::BootRom => {
                 let offset = (address & map::ADDRESS_MASK) - self.model.boot_rom_base();
@@ -578,9 +529,7 @@ impl Bus for Board {
             }
             Region::Save => {
                 self.wait += u32::from(!self.model.is_colour() || self.system2.save_wait());
-                if let Some(offset) = self.banks.ram_offset(self.save.len(), address) {
-                    self.save[offset] = value;
-                }
+                self.cartridge.write_save(address, value);
             }
             // ROM, the boot ROM and the holes ignore writes. Flash
             // programming through the save window is plan ticket CART5.
@@ -596,19 +545,16 @@ impl Bus for Board {
         let index = number as u8;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_read(index, clock),
-            PortOwner::InternalEeprom => self.eeprom_read(index),
-            PortOwner::Cartridge => match index {
-                port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => self.banks.linear,
-                port::CART_BANK_RAM | port::CART_BANK_RAM_WIDE => self.banks.ram as u8,
-                port::CART_BANK_ROM0 | port::CART_BANK_ROM0_WIDE => self.banks.rom0 as u8,
-                port::CART_BANK_ROM1 | port::CART_BANK_ROM1_WIDE => self.banks.rom1 as u8,
-                0xD1 => (self.banks.ram >> 8) as u8,
-                0xD3 => (self.banks.rom0 >> 8) as u8,
-                0xD5 => (self.banks.rom1 >> 8) as u8,
-                // EEPROM, clock, output pins, flash and KARNAK ports are not
-                // connected yet (plan tickets CART2 to CART6).
+            PortOwner::InternalEeprom => match index {
+                port::EEPROM_DATA..=port::EEPROM_CONTROL => {
+                    self.eeprom.read(index - port::EEPROM_DATA)
+                }
                 _ => self.open_port(),
             },
+            PortOwner::Cartridge => self
+                .cartridge
+                .read_port(index)
+                .unwrap_or_else(|| self.open_port()),
             PortOwner::Open => self.open_port(),
         }
     }
@@ -617,16 +563,13 @@ impl Bus for Board {
         let index = number as u8;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
-            PortOwner::Cartridge => match index {
-                0xC0..=0xC3 | 0xCF => self.banks.write_low(index, value),
-                // The 16-bit registers of the 2003: low bytes alias 0xC1-0xC3.
-                0xD0 => self.banks.write_low(0xC1, value),
-                0xD2 => self.banks.write_low(0xC2, value),
-                0xD4 => self.banks.write_low(0xC3, value),
-                0xD1 | 0xD3 | 0xD5 => self.banks.write_high(index, value),
-                _ => {}
-            },
-            PortOwner::InternalEeprom => self.eeprom_write(index, value),
+            PortOwner::Cartridge => self.cartridge.write_port(index, value),
+            PortOwner::InternalEeprom => {
+                if matches!(index, port::EEPROM_DATA..=port::EEPROM_CONTROL) {
+                    let part = self.eeprom_part();
+                    self.eeprom.write(index - port::EEPROM_DATA, value, part);
+                }
+            }
             PortOwner::Open => {}
         }
     }
