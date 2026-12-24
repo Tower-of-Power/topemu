@@ -317,7 +317,9 @@ impl Board {
                 let request = self.signal.interface.write(index, word);
                 (Source::Sp, request.into())
             }
-            Region::SpProgramCounter if address & 0x1c == 0 => return self.signal.core.set_pc(word),
+            Region::SpProgramCounter if address & 0x1c == 0 => {
+                return self.signal.core.set_pc(word);
+            }
             Region::DpCommand => return self.display.interface.write(index, word),
             Region::Mi => return self.mi.write(address, word),
             Region::Vi => (Source::Vi, self.vi.write(index, word)),
