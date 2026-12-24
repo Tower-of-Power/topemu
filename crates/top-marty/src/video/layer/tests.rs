@@ -128,6 +128,24 @@ fn the_fetch_start_moves_a_row_in_its_window() {
 }
 
 #[test]
+fn every_zoom_gives_each_clock_its_pixel() {
+    for zoom in 1..=16 {
+        for origin in [80, 93, 99, 100, 101, 130, 149] {
+            let Some(row) = Row::new(PAGE_16, (100, 150), origin, zoom, 0, true) else {
+                panic!("no row");
+            };
+            assert_eq!(row.left, origin.max(100));
+            for clock in row.left..150 {
+                let pixel = row.first + (clock - row.left + row.phase) / zoom;
+                assert_eq!(pixel, (clock - origin) / zoom, "{zoom} {origin} {clock}");
+            }
+            let last = (149 - origin) / zoom;
+            assert_eq!(row.count() as u32, last - row.first + 1, "{zoom} {origin}");
+        }
+    }
+}
+
+#[test]
 fn a_row_carries_or_wraps_in_256_units() {
     // Each pixel of the 16-colour and the direct-colour layer, and each byte of
     // the one-layer view, holds a value from its own address.
@@ -137,7 +155,13 @@ fn a_row_carries_or_wraps_in_256_units() {
             vram[view.locate(address)] = (address >> 8) as u8 ^ address as u8;
         }
     }
-    for ((view, format), per_unit) in [(PAGE_4, 8), (PAGE_16, 2), (WIDE, 8)] {
+    for ((view, format), per_unit) in [
+        (PAGE_4, 8),
+        (PAGE_16, 2),
+        ((View::Page(1), Format::Four), 8),
+        (WIDE, 8),
+        ((View::Whole, Format::Sixteen), 4),
+    ] {
         // Two units before the end of the second block.
         for (carry, after) in [(true, 512), (false, 256)] {
             let Some(row) = Row::new((view, format), (0, 64), 0, 1, 510, carry) else {
