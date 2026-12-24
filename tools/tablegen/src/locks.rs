@@ -204,12 +204,35 @@ pub fn behaviour_digest(chip: &Path, output: &Path, digest: Digest) -> Result<St
 
 /// Directories under a crate that the section of `cpu` leaves out: only
 /// another section's processor compiles them, and that section hashes the whole
-/// tree. `tools/arch_lint.py` reads the same file.
-pub fn left_out(cpu: &str) -> impl Iterator<Item = &'static str> {
-    rows(include_str!("../left-out.txt")).filter_map(move |row| {
-        let mut cols = row.split_whitespace();
-        (cols.next() == Some(cpu)).then(|| cols.nth(1)).flatten()
-    })
+/// tree. `tools/arch_lint.py` reads the same file and refuses the same rows.
+pub fn left_out(cpu: &str) -> Result<Vec<&'static str>> {
+    left_out_in(include_str!("../left-out.txt"), cpu)
+}
+
+pub fn left_out_in<'a>(source: &'a str, cpu: &str) -> Result<Vec<&'a str>> {
+    let mut directories = Vec::new();
+    for (i, row) in source.lines().enumerate() {
+        if row.trim().is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let line = i + 1;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [section, _, directory] = fields[..] else {
+            return Err(format!(
+                "left-out.txt: line {line}: expected section, crate and directory"
+            ));
+        };
+        require(
+            directory
+                .strip_prefix("src/")
+                .is_some_and(|rest| !rest.is_empty()),
+            || format!("left-out.txt: line {line}: {directory} is not a directory under src/"),
+        )?;
+        if section == cpu {
+            directories.push(directory);
+        }
+    }
+    Ok(directories)
 }
 
 /// The digest of a crate that holds more than one processor. `excluded` holds

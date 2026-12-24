@@ -9,10 +9,12 @@ use crate::validate::Revisions;
 use crate::{Output, emit, locks, read, read_json, validate};
 
 /// The directory that only this processor compiles.
-pub fn directory() -> &'static str {
-    locks::left_out("m68000")
-        .next()
-        .expect("the MC68000's section leaves this processor's directory out")
+pub fn directory() -> Result<&'static str> {
+    let listed = locks::left_out("m68000")?;
+    listed
+        .first()
+        .copied()
+        .ok_or_else(|| "left-out.txt: the m68000 section leaves no directory out".to_owned())
 }
 
 /// Replace the forms, segments and counters of the same name and add the rest.
@@ -135,7 +137,7 @@ pub fn generate(
     trusted_actions: Option<&str>,
 ) -> Result<Output> {
     let chip = root.join("crates/top-m68000");
-    let file = chip.join(directory()).join("tables.rs");
+    let file = chip.join(directory()?).join("tables.rs");
     let shared = locks::parse_actions(&read(&chip.join("actions.txt"))?)?;
     let own = locks::parse_actions(&read(&chip.join("scc68070.actions.txt"))?)?;
     if let Some(name) = own.arms.keys().find(|name| shared.arms.contains_key(*name)) {
@@ -192,7 +194,7 @@ pub fn generate(
     let behaviour = locks::behaviour_digest_excluding(&chip, &outputs, digest)?;
     let actions = locks::action_lock(
         "scc68070",
-        &chip.join(directory()).join("actions.rs"),
+        &chip.join(directory()?).join("actions.rs"),
         &own,
         &behaviour,
         old_actions,

@@ -147,7 +147,11 @@ fn generate(
     let continuations = continuations.text;
     let (generated, generated_behaviour) = generated.finish();
     let mut excluded = vec![output_file.clone()];
-    excluded.extend(locks::left_out(cpu).map(|directory| chip.join(directory)));
+    excluded.extend(
+        locks::left_out(cpu)?
+            .iter()
+            .map(|directory| chip.join(directory)),
+    );
     let behaviour = locks::behaviour_digest_excluding(&chip, &excluded, generated_behaviour)?;
     let actions = locks::action_lock(
         cpu,

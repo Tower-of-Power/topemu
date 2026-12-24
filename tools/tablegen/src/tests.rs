@@ -392,6 +392,29 @@ fn inserting_a_condition_keeps_the_existing_saved_ids() {
 /// ADR-0007 §12.1: one crate, two processors. No source file is in neither
 /// digest, and an edit moves the digest of each processor it can reach.
 #[test]
+fn a_bad_row_of_the_left_out_directories_is_refused_with_its_line() {
+    let read = |row: &str| {
+        let source = format!("# a comment\n\n{row}\nz80 top-z80 src/other\n");
+        crate::locks::left_out_in(&source, "m68000")
+            .map(|found| found.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        read("m68000 top-m68000 src/scc68070").unwrap(),
+        ["src/scc68070"]
+    );
+    for row in [
+        "m68000 top-m68000",
+        "m68000 top-m68000 src/scc68070 more",
+        "m68000 top-m68000 scc68070",
+        "m68000 top-m68000 tests/scc68070",
+        "m68000 top-m68000 src/",
+    ] {
+        let error = read(row).unwrap_err();
+        assert!(error.starts_with("left-out.txt: line 3: "), "{error}");
+    }
+}
+
+#[test]
 fn the_scc68070_section_hashes_the_whole_tree_and_the_m68000_skips_its_directory() {
     let fixture = LockFixture::new("m68000");
     let chip = fixture.0.join("crates/top-m68000");
@@ -399,7 +422,9 @@ fn the_scc68070_section_hashes_the_whole_tree_and_the_m68000_skips_its_directory
     for input in ["scc68070.json", "scc68070.actions.txt"] {
         std::fs::copy(repo.join(input), chip.join(input)).unwrap();
     }
-    let own = chip.join(crate::scc68070::directory()).join("mod.rs");
+    let own = chip
+        .join(crate::scc68070::directory().unwrap())
+        .join("mod.rs");
     let shared = chip.join("src/engine.rs");
     std::fs::create_dir(own.parent().unwrap()).unwrap();
     std::fs::write(&own, "// one\n").unwrap();

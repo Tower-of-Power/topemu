@@ -131,7 +131,9 @@ State and selector rules (ADR-0007 sections 9 and 12.2):
     Generated selector definitions are indexed, and their bodies and
     test-only items are outside the selector checks.
   * Only the crate root names a directory that one processor's lock section
-    leaves out (section 12.1), or an item re-exported from it.
+    leaves out (section 12.1), or an item re-exported from it, and it
+    re-exports by name. A file that globs the crate root and reaches the
+    directory's types by inference alone is not seen.
 
 Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
 tools/tablegen exists, schemas/*.lock, actions.lock and continuations.lock
@@ -2700,19 +2702,33 @@ def check_left_out_directories(root, errors, files=None, *, rules: ArchitectureR
         return
     rules = rules if rules is not None else architecture_rules(root, errors)
     files = files if files is not None else rust_files(root, rules.chip_crates)
-    for row in listed.read_text(encoding="utf-8").splitlines():
+    for number, row in enumerate(listed.read_text(encoding="utf-8").splitlines(), 1):
         if not row.strip() or row.startswith("#"):
             continue
-        _, package, directory = row.split()
-        module = tuple(Path(directory).parts[1:])
+        fields = row.split()
+        if len(fields) != 3:
+            errors.append(f"{LEFT_OUT}: line {number}: expected section, crate and directory")
+            continue
+        _, package, directory = fields
+        source, *module = Path(directory).parts
+        if source != "src" or not module:
+            errors.append(f"{LEFT_OUT}: line {number}: {directory} is not a directory under src/")
+            continue
+        module = tuple(module)
         chip = [file for file in files if file.package == package]
         crate_root = next((file for file in chip if not file.module), None)
         if crate_root is None or not any(file.module[:len(module)] == module for file in chip):
             errors.append(f"{LEFT_OUT}: {package} has no {directory} that the lint reads")
             continue
         # A re-export gives the module's items a second name.
-        names = {module[-1]} | {name for path, name in imports(crate_root.rust)
-                                if module[-1] in path}
+        used = list(placed_imports(crate_root.rust))
+        names = {module[-1]} | {name for _, path, name in used
+                                if module[-1] in path and name != "*"}
+        for i, path, name in used:
+            if name == "*" and names.intersection(path):
+                crate_root.report(errors, root, crate_root.rust.offsets[i],
+                                  f"glob import from {directory}: the crate root names what it "
+                                  "re-exports (ADR-0007 §12.1)")
         for file in chip:
             if file is crate_root or file.module[:len(module)] == module:
                 continue

@@ -1944,10 +1944,11 @@ class SelectorTests(FixtureCase):
                 self.assertTrue(any(reason in error for error in lint(body)))
 
     def test_only_the_crate_root_names_a_left_out_directory(self):
-        def lint(body, listed="m68000 top-m68000 src/scc68070"):
+        def lint(body, listed="m68000 top-m68000 src/scc68070",
+                 root="pub use scc68070::{Chip, State as Saved};"):
             write(self.root, arch_lint.LEFT_OUT, f"# section crate directory\n{listed}\n")
             self.add_crate("top-m68000", top_arch("chip"), files={
-                "lib.rs": "mod engine;\nmod scc68070;\npub use scc68070::{Chip, State as Saved};\n",
+                "lib.rs": f"mod engine;\nmod scc68070;\n{root}\n",
                 "scc68070/mod.rs": "mod tables; use crate::scc68070::tables::Act;",
                 "scc68070/tables.rs": "pub enum Act { Own }",
                 "engine.rs": body,
@@ -1967,6 +1968,24 @@ class SelectorTests(FixtureCase):
                 self.assertIn("engine.rs:2", errors[0])
         # A row that names nothing would leave the rule without effect.
         self.assertTrue(lint("fn f() {}", "m68000 top-m68000 src/gone"))
+        # A glob would give every item a second name that the rule cannot see.
+        self.assertEqual(lint("fn f() {}", root="pub use engine::*;"), [])
+        for glob in ("pub use scc68070::*;", "pub use crate::scc68070::{tables::*, Chip};",
+                     "use scc68070 as other; pub use other::*;"):
+            with self.subTest(glob=glob):
+                errors = lint("fn f() {}", root=glob)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("lib.rs:3", errors[0])
+                self.assertIn("glob import", errors[0])
+        good = "m68000 top-m68000 src/scc68070"
+        for bad in ("m68000 top-m68000", f"{good} more", "m68000 top-m68000 scc68070",
+                    "m68000 top-m68000 tests/scc68070", "m68000 top-m68000 src"):
+            with self.subTest(row=bad):
+                errors = lint("\nuse crate::Chip;", f"{bad}\n{good}")
+                # The row after it still counts.
+                self.assertEqual(len(errors), 2, errors)
+                self.assertIn("left-out.txt: line 2:", errors[0])
+                self.assertIn("engine.rs:2", errors[1])
 
     def test_variant_through_the_associated_type(self):
         for path in ("P::Phase", "Self::Phase", "Chip::Phase", "<P::Phase>",
