@@ -398,7 +398,7 @@ impl Slot {
     }
 
     /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: &'static [Self] = &[
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,

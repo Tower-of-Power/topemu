@@ -5,6 +5,8 @@
   delegation. Read whole by the guardian at `a55864694` and accepted with six
   edits (F3, W2, A5 with §6.4, G3, the origin of the two GPU stages, this line),
   which were made after that read.
+  Amended by [ADR-0071](0071-large-states.md) (accepted) — §6.4 A5 and A6: what
+  an anchor is and who pays for it.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3134 (worker threads), #3167 (exact GPU renderer), #3175 (draw-list
@@ -509,6 +511,13 @@ the load is drawn in order, with the cached texels.
   enhanced picture of that job and writes a report with the capture.
 
 ### 6.4 Stage 2: authority
+
+> **Amended 2026-12-24 by [ADR-0071](0071-large-states.md) §6.** In A5 item 1 an
+> anchor is a kept cut of the session's one rewind history, with its state hash
+> and the host events that follow it, and not a slot of its own. In A6 anchors are
+> paid from the history's budget, before visible rewind; 78 MiB is the upper bound
+> for a Dreamcast. If the mirror and three anchors do not fit, the session does
+> not offer the engine. The spacing, the count and the replay limit do not change.
 
 The switch is a **host option**, off by default, for sessions that run `Play`. It
 is not a machine option: it is in no identity, no state and no movie, and it is

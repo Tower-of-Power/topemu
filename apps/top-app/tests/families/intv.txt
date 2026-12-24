@@ -1,0 +1,10 @@
+family intv mattel.intv layout=Gamecom recording=intv disc=intv
+files intv data/Saves/intv-<key>.sav data/States/intv-<key>.slot1.state
+system mattel.intv "Mattel - Intellivision" "Intellivision" INTV c4985c catalog
+page mattel.intv shader.mattel.intv layout=Gamecom console=- controls=- enhanced-psg=false
+options mattel.intv intv_model=intellivision shader=off
+bios mattel.intv intv-exec intv-exec-sears intv-exec-2 intv-grom
+bios-row intv-exec "Intellivision Executive ROM"
+bios-row intv-exec-2 "Intellivision II Executive ROM"
+bios-row intv-exec-sears "Sears Executive ROM"
+bios-row intv-grom "Intellivision graphics ROM"

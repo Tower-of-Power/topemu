@@ -27,6 +27,7 @@ pub mod floppy;
 pub mod gba;
 pub mod gsf;
 pub mod intv;
+mod locator;
 
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
@@ -84,6 +85,7 @@ pub use identify::{
     PBC_KEY, PBC_LABEL, ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, XegsCartFact,
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
+pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
 pub use top_cart::{jaguar, lynx::has_bll_signature};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.

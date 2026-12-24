@@ -218,7 +218,11 @@ impl Window {
             |cpu| Some((cpu.space, u64::from(cpu.ram_start))),
         );
         let Some((space, start)) = first else {
-            ui.label("Waiting for memory…");
+            ui.label(if view.captured && view.address_spaces().is_empty() {
+                "This machine has no memory."
+            } else {
+                "Waiting for memory…"
+            });
             return None;
         };
         let request = self.request.get_or_insert(Request {

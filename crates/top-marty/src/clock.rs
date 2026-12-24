@@ -39,7 +39,7 @@ pub const FIELD: u64 = FIELD_HALF_LINES * LINE / 2;
 
 /// CD audio sample rate. Off the grid: use a [`Divider`].
 pub const CD_AUDIO_HZ: u32 = 44_100;
-/// Clock chip crystal. Off the grid: use a [`Divider`].
+/// Clock chip crystal. Off the grid: use a [`Rate`].
 pub const RTC_HZ: u32 = 32_768;
 
 /// Rate of a clock that the grid may not divide, `hertz / divisor` Hz.

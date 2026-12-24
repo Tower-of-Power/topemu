@@ -1,0 +1,198 @@
+family md "Mega Drive" frame-cut=1
+picker auto "Auto"
+picker md "Mega Drive"
+picker pbc "Mega Drive with Power Base Converter"
+firmware svp 2048
+firmware tmss 2048
+layout bindings game_bindings ports=2
+default bindings 00 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default bindings 01 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default bindings 02 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default bindings 03 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default bindings 04 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default bindings 05 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default bindings 06 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default bindings 07 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default bindings 08 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default bindings 09 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default bindings 10 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default bindings 11 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default bindings 12 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
+default bindings 13 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default bindings 14 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default bindings 15 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default bindings 16 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default bindings 17 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default bindings 18 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default bindings 19 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default bindings 20 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"A"}
+default bindings 21 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default bindings 22 {"control":{"Gamepad":[1,"L"]},"port":"Two","button":"L"}
+default bindings 23 {"control":{"Gamepad":[1,"R"]},"port":"Two","button":"R"}
+default bindings 24 {"control":{"Key":82},"port":"One","button":"Up"}
+default bindings 25 {"control":{"Key":81},"port":"One","button":"Down"}
+default bindings 26 {"control":{"Key":80},"port":"One","button":"Left"}
+default bindings 27 {"control":{"Key":79},"port":"One","button":"Right"}
+default bindings 28 {"control":{"Key":4},"port":"One","button":"Y"}
+default bindings 29 {"control":{"Key":22},"port":"One","button":"B"}
+default bindings 30 {"control":{"Key":7},"port":"One","button":"A"}
+default bindings 31 {"control":{"Key":20},"port":"One","button":"L"}
+default bindings 32 {"control":{"Key":26},"port":"One","button":"X"}
+default bindings 33 {"control":{"Key":8},"port":"One","button":"R"}
+default bindings 34 {"control":{"Key":40},"port":"One","button":"Start"}
+profile activator "Activator" 0:Panel_1_low_beam:20 1:Panel_1_high_beam:30 2:Panel_2_low_beam:26 3:Panel_2_high_beam:31 4:Panel_3_low_beam:8 5:Panel_3_high_beam:32 6:Panel_4_low_beam:21 7:Panel_4_high_beam:33 8:Panel_5_low_beam:23 9:Panel_5_high_beam:34 10:Panel_6_low_beam:28 11:Panel_6_high_beam:35 12:Panel_7_low_beam:24 13:Panel_7_high_beam:36 14:Panel_8_low_beam:12 15:Panel_8_high_beam:37
+profile ea-tap "EA 4 Way Play (uses both ports)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 1:A:- 0:B:- 8:C:- 3:Start:- 10:X:- 9:Y:- 11:Z:- 2:Mode:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 17:A:- 16:B:- 24:C:- 19:Start:- 26:X:- 25:Y:- 27:Z:- 18:Mode:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 33:A:- 32:B:- 40:C:- 35:Start:- 42:X:- 41:Y:- 43:Z:- 34:Mode:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 49:A:- 48:B:- 56:C:- 51:Start:- 58:X:- 57:Y:- 59:Z:- 50:Mode:-
+profile justifier "Justifier" 0:Trigger:- 1:Start:-
+profile md3 "Mega Drive 3-button pad" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 1:A:- 0:B:- 8:C:- 3:Start:-
+profile md6 "Mega Drive 6-button pad" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 1:A:- 0:B:- 8:C:- 3:Start:- 10:X:- 9:Y:- 11:Z:- 2:Mode:-
+profile mega-mouse "Mega Mouse" 0:Left_button:- 1:Right_button:- 2:Middle_button:- 3:Start:-
+profile menacer "Menacer" 0:B:- 1:Trigger_/_A:- 2:C:- 3:Start:-
+profile ps2 "PS/2 keyboard (D0/D1 or D2/D3 adapter)" 28::4 50::5 33::6 35::7 36::8 43::9 52::10 51::11 67::12 59::13 66::14 75::15 58::16 49::17 68::18 77::19 21::20 45::21 27::22 44::23 60::24 42::25 29::26 34::27 53::28 26::29 22::30 30::31 38::32 37::33 46::34 54::35 61::36 62::37 70::38 69::39 90::40 118::41 102::42 13::43 41::44 78::45 85::46 84::47 91::48 93::49 76::51 81::52 14::53 65::54 73::55 74::56 88::57 5::58 6::59 4::60 12::61 3::62 11::63 131::64 10::65 1::66 9::67 120::68 7::69 132::70 126::71 130::72 129::73 135::74 139::75 133::76 136::77 140::78 141::79 134::80 138::81 137::82 119::83 128::84 124::85 123::86 121::87 25::88 105::89 114::90 122::91 107::92 115::93 116::94 108::95 117::96 125::97 112::98 113::99 47::101 20::224 18::225 17::226 31::227 24::228 89::229 23::230 39::231
+profile saturn-keyboard "Saturn keyboard (via adapter)" 28::4 50::5 33::6 35::7 36::8 43::9 52::10 51::11 67::12 59::13 66::14 75::15 58::16 49::17 68::18 77::19 21::20 45::21 27::22 44::23 60::24 42::25 29::26 34::27 53::28 26::29 22::30 30::31 38::32 37::33 46::34 54::35 61::36 62::37 70::38 69::39 90::40 118::41 102::42 13::43 41::44 78::45 85::46 84::47 91::48 93::49 76::51 81::52 14::53 65::54 73::55 74::56 88::57 5::58 6::59 4::60 12::61 3::62 11::63 131::64 10::65 1::66 9::67 120::68 7::69 132::70 126::71 130::72 129::73 135::74 139::75 133::76 136::77 140::78 141::79 134::80 138::81 137::82 119::83 128::84 124::85 123::86 121::87 25::88 105::89 114::90 122::91 107::92 115::93 116::94 108::95 117::96 125::97 112::98 113::99 47::101 20::224 18::225 17::226 31::227 24::228 89::229 23::230 39::231
+profile sega-mouse "Sega Mouse" 0:Left_button:- 1:Right_button:-
+profile team-player "Team Player (4 pads)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 1:A:- 0:B:- 8:C:- 3:Start:- 10:X:- 9:Y:- 11:Z:- 2:Mode:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 17:A:- 16:B:- 24:C:- 19:Start:- 26:X:- 25:Y:- 27:Z:- 18:Mode:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 33:A:- 32:B:- 40:C:- 35:Start:- 42:X:- 41:Y:- 43:Z:- 34:Mode:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 49:A:- 48:B:- 56:C:- 51:Start:- 58:X:- 57:Y:- 59:Z:- 50:Mode:-
+profile ten-key "Mega Anser Ten Key Pad" 7:Delete:42 6:Cancel:41 23:Previous:75 21:Kanji_conversion:58 31:Execute:40 30:Kana_/_Kanji:59 28:Disconnect:60 32:0:39 33:1:30 34:2:31 35:3:32 36:4:33 37:5:34 38:6:35 39:7:36 40:8:37 41:9:38 47:#:86 51:Next:78 48:*:85 58:Up:82 57:Right:79 79:Down:81 72:Left:80
+profile xband-keyboard "XBAND keyboard" 28::4 50::5 33::6 35::7 36::8 43::9 52::10 51::11 67::12 59::13 66::14 75::15 58::16 49::17 68::18 77::19 21::20 45::21 27::22 44::23 60::24 42::25 29::26 34::27 53::28 26::29 22::30 30::31 38::32 37::33 46::34 54::35 61::36 62::37 70::38 69::39 90::40 118::41 102::42 13::43 41::44 78::45 85::46 84::47 91::48 93::49 76::51 81::52 14::53 65::54 73::55 74::56 88::57 5::58 6::59 4::60 12::61 3::62 11::63 131::64 10::65 1::66 9::67 120::68 7::69 132::70 126::71 130::72 129::73 135::74 139::75 133::76 136::77 140::78 141::79 134::80 138::81 137::82 119::83 128::84 124::85 123::86 121::87 25::88 105::89 114::90 122::91 107::92 115::93 116::94 108::95 117::96 125::97 112::98 113::99 47::101 20::224 18::225 17::226 31::227 24::228 89::229 23::230 39::231
+mark md 32768 256:53454741204d45474120445249564520
+detect game.md auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.md auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.md auto - | md | md Header
+detect game.md auto - | vectors | md Vectors
+detect game.md auto - | 32x | 32x Header
+detect game.md auto - | sms | refused Ambiguous { first: MegaDrive, second: MasterSystem }
+detect game.md auto - | gg | refused Ambiguous { first: MegaDrive, second: GameGear }
+detect game.md auto - | gb | gb Header conflict
+detect game.md auto - | gbc | gbc Header conflict
+detect game.md auto - | nes unif | nes Header conflict
+detect game.md auto - | fds quick-disk | fds Header conflict
+detect game.md auto - | lynx bll | lynx Header conflict
+detect game.md auto - | a78 | a78 Header conflict
+detect game.md auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.md auto - | ngp | ngp Header
+detect game.md auto - | ngpc | ngpc Header
+detect game.md auto - | gamecom | gamecom Header conflict
+detect game.md auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.md auto md | plain varied small md vectors tmr cart-a52 cart-a8 jag jag-program | md Declaration
+detect game.md auto md | 32x | 32x Header
+detect game.md auto md | sms | refused Ambiguous { first: MegaDrive, second: MasterSystem }
+detect game.md auto md | gg | refused Ambiguous { first: MegaDrive, second: GameGear }
+detect game.md auto md | gb | refused Ambiguous { first: MegaDrive, second: GameBoy }
+detect game.md auto md | gbc | refused Ambiguous { first: MegaDrive, second: GameBoyColor }
+detect game.md auto md | nes unif | refused Ambiguous { first: MegaDrive, second: Nes }
+detect game.md auto md | fds quick-disk | refused Ambiguous { first: MegaDrive, second: Fds }
+detect game.md auto md | lynx bll | lynx Header conflict
+detect game.md auto md | a78 | a78 Header conflict
+detect game.md auto md | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.md auto md | ngp | ngp Header
+detect game.md auto md | ngpc | ngpc Header
+detect game.md auto md | gamecom | gamecom Header conflict
+detect game.md auto md | zip | refused Foreign(Archive("ZIP"))
+detect game.md md - | plain varied small md vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | md Explicit
+detect game.md md - | 32x | refused Ambiguous { first: S32x, second: MegaDrive }
+detect game.md md - | sms gg a78 | md Explicit conflict
+detect game.md md - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.md md - | nes | refused Foreign(OtherSystem("NES"))
+detect game.md md - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.md md - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.md md - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.md md - | zip | refused Foreign(Archive("ZIP"))
+detect game.md md md | plain varied small md vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | md Explicit
+detect game.md md md | 32x | refused Ambiguous { first: S32x, second: MegaDrive }
+detect game.md md md | sms gg a78 | md Explicit conflict
+detect game.md md md | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.md md md | nes | refused Foreign(OtherSystem("NES"))
+detect game.md md md | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.md md md | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.md md md | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.md md md | zip | refused Foreign(Archive("ZIP"))
+detect game.gen auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.gen auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.gen auto - | md | md Header
+detect game.gen auto - | vectors | md Vectors
+detect game.gen auto - | 32x | 32x Header
+detect game.gen auto - | sms | refused Ambiguous { first: MegaDrive, second: MasterSystem }
+detect game.gen auto - | gg | refused Ambiguous { first: MegaDrive, second: GameGear }
+detect game.gen auto - | gb | gb Header conflict
+detect game.gen auto - | gbc | gbc Header conflict
+detect game.gen auto - | nes unif | nes Header conflict
+detect game.gen auto - | fds quick-disk | fds Header conflict
+detect game.gen auto - | lynx bll | lynx Header conflict
+detect game.gen auto - | a78 | a78 Header conflict
+detect game.gen auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.gen auto - | ngp | ngp Header
+detect game.gen auto - | ngpc | ngpc Header
+detect game.gen auto - | gamecom | gamecom Header conflict
+detect game.gen auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.smd auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.smd auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.smd auto - | md | md Header
+detect game.smd auto - | vectors | md Vectors
+detect game.smd auto - | 32x | 32x Header
+detect game.smd auto - | sms | refused Ambiguous { first: MegaDrive, second: MasterSystem }
+detect game.smd auto - | gg | refused Ambiguous { first: MegaDrive, second: GameGear }
+detect game.smd auto - | gb | gb Header conflict
+detect game.smd auto - | gbc | gbc Header conflict
+detect game.smd auto - | nes unif | nes Header conflict
+detect game.smd auto - | fds quick-disk | fds Header conflict
+detect game.smd auto - | lynx bll | lynx Header conflict
+detect game.smd auto - | a78 | a78 Header conflict
+detect game.smd auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.smd auto - | ngp | ngp Header
+detect game.smd auto - | ngpc | ngpc Header
+detect game.smd auto - | gamecom | gamecom Header conflict
+detect game.smd auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto - | plain tmr | refused Foreign(NotCartridge)
+detect game.bin auto - | varied small jag jag-program | refused AmbiguousAtari
+detect game.bin auto - | md | md Header
+detect game.bin auto - | vectors | md Vectors
+detect game.bin auto - | 32x | 32x Header
+detect game.bin auto - | sms | sms Header
+detect game.bin auto - | gg | gg Header
+detect game.bin auto - | gb | gb Header
+detect game.bin auto - | gbc | gbc Header
+detect game.bin auto - | nes unif | nes Header
+detect game.bin auto - | fds quick-disk | fds Header
+detect game.bin auto - | lynx bll | lynx Header
+detect game.bin auto - | a78 | a78 Header
+detect game.bin auto - | cart-a52 | a52 Header
+detect game.bin auto - | cart-a8 | a8 Header
+detect game.bin auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto - | ngp | ngp Header
+detect game.bin auto - | ngpc | ngpc Header
+detect game.bin auto - | gamecom | gamecom Header
+detect game.bin auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto md | plain varied small md vectors tmr jag jag-program | md Declaration
+detect game.bin auto md | 32x | 32x Header
+detect game.bin auto md | sms | refused Ambiguous { first: MegaDrive, second: MasterSystem }
+detect game.bin auto md | gg | refused Ambiguous { first: MegaDrive, second: GameGear }
+detect game.bin auto md | gb | refused Ambiguous { first: MegaDrive, second: GameBoy }
+detect game.bin auto md | gbc | refused Ambiguous { first: MegaDrive, second: GameBoyColor }
+detect game.bin auto md | nes unif | refused Ambiguous { first: MegaDrive, second: Nes }
+detect game.bin auto md | fds quick-disk | refused Ambiguous { first: MegaDrive, second: Fds }
+detect game.bin auto md | lynx bll | lynx Header conflict
+detect game.bin auto md | a78 | a78 Header conflict
+detect game.bin auto md | cart-a52 | refused Ambiguous { first: Atari5200, second: MegaDrive }
+detect game.bin auto md | cart-a8 | refused Ambiguous { first: Atari8Bit, second: MegaDrive }
+detect game.bin auto md | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto md | ngp | ngp Header
+detect game.bin auto md | ngpc | ngpc Header
+detect game.bin auto md | gamecom | gamecom Header conflict
+detect game.bin auto md | zip | refused Foreign(Archive("ZIP"))
+detect game.bin md - | plain varied small md vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | md Explicit
+detect game.bin md - | 32x | refused Ambiguous { first: S32x, second: MegaDrive }
+detect game.bin md - | sms gg a78 | md Explicit conflict
+detect game.bin md - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin md - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin md - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin md - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin md - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin md - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin md md | plain varied small md vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | md Explicit
+detect game.bin md md | 32x | refused Ambiguous { first: S32x, second: MegaDrive }
+detect game.bin md md | sms gg a78 | md Explicit conflict
+detect game.bin md md | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin md md | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin md md | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin md md | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin md md | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin md md | zip | refused Foreign(Archive("ZIP"))

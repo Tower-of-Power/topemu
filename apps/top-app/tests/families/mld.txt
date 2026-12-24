@@ -1,0 +1,6 @@
+system sega.mld "Sega - Mega LD (LaserActive)" "Mega LD" LD 2fb5a8 catalog
+page sega.mld shader.sega.mld layout=MegaDrive console=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. controls=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. enhanced-psg=false
+options sega.mld as=sega.md
+bios sega.mld pac_us pac_jp
+bios-row pac_jp "Sega PAC BIOS · Japan"
+bios-row pac_us "Sega PAC BIOS · USA"

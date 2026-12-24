@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0021 — Neo Geo AES and MVS as a cartridge family (`System<NeoGeo>`)
 
-- Status: accepted (2026-12-17, orchestrator under the owner's delegation; one cross-family review by muse-spark-1.3, approved with no blocking findings)
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; one cross-family review by muse-spark-1.3, approved with no blocking findings). Notes of 2026-12-24 in "Durable storage" rule 2 and under the identity table, amended by [ADR-0069](0069-session-clock.md)
 - Date: 2026-12-17
 - Decider: orchestrator under the owner's delegation, after one cross-family review
 - Scope: [#867](https://github.com/Tower-of-Power/topemu/issues/867) in [M-NG](https://github.com/Tower-of-Power/topemu/issues/816), [approved plan r2](https://plans.paulo.dev/p/m-ng-neo-geo-aes-mvs-b5b38b21) D1–D14
@@ -190,6 +190,8 @@ Split state into three contracts, as plan D8:
 | **Reproducible boot inputs** | Initial backup RAM image and its hash, initial card bytes and hash, initial cartridge RAM per slot, the RTC seed (policy, calendar, phase, applied off seconds and resolved start calendar), boot-class DIPs. A movie and a netplay start carry them. |
 | **Mutable state** | Active slot, input levels, live DIPs (free play, freeze), inserted card, its bytes and write-protect, the latch, flops and counters, every device continuation, displays and lamps, current backup, work and cartridge RAM, and every slot's own device state. |
 
+*Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) §7.2):* the RTC policy leaves the immutable compatibility row. Its byte becomes the constant 2 (`Retained`), so no epoch changes, and leaves the identity the next time the epoch changes for another reason. This holds once ADR-0069's step 5 is on main.
+
 DIP class is the S-NG-MVS table: bits 6 and 7 are live changes with a timestamp, all others need a new boot. The current card, backup and cartridge RAM digests are **not** in identity, so a matching File restores an earlier one.
 
 | Tag / instance | Mutable contents |
@@ -215,6 +217,8 @@ Every durable image uses the confirmed offer and acknowledge writer of [session 
 
 1. **Backup RAM and BIOS change.** The image belongs to the BIOS that wrote it (S-NG-MVS 8, 9). A different BIOS gets a typed prompt: keep, fresh generation, or a new cabinet. Without a user the default keeps the image and never edits its bytes. A fresh image is always a new generation.
 2. **Battery continuity.** The host loads the cabinet at cold open. A virgin cabinet seeds the calendar from one host timestamp, with phase zero. A retained cabinet advances its calendar by `max(0, floor((now − anchor) / 1 s))` whole seconds, using absolute instants and the calendar rules of RTC §3, and never overwrites a BIOS-set time. The anchor is host metadata recorded with the confirmed image and is never sampled again on retry. Fixed time takes the configured calendar at each cold boot with an off delta of zero. Both policies are immutable until the next boot. The policy, seed, phase and applied off seconds go into identity, the movie and replay headers, with the initial durable bytes' hashes sealed. Playback reconstructs from them and never touches the host clock. Reset and power cycling do not advance the calendar in session ticks.
+
+   *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) §3 and §7):* a new cabinet starts at the player's local time and no longer at UTC. A session with a fixed date saves nothing of the clock. The policy, seed, phase and seconds away are session inputs and leave the identity. This holds once ADR-0069's step 5 is on main.
 3. **Write protocol.** Capture each dirty image from one confirmed Slot as immutable bytes plus the head generation it expects. Serialize per key and rebase queued successors only on this writer's own successful commit. Under the store lock compare the head, stage with sync, rename on the same filesystem and sync the directory. On a conflict **detach every key of the session** before replacing anything. Retry transient errors with the same captured bytes and check first for a previous successful publication. Retain the prior complete generation. A corrupt store is refused without overwriting.
 4. **Detach.** An old File load across launches, a rewind onto a divergent timeline, replay and a competing session work on a **session-private copy of every image**. Compare durable contents and timeline provenance before publishing. Foreign or uncertain lineage detaches even when bytes match. Revoke pending write authority under the lock, notify the user and keep the detachment outside guest state until unload. Savestates retain private progress. A later load, confirmation or unload cannot reattach. Private rollback and run-ahead to the same retained timeline discard speculation and keep ordinary confirmation.
 5. **Test set:** A saves, B saves, restore old A, play, reload and unload leaves B's cabinet and card byte-identical (A/B/A); eject and reinsert; two stale writers; a retry after each publication step; a discarded run-ahead prediction; factory reset isolation.

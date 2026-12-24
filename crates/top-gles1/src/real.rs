@@ -57,16 +57,6 @@ impl Wide {
         Self(ENV.from_signed::<F64>(value).0)
     }
 
-    /// An integer below 2^84 in magnitude, rounded once.
-    pub fn from_wide_int(value: i128) -> Self {
-        /// 2^32 in binary64.
-        const HIGH: Wide = Wide(F64((1023 + 32) << 52));
-        // Both parts are exact, so only their sum rounds.
-        let high = i64::try_from(value >> 32).unwrap_or(0);
-        let low = i64::try_from(value & 0xFFFF_FFFF).unwrap_or(0);
-        Self::from_int(high).times(HIGH).plus(Self::from_int(low))
-    }
-
     /// The nearest integer, the even one of two. Values out of range, and a NaN, give the
     /// nearest end.
     pub fn to_int(self) -> i64 {
@@ -112,6 +102,18 @@ impl Wide {
 
     pub fn is_zero(self) -> bool {
         self.0.0 << 1 == 0
+    }
+
+    /// `self · 2^power`, for a power within ±1000; one further out is taken as ±1000.
+    pub fn scaled(self, power: i32) -> Self {
+        let exponent = 1023 + i64::from(power.clamp(-1000, 1000));
+        self.times(Self(F64(exponent.unsigned_abs() << 52)))
+    }
+
+    /// The power of two at or below the magnitude of a normal number; 1024 for an infinity or a
+    /// NaN.
+    pub fn exponent(self) -> i32 {
+        i32::try_from(self.0.0 << 1 >> 53).unwrap_or(0) - 1023
     }
 
     /// `self < b`; false for a NaN.

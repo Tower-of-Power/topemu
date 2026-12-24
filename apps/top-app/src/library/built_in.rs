@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Titles that are in the build and have no file (ADR-0066 §2.8, B1 to B3).
+//!
+//! A family declares them with a function in its launch module and adds that
+//! function to [`FAMILIES`]. The library lists them beside the scanned rows.
+//! They are never in the scan cache, and they need no library folder.
+use top_content::{BuiltInId, ContentId};
+use top_ui::game_list::System;
+
+/// One title of the build.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Entry {
+    /// Permanent once released. The player's marks are stored under it.
+    pub id: BuiltInId,
+    /// The catalogue message with its name. Two entries with the same content
+    /// may differ here (rule L5).
+    pub name: &'static str,
+    pub content: ContentId,
+}
+
+impl Entry {
+    /// The system the entry is listed under and hidden with.
+    pub(crate) fn system(&self) -> Option<System> {
+        System::from_key(self.content.profile.key())
+    }
+}
+
+/// The families that declare entries.
+const FAMILIES: &[fn() -> Vec<Entry>] = &[];
+
+/// Every entry of the build, in the order the families declare them.
+pub(crate) fn entries() -> Vec<Entry> {
+    FAMILIES.iter().flat_map(|family| family()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_entry_has_its_own_id_and_a_system() {
+        let mut ids = std::collections::HashSet::new();
+        for entry in entries() {
+            assert!(ids.insert(entry.id), "{} twice", entry.id.as_str());
+            assert!(entry.system().is_some(), "{}", entry.id.as_str());
+        }
+    }
+}

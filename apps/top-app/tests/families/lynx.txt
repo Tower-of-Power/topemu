@@ -1,0 +1,7 @@
+family lynx atari.lynx layout=Lynx recording=lynx disc=lynx
+files lynx data/Saves/lynx-<key>.e2p data/States/lynx-<key>.slot1.state
+system atari.lynx "Atari - Lynx" "Atari Lynx" LYNX b49b71 catalog
+page atari.lynx shader.atari.lynx layout=Lynx console=- controls=- enhanced-psg=false
+options atari.lynx lynx.model=auto lynx.bll_direct_load=on lynx.rotation=auto lynx.lcd.ghosting=off lynx.lcd.dac_profile=linear lynx.lcd.follow_flip=off lynx.lcd.backlight=on shader=off
+bios atari.lynx lynx-boot
+bios-row lynx-boot "Atari Lynx boot ROM"

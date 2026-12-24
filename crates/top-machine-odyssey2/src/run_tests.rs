@@ -76,7 +76,7 @@ fn characters() -> CharacterRom {
     CharacterRom([0x5a; CHARACTER_ROM_LEN])
 }
 
-fn power_on(model: Model) -> System<Odyssey2> {
+pub(crate) fn power_on(model: Model) -> System<Odyssey2> {
     Odyssey2::power_on(
         model,
         busy_firmware(),
@@ -88,7 +88,7 @@ fn power_on(model: Model) -> System<Odyssey2> {
 }
 
 /// Runs to the first cut at or after a tick and returns it.
-fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
+pub(crate) fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
     let cycle = system.machine().timebase().machine_cycle();
     let cut = Time::odyssey2(tick.next_multiple_of(cycle));
     let mut recovery = system.slot();
@@ -100,7 +100,7 @@ fn run_to(system: &mut System<Odyssey2>, tick: u64) -> u64 {
     cut.edge
 }
 
-fn hash(system: &mut System<Odyssey2>) -> StateHash {
+pub(crate) fn hash(system: &mut System<Odyssey2>) -> StateHash {
     let (mut scratch, mut cache) = system.hash_tools();
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }

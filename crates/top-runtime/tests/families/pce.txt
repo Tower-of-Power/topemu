@@ -1,0 +1,111 @@
+family pce "PC Engine" frame-cut=1
+picker pce "PC Engine"
+layout pce_bindings game_pce_bindings ports=1
+default pce_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default pce_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default pce_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default pce_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default pce_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default pce_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default pce_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default pce_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default pce_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default pce_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default pce_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default pce_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default pce_bindings 12 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default pce_bindings 13 {"control":{"Key":21},"port":"One","button":"Select"}
+default pce_bindings 14 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default pce_bindings 15 {"control":{"Key":40},"port":"One","button":"Start"}
+default pce_bindings 16 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default pce_bindings 17 {"control":{"Key":7},"port":"One","button":"Y"}
+default pce_bindings 18 {"control":{"Gamepad":[0,"L"]},"port":"One","button":"L"}
+default pce_bindings 19 {"control":{"Key":20},"port":"One","button":"L"}
+default pce_bindings 20 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default pce_bindings 21 {"control":{"Key":26},"port":"One","button":"X"}
+default pce_bindings 22 {"control":{"Gamepad":[0,"R"]},"port":"One","button":"R"}
+default pce_bindings 23 {"control":{"Key":8},"port":"One","button":"R"}
+profile pce-multitap "TurboTap (Players 2–5)" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:II:- 8:I:- 2:Select:- 3:Run:- 1:III:- 10:IV:- 9:V:- 11:VI:- 20:Up:- 21:Down:- 22:Left:- 23:Right:- 16:II:- 24:I:- 18:Select:- 19:Run:- 17:III:- 26:IV:- 25:V:- 27:VI:- 36:Up:- 37:Down:- 38:Left:- 39:Right:- 32:II:- 40:I:- 34:Select:- 35:Run:- 33:III:- 42:IV:- 41:V:- 43:VI:- 52:Up:- 53:Down:- 54:Left:- 55:Right:- 48:II:- 56:I:- 50:Select:- 51:Run:- 49:III:- 58:IV:- 57:V:- 59:VI:-
+profile pce-pad "PC Engine Controller" 4:Up:- 5:Down:- 6:Left:- 7:Right:- 0:II:- 8:I:- 2:Select:- 3:Run:- 1:III:- 10:IV:- 9:V:- 11:VI:-
+detect game.pce auto - | plain varied small vectors tmr unif cart-a52 cart-a8 jag jag-program | pce Extension
+detect game.pce auto - | md | refused Ambiguous { first: PcEngine, second: MegaDrive }
+detect game.pce auto - | 32x | refused Ambiguous { first: PcEngine, second: S32x }
+detect game.pce auto - | sms | refused Ambiguous { first: PcEngine, second: MasterSystem }
+detect game.pce auto - | gg | refused Ambiguous { first: PcEngine, second: GameGear }
+detect game.pce auto - | gb | gb Header conflict
+detect game.pce auto - | gbc | gbc Header conflict
+detect game.pce auto - | nes | nes Header conflict
+detect game.pce auto - | fds quick-disk | fds Header conflict
+detect game.pce auto - | lynx bll | lynx Header conflict
+detect game.pce auto - | a78 | a78 Header conflict
+detect game.pce auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.pce auto - | ngp | ngp Header
+detect game.pce auto - | ngpc | ngpc Header
+detect game.pce auto - | gamecom | gamecom Header conflict
+detect game.pce auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.pce auto pce | plain varied small vectors tmr unif cart-a52 cart-a8 jag jag-program | pce Extension
+detect game.pce auto pce | md | refused Ambiguous { first: PcEngine, second: MegaDrive }
+detect game.pce auto pce | 32x | refused Ambiguous { first: PcEngine, second: S32x }
+detect game.pce auto pce | sms | refused Ambiguous { first: PcEngine, second: MasterSystem }
+detect game.pce auto pce | gg | refused Ambiguous { first: PcEngine, second: GameGear }
+detect game.pce auto pce | gb | refused Ambiguous { first: PcEngine, second: GameBoy }
+detect game.pce auto pce | gbc | refused Ambiguous { first: PcEngine, second: GameBoyColor }
+detect game.pce auto pce | nes | refused Ambiguous { first: PcEngine, second: Nes }
+detect game.pce auto pce | fds quick-disk | refused Ambiguous { first: PcEngine, second: Fds }
+detect game.pce auto pce | lynx bll | lynx Header conflict
+detect game.pce auto pce | a78 | a78 Header conflict
+detect game.pce auto pce | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.pce auto pce | ngp | ngp Header
+detect game.pce auto pce | ngpc | ngpc Header
+detect game.pce auto pce | gamecom | gamecom Header conflict
+detect game.pce auto pce | zip | refused Foreign(Archive("ZIP"))
+detect game.pce pce - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | pce Explicit
+detect game.pce pce - | md 32x sms gg a78 | pce Explicit conflict
+detect game.pce pce - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.pce pce - | nes | refused Foreign(OtherSystem("NES"))
+detect game.pce pce - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.pce pce - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.pce pce - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.pce pce - | zip | refused Foreign(Archive("ZIP"))
+detect game.pce pce pce | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | pce Explicit
+detect game.pce pce pce | md 32x sms gg a78 | pce Explicit conflict
+detect game.pce pce pce | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.pce pce pce | nes | refused Foreign(OtherSystem("NES"))
+detect game.pce pce pce | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.pce pce pce | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.pce pce pce | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.pce pce pce | zip | refused Foreign(Archive("ZIP"))
+detect game.bin auto pce | plain varied small vectors tmr jag jag-program | pce Declaration
+detect game.bin auto pce | md | refused Ambiguous { first: PcEngine, second: MegaDrive }
+detect game.bin auto pce | 32x | refused Ambiguous { first: PcEngine, second: S32x }
+detect game.bin auto pce | sms | refused Ambiguous { first: PcEngine, second: MasterSystem }
+detect game.bin auto pce | gg | refused Ambiguous { first: PcEngine, second: GameGear }
+detect game.bin auto pce | gb | refused Ambiguous { first: PcEngine, second: GameBoy }
+detect game.bin auto pce | gbc | refused Ambiguous { first: PcEngine, second: GameBoyColor }
+detect game.bin auto pce | nes unif | refused Ambiguous { first: PcEngine, second: Nes }
+detect game.bin auto pce | fds quick-disk | refused Ambiguous { first: PcEngine, second: Fds }
+detect game.bin auto pce | lynx bll | lynx Header conflict
+detect game.bin auto pce | a78 | a78 Header conflict
+detect game.bin auto pce | cart-a52 | refused Ambiguous { first: Atari5200, second: PcEngine }
+detect game.bin auto pce | cart-a8 | refused Ambiguous { first: Atari8Bit, second: PcEngine }
+detect game.bin auto pce | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto pce | ngp | ngp Header
+detect game.bin auto pce | ngpc | ngpc Header
+detect game.bin auto pce | gamecom | gamecom Header conflict
+detect game.bin auto pce | zip | refused Foreign(Archive("ZIP"))
+detect game.bin pce - | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | pce Explicit
+detect game.bin pce - | md 32x sms gg a78 | pce Explicit conflict
+detect game.bin pce - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin pce - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin pce - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin pce - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin pce - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin pce - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin pce pce | plain varied small vectors tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | pce Explicit
+detect game.bin pce pce | md 32x sms gg a78 | pce Explicit conflict
+detect game.bin pce pce | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin pce pce | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin pce pce | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin pce pce | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin pce pce | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin pce pce | zip | refused Foreign(Archive("ZIP"))
