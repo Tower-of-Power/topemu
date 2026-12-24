@@ -664,11 +664,18 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Intellivision {
             return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
         }
+        if resolution.payload.family == top_content::Family::Channelf {
+            return self.open_channelf(config.unwrap_or(&defaults), &rom);
+        }
         if resolution.payload.family == top_content::Family::VirtualBoy {
             return self.open_vb(config.unwrap_or(&defaults), &key, rom);
         }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
+        }
+        if resolution.payload.family == top_content::Family::Coleco {
+            let config = config.unwrap_or(&defaults);
+            return self.open_session(crate::launch::coleco::headless(config, &rom)?);
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
@@ -1048,7 +1055,13 @@ impl<B: GfxBackend> Runner<'_, B> {
         key: &str,
         rom: &[u8],
     ) -> io::Result<()> {
-        let session = crate::launch::a5200::headless(config, key, rom)?;
+        self.open_session(crate::launch::a5200::headless(config, key, rom)?)
+    }
+
+    fn open_session<S: top_runtime::RuntimeSession + Send + 'static>(
+        &mut self,
+        session: S,
+    ) -> io::Result<()> {
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1110,6 +1123,25 @@ impl<B: GfxBackend> Runner<'_, B> {
         source: &top_content::Source,
     ) -> io::Result<()> {
         let session = crate::launch::intv::headless(config, key, rom, source)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(session),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_channelf(
+        &mut self,
+        config: &top_runtime::config::Config,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let session = crate::launch::channelf::headless(config, rom)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,

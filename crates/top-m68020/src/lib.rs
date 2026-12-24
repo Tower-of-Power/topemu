@@ -93,12 +93,15 @@ pub mod bus;
 pub mod cond;
 pub mod cpu;
 pub mod decode;
+mod disasm;
 pub mod ea;
 pub mod exception;
 pub mod ext;
 pub mod pending;
 pub mod second;
 pub mod state;
+
+pub use disasm::{Disassembly, disassemble};
 
 #[cfg(test)]
 mod tests;

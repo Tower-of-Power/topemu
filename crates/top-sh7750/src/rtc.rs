@@ -114,11 +114,11 @@ pub struct Rtc {
 }
 pod_struct!(Rtc {
     1 => time: [u32; FIELDS],
-    2 => year: u32,
+    2 => year: u32 => 0..0x1_0000,
     3 => alarm: [u32; FIELDS],
     4 => rcr1: u32,
     5 => rcr2: u32,
-    6 => divider: u32,
+    6 => divider: u32 => 0..DIVIDER_WRAP,
 });
 
 /// What an address selects.

@@ -28,16 +28,17 @@ pub const SPRITE_TABLE_BYTES: u16 = 0x200;
 pub const PALETTE_RAM: u16 = 0xFE00;
 
 /// The four video modes selected by port `0x60` (crate header quirk 5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, top_state::Pod)]
+#[repr(u8)]
 pub enum VideoMode {
     /// Shade table and palette ports, 2-bit tiles.
-    Mono,
+    Mono = 0,
     /// Palette RAM, 2-bit tiles.
-    Colour2,
+    Colour2 = 1,
     /// Palette RAM, 4-bit planar tiles.
-    Colour4Planar,
+    Colour4Planar = 2,
     /// Palette RAM, 4-bit packed tiles.
-    Colour4Packed,
+    Colour4Packed = 3,
 }
 
 impl VideoMode {

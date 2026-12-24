@@ -218,11 +218,13 @@ pub(super) fn save_files(
         Some(Family::GameBoy | Family::GameBoyColor) => {
             Some(crate::launch::gb::save_files(folders, config, key))
         }
+        Some(Family::Coleco) => Some(crate::launch::coleco::save_files(folders, config, key)),
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Gamecom) => Some(crate::launch::gamecom::save_files(folders, config, key)),
         Some(Family::Odyssey2) => Some(crate::launch::odyssey2::save_files(folders, config, key)),
         Some(Family::Intellivision) => Some(crate::launch::intv::save_files(folders, config, key)),
         Some(Family::VirtualBoy) => Some(crate::launch::vb::save_files(folders, config, key)),
+        Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
         Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
@@ -251,6 +253,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         Family::GameBoy | Family::GameBoyColor => {
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
+        Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
         Family::Odyssey2 => Some(crate::launch::odyssey2::cartridge_status(&bytes).0),
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),

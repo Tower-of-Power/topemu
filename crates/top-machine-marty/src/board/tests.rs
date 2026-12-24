@@ -50,8 +50,8 @@ pub fn snapshot(board: &Board) -> Snapshot {
     );
     let slow = format!("{floppy:?} {pads:?} {keyboard:?} {card:?} {rtc:?}");
     let picture = format!(
-        "{:?} {:?} {:?} {:?} {:?} {:?}",
-        video.crtc, video.output, video.planes, video.mask, video.sprites, video.drawn
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        video.crtc, video.output, video.planes, video.mask, video.sprites, video.drawn, video.given
     );
     // The part of main memory that the programs use.
     let main = (0..0x8000)

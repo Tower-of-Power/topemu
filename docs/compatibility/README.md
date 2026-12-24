@@ -21,6 +21,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Game Boy Advance | [No sweep yet](gba.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 | Neo Geo (AES / MVS) | [No sweep yet; per-revision qualification](neo-geo.md) |
+| ColecoVision | [No sweep yet](coleco.md) |
 | Mattel Intellivision | [No sweep yet](intellivision.md) |
 | Tiger Game.com | [No sweep yet](gamecom.md) |
 | Magnavox Odyssey (1972) | [Does not apply: no programs](magnavox-odyssey.md) |

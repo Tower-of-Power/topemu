@@ -2,13 +2,16 @@
 //! The console on the kernel: composition, power-on and host access at a
 //! cut (lib.rs note 7).
 
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
-use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::av::{Field, FieldWriter, FrameSink, Retain};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunOutcome, Slot, System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RuleMatch, RunOutcome, Slot, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
+use top_cp1610::Registers;
 use top_intv::{
     controller::Contacts,
     profile::{BoardProfile, LaunchError, NTSC_TICKS_PER_CYCLE},
@@ -22,15 +25,14 @@ use top_time::{DomainId, Time};
 
 use crate::{
     Cartridge, Firmware, Machine,
-    output::{self, Batches, BoardSink, FieldTarget},
+    debug::Stops,
+    output::{self, Batches, FieldTarget},
     state::Scalars,
 };
 
 /// Room kept after the last cut, so that no tick of a machine cycle
 /// overflows.
 const MAX_CUT: u64 = u64::MAX - 0x40_0000;
-
-const CPU: u8 = 0;
 
 static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
@@ -65,17 +67,6 @@ impl Machine {
     #[must_use]
     pub const fn now(&self) -> u64 {
         self.board().cycles() * NTSC_TICKS_PER_CYCLE
-    }
-
-    /// Runs from the published cut to the exclusive target of the pass.
-    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, output: &mut impl BoardSink) {
-        while self.now() < exec.target() {
-            exec.count(|counters| {
-                counters.masters[usize::from(CPU)].steps += 1;
-                counters.masters[usize::from(CPU)].cycles += 1;
-            });
-            self.cycle_with(output);
-        }
     }
 }
 
@@ -217,7 +208,8 @@ pub trait IntellivisionExt {
     fn intv_reset(&mut self) -> Result<(), StateError>;
 
     /// Runs to the first machine cycle at or after `target` and delivers the
-    /// picture and sound of the interval (lib.rs notes 9 and 10).
+    /// picture and sound of the interval (lib.rs notes 9 and 10). An observer
+    /// sees the events of [`crate::debug`], and cannot stop the run.
     fn run_intv_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -227,6 +219,36 @@ pub trait IntellivisionExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the first machine cycle at or after `target`, or to an earlier
+    /// stop that the observer asks for, and delivers the picture and sound of
+    /// the interval that is kept ([`crate::debug`]).
+    fn run_intv_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        sink: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Replaces the processor's registers, for a debugger. Refused inside an
+    /// instruction, which has its own copies of them.
+    ///
+    /// # Errors
+    /// Refuses a machine that is not between two instructions, flag bits the
+    /// processor does not have and a provisional machine.
+    fn intv_edit_registers(&mut self, registers: &Registers) -> Result<(), StateError>;
+
+    /// Writes words of RAM by bus address, without a bus access. A narrower
+    /// memory keeps the low bits.
+    ///
+    /// # Errors
+    /// Refuses the whole list when an address has no RAM, and a provisional
+    /// machine.
+    fn intv_write_ram(&mut self, writes: &[(u16, u16)]) -> Result<(), StateError>;
 
     /// Index of the next frame of the 48 kHz grid.
     fn intv_audio_position(&self) -> u64;
@@ -312,6 +334,48 @@ impl IntellivisionExt for System<Intellivision> {
         run_with_output(self, exec, target, recovery, sink)
     }
 
+    fn run_intv_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        sink: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        let Some(target) = Intellivision::normalize_target(self.machine(), target) else {
+            return RunOutcome::InvalidTarget;
+        };
+        let mut stops = Stops { sink };
+        run_stoppable(self, &owner::KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn intv_edit_registers(&mut self, registers: &Registers) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            if !machine.between_instructions() {
+                return Err(StateError::InvalidScalar);
+            }
+            let mut state = machine.cpu().snapshot();
+            state.registers = *registers;
+            machine.restore_cpu(&state)
+        })
+    }
+
+    fn intv_write_ram(&mut self, writes: &[(u16, u16)]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let board = machine.board_mut();
+            if !writes.iter().all(|&(address, _)| board.is_ram(address)) {
+                return Err(StateError::InvalidScalar);
+            }
+            for &(address, data) in writes {
+                board.poke(address, data);
+            }
+            Ok(())
+        })
+    }
+
     fn intv_audio_position(&self) -> u64 {
         self.machine().board().mixer().index()
     }
@@ -364,4 +428,4 @@ impl IntellivisionExt for System<Intellivision> {
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
-mod tests;
+pub(crate) mod tests;

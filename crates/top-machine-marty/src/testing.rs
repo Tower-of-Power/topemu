@@ -10,6 +10,7 @@ use top_marty::memory::{Memory, Roms, Windows};
 use top_marty::pad::{Buttons, Unit};
 use top_marty::rtc::Start;
 use top_marty::system::blank_serial_rom;
+use top_marty::video::crtc::Raster;
 use top_marty::video::output::Colour;
 use top_state::file::{FillProfile, PowerOn};
 use top_time::civil::CivilTime;
@@ -191,9 +192,11 @@ pub struct Log {
 }
 
 impl Sink for Log {
-    fn strip(&mut self, line: u32, clock: u32, colours: &[Colour]) {
-        self.strips
-            .push((self.fields.len(), line, clock, colours.to_vec()));
+    fn strip(&mut self, raster: Raster, clock: u32, colours: &[Colour]) {
+        let field = self.fields.len();
+        // Line 3 is the first that starts in a field, see `PICTURE`.
+        let number = u32::from(raster.line) + 3;
+        self.strips.push((field, number, clock, colours.to_vec()));
     }
 
     fn field(&mut self, time: u64) {

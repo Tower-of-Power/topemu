@@ -43,6 +43,7 @@ use top_marty::rtc::{self, Rtc};
 use top_marty::sound;
 use top_marty::system::{ResetCause, SERIAL_ROM_SIZE, System};
 use top_marty::timers::{self, ChannelTimers, IntervalTimer};
+use top_marty::video::crtc::Raster;
 use top_marty::video::output::Colour;
 use top_marty::video::{access, field};
 use top_state::file::PowerOn;
@@ -54,16 +55,36 @@ use crate::video::Video;
 
 /// Takes the picture and the sound of a run.
 pub trait Sink {
-    /// Part of a line of the picture: the line, the clock in the line at which
-    /// it starts, and a colour for each clock. The strips of a field do not
-    /// overlap. A place that no strip of a field gives is black.
-    fn strip(&mut self, line: u32, clock: u32, colours: &[Colour]);
+    /// Whether the picture must be made. It changes nothing in the machine.
+    fn wants_picture(&self) -> bool {
+        true
+    }
 
-    /// The picture of a field is complete. The next one starts at this tick.
+    /// Part of a line of the picture: its place, the clock in the line at which
+    /// it starts, and a colour for each clock. The strips of a field come in
+    /// their order and do not overlap. A place that no strip of a field gives is
+    /// blank.
+    fn strip(&mut self, raster: Raster, clock: u32, colours: &[Colour]);
+
+    /// The picture of a field is complete. The next one starts at this tick,
+    /// which is the next one.
     fn field(&mut self, time: u64);
 
     /// A pair of samples, left and right, with the tick of its end.
     fn sound(&mut self, time: u64, pair: [i16; 2]);
+}
+
+/// Takes nothing.
+impl Sink for () {
+    fn wants_picture(&self) -> bool {
+        false
+    }
+
+    fn strip(&mut self, _: Raster, _: u32, _: &[Colour]) {}
+
+    fn field(&mut self, _: u64) {}
+
+    fn sound(&mut self, _: u64, _: [i16; 2]) {}
 }
 
 /// What the console gets when it is switched on.
@@ -323,6 +344,7 @@ impl Board {
     /// an event there.
     fn find_wake(&mut self, now: u64) {
         let events = [
+            Video::next_end(self.now),
             field::next_field(self.now),
             self.channels.next_event(),
             self.interval.next_event(),

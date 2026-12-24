@@ -152,7 +152,7 @@ enum Phase {
 }
 
 /// Registers and positions of the two transfers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct TaDma {
     /// `SB_C2DSTAT` without its fixed bits.
     #[id(1)]
@@ -183,6 +183,7 @@ pub struct TaDma {
     unit: u32,
     /// Units of the current block that were sent.
     #[id(11)]
+    #[range(0..0x101)]
     sent: u32,
     /// Units the current block has, once known.
     #[id(12)]
@@ -193,6 +194,34 @@ pub struct TaDma {
     /// `SB_LMMODE0` and `SB_LMMODE1`.
     #[id(14)]
     bus_select: [u32; 2],
+}
+
+impl TaDma {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            destination: 0,
+            length: 0,
+            channel_2_runs: false,
+            table: 0,
+            base: 0,
+            wide_links: false,
+            shifted_links: false,
+            links_read: 0,
+            phase: Phase::Idle,
+            unit: 0,
+            sent: 0,
+            size: 0,
+            next: 0,
+            bus_select: [0; 2],
+        }
+    }
+}
+
+impl Default for TaDma {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 impl TaDma {

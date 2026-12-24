@@ -269,7 +269,7 @@ pub struct Move {
 }
 
 /// The settings of a channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct Settings {
     #[id(1)]
     device: u32,
@@ -283,8 +283,27 @@ struct Settings {
     trigger: u32,
 }
 
+impl Settings {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            device: 0,
+            memory: 0,
+            length: 0,
+            direction: 0,
+            trigger: 0,
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
 /// One channel.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct State {
     /// The registers, as written.
     #[id(1)]
@@ -304,6 +323,27 @@ struct State {
     /// Bytes moved since the start.
     #[id(7)]
     moved: u32,
+}
+
+impl State {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            set: Settings::blank(),
+            used: Settings::blank(),
+            enabled: false,
+            busy: false,
+            waits: false,
+            suspend: 0,
+            moved: 0,
+        }
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self::blank()
+    }
 }
 
 /// The registers and the state of all channels.
@@ -340,6 +380,16 @@ impl Default for BusDma {
 }
 
 impl BusDma {
+    /// Whether every running transfer has bytes left. A saved state is
+    /// checked with it.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        Channel::ALL
+            .into_iter()
+            .zip(&self.channels)
+            .all(|(channel, state)| !state.busy || state.moved < bytes(channel, state.used.length))
+    }
+
     /// Reads the register at `offset`. `None` when this block has none there
     /// or it is write only.
     #[must_use]

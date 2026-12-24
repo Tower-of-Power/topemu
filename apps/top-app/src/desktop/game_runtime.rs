@@ -885,10 +885,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
                             | top_content::Family::Atari8Bit
+                            | top_content::Family::Coleco
                             | top_content::Family::Lynx
                             | top_content::Family::Gamecom
                             | top_content::Family::Intellivision
                             | top_content::Family::VirtualBoy
+                            | top_content::Family::Channelf
                             | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
