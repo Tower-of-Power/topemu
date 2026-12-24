@@ -301,32 +301,6 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
-                // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
-                Family::Atari2600
-                | Family::Atari5200
-                | Family::Atari8Bit
-                | Family::Gamecom
-                | Family::Intellivision
-                | Family::VirtualBoy
-                | Family::NeoGeoPocket
-                | Family::NeoGeoPocketColor
-                | Family::NeoGeo
-                | Family::GameBoy
-                | Family::GameBoyColor
-                | Family::Lynx
-                | Family::Snes
-                | Family::Nes
-                | Family::Fds
-                | Family::GameBoyAdvance
-                | Family::Atari7800
-                | Family::PcEngine
-                | Family::SuperGrafx
-                | Family::Jaguar
-                | Family::Odyssey2 => {
-                    let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
-                    self.diagnostic(abi::LogLevel::Error, &error.to_string());
-                    return false;
-                }
                 Family::NeoGeoCd => return false,
                 Family::MegaDrive => {
                     let Some(session) = self.load_md(bytes) else {
@@ -353,6 +327,13 @@ impl Core {
                         return false;
                     }
                 },
+                // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
+                // A new family is not supported here until it has some.
+                family => {
+                    let error = top_session::UnsupportedCartridgeFamily(family.label());
+                    self.diagnostic(abi::LogLevel::Error, &error.to_string());
+                    return false;
+                }
             }
         };
         if !resolution.pbc && payload.conflicting_hints {

@@ -5,3 +5,5 @@ system sega.sc3000 "Sega - SC-3000" "SC-3000" SC 8a97ad catalog
 page sega.sc3000 shader.sega.sc3000 layout=MasterSystem console=- controls=Shared_with_Master_System,_SG-1000_and_SC-3000. enhanced-psg=false
 options sega.sc3000 sms_aperture=active HACK-0017=on shader=off
 bios sega.sc3000
+play sc cheats=sega.sms advance=debugger
+sample sc a.sc 16384 00

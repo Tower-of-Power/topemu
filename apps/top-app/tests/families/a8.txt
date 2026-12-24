@@ -8,3 +8,4 @@ bios-row a8-os-16k "Atari XEGS OS"
 bios-row a8-basic "Atari BASIC"
 bios-row a8-xegs-game "Atari XEGS built-in game"
 bios-row a8-xegs-combined "Atari XEGS combined firmware"
+play a8 cheats=atari.a8 advance=field

@@ -8,3 +8,5 @@ bios-row intv-exec "Intellivision Executive ROM"
 bios-row intv-exec-2 "Intellivision II Executive ROM"
 bios-row intv-exec-sears "Sears Executive ROM"
 bios-row intv-grom "Intellivision graphics ROM"
+play intv cheats=- advance=field
+sample intv a.int 8192 00

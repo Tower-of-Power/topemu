@@ -759,6 +759,25 @@ impl PbcStart {
     }
 }
 
+/// The save file and the state slots of a game, under the names that every
+/// family has unless an older rule names them: `<key>-<game>.sav` and
+/// `<key>-<game>.slotN.state`. A family that never saves writes no save file.
+pub(crate) fn own_save_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    family: Family,
+    game: &str,
+) -> crate::folders::GameFiles {
+    let family = family.key();
+    let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
+    let states = folders.path(top_ui::settings::DataFolder::States, config);
+    crate::folders::GameFiles {
+        save: saves.join(format!("{family}-{game}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{family}-{game}.slot{}.state", i + 1))),
+        notice: None,
+    }
+}
+
 pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
@@ -792,31 +811,7 @@ pub(crate) fn sms_settings(
         Family::Sg1000 | Family::Sc3000 => {
             SmsBoard::for_sg_cartridge(family == Family::Sc3000, system_choice(config, key))
         }
-        Family::MegaDrive
-        | Family::S32x
-        | Family::NeoGeoCd
-        | Family::Atari2600
-        | Family::Atari5200
-        | Family::Atari8Bit
-        | Family::NeoGeoPocket
-        | Family::NeoGeoPocketColor
-        | Family::NeoGeo
-        | Family::GameBoy
-        | Family::GameBoyColor
-        | Family::Lynx
-        | Family::Gamecom
-        | Family::Odyssey2
-        | Family::Intellivision
-        | Family::VirtualBoy
-        | Family::Channelf
-        | Family::Snes
-        | Family::Nes
-        | Family::Fds
-        | Family::GameBoyAdvance
-        | Family::PcEngine
-        | Family::SuperGrafx
-        | Family::Jaguar
-        | Family::Atari7800 => {
+        _ => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -2965,23 +2960,6 @@ impl Staged {
                     path: &file?.path,
                 })
             }
-            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
-            Launch::Mld(_)
-            | Launch::NeoGeo(_)
-            | Launch::Gb(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::Gamecom(_)
-            | Launch::Intv(_)
-            | Launch::Vb(_)
-            | Launch::Channelf(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::A5200(_)
-            | Launch::A8(_)
-            | Launch::Tdo(_)
-            | Launch::A7800(_)
-            | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -3061,6 +3039,8 @@ impl Staged {
                 rom_bytes: hosted.rom_bytes.as_deref(),
                 is_disc: hosted.is_disc,
             }),
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
+            _ => None,
         }
     }
 
@@ -3230,34 +3210,7 @@ impl Staged {
     pub fn md(&self) -> Option<&MdLaunch> {
         match &self.launch {
             Launch::Md(md) => Some(md),
-            Launch::MegaCd(_)
-            | Launch::X32Cd(_)
-            | Launch::Ngcd(_)
-            | Launch::Tdo(_)
-            | Launch::Pcfx(_)
-            | Launch::Mld(_)
-            | Launch::Sms(_)
-            | Launch::A2600(_)
-            | Launch::A7800(_)
-            | Launch::Gb(_)
-            | Launch::Gba(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::Gamecom(_)
-            | Launch::Odyssey2(_)
-            | Launch::Intv(_)
-            | Launch::Vb(_)
-            | Launch::Channelf(_)
-            | Launch::A5200(_)
-            | Launch::A8(_)
-            | Launch::Ngp(_)
-            | Launch::NeoGeo(_)
-            | Launch::Snes(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::Pbc(_)
-            | Launch::Linked(_)
-            | Launch::Libretro(_) => None,
+            _ => None,
         }
     }
 
@@ -3269,37 +3222,10 @@ impl Staged {
 
     pub fn enhanced_psg(&self) -> Option<bool> {
         match &self.launch {
-            Launch::MegaCd(_)
-            | Launch::X32Cd(_)
-            | Launch::Ngcd(_)
-            | Launch::Tdo(_)
-            | Launch::Pcfx(_)
-            | Launch::Mld(_)
-            | Launch::Md(_)
-            | Launch::A2600(_)
-            | Launch::A7800(_)
-            | Launch::Gb(_)
-            | Launch::Gba(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::Gamecom(_)
-            | Launch::Odyssey2(_)
-            | Launch::Intv(_)
-            | Launch::Vb(_)
-            | Launch::Channelf(_)
-            | Launch::A5200(_)
-            | Launch::A8(_)
-            | Launch::Ngp(_)
-            | Launch::NeoGeo(_)
-            | Launch::Snes(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::Pbc(_)
-            | Launch::Linked(_)
-            | Launch::Libretro(_) => None,
             Launch::Sms(sms) => {
                 (!sms.settings.board().is_discrete_ti()).then(|| sms.settings.enhanced_psg())
             }
+            _ => None,
         }
     }
 

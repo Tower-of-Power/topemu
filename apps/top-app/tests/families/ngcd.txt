@@ -9,3 +9,4 @@ bios-row ngcd-front "Neo Geo CD · Front loader BIOS"
 bios-row ngcd-top "Neo Geo CD · Top loader BIOS"
 bios-row ngcd-universe "Neo Geo CD · Universe BIOS"
 bios-row ngcd-zoom "Neo Geo CD · Zoom ROM"
+play ngcd cheats=- advance=debugger

@@ -244,23 +244,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
                     System::Odyssey2 => p == Profile::Odyssey2Keyboard,
-                    System::NeoGeoCd
-                    | System::Tdo
-                    | System::Atari2600
-                    | System::Atari7800
-                    | System::Atari5200
-                    | System::Atari8Bit
-                    | System::NeoGeoPocket
-                    | System::NeoGeoPocketColor
-                    | System::GameBoy
-                    | System::GameBoyColor
-                    | System::GameBoyAdvance
-                    | System::Lynx
-                    | System::Gamecom
-                    | System::Intellivision
-                    | System::VirtualBoy
-                    | System::Channelf
-                    | System::All => false,
+                    _ => false,
                 }
             })
             .collect();

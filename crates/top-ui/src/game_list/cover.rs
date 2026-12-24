@@ -57,38 +57,7 @@ impl BoxAspect {
             | System::MegaCd
             | System::X32Cd
             | System::NeoGeo => Self::Tall,
-            System::All
-            | System::GameGear
-            | System::Sg1000
-            | System::Sc3000
-            | System::Atari2600
-            | System::Atari7800
-            | System::Atari5200
-            | System::Atari8Bit
-            | System::Gamecom
-            | System::Odyssey2
-            | System::Intellivision
-            | System::GameBoy
-            | System::GameBoyColor
-            | System::GameBoyAdvance
-            | System::Nes
-            | System::Fds
-            | System::Snes
-            | System::VirtualBoy
-            | System::Channelf
-            | System::Lynx
-            | System::PcEngine
-            | System::PcEngineCd
-            | System::PcEngineLd
-            | System::SuperGrafx
-            | System::NeoGeoPocket
-            | System::NeoGeoPocketColor
-            | System::Jaguar
-            | System::JaguarCd
-            | System::Tdo
-            | System::PcFx
-            | System::NeoGeoCd
-            | System::MegaLd => Self::Standard,
+            _ => Self::Standard,
         }
     }
 
@@ -114,17 +83,13 @@ fn system_of(system: &str) -> Option<System> {
         "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
-        "Game.com" | "Tiger - Game.com" => System::Gamecom,
         "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
-        "Intellivision" | "Mattel - Intellivision" => System::Intellivision,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "Game Boy Advance" | "GBA" => System::GameBoyAdvance,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
-        "Virtual Boy" | "Nintendo - Virtual Boy" => System::VirtualBoy,
-        "Channel F" | "Fairchild - Channel F" => System::Channelf,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
@@ -497,38 +462,10 @@ mod tests {
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Tall, "{system:?}");
         }
-        for system in [
-            System::GameGear,
-            System::Sg1000,
-            System::Sc3000,
-            System::Atari2600,
-            System::Atari7800,
-            System::Atari5200,
-            System::Odyssey2,
-            System::GameBoy,
-            System::GameBoyColor,
-            System::GameBoyAdvance,
-            System::Nes,
-            System::Fds,
-            System::Snes,
-            System::VirtualBoy,
-            System::Channelf,
-            System::Lynx,
-            System::PcEngine,
-            System::PcEngineCd,
-            System::SuperGrafx,
-            System::NeoGeoPocket,
-            System::NeoGeoPocketColor,
-            System::NeoGeoCd,
-            System::MegaLd,
-            System::Jaguar,
-            System::JaguarCd,
-            System::Gamecom,
-            System::Intellivision,
-            System::All,
-        ] {
-            assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
-        }
+        let tall = System::ROWS
+            .iter()
+            .filter(|&&system| BoxAspect::of(system) == BoxAspect::Tall);
+        assert_eq!(tall.count(), 6, "every other system has the standard box");
         assert!((BoxAspect::Tall.ratio() - 2. / 3.).abs() < 1e-6);
         assert!((BoxAspect::Standard.ratio() - 0.75).abs() < 1e-6);
         assert!(BoxAspect::Tall.ratio() < BoxAspect::Standard.ratio());

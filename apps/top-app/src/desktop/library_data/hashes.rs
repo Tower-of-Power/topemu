@@ -470,24 +470,15 @@ impl<'a> Saves<'a> {
                 self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
-            Some(Family::Gamecom) => self
+            // These never save, so no save file is looked for.
+            Some(
+                family @ (Family::Gamecom
+                | Family::Odyssey2
+                | Family::Intellivision
+                | Family::Channelf),
+            ) => self
                 .states
-                .contains(&("gamecom".to_owned(), key.to_owned())),
-            Some(Family::Odyssey2) => self
-                .states
-                .contains(&("odyssey2".to_owned(), key.to_owned())),
-            Some(Family::Intellivision) => {
-                self.states.contains(&("intv".to_owned(), key.to_owned()))
-            }
-            Some(Family::Channelf) => self
-                .states
-                .contains(&("channelf".to_owned(), key.to_owned())),
-            Some(Family::VirtualBoy) => {
-                self.states.contains(&("vb".to_owned(), key.to_owned()))
-                    || crate::launch::vb::save_files(self.folders, self.config, key)
-                        .save
-                        .is_file()
-            }
+                .contains(&(family.key().to_owned(), key.to_owned())),
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))
             }
@@ -503,11 +494,31 @@ impl<'a> Saves<'a> {
                 self.fds_delta.contains(key)
                     || self.states.contains(&("fds".to_owned(), key.to_owned()))
             }
-            _ => self.folders.library_has_save(
+            None
+            | Some(
+                Family::MegaDrive
+                | Family::S32x
+                | Family::Atari2600
+                | Family::Atari5200
+                | Family::Atari7800
+                | Family::Atari8Bit
+                | Family::Jaguar
+                | Family::NeoGeo
+                | Family::NeoGeoCd
+                | Family::NeoGeoPocket
+                | Family::NeoGeoPocketColor,
+            ) => self.folders.library_has_save(
                 self.config,
                 key,
                 self.named.get(key).map(String::as_str),
             ),
+            Some(family) => {
+                let state = (family.key().to_owned(), key.to_owned());
+                self.states.contains(&state)
+                    || crate::launch::own_save_files(self.folders, self.config, family, key)
+                        .save
+                        .is_file()
+            }
         }
     }
 }

@@ -8,3 +8,5 @@ bios-row jag_boot "Jaguar boot ROM"
 bios-row jag_memory_track "Jaguar Memory Track cartridge"
 bios-row jag_skunkboard "Jaguar Skunkboard firmware"
 bios-row jag_wave "Jaguar DSP wave ROM"
+play jag cheats=- advance=field
+sample jag a.j64 1048576 00

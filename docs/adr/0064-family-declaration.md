@@ -170,8 +170,8 @@ package or nothing.
 CONTRIBUTING says a library "names no chip, family or machine". The lint does
 not check that sentence; review does. It gains: "`top-families` is the
 exception: it holds names and other data about systems, and no behaviour. It
-depends on no workspace crate. No chip, family or machine crate depends on it,
-except `top-cart`."
+depends on no workspace crate. No crate of the core layer (a chip, library,
+family, os or machine crate) depends on it, except `top-cart`."
 
 `top-cart` is the exception because it holds identification today, and
 identification needs the names and the claims. A machine crate that read the
@@ -251,9 +251,9 @@ pub struct ContentDecl {
 | `sidecars` | Extensions of files that describe the medium beside them |
 | `disc` | How a disc of the family is known, and what the desktop offers for it |
 
-An earlier draft had `frame_cut`. It is gone: `Family::frame_cut` says which
-revision of the frame-cut rule in ADR-0005 a family uses, only tests read it,
-and its default is right for a new family.
+`FamilyDecl` also has `frame_cut`: which revision of the frame-cut rule in
+ADR-0005 a family uses. Only tests read it, and its default is right for a new
+family.
 
 `SystemDecl::BASE` and `FamilyDecl::BASE` hold the defaults, and a file ends
 with `..FamilyDecl::BASE`. A new field therefore touches no family file. Keys and
@@ -618,7 +618,7 @@ edit those lines of the snapshot.
 | --- | --- | --- | --- |
 | Sidebar, living room (`System::ROWS`) | Hand-written; a test checks it is by label | Sorted by label at compile time | Checked: the 34 rows are in order by ASCII-lower-case label, and no two labels are equal |
 | Settings (`System::CATALOG`) | The same without `Atari8Bit` | `ROWS` filtered by `settings` | Checked: the same 33 rows in the same order |
-| System picker (`CARTRIDGE_SYSTEMS`) | Hand-written, **no rule** | The 33 rows are frozen. A new family goes after `gamecom` and before the board profiles, by key | The old rows are not touched |
+| System picker (`CARTRIDGE_SYSTEMS`) | Hand-written, **no rule** | The 33 rows are frozen. A new family goes after the written rows and before the board profiles, by key. Intellivision, Virtual Boy and Channel F were written before this rule was in the code and keep their places | The old rows are not touched |
 | BIOS page (`Slot::ALL`) | Hand-written | Legacy rows, then declared rows by key and position | Game.com's rows already stand before Odyssey²'s, at the end |
 | Controls (`Layout::ALL`) | Hand-written | The older rows, frozen. `Declared` is not among them: it has no table | Nobody sees it. The config goes through a sorted `toml::Table`; `preserve_order` is off in `cargo metadata` |
 | Device profiles | Sorted by group | The same sort | The sort key stays |
@@ -732,6 +732,32 @@ devices, each with an id, a label, and optional references to its
 the session of §2.3. What remains of step 5 is `Layout::Declared` and the
 generated parts. No older family moves.
 
+**Step 3 as it was done, 2026-12-24.** It is wider than its row in the table:
+every table of the desktop that a new cartridge family edits, and that has an
+answer right for a new family, now gives that answer without a line.
+
+| Table | Answer for a new family |
+| --- | --- |
+| Name beside a comparison, picker row, name in a sweep, performance recording | The declaration |
+| Stages of the performance page | The common ones |
+| Cheats, older controller profiles, enhanced PSG, achievements | None |
+| Advance one frame | Runs one field; the older list names the families that step in the debugger |
+| Bindings table | Borrowed; a new family declares its ports |
+| Save file and state slots | `<key>-<game>.sav` and `<key>-<game>.slotN.state` |
+| "Has a save" in the library | Those files |
+| BIOS rows of its page | The slots whose key starts with `<key>-` |
+| Settings page | The shader row only, until step 7 gives it options |
+| Box shape, tag of a problem report | `Standard`, and `mark` |
+| `top-libretro`, `top-run`, the sweep | Refused by name |
+
+The compiler no longer stops at these tables, so a wrong default could pass
+unseen. The snapshot file of a family holds each answer that a player sees in
+the desktop (line kinds `family`, `files`, `play`, `bios`, `page`, `options`), and
+the tests fail for a family without it. The line `sample` describes a cartridge
+for the test of the settings window. The older families keep their written
+answers. `aliases`, `cover`, `report` and `parts` are not fields yet: no family
+needs them.
+
 There is no step 8. It was the keyboards, which are #3341 now (§2.7).
 
 Step 1 is useful alone: it ends the silent merge. Steps 4, 5 and 6 are
@@ -753,6 +779,18 @@ every family with a runtime file, through `FamilyStart::session()`:
   Odyssey also needs `built_in()`. The PlayStation needs step 9 before a disc is
   recognised; until then the family is named on the command line. An entry that
   lands before step 7 is moved afterwards.
+
+**Later, after the present steps.**
+
+- `Composition::device_can_stop` becomes a required method, without a default
+  body, so that a machine that never answered the question does not compile
+  (#4072, second half). The first half is on main (#4115, 737e134c5: an
+  undeclared device stop ends the run with
+  `StateError::IncompatibleOption(UNDECLARED_FAULT)`). At 0dfe5b02b there were
+  43 implementations, 34 in library code, 24 of which gain an explicit
+  `false`; count again when the step starts. It is one pull request that
+  changes every implementation, and it runs when few branches that add a
+  composition are open.
 
 **Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
 edits. Each asks the architecture guardian for the turn before its last rebase,

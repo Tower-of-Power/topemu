@@ -5,3 +5,4 @@ page snk.ngpc shader.snk.ngpc layout=NeoGeoPocket console=Shared_with_Neo_Geo_Po
 options snk.ngpc ngp.model=auto ngp.rtc=host ngp.hle_bios=off ngp.lcd.grid=off ngp.lcd.ghosting=off ngp.factory=keep ngp.run_ahead=0 shader=off
 bios snk.ngpc ngpc_bios
 bios-row ngpc_bios "Neo Geo Pocket Color BIOS"
+play ngpc cheats=snk.ngp advance=debugger

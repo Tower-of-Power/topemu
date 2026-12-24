@@ -17,7 +17,67 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
+/// The system picker: the older rows as they were written, then each newer
+/// family by key, then the console profiles.
+pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
+    let mut rows = [("", ""); OLDER.len() + newer_families() + PROFILES.len()];
+    let (mut len, mut at) = (0, 0);
+    while at < OLDER.len() {
+        rows[len] = OLDER[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    at = 0;
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            rows[len] = (Family::ALL[at].key(), Family::ALL[at].label());
+            len += 1;
+        }
+        at += 1;
+    }
+    at = 0;
+    while at < PROFILES.len() {
+        rows[len] = PROFILES[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    rows
+};
+
+/// Whether the picker has no written row for the family. It leaves out the 32X
+/// and the Neo Geo CD, which no player chooses for a file.
+const fn is_newer(family: Family) -> bool {
+    let mut at = 0;
+    while at < OLDER.len() {
+        if same(OLDER[at].0, family.key()) {
+            return false;
+        }
+        at += 1;
+    }
+    !matches!(family, Family::S32x | Family::NeoGeoCd)
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut at = 0;
+    while at < a.len() && at < b.len() && a[at] == b[at] {
+        at += 1;
+    }
+    at == a.len() && at == b.len()
+}
+
+const fn newer_families() -> usize {
+    let (mut at, mut count) = (0, 0);
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+}
+
+/// Rows whose order has no rule. Nothing is added: a new family joins by its
+/// declaration.
+const OLDER: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -45,6 +105,9 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("intv", Family::Intellivision.label()),
     ("vb", Family::VirtualBoy.label()),
     ("channelf", Family::Channelf.label()),
+];
+
+const PROFILES: &[(&str, &str)] = &[
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),

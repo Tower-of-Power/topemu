@@ -219,11 +219,6 @@ pub(super) fn save_files(
             Some(crate::launch::gb::save_files(folders, config, key))
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
-        Some(Family::Gamecom) => Some(crate::launch::gamecom::save_files(folders, config, key)),
-        Some(Family::Odyssey2) => Some(crate::launch::odyssey2::save_files(folders, config, key)),
-        Some(Family::Intellivision) => Some(crate::launch::intv::save_files(folders, config, key)),
-        Some(Family::VirtualBoy) => Some(crate::launch::vb::save_files(folders, config, key)),
-        Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
         Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
@@ -232,7 +227,19 @@ pub(super) fn save_files(
         }
         Some(Family::Nes) => Some(crate::launch::nes::save_files(folders, config, key)),
         Some(Family::Fds) => Some(crate::launch::nes::fds_save_files(folders, config, key)),
-        _ => folders.library_save_files(config, key),
+        None
+        | Some(
+            Family::MegaDrive
+            | Family::S32x
+            | Family::Atari2600
+            | Family::Atari5200
+            | Family::Jaguar
+            | Family::NeoGeo
+            | Family::NeoGeoCd
+            | Family::NeoGeoPocket
+            | Family::NeoGeoPocketColor,
+        ) => folders.library_save_files(config, key),
+        Some(family) => Some(crate::launch::own_save_files(folders, config, family, key)),
     }
 }
 

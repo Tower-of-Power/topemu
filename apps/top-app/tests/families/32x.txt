@@ -7,3 +7,4 @@ bios sega.32x 32x_68000 32x_master 32x_slave
 bios-row 32x_68000 "32X 68000 BIOS"
 bios-row 32x_master "32X Master SH-2"
 bios-row 32x_slave "32X Slave SH-2"
+play 32x cheats=sega.md advance=field

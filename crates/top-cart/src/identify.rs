@@ -27,11 +27,6 @@ pub enum Foreign {
     NotJaguar,
 }
 
-/// [`Foreign::OtherSystem`] name of a `.pce` or `.sgx` `HuCard`, which the Sega
-/// checks of [`identify`] reject and the [`Family::PcEngine`] and
-/// [`Family::SuperGrafx`] routes accept.
-pub const PC_ENGINE_LABEL: &str = "PC Engine";
-
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
@@ -287,7 +282,9 @@ fn identify_md(
         && ![0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
         && !a2600::catalogue_match(head, len)
     {
-        return Err(foreign(Foreign::OtherSystem(PC_ENGINE_LABEL)));
+        // The Sega checks reject a `HuCard`, which the routes of
+        // `Family::PcEngine` and `Family::SuperGrafx` accept.
+        return Err(foreign(Foreign::OtherSystem(Family::PcEngine.label())));
     }
     if let Some(family) = sg_family(name) {
         return Err(MdEvidenceError::Headerless(family));
@@ -1340,7 +1337,7 @@ impl FamilyCandidates {
         let hard_foreign = matches!(
             self.md_error,
             Some(MdEvidenceError::Foreign(reason))
-                if reason != Foreign::S32x && reason != Foreign::OtherSystem(PC_ENGINE_LABEL)
+                if reason != Foreign::S32x && reason != Foreign::OtherSystem(Family::PcEngine.label())
         );
         if hard_foreign {
             return Ok(None);

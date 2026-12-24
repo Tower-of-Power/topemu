@@ -9,7 +9,7 @@ use std::{
 };
 
 use top_content::{
-    FamilyResolution, Source,
+    Family, FamilyResolution, Source,
     channelf::{Firmware as Chips, ImageError, Model, load_cartridge},
 };
 use top_i18n::t;
@@ -20,7 +20,7 @@ use top_ui::settings::DataFolder;
 use super::{Launch, Refusal, Staged};
 use crate::{
     diagnostic_log::Firmware,
-    folders::{Folders, GameFiles},
+    folders::Folders,
     load_error::{self, Problem},
 };
 
@@ -96,7 +96,7 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(from_start)?;
 
-    let files = save_files(folders, config, &key);
+    let files = super::own_save_files(folders, config, Family::Channelf, &key);
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -117,17 +117,6 @@ pub(super) fn stage(
         save_enabled: false,
         bytes,
     })
-}
-
-/// Savestate paths of one game. The save path is never written.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
-    GameFiles {
-        save: saves.join(format!("channelf-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("channelf-{key}.slot{}.state", i + 1))),
-        notice: None,
-    }
 }
 
 /// A headless session with the same firmware choice.

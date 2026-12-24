@@ -1133,21 +1133,13 @@ fn report_system(system: System) -> (&'static str, &'static str) {
     match system {
         System::MegaDrive => ("GEN", "sys:gen"),
         System::MegaLd => ("LD", "sys:mld"),
-        System::Atari2600 => ("2600", ""),
-        System::Atari7800 => ("7800", ""),
-        System::Atari5200 => ("5200", ""),
-        System::Atari8Bit => ("XEGS", ""),
-        System::Gamecom => ("GCOM", ""),
         System::Odyssey2 => ("O2", ""),
-        System::Intellivision => ("INTV", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
         System::GameBoyAdvance => ("GBA", "sys:gba"),
         System::Nes => ("NES", "sys:nes"),
         System::Fds => ("FDS", "sys:fds"),
         System::Snes => ("SNES", "sys:snes"),
-        System::VirtualBoy => ("VB", ""),
-        System::Channelf => ("CHF", ""),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::PcEngine => ("PCE", "sys:pce"),
         System::PcEngineLd => ("LD²", "sys:pceld"),
@@ -1169,6 +1161,8 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Sg1000 => ("SG1000", "sys:sg1000"),
         // The games repository does not publish an SC-3000 label.
         System::All | System::Sc3000 => ("SYS", ""),
+        // Nor one for a new system until it asks.
+        _ => (system.info().mark, ""),
     }
 }
 

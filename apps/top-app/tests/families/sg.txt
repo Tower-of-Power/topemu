@@ -5,3 +5,5 @@ system sega.sg1000 "Sega - SG-1000" "SG-1000" SG 8a97ad catalog
 page sega.sg1000 shader.sega.sg1000 layout=MasterSystem console=- controls=Shared_with_Master_System,_SG-1000_and_SC-3000. enhanced-psg=false
 options sega.sg1000 sms_aperture=active shader=off
 bios sega.sg1000
+play sg cheats=sega.sms advance=debugger
+sample sg a.sg 32768 00

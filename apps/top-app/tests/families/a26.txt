@@ -5,3 +5,5 @@ page atari.2600 shader.atari.2600 layout=Atari2600 console=- controls=- enhanced
 options atari.2600 a2600_palette=auto a2600_window=auto a2600_phosphor=off a2600_aspect=tv shader=off a2600_port_1=joystick a2600_port_2=joystick a2600_run_ahead=0 a2600_hardware=2600 a2600_standard=auto a2600_tv_type=colour a2600_difficulty_left=b a2600_difficulty_right=b a2600_power_on=documented a2600_fast_load=off a2600_elf_fast=off
 bios atari.2600 a2600_supercharger_bios
 bios-row a2600_supercharger_bios "Supercharger BIOS"
+play a26 cheats=atari.2600 advance=debugger
+sample a26 a.a26 4096 ea

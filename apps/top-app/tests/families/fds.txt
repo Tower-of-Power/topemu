@@ -5,3 +5,4 @@ page nintendo.fds shader.nintendo.fds layout=Nes console=Shared_with_NES_/_Famic
 options nintendo.fds nes.region=auto nes.console=auto nes.power_on_ram=zero nes.run_ahead=0 nes.palette=auto nes.overscan_crop=ntsc-8 nes.3d=off nes.ntsc_filter=off nes.aspect=native nes.port1=pad nes.port2=pad nes.expansion_audio_mod=off nes.sprite_limit_removal=off shader=off
 bios nintendo.fds fds-bios
 bios-row fds-bios "Famicom Disk System BIOS"
+play fds cheats=nintendo.nes advance=field

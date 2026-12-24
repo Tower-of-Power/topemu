@@ -6,3 +6,4 @@ options nintendo.gbc gb.model=auto gb.on_gba=off gb.prefer_cgb=off gb.boot_mode=
 bios nintendo.gbc snes-sgb-bios snes-sgb2-bios gb-cgb gb-agb gb-cgb0 gb-sgb gb-sgb2
 bios-row gb-cgb "Game Boy Color (CGB) boot ROM"
 bios-row gb-cgb0 "Game Boy Color (CGB-0) boot ROM"
+play gbc cheats=nintendo.gb advance=debugger
