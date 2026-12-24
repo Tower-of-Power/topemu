@@ -33,7 +33,7 @@ use alloc::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::SaveId;
+use top_host_api::{DevicePath, SaveId, StateError};
 
 use crate::persistence::WriteAck;
 
@@ -249,6 +249,30 @@ impl SaveSet {
     #[must_use]
     pub fn unit(&self, id: SaveId) -> Option<UnitTag> {
         self.sockets.get(&id).copied()
+    }
+
+    /// Whether a unit is in the socket at this path.
+    #[must_use]
+    pub fn has_unit(&self, at: DevicePath) -> bool {
+        self.sockets.keys().any(|id| id.at == at)
+    }
+
+    /// Compares the units that a state was saved with to those that are in the
+    /// sockets now. `None` stands for an empty socket. A load asks before it
+    /// changes anything (ADR-0070 T3).
+    ///
+    /// # Errors
+    /// Names the first socket that differs, and what the state had there.
+    pub fn same_units(
+        &self,
+        state: impl IntoIterator<Item = (SaveId, Option<UnitTag>)>,
+    ) -> Result<(), StateError> {
+        for (id, unit) in state {
+            if self.unit(id) != unit {
+                return Err(StateError::OtherUnit { at: id.at, unit });
+            }
+        }
+        Ok(())
     }
 
     /// Lets go of a unit whose file is closed. From then on the file is the only
@@ -470,8 +494,6 @@ impl SaveSet {
 #[cfg(test)]
 mod tests {
     use alloc::vec;
-
-    use top_host_api::DevicePath;
 
     use super::*;
 
@@ -783,6 +805,29 @@ mod tests {
         // It was in another machine since.
         assert!(set.put_in(card(2), RED, &[9; 2]));
         assert_eq!(set.waiting().count(), 0);
+    }
+
+    #[test]
+    fn a_state_with_another_unit_is_refused_by_name() {
+        let mut set = set();
+        assert!(set.put_in(card(2), [1; 32], &[0; 4]));
+        assert!(set.has_unit(DevicePath::port(2)));
+        assert!(!set.has_unit(DevicePath::port(3)));
+        let state = |first, second| [(card(2), first), (card(3), second)];
+        assert_eq!(set.same_units(state(Some([1; 32]), None)), Ok(()));
+        for (first, second, port, unit) in [
+            (Some([2; 32]), None, 2, Some([2; 32])),
+            (None, None, 2, None),
+            (Some([1; 32]), Some([2; 32]), 3, Some([2; 32])),
+        ] {
+            assert_eq!(
+                set.same_units(state(first, second)),
+                Err(StateError::OtherUnit {
+                    at: DevicePath::port(port),
+                    unit,
+                })
+            );
+        }
     }
 
     #[test]
