@@ -3,6 +3,7 @@
 //! of ADR-0048 section 3, and their validation (note 6 of the crate header).
 
 use sha2::{Digest, Sha256};
+use top_audio::a2600::TiaMixer;
 use top_i8244::I8244;
 use top_mcs48::Mcs48;
 use top_odyssey2::{
@@ -22,6 +23,7 @@ use top_time::{Odyssey2Timebase, Time};
 use crate::{
     BEHAVIOUR_EPOCH, Cartridge, CharacterRom, Firmware, Machine,
     machine::{timebase, video_model},
+    output::{SOUND_REVISION, sound_valid},
     run::valid_cut,
 };
 
@@ -30,6 +32,7 @@ const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 const SLOT_PATH: [u8; 4] = [3, 0, 0, 0];
 const CONTROLS_PATH: [u8; 4] = [4, 0, 0, 0];
+const AUDIO_PATH: [u8; 4] = [5, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"O2BD";
 const BOARD_VERSION: u16 = 1;
@@ -97,6 +100,7 @@ impl Parameters {
         hash.update(denominator.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
+        hash.update(SOUND_REVISION.to_be_bytes());
         for (digest, len) in &media {
             hash.update(digest);
             hash.update(len.to_be_bytes());
@@ -135,6 +139,10 @@ impl Parameters {
                 IdentityField {
                     name: "Exact table",
                     bytes: &self.tables.to_be_bytes(),
+                },
+                IdentityField {
+                    name: "sound projection",
+                    bytes: &SOUND_REVISION.to_be_bytes(),
                 },
             ],
             manifest: &self.media.map(|(hash, len)| Medium { hash, len }),
@@ -179,6 +187,9 @@ pub struct Scalars {
     slot: SlotScalars,
     #[id(5)]
     controls: ControlScalars,
+    /// The sound path: held level, open frame and its partial area.
+    #[id(6)]
+    audio: TiaMixer,
 }
 
 macro_rules! instances {
@@ -200,6 +211,7 @@ macro_rules! instances {
         );
         $visit!(slot, SlotScalars, SLOT_PATH, *b"O2SL", 1_u16);
         $visit!(controls, ControlScalars, CONTROLS_PATH, *b"O2CN", 1_u16);
+        $visit!(audio, TiaMixer, AUDIO_PATH, *b"O2AU", 1_u16);
     };
 }
 
@@ -234,6 +246,7 @@ impl Machine {
                 keyboard: console.keyboard,
                 joysticks: console.joysticks,
             },
+            audio: console.mixer,
         }
     }
 }
@@ -271,6 +284,7 @@ impl Stateful for Machine {
         let signals = console.video.signals();
         console.vblank = signals.vblank;
         console.sound = signals.sound;
+        console.mixer = s.audio;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -297,6 +311,7 @@ impl Stateful for Machine {
             || cut.edge % grid.machine_cycle() != 0
             || s.board.cycle != cut.edge
             || beam != u64::from(s.video.line) * line + u64::from(s.video.half_dot)
+            || !sound_valid(&s.audio, grid, cut.edge, s.video.sound_level())
         {
             return Err(StateError::InvalidScalar);
         }

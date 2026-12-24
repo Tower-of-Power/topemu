@@ -52,6 +52,7 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"I824"),
             ([3, 0, 0, 0], *b"O2SL"),
             ([4, 0, 0, 0], *b"O2CN"),
+            ([5, 0, 0, 0], *b"O2AU"),
         ]
     );
 }
@@ -99,6 +100,12 @@ fn an_impossible_state_is_refused() {
     refused(&bare, |s| s.video.half_dot = 1);
     refused(&bare, |s| s.video.line = 1);
     refused(&bare, |s| s.cpu.pc = 0x1000);
+    // A sound path that holds another level than the chip drives, or that is
+    // ahead of the cut.
+    refused(&bare, |s| s.audio.set_level(1_024));
+    refused(&bare, |s| {
+        s.audio.advance(60 * 44, 945_000_000, false, |_, _| {});
+    });
     refused(&bare, |s| s.video.model = top_i8244::Model::I8245);
     // Any latch value is possible on the board that has one.
     let banked = machine(Model::Odyssey2, Some(latched()), 0);

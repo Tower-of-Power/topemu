@@ -11,19 +11,21 @@ use crate::{Board, Cartridge, Firmware, Key, LaunchError, Machine, Model, Sink, 
 /// Records what the console sends.
 #[derive(Default)]
 struct Screen {
-    /// Line, half dot and colour of every half dot.
+    /// Line, half dot and colour of every half dot outside blanking.
     dots: Vec<(u16, u16, u8)>,
-    sounds: Vec<(u64, u8)>,
+    frames: Vec<i16>,
     fields: Vec<u64>,
 }
 
 impl Sink for Screen {
-    fn half_dot(&mut self, line: u16, half_dot: u16, colour: u8) {
-        self.dots.push((line, half_dot, colour));
+    fn half_dot(&mut self, _: u64, line: u16, half_dot: u16, colour: Option<u8>) {
+        if let Some(colour) = colour {
+            self.dots.push((line, half_dot, colour));
+        }
     }
 
-    fn sound(&mut self, tick: u64, level: u8) {
-        self.sounds.push((tick, level));
+    fn frame(&mut self, _: u64, frame: [i16; 2]) {
+        self.frames.push(frame[0]);
     }
 
     fn field(&mut self, tick: u64) {
@@ -271,8 +273,13 @@ fn sound_reaches_the_receiver() {
     let mut screen = Screen::default();
     machine.run_until(machine.timebase().field(), &mut screen);
     // The ones recirculate: the level rises once and stays.
-    assert_eq!(screen.sounds.len(), 1);
-    assert_eq!(screen.sounds[0].1, 15);
+    screen.frames.dedup();
+    assert_eq!(
+        screen.frames.len(),
+        3,
+        "silence, the rising sample, the level"
+    );
+    assert_eq!(screen.frames[2], 15 * 1_024);
 }
 
 #[test]
@@ -281,6 +288,6 @@ fn two_runs_are_equal() {
     let mut first = console(Model::PhilipsC52, &[(0, program)], None);
     let mut second = console(Model::PhilipsC52, &[(0, program)], None);
     let (a, b) = (run(&mut first, 9_000), run(&mut second, 9_000));
-    assert!(a.dots == b.dots && a.sounds == b.sounds && a.fields == b.fields);
+    assert!(a.dots == b.dots && a.frames == b.frames && a.fields == b.fields);
     assert_eq!(first.cpu().registers(), second.cpu().registers());
 }

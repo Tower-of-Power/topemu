@@ -4,6 +4,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use top_audio::a2600::TiaMixer;
 use top_i8244::{CharacterRom, I8244};
 use top_mcs48::{
     Bus, EXTERNAL_STATES, ExpanderOp, Fetch, Inputs, Mcs48, Port, ProgramSource, SAMPLE_STATES,
@@ -17,7 +18,7 @@ use top_odyssey2::{
 };
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
 
-use crate::state::Parameters;
+use crate::{output::Sound, state::Parameters};
 
 /// States per machine cycle.
 const STATES: u32 = 5;
@@ -83,13 +84,13 @@ pub enum LaunchError {
 
 /// Receiver of picture and sound.
 pub trait Sink {
-    /// One half dot outside blanking, in raster order. The colour index has
-    /// red, green, blue and bright in bits 0 to 3.
-    fn half_dot(&mut self, line: u16, half_dot: u16, colour: u8);
+    /// One half dot, in raster order. The colour index has red, green, blue
+    /// and bright in bits 0 to 3; blanking has none.
+    fn half_dot(&mut self, tick: u64, line: u16, half_dot: u16, colour: Option<u8>);
 
-    /// The sound output changed to `level`, 0 to 15, at a tick.
-    fn sound(&mut self, tick: u64, level: u8) {
-        let _ = (tick, level);
+    /// One frame of the 48 kHz grid that starts at power-on (note 8).
+    fn frame(&mut self, index: u64, frame: [i16; 2]) {
+        let _ = (index, frame);
     }
 
     /// Vertical blank began: the picture is complete.
@@ -117,6 +118,8 @@ pub(crate) struct Console {
     pub(crate) next_half_dot: u64,
     pub(crate) vblank: bool,
     pub(crate) sound: u8,
+    grid: Odyssey2Timebase,
+    pub(crate) mixer: TiaMixer,
 }
 
 impl Console {
@@ -126,24 +129,31 @@ impl Console {
         while self.next_half_dot <= tick {
             let at = self.next_half_dot;
             self.next_half_dot += u64::from(self.clock.half_dot);
-            if let Some(colour) = self.video.half_clock() {
-                let bright = if self.port1 & p1::LUMINANCE == 0 {
-                    BRIGHT
-                } else {
-                    0
-                };
-                let position = self.video.registers();
-                sink.half_dot(position.line, position.half_dot, colour | bright);
-            }
+            let bright = if self.port1 & p1::LUMINANCE == 0 {
+                BRIGHT
+            } else {
+                0
+            };
+            let colour = self.video.half_clock().map(|colour| colour | bright);
+            let position = self.video.registers();
+            sink.half_dot(at, position.line, position.half_dot, colour);
             let signals = self.video.signals();
             if signals.sound != self.sound {
                 self.sound = signals.sound;
-                sink.sound(at, signals.sound);
+                self.sound_output().set(at, signals.sound, sink);
             }
             if signals.vblank && !self.vblank {
                 sink.field(at);
             }
             self.vblank = signals.vblank;
+        }
+    }
+
+    /// The sound path from the chip to the 48 kHz grid.
+    const fn sound_output(&mut self) -> Sound<'_> {
+        Sound {
+            mixer: &mut self.mixer,
+            grid: self.grid,
         }
     }
 
@@ -310,6 +320,8 @@ impl Machine {
                 cycle: 0,
                 next_half_dot: 0,
                 sound: 0,
+                grid: timebase(model),
+                mixer: TiaMixer::SILENT,
             },
         }
     }
@@ -368,8 +380,9 @@ impl Machine {
         self.console.port2 = 0xff;
     }
 
-    /// Runs one machine cycle of the processor.
-    pub fn cycle(&mut self, sink: &mut (impl Sink + ?Sized)) {
+    /// Runs one machine cycle of the processor. The sound stays where it is
+    /// until [`Machine::finish_sound`].
+    pub(crate) fn cycle(&mut self, sink: &mut (impl Sink + ?Sized)) {
         self.cpu.cycle(&mut Wiring {
             console: &mut self.console,
             sink,
@@ -386,5 +399,12 @@ impl Machine {
         while self.now() < tick {
             self.cycle(sink);
         }
+        self.finish_sound(sink);
+    }
+
+    /// Brings the sound path to the end of the last machine cycle.
+    pub(crate) fn finish_sound(&mut self, sink: &mut (impl Sink + ?Sized)) {
+        let cut = self.console.cycle;
+        self.console.sound_output().finish(cut, sink);
     }
 }

@@ -5,23 +5,31 @@
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, System, TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
+    System, TableKind,
 };
 use top_state::{
-    Scratch, StateError, Synced,
+    Scratch, Slot, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
 use top_time::{DomainId, Time};
 
 use crate::{
-    Cartridge, CharacterRom, Firmware, Key, Machine, Model, Sink, machine::timebase, state::Scalars,
+    Cartridge, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
+    machine::timebase,
+    output::{self, Batches},
+    state::Scalars,
 };
 
-/// Room kept after the last cut, so that no tick of a machine cycle
-/// overflows.
-const MAX_CUT: u64 = u64::MAX - 0x40_0000;
+/// Last cut. The sound path counts up to 44 parts per tick (note 8), and
+/// room is kept for a machine cycle.
+const MAX_CUT: u64 = u64::MAX / 44 - 0x40_0000;
 
 const CPU: u8 = 0;
 
@@ -39,7 +47,7 @@ pub(crate) const fn valid_cut(cut: Time) -> bool {
 struct Discard;
 
 impl Sink for Discard {
-    fn half_dot(&mut self, _: u16, _: u16, _: u8) {}
+    fn half_dot(&mut self, _: u64, _: u16, _: u16, _: Option<u8>) {}
 }
 
 impl Machine {
@@ -47,6 +55,18 @@ impl Machine {
     #[must_use]
     pub const fn resource_table() -> &'static ResourceTable {
         &TABLE
+    }
+
+    /// Runs whole machine cycles to the target of the pass.
+    fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
+        while self.now() < exec.target() {
+            exec.count(|counters| {
+                counters.masters[usize::from(CPU)].steps += 1;
+                counters.masters[usize::from(CPU)].cycles += 1;
+            });
+            self.cycle(sink);
+        }
+        self.finish_sound(sink);
     }
 }
 
@@ -97,14 +117,48 @@ impl Composition for Odyssey2 {
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
-        while machine.now() < exec.target() {
-            exec.count(|counters| {
-                counters.masters[usize::from(CPU)].steps += 1;
-                counters.masters[usize::from(CPU)].cycles += 1;
-            });
-            machine.cycle(&mut Discard);
-        }
+        machine.advance(exec, &mut Discard);
     }
+}
+
+/// Run to a target and deliver the output of the interval.
+fn run_with_output<X: Exec>(
+    system: &mut System<Odyssey2>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let target = match Odyssey2::normalize_target(system.machine(), target) {
+        Some(target) if target.edge >= from.edge => target,
+        _ => return RunOutcome::InvalidTarget,
+    };
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let mut batches = Batches::new(output, pass.machine_mut().model());
+    pass.machine_mut().advance(&mut run, &mut batches);
+    batches.finish();
+    let cut = Time::odyssey2(run.stop_at());
+    pass.commit(cut);
+    RunOutcome::Reached(cut)
 }
 
 mod owner {
@@ -136,6 +190,31 @@ pub trait Odyssey2Ext {
     /// # Errors
     /// Refuses a provisional machine.
     fn odyssey2_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to the first cut at or after `target` and delivers the picture
+    /// and the sound of the interval (notes 7 and 8). Stops of a debugger are
+    /// not supported yet.
+    fn run_odyssey2_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The interval from the cut to the next field boundary, or `None` at
+    /// the end of the time grid.
+    fn odyssey2_field_target(&self) -> Option<FieldTarget>;
+
+    /// Closes the field that [`Self::odyssey2_field_target`] opened, or
+    /// `None` if the machine is not at its target.
+    fn odyssey2_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -188,6 +267,31 @@ impl Odyssey2Ext for System<Odyssey2> {
             machine.reset();
             Ok(())
         })
+    }
+
+    fn run_odyssey2_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn odyssey2_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn odyssey2_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
     }
 
     fn odyssey2_file_requirements(

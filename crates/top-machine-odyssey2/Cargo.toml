@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-i8244 = { path = "../top-i8244" }
 top-mcs48 = { path = "../top-mcs48" }
@@ -21,4 +23,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-core", "top-i8244", "top-mcs48", "top-odyssey2"]
+deps = ["top-audio", "top-core", "top-i8244", "top-mcs48", "top-odyssey2"]

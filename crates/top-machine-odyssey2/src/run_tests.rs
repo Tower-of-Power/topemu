@@ -17,7 +17,7 @@ use crate::{
 struct Quiet;
 
 impl Sink for Quiet {
-    fn half_dot(&mut self, _: u16, _: u16, _: u8) {}
+    fn half_dot(&mut self, _: u64, _: u16, _: u16, _: Option<u8>) {}
 }
 
 /// Interrupts and T1 counting are on. The main loop moves a byte between
