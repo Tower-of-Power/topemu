@@ -518,6 +518,7 @@ tagged!(DomainId {
     19 Gamecom;
     20 Psx;
     22 Saturn;
+    23 Dc;
 });
 
 records! {
