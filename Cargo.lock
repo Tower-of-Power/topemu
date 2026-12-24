@@ -4200,6 +4200,7 @@ dependencies = [
  "top-i8244",
  "top-mcs48",
  "top-odyssey2",
+ "top-sp0256",
  "top-state",
  "top-time",
 ]
