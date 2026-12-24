@@ -2,7 +2,6 @@
 //! Unit tests: the bit patterns the state tables use, and the rules this crate states.
 
 use crate::client::Client;
-use crate::egl;
 use crate::limits;
 use crate::state::{self, Context, IDENTITY, Light};
 
@@ -69,14 +68,4 @@ fn array_sizes_follow_the_tables() {
 #[test]
 fn stencil_mask_covers_the_stencil_bits() {
     assert_eq!(limits::STENCIL_MASK, 0xF);
-}
-
-#[test]
-fn one_context_at_a_time() {
-    let mut egl = egl::State::initial();
-    assert!(!egl.may_create_context());
-    egl.initialized = true;
-    assert!(egl.may_create_context());
-    egl.context_exists = true;
-    assert!(!egl.may_create_context());
 }

@@ -12,8 +12,8 @@
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
 //!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
-//!   (surface and context), [`consts`] (enumerant values) and [`limits`] (what this machine's
-//!   implementation offered).
+//!   (display, surface, context and post, with rules of its own), [`consts`] (enumerant
+//!   values) and [`limits`] (what this machine's implementation offered).
 //! - Commands: [`set`] (those that only check and store, and the error flag), [`matrix`],
 //!   [`array`] (vertex arrays and draw checks), [`buffer`], [`light`] and
 //!   [`texture`] (objects, images and completeness). [`parameter`] converts the
