@@ -131,7 +131,8 @@ impl PsxSession {
             system
                 .psx_set_pad(place, true)
                 .map_err(PowerOnError::State)?;
-            // A card is in one slot at a time.
+            // A card is in one slot at a time. A host that gives the same one
+            // for both has it in the first; the second stays empty.
             if let Some((unit, contents)) = card
                 && saves.put_in(card_id(place), unit, contents)
             {

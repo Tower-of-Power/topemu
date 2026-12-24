@@ -136,6 +136,9 @@ pub fn import(saves: &Path, slug: &str, decl: &SaveDecl, image: &[u8]) -> io::Re
     let name = files.memory.ok_or(io::ErrorKind::Unsupported)?;
     fs::create_dir_all(saves).map_err(|error| at_path(saves, error))?;
     let path = saves.join(name);
+    if path.try_exists().map_err(|error| at_path(&path, error))? {
+        return Err(at_path(&path, io::ErrorKind::AlreadyExists.into()));
+    }
     atomic_replace(&path, image).map_err(|error| at_path(&path, error))?;
     Ok(id)
 }

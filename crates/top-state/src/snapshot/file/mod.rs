@@ -463,8 +463,8 @@ pub trait FileMachine: Stateful {
         Self::validate_cut(s, config, cut)
     }
     /// Whether this running machine takes the File. Its scalars are valid here
-    /// and nothing has changed yet. A slot of the same run does not ask, because
-    /// a rollback goes back to before something was plugged in.
+    /// and nothing has changed yet. Every load of a File asks, one of the same
+    /// run too. Going back to a snapshot in memory does not.
     /// # Errors
     /// Refuses a File of a machine with something else in a socket.
     fn admits_file(&self, _s: &Self::Scalars) -> Result<(), StateError> {
