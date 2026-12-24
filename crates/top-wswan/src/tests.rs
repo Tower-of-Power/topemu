@@ -14,15 +14,15 @@ use crate::{
     cart::{Banks, Footer, Mapper, RtcCommand, SaveType, checksum, karnak_timer_period},
     dma::{General, Sound, SoundControl, SoundTarget},
     eeprom::{self, Command, Part, decode},
-    irq::{Controller, Source},
+    irq::{Controller, Kind, Source},
     keys::{self, Button, Held},
-    map::{PortOwner, Region, port_owner, region},
+    map::{PortOwner, Region, port_owner, region, soc_port_exists},
     serial::{Baud, Control as SerialControl, Status},
     sound::{
         HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, noise_step, speaker_sample,
         sweep_step, wave_address, wave_period, wave_sample,
     },
-    system::{SystemControl, SystemControl2},
+    system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::Timer,
     video::{
         LINE_DOTS, Registers, ScreenCell, SpriteEntry, VideoMode, cell_address,
@@ -99,8 +99,145 @@ fn port_owners() {
     assert_eq!(port_owner(0x0200), PortOwner::Soc);
 }
 
+/// Every 4 KiB page of the address space for each model, mode and state of
+/// the boot ROM lock, against the map written out as page numbers.
+#[test]
+fn every_page() {
+    for model in MODELS {
+        for colour_mode in [false, true] {
+            for locked in [false, true] {
+                let boot_pages = if model.is_colour() { 2 } else { 1 };
+                for page in 0..0x100u32 {
+                    let expected = match page {
+                        _ if !locked && page >= 0x100 - boot_pages => Region::BootRom,
+                        0x00..=0x03 => Region::InternalRam,
+                        0x04..=0x0F if model.is_colour() && colour_mode => Region::InternalRam,
+                        0x04..=0x0F => Region::InternalOpen,
+                        0x10..=0x1F => Region::Save,
+                        0x20..=0x2F => Region::Rom0,
+                        0x30..=0x3F => Region::Rom1,
+                        _ => Region::RomLinear,
+                    };
+                    for offset in [0, 0xFFF] {
+                        let address = page << 12 | offset;
+                        assert_eq!(region(model, colour_mode, locked, address), expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All 65536 port numbers have the owner of the page's rule, and the system
+/// chip ports of each model are these.
+#[test]
+fn every_port() {
+    for number in 0..=0xFFFFu16 {
+        let low = number & 0xFF;
+        let expected = if number & 0x100 != 0 {
+            PortOwner::Open
+        } else if low < 0xB8 {
+            PortOwner::Soc
+        } else if number > 0xFF {
+            PortOwner::Open
+        } else if low < 0xC0 {
+            PortOwner::InternalEeprom
+        } else {
+            PortOwner::Cartridge
+        };
+        assert_eq!(port_owner(number), expected, "{number:#06x}");
+    }
+    let common = |index: u8| {
+        matches!(index, 0x00..=0x17 | 0x1A..=0x3F | 0x80..=0x9B | 0xA0)
+            || matches!(index, 0xA2..=0xAB | 0xB0..=0xB7)
+    };
+    let colour =
+        |index: u8| matches!(index, 0x40..=0x53 | 0x60 | 0x62 | 0x64..=0x67 | 0x69..=0x6B | 0x9E);
+    for index in 0..=0xFFu8 {
+        let mono = common(index);
+        assert_eq!(soc_port_exists(Model::Aswan, index), mono, "{index:#04x}");
+        let sphinx = mono || colour(index);
+        assert_eq!(
+            soc_port_exists(Model::Sphinx, index),
+            sphinx,
+            "{index:#04x}"
+        );
+        let sphinx2 = sphinx || matches!(index, 0x70..=0x77);
+        assert_eq!(
+            soc_port_exists(Model::Sphinx2, index),
+            sphinx2,
+            "{index:#04x}"
+        );
+    }
+}
+
+/// What each chip has.
+#[test]
+fn model_capabilities() {
+    for model in MODELS {
+        let colour = model != Model::Aswan;
+        assert_eq!(model.is_colour(), colour);
+        assert_eq!(model.has_dma(), colour);
+        assert_eq!(model.has_hyper_voice(), colour);
+        let sizes = (
+            model.ram_bytes(),
+            model.internal_eeprom_bytes(),
+            model.boot_rom_bytes(),
+        );
+        let expected = if colour {
+            (0x1_0000, 2048, 0x2000)
+        } else {
+            (0x4000, 128, 0x1000)
+        };
+        assert_eq!(sizes, expected);
+        assert_eq!(model.boot_rom_base() + model.boot_rom_bytes(), 0x10_0000);
+        assert_eq!(model.open_bus_port_value(false), 0x90);
+        let in_colour = if colour { 0x00 } else { 0x90 };
+        assert_eq!(model.open_bus_port_value(true), in_colour);
+    }
+}
+
+/// Each bit of the system registers alone.
+#[test]
+fn system_register_bits() {
+    for bit in 0..8 {
+        let value = 1u8 << bit;
+        let one = SystemControl(value);
+        let seen = [
+            one.boot_locked(),
+            one.colour_model(),
+            one.rom_bus_16(),
+            one.rom_wait(),
+            one.cartridge_ok(),
+        ];
+        assert_eq!(seen, [0, 1, 2, 3, 7].map(|n| n == bit));
+        let two = SystemControl2(value);
+        let seen = [
+            two.cartridge_clock_fast(),
+            two.save_wait(),
+            two.cartridge_io_wait(),
+            two.colour(),
+        ];
+        assert_eq!(seen, [0, 1, 3, 7].map(|n| n == bit));
+        assert_eq!(SystemControl2::written(value).0 == 0, bit == 4);
+        let test = SystemTest::written(value);
+        let seen = [
+            test.hblank_timer_test(),
+            test.vblank_timer_test(),
+            test.serial_test(),
+        ];
+        assert_eq!(seen, [0, 1, 3].map(|n| n == bit));
+        assert_eq!(NmiControl::written(value).low_battery(), bit == 4);
+        for model in MODELS {
+            let three = SystemControl3::written(model, value);
+            assert_eq!(three.power_off(), bit == 0);
+            assert_eq!(three.crystal(), model == Model::Sphinx2);
+        }
+    }
+}
+
 /// Port `0xA0`: the lock-out bit can only be set, and the two status bits
-/// (colour model, cartridge check) do not change with a write (`inferred`).
+/// (colour model, cartridge check) do not change with a write.
 #[test]
 fn system_control_write() {
     let start = SystemControl(0x86);
@@ -174,6 +311,45 @@ fn interrupt_source_numbers() {
     }
 }
 
+/// The highest pending source gives the vector, for every set of pending
+/// sources, and acknowledging one bit leaves the others.
+#[test]
+fn interrupt_priority() {
+    let edges = [
+        Source::Key,
+        Source::LineMatch,
+        Source::VblankTimer,
+        Source::Vblank,
+        Source::HblankTimer,
+    ];
+    let levels = [Source::SerialSend, Source::Cartridge, Source::SerialReceive];
+    for set in 1..=0xFFu8 {
+        let mut irq = Controller::default();
+        irq.write_base(0xF8);
+        irq.write_enable(0xFF);
+        for source in edges {
+            assert_eq!(source.kind(), Kind::Edge);
+            if set & source.mask() != 0 {
+                irq.raise(source);
+            }
+        }
+        for source in levels {
+            assert_eq!(source.kind(), Kind::Level);
+            irq.set_level(source, set & source.mask() != 0);
+            irq.set_level(source, false);
+        }
+        let mut left = set;
+        while left != 0 {
+            let highest = (0..8u8).rev().find(|bit| left >> bit & 1 != 0).unwrap();
+            assert_eq!(irq.pending(), left);
+            assert_eq!(irq.pending_vector(), Some(0xF8 + highest));
+            irq.acknowledge(1 << highest);
+            left &= !(1 << highest);
+        }
+        assert_eq!(irq.pending_vector(), None);
+    }
+}
+
 /// A level source latches again after an acknowledge while its line holds,
 /// and when it is enabled with the line already up \[5].
 #[test]
@@ -231,6 +407,36 @@ fn timer_expiry() {
     restarted.tick(true, false);
     restarted.write_reload(false, 0x05);
     assert_eq!(restarted.counter(), 0x0105);
+}
+
+/// A reload changed while the counter runs takes effect at once, and is the
+/// value of the next repeat. The one-shot stays at zero until it is written.
+#[test]
+fn timer_reload_while_counting() {
+    let mut running = timer(5);
+    running.tick(true, true);
+    running.write_reload(false, 2);
+    assert_eq!((running.reload(), running.counter()), (2, 2));
+    assert!(!running.tick(true, true));
+    assert!(running.tick(true, true));
+    assert_eq!(running.counter(), 2);
+    // A reload of zero while counting stops it.
+    running.write_reload(false, 0);
+    assert!((0..4).all(|_| !running.tick(true, true)));
+    let mut once = timer(1);
+    assert!(once.tick(true, false));
+    assert!((0..4).all(|_| !once.tick(true, false)));
+    once.write_reload(false, 1);
+    assert!(once.tick(true, false));
+    // A repeat of one fires on every tick.
+    let mut every = timer(1);
+    assert!((0..4).all(|_| every.tick(true, true)));
+    // The full range is counted.
+    let mut long = timer(0xFFFF);
+    assert_eq!(
+        (1..=0xFFFFu32).find(|_| long.tick(true, false)),
+        Some(0xFFFF)
+    );
 }
 
 /// The enable bit gates the write-back only: a stopped counter at one still

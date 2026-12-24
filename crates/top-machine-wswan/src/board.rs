@@ -12,7 +12,7 @@ use top_wswan::{
     keys::{self, Held},
     map::{self, PortOwner, Region, port},
     model::Model,
-    system::{SystemControl, SystemControl2},
+    system::{NmiControl, SystemControl, SystemControl2, SystemControl3, SystemTest},
     timer::{Control, Timer},
     timing,
     video::{Registers, VideoMode},
@@ -252,9 +252,18 @@ impl Board {
     }
 
     fn soc_read(&self, index: u8) -> u8 {
+        if !map::soc_port_exists(self.model, index) || map::soc_port_write_only(index) {
+            return self.open_port();
+        }
         match index {
+            // The DMA registers are out of reach in mono mode.
+            0x40..=0x53 if !self.colour_mode() => 0,
+            port::SYSTEM_CONTROL_3 => {
+                SystemControl3::written(self.model, self.ports[usize::from(index)]).0
+            }
+            port::IRQ_ACKNOWLEDGE => 0,
             port::LINE_CURRENT => self.line,
-            port::SYSTEM_CONTROL_2 if self.model.is_colour() => self.system2.0,
+            port::SYSTEM_CONTROL_2 => self.system2.0,
             port::SYSTEM_CONTROL => self.system.0,
             port::TIMER_CONTROL => self.timer_control.0,
             0xA4 => self.hblank_timer.reload() as u8,
@@ -274,11 +283,19 @@ impl Board {
     }
 
     fn soc_write(&mut self, index: u8, value: u8) {
+        if !map::soc_port_exists(self.model, index) {
+            return;
+        }
         match index {
+            0x40..=0x53 if !self.colour_mode() => {}
             // Read-only: the current line and the two timer counters.
             port::LINE_CURRENT | 0xA8..=0xAB | port::IRQ_STATUS => {}
-            port::SYSTEM_CONTROL_2 if self.model.is_colour() => {
-                self.system2 = SystemControl2(value);
+            port::SYSTEM_CONTROL_2 => self.system2 = SystemControl2::written(value),
+            port::SYSTEM_TEST => {
+                self.ports[usize::from(index)] = SystemTest::written(value).0;
+            }
+            port::NMI_CONTROL => {
+                self.ports[usize::from(index)] = NmiControl::written(value).0;
             }
             port::SYSTEM_CONTROL => self.system = self.system.written(value),
             port::TIMER_CONTROL => self.timer_control = Control(value),
@@ -290,7 +307,7 @@ impl Board {
             port::IRQ_ENABLE => self.irq.write_enable(value),
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
-            port::GDMA_CONTROL if self.colour_mode() => {
+            port::GDMA_CONTROL => {
                 self.ports[usize::from(index)] = value;
                 if GeneralControl(value).enable() {
                     self.general_dma();

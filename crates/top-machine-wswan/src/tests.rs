@@ -185,6 +185,44 @@ fn unmapped_port_reads_open_bus() {
     assert_eq!(board.port_in(0x0100, 0), 0x00);
 }
 
+/// Every system chip port on every model: a port without a register reads
+/// open bus after a write, and the masks of the system registers hold.
+#[test]
+fn system_ports_after_a_write() {
+    for model in [Model::Aswan, Model::Sphinx, Model::Sphinx2] {
+        for index in 0..=0xB7u8 {
+            let mut board = self::board(model);
+            board.port_out(u16::from(index), 0xFF, 0);
+            let read = board.port_in(u16::from(index), 0);
+            if !top_wswan::map::soc_port_exists(model, index) {
+                assert_eq!(read, 0x90, "{model:?} port {index:#04x}");
+            }
+        }
+        let after = |index: u16, value: u8| {
+            let mut board = self::board(model);
+            board.port_out(index, value, 0);
+            board.port_in(index, 0)
+        };
+        let colour = model.is_colour();
+        assert_eq!(after(0x60, 0x7F), if colour { 0x6F } else { 0x90 });
+        let chip = if model == Model::Sphinx2 { 0x80 } else { 0 };
+        assert_eq!(after(0x62, 0x7F), if colour { 1 | chip } else { 0x90 });
+        assert_eq!(after(0xA0, 0xFF), if colour { 0x0F } else { 0x0D });
+        assert_eq!(after(0xA3, 0xFF), 0x0F);
+        assert_eq!(after(0xB7, 0xFF), 0x10);
+        // The DMA registers answer in colour mode only.
+        if colour {
+            let mut board = self::board(model);
+            board.port_out(0x4A, 0x34, 0);
+            assert_eq!(board.port_in(0x4A, 0), 0);
+            board.port_out(0x60, 0x80, 0);
+            assert_eq!(board.port_in(0x4A, 0), 0);
+            board.port_out(0x4A, 0x34, 0);
+            assert_eq!(board.port_in(0x4A, 0), 0x34);
+        }
+    }
+}
+
 /// The line counter runs from 0 to 158, and the compare port raises its
 /// interrupt at the start of the line it names.
 #[test]
@@ -259,10 +297,13 @@ fn general_dma() {
     ];
     let mut board = board(Model::Sphinx);
     write_ports(&mut board, &setup);
-    // In mono mode the unit is not reachable.
+    // In mono mode the unit is not reachable, its registers included.
     board.port_out(0x48, 0x80, 0);
     assert_eq!(board.take_wait(), 0);
-    write_ports(&mut board, &[(0x60, 0x80), (0x48, 0x80)]);
+    write_ports(&mut board, &[(0x60, 0x80)]);
+    assert_eq!(board.port_in(0x46, 0), 0);
+    write_ports(&mut board, &setup);
+    write_ports(&mut board, &[(0x48, 0x80)]);
     assert_eq!(board.ram[0x1000..0x1005], [0x02, 0x03, 0x00, 0x01, 0x00]);
     assert_eq!(board.take_wait(), 9);
     assert_eq!(board.port_in(0x46, 0), 0);

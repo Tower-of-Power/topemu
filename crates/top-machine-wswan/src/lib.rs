@@ -43,7 +43,9 @@
 //! 2. **Frame length** is the constant 159 lines; the last-line register
 //!    (`0x16`) is stored and not applied (U-4364).
 //! 3. **Open bus.** An unmapped port reads `0x90` on the mono chip and on the
-//!    colour chips in mono mode. In colour mode it reads `0x00`, and memory
+//!    colour chips in mono mode. In colour mode it reads `0x00`. The ports
+//!    without a register are those of `top_wswan::map::soc_port_exists`, and
+//!    the DMA registers read zero in mono mode. Memory
 //!    with nothing behind it reads [`board::OPEN_MEMORY_VALUE`].
 //!    `single-source (Mesen2)` (U-4376).
 //! 4. **Wait states.** One clock is added for a cartridge ROM access when
