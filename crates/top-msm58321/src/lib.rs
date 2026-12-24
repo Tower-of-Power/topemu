@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Fujitsu FM Towns Marty. Not wired into a machine yet.
+//! Fujitsu FM Towns Marty (`top-marty`, module `rtc`).
 //!
 //! ## Overview
 //!
@@ -487,11 +487,17 @@ impl Msm58321 {
         self.test
     }
 
+    /// True while the chip drives D0 to D3: selected, with READ high.
+    #[must_use]
+    pub const fn drives_data(&self) -> bool {
+        self.control.selected() && self.control.read
+    }
+
     /// What the chip puts on D0 to D3: a 0 bit pulls the line low, and
     /// [`BUS_RELEASED`] means it drives nothing (quirk 3).
     #[must_use]
     pub const fn data(&self) -> u8 {
-        if !(self.control.selected() && self.control.read) {
+        if !self.drives_data() {
             return BUS_RELEASED;
         }
         match self.latched() {
