@@ -22,7 +22,7 @@ use super::model::{BuiltDisc, BuiltTrack, FileRecord, IndexPoint};
 use super::sidecar;
 use super::source::{HashingFile, device_inode};
 
-const SCHEMA: &str = "disc-canon-gdrom-v1";
+pub(super) const GDROM_SCHEMA: &str = "disc-canon-gdrom-v1";
 
 struct Member {
     path: PathBuf,
@@ -170,7 +170,7 @@ pub(super) fn open(
         .collect::<Result<Vec<_>, _>>()?;
     let lengths: Vec<_> = members.iter().map(|member| member.frames).collect();
     let toc = gdi_layout(&rows, &lengths).map_err(|error| invalid(path, error))?;
-    let built = built_disc(&toc);
+    let built = gdrom_built_disc(&toc);
     let sidecar = sidecar::load(path, None, &built)?;
     let mut hashes = TimelineHasher::new(&built, &toc)?;
     let mut files = Vec::new();
@@ -229,7 +229,7 @@ pub(super) fn open(
         member.confirm(path, &row.name)?;
     }
     let mut manifest = manifest_without_members(&built, &toc);
-    manifest.provenance.schema = SCHEMA;
+    manifest.provenance.schema = GDROM_SCHEMA;
     manifest.provenance.decoder = "top-disc GDI";
     manifest.provenance.decoder_features = "";
     manifest.provenance.decoder_options = "";
@@ -253,8 +253,8 @@ pub(super) fn open(
     Ok((ResidentDisc::from_parts(toc, identity, manifest), paths))
 }
 
-fn built_disc(toc: &CdToc) -> BuiltDisc {
-    let layout = toc.layout().expect("GDI admits a density layout");
+pub(super) fn gdrom_built_disc(toc: &CdToc) -> BuiltDisc {
+    let layout = toc.layout().expect("GD-ROM geometry admits a layout");
     let tracks = layout
         .tracks()
         .iter()
@@ -289,6 +289,7 @@ fn built_disc(toc: &CdToc) -> BuiltDisc {
         tracks,
         lead_out: toc.lead_out(),
         sessions: layout.sessions().to_vec(),
+        density: layout.density().cloned(),
         ..BuiltDisc::default()
     }
 }
