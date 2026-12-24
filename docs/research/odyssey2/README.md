@@ -492,6 +492,25 @@ note does not edit the table.
 Only the unknowns that the phase 3 code meets are filed as files in this
 run; the others are filed by the ticket that first needs them.
 
+## 8. Headless reference runs
+
+MAME runs the console without a window and with firmware of our own, so a
+comparison needs no copyrighted image. It warns about the checksums and
+continues. The options are `-video none -sound none -nothrottle` with an
+`-autoboot_script`; the processor traces add `-debug -debugger none`. The
+machine names are `odyssey2` (8244), `videopac` (8245), `videopacf` (C52),
+`videopacp` and `jopac`.
+
+| Tool | Captures | Compared by |
+|---|---|---|
+| [`tools/odyssey2_oracle.py`](../../../tools/odyssey2_oracle.py) | one still picture per seed from pseudo-random video registers and character data, with the collision register and the status bits of one frame | `crates/top-i8244/tests/reference_frames.rs` |
+| [`tools/mcs48_oracle.py`](../../../tools/mcs48_oracle.py) | one frame of instructions per seed from pseudo-random programs: PC, A, stack pointer, port latches, internal RAM and machine cycles before each instruction | `crates/top-mcs48/tests/reference_trace.rs` |
+
+Each tool describes its file format and its limits. The captures are not
+committed, and both tests are ignored unless they are asked for. The first
+runs used MAME 0.289, a release build, while the source citations are of the
+commit pinned in [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md).
+
 ## References
 
 1. Daniel Boris, *Odyssey 2 Technical Specs* V1.1, 1998.
