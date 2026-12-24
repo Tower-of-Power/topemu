@@ -25,7 +25,8 @@
 //!    address wraps at the address size (inferred) before the segment check.
 //!    The bit within that unit, or within a register or immediate-indexed
 //!    operand, is the offset modulo the operand width
-//!    \[1, `BT`, `BTS`, `BTR`, `BTC`].
+//!    \[1, `BT`, `BTS`, `BTR`, `BTC`]. The manual takes an immediate offset
+//!    modulo 32; for a word operand the modulus here is 16 (inferred).
 //! 5. 0Fh BCh/BDh scan for the lowest/highest set bit. The operation
 //!    listings give the correct ZF polarity, which the prose reverses.
 //!    A zero source sets ZF and leaves the destination alone (inferred).
