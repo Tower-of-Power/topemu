@@ -344,3 +344,84 @@ fn polygon_offset_moves_the_depth() {
     assert_eq!(depth(-100.0, 0.0), 0);
     assert_eq!(depth(100.0, 0.0), 65_535);
 }
+
+impl Scene {
+    /// `glDrawTex` with the texture of [`Scene::texture`].
+    fn draw_texture(&mut self, position: [f32; 3], size: [f32; 2]) -> u32 {
+        self.context.draw_texture(
+            &self.textures,
+            &mut self.surface,
+            position.map(f32::to_bits),
+            size.map(f32::to_bits),
+        );
+        self.context.get_error()
+    }
+
+    fn crop(&mut self, crop: [i32; 4]) {
+        let values = crate::parameter::Values::Fixed(&crop);
+        let name = tex_param_name::CROP_RECT_OES;
+        self.textures
+            .parameter(&mut self.context, TEXTURE_2D, name, values);
+        assert_eq!(self.context.get_error(), 0);
+    }
+
+    fn colors_at<const N: usize>(&self, places: [(usize, usize); N]) -> [u16; N] {
+        places.map(|(x, y)| self.pixel(x, y).color)
+    }
+}
+
+#[test]
+fn a_texture_is_drawn_one_texel_for_one_pixel() {
+    let mut scene = Scene::new(&FULL);
+    scene.texture();
+    scene.crop([0, 0, 2, 2]);
+    assert_eq!(scene.draw_texture([3.0, 5.0, 0.0], [2.0, 2.0]), 0);
+    assert_eq!(scene.drawn(), [(3, 5), (4, 5), (3, 6), (4, 6)]);
+    let square = [(3, 5), (4, 5), (3, 6), (4, 6)];
+    assert_eq!(scene.colors_at(square), [RED, GREEN, BLUE, 0xFFFF]);
+    // A negative size mirrors, and the current colour modulates.
+    scene.crop([2, 0, -2, 2]);
+    scene.color([1.0, 1.0, 0.0, 1.0]);
+    scene.draw_texture([3.0, 5.0, 0.0], [2.0, 2.0]);
+    assert_eq!(scene.colors_at(square), [GREEN, RED, RED | GREEN, 0]);
+}
+
+#[test]
+fn a_drawn_texture_is_scaled_and_cut() {
+    let mut scene = Scene::new(&FULL);
+    scene.texture();
+    // The right column of the image over 4 × 6 pixels, of which 2 × 4 are on the surface.
+    scene.crop([1, 0, 1, 2]);
+    assert_eq!(scene.draw_texture([-2.0, -2.0, 0.0], [4.0, 6.0]), 0);
+    assert_eq!(scene.drawn().len(), 2 * 4);
+    assert_eq!(
+        scene.colors_at([(0, 0), (1, 0), (0, 1), (1, 3)]),
+        [GREEN, GREEN, 0xFFFF, 0xFFFF]
+    );
+    // A pixel that is touched is drawn.
+    scene.surface = Framebuffer::new(8, 8);
+    scene.draw_texture([1.75, 1.0, 0.0], [1.5, 1.0]);
+    assert_eq!(scene.drawn(), [(1, 1), (2, 1), (3, 1)]);
+}
+
+#[test]
+fn a_drawn_texture_has_a_depth_and_errors() {
+    let mut scene = Scene::new(&FULL);
+    scene.context.fragment.depth_test = true;
+    scene.context.fragment.depth_func = func::ALWAYS;
+    scene.context.raster.depth_range = [0.25_f32, 0.75].map(f32::to_bits);
+    // Without a texture it has the current colour.
+    scene.color([1.0, 0.0, 0.0, 1.0]);
+    for (z, depth) in [(-3.0, 16_384), (0.5, 32_768), (9.0, 49_151)] {
+        assert_eq!(scene.draw_texture([0.0, 0.0, z], [1.0, 1.0]), 0);
+        assert_eq!(scene.pixel(0, 0).depth, depth);
+        assert_eq!(scene.pixel(0, 0).color, RED);
+    }
+    for size in [[0.0, 1.0], [1.0, -1.0], [f32::NAN, 1.0]] {
+        assert_eq!(
+            scene.draw_texture([4.0, 4.0, 0.0], size),
+            crate::consts::error::INVALID_VALUE
+        );
+    }
+    assert_eq!(scene.drawn(), [(0, 0)]);
+}

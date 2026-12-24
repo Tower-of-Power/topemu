@@ -7,8 +7,7 @@
 //! extensions (`docs/research/zeebo/README.md` §2.5). Plan decision D8 makes that pipeline a
 //! component of its own: the state machine as the specification writes it, an exact
 //! software rasteriser that is the truth, and draw-list emission for a GPU renderer later.
-//! Reading pixels back, `OES_draw_texture` and saved states do not exist yet (phase G of the
-//! plan). What there is:
+//! Saved states do not exist yet (phase G of the plan). What there is:
 //!
 //! - State: [`state`] (every table of the specification's state chapter as a savestate
 //!   structure with its initial value), [`client`] (vertex arrays and buffer bindings), [`egl`]
@@ -27,7 +26,9 @@
 //!   fragment's colour.
 //! - Fragments to pixels: [`output`] tests a fragment and writes it to the [`framebuffer`],
 //!   through [`blend`] when that is enabled.
-//! - [`draw`] joins all of these into the draw commands.
+//! - [`draw`] joins all of these into the draw commands, those of `OES_draw_texture` included.
+//! - [`read`] gives the colours of the framebuffer back to the program, and [`texture::copy`] to
+//!   a texture.
 //! - [`atitc`], the vendor's compressed texture blocks.
 //!
 //! # Numbered rules (choices the specification leaves to the implementation)
@@ -132,28 +133,22 @@
 //! 35. The polygon offset takes the slope of equation 3.7, from the rounded corners of the
 //!     clipped polygon, and counts units of 1/65535, one step of the depth buffer. Depth is
 //!     clamped after it is added.
+//! 36. Besides `RGBA` in bytes, pixels are read as `RGB` in 5:6:5, which is what the colour buffer
+//!     holds. The specification lets the implementation choose this second format (§4.3.1); the
+//!     console's is not documented.
+//! 37. A pixel outside the surface is read as black, by `glReadPixels` and by the copies to a
+//!     texture. A read of more bytes than the machine has is `OUT_OF_MEMORY`.
+//! 38. A copied image keeps the 5:6:5 of the framebuffer, and a luminance the 5 bits of red.
+//! 39. `OES_draw_texture` draws every pixel that its rectangle touches, as the extension says, so
+//!     rectangles with a common edge inside a pixel both draw that pixel. The numbers of a crop
+//!     rectangle are whole texels in every form of `glTexParameter`: those of the fixed-point
+//!     form are not divided by 65536, and those of the float form are rounded.
 //!
-//! # Open rules (what the specification leaves to the implementation)
+//! # Open rules
 //!
-//! Section numbers are those of the OpenGL ES 1.1.12 specification. No choice is made
-//! here: the ticket that implements a stage picks one, moves it to the numbered rules above
-//! and says why. What the console does for each is U-5431.
-//!
-//! - O1. Closed: rule 20.
-//! - O2. Closed: rule 21.
-//! - O3. Closed: rule 34.
-//! - O4. Closed: rules 32 and 33.
-//! - O5. Closed: rule 22.
-//! - O6. Closed: rule 35.
-//! - O7. Closed: rule 24, for polygons and lines.
-//! - O8. Closed: rule 24. Mipmap generation has no filter here, because the console has none
-//!   (rule 5).
-//! - O9. Closed: rule 23.
-//! - O10. Closed: rules 4 and 18.
-//! - O11. Closed: rule 26.
-//! - O12. Closed: rule 28. Without dithering the component is truncated, which is not open.
-//! - O13. Pixels read from outside the framebuffer (§4.3.1), which the specification calls
-//!   undefined. Its other undefined results have rules 29 and 32.
+//! None. Every choice that the specification leaves to the implementation, for what is
+//! implemented here, is one of the numbered rules above. What the console does for each is
+//! U-5431.
 //!
 //! # Known unknowns
 //!
@@ -213,6 +208,7 @@ pub mod output;
 pub mod parameter;
 pub mod point;
 pub mod raster;
+pub mod read;
 mod real;
 pub mod sample;
 pub mod set;

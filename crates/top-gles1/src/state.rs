@@ -319,6 +319,9 @@ pub struct TextureParams {
     pub wrap_t: u32,
     #[id(5)]
     pub generate_mipmap: bool,
+    /// Left, bottom, width and height of the part that `OES_draw_texture` draws, in texels.
+    #[id(6)]
+    pub crop: [i32; 4],
 }
 
 impl TextureParams {
@@ -331,6 +334,7 @@ impl TextureParams {
             wrap_s: tex_param::REPEAT,
             wrap_t: tex_param::REPEAT,
             generate_mipmap: false,
+            crop: [0; 4],
         }
     }
 }

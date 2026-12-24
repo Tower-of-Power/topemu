@@ -27,7 +27,7 @@ impl Lod {
     }
 
     /// From the square of the scale factor.
-    fn from_square(square: Wide) -> Self {
+    pub(crate) fn from_square(square: Wide) -> Self {
         if Wide::ZERO.is_below(square) {
             // log2 of the root is half the logarithm.
             Self(square.log2_q48() >> 1)
@@ -108,6 +108,12 @@ impl<'a> Sampler<'a> {
         self.levels[0].base
     }
 
+    /// Width and height of level 0.
+    pub(crate) fn size(&self) -> [Wide; 2] {
+        let base = self.levels[0];
+        [base.width, base.height].map(|size| Wide::from_int(i64::try_from(size).unwrap_or(1)))
+    }
+
     /// The level of detail of `unit` at a fragment of a polygon (equation 3.14).
     #[must_use]
     pub fn lod(
@@ -143,8 +149,7 @@ impl<'a> Sampler<'a> {
         steps: &[[i128; 3]; 2],
         unit: usize,
     ) -> [Wide; 2] {
-        let size = [self.levels[0].width, self.levels[0].height]
-            .map(|size| Wide::from_int(i64::try_from(size).unwrap_or(1)));
+        let size = self.size();
         interpolator.slopes(weights, steps, unit).map(|[s, t]| {
             let (u, v) = (s.times(size[0]), t.times(size[1]));
             u.times(u).plus(v.times(v))
