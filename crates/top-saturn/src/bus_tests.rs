@@ -328,14 +328,16 @@ fn the_backup_ram_is_on_the_odd_bytes_and_mirrors() {
 fn the_master_gets_level_and_vector_from_the_scu() {
     let mut scu = Scu::new(top_scu::Config { version: 4 });
     assert_eq!(wiring::master(&scu), None);
-    scu.write(reg::IMS, 0);
     for (source, level, vector) in [
         (Source::SpriteDrawEnd, 2, 0x4D),
         (Source::SystemManager, 8, 0x47),
         (Source::VBlankIn, 15, 0x40),
     ] {
+        scu.write(reg::IMS, 0);
         scu.raise(source);
         assert_eq!(wiring::master(&scu), Some(Line { level, vector }));
+        assert!(scu.acknowledge().is_some());
+        assert_eq!(wiring::master(&scu), None);
     }
 }
 

@@ -25,7 +25,7 @@ use top_core::gba::{
 };
 use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
 use top_runtime::{
-    launch::gba::{GbaClockStart, GbaDesktop, GbaLaunchParams, resolve_firmware},
+    launch::gba::{GBA_FIXED_CLOCK, GbaDesktop, GbaLaunchParams, resolve_firmware},
     performance::{self, Stage},
 };
 use top_session::gba::{GbaCartInputs, GbaFirmware, GbaGamePak, GbaPresentation, GbaSession};
@@ -208,7 +208,7 @@ impl Console {
         let params = GbaLaunchParams {
             bios,
             overrides: Overrides::default(),
-            clock: GbaClockStart::Fixed,
+            clock: GBA_FIXED_CLOCK,
             presentation: GbaPresentation::default(),
             log_ports: false,
         };

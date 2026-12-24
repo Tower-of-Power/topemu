@@ -236,6 +236,7 @@ use top_core::{
     Frame, SectorKind,
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
+use top_disc::mode2::{self, Form, SectorFormat};
 mod pce_cd;
 pub use pce_cd::{GamesExpressEvidence, PceCdEvidence};
 mod pcfx;
@@ -558,7 +559,7 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
         disc.toc()
             .read_normalized(at, &mut frame)
             .map_err(|error| read_error(&error))?;
-        mode1_payload(at, &frame)
+        data_payload(at, &frame)
     })?;
     evidence.session_diagnostic = disc.manifest().session_diagnostic;
     if jaguar_marker(disc.toc())? {
@@ -639,17 +640,35 @@ pub(super) fn read_error(error: &top_core::MediaFault) -> DiscError {
     )
 }
 
-pub(super) fn mode1_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> {
+/// The 2,048 user bytes a boot block is read from. The sector's own bytes say
+/// where they start: at 16, or at 24 after a Mode 2 subheader. A Form 2 sector
+/// gives the first 2,048 of its 2,324 data bytes, a formless one those after
+/// its header.
+pub(super) fn user_bytes(raw: &[u8; mode2::SECTOR_BYTES]) -> Block {
+    let data = match mode2::format(raw) {
+        SectorFormat::Mode2Form1 => mode2::data(raw, Form::One),
+        SectorFormat::Mode2Form2 => mode2::data(raw, Form::Two),
+        SectorFormat::NoSync
+        | SectorFormat::Mode1
+        | SectorFormat::Mode2Formless
+        | SectorFormat::Other(_) => mode2::formless_data(raw),
+    };
+    *data
+        .first_chunk()
+        .expect("every data field holds 2,048 bytes")
+}
+
+pub(super) fn data_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> {
     if frame.kind != SectorKind::Mode1 {
         return Err(DiscError::new(
             ErrorKind::UnsupportedLayout,
-            format!("expected a Mode 1 sector at frame {at}"),
+            format!("expected a data sector at frame {at}"),
         ));
     }
-    Ok(frame.raw[16..2064].try_into().unwrap())
+    Ok(user_bytes(&frame.raw))
 }
 
-/// A validated Mode 1 program extent. Readers are called only for offsets
+/// A validated data program extent. Readers are called only for offsets
 /// within this track and relative to its INDEX 01.
 pub(super) struct ProbeTrack {
     pub number: u8,
@@ -708,7 +727,7 @@ fn probe_track_one(
     let mut data = DataTrack::new(blocks, &mut read);
     let sector = data.block(0).map_err(|error| match error {
         ProbeError::Malformed => {
-            DiscError::new(ErrorKind::InvalidTimeline, "missing Mode 1 program block")
+            DiscError::new(ErrorKind::InvalidTimeline, "missing data program block")
         }
         ProbeError::Read(error) => error,
     })?;

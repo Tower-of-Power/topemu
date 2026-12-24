@@ -72,7 +72,7 @@ const PALETTE_LEAD: u32 = 17;
 const EARLY_CLOCK: u8 = 2;
 
 /// Timing that the running field uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct Timing {
     /// Clocks in a line, an even number.
     #[id(1)]
@@ -83,6 +83,17 @@ struct Timing {
     /// The programmed field has an odd number of half lines.
     #[id(3)]
     odd: bool,
+}
+
+/// What a state file has where there is no timing.
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            line: 0,
+            clock: 0,
+            odd: false,
+        }
+    }
 }
 
 impl Timing {
@@ -108,7 +119,7 @@ impl Timing {
 }
 
 /// Where the fetch of a layer starts, from the registers `FA` and `HAJ`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct Origin {
     #[id(1)]
     address: u16,
@@ -168,7 +179,7 @@ pub struct Fetch {
 ///
 /// The owner calls [`Self::start_field`] at each start of a field, before any
 /// access at that time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Crtc {
     /// Register that the data ports reach.
     #[id(1)]
@@ -184,6 +195,17 @@ pub struct Crtc {
 }
 
 impl Crtc {
+    /// At power-on: every register zero, the counters at rest.
+    pub const POWER_ON: Self = Self {
+        index: 0,
+        registers: [0; 32],
+        timing: None,
+        origins: [Origin {
+            address: 0,
+            clock: 0,
+        }; 2],
+    };
+
     /// Read a port at `uptime` grid ticks after power-on. Reads change nothing.
     #[must_use]
     pub fn read(&self, port: u16, uptime: u64) -> u8 {

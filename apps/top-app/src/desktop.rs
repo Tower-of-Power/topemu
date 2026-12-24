@@ -10,6 +10,7 @@ mod config_edits;
 mod continue_flow;
 mod controls;
 mod data_folders;
+mod declared_controls;
 mod diagnostics;
 mod disc;
 mod ereader;
@@ -813,11 +814,6 @@ impl Running {
         }
     }
 
-    /// A hosted core has the controls of its own layout.
-    fn has_layout(&self) -> bool {
-        self.hosted.is_some() || controls::has_layout(self.hardware_family)
-    }
-
     fn is_pbc(&self) -> bool {
         self.board.source == top_ui::shell::BoardSource::Converter
     }
@@ -920,6 +916,15 @@ struct Desktop<I = SdlInput> {
     controls_lit: Vec<input::Control>,
     /// The last capture moved a control away from another row.
     controls_conflict: Option<controls::PendingConflict>,
+    /// The Controls page of a system that declares its ports: the peripheral
+    /// in place of a port's own device, and the sticks while a row waits.
+    declared_choice: Option<declared_controls::Choice>,
+    move_watch: Option<input::edit::MoveWatch>,
+    /// The families that declare their ports.
+    families: &'static [(
+        top_content::Family,
+        &'static dyn top_runtime::family::FamilyRuntime,
+    )],
     /// The settings window's schema: the session's and the desktop's rows.
     options: DesktopOptions,
     /// The preset in effect (Q88).
@@ -1232,6 +1237,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
             controls_conflict: None,
+            declared_choice: None,
+            move_watch: None,
+            families: top_runtime::family::FAMILIES,
             options,
             shader: None,
             shader_off: None,

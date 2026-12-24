@@ -104,16 +104,13 @@ struct Queue {
     count: u8,
 }
 
-impl Default for Queue {
-    fn default() -> Self {
-        Self {
-            samples: [SILENCE; STAGES],
-            count: 0,
-        }
-    }
-}
-
 impl Queue {
+    /// At power-on and after a reset.
+    const EMPTY: Self = Self {
+        samples: [SILENCE; STAGES],
+        count: 0,
+    };
+
     fn push(&mut self, sample: u8) {
         if usize::from(self.count) == STAGES {
             self.take();
@@ -157,7 +154,7 @@ const fn bounded(value: i64) -> i64 {
 /// Low-pass filter behind the PCM converter, two poles: 12 dB per octave from
 /// about 4 kHz, `official` \[1]. That it is flat up to there (Butterworth) is a
 /// `choice`; \[3]\[4] use one pole.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 struct LowPass {
     /// The last two inputs, the newest first.
     #[id(1)]
@@ -168,6 +165,12 @@ struct LowPass {
 }
 
 impl LowPass {
+    /// Silence for a long time.
+    const AT_REST: Self = Self {
+        input: [0; 2],
+        output: [0; 2],
+    };
+
     /// Bits of fraction of the coefficients.
     const SCALE: u32 = 28;
     /// The coefficients for 4 kHz at 48 kHz by the bilinear transform. With
@@ -201,7 +204,7 @@ const _: () =
 const COUPLING: i64 = 1115;
 
 /// Registers, levels and filters, without the volume chips.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MixerState {
     /// Port `04D5h`, bits 0 and 1.
     #[id(1)]
@@ -238,6 +241,25 @@ pub struct MixerState {
     pcm_open: i64,
     #[id(13)]
     queue: Queue,
+}
+
+impl MixerState {
+    /// At power-on.
+    pub const POWER_ON: Self = Self {
+        gates: 0,
+        output: 0,
+        now: 0,
+        fm: [0; 2],
+        pcm: [0; 2],
+        cd: [0; 2],
+        buzzer: 0,
+        pcm_area: [0; 2],
+        area: [0; 2],
+        low_pass: [LowPass::AT_REST; 2],
+        coupling: [0; 2],
+        pcm_open: 0,
+        queue: Queue::EMPTY,
+    };
 }
 
 /// Where the sources of the board put their levels while
@@ -329,7 +351,7 @@ fn ticks(added: &mut u64, time: u64) -> i64 {
 ///
 /// Times are grid ticks since power-on. The owner calls [`Self::advance`]
 /// before every access and before it saves the state.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Mixer {
     state: MixerState,
     /// Volume 1 has the line input, which the console does not connect.
@@ -337,17 +359,26 @@ pub struct Mixer {
     volumes: [Mb87078; 2],
 }
 
+impl Default for Mixer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Mixer {
     /// The mixer at power-on: every gate closed, every volume at 0 dB,
     /// `consensus` \[3]\[4].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            state: MixerState::POWER_ON,
+            volumes: [Mb87078::default(), Mb87078::default()],
+        }
     }
 
     /// Reset input. The levels and the filters go on.
     pub fn reset(&mut self) {
-        self.state.queue = Queue::default();
+        self.state.queue = Queue::EMPTY;
         self.state.gates = 0;
         self.state.output = 0;
         for volume in &mut self.volumes {
@@ -473,7 +504,7 @@ impl Mixer {
         match port {
             GATES => self.state.gates = value & (GATE_FM | GATE_PCM),
             OUTPUT => self.state.output = value,
-            CONVERTER_STATUS => self.state.queue = Queue::default(),
+            CONVERTER_STATUS => self.state.queue = Queue::EMPTY,
             _ => {
                 if let Some((chip, register)) = volume_port(port) {
                     self.volumes[chip].write(register, value);
@@ -494,13 +525,11 @@ impl Mixer {
         &self.state
     }
 
-    /// Take a saved state that the owner saved at the time `now`. Nothing
-    /// changes on an error.
+    /// Check a state that the owner saved at the time `now`.
     ///
     /// # Errors
     /// No sequence of accesses leads to the state.
-    pub fn restore(
-        &mut self,
+    pub fn validate(
         volumes: &[VolumeState; 2],
         state: &MixerState,
         now: u64,
@@ -532,6 +561,21 @@ impl Mixer {
         {
             return Err(StateError::InvalidScalar);
         }
+        Ok(())
+    }
+
+    /// Take a saved state that the owner saved at the time `now`. Nothing
+    /// changes on an error.
+    ///
+    /// # Errors
+    /// Those of [`Self::validate`].
+    pub fn restore(
+        &mut self,
+        volumes: &[VolumeState; 2],
+        state: &MixerState,
+        now: u64,
+    ) -> Result<(), StateError> {
+        Self::validate(volumes, state, now)?;
         for (chip, volume) in self.volumes.iter_mut().zip(volumes) {
             chip.load_scalars(volume);
         }

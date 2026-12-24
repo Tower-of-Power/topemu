@@ -49,6 +49,7 @@ impl Board {
     fn step(&mut self, cpu: &mut Cpu, line: bool) -> (Event, usize) {
         (self.calls, self.clock) = (0, 0);
         let event = cpu.step(&mut Port::new(self), line);
+        assert!(cpu.valid());
         (event, self.calls)
     }
 }

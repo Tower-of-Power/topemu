@@ -464,9 +464,7 @@ fn an_a_bus_interrupt_waits_for_the_acknowledge_register() {
         scu.write(reg::AIACK, 1);
         let request = scu.request();
         assert_eq!(request.map(|request| request.level), Some(level));
-        if let Some(request) = request {
-            scu.accept(request);
-        }
+        assert_eq!(scu.acknowledge(), request);
         // Everything is masked until the handler writes the register.
         assert_eq!(scu.state().mask, IMS_MASK);
         scu.write(reg::IMS, 0);
@@ -475,8 +473,10 @@ fn an_a_bus_interrupt_waits_for_the_acknowledge_register() {
         scu.raise_external(15);
         assert_eq!(scu.request(), None);
         scu.raise(Source::SpriteDrawEnd);
-        assert_eq!(scu.request().map(|request| request.vector), Some(0x4D));
+        let internal = scu.acknowledge();
+        assert_eq!(internal.map(|request| request.vector), Some(0x4D));
         scu.write(reg::IST, 0);
+        scu.write(reg::IMS, 0);
     }
 }
 
@@ -496,4 +496,73 @@ fn a_bus_settings_keep_their_bits_and_reset() {
         (scu.state().abus_refresh, scu.state().sdram_select),
         (0x10, 0)
     );
+}
+
+#[test]
+fn a_request_stays_on_the_pins_until_the_acknowledge() {
+    let mut scu = scu();
+    let vector = |request: Option<Request>| request.map(|request| request.vector);
+    let valid = |scu: &Scu| Scu::validate(scu.state(), scu.config()).is_ok();
+    scu.raise(Source::SpriteDrawEnd);
+    assert_eq!(scu.request(), None);
+    scu.write(reg::IMS, 0);
+    assert_eq!(vector(scu.request()), Some(0x4D));
+    assert_eq!(scu.read(reg::IST), Some(0));
+    // Software masks it, clears it, and a higher level arrives.
+    scu.write(reg::IMS, IMS_MASK);
+    scu.write(reg::IST, 0);
+    assert_eq!(vector(scu.request()), Some(0x4D));
+    scu.write(reg::IMS, 0);
+    scu.raise(Source::VBlankIn);
+    assert_eq!(vector(scu.request()), Some(0x4D));
+    assert!(valid(&scu));
+    assert_eq!(vector(scu.acknowledge()), Some(0x4D));
+    assert_eq!((scu.request(), scu.state().mask), (None, IMS_MASK));
+    assert_eq!(scu.acknowledge(), None);
+    assert!(valid(&scu));
+    // The other one had to wait in the status register.
+    assert_eq!(scu.read(reg::IST), Some(Source::VBlankIn.bit()));
+    scu.write(reg::IMS, 0);
+    assert_eq!(vector(scu.request()), Some(0x40));
+}
+
+#[test]
+fn a_state_with_impossible_pins_is_refused() {
+    let mut scu = scu();
+    scu.write(reg::IMS, 0);
+    let refused = |forge: fn(&mut ScuState)| {
+        let mut state = *scu.state();
+        forge(&mut state);
+        Scu::validate(&state, scu.config()).is_err()
+    };
+    assert!(!refused(|state| state.presented = 0x4D));
+    assert!(!refused(|state| state.presented = 0x5F));
+    for forge in [
+        |state: &mut ScuState| state.presented = 0x3F,
+        |state: &mut ScuState| state.presented = 0x4E,
+        |state: &mut ScuState| state.presented = 0x60,
+        // Pending and not masked, but not on the pins.
+        |state: &mut ScuState| state.status = 1,
+    ] {
+        assert!(refused(forge));
+    }
+}
+
+#[test]
+fn the_registered_layout_is_the_one_of_the_chip() {
+    use top_state::{Pod, Xxh64};
+
+    let mut hash = Xxh64::new(0);
+    ScuState::describe(&mut hash);
+    let tag = u32::from_be_bytes(Scu::CHUNK);
+    let digest = hash.finish();
+    let lock = include_str!("../../../schemas/saturn.lock");
+    let mut row = lock
+        .lines()
+        .rfind(|line| line.starts_with("53414355 "))
+        .unwrap()
+        .split(' ');
+    assert_eq!(u32::from_str_radix(row.next().unwrap(), 16), Ok(tag));
+    assert_eq!(row.next().unwrap().parse(), Ok(Scu::VERSION));
+    assert_eq!(u64::from_str_radix(row.next().unwrap(), 16), Ok(digest));
 }

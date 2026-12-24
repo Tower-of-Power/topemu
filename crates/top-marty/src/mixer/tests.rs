@@ -235,7 +235,7 @@ fn ports_read_back() {
 /// Sum of the squares of `period` outputs of the filter, once it has settled,
 /// for a sine with these values.
 fn power(sine: &[i64]) -> i128 {
-    let mut filter = LowPass::default();
+    let mut filter = LowPass::AT_REST;
     let mut outputs = sine.iter().cycle().map(|input| filter.step(*input));
     let settled = 1_200 / sine.len() * sine.len();
     outputs
@@ -278,10 +278,10 @@ fn the_filter_keeps_its_bounds() {
     // The input that drives the output furthest: the sign of each term of the
     // impulse response, the last term first.
     let peak = 0x8000 << FRACTION;
-    let mut filter = LowPass::default();
+    let mut filter = LowPass::AT_REST;
     let mut response: Vec<i64> = vec![filter.step(peak)];
     response.extend((0..200).map(|_| filter.step(0)));
-    let mut filter = LowPass::default();
+    let mut filter = LowPass::AT_REST;
     let mut highest = 0;
     for term in response.iter().rev() {
         highest = filter.step(if *term < 0 { -peak } else { peak });
@@ -407,7 +407,7 @@ fn states_that_cannot_happen_are_refused() {
     let refused = |volumes: &[VolumeState; 2], state: &MixerState, now| {
         let mut mixer = Mixer::new();
         let failed = mixer.restore(volumes, state, now).is_err();
-        assert_eq!(*mixer.state() == MixerState::default(), failed);
+        assert_eq!(*mixer.state() == MixerState::POWER_ON, failed);
         failed
     };
     assert!(!refused(&volumes, &good, board.now));
@@ -469,7 +469,7 @@ fn an_accepted_state_leads_to_accepted_states() {
         coupling: [FILTER_PEAK; 2],
         output: OPEN,
         gates: BOTH,
-        ..MixerState::default()
+        ..MixerState::POWER_ON
     };
     let volumes = [VolumeState::default(); 2];
     let mut mixer = Mixer::new();

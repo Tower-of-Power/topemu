@@ -681,6 +681,52 @@ controls-capture-prompt = キーかコントローラーのボタンを押して
 controls-capture-prompt-sc3000 = キーかコントローラーのボタンを押してください。Deleteで SC Reset を割り当て、Backspaceで消去、Escapeで取り消します。
 # Context: Controls tab, after the capture prompt: which row waits. $action is the pad button, $port the port's name in lower case. Room: one line.
 controls-capture-binding = { $port }の{ $action }を割り当て中。
+# Context: Controls tab, note while a row that also takes a stick or a trigger waits. Room: one line.
+controls-capture-prompt-analog = キーかコントローラーのボタンを押すか、スティックかトリガーを動かしてください。Escapeで取り消し、Deleteで消去します。
+# Context: Controls tab, painted across a row that also takes a stick or a trigger while it waits. Room: ~48 characters, truncated.
+controls-row-waiting-analog = キーかボタンを押すか、スティックを動かしてください…
+# Context: Controls tab, name of a row for one direction of a stick, a knob or a pedal. $control is its name, $way the direction. Room: ~24 characters.
+controls-way-row = { $control }：{ $way }
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-left = 左
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-right = 右
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-up = 上
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-down = 下
+# Context: Controls tab, a lever or slider moved towards its low end, after its name. Room: ~10 characters.
+controls-way-lower = 低く
+# Context: Controls tab, a lever or slider moved towards its high end, after its name. Room: ~10 characters.
+controls-way-higher = 高く
+# Context: Controls tab, a knob or wheel turned to the right, after its name. Room: ~16 characters.
+controls-way-clockwise = 時計回り
+# Context: Controls tab, a knob or wheel turned to the left, after its name. Room: ~18 characters.
+controls-way-counterclockwise = 反時計回り
+# Context: Controls tab, a controller's left stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-left-stick = コントローラー{ $number } 左スティック：{ $way }
+# Context: Controls tab, a controller's right stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-right-stick = コントローラー{ $number } 右スティック：{ $way }
+# Context: Controls tab, a controller's left analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-left-trigger = コントローラー{ $number } 左トリガー
+# Context: Controls tab, a controller's right analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-right-trigger = コントローラー{ $number } 右トリガー
+# Context: Controls tab, the mouse moved in one direction. $way is the direction. Room: ~20 characters.
+controls-source-mouse = マウス：{ $way }
+# Context: Controls tab, warning under a row: its key is a hotkey too. $control is the key, $hotkey the action. Room: one line.
+controls-also-hotkey = { $control }は{ $hotkey }のホットキーでもあります。
+# Context: Controls tab, warning under a row: its key or button is on another row too. $control is the key or button, $row the other row. Room: one line.
+controls-also-row = { $control }は{ $row }にも割り当てられています。
+# Context: Controls tab, note when the waiting row is no longer on the page. Room: one line.
+controls-row-gone = 変更はありません。
+# Context: Controls tab, note after Escape while a row waited. $row is the row's name. Room: one line.
+controls-row-cancelled = 取り消しました。{ $row }は変わりません。
+# Context: Controls tab, note after Tab while a row waited. $row is the row's name. Room: one line.
+controls-row-tab = Tabは項目の移動に使うため、割り当てられません。{ $row }は変わりません。
+# Context: Controls tab, note after Delete cleared a row. $row is the row's name. Room: one line.
+controls-row-unbound = { $row }の割り当てを消去しました。
+# Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
+controls-row-bound = { $control }を{ $row }に割り当てました。
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = 既定に戻す
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

@@ -279,8 +279,8 @@ impl Machine {
     }
 
     /// The write-only record of a chip register, for the DMA map.
-    pub(crate) fn chip_register(&self, address: u16) -> Option<(Chip, u8)> {
-        match self.board.decode(address) {
+    pub(crate) const fn chip_register(selected: Region) -> Option<(Chip, u8)> {
+        match selected {
             Region::Io(Io::Gtia(register)) => Some((Chip::Gtia, register)),
             Region::Io(Io::Pokey(register)) => Some((Chip::Pokey, register)),
             Region::Io(Io::Antic(register)) => Some((Chip::Antic, register)),

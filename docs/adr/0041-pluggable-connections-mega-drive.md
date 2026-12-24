@@ -730,6 +730,13 @@ Ordering with the kernel programme (the guardian's call):
   `MachineAccess`, and the pass primitives or `run_stoppable` of
   `crates/top-core/src/run.rs`, as the kernel programme lands them), so the
   driver is converted once and not four times.
+- **As built (2026-12-24)**: step 6 kept the four `Shape::enter` functions.
+  They are thin assemblies over the shared units and merge, the outcome §6
+  allows for; one generic nest was not forced on the three loops. The
+  ownership conversion came after step 6, in its own pull request. The
+  stoppable runs of the Mega CD and the 32X CD, and their probe of the
+  secondary 68000, use the joint receipts of #3541 and otherwise keep kernel
+  access. The live probe of the second domain comes with step 7 (#3690).
 - **After step 6**: 6b, then step 7 with the kernel thread, then the
   relocation into `top-machine-md`, then steps 8 and 9.
 - **Bench first.** Where step 8 and the split-screen bench (ADR-0040) touch

@@ -37,7 +37,7 @@ const fn mtspr(number: u32, register: u32) -> u32 {
     special(467, register, number)
 }
 
-const LOOP: u32 = 0x4800_0000;
+pub const LOOP: u32 = 0x4800_0000;
 const SC: u32 = 0x4400_0002;
 const RFI: u32 = 0x4C00_0064;
 const BLR: u32 = 0x4E80_0020;
@@ -304,8 +304,6 @@ fn registers_of_the_io_controller_have_byte_lanes() {
 #[test]
 fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
     let cases = [
-        (0xF080_0000, Unit::Video),
-        (0xF100_0010, Unit::ColourTable),
         (0xF200_0000, Unit::PciIo),
         (0xF2E0_0000, Unit::PciSpecial),
         (IO_BASE + 0x1_0000, Unit::Scsi),
@@ -315,6 +313,7 @@ fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
         (IO_BASE + 0x1_8000, Unit::ScsiFast),
         (IO_BASE + 0x1_D000, Unit::ChipSelect(4)),
         // Registers of a modelled unit that no source describes.
+        (0xF080_0028, Unit::Video),
         (IO_BASE + 0x38, Unit::IoController),
         (IO_BASE + 0x8B00, Unit::IoController),
     ];
@@ -347,12 +346,12 @@ fn a_unit_that_is_not_modelled_stops_the_run_with_its_name() {
 #[test]
 fn the_error_says_what_and_where() {
     let mut program = Program::new();
-    program.set(1, 0xF080_0004).word(d(38, 2, 1, 0));
+    program.set(1, 0xF200_0004).word(d(38, 2, 1, 0));
     let text = stop(&mut program.machine()).to_string();
     assert_eq!(
         text,
-        "Pippin video controller is not modelled: 1-byte write at \
-         0xf0800004, program at 0xfff00108"
+        "Pippin expansion bus I/O space is not modelled: 1-byte write at \
+         0xf2000004, program at 0xfff00108"
     );
 
     // A channel that stores to a device.
@@ -368,7 +367,9 @@ fn the_error_says_what_and_where() {
         panic!("{refused}");
     };
     assert_eq!((unit, master), (Unit::ColourTable, Master::Channel(8)));
-    assert!(refused.to_string().contains(" by DMA channel 8, "));
+    let text = refused.to_string();
+    assert!(text.starts_with("Pippin video controller does not answer DMA"));
+    assert!(text.contains(" by DMA channel 8, "));
 
     // A narrow store to the I/O controller.
     let mut program = Program::new();

@@ -1342,8 +1342,7 @@ impl System<S32xCd> {
     /// Name of the mounted board with device-local, noncheckpointable state.
     #[must_use]
     pub fn accelerator(&self) -> Option<&'static str> {
-        self.machine
-            .sys
+        self.machine()
             .md
             .pro()
             .and_then(crate::x32::pro::Cart::accelerator)
@@ -1482,13 +1481,13 @@ impl System<S32xCd> {
     /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {
-        self.machine.sys.md.work_ram()
+        self.machine().md.work_ram()
     }
 
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
     #[must_use]
     pub fn cd_prg_ram(&self) -> &[u8] {
-        self.machine.sys.expansion.island.cd_prg_ram()
+        self.machine().expansion.island.cd_prg_ram()
     }
 
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
@@ -1499,8 +1498,7 @@ impl System<S32xCd> {
     /// 128 KiB Main-CPU bank selected by `RET`.
     #[must_use]
     pub fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
-        self.machine
-            .sys
+        self.machine()
             .expansion
             .island
             .cd_main_word_ram_byte(offset)
@@ -1510,17 +1508,22 @@ impl System<S32xCd> {
     /// an empty slice. A mounted PCB uses `x32cd_pcb_battery`.
     #[must_use]
     pub fn export_save(&self) -> &[u8] {
-        self.machine.sys.md.export_save().unwrap_or_default()
+        self.machine().md.export_save().unwrap_or_default()
     }
 
     /// Import the native cartridge's persistent image at the current cut.
     ///
     /// # Errors
     /// Refuses a length different from that of the native save device.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_cart::CartError> {
-        self.machine.sys.md.import_save(bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), crate::EditError<top_cart::CartError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.md.import_save(bytes)
+                .map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     /// Power on from CD with a non-bootable paged PCB. Existing battery bytes
@@ -1564,8 +1567,7 @@ impl System<S32xCd> {
     #[must_use]
     pub fn next_md_tick(&self) -> Time {
         Time::md(
-            self.machine
-                .sys
+            self.machine()
                 .config
                 .cd
                 .timebase()
@@ -1575,15 +1577,12 @@ impl System<S32xCd> {
 
     #[must_use]
     pub fn predict_field(&self) -> Option<FieldInterval> {
-        self.machine
-            .sys
-            .md
-            .predict_field_at(self.next_md_tick().edge)
+        self.machine().md.predict_field_at(self.next_md_tick().edge)
     }
 
     #[must_use]
     pub fn field_info(&self, index: u64, interval: FieldInterval) -> av::FieldInfo {
-        self.machine.sys.md.field_info_at(index, interval)
+        self.machine().md.field_info_at(index, interval)
     }
 
     /// Deliver the composite, optional unoccluded inputs and audio through the
@@ -1604,18 +1603,20 @@ impl System<S32xCd> {
     where
         X::Obs: Rewind,
     {
-        if exec.stopping() || !S32xCd::admits(&self.machine.sys, exec, exec.table_kind()) {
+        if exec.stopping() || !S32xCd::admits(self.machine(), exec, exec.table_kind()) {
             return (RunOutcome::InvalidPolicy, None);
         }
         let start = self.next_md_tick().edge;
-        let sys = &mut self.machine.sys;
-        sys.slot.island.begin_capture(start);
-        sys.md.begin_output(crate::MdOutput::default(), true);
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot.island.begin_capture(start);
+            m.md.begin_output(crate::MdOutput::default(), true);
+        });
         let outcome = self.run_until(exec, target, recovery);
         let hooks = exec.hooks();
         let md = {
             let _audio = hooks.scope(Stage::Mix);
-            self.machine.sys.md.publish_output(&outcome, &mut (), audio)
+            self.access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.publish_output(&outcome, &mut (), audio))
         };
         let _video = hooks.scope(Stage::Video);
         let end = matches!(
@@ -1628,11 +1629,8 @@ impl System<S32xCd> {
         )
         .then(|| self.next_md_tick().edge);
         let missing = self
-            .machine
-            .sys
-            .slot
-            .island
-            .finish_capture(end, md, composite, layers);
+            .access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.finish_capture(end, md, composite, layers));
         (outcome, missing)
     }
 
@@ -1809,7 +1807,7 @@ impl System<S32xCd> {
 impl System<S32xCd> {
     #[must_use]
     pub const fn x32cd_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::size_bound(self.state())
     }
 
     /// Encode a Positional checkpoint for this combined configuration.
@@ -1822,7 +1820,7 @@ impl System<S32xCd> {
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
         self.check_state_support()?;
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
+        top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
     /// Restore a validated Positional checkpoint.
@@ -1835,15 +1833,15 @@ impl System<S32xCd> {
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
         self.check_state_support()?;
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            input,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).replace_state(|machine| {
+            top_state::decode_checked(
+                machine,
+                Form::Positional,
+                input,
+                scratch,
+                Machine::validate_cut,
+            )
+        })
     }
 }
 
