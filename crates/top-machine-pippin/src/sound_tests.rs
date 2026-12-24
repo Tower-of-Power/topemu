@@ -158,9 +158,27 @@ fn the_registers_are_little_endian_words() {
     assert!(board.refusal.is_some());
 }
 
-/// What the host hears, without a gap.
+#[test]
+fn a_sample_that_nobody_takes_keeps_its_place() {
+    let mut machine = start(&[[0x3000_0004, DATA, 0], STOP], &[u32::MAX; 1]);
+    let first = Buffer {
+        bytes: [1, 2, 3, 4],
+        count: 4,
+    };
+    machine.board.sound.unit.input = first;
+    // Three samples come after it, and are lost.
+    while machine.now().edge < 7 * EDGE {
+        machine.advance().unwrap();
+    }
+    write_le(&mut machine, INPUT + 0x0C, COMMANDS);
+    write_le(&mut machine, INPUT, RUN);
+    machine.run(20).unwrap();
+    assert_eq!(word(&machine, DATA), 0x0102_0304);
+}
+
+/// What the host hears, without a gap, and in how many batches.
 #[derive(Default)]
-struct Ear(Vec<[i16; 2]>);
+struct Ear(Vec<[i16; 2]>, usize);
 
 impl FrameSink for Ear {
     fn wants_pixels(&self) -> bool {
@@ -173,6 +191,7 @@ impl FrameSink for Ear {
         assert_eq!(batch.rate, 48_000);
         assert_eq!(batch.first, self.0.len() as u64, "a gap in the sound");
         self.0.extend_from_slice(batch.frames);
+        self.1 += 1;
     }
 }
 
@@ -213,6 +232,20 @@ fn a_steady_level_reaches_the_host_unchanged() {
     let state = system.machine().board().sound().unit;
     assert_eq!((state.level, state.output.count), ([0; 2], 0));
     listen(&mut system, 100_001, &mut ear);
+}
+
+#[test]
+fn a_long_run_gives_its_sound_in_batches() {
+    let mut system = playing([0x4000_E000; 2]);
+    let mut ear = Ear::default();
+    let frames = 2 * BATCH as u64 + 10;
+    listen(
+        &mut system,
+        frames * FRAME / PippinTimebase::CORE_CLOCK,
+        &mut ear,
+    );
+    assert_eq!(ear.1, 3);
+    assert_eq!(ear.0.last(), Some(&[0x4000, -0x2000]));
 }
 
 #[test]

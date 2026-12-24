@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Recording and playing a movie in the driver of a single game (ADR-0042
 //! §2.10). A turn is a complete field.
-use top_session::xxh64;
+use top_session::{GuardError, slot_file, xxh64};
 use top_workbench::{
     ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
     Manifest, Mark, MovieStart, PlacedSeat, Player, Position, Record, Recorder, Route, SeatClock,
@@ -240,6 +240,8 @@ impl Driver<'_> {
     /// Load a state file. During a movie it must be one that was saved on its
     /// timeline, and the movie goes on from there.
     pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        let bytes =
+            slot_file(bytes).map_err(|error| CommandError::Load(GuardError::Load(error)))?;
         let Some(movie) = self.movie.movie() else {
             self.load_file(bytes)?;
             self.after_load();
@@ -301,8 +303,8 @@ impl Driver<'_> {
         }
     }
 
-    /// Save a state. A recording remembers the file, so that it can go back to
-    /// it.
+    /// Save a state. A recording remembers the session's file, so that it can go
+    /// back to it. The label and picture around the file are not part of that.
     pub(super) fn save_state(&mut self, label: &str) -> Result<Reply, CommandError> {
         let marks = if self.movie.recorder().is_some() && !self.movie.turn_open() {
             self.marks().ok()
@@ -315,7 +317,9 @@ impl Driver<'_> {
         {
             crate::diagnostic_log(&format!("movie anchor: {error:?}"));
         }
-        Ok(Reply::State(bytes))
+        crate::session::listable(&mut *self.session, label, bytes)
+            .map(Reply::State)
+            .map_err(CommandError::State)
     }
 
     /// Whether the machine is the movie's (V1). True if it is, but for the law,

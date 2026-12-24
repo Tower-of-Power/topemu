@@ -174,8 +174,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-extern crate alloc;
-
 pub mod ai;
 pub mod board;
 pub mod boot;

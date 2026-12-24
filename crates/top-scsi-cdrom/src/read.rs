@@ -12,10 +12,12 @@ use top_scsi::{
     sense::Sense,
 };
 
-use crate::{CdDrive, EXECUTE, HEADER, IDLE, READ, Reply, SEEK, Window, profile::lead_out};
+use crate::{
+    Audio, CdDrive, EXECUTE, HEADER, IDLE, PLAY, READ, Reply, SEEK, Window, profile::lead_out,
+};
 
 const UNREADABLE: Sense = [3, 0x11, 0];
-const WRONG_MODE: Sense = [5, 0x64, 0];
+pub const WRONG_MODE: Sense = [5, 0x64, 0];
 
 /// Offset and length of the user data of a Mode 1 sector, and its code.
 const MODE1_DATA: core::ops::Range<usize> = 16..2064;
@@ -59,14 +61,34 @@ impl CdDrive {
         self.state.fifo_len + sector <= self.profile.buffer
     }
 
-    /// Clocks until the drive does something by itself. `None` while it is
-    /// idle or its buffer is full: only the host can change that.
-    #[must_use]
-    pub fn clocks_to_event(&self) -> Option<u32> {
+    /// Clocks until the job goes on. `None` without one, with a full buffer,
+    /// and while it waits for the audio.
+    fn clocks_to_job(&self) -> Option<u32> {
         match self.state.job {
-            IDLE => None,
+            IDLE | PLAY => None,
             READ if self.state.timer == 0 && !self.room() => None,
             _ => Some(self.state.timer),
+        }
+    }
+
+    /// Clocks until the drive does something by itself. `None` while it is
+    /// idle or its buffer is full: only the host can change that. The next
+    /// sample of the audio is not an event, the next sector is.
+    #[must_use]
+    pub fn clocks_to_event(&self) -> Option<u32> {
+        let job = self.clocks_to_job();
+        if self.state.audio() != Audio::Playing {
+            return job;
+        }
+        let audio = self.state.audio_timer;
+        Some(job.map_or(audio, |job| job.min(audio)))
+    }
+
+    /// Time without an event before its end.
+    fn pass(&mut self, clocks: u32) {
+        self.state.timer = self.state.timer.saturating_sub(clocks);
+        if self.state.audio() == Audio::Playing {
+            self.state.audio_timer -= clocks;
         }
     }
 
@@ -79,19 +101,22 @@ impl CdDrive {
     pub fn run(&mut self, mut clocks: u32, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
         while let Some(due) = self.clocks_to_event() {
             if due > clocks {
-                self.state.timer = due - clocks;
+                self.pass(clocks);
                 return Ok(());
             }
             clocks -= due;
-            self.state.timer = 0;
-            if self.state.job == READ && !self.room() {
-                break;
+            self.pass(due);
+            // Audio first: a command at the same time finds the new sector.
+            if self.state.audio() == Audio::Playing && self.state.audio_timer == 0 {
+                self.next_audio(disc)?;
             }
-            match self.state.job {
-                EXECUTE => self.execute(disc),
-                SEEK => self.seek_done(),
-                HEADER => self.header_read(disc)?,
-                _ => self.sector(disc)?,
+            if self.clocks_to_job() == Some(0) {
+                match self.state.job {
+                    EXECUTE => self.execute(disc),
+                    SEEK => self.seek_done(),
+                    HEADER => self.header_read(disc)?,
+                    _ => self.sector(disc)?,
+                }
             }
             self.offer();
         }
@@ -118,7 +143,7 @@ impl CdDrive {
     }
 
     /// Ends a job at the next block, which the sense data names.
-    fn stop_here(&mut self, sense: Sense) {
+    pub(crate) fn stop_here(&mut self, sense: Sense) {
         self.state.information = self.state.block;
         self.state.has_information = true;
         self.stop(sense);

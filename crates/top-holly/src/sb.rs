@@ -295,6 +295,15 @@ impl Interrupts {
         self.error |= (1 << bit) & error::SOURCE_MASK;
     }
 
+    /// Sets every normal and error bit that is set in `other`. Returns the
+    /// normal ones, also those that were set before. With a fresh `other` the
+    /// owner learns which sources were raised by one action.
+    pub const fn raise_from(&mut self, other: &Self) -> u32 {
+        self.normal |= other.normal;
+        self.error |= other.error;
+        other.normal
+    }
+
     /// Reports the level of an external line (a bit number of [`external`]).
     pub const fn set_external(&mut self, bit: u32, asserted: bool) {
         let mask = (1 << bit) & external::SOURCE_MASK;
@@ -303,6 +312,12 @@ impl Interrupts {
         } else {
             self.external &= !mask;
         }
+    }
+
+    /// Level of an external line (a bit number of [`external`]).
+    #[must_use]
+    pub const fn external(&self, bit: u32) -> bool {
+        self.external & (1 << bit) != 0
     }
 
     /// Reads a status or mask register; `None` when `offset` is not one of

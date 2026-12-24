@@ -78,12 +78,29 @@ const fn apply(current: u32, value: u32, clear: u32, set: u32, flag: u32) -> u32
 }
 
 /// Interrupt controller state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mi {
     /// The mode register as read: length and [`state`] bits.
     pub mode: u32,
     pub interrupt: u32,
     pub mask: u32,
+}
+
+impl Default for Mi {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Mi {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            mode: 0,
+            interrupt: 0,
+            mask: 0,
+        }
+    }
 }
 
 impl Mi {

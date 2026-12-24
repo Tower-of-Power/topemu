@@ -888,7 +888,7 @@ impl<P: Profile> Cpu<P> {
         let (data, extra_clocks) = if t.kind == CycleKind::Pin {
             (s.out, Kind::Pin.clocks())
         } else {
-            (s.out & u32::from(t.data_mask), 0)
+            (s.out & u32::from(t.data_mask), P::extra_clocks(s.upc))
         };
         Some(CycleReq {
             master: self.cfg.master,
@@ -1464,7 +1464,11 @@ impl<P: Profile> Cpu<P> {
     fn start<B: Bus>(&mut self, bus: &mut B, limit: Limit, uop: Uop<P::Act>) -> Stop {
         let Some(req) = self.request() else {
             let commit = if B::OBSERVED { self.st.now } else { 0 };
-            self.charge(bus, P::clocks(uop));
+            let clocks = P::clocks(self.st.upc, uop);
+            // A bus makes at least one clock of any charge.
+            if !P::UNTIMED_IDLES || clocks != 0 {
+                self.charge(bus, clocks);
+            }
             self.commit(uop, 0);
             self.advance(bus, commit);
             return Stop::Bound;
@@ -1481,10 +1485,10 @@ impl<P: Profile> Cpu<P> {
             if B::ACCESS_PROBES {
                 bus.probe(&ProbeEvent::AddressError {
                     attempted: req,
-                    clocks: P::clocks(uop),
+                    clocks: P::clocks(self.st.upc, uop),
                 });
             }
-            self.charge(bus, P::clocks(uop));
+            self.charge(bus, P::clocks(self.st.upc, uop));
             self.fault(bus, entry, req, uop);
             return Stop::Bound;
         }

@@ -4,6 +4,7 @@
 //! `docs/research/cdi/m68000-68070-profile.md` §1.2 and §4.
 use std::path::{Path, PathBuf};
 
+use crate::clocks::{Clocks, Long};
 use crate::model::{Description, Extract, Formula, Map, Result, require};
 use crate::validate::Revisions;
 use crate::{Output, emit, locks, read, read_json, validate};
@@ -92,6 +93,34 @@ pub fn reference(mut extract: Extract) -> Result<Extract> {
         }
         add_order(&mut extract, own, totals)?;
     }
+    // P7: a divide has one idle of a fixed length in place of the counted one.
+    for (name, form) in &mut extract.forms {
+        if !name.starts_with("DIV") {
+            continue;
+        }
+        let order = form
+            .paths
+            .get_mut("nonzero")
+            .ok_or_else(|| format!("no quotient path in {name}"))?;
+        let own = order.replace("i*k", "i*2");
+        let base = std::mem::replace(order, own.clone());
+        let mut totals = extract
+            .sequences
+            .get(&base)
+            .ok_or_else(|| format!("no totals for {base:?}"))?
+            .clone();
+        let Formula::Affine(clocks) = &totals[0] else {
+            return Err(format!("{base:?} has no counted loop"));
+        };
+        let fixed = clocks
+            .strip_suffix("+2*k")
+            .and_then(|n| n.parse::<i32>().ok());
+        totals[0] = Formula::Constant(fixed.ok_or("a counted idle of 2 clocks")? + 4);
+        let known = extract.sequences.insert(own.clone(), totals.clone());
+        require(known.is_none_or(|known| known == totals), || {
+            format!("{own:?} has two totals")
+        })?;
+    }
     // P3: RTE reads the format word, looks at it for one idle, and returns or
     // raises vector 14. P10: RESET takes 154 clocks.
     for (form, path, order, totals) in [
@@ -127,6 +156,31 @@ fn add_order(extract: &mut Extract, order: String, totals: [Formula; 3]) -> Resu
     Ok(())
 }
 
+/// The approved list and the paths that run long must be the same.
+pub fn check_long<'a>(approved: &str, found: impl Iterator<Item = &'a Long>) -> Result<()> {
+    let mut listed: Vec<_> = approved
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let mut errors = Vec::new();
+    for long in found {
+        let row = format!(
+            "{} {} {} {}",
+            long.form, long.path, long.printed, long.taken
+        );
+        if let Some(at) = listed.iter().position(|line| *line == row) {
+            listed.remove(at);
+        } else {
+            errors.push(format!("not approved: {row}"));
+        }
+    }
+    errors.extend(listed.iter().map(|row| format!("no longer long: {row}")));
+    require(errors.is_empty(), || {
+        format!("scc68070.long.txt: {}", errors.join("; "))
+    })
+}
+
 /// `m68000` is the generated MC68000 source. The digest covers it because the
 /// shared bodies are compiled against it.
 pub fn generate(
@@ -155,12 +209,16 @@ pub fn generate(
     )?;
     let extract = reference(read_json(&root.join("docs/specs/md/m68000.extract.json"))?)?;
     let behaviour_rev = own.behaviour.rev;
+    let clocks = Clocks::parse(&read(&root.join("docs/specs/cdi/scc68070-clocks.tsv"))?)?;
     let revisions = Revisions {
         identity: "scc68070.v1",
         actions: &revs,
         behaviour: behaviour_rev,
+        clocks: Some(&clocks),
     };
     let program = validate::validate_as(&desc, &extract, revisions)?;
+    let long = program.entries.iter().flat_map(|entry| &entry.long);
+    check_long(&read(&chip.join("scc68070.long.txt"))?, long)?;
     // A shared body must return the conditions the MC68000 declares for it. An
     // MC68000 action that only a replaced form ran is not an action here.
     let declared = shared

@@ -31,5 +31,8 @@ top-ym2413 = { path = "../top-ym2413" }
 top-arm = { path = "../top-arm" }
 top-cortexm = { path = "../top-cortexm" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+perf-event = "0.4.9"
+
 [lints]
 workspace = true

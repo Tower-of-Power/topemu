@@ -26,6 +26,8 @@
 //! 08 READ (6)          17 RELEASE           28 READ (10)   A8 READ (12)
 //! 0B SEEK (6)          1A MODE SENSE (6)    2B SEEK (10)
 //!                      1B START STOP UNIT   43 READ TOC    44 READ HEADER
+//! 42 READ SUB-CHANNEL  47 PLAY AUDIO MSF    45 PLAY AUDIO (10)
+//! 4B PAUSE/RESUME      48 PLAY TRACK INDEX  A5 PLAY AUDIO (12)
 //! ```
 //!
 //! A command that the profile's [`Profile::vendor`] accepts never reaches
@@ -57,13 +59,29 @@
 //!    and ignores the others. (Recalled from drives; \[1] wants an error.)
 //! 10. The table of contents gives data tracks CONTROL 4 and audio tracks 0.
 //!     The other flags of a track are not part of the disc timeline.
+//! 11. Audio plays while the host does other things. A command that moves the
+//!     head or stops the disc ends it, and then there is no status of it.
+//!     (Official \[1] 14.1.) [`CdDrive::output`] is the sample of the moment.
+//! 12. A play command has its status at once, or at the end of the audio when
+//!     mode page `0E` says so. That page also has the channel and the volume
+//!     of each output; both channels on one output give their mean. A profile
+//!     without the page answers at once and plays at full volume. (Official
+//!     \[1] 14.3; the mean is a choice.)
+//! 13. Audio that starts on a data track fails; audio that reaches one stops
+//!     with the status of an error. The status of an end is told once.
+//!     (Official \[1] 14.2.)
+//! 14. Audio that ends beyond the lead-out plays up to it, except with a
+//!     block count, which fails. A length of zero plays nothing and leaves
+//!     what plays. (Official \[1] 14.2 for the length; the rest is a choice.)
 //!
 //! # Known unknowns
 //!
 //! - `U-5057`: seek, start-up and command times, the wait after a full
 //!   buffer, and the bits of quirk 9.
 //!
-//! Audio playback and the subchannel are not implemented.
+//! Not modelled: indices above 1, the catalogue number and the code of a track
+//! in READ SUB-CHANNEL, which says that they are not there, and PLAY AUDIO
+//! TRACK RELATIVE.
 //!
 //! # References
 //!
@@ -85,6 +103,7 @@ extern crate alloc;
 use top_scsi::{bus::ScsiPhase, command::CDB_BYTES, sense::Sense};
 use top_state::{MemBlock, MemClass, MemId, StateError, pod_struct};
 
+mod audio;
 mod command;
 mod modes;
 mod profile;
@@ -93,6 +112,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
+pub use audio::SECTOR_BYTES;
 pub use profile::{Format, Page, Profile, Reply, Timing, Unit, Window, standard};
 
 /// Clocks per second: 384 for each sample of a CD.
@@ -101,6 +121,8 @@ pub const CLOCK_HZ: u32 = 16_934_400;
 pub const SECTOR_CLOCKS: u32 = CLOCK_HZ / 75;
 /// Bytes of the sector buffer.
 pub const BUFFER_BYTES: usize = 65_536;
+/// Bytes of the memory of the drive: the buffer and the sector that plays.
+pub const MEMORY_BYTES: usize = BUFFER_BYTES + SECTOR_BYTES;
 /// Most mode pages of a profile.
 pub const PAGES: usize = 6;
 /// Longest parameters of a mode page.
@@ -118,8 +140,22 @@ const SEEK: u8 = 2;
 const READ: u8 = 3;
 /// The one sector of READ HEADER is on its way.
 const HEADER: u8 = 4;
+/// The status of a play command waits for the end of the audio.
+const PLAY: u8 = 5;
 
-/// Everything of the drive that a saved state holds, except the buffer.
+/// What the audio part does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Audio {
+    Stopped,
+    Playing,
+    Paused,
+    /// Played to the end, which nobody has asked about.
+    Completed,
+    /// Ended before its end, which nobody has asked about.
+    Failed,
+}
+
+/// Everything of the drive that a saved state holds, except its memory.
 #[derive(Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -166,6 +202,15 @@ pub struct State {
     eject: bool,
     format: u8,
     pages: [[u8; PAGE_BYTES]; PAGES],
+    /// An [`Audio`].
+    audio: u8,
+    /// The sector that plays is in the memory; before that the head seeks.
+    audio_loaded: bool,
+    /// Clocks until the seek or the sector is over.
+    audio_timer: u32,
+    /// The sector that plays or will, and the first one that will not.
+    audio_sector: u32,
+    audio_end: u32,
 }
 
 pod_struct!(State {
@@ -188,7 +233,7 @@ pod_struct!(State {
     17 => information: u32,
     18 => has_information: bool,
     19 => attention: Sense,
-    20 => job: u8 => 0..5,
+    20 => job: u8 => 0..6,
     21 => timer: u32,
     22 => list: u8,
     23 => list_done: bool,
@@ -203,6 +248,11 @@ pod_struct!(State {
     32 => format: u8,
     33 => pages: [[u8; PAGE_BYTES]; PAGES],
     34 => identified: bool,
+    35 => audio: u8 => 0..5,
+    36 => audio_loaded: bool,
+    37 => audio_timer: u32,
+    38 => audio_sector: u32,
+    39 => audio_end: u32,
 });
 
 impl State {
@@ -212,6 +262,7 @@ impl State {
         !matches!(self.phase, 4 | 5)
             && !matches!(self.resume, 4 | 5)
             && (self.format as usize) < profile.formats.len()
+            && self.audio_is_valid()
             && !match self.phase() {
                 ScsiPhase::DataIn => self.req && self.fifo_len == 0,
                 ScsiPhase::DataOut => self.fifo_len > self.list as u32,
@@ -234,6 +285,9 @@ pub struct View {
     pub buffered: u32,
     pub head: u32,
     pub locked: bool,
+    pub audio: Audio,
+    /// The sector that plays, or zero.
+    pub audio_sector: u32,
 }
 
 /// A CD-ROM drive.
@@ -247,7 +301,7 @@ pub struct CdDrive {
 
 impl CdDrive {
     /// A drive after power-on, with SCSI number `id`. The owner names the
-    /// memory of the sector buffer.
+    /// memory of the sector buffer and the audio.
     ///
     /// # Panics
     /// Panics if the number is above 7 or the profile does not fit: too many
@@ -260,7 +314,7 @@ impl CdDrive {
             profile,
             select: 1 << id,
             state: State::after_reset(profile),
-            buffer: MemBlock::new(memory, MemClass::Volatile, BUFFER_BYTES),
+            buffer: MemBlock::new(memory, MemClass::Volatile, MEMORY_BYTES),
         }
     }
 
@@ -278,13 +332,14 @@ impl CdDrive {
     /// The owner put another disc in, or took it out. Call once per change,
     /// also when the disc of the next [`CdDrive::run`] is the first one.
     pub fn media_changed(&mut self) {
-        if matches!(self.state.job, READ | HEADER | SEEK) {
+        if matches!(self.state.job, READ | HEADER | SEEK | PLAY) {
             self.stop(self.profile.changed);
             self.offer();
         } else {
             self.state.attention = self.profile.changed;
         }
         let state = &mut self.state;
+        state.end_audio(Audio::Stopped);
         state.spinning = false;
         state.head = 0;
     }
@@ -321,13 +376,13 @@ impl CdDrive {
         Ok(())
     }
 
-    /// The sector buffer, for the owner's state.
+    /// The memory of the drive, for the owner's state.
     #[must_use]
     pub const fn buffer(&self) -> &MemBlock {
         &self.buffer
     }
 
-    /// The sector buffer, for the owner's state.
+    /// The memory of the drive, for the owner's state.
     pub const fn buffer_mut(&mut self) -> &mut MemBlock {
         &mut self.buffer
     }
@@ -346,6 +401,8 @@ impl CdDrive {
             buffered: state.fifo_len,
             head: state.head,
             locked: state.locked,
+            audio: state.audio(),
+            audio_sector: state.audio_sector,
         }
     }
 }

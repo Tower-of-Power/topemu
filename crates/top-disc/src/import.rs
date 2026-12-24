@@ -43,7 +43,9 @@ pub(crate) struct BuiltTrack {
     pub stored: Vec<CdSector>,
 }
 
-pub(crate) fn frames_to_msf(frames: u32) -> [u8; 3] {
+/// Encode a GD-ROM frame address as the three MSF bytes used in sector headers and Q.
+#[must_use]
+pub fn frames_to_msf(frames: u32) -> [u8; 3] {
     let minutes = frames / (60 * 75);
     let seconds = (frames / 75) % 60;
     let remain = frames % 75;
@@ -71,8 +73,11 @@ fn bcd_track(number: u8) -> u8 {
     bcd_byte(u32::from(number))
 }
 
-/// Cooks a 2,048-byte Mode 1 payload into a 2,352-byte sector.
-pub(crate) fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; 2352], ImportError> {
+/// Cooks a 2,048-byte Mode 1 payload into a 2,352-byte GD-ROM sector.
+///
+/// # Errors
+/// Refuses payloads of any other size.
+pub fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; 2352], ImportError> {
     if payload.len() != 2048 {
         return Err(ImportError::Payload);
     }
@@ -168,13 +173,17 @@ fn position_subcode(
 }
 
 pub(crate) fn fill_subcode(track: &BuiltTrack, number: u8, frame: u32, sector: &mut CdSector) {
-    let control = if track.data { 4 } else { 0 };
-    let (index, relative, pause) = if frame < track.index_one {
-        (0, track.index_one - frame, true)
+    sector.subcode = track_subcode(track.data, track.index_one, number, frame);
+}
+
+pub(crate) fn track_subcode(data: bool, index_one: u32, number: u8, frame: u32) -> [u8; SYMBOLS] {
+    let control = if data { 4 } else { 0 };
+    let (index, relative, pause) = if frame < index_one {
+        (0, index_one - frame, true)
     } else {
-        (1, frame - track.index_one, false)
+        (1, frame - index_one, false)
     };
-    sector.subcode = position_subcode(control, number, index, relative, frame, pause);
+    position_subcode(control, number, index, relative, frame, pause)
 }
 
 /// Places INDEX 01 addresses into tracks with synthesized pregaps and a gap
@@ -223,6 +232,18 @@ pub(crate) fn place_tracks(
 }
 
 pub(crate) fn finish_media(tracks: &[BuiltTrack]) -> Result<CdMedia, ImportError> {
+    let media = media_layout(tracks)?;
+    let density = media
+        .layout()
+        .and_then(|layout| layout.density())
+        .ok_or(ImportError::Layout)?;
+    let packed = pack_sectors(tracks, density)?;
+    media
+        .with_sectors(packed.into_boxed_slice())
+        .ok_or(ImportError::Layout)
+}
+
+pub(crate) fn media_layout(tracks: &[BuiltTrack]) -> Result<CdMedia, ImportError> {
     let (extents, descriptors) = extents_of(tracks);
     let (sessions, areas) = sessions_and_areas(tracks)?;
     let density = DensityMap::new(areas.into_boxed_slice()).ok_or(ImportError::Layout)?;
@@ -232,12 +253,8 @@ pub(crate) fn finish_media(tracks: &[BuiltTrack]) -> Result<CdMedia, ImportError
         density,
     )
     .map_err(|_| ImportError::Layout)?;
-    let packed = pack_sectors(tracks, layout.density().ok_or(ImportError::Layout)?)?;
-    let media = CdMedia::with_layout(descriptors.into_boxed_slice(), Arc::new(layout))
-        .map_err(|_| ImportError::Layout)?;
-    media
-        .with_sectors(packed.into_boxed_slice())
-        .ok_or(ImportError::Layout)
+    CdMedia::with_layout(descriptors.into_boxed_slice(), Arc::new(layout))
+        .map_err(|_| ImportError::Layout)
 }
 
 fn extents_of(tracks: &[BuiltTrack]) -> (Vec<CdTrackExtent>, Vec<CdTrack>) {
@@ -405,19 +422,23 @@ pub(crate) fn read_raw_track(
         let absolute = index_one
             .checked_add(u32::try_from(i).map_err(|_| ImportError::Payload)?)
             .ok_or(ImportError::Payload)?;
-        let raw = match (data, size) {
-            (true, 2048) => cook_mode1(chunk, absolute)?,
-            (_, 2352) => {
-                let mut raw = [0u8; 2352];
-                raw.copy_from_slice(chunk);
-                raw
-            }
-            _ => return Err(ImportError::Payload),
-        };
+        let raw = raw_track_sector(chunk, data, absolute)?;
         stored.push(CdSector {
             raw,
             subcode: [0; SYMBOLS],
         });
     }
     Ok(stored)
+}
+
+pub(crate) fn raw_track_sector(
+    payload: &[u8],
+    data: bool,
+    absolute: u32,
+) -> Result<[u8; 2352], ImportError> {
+    if data && payload.len() == 2048 {
+        cook_mode1(payload, absolute)
+    } else {
+        payload.try_into().map_err(|_| ImportError::Payload)
+    }
 }
