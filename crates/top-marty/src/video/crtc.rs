@@ -119,7 +119,7 @@ struct Origin {
 /// Place of the counters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
-    /// Half lines, from the start of vertical sync at [`VST1`].
+    /// Half lines, from the start of vertical sync at `VST1`.
     pub half_line: u32,
     /// Clocks since the start of the line.
     pub clock: u32,
