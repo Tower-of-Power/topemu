@@ -43,7 +43,9 @@ pub(crate) struct BuiltTrack {
     pub stored: Vec<CdSector>,
 }
 
-pub(crate) fn frames_to_msf(frames: u32) -> [u8; 3] {
+/// Encode a GD-ROM frame address as the three MSF bytes used in sector headers and Q.
+#[must_use]
+pub fn frames_to_msf(frames: u32) -> [u8; 3] {
     let minutes = frames / (60 * 75);
     let seconds = (frames / 75) % 60;
     let remain = frames % 75;
@@ -71,8 +73,11 @@ fn bcd_track(number: u8) -> u8 {
     bcd_byte(u32::from(number))
 }
 
-/// Cooks a 2,048-byte Mode 1 payload into a 2,352-byte sector.
-pub(crate) fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; 2352], ImportError> {
+/// Cooks a 2,048-byte Mode 1 payload into a 2,352-byte GD-ROM sector.
+///
+/// # Errors
+/// Refuses payloads of any other size.
+pub fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; 2352], ImportError> {
     if payload.len() != 2048 {
         return Err(ImportError::Payload);
     }
